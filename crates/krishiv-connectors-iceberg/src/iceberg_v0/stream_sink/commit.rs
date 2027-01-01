@@ -164,7 +164,15 @@ impl Committer {
         loop {
             let base = self.table.load(true).await?;
             let result = self.attempt(group, payloads, &base).await;
-            let Err(error) = &result else { return result };
+            let error = match &result {
+                Err(error) => error,
+                // The table holds the group's mark, perhaps only since `base` was read: no loss.
+                Ok(StreamCommitOutcome::NoOp) => return result,
+                Ok(_) => {
+                    self.record_loss(group, &base);
+                    return result;
+                }
+            };
             // The two conflicts that an append has: the schema or the sink's mark changed during
             // the loop. The files may still fit the new schema, and a lost mark is for the option
             // to decide, which the next round does.
@@ -231,7 +239,7 @@ impl Committer {
             committed_through: group.committed_through,
             recovered: group.recovered,
             recovered_set_has_files: group.recovered_set_has_files,
-            lost_before: self.lost_before(group, at),
+            lost_before: self.lost_before(group),
         }
         .decide(at, self.on_lost, staged.is_empty());
         let files = match action {
@@ -320,19 +328,28 @@ impl Committer {
         HeldMark::on(base, &self.branch, &self.mark, group.committed_through)
     }
 
-    /// What an earlier group of this recovery found lost. A group that finds the loss itself
-    /// records it for the later ones, whose view the mark that this group writes would hide.
-    fn lost_before(&self, group: &Group, stored: Option<u64>) -> Option<u64> {
+    /// What an earlier group of this recovery found lost.
+    fn lost_before(&self, group: &Group) -> Option<u64> {
         let mut lost = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
         if !group.recovered {
             *lost = None;
             return None;
         }
-        let before = *lost;
-        if before.is_none() {
+        *lost
+    }
+
+    /// Records the loss that `group`, which is written now, found in `base`: its own mark hides it
+    /// from the later groups. An attempt that failed records nothing, as the mark may be back when
+    /// the next one looks.
+    fn record_loss(&self, group: &Group, base: &TableMetadata) {
+        if !group.recovered {
+            return;
+        }
+        let stored = self.stored_epoch(base);
+        let mut lost = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+        if lost.is_none() {
             *lost = group.committed_through.filter(|c| stored < Some(*c));
         }
-        before
     }
 
     /// Whether the snapshot with the mark is so old that `expire_snapshots` may soon remove it: a

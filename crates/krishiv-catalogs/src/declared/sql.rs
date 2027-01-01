@@ -14,12 +14,17 @@
 //!   and capped at `krishiv.catalog.maxMetadataBytes`. A metadata file on an object store, or one compressed with
 //!   gzip (`write.metadata.compression-codec = gzip`, `*.gz.metadata.json`), is refused
 //!   (`KRISHIV_UNSUPPORTED_FEATURE`). Its schema becomes the columns and the snapshot read the version, as for a REST
-//!   catalog; `VERSION AS OF` reads an older snapshot.
+//!   catalog; `AS OF` clauses and `t.branch_x` names read another version (`iceberg_read.rs`), and metadata tables are refused.
 //! - **Reads** go through the Iceberg connector with the query's I/O and path placement.
-//! - **Writes** are refused for now: applying a commit needs the connector to turn a commit request into the next
+//! - **Views** are the file's `VIEW` rows (version 1 layout). A view's metadata file is read through the query's I/O,
+//!   plain or gzip (what Iceberg's Java writes), after the same location check, and listed, loaded and dropped here;
+//!   `sql_views.rs` makes and changes them.
+//!   Creating, changing and dropping one needs `option.write = true` ([`CallerCatalog::writes_views`]).
+//! - **Table writes** are refused for now: applying a commit needs the connector to turn a commit request into the next
 //!   metadata document in a product build (question 2 of the PR). [`IcebergSqlCatalog::commit`] is the swap they
 //!   will use.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,22 +34,21 @@ use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogLimitExceeded, KrishivError, KrishivInvalidConfigValue,
 };
 use krishiv_connectors_iceberg::plan::VersionSpec;
-use krishiv_connectors_iceberg::{IcebergMetadata, StorageRegistration};
+use krishiv_connectors_iceberg::{IcebergMetadata, IcebergViewMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
-};
+use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, DeclaredTable, LoadedDeclared,
-    ScanInputs,
+    CallerCatalog, CallerSqlViews, CatalogCaller, CatalogDeps, CatalogFactory, DeclaredTable,
+    LoadedDeclared, ScanInputs,
 };
 
+use super::iceberg_read::{LastPart, base_table, describe, metadata_table_refused};
 use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
-use super::{key_of, quoted, unsupported};
+use super::{key_of, quoted, unsupported, writes};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
 use crate::location::{LocationPolicy, ServerLocations, check_location};
 
@@ -121,7 +125,8 @@ impl CatalogFactory for IcebergSqlFactory {
     }
 
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
-        Self::target(decl, deps).map(|_| ())
+        Self::target(decl, deps)?;
+        writes(decl).map(|_| ())
     }
 
     fn build(
@@ -142,8 +147,10 @@ impl CatalogFactory for IcebergSqlFactory {
                 file: Mutex::new(None),
                 policy,
                 max_metadata_bytes: deps.max_response_bytes,
+                warehouse: decl.warehouse.clone(),
             }),
             epoch: AtomicU64::new(0),
+            writes: writes(decl)?,
         }))
     }
 }
@@ -151,19 +158,23 @@ impl CatalogFactory for IcebergSqlFactory {
 /// A declared SQL catalog (module docs).
 #[derive(Debug)]
 pub(crate) struct SqlCatalog {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
     /// Moved by `REFRESH TABLE`, so plans that read a table are analyzed again.
-    epoch: AtomicU64,
+    pub(super) epoch: AtomicU64,
+    /// `option.write = true`: statements may change the catalog's views.
+    writes: bool,
 }
 
 /// What the blocking calls share.
-struct Inner {
-    name: String,
+pub(super) struct Inner {
+    pub(super) name: String,
     target: Target,
     /// The file, once opened.
     file: Mutex<Option<Arc<IcebergSqlCatalog>>>,
-    policy: Arc<dyn LocationPolicy + Send + Sync>,
+    pub(super) policy: Arc<dyn LocationPolicy + Send + Sync>,
     max_metadata_bytes: u64,
+    /// Where a new view goes when neither it nor its namespace says.
+    pub(super) warehouse: Option<String>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -181,18 +192,34 @@ struct Found {
     metadata_location: String,
 }
 
+/// Where a view's metadata file is: the text the row holds, which a swap compares, and its URI.
+pub(super) struct ViewPointer {
+    pub(super) stored: String,
+    pub(super) uri: String,
+}
+
 /// Whether `e` is the refusal `class`, which a lookup answers as "not there".
-fn is(e: &KrishivError, class: &str) -> bool {
+pub(super) fn is(e: &KrishivError, class: &str) -> bool {
     e.error_class().name() == class
 }
 
 /// Whether `namespace` can be stored at all; one that cannot is not there.
-fn storable(namespace: &[String]) -> bool {
+pub(super) fn storable(namespace: &[String]) -> bool {
     !namespace.is_empty() && namespace.iter().all(|l| !l.is_empty() && !l.contains('.'))
 }
 
+/// `location` as a URI: PyIceberg writes a bare absolute path for a warehouse given as one; the location policy reads
+/// `file:` URIs.
+pub(super) fn file_uri(location: &str) -> String {
+    if location.starts_with('/') {
+        format!("file://{location}")
+    } else {
+        location.to_owned()
+    }
+}
+
 impl Inner {
-    fn relation(&self, namespace: &[String], name: &str) -> String {
+    pub(super) fn relation(&self, namespace: &[String], name: &str) -> String {
         std::iter::once(self.name.as_str())
             .chain(namespace.iter().map(String::as_str))
             .chain(std::iter::once(name))
@@ -202,7 +229,7 @@ impl Inner {
     }
 
     /// The catalog over the file, opened on the first call that succeeds.
-    fn file(&self) -> Result<Arc<IcebergSqlCatalog>, KrishivError> {
+    pub(super) fn file(&self) -> Result<Arc<IcebergSqlCatalog>, KrishivError> {
         let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(open) = &*file {
             return Ok(Arc::clone(open));
@@ -242,18 +269,48 @@ impl Inner {
         }))
     }
 
+    /// The metadata file of view `name` of `namespace`, or `None` when there is no such view. The location policy
+    /// has checked it.
+    fn find_view(&self, namespace: &[String], name: &str) -> Result<Option<String>, KrishivError> {
+        if !storable(namespace) {
+            return Ok(None);
+        }
+        Ok(self.view_pointer(namespace, name)?.map(|at| at.uri))
+    }
+
+    /// Where the catalog says the view's metadata file is, checked by the location policy.
+    pub(super) fn view_pointer(
+        &self,
+        namespace: &[String],
+        name: &str,
+    ) -> Result<Option<ViewPointer>, KrishivError> {
+        let Some(entry) = self.file()?.load_view(namespace, name)? else {
+            return Ok(None);
+        };
+        let relation = self.relation(namespace, name);
+        let Some(location) = entry.metadata_location else {
+            return Err(KrishivCatalogFailure {
+                catalog: quoted(&self.name),
+                relation_name: relation,
+                reason: "the catalog file names no metadata file for the view".to_owned(),
+            }
+            .into());
+        };
+        let uri = file_uri(&location);
+        check_location(&self.name, &relation, &uri, &*self.policy)?;
+        Ok(Some(ViewPointer {
+            stored: location,
+            uri,
+        }))
+    }
+
     /// The metadata document at `location`, a local file (module docs).
     fn read_metadata(
         &self,
         location: &str,
         relation: &str,
     ) -> Result<IcebergMetadata, KrishivError> {
-        // PyIceberg writes a bare absolute path for a warehouse given as one; the policy reads `file:` URIs.
-        let as_uri = if location.starts_with('/') {
-            format!("file://{location}")
-        } else {
-            location.to_owned()
-        };
+        let as_uri = file_uri(location);
         check_location(&self.name, relation, &as_uri, &*self.policy)?;
         let Some(rest) = as_uri
             .get(..5)
@@ -308,7 +365,7 @@ impl Inner {
 
 impl SqlCatalog {
     /// Runs `call` on the blocking pool (SQLite and the metadata read block); outside a runtime, here.
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         call: impl FnOnce(&Inner) -> Result<T, KrishivError> + Send + 'static,
     ) -> Result<T, KrishivError> {
@@ -323,21 +380,182 @@ impl SqlCatalog {
     }
 }
 
+impl CallerSqlViews for SqlCatalog {
+    fn load_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        form: NameForm,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<Option<StoredView>, KrishivError>> {
+        Box::pin(async move {
+            // As for tables: no temporary relation lives here, and a view needs a namespace.
+            if form.temporary_only || id.namespace.is_empty() {
+                return Ok(None);
+            }
+            let (namespace, name) = (id.namespace.clone(), id.name.clone());
+            let Some(location) = self
+                .blocking(move |c| c.find_view(&namespace, &name))
+                .await?
+            else {
+                return Ok(None);
+            };
+            let ident = TableIdent {
+                catalog: self.inner.name.clone(),
+                namespace: id.namespace.clone(),
+                name: id.name.clone(),
+            };
+            let Some(inputs) = inputs else {
+                return Err(unsupported(format!(
+                    "reading the view {} without the storage settings of a session",
+                    self.inner.relation(&id.namespace, &id.name)
+                )));
+            };
+            let storage = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+            IcebergViewMetadata::load(&storage, &ident, &location, &inputs.config)
+                .await?
+                .stored_view(ident)
+                .map(Some)
+        })
+    }
+
+    fn list_views<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<Vec<String>>, KrishivError>> {
+        let namespace = namespace.to_vec();
+        Box::pin(self.blocking(move |c| {
+            if !storable(&namespace) {
+                return Ok(None);
+            }
+            match c.file()?.list_views(&namespace) {
+                Ok(found) => Ok(Some(found)),
+                Err(e) if is(&e, "SCHEMA_NOT_FOUND") => Ok(None),
+                Err(e) => Err(e),
+            }
+        }))
+    }
+
+    fn drop_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let (namespace, name) = (id.namespace.clone(), id.name.clone());
+        Box::pin(async move {
+            let dropped = self
+                .blocking(move |c| {
+                    if !storable(&namespace) {
+                        return Ok(false);
+                    }
+                    c.file()?.drop_view(&namespace, &name)
+                })
+                .await?;
+            if dropped {
+                // Plans that read the view are analyzed again.
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(dropped)
+        })
+    }
+
+    fn create_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            let done = self.create_sql_view(id, draft, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn replace_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        draft: &'a ViewDraft,
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move {
+            // Also after an error: a commit of unknown outcome may have landed.
+            let done = self.replace_sql_view(id, draft, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn alter_view_properties<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+        set: &'a BTreeMap<String, String>,
+        unset: &'a [String],
+        inputs: Option<ScanInputs>,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        Box::pin(async move {
+            let done = self.alter_sql_view(id, set, unset, inputs).await;
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            done
+        })
+    }
+
+    fn rename_view<'a>(
+        &'a self,
+        _caller: &'a CatalogCaller,
+        from: &'a TableIdent,
+        to: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let (from, to) = (from.clone(), to.clone());
+        Box::pin(async move {
+            let renamed = self
+                .blocking(move |c| {
+                    if !storable(&from.namespace) {
+                        return Ok(false);
+                    }
+                    c.file()?
+                        .rename_view((&from.namespace, &from.name), (&to.namespace, &to.name))
+                })
+                .await?;
+            if renamed {
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(renamed)
+        })
+    }
+}
+
 impl CallerCatalog for SqlCatalog {
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        super::iceberg_read::base_ident(id)
+    }
+
+    fn as_sql_views(&self) -> Option<&dyn CallerSqlViews> {
+        Some(self)
+    }
+
+    fn writes_views(&self) -> bool {
+        self.writes
     }
 
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -345,9 +563,9 @@ impl CallerCatalog for SqlCatalog {
 
     fn load_declared<'a>(
         &'a self,
-        _caller: &'a CatalogCaller,
+        caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -355,44 +573,52 @@ impl CallerCatalog for SqlCatalog {
             if form.temporary_only || id.namespace.is_empty() {
                 return Ok(None);
             }
+            // The full name first, then its prefix with a selector (Iceberg's order).
             let (namespace, name) = (id.namespace.clone(), id.name.clone());
-            let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
+            let (found, namespace, name, selector) = if let Some(found) =
+                self.blocking(move |c| c.find(&namespace, &name)).await?
+            {
+                (found, id.namespace.clone(), id.name.clone(), None)
+            } else {
+                let (Some((parent, table)), Some(part)) =
+                    (base_table(&id.namespace), LastPart::parse(&id.name))
+                else {
+                    return Ok(None);
+                };
+                let (namespace, name) = (parent.to_vec(), table.to_owned());
+                let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
+                    return Ok(None);
+                };
+                match part {
+                    LastPart::MetadataTable => {
+                        return Err(metadata_table_refused(
+                            &self.inner.name,
+                            parent,
+                            table,
+                            &id.name,
+                        ));
+                    }
+                    LastPart::Selector(s) => (found, parent.to_vec(), table.to_owned(), Some(s)),
+                }
+            };
+            let Some((meta, spec)) = describe(
+                &self.inner.name,
+                &namespace,
+                &name,
+                &found.metadata,
+                caller.profile,
+                selector,
+                &read,
+            )?
+            else {
                 return Ok(None);
             };
-            let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-            let snapshot = found.metadata.snapshot(&spec)?;
-            let mut columns = Vec::new();
-            let mut column_comments = std::collections::BTreeMap::new();
-            for f in snapshot.schema.fields() {
-                columns.push(TableColumn::new(
-                    f.name(),
-                    f.data_type().clone(),
-                    f.nullable(),
-                ));
-                if let Some(c) = f.metadata().comment() {
-                    column_comments.insert(f.name().to_owned(), c.to_owned());
-                }
-            }
-            let meta = TableMeta {
-                ident: TableIdent {
-                    catalog: self.inner.name.clone(),
-                    namespace: id.namespace.clone(),
-                    name: id.name.clone(),
-                },
-                columns,
-                version: snapshot.snapshot_id.map(TableVersion),
-                kind: TableKind::Table,
-                file_metadata: FileMetadata::None,
-                column_comments,
-            };
             let table = SqlTable {
-                relation: self.inner.relation(&id.namespace, &id.name),
-                namespace: id.namespace.clone(),
-                name: id.name.clone(),
+                relation: self.inner.relation(&namespace, &name),
+                namespace,
+                name,
                 found,
-                spec: snapshot
-                    .snapshot_id
-                    .map_or(VersionSpec::Current, VersionSpec::Id),
+                spec,
                 registrations: Mutex::new(Vec::new()),
             };
             Ok(Some(LoadedDeclared::new(meta, Some(Arc::new(table)))))
@@ -496,6 +722,7 @@ impl DeclaredTable for SqlTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                branch: None,
                 committer: None,
             };
             let (provider, registration) = open_iceberg(

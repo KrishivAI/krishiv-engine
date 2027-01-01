@@ -141,6 +141,8 @@ so a short trigger makes many small files.
 - A restart commits only files that this query wrote into the table's folder or its `write.data.path`. Change
   `write.data.path` while the query is stopped and has nothing left to commit; otherwise the restart fails until the old
   value is back.
+- Only the table's `main` branch is written. `to_table("lake.db.events.branch_b")`, the option `branch`, and
+  `spark.wap.branch` on a table with `write.wap.enabled` are refused.
 - The user needs the right to insert into the table. It is checked at the start and again while the query runs.
 - An Iceberg table whose metadata has no `table-uuid`, which format version 1 allows, is refused. Copy it into
   a new table and write there.

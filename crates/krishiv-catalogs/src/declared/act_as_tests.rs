@@ -313,14 +313,17 @@ fn act_as_keeps_each_users_table_load_apart() {
             .count()
     };
     assert!(
-        block_on(built.load_table(&user("alice"), &t, None, FORM))
+        block_on(built.load_table(&user("alice"), &t, krishiv_plan::TableRead::Current, FORM))
             .unwrap()
             .is_some()
     );
-    assert!(block_on(built.load_table(&user("bob"), &t, None, FORM)).is_err());
+    assert!(
+        block_on(built.load_table(&user("bob"), &t, krishiv_plan::TableRead::Current, FORM))
+            .is_err()
+    );
     assert_eq!(loads_by("bob"), 1, "bob's load asks the catalog for bob");
     assert!(
-        block_on(built.load_table(&user("alice"), &t, None, FORM))
+        block_on(built.load_table(&user("alice"), &t, krishiv_plan::TableRead::Current, FORM))
             .unwrap()
             .is_some()
     );

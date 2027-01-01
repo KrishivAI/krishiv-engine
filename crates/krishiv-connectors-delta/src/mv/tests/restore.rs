@@ -439,3 +439,24 @@ fn a_newer_run_is_found_after_its_token_expired() {
     committed(&env.restore(&by(8, 1), at[0]).unwrap());
     assert_eq!(env.kv(), rows(0..2));
 }
+
+/// An older run wrote after the checkpoint forgot the newer one's token, so the newest token is not
+/// the highest: the run between them must not undo the newer one's rows.
+#[test]
+fn a_newer_run_is_found_below_an_older_runs_later_commit() {
+    let mut env = Env::stream();
+    let at = env.epochs(2);
+    env.write(&by(7, 3), env.head(), &[4, 5]).unwrap();
+    env.checkpoint_without_txns();
+    env.write(&by(5, 4), env.head(), &[6, 7]).unwrap();
+    let head = env.head();
+    let err = env.restore(&by(6, 1), at[0]).unwrap_err();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivSinkWriterFencedLowerToken,
+        "{err}"
+    );
+    assert_eq!(env.head(), head, "nothing is committed");
+    committed(&env.restore(&by(8, 1), at[0]).unwrap());
+    assert_eq!(env.kv(), rows(0..2));
+}

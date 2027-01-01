@@ -10,11 +10,11 @@ use krishiv_common::error::{KrishivError, KrishivPipelineRecordUnreadable};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::super::DatasetName;
 use super::super::record::{DefFp, OwnerIdentity, Sha256, StoredDecision};
 use super::super::run_record::RunRecord;
 use super::super::store::image::PipelineImage;
 use super::super::store::{CarriedDecision, DeployNames, PipelineRow, PipelineState};
+use super::super::{DatasetName, RunWriter};
 
 /// The version of all three documents this build writes.
 const VERSION: u32 = 1;
@@ -100,7 +100,7 @@ struct DefinitionEntry {
 #[serde(deny_unknown_fields)]
 struct UnchangedDeploy {
     deploy_id: Option<String>,
-    request_id: Option<String>,
+    writer: Option<RunWriter>,
     version: u64,
 }
 
@@ -131,6 +131,8 @@ pub(super) struct PipelineRecord {
     removed_at: Vec<VersionEntry>,
     unchanged_deploys: Vec<UnchangedDeploy>,
     dropped_requests: Vec<String>,
+    /// How many ids `dropped_requests` gave up; never less than in an older record.
+    forgotten_requests: u64,
     /// The open runs, and the closed ones that do not fill a file yet.
     pub(super) runs: Vec<NumberedRun>,
     /// The files of the other closed runs.
@@ -205,11 +207,12 @@ impl PipelineRecord {
                 .iter()
                 .map(|(names, version)| UnchangedDeploy {
                     deploy_id: names.deploy_id.clone(),
-                    request_id: names.request_id.clone(),
+                    writer: names.writer.clone(),
                     version: *version,
                 })
                 .collect(),
             dropped_requests: image.dropped_requests.iter().cloned().collect(),
+            forgotten_requests: image.forgotten_requests,
             runs,
             run_files,
         }
@@ -263,12 +266,13 @@ impl PipelineRecord {
                 .map(|entry| {
                     let names = DeployNames {
                         deploy_id: entry.deploy_id,
-                        request_id: entry.request_id,
+                        writer: entry.writer,
                     };
                     (names, entry.version)
                 })
                 .collect(),
             dropped_requests: self.dropped_requests.into(),
+            forgotten_requests: self.forgotten_requests,
         }
     }
 }
