@@ -620,6 +620,120 @@ fn a_batch_is_tagged_with_the_partition_it_came_from() {
     assert_eq!(tagged, [(0, Some(100)), (1, Some(101)), (2, Some(102))]);
 }
 
+/// Gives the secret `left` times, then refuses it as after a `REVOKE`.
+#[derive(Debug)]
+pub(super) struct Revoked {
+    pub(super) left: std::sync::atomic::AtomicUsize,
+}
+
+impl krishiv_io::SecretResolver for Revoked {
+    fn resolve<'a>(
+        &'a self,
+        principal: &'a Principal,
+        scope: &'a str,
+        _: &'a str,
+    ) -> futures::future::BoxFuture<'a, krishiv_io::Result<SecretString>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let given = self
+            .left
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        Box::pin(async move {
+            if given {
+                return Ok(SecretString::new("hunter2-hunter2"));
+            }
+            Err(krishiv_common::error::KrishivInsufficientPermissions {
+                principal: principal.id(),
+                privilege: "USAGE".to_owned(),
+                securable: format!("SECRET {scope}"),
+            }
+            .into())
+        })
+    }
+}
+
+/// A context that asks [`Revoked`] at every check, as if each came a refresh interval later.
+pub(super) fn revoked_after(left: usize) -> IoContext {
+    IoScheduler::new(IoConfig::default())
+        .context()
+        .with_refreshed_secrets(
+            Arc::new(Revoked { left: left.into() }),
+            krishiv_io::SecretRefresh {
+                interval: std::time::Duration::ZERO,
+                max_stale: 0,
+            },
+        )
+        .with_principal(Arc::new(Principal::new("ana", PrincipalKind::User)))
+}
+
+/// A `USAGE` taken away while a scan runs stops it before its next batch leaves the scan, and before
+/// it opens another partition. A table opened without a reference is never asked about.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test drives one source on its own thread"
+)]
+fn a_running_scan_stops_once_its_secret_is_revoked() {
+    use crate::planner::TableProvider as _;
+    use crate::{
+        ExecConfig, OperatorId, QueryContext, QueryId, ScanPushdowns, TaskContext, TokioExecutor,
+        WorkloadClass,
+    };
+
+    let scan = |options: &BTreeMap<String, OptionValue>, left: usize| {
+        let source = super::ConnectorTable::new(
+            "three",
+            krishiv_connector_sdk::Options::new(),
+            Arc::new(Three),
+        )
+        .with_secrets(options, &revoked_after(left))
+        .scan()
+        .unwrap()
+        .build(ScanPushdowns::default())
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let query = QueryContext::new(
+                QueryId(8),
+                WorkloadClass::Interactive,
+                ExecConfig::default(),
+                krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default()),
+            );
+            let ctx = TaskContext::new(
+                query,
+                TokioExecutor::deterministic(1).unwrap(),
+                krishiv_memory::SpillOwner::new(),
+                OperatorId(1),
+                "scan",
+            );
+            let global = source.global_state(&ctx).unwrap();
+            let mut local = source.local_state(&ctx, &global).unwrap();
+            let mut batches = 0;
+            loop {
+                match source.get_data(&mut local, &global).await {
+                    Ok(Some(_)) => batches += 1,
+                    Ok(None) => return (batches, None),
+                    Err(e) => return (batches, Some(e)),
+                }
+            }
+        })
+    };
+    // Two checks a partition: one before it is opened and one after its only batch.
+    for (left, batches) in [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2)] {
+        let (got, e) = scan(&with_secret("token", "key"), left);
+        let e = e.expect("the scan is refused");
+        assert_eq!(got, batches, "{left}");
+        assert_eq!(e.sql_state(), Some("42501"), "{left}: {e}");
+    }
+    let (got, e) = scan(&with_secret("token", "key"), 100);
+    assert!(got == 3 && e.is_none(), "{got} {e:?}");
+    let (got, e) = scan(&opts(&[("token", "plain")]), 0);
+    assert!(got == 3 && e.is_none(), "{got} {e:?}");
+}
+
 #[test]
 fn a_copy_holds_the_same_connectors_and_then_goes_its_own_way() {
     let r = registry();

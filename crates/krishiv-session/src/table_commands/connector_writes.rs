@@ -83,7 +83,9 @@ impl Session {
             .open(&OpenRequest::analyze(request_options, paths, None))
             .await
             .map_err(|e| krishiv_error(format, &opts, &e))?;
-        let provider = Arc::new(ConnectorTable::new(format, opts, table));
+        let provider = Arc::new(
+            ConnectorTable::new(format, opts, table).with_secrets(options, &analysis.env.io),
+        );
         let quoted = format!("`{format}`");
         provider.check(&mode, &quoted)?;
 

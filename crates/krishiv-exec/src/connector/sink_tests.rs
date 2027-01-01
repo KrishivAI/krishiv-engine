@@ -276,7 +276,7 @@ fn run_at(
     fail_at: &'static str,
     write_id: Option<&str>,
 ) -> (Arc<Log>, crate::Result<()>, Option<String>) {
-    let (log, out, _executor) = run_keeping_executor(fail_write, fail_at, write_id);
+    let (log, out, _executor) = run_keeping_executor(fail_write, fail_at, write_id, None);
     let class = out.as_ref().err().map(|e| format!("{:?}", e.error_class()));
     (log, out, class)
 }
@@ -291,6 +291,7 @@ fn run_keeping_executor(
     fail_write: bool,
     fail_at: &'static str,
     write_id: Option<&str>,
+    secret_checks: Option<usize>,
 ) -> (
     Arc<Log>,
     crate::Result<()>,
@@ -307,6 +308,14 @@ fn run_keeping_executor(
             table: schema(),
         }),
     );
+    let provider = match secret_checks {
+        Some(n) => {
+            let token = krishiv_common::secret::OptionValue::reference("scope", "key");
+            let options = [("token".to_owned(), token)].into();
+            provider.with_secrets(&options, &super::tests::revoked_after(n))
+        }
+        None => provider,
+    };
     let mut request = WriteRequest::new(WriteMode::Append, "`t`", schema());
     request.write_id = write_id.map(str::to_owned);
     let sink = provider.writer(&request).unwrap();
@@ -417,6 +426,24 @@ fn a_failed_task_aborts_the_job_and_never_commits() {
     // The driver of the failed task ends before `combine`, so `finalize` never runs: the job is
     // still aborted, once.
     assert_eq!(log.count("abort w-2"), 1);
+}
+
+/// A `USAGE` taken away while a write runs: the job is aborted once and never committed, also when
+/// every row was written before.
+#[test]
+fn a_write_never_commits_once_its_secret_is_revoked() {
+    // One check for each of the four batches and one before the commit.
+    for left in 0..5 {
+        let (log, out, _executor) = run_keeping_executor(false, "", Some("w-r"), Some(left));
+        let e = out.expect_err("the write is refused");
+        assert_eq!(e.sql_state(), Some("42501"), "{left}: {e}");
+        assert_eq!(log.count("commit"), 0, "{left}");
+        assert_eq!(log.count("abort w-r"), 1, "{left}");
+    }
+    let (log, out, _executor) = run_keeping_executor(false, "", Some("w-r"), Some(5));
+    out.unwrap();
+    assert_eq!(log.count("commit w-r"), 1);
+    assert_eq!(log.rows.load(Ordering::Relaxed), 12);
 }
 
 #[test]
@@ -668,7 +695,7 @@ fn a_failed_write_returns_only_after_the_job_abort() {
     reason = "a test drives the executor's runtime on its own thread"
 )]
 fn a_cancel_during_the_job_abort_undoes_no_task() {
-    let (log, out, (rt, _executor)) = run_keeping_executor(false, "dies", Some("w-10"));
+    let (log, out, (rt, _executor)) = run_keeping_executor(false, "dies", Some("w-10"), None);
     assert!(out.is_err());
     rt.block_on(async {
         for _ in 0..300 {

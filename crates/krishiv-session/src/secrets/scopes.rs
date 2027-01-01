@@ -275,7 +275,11 @@ fn check_between(decls: &BTreeMap<String, ScopeDecl>) -> Result<(), KrishivError
                     ProviderDecl::Directory { root: b, layout: y },
                 ) => {
                     let theirs = read_from(b, *y);
-                    read_from(a, *x).iter().any(|dir| theirs.contains(dir))
+                    // One inside the other counts too: a link in the outer one may lead into the
+                    // inner one.
+                    read_from(a, *x)
+                        .iter()
+                        .any(|dir| theirs.iter().any(|their| overlap(dir, their)))
                 }
                 (
                     ProviderDecl::Plugin {
@@ -338,7 +342,7 @@ pub(super) fn check_against(
         ]
         .contains(&key.as_str())
         {
-            files.push((key, value.into()));
+            files.push((key, crate::auth::tls_config::path_text(value).into()));
         }
     }
     for (name, decl) in decls {

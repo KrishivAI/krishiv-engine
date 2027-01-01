@@ -95,8 +95,8 @@ Every use needs `USAGE` on the scope, whoever wrote the query:
 
 A server with secret scopes does not start without authentication.
 
-The engine asks again each time it reads the value, so taking `USAGE` away also stops a running query, at its next
-refresh.
+The engine asks again while a query runs, so taking `USAGE` away, or removing the secret, also stops a running query at
+its next refresh: a connector's read or write checks this at each batch.
 
 In every session, `${env:..}` and `${system:..}` of a variable under an `env` scope's prefix stay as written: only
 `secret()`, which asks for `USAGE`, reads it.
@@ -115,7 +115,7 @@ The environment of a process does not change, so a value of the `env` provider n
 ## What is refused at startup
 
 - Two scopes that would read the same values: `env` prefixes where one starts with the other (on Windows in any
-  case), or one directory twice.
+  case), one directory twice, or one directory inside another.
 - A scope that would give out a secret of the server itself, such as a variable named by `env:` or a file named by
   `file:` in another setting, or the TLS certificate or key.
 - A `file` or `kubernetes` scope whose directory lies in a directory of `krishiv.io.local.allowedRoots`, or holds one

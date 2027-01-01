@@ -72,7 +72,10 @@ impl QueryCatalog {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((
                     source.clone(),
-                    Arc::new(ConnectorTable::new(name.clone(), opts, table)),
+                    Arc::new(
+                        ConnectorTable::new(name.clone(), opts, table)
+                            .with_secrets(options, &self.scans.io),
+                    ),
                 ));
         }
         Ok(())

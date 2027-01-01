@@ -11,6 +11,7 @@ use futures::executor::block_on;
 use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::{OptionValue, SecretString};
+use krishiv_connector_sdk as sdk;
 use krishiv_io::SecretResolver;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, PrincipalKind, Privilege,
@@ -316,6 +317,34 @@ fn overlapping_scopes_are_refused() {
             &[],
         );
         assert!(linked.contains("the same values"), "{linked}");
+        // A link in the outer directory may lead into the inner one, whichever scope comes first.
+        std::fs::create_dir(real.join("inner")).unwrap();
+        for (a, b) in [("real", "real/inner"), ("link/inner", "real")] {
+            let nested = refusal(
+                &[
+                    ("krishiv.secrets.a.provider", "file"),
+                    ("krishiv.secrets.a.path", &format!("{path}/{a}")),
+                    ("krishiv.secrets.b.provider", "file"),
+                    ("krishiv.secrets.b.path", &format!("{path}/{b}")),
+                ],
+                &[],
+            );
+            assert!(nested.contains("the same values"), "{a} {b}: {nested}");
+        }
+        // Side by side is fine, a shared beginning of the name included.
+        std::fs::create_dir(dir.path().join("real2")).unwrap();
+        SecretScopes::build(
+            &pairs(&[
+                ("krishiv.secrets.a.provider", "file"),
+                ("krishiv.secrets.a.path", &format!("{path}/real")),
+                ("krishiv.secrets.b.provider", "file"),
+                ("krishiv.secrets.b.path", &format!("{path}/real2")),
+            ]),
+            &Config::new(),
+            &[],
+            &[],
+        )
+        .unwrap();
         // The directory behind a kubelet mount's `..data` holds the mount's own values.
         let mount = dir.path().join("mount");
         std::fs::create_dir_all(mount.join("..v1")).unwrap();
@@ -355,6 +384,22 @@ fn a_scope_over_a_server_secret_is_refused() {
         &[("krishiv.auth.tokens.a.secret", &format!("file:{root}/tok"))],
     );
     assert!(text.contains("would give out the secret of"), "{text}");
+    // The TLS files, in each form the listener takes.
+    for key in [
+        crate::auth::tls_config::CERT_KEY,
+        crate::auth::tls_config::KEY_KEY,
+    ] {
+        for form in ["{}", "file:{}", " {} ", "file: {}"] {
+            let text = refusal(
+                &[
+                    ("krishiv.secrets.prod.provider", "file"),
+                    ("krishiv.secrets.prod.path", root),
+                ],
+                &[(key, &form.replace("{}", &format!("{root}/tok")))],
+            );
+            assert!(text.contains(key), "{form}: {text}");
+        }
+    }
     // Another prefix is fine.
     SecretScopes::build(
         &pairs(&env),
@@ -688,6 +733,114 @@ async fn a_revoke_stops_a_running_query_at_its_next_refresh() {
     tokio::time::advance(std::time::Duration::from_secs(301)).await;
     let e = read().await.unwrap_err();
     assert_eq!(e.sql_state(), Some("42501"), "{e}");
+}
+
+/// A connector whose read gives a row every half second and never ends.
+struct Ticks;
+
+#[derive(Debug)]
+struct TicksTable;
+
+impl sdk::Connector for Ticks {
+    fn name(&self) -> std::borrow::Cow<'_, str> {
+        "ticks".into()
+    }
+    fn version(&self) -> sdk::ConnectorVersion {
+        sdk::ConnectorVersion::new(0, 1)
+    }
+    fn open<'a>(
+        &'a self,
+        req: &'a sdk::OpenRequest,
+    ) -> sdk::BoxFuture<'a, Result<Arc<dyn sdk::Table>, sdk::ConnectorError>> {
+        Box::pin(async move {
+            assert!(req.options.secret("token").is_some());
+            Ok(Arc::new(TicksTable) as Arc<dyn sdk::Table>)
+        })
+    }
+}
+
+impl sdk::Table for TicksTable {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        let id = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+        Arc::new(arrow_schema::Schema::new(vec![id]))
+    }
+    fn plan_scan<'a>(
+        &'a self,
+        _: &'a sdk::ScanRequest,
+        _: sdk::PlanContext,
+    ) -> sdk::BoxFuture<'a, Result<sdk::ScanPlan, sdk::ConnectorError>> {
+        let parts = vec![sdk::Partition::new(Vec::new())];
+        Box::pin(async move { Ok(sdk::ScanPlan::new(parts, true)) })
+    }
+    fn read<'a>(
+        &'a self,
+        _: sdk::ReadTask<'a>,
+        _: sdk::ReadContext,
+    ) -> sdk::BoxFuture<
+        'a,
+        Result<
+            sdk::BoxStream<'static, Result<arrow_array::RecordBatch, sdk::ConnectorError>>,
+            sdk::ConnectorError,
+        >,
+    > {
+        let schema = sdk::Table::schema(self);
+        Box::pin(async move {
+            let ticks = futures::stream::unfold(0_i64, move |i| {
+                let schema = Arc::clone(&schema);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let ids = Arc::new(arrow_array::Int64Array::from(vec![i]));
+                    let batch = arrow_array::RecordBatch::try_new(schema, vec![ids])
+                        .map_err(|e| sdk::ConnectorError::io(e.to_string()));
+                    Some((batch, i + 1))
+                }
+            });
+            Ok(Box::pin(ticks) as sdk::BoxStream<'static, _>)
+        })
+    }
+}
+
+/// A query reading from a connector that was opened with a secret ends with 42501 after a `REVOKE`:
+/// in real time, over the shortest refresh interval there is (10 s).
+#[test]
+fn a_revoke_stops_a_running_connector_read() {
+    let gate = Gate::new(true);
+    let s = Session::builder()
+        .runtime(
+            EngineRuntime::builder()
+                .secret_provider(Arc::new(Vault::with("db", "one")))
+                .config(VAULT.0, VAULT.1)
+                .config("krishiv.secrets.refreshInterval", "10s")
+                .build()
+                .unwrap(),
+        )
+        .access_policy(Arc::clone(&gate) as Arc<dyn AccessPolicy>)
+        .build()
+        .unwrap();
+    s.with_connector(Ticks).unwrap();
+    s.conf()
+        .set("krishiv.experimental.connectorSdk", "true")
+        .unwrap();
+    let df = s
+        .read()
+        .format("ticks")
+        .option_secret("token", "prod", "db")
+        .load(Vec::<String>::new());
+    let revoke = std::thread::spawn({
+        let gate = Arc::clone(&gate);
+        move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            gate.open.store(false, Ordering::SeqCst);
+        }
+    });
+    let started = std::time::Instant::now();
+    let e = block_on(df.count()).unwrap_err();
+    revoke.join().unwrap();
+    assert_eq!(e.sql_state(), Some("42501"), "{e}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(5),
+        "the open was refused, not the running read"
+    );
 }
 
 /// The keys are static in every session of a built runtime, the embedded engine's included.

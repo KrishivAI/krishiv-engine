@@ -329,13 +329,12 @@ async fn begin(
 
 impl WriterTask {
     async fn run(mut self) {
-        let fail = |this: &Self, e: &ConnectorError| {
-            let e = this.shared.error(e);
+        let fail = |this: &Self, e: KrishivError| {
             *this.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e.clone());
             e
         };
         if let Err(e) = begin(&self.shared, &self.request, &self.cx, &self.job.began).await {
-            let e = fail(&self, &e);
+            let e = fail(&self, self.shared.error(&e));
             self.batches.close();
             drop(self.done.send(Err(e)));
             return;
@@ -352,7 +351,7 @@ impl WriterTask {
         {
             Ok(w) => w,
             Err(e) => {
-                let e = fail(&self, &e);
+                let e = fail(&self, self.shared.error(&e));
                 self.batches.close();
                 // The driver may end before `combine`, and then `finalize` never runs.
                 self.job.abort_once(&self.shared, id, Vec::new()).await;
@@ -361,10 +360,14 @@ impl WriterTask {
             }
         };
         while let Some((b, charged)) = self.batches.recv().await {
-            let written = writer.write(b).await;
+            // The batch may have been long in coming: may the query still use the table's secrets?
+            let written = match self.shared.check_secrets().await {
+                Ok(()) => writer.write(b).await.map_err(|e| self.shared.error(&e)),
+                Err(e) => Err(e),
+            };
             drop(charged);
             if let Err(e) = written {
-                let e = fail(&self, &e);
+                let e = fail(&self, e);
                 self.batches.close();
                 if let Err(abort) = writer.abort().await {
                     warn(
@@ -393,7 +396,7 @@ impl WriterTask {
         let message = match writer.finish().await {
             Ok(m) => m,
             Err(e) => {
-                let e = fail(&self, &e);
+                let e = fail(&self, self.shared.error(&e));
                 self.job.abort_once(&self.shared, id, Vec::new()).await;
                 drop(self.done.send(Err(e)));
                 return;
@@ -575,6 +578,10 @@ impl Sink for ConnectorSink {
                         });
                     }
                 }
+            }
+            // Nothing is committed with a secret the query may no longer use.
+            if first_error.is_none() {
+                first_error = self.shared.check_secrets().await.err();
             }
             // No driver wrote: the job still begins and commits (an empty overwrite truncates).
             if first_error.is_none()

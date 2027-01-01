@@ -507,6 +507,7 @@ impl ConnectorResolver for ConnectorSchemas {
 
 mod pushdown;
 mod scan;
+mod secret_use;
 mod sink;
 pub use scan::ConnectorTable;
 
