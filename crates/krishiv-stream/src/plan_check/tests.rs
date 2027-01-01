@@ -437,6 +437,7 @@ fn an_aggregate_whose_key_is_laid_out_in_another_way_is_refused() {
                 ("agg.k1", "wagg0.k1"),
                 ("wagg0.k1", "agg.k1"),
                 ("wagg0.k1", "wagg1.k1"),
+                ("wagg0.k1", "wagg0e0.k1"),
             ] {
                 let error = check(save, stored, plan).unwrap_err();
                 assert_eq!(error.error_class(), NOT_MATCH, "{stored} to {plan}");

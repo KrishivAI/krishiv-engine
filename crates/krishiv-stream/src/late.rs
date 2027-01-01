@@ -76,6 +76,15 @@ pub struct LateSplit {
     pub late: Option<Batch>,
 }
 
+impl LateSplit {
+    fn none_late(batch: &Batch) -> Self {
+        Self {
+            kept: batch.clone(),
+            late: None,
+        }
+    }
+}
+
 /// As [`late_filter`], and also returns the late rows, for the side output
 /// (`krishiv.stream.lateRows=side_output`, [`crate::late_rows`]).
 ///
@@ -87,11 +96,33 @@ pub fn late_split(
     column: EventTimeColumn,
 ) -> Result<LateSplit, KrishivError> {
     let Some(keep) = late_mask(batch, view, column)? else {
-        return Ok(LateSplit {
-            kept: batch.clone(),
-            late: None,
-        });
+        return Ok(LateSplit::none_late(batch));
     };
+    split_by(batch, keep)
+}
+
+/// As [`late_split`], and asks `room` before it copies a row; `None` when that refuses. Without late rows nothing is
+/// copied or asked.
+///
+/// # Errors
+/// As [`late_filter`].
+pub(crate) fn late_split_within(
+    batch: &Batch,
+    view: WatermarkView,
+    column: EventTimeColumn,
+    room: impl FnOnce() -> bool,
+) -> Result<Option<LateSplit>, KrishivError> {
+    let Some(keep) = late_mask(batch, view, column)? else {
+        return Ok(Some(LateSplit::none_late(batch)));
+    };
+    if !room() {
+        return Ok(None);
+    }
+    split_by(batch, keep).map(Some)
+}
+
+/// The rows of `batch` in `keep`, and the others as the late ones.
+fn split_by(batch: &Batch, keep: BooleanBuffer) -> Result<LateSplit, KrishivError> {
     let late = batch.filter(&BooleanArray::new(!&keep, None))?;
     let kept = batch.filter(&BooleanArray::new(keep, None))?;
     Ok(LateSplit {

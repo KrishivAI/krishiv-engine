@@ -51,7 +51,7 @@ use crate::context::StreamTaskContext;
 use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::{Overlay, Span};
-use crate::late::{EventTimeColumn, LateSplit, late_split};
+use crate::late::{EventTimeColumn, LateSplit, late_split_within};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
@@ -76,6 +76,9 @@ const STEP_BYTES: usize = 1 << 20;
 
 /// What a touched group's key costs in the set of touched groups; its bytes are the overlay's.
 const TOUCHED_BYTES: usize = 64;
+
+/// The place of `end` in the struct of a window.
+const WINDOW_END: usize = 1;
 
 /// What a barrier emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +149,9 @@ struct Task {
     split: Option<(Batch, LateRows)>,
     /// The bytes of `split`.
     split_bytes: usize,
+    /// The bytes the pool refused for a `split` not made yet, else 0: `process` asks for them and takes no row, and the
+    /// next prefetch makes it.
+    unsplit_bytes: usize,
     /// The groups the epoch touched; their state rows are in `overlay`, which only a checkpoint empties.
     touched: BTreeSet<Bytes>,
     /// What is late and what is closed, as the epoch or the last watermark said.
@@ -254,16 +260,29 @@ impl Task {
 /// declares for it, since a restart finds the snapshots by the declared name.
 ///
 /// A key that starts with an event time has a name of its own, which holds the time's place among the grouping keys
-/// (`wagg0` for the first): its bytes are laid out differently. A restart with another layout is refused by the name
+/// (`wagg0` for the first): its bytes are laid out differently. A user's struct may have its `end` elsewhere than
+/// second, where a window has it: the name then holds that place too (`wagg0e0`), since the schema check of a restart
+/// does not look at the names of a key's fields. A restart with another layout is refused by the name
 /// ([`crate::plan_check`]).
 pub(crate) fn aggregate_state_name(
     encoder: &NormKeyEncoder,
+    key_types: &[DataType],
     time: Option<StreamAggregateTime>,
 ) -> String {
-    match time {
-        Some(time) => encoder.state_name(&format!("wagg{}", time.key)),
-        None => encoder.state_name("agg"),
-    }
+    let Some(time) = time else {
+        return encoder.state_name("agg");
+    };
+    let end = match key_types.get(time.key) {
+        // The first one of the name, as `times_of` reads it.
+        Some(DataType::Struct(window)) if time.window => {
+            (window.fields().iter()).position(|field| field.name() == "end")
+        }
+        _ => None,
+    };
+    encoder.state_name(&match end {
+        Some(end) if end != WINDOW_END => format!("wagg{}e{end}", time.key),
+        _ => format!("wagg{}", time.key),
+    })
 }
 
 impl StreamAggregate {
@@ -310,7 +329,7 @@ impl StreamAggregate {
     }
 
     fn state_name(&self) -> String {
-        aggregate_state_name(&self.encoder, self.spec.time)
+        aggregate_state_name(&self.encoder, &self.spec.key_types, self.spec.time)
     }
 
     /// The event time whose watermark drops rows and evicts groups; `None` in complete mode, which keeps them all.
@@ -318,11 +337,14 @@ impl StreamAggregate {
         (self.spec.time).filter(|_| self.spec.output != StreamAggregateOutput::Complete)
     }
 
-    /// `batch` without its late rows, and those; `None` when nothing is late.
-    fn split_late(&self, batch: &Batch, view: WatermarkView) -> Result<Option<(Batch, LateRows)>> {
+    /// Sets `task.split` for `batch`, whose first slice is next. Both parts are copies, so their memory is taken first;
+    /// `false` when the pool refuses it, with the bytes in `task.unsplit_bytes`.
+    fn split_late(&self, batch: &Batch, task: &mut Task) -> Result<bool> {
+        (task.split, task.split_bytes, task.unsplit_bytes) = (None, 0, 0);
         let Some(time) = self.evicts() else {
-            return Ok(None);
+            return Ok(true);
         };
+        let view = task.watermark;
         let column = (self.spec.aggregate.group_by.get(time.key))
             .ok_or_else(|| internal("the event time of a stream aggregate is no grouping key"))?;
         let column = if time.window {
@@ -330,16 +352,26 @@ impl StreamAggregate {
         } else {
             EventTimeColumn::Timestamp(*column)
         };
-        let LateSplit { kept, late } = late_split(batch, view, column)?;
-        Ok(late.map(|late| {
+        let bytes = copied_bytes(batch);
+        let missing = bytes.saturating_sub(task.pinned.size());
+        let split = late_split_within(batch, view, column, || {
+            task.pinned.try_grow(missing).is_ok()
+        })?;
+        let Some(LateSplit { kept, late }) = split else {
+            task.unsplit_bytes = bytes;
+            return Ok(false);
+        };
+        if let Some(late) = late {
+            task.split_bytes = batch_bytes(&kept) + batch_bytes(&late);
             let rows = LateRows {
                 operator: self.spec.operator.0,
                 rows: late.num_rows() as u64,
                 batch: Some(late),
                 watermark_us: view.for_late_events_us,
             };
-            (kept, rows)
-        }))
+            task.split = Some((kept, rows));
+        }
+        Ok(true)
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
@@ -371,6 +403,7 @@ impl StreamAggregate {
             resume: 0,
             split: None,
             split_bytes: 0,
+            unsplit_bytes: 0,
             touched: BTreeSet::new(),
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
@@ -448,12 +481,9 @@ impl StreamAggregate {
             )));
         }
         let arrived = batch.num_rows();
-        if task.resume == 0 {
-            task.split = self.split_late(batch, task.watermark)?;
-            task.split_bytes = task.split.as_ref().map_or(0, |(kept, late)| {
-                let late = late.batch.as_ref().map_or(0, batch_bytes);
-                batch_bytes(kept) + late
-            });
+        if task.resume == 0 && !self.split_late(batch, task)? {
+            // `process` gets the memory, then the driver comes back here with the same batch.
+            return Ok(PrefetchStep::More);
         }
         let kept = task.split.as_ref().map(|(kept, _)| kept.clone());
         let batch = kept.as_ref().unwrap_or(batch);
@@ -501,8 +531,9 @@ impl StreamAggregate {
         }
         // What was found is kept on a refusal: the driver holds the reservation `budget` came from until the slice is
         // processed, and does not read it again. `process` refuses until these bytes are charged as well.
-        task.pinned.shrink(task.pinned.size());
-        let _refused = task.pinned.try_grow(bytes + task.split_bytes);
+        let (held, wanted) = (task.pinned.size(), bytes + task.split_bytes);
+        task.pinned.shrink(held.saturating_sub(wanted));
+        let _refused = task.pinned.try_grow(wanted.saturating_sub(held));
         task.cursor = Some(Cursor {
             num_rows: arrived,
             start,
@@ -519,6 +550,15 @@ impl StreamAggregate {
 
     /// Folds the prefetched `batch` into the state rows of its groups.
     fn fold(&self, batch: &Batch, task: &mut Task) -> Result<OperatorOutput> {
+        if task.unsplit_bytes > 0 {
+            let missing = task.unsplit_bytes.saturating_sub(task.pinned.size());
+            if task.pinned.try_grow(missing).is_err() {
+                return Ok(OperatorOutput::NeedMemory { bytes: missing });
+            }
+            // Held for the split the next prefetch makes.
+            task.unsplit_bytes = 0;
+            return Ok(OperatorOutput::NeedMoreInput(None));
+        }
         let cursor = (task.cursor.as_ref())
             .filter(|cursor| cursor.num_rows == batch.num_rows())
             .ok_or_else(|| internal("a batch of a stream aggregate was not prefetched"))?;
@@ -987,6 +1027,16 @@ async fn read(
 /// The memory the columns of `batch` hold.
 fn batch_bytes(batch: &Batch) -> usize {
     batch.data().get_array_memory_size()
+}
+
+/// The memory a copy of the rows of `batch` takes, which may be a slice of larger buffers.
+fn copied_bytes(batch: &Batch) -> usize {
+    (batch.data().columns().iter())
+        .map(|column| {
+            (column.to_data().get_slice_memory_size())
+                .unwrap_or_else(|_| column.get_array_memory_size())
+        })
+        .sum()
 }
 
 fn task_of(local: &mut LocalState) -> Result<&mut Task> {
