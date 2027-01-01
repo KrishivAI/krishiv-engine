@@ -92,20 +92,22 @@ enum Conv {
     /// table column over a file's `(9)`): each value floored to a multiple of
     /// this many nanoseconds, as Spark 4.3 cuts the digits past the precision.
     FloorNanos(i64),
-    /// Per table child: its position in the decoded file struct and its
-    /// conversion, or `None` (missing: null).
-    Struct(Vec<Option<(usize, Conv)>>),
+    /// Per table child: its position in the decoded file struct and its conversion.
+    Struct(Vec<Plan>),
     /// Element conversion.
     List(Box<Conv>),
     /// Key and value conversions.
     Map(Box<Conv>, Box<Conv>),
 }
 
-/// One output column.
+/// One output column, or one member of a struct.
 #[derive(Debug, Clone)]
 enum Plan {
     /// Missing in the file: every row is the column's default ([`missing`]).
     Missing,
+    /// In the file with a type that cannot be read, and rescued: every row is NULL. The default is
+    /// only for a file without the column.
+    Null,
     /// The rescued column, made of what the other columns cannot take.
     Rescued,
     /// Position in the decoded batch and conversion.
@@ -115,7 +117,8 @@ enum Plan {
 /// Resolution rules of the mapper.
 #[derive(Debug)]
 struct Resolver {
-    /// Whether the Parquet type rules apply ([`PARQUET_RULES_KEY`]).
+    /// Whether the Parquet type rules apply ([`PARQUET_RULES_KEY`]). Never in a read that rescues:
+    /// they read the stored value as another type, which can change it (a decimal as its digits).
     parquet: bool,
     table: SchemaRef,
     file: SchemaRef,
@@ -259,7 +262,7 @@ impl SchemaMapper {
         let resolver = Arc::new(Resolver {
             table: Arc::clone(&req.table_schema),
             file: typed,
-            parquet,
+            parquet: parquet && rescued.is_none(),
             mapping: req.mapping.clone(),
             path: path.to_owned(),
             positional: matches!(without_ids, Some(WithoutFieldIds::Position)),
@@ -293,7 +296,7 @@ impl SchemaMapper {
                 resolver.resolve(tf, ff, &[tf.name().clone()], prune)?
             };
             let Some((conv, subs)) = resolved else {
-                columns.push(Plan::Missing);
+                columns.push(resolver.unread());
                 continue;
             };
             let pos = file_order
@@ -499,6 +502,7 @@ impl SchemaMapper {
         for (plan, field) in self.columns.iter().zip(self.output.fields()) {
             out.push(match plan {
                 Plan::Missing => missing(field, rows)?,
+                Plan::Null => new_null_array(field.data_type(), rows),
                 Plan::Rescued => match &self.rescue {
                     Some(rescue) => rescue.column(batch, field.data_type())?,
                     None => new_null_array(field.data_type(), rows),
@@ -531,7 +535,7 @@ fn pass_through(conv: &mut Conv, table: &DataType, rest: &[String]) {
     };
     if let (Conv::Struct(children), DataType::Struct(fields)) = (conv, table)
         && let Some(i) = fields.iter().position(|f| f.name() == name)
-        && let Some(Some((_, c))) = children.get_mut(i)
+        && let Some(Plan::Take(_, c)) = children.get_mut(i)
     {
         pass_through(c, fields[i].data_type(), rest);
     }
@@ -885,14 +889,15 @@ impl Resolver {
                     let mut child_at = at.to_vec();
                     child_at.push(child.name().clone());
                     let pick = match self.find(fc, child, false)? {
-                        None => None,
+                        None => Err(Plan::Missing),
                         Some(j) => self
                             .resolve(child, &fc[j], &child_at, prune)?
-                            .map(|(c, subs)| (j, c, subs)),
+                            .map(|(c, subs)| (j, c, subs))
+                            .ok_or_else(|| self.unread()),
                     };
                     picks.push(pick);
                 }
-                if prune && picks.iter().all(Option::is_none) {
+                if prune && picks.iter().all(Result::is_err) {
                     // None of the requested fields is stored, but the struct
                     // is: Spark returns it with null fields, null only where
                     // the stored struct is null. Its first field is read for
@@ -900,7 +905,7 @@ impl Resolver {
                     let Some(first) = fc.first() else {
                         return Ok(None);
                     };
-                    let convs = vec![None; picks.len()];
+                    let convs = picks.into_iter().filter_map(Result::err).collect();
                     return Ok(Some((
                         Conv::Struct(convs),
                         vec![vec![first.name().clone()]],
@@ -913,21 +918,24 @@ impl Resolver {
                 let convs = picks
                     .into_iter()
                     .map(|p| {
-                        p.map(|(j, conv, child_subs)| {
-                            if prune {
-                                for s in child_subs {
-                                    let mut path = vec![fc[j].name().clone()];
-                                    path.extend(s);
-                                    subs.push(path);
+                        p.map_or_else(
+                            |plan| plan,
+                            |(j, conv, child_subs)| {
+                                if prune {
+                                    for s in child_subs {
+                                        let mut path = vec![fc[j].name().clone()];
+                                        path.extend(s);
+                                        subs.push(path);
+                                    }
                                 }
-                            }
-                            let pos = if prune {
-                                needed.iter().position(|n| *n == j).unwrap_or(j)
-                            } else {
-                                j
-                            };
-                            (pos, conv)
-                        })
+                                let pos = if prune {
+                                    needed.iter().position(|n| *n == j).unwrap_or(j)
+                                } else {
+                                    j
+                                };
+                                Plan::Take(pos, conv)
+                            },
+                        )
                     })
                     .collect();
                 Ok(Some((
@@ -998,6 +1006,15 @@ impl Resolver {
             return Ok(None);
         }
         Err(self.mismatch(at, t, f))
+    }
+
+    /// What a file field that [`Self::resolve`] reads nothing of reads as.
+    fn unread(&self) -> Plan {
+        if self.rescued.is_some() {
+            Plan::Null
+        } else {
+            Plan::Missing
+        }
     }
 
     fn is_rescued(&self, name: &str) -> bool {
@@ -1300,8 +1317,10 @@ fn convert(array: &ArrayRef, conv: &Conv, target: &DataType) -> Result<ArrayRef>
             let mut out = Vec::with_capacity(fields.len());
             for (field, child) in fields.iter().zip(children) {
                 out.push(match child {
-                    None => missing(field, sa.len())?,
-                    Some((pos, c)) => convert(sa.column(*pos), c, field.data_type())?,
+                    Plan::Missing => missing(field, sa.len())?,
+                    Plan::Null => new_null_array(field.data_type(), sa.len()),
+                    Plan::Rescued => return Err(internal("a rescued column inside a struct")),
+                    Plan::Take(pos, c) => convert(sa.column(*pos), c, field.data_type())?,
                 });
             }
             let s = StructArray::try_new_with_length(
@@ -1405,7 +1424,7 @@ fn same_conv(dt: &DataType) -> Conv {
         DataType::Struct(fs) => Conv::Struct(
             fs.iter()
                 .enumerate()
-                .map(|(i, f)| Some((i, same_conv(f.data_type()))))
+                .map(|(i, f)| Plan::Take(i, same_conv(f.data_type())))
                 .collect(),
         ),
         DataType::List(f) | DataType::LargeList(f) => {

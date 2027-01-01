@@ -8,7 +8,11 @@
 //!   so is one whose type cannot be read as the table's type. The value read
 //!   is then NULL instead of an error.
 //! - An integer read into a narrower one counts as a mismatch: a plain read
-//!   wraps such values, which would lose data without a trace.
+//!   wraps such values, which would lose data without a trace. For the same
+//!   reason a Parquet file's values are never read as another type's (a decimal
+//!   as its digits, a date as its day number), which a plain read does.
+//! - A mismatched column is NULL even when the table has an initial default
+//!   for files without the column.
 //! - A struct keeps the members that fit and rescues the others as a nested
 //!   object. A list or map with anything to rescue in it is rescued whole,
 //!   because a part of it could not be placed again.

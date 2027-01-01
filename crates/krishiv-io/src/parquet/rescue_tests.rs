@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use arrow_array::builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder};
 use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
 use arrow_array::{
-    Array, ArrayRef, BinaryViewArray, Int32Array, Int64Array, RecordBatch, StringArray, StructArray,
+    Array, ArrayRef, BinaryViewArray, Date32Array, Decimal128Array, Int32Array, Int64Array,
+    RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
@@ -132,6 +134,103 @@ fn an_integer_that_would_be_narrowed_is_rescued() {
         got(&env, &file, &ScanRequest::all(table(vec![short]))),
         [["-", r#"{"a":1}"#], ["-", r#"{"a":70000}"#]]
     );
+}
+
+/// A plain read takes the stored number of these as the table's type, which changes the value.
+#[test]
+fn a_value_stored_as_a_number_is_rescued_and_not_read_as_that_number() {
+    use DataType as D;
+    let env = Env::new();
+    let decimal = |p, s, v| -> ArrayRef {
+        let a = Decimal128Array::from(vec![v]);
+        Arc::new(a.with_precision_and_scale(p, s).unwrap())
+    };
+    let day = || -> ArrayRef { Arc::new(Date32Array::from(vec![300])) };
+    let micros: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![1_000_000]));
+    let cases = [
+        (
+            decimal(5, 0, 300),
+            vec![D::Int8, D::Int16, D::Int32, D::Float64, D::Date32],
+            "300",
+        ),
+        (decimal(9, 2, 1234), vec![D::Int32, D::Int64], "12.34"),
+        (decimal(18, 2, 1234), vec![D::Int64], "12.34"),
+        (decimal(30, 2, 1234), vec![D::BinaryView], "12.34"),
+        (
+            day(),
+            vec![D::Int8, D::Int32, D::Int64, D::Float64],
+            "\"1970-10-28\"",
+        ),
+        (micros, vec![D::Int64], "\"1970-01-01T00:00:01.000\""),
+        (ints(&[Some(300)]), vec![D::Date32], "300"),
+    ];
+    for (column, types, text) in cases {
+        let from = column.data_type().clone();
+        let file = put(&env, vec![("a", column)]);
+        for t in types {
+            let req = ScanRequest::all(table(vec![Field::new("a", t.clone(), true)]));
+            let want = format!("{{\"a\":{text}}}");
+            assert_eq!(got(&env, &file, &req), [["-", &want]], "{from} as {t}");
+        }
+    }
+    // A wider decimal changes nothing.
+    let file = put(&env, vec![("a", decimal(5, 0, 300))]);
+    let wide = Field::new("a", D::Decimal128(12, 2), true);
+    let req = ScanRequest::all(table(vec![wide]));
+    assert_eq!(got(&env, &file, &req), [["300.00", "-"]]);
+}
+
+/// The initial default is for files without the column, not for one whose values do not fit.
+#[test]
+fn a_rescued_column_reads_as_null_and_not_as_its_default() {
+    let env = Env::new();
+    let default = |name: &str| {
+        let text = (crate::INITIAL_DEFAULT_KEY.to_owned(), "7".to_owned());
+        int(name).with_metadata([text])
+    };
+    let text = || -> ArrayRef { Arc::new(StringArray::from(vec!["x"])) };
+    let members = vec![Field::new("m", DataType::Utf8, true), int("k")];
+    let s = StructArray::new(members.into(), vec![text(), ints(&[Some(1)])], None);
+    let file = put(&env, vec![("a", text()), ("s", Arc::new(s))]);
+    let only_bad = DataType::Struct(vec![default("m")].into());
+    let both = DataType::Struct(vec![default("m"), default("gone"), int("k")].into());
+    for (t, with_k) in [(only_bad, false), (both, true)] {
+        let schema = table(vec![
+            default("a"),
+            default("gone"),
+            Field::new("s", t, true),
+        ]);
+        let all = ScanRequest::all(Arc::clone(&schema));
+        // Without the rescued column the struct is read member by member.
+        let paths = ["a", "gone", "s"].map(ColumnPath::new).to_vec();
+        for req in [all, ScanRequest::new(schema, paths)] {
+            let out = env.scan(&file, &req, &on(&env)).unwrap();
+            let batch = out.first().unwrap();
+            let first = |a: &ArrayRef| {
+                let a = a.as_primitive::<Int32Type>();
+                a.is_valid(0).then(|| a.value(0))
+            };
+            assert_eq!(first(batch.column(0)), None);
+            assert_eq!(first(batch.column(1)), Some(7));
+            let s = batch.column(2).as_struct();
+            assert!(s.is_valid(0));
+            let got: Vec<_> = s.columns().iter().map(first).collect();
+            let want = if with_k {
+                vec![None, Some(7), Some(1)]
+            } else {
+                vec![None]
+            };
+            assert_eq!(got, want);
+            if let Some(text) = batch.columns().get(3) {
+                let want = if with_k {
+                    r#"{"a":"x","s":{"m":"x"}}"#
+                } else {
+                    r#"{"a":"x","s":{"m":"x","k":1}}"#
+                };
+                assert_eq!(text.as_string_view().value(0), want);
+            }
+        }
+    }
 }
 
 #[test]

@@ -60,11 +60,13 @@ Paths are relative to this crate.
   file's path as `_file_path` unless `with_file_path(false)`; NULL when nothing was rescued. `RescuedObject` builds it
   (a repeated name: the last wins). JSON, CSV and XML (`json/rescue.rs`, `csv/rescue.rs`, `xml/rescue.rs`) keep the raw
   text; Parquet and Avro (`schema_map/rescue.rs`) write the value as JSON after comparing the file's schema with the
-  table's, and read the extra columns too. ORC, text, Excel and binaryFile are refused. The option decides, not whether
-  the column is read; `count()` stays bare. A malformed record follows the reader's mode and is not rescued. With
-  `with_unknown_fields_error` on as well, that failure comes first. Limits: with `avroSchema`, fields only the writer
-  knew are not seen; a struct whose members were all lost reads as a struct of NULLs; extracting a Variant field from a
-  column with lost parts is refused; `take` passes no partition columns, so they count as unknown there.
+  table's, and read the extra columns too; there only a type change that keeps the value is read (Parquet's physical
+  reads, a decimal as its digits, are off), and a mismatched column is NULL, never its initial default. ORC, text,
+  Excel and binaryFile are refused. The option decides, not whether the column is read; `count()` stays bare. A
+  malformed record follows the reader's mode and is not rescued. With `with_unknown_fields_error` on as well, that
+  failure comes first. Limits: with `avroSchema`, fields only the writer knew are not seen; a struct whose members
+  were all lost reads as a struct of NULLs; extracting a Variant field from a column with lost parts is refused;
+  `take` passes no partition columns, so they count as unknown there.
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it (Java parses per type; on vectorized readers only decimals written at the column's scale, since Spark shows unscaled digits there but filters on the value; date shapes other than `yyyy-MM-dd` refused); a field marked `krishiv.partition_value` makes `constant_column` read its values so; unpinned readings are refused
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
