@@ -7,7 +7,6 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use krishiv_common::error::ErrorClass;
 
 use super::STATE_DIR;
-use krishiv_common::error::ErrorClass;
 
 use crate::mv::refresh::tests::sql;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
