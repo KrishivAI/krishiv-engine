@@ -217,7 +217,7 @@ async fn each_option_gets_sparks_answer() {
 /// The rows of `state-metadata` for the checkpoint in `folder`, with the metadata column.
 async fn metadata_rows(folder: &Folder) -> Vec<Value> {
     let batch = read_metadata(root(&folder.store)).await.expect("the rows");
-    let batch = batch.record_batch();
+    let batch = batch.data();
     let schema = batch.schema();
     (0..batch.num_rows())
         .map(|row| {
