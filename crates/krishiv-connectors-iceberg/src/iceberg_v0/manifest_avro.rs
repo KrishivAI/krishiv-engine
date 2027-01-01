@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Manifests of tables with `variant` columns. Iceberg writes lower and upper bounds for a shredded variant
-//! (a variant object keyed by path), and iceberg-rust 0.11 refuses a bound of any non-primitive field
-//! (`field v is not a primitive type`), so the whole manifest would not load. Before iceberg-rust parses a
-//! manifest, the `variant` types of the table schema in its Avro header are renamed to `binary`: the bounds
-//! are then kept as the bytes they are (a rewritten manifest carries them unchanged), and nothing prunes by
-//! them, since pruning goes by the table's own schema, where the column is still a variant.
+//! Manifests of tables with `variant`, `geometry` or `geography` columns. Iceberg writes lower and upper bounds
+//! for a shredded variant (a variant object keyed by path), and the format allows them for geometry and
+//! geography (a corner point of the bounding box). iceberg-rust 0.11 refuses a bound of any of these fields
+//! (`field v is not a primitive type`, `Cannot create geospatial datum from bytes yet`), so the whole manifest
+//! would not load. Before iceberg-rust parses a manifest, these types of the table schema in its Avro header
+//! are renamed to `binary`: the bounds are then kept as the bytes they are (a rewritten manifest carries them
+//! unchanged), and nothing prunes by them, since pruning goes by the table's own schema, where the column
+//! still has its type.
 
 use std::borrow::Cow;
 
@@ -16,14 +18,15 @@ const MAGIC: &[u8] = b"Obj\x01";
 /// The header entry holding the table schema as JSON.
 const SCHEMA_KEY: &[u8] = b"schema";
 
-/// [`Manifest::parse_avro`], also for a manifest of a table with `variant` columns.
+/// [`Manifest::parse_avro`], also for a manifest with bounds of `variant`, `geometry` or `geography` columns.
 pub(crate) fn parse_avro(bytes: &[u8]) -> iceberg::Result<Manifest> {
-    Manifest::parse_avro(&without_variant(bytes))
+    Manifest::parse_avro(&with_binary_bounds(bytes))
 }
 
-/// `bytes` with every `variant` type of the header's table schema renamed to `binary`; `bytes` itself when
-/// there is none, or when the header is not one this reads (iceberg-rust then reports what is wrong).
-fn without_variant(bytes: &[u8]) -> Cow<'_, [u8]> {
+/// `bytes` with every `variant`, `geometry` and `geography` type of the header's table schema renamed to
+/// `binary`; `bytes` itself when there is none, or when the header is not one this reads (iceberg-rust then
+/// reports what is wrong).
+fn with_binary_bounds(bytes: &[u8]) -> Cow<'_, [u8]> {
     rewritten(bytes).map_or(Cow::Borrowed(bytes), Cow::Owned)
 }
 
@@ -71,8 +74,15 @@ fn rewritten(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Renames the `variant` types under `v` (a field's `type`, a list's `element`, a map's `key` and `value`);
-/// whether there was one. A field's name or doc saying `variant` is left alone, and so is an
+/// Whether iceberg-rust refuses a bound of the type `text`. The geo types may carry parameters, as in
+/// `geography(OGC:CRS84, spherical)`.
+fn refused_bound(text: &str) -> bool {
+    let name = text.split_once('(').map_or(text, |(name, _)| name).trim();
+    matches!(name, "variant" | "geometry" | "geography")
+}
+
+/// Renames the [refused](refused_bound) types under `v` (a field's `type`, a list's `element`, a map's `key` and `value`);
+/// whether there was one. A field's name or doc saying `variant` or `geometry` is left alone, and so is an
 /// `initial-default`, which cannot hold a type: a struct default is keyed by field ids, a map default by
 /// `keys` and `values`.
 fn rename(v: &mut Value) -> bool {
@@ -81,7 +91,7 @@ fn rename(v: &mut Value) -> bool {
             let mut found = false;
             for (k, child) in o.iter_mut() {
                 if matches!(k.as_str(), "type" | "element" | "key" | "value")
-                    && child.as_str() == Some("variant")
+                    && child.as_str().is_some_and(refused_bound)
                 {
                     *child = Value::from("binary");
                     found = true;
@@ -133,6 +143,8 @@ fn put_long(out: &mut Vec<u8>, v: i64) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn header(blocks: &[(i64, &[(&str, &str)])]) -> Vec<u8> {
@@ -172,7 +184,7 @@ mod tests {
             {"name":"l","type":{"type":"list","element":"variant"}},
             {"name":"m","type":{"type":"map","key":"string","value":"variant"}}]}"#;
         let bytes = header(&[(1, &[("schema", schema)]), (-1, &[("content", "data")])]);
-        let got = without_variant(&bytes);
+        let got = with_binary_bounds(&bytes);
         let want = schema
             .replace(r#""type":"variant""#, r#""type":"binary""#)
             .replace(r#""element":"variant""#, r#""element":"binary""#)
@@ -186,11 +198,28 @@ mod tests {
     }
 
     #[test]
+    fn geo_types_are_renamed_with_and_without_parameters() {
+        for text in [
+            "geometry",
+            "geometry(EPSG:3857)",
+            "geography",
+            "geography(OGC:CRS84, spherical)",
+        ] {
+            let schema =
+                |t: &str| json!({"type": "struct", "fields": [{"name": "geometry", "type": t}]});
+            let bytes = header(&[(1, &[("schema", &schema(text).to_string())])]);
+            let want = header(&[(1, &[("schema", &schema("binary").to_string())])]);
+            assert_eq!(with_binary_bounds(&bytes).as_ref(), want, "{text}");
+        }
+        assert!(!refused_bound("binary") && !refused_bound("geometry_like"));
+    }
+
+    #[test]
     fn anything_else_is_handed_on_as_it_is() {
         let plain = header(&[(1, &[("schema", r#"{"type":"struct","fields":[]}"#)])]);
         let not_json = header(&[(1, &[("schema", "{")])]);
         for bytes in [plain.as_slice(), &not_json, b"Obj\x01", b"not avro", b""] {
-            assert!(matches!(without_variant(bytes), Cow::Borrowed(b) if b == bytes));
+            assert!(matches!(with_binary_bounds(bytes), Cow::Borrowed(b) if b == bytes));
         }
     }
 }

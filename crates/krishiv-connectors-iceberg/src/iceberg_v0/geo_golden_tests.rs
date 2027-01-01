@@ -18,6 +18,7 @@ use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use parquet::file::reader::{FileReader as _, SerializedFileReader};
 use serde_json::{Value, json};
 
+use super::data_file::data_file;
 use super::oracle_tests::{Oracle, open_table_in, root as fixtures};
 use super::provider_tests::{Env, Session, env};
 use super::type_write_tests::{committed, hex, parquet_text};
@@ -210,6 +211,56 @@ fn written_files_are_sparks() {
         }
         let s = committed(&env, &m, &location, &files);
         assert_eq!(rows(&s, &exp[name]), exp[name]["rows"], "{name}");
+    }
+}
+
+/// The format allows bounds of a geo column, Spark writes none: a table of an engine that does is read, and
+/// nothing is pruned by them.
+#[test]
+fn a_manifest_with_geo_bounds_is_read() {
+    let exp = expected();
+    for name in ["geometry_0", "geometry_3857", "geography_nested"] {
+        let o = open(name, &exp);
+        let batches: Vec<RecordBatch> = o
+            .session(&VersionSpec::Current)
+            .run("SELECT * FROM t ORDER BY id")
+            .unwrap();
+        let env = env();
+        let (m, location) = create(&env, o.table.table.metadata());
+        let mut files = write_all(&env, writer(&env, &m, DEFAULT_MAX_OPEN_FILES), &batches);
+        let schema = m.current_schema();
+        let geo = (1..=schema.highest_field_id())
+            .find(|id| {
+                schema
+                    .field_by_id(*id)
+                    .is_some_and(|f| f.field_type.to_string().starts_with("geo"))
+            })
+            .unwrap();
+        // The corners (1, 2) and (3, 4): x and y as little-endian doubles.
+        let corner = |x: f64, y: f64| [x.to_le_bytes(), y.to_le_bytes()].concat();
+        for f in &mut files {
+            f.metrics.lower_bounds.insert(geo, corner(1.0, 2.0));
+            f.metrics.upper_bounds.insert(geo, corner(3.0, 4.0));
+        }
+        let entry = data_file(&files[0], schema).unwrap();
+        assert_eq!(
+            entry.lower_bounds()[&geo].to_bytes().unwrap().as_ref(),
+            corner(1.0, 2.0)
+        );
+        let s = committed(&env, &m, &location, &files);
+        assert_eq!(rows(&s, &exp[name]), exp[name]["rows"], "{name}");
+        let all = exp[name]["rows"].as_array().unwrap().len();
+        let top = schema.name_by_field_id(geo).unwrap();
+        if !top.contains('.') {
+            let n: usize = ["IS NULL", "IS NOT NULL"]
+                .iter()
+                .map(|p| {
+                    let got = s.rows(&format!("SELECT count(*) FROM t WHERE {top} {p}"));
+                    got[0].parse::<usize>().unwrap()
+                })
+                .sum();
+            assert_eq!(n, all, "{name}");
+        }
     }
 }
 
