@@ -133,7 +133,10 @@ enum TaskMessage {
     /// A result's bytes and their reservation.
     Result(Buffer, Option<Reservation>),
     Done,
-    Rpc { method: String, request: Buffer },
+    Rpc {
+        method: String,
+        request: Buffer,
+    },
 }
 
 impl Worker {

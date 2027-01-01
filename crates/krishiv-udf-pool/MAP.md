@@ -16,7 +16,7 @@ Paths are relative to this crate.
   growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. `Memory::attach` (from
   `Pool::attach_memory`) names the process pool that idle workers are charged to, as the spillable consumer
   `python-idle`: a spill request stops the workers idle longest. The thread never blocks on memory (a waiting growth is
-  a future it polls). Not charged: data source calls and a UDTF's `analyze`, which pass no query pool
+  a future it polls). Not charged: data source calls, `foreach` and `foreachBatch` functions and a UDTF's `analyze`, which pass no query pool
 - `src/worker.rs` one worker: handshake, `ensure_loaded` (a `udf` message), `run_batch` (a `batch` message), a
   relation task's messages (`start_task`, `task_event`, `send_frame`, `abandon`), the
   error mapping (`PYTHON_EXCEPTION`, `KRISHIV_PYTHON_WORKER_EXITED`, `KRISHIV_UDF_SANDBOX_UNAVAILABLE` for a trampoline
