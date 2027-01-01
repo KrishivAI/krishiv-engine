@@ -154,8 +154,17 @@ impl PipelineCatalog {
             }
         }
         let excess = requests.len().saturating_sub(MAX_DROPPED_REQUESTS);
-        requests.drain(..excess);
+        if excess == 0 {
+            return;
+        }
+        let forgotten: Vec<String> = requests.drain(..excess).collect();
         pipeline.forgotten_requests += excess as u64;
+        let named = pipeline.named_requests();
+        let still_named: Vec<String> = forgotten
+            .into_iter()
+            .filter(|request| named.contains(request.as_str()))
+            .collect();
+        pipeline.forgotten_but_named.extend(still_named);
     }
 
     /// Keeps the requests of `writers`, whose deploys the catalog just gave up, as used: their graphs must not replace
@@ -173,6 +182,13 @@ impl PipelineCatalog {
             })
             .map(|writer| writer.request_id)
             .collect();
+        // Before the ids just lost are added: one that was forgotten already is not among them.
+        if let Some(pipeline) = self.pipeline_mut(pipeline_id) {
+            let mut ids = std::mem::take(&mut pipeline.forgotten_but_named);
+            let named = pipeline.named_requests();
+            ids.retain(|id| named.contains(id.as_str()));
+            pipeline.forgotten_but_named = ids;
+        }
         self.drop_requests(pipeline_id, lost);
     }
 
@@ -491,8 +507,11 @@ impl PipelineCatalog {
             }
             Some((run, _)) => Ok(Some(run)),
             None => {
-                let pipeline = self.pipeline(pipeline_id);
-                if pipeline.is_some_and(|p| p.dropped_requests.contains(&writer.request_id)) {
+                let used = self.pipeline(pipeline_id).is_some_and(|pipeline| {
+                    pipeline.dropped_requests.contains(&writer.request_id)
+                        || pipeline.forgotten_but_named.contains(&writer.request_id)
+                });
+                if used {
                     return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
                 }
                 // A deploy that got no run holds the request id for its token too.

@@ -4568,6 +4568,7 @@ dependencies = [
  "arrow-array 60.2.0",
  "futures",
  "krishiv-common",
+ "krishiv-exec",
  "krishiv-functions",
  "krishiv-plan",
  "krishiv-session",
@@ -5037,6 +5038,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-mqtt"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-schema 60.2.0",
+ "bytes",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-memory",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-types",
+ "krishiv-workspace-hack",
+ "object_store",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "krishiv-connectors-nats"
 version = "0.3.0"
 dependencies = [
@@ -5060,6 +5088,41 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "krishiv-connectors-pubsub"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-schema 60.2.0",
+ "aws-lc-rs",
+ "bytes",
+ "futures",
+ "http",
+ "hyper-util",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-memory",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-types",
+ "krishiv-workspace-hack",
+ "object_store",
+ "prost",
+ "prost-types",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tonic",
+ "tonic-prost",
+ "tower",
  "tracing",
 ]
 
@@ -5097,6 +5160,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "krishiv-connectors-rabbitmq"
+version = "0.3.0"
+dependencies = [
+ "arrow-array 60.2.0",
+ "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
+ "arrow-schema 60.2.0",
+ "bytes",
+ "flate2",
+ "futures",
+ "krishiv-common",
+ "krishiv-exec",
+ "krishiv-io",
+ "krishiv-memory",
+ "krishiv-store",
+ "krishiv-stream",
+ "krishiv-types",
+ "krishiv-workspace-hack",
+ "lz4_flex 0.14.0",
+ "object_store",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "snap",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "zstd 0.14.3",
+]
+
+[[package]]
 name = "krishiv-connectors-redis"
 version = "0.3.0"
 dependencies = [
@@ -5119,6 +5214,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "krishiv-connectors-webhook"
+version = "0.3.0"
+dependencies = [
+ "aws-lc-rs",
+ "krishiv-common",
+ "krishiv-workspace-hack",
 ]
 
 [[package]]
@@ -5841,6 +5945,7 @@ dependencies = [
  "arrow-buffer 60.2.0",
  "arrow-cast 60.2.0",
  "arrow-data 60.2.0",
+ "arrow-ipc 60.2.0",
  "arrow-row",
  "arrow-schema 60.2.0",
  "arrow-select 60.2.0",

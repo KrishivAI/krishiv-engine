@@ -47,6 +47,9 @@ pub(crate) struct PipelineImage {
     /// How many ids `dropped_requests` gave up, the oldest first. Never goes back: a caller that sends a start again
     /// compares it with what it was at the first send.
     pub(crate) forgotten_requests: u64,
+    /// The ids among the forgotten ones that a kept version or unchanged deploy still names: refused like the dropped
+    /// ones, and not counted again when that goes too.
+    pub(crate) forgotten_but_named: BTreeSet<String>,
 }
 
 /// What two pipelines of one catalog both claim. The text never quotes the claim.
@@ -89,7 +92,17 @@ impl PipelineImage {
             unchanged_deploys: VecDeque::new(),
             dropped_requests: VecDeque::new(),
             forgotten_requests: 0,
+            forgotten_but_named: BTreeSet::new(),
         }
+    }
+
+    /// The request ids that a kept version or a remembered unchanged deploy names.
+    pub(super) fn named_requests(&self) -> BTreeSet<&str> {
+        let made = self.deployments.values().map(|made| &made.writer);
+        let unchanged = self.unchanged_deploys.iter();
+        made.chain(unchanged.map(|(names, _)| &names.writer))
+            .filter_map(|writer| Some(writer.as_ref()?.request_id.as_str()))
+            .collect()
     }
 
     /// Drops the refresh state of the members `deployment` no longer has (a temporary view has
