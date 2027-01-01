@@ -3077,7 +3077,10 @@ impl core::fmt::Debug for krishiv_session::pipelines::FlowSpec
 pub fn krishiv_session::pipelines::FlowSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::FlowSpec
 #[non_exhaustive] pub struct krishiv_session::pipelines::MemberPlan
+pub krishiv_session::pipelines::MemberPlan::auto_cdc: bool
+pub krishiv_session::pipelines::MemberPlan::check_actions: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::MemberClass
+pub krishiv_session::pipelines::MemberPlan::connections: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
 pub krishiv_session::pipelines::MemberPlan::downstream: bool
 pub krishiv_session::pipelines::MemberPlan::effect: krishiv_session::pipelines::Effect
@@ -3087,6 +3090,7 @@ pub krishiv_session::pipelines::MemberPlan::name: krishiv_session::pipelines::Da
 pub krishiv_session::pipelines::MemberPlan::reads: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::MemberPlan::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::schema: core::option::Option<krishiv_types::nested::StructType>
+pub krishiv_session::pipelines::MemberPlan::user_code: bool
 impl core::clone::Clone for krishiv_session::pipelines::MemberPlan
 pub fn krishiv_session::pipelines::MemberPlan::clone(&self) -> krishiv_session::pipelines::MemberPlan
 impl core::cmp::Eq for krishiv_session::pipelines::MemberPlan

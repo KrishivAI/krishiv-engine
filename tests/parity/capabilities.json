@@ -1145,7 +1145,7 @@
  {"name":"DataFrameWriter.mode","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameWriter.option","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameWriter.options","kind":"method","python":"yes","rust":"yes","js":"yes"},
- {"name":"DataFrameWriter.orc","kind":"method","python":"stub","rust":"no","js":"yes"},
+ {"name":"DataFrameWriter.orc","kind":"method","python":"yes","rust":"no","js":"yes"},
  {"name":"DataFrameWriter.parquet","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameWriter.partitionBy","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameWriter.save","kind":"method","python":"yes","rust":"yes","js":"yes"},
