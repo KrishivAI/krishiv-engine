@@ -418,19 +418,30 @@ fn describe_checked(
     let int96_typed = options
         .int96_as_timestamp
         .then(|| {
-            super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, physical| {
-                (physical == PhysicalType::INT96 && matches!(t, DataType::Timestamp(_, None)))
-                    .then(|| krishiv_types::DataType::Timestamp.to_arrow())
+            super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, column| {
+                (column.physical_type() == PhysicalType::INT96
+                    && matches!(t, DataType::Timestamp(_, None)))
+                .then(|| krishiv_types::DataType::Timestamp.to_arrow())
+            })
+        })
+        .flatten();
+    let hint: Vec<FieldRef> = int96_typed
+        .as_deref()
+        .unwrap_or(inferred.schema().fields())
+        .iter()
+        .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
+        .collect();
+    // `binaryAsString` is for unannotated BINARY: a spatial value stays bytes, at any depth.
+    let spatial_kept = options
+        .binary_as_string
+        .then(|| {
+            super::intervals::retype_leaves(&hint, descr, |_, column| {
+                super::geo::is_spatial(column).then_some(DataType::BinaryView)
             })
         })
         .flatten();
     let hint = Arc::new(Schema::new_with_metadata(
-        int96_typed
-            .as_deref()
-            .unwrap_or(inferred.schema().fields())
-            .iter()
-            .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
-            .collect::<Vec<_>>(),
+        spatial_kept.unwrap_or(hint),
         inferred.schema().metadata().clone(),
     ));
     let hint = match super::collation::restore(&hint, key_values) {
@@ -615,17 +626,7 @@ fn hint_field(
     let dt = match field.data_type() {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8View,
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
-            if o.binary_as_string
-                && !leaf().is_some_and(|c| {
-                    matches!(
-                        c.logical_type_ref(),
-                        Some(
-                            parquet::basic::LogicalType::Geometry { .. }
-                                | parquet::basic::LogicalType::Geography { .. }
-                        )
-                    )
-                })
-            {
+            if o.binary_as_string {
                 DataType::Utf8View
             } else {
                 DataType::BinaryView

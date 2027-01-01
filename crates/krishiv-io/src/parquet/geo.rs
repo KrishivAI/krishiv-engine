@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use arrow_array::builder::BinaryViewBuilder;
 use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
 use arrow_array::{
     Array, ArrayRef, Int32Array, LargeListArray, ListArray, MapArray, RecordBatch, StructArray,
 };
@@ -39,7 +40,7 @@ use krishiv_types::geo::{ByteOrder, SpatialKind, rewrite, srid_of_crs};
 use krishiv_types::{DataType, Srid};
 use parquet::basic::{EdgeInterpolationAlgorithm, LogicalType, Repetition, Type as PhysicalType};
 use parquet::file::metadata::KeyValue;
-use parquet::schema::types::{SchemaDescriptor, Type, TypePtr};
+use parquet::schema::types::{ColumnDescriptor, SchemaDescriptor, Type, TypePtr};
 
 use super::variant::{group_fields, list_element, rebuild_group, write_failed};
 use crate::error::{FormatError, FormatResult, unsupported_column};
@@ -93,6 +94,14 @@ impl Spatial {
             _ => None,
         }
     }
+}
+
+/// Whether the leaf `column` is annotated `GEOMETRY` or `GEOGRAPHY`.
+pub(super) fn is_spatial(column: &ColumnDescriptor) -> bool {
+    matches!(
+        column.logical_type_ref(),
+        Some(LogicalType::Geometry(_) | LogicalType::Geography(_))
+    )
 }
 
 /// Whether `f` is, or holds at any depth, a spatial column of one SRID.
@@ -534,14 +543,15 @@ pub(super) fn to_stored(batch: &RecordBatch, spatial: &Schema) -> FormatResult<R
     .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }
 
-/// The column `a` of field `f`, and the field, with the spatial values of `like` as their WKB.
+/// The column `a` of field `f`, and the field, with the spatial values of `like` as their WKB. The
+/// file says one SRID for the column, so a value of another one is refused, not relabelled.
 fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(FieldRef, ArrayRef)> {
     if !holds_spatial(like) {
         return Ok((Arc::clone(f), Arc::clone(a)));
     }
-    if Spatial::of(like).is_none() {
+    let Some(spatial) = Spatial::of(like) else {
         return rebuilt(f, a, like, &stored_array, FormatError::WriteFailed);
-    }
+    };
     let bad = |what: &str| FormatError::WriteFailed(what.to_owned());
     let s = a
         .as_struct_opt()
@@ -549,6 +559,21 @@ fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(Field
     let wkb = s
         .column_by_name(SPATIAL_WKB_FIELD)
         .ok_or_else(|| bad("a spatial struct without WKB"))?;
+    let srids = s
+        .column_by_name(SPATIAL_SRID_FIELD)
+        .and_then(|c| c.as_primitive_opt::<Int32Type>())
+        .ok_or_else(|| bad("a spatial struct without an SRID"))?;
+    for i in (0..s.len()).filter(|i| s.is_valid(*i) && wkb.is_valid(*i)) {
+        let srid = srids.is_valid(i).then(|| srids.value(i));
+        if srid != Some(spatial.srid) {
+            return Err(FormatError::WriteFailed(format!(
+                "a value with SRID {} in the column {} of type {}",
+                srid.map_or_else(|| "NULL".to_owned(), |s| s.to_string()),
+                like.name(),
+                spatial.data_type().sql()
+            )));
+        }
+    }
     let data = wkb
         .to_data()
         .into_builder()
@@ -739,6 +764,63 @@ mod tests {
         ] {
             let schema = Arc::new(Schema::new(vec![Field::new("c", t, true)]));
             assert!(spatial_schema(&schema).is_err());
+        }
+    }
+
+    /// The file names one SRID for the column: a value of another one is refused, at any depth, and a NULL
+    /// has none to compare.
+    #[test]
+    fn a_value_of_another_srid_is_refused() {
+        let values = |srids: Vec<Option<i32>>, wkb: Vec<Option<&[u8]>>, valid: Vec<bool>| {
+            let f = spatial("g", &GEOMETRY, true);
+            let ArrowType::Struct(fields) = f.data_type().clone() else {
+                unreachable!("a spatial field is a struct")
+            };
+            let fields: Fields = fields
+                .iter()
+                .map(|c| Arc::new(c.as_ref().clone().with_nullable(true)))
+                .collect();
+            let columns: Vec<ArrayRef> = vec![
+                Arc::new(Int32Array::from(srids)),
+                Arc::new(arrow_array::BinaryViewArray::from(wkb)),
+            ];
+            let array = StructArray::new(fields, columns, Some(valid.into()));
+            (f.with_data_type(array.data_type().clone()), Arc::new(array))
+        };
+        let point: &[u8] = &[1, 1, 0, 0, 0];
+        for nested in [false, true] {
+            let group = |f: Field| Field::new("s", ArrowType::Struct(vec![f].into()), true);
+            let table = spatial("g", &GEOMETRY, true);
+            let table = Schema::new(vec![if nested { group(table) } else { table }]);
+            let stored = |srids, wkb, valid| {
+                let (f, a) = values(srids, wkb, valid);
+                let (f, a): (Field, ArrayRef) = if nested {
+                    let s = StructArray::new(vec![f.clone()].into(), vec![a], None);
+                    (group(f), Arc::new(s))
+                } else {
+                    (f, a)
+                };
+                let batch = RecordBatch::try_new(Arc::new(Schema::new(vec![f])), vec![a]).unwrap();
+                to_stored(&batch, &table)
+            };
+            stored(
+                vec![Some(3857), Some(4326), Some(0)],
+                vec![Some(point), Some(point), None],
+                vec![true, false, true],
+            )
+            .unwrap();
+            for srid in [Some(4326), None] {
+                let e = stored(vec![Some(3857), srid], vec![Some(point); 2], vec![true; 2])
+                    .unwrap_err()
+                    .to_string();
+                let want = srid.map_or("NULL".to_owned(), |s| s.to_string());
+                assert!(
+                    e.contains(&format!(
+                        "SRID {want} in the column g of type GEOMETRY(3857)"
+                    )),
+                    "{e}"
+                );
+            }
         }
     }
 }

@@ -1133,12 +1133,16 @@ pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayR
 }
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
-/// struct above it is null.
+/// struct above it is null. An `unknown` column is null in every row, though
+/// its array has no validity to say so.
 pub(crate) fn value_at(
     chain: &[ArrayRef],
     row: usize,
 ) -> Result<Option<ScalarValue>, KrishivError> {
-    if chain.iter().any(|a| a.is_null(row)) {
+    if chain
+        .iter()
+        .any(|a| a.is_null(row) || *a.data_type() == DataType::Null)
+    {
         return Ok(None);
     }
     let Some(a) = chain.last() else {

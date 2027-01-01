@@ -77,9 +77,10 @@ pub(crate) fn union_shape(variants: &[AvroSchema]) -> UnionShape<'_> {
     }
 }
 
-/// Whether `schema` is a union with a null branch.
-fn is_nullable_union(schema: &AvroSchema) -> bool {
-    null_branch_index(schema).is_some()
+/// Whether `schema` takes a null: a union with a null branch, or `null` itself (Spark's
+/// `SchemaConverters`: `case NULL => SchemaType(NullType, nullable = true)`).
+fn is_nullable(schema: &AvroSchema) -> bool {
+    matches!(schema, AvroSchema::Null) || null_branch_index(schema).is_some()
 }
 
 /// The Arrow type of an Avro schema.
@@ -197,11 +198,11 @@ fn arrow_of(schema: &AvroSchema) -> FormatResult<DataType> {
     })
 }
 
-/// An Arrow field of an Avro schema: nullable exactly for unions with a null
-/// branch.
+/// An Arrow field of an Avro schema: nullable exactly for `null` and unions with
+/// a null branch.
 pub(super) fn field_of(name: &str, schema: &AvroSchema) -> FormatResult<Field> {
     let dt = arrow_of(schema)?;
-    Ok(Field::new(name, dt, is_nullable_union(schema)))
+    Ok(Field::new(name, dt, is_nullable(schema)))
 }
 
 /// The Arrow fields of a top-level Avro record schema.

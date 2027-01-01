@@ -172,15 +172,19 @@ impl WriteFormat {
         what: &str,
     ) -> Result<(), KrishivError> {
         match self {
-            Self::Parquet(o) => ParquetFormat
-                .check_write(schema, o)
-                .map_err(|e| e.into_error(what)),
+            Self::Parquet(o) => {
+                refuse_without_leaves(schema, "Parquet", true)?;
+                ParquetFormat
+                    .check_write(schema, o)
+                    .map_err(|e| e.into_error(what))
+            }
             Self::Avro(codec) => {
                 refuse_spatial(schema, "Avro")?;
                 iceberg_avro_encoder(schema, *codec, &[], "").map(drop)
             }
             Self::Orc(options) => {
                 refuse_spatial(schema, "ORC")?;
+                refuse_without_leaves(schema, "ORC", false)?;
                 iceberg_orc_encoder(schema, *options, &[]).map(drop)
             }
         }
@@ -222,6 +226,48 @@ fn refuse_spatial(schema: &arrow_schema::Schema, format: &str) -> Result<(), Kri
     match schema.fields().iter().find(spatial) {
         Some(f) => Err(unsupported(format!(
             "writing the geometry or geography column {} as an Iceberg {format} file",
+            f.name()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses what Java's writers fail on once the `unknown` columns are left out of `schema`: in Parquet
+/// (`groups`) a group of no fields, the file's own or a struct's ("Cannot write a schema with an empty
+/// group"); in both formats a list or map of `unknown` values; in ORC a file with columns but no field
+/// other than structs without any ("ORC schema does not contain Iceberg IDs").
+fn refuse_without_leaves(
+    schema: &arrow_schema::Schema,
+    format: &str,
+    groups: bool,
+) -> Result<(), KrishivError> {
+    use arrow_schema::DataType as A;
+    fn refused(t: &A, groups: bool) -> bool {
+        match t {
+            A::Null => true,
+            A::Struct(c) => {
+                (groups && c.is_empty()) || c.iter().any(|f| refused(f.data_type(), groups))
+            }
+            A::List(f) | A::LargeList(f) | A::Map(f, _) => refused(f.data_type(), groups),
+            _ => false,
+        }
+    }
+    fn bare(t: &A) -> bool {
+        matches!(t, A::Struct(c) if c.iter().all(|f| bare(f.data_type())))
+    }
+    let fields = schema.fields();
+    if groups && fields.is_empty() {
+        return Err(unsupported(format!(
+            "writing an Iceberg {format} file of a table whose columns are all VOID: the file would have no column"
+        )));
+    }
+    let all_bare = !groups && fields.iter().all(|f| bare(f.data_type()));
+    match fields
+        .iter()
+        .find(|f| all_bare || refused(f.data_type(), groups))
+    {
+        Some(f) => Err(unsupported(format!(
+            "writing the column {} as an Iceberg {format} file: without its VOID values nothing of it is left to store",
             f.name()
         ))),
         None => Ok(()),

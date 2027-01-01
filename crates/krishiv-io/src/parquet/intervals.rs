@@ -23,7 +23,7 @@ use arrow_schema::{DataType, FieldRef, Fields, IntervalUnit, Schema, TimeUnit};
 use krishiv_types::DataType as SparkType;
 use parquet::basic::Type as PhysicalType;
 use parquet::file::metadata::KeyValue;
-use parquet::schema::types::SchemaDescriptor;
+use parquet::schema::types::{ColumnDescriptor, SchemaDescriptor};
 
 use crate::error::{FormatError, FormatResult};
 
@@ -146,8 +146,10 @@ pub(super) fn holds_interval(t: &DataType) -> bool {
 /// the counts differ (not expected), only top-level `INT64` columns are
 /// retyped.
 pub(super) fn nanos_as_long(fields: Vec<FieldRef>, descr: &SchemaDescriptor) -> Vec<FieldRef> {
-    let retyped = retype_leaves(&fields, descr, |t, physical| match t {
-        DataType::Timestamp(TimeUnit::Nanosecond, _) if physical == PhysicalType::INT64 => {
+    let retyped = retype_leaves(&fields, descr, |t, column| match t {
+        DataType::Timestamp(TimeUnit::Nanosecond, _)
+            if column.physical_type() == PhysicalType::INT64 =>
+        {
             Some(DataType::Int64)
         }
         _ => None,
@@ -174,12 +176,12 @@ pub(super) fn nanos_as_long(fields: Vec<FieldRef>, descr: &SchemaDescriptor) -> 
 }
 
 /// `fields` with each leaf type replaced by what `retype` returns for it and
-/// its own Parquet column's physical type: the Arrow leaves are the file's
-/// columns in the same depth-first order. `None` when the counts differ.
+/// its own Parquet column: the Arrow leaves are the file's columns in the same
+/// depth-first order. `None` when the counts differ.
 pub(super) fn retype_leaves(
     fields: &[FieldRef],
     descr: &SchemaDescriptor,
-    retype: impl Fn(&DataType, PhysicalType) -> Option<DataType>,
+    retype: impl Fn(&DataType, &ColumnDescriptor) -> Option<DataType>,
 ) -> Option<Vec<FieldRef>> {
     let leaves: usize = fields.iter().map(|f| leaf_count(f.data_type())).sum();
     if leaves != descr.num_columns() {
@@ -211,7 +213,7 @@ fn retype_field(
     field: &FieldRef,
     descr: &SchemaDescriptor,
     next: &mut usize,
-    retype: &impl Fn(&DataType, PhysicalType) -> Option<DataType>,
+    retype: &impl Fn(&DataType, &ColumnDescriptor) -> Option<DataType>,
 ) -> FieldRef {
     let mut child = |f: &FieldRef| retype_field(f, descr, next, retype);
     let dt = match field.data_type() {
@@ -220,10 +222,9 @@ fn retype_field(
         DataType::LargeList(e) => DataType::LargeList(child(e)),
         DataType::Map(e, sorted) => DataType::Map(child(e), *sorted),
         t => {
-            let physical =
-                (*next < descr.num_columns()).then(|| descr.column(*next).physical_type());
+            let column = descr.columns().get(*next);
             *next = next.saturating_add(1);
-            match physical.and_then(|p| retype(t, p)) {
+            match column.and_then(|c| retype(t, c)) {
                 Some(t) => t,
                 None => return Arc::clone(field),
             }

@@ -283,6 +283,17 @@ pub(super) fn committed(
     location: &str,
     files: &[WrittenDataFile],
 ) -> Session {
+    let table = commit_files(env, m, location, files);
+    provider_session(env.provider(&table, &VersionSpec::Current).unwrap())
+}
+
+/// The table after a commit of `files`.
+pub(super) fn commit_files(
+    env: &Env,
+    m: &TableMetadata,
+    location: &str,
+    files: &[WrittenDataFile],
+) -> IcebergTable {
     let schema = m.current_schema();
     let entries = files
         .iter()
@@ -298,11 +309,9 @@ pub(super) fn committed(
             .unwrap()
     });
     let (_, location) = commit(env, m, location, &attempt, 1);
-    let table = env
-        .rt
+    env.rt
         .block_on(IcebergTable::load(&env.reg, &location, "db", "t"))
-        .unwrap();
-    provider_session(env.provider(&table, &VersionSpec::Current).unwrap())
+        .unwrap()
 }
 
 /// The rows of the table after a commit of `files`, read through SQL.

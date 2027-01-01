@@ -199,6 +199,8 @@ mod type_golden_tests;
 #[cfg(test)]
 mod type_write_tests;
 #[cfg(test)]
+mod unknown_write_tests;
+#[cfg(test)]
 mod validate_prop_tests;
 #[cfg(test)]
 mod validate_tests;

@@ -508,3 +508,84 @@ fn a_nested_any_srid_value_is_refused_as_a_top_level_one() {
         "{e}"
     );
 }
+
+/// Writes the one row of `sql` and returns the folder.
+fn saved(s: &Session, dir: &std::path::Path, name: &str, sql: &str) -> std::path::PathBuf {
+    let out = dir.join(name);
+    let df = block_on(s.sql(sql)).unwrap();
+    block_on(df.write().parquet(out.to_str().unwrap())).unwrap();
+    out
+}
+
+#[test]
+fn binary_as_string_leaves_nested_spatial_values_binary() {
+    let s = Session::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = saved(
+        &s,
+        dir.path(),
+        "out",
+        &format!(
+            "SELECT named_struct('g', ST_GeomFromWKB({POINT}, 3857), 'b', X'6162') st, \
+             array(ST_GeomFromWKB({POINT}, 3857)) a, \
+             map('k', ST_GeogFromWKB({POINT})) m, \
+             array(named_struct('g', ST_GeomFromWKB({POINT}))) d, array(X'6162') b"
+        ),
+    );
+    block_on(s.sql("SET spark.sql.parquet.binaryAsString=true")).unwrap();
+    for (column, want) in [
+        ("st.g", "SRID=3857;POINT(1 2)"),
+        ("a[0]", "SRID=3857;POINT(1 2)"),
+        ("m['k']", "SRID=4326;POINT(1 2)"),
+        ("d[0].g", "POINT(1 2)"),
+    ] {
+        let sql = format!("SELECT {column} FROM parquet.`{}`", out.display());
+        assert_eq!(rows(&s, &sql), Ok(vec![want.to_owned()]), "{column}");
+    }
+}
+
+#[test]
+fn a_spatial_value_beside_a_variant_in_one_column_round_trips() {
+    let s = Session::new().unwrap();
+    for set in [
+        "spark.sql.variant.inferShreddingSchema = false",
+        "spark.sql.variant.forceShreddingSchemaForTest = a int, s string",
+    ] {
+        block_on(s.sql(&format!("SET {set}"))).unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for shred in [false, true] {
+        block_on(s.sql(&format!(
+            "SET spark.sql.variant.writeShredding.enabled = {shred}"
+        )))
+        .unwrap();
+        let pair = format!(
+            "named_struct('v', parse_json('{{\"a\":7,\"s\":\"x\"}}'), 'g', ST_GeomFromWKB({POINT}, 3857))"
+        );
+        let out = saved(
+            &s,
+            dir.path(),
+            &format!("shred-{shred}"),
+            &format!("SELECT {pair} st, array({pair}) a, map('k', {pair}) m"),
+        );
+        assert_eq!(
+            schema_text(&first_file(&out)).contains("typed_value"),
+            shred
+        );
+        for column in ["st", "a[0]", "m['k']"] {
+            let from = format!("FROM parquet.`{}`", out.display());
+            assert_eq!(
+                rows(&s, &format!("SELECT {column}.g {from}")),
+                Ok(vec!["SRID=3857;POINT(1 2)".to_owned()]),
+                "{column}, shredded: {shred}"
+            );
+            let df = block_on(s.sql(&format!("SELECT to_json({column}.v) j {from}"))).unwrap();
+            let got = block_on(df.collect()).unwrap();
+            assert_eq!(
+                got[0].column(0).as_string_view().value(0),
+                r#"{"a":7,"s":"x"}"#,
+                "{column}, shredded: {shred}"
+            );
+        }
+    }
+}
