@@ -211,6 +211,13 @@ pub trait StateHandle: Send + Sync {
     }
 }
 
+/// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub(crate) fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    KrishivError::from(krishiv_common::error::CannotLoadStateStoreUncategorized {})
+        .with_cause(internal(format!("{what}: {why}")))
+}
+
 /// `INTERNAL_ERROR`, for a broken engine invariant.
 pub(crate) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
