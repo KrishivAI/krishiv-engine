@@ -1118,7 +1118,7 @@ async fn eviction_is_one_range_delete() -> Result<()> {
 /// per key; after the last, nothing is left.
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_keys_expire() -> Result<()> {
-    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000]) {
+    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000, 2_000]) {
         let (handle, rows_calls) = counting(&*be, "idle").await;
         let mut s = Wide::new(handle, WideKeyLimits::default());
         let (handle, index_calls) = counting(&*be, "idle-index").await;
@@ -1197,13 +1197,13 @@ async fn idle_keys_expire() -> Result<()> {
             }
         }
         // Not even a header or an index entry is left in the backend.
-        for (name, calls_name) in [("idle", "state"), ("idle-index", "index")] {
-            let handle = if name == "idle" {
-                s.commit_epoch(EpochId(7)).await?.0
-            } else {
-                index.commit_epoch(EpochId(7)).await?
-            };
-            let h = open(&*be, name, Some(&handle)).await;
+        let state = s.commit_epoch(EpochId(7)).await?.0;
+        let entries = index.commit_epoch(EpochId(7)).await?;
+        drop((s, index));
+        for (name, calls_name, snapshot) in
+            [("idle", "state", state), ("idle-index", "index", entries)]
+        {
+            let h = open(&*be, name, Some(&snapshot)).await;
             let left = h
                 .scan_range(KeyRef(&[0, 0]), KeyRef(&[0, 1]), EpochId(u64::MAX))
                 .count()
