@@ -13,8 +13,11 @@
 //!
 //! # In two steps
 //! Behind a [`partial::StreamPartialAggregate`] and an exchange by the grouping keys, the operator reads state rows
-//! instead of input rows ([`StreamAggregateInput::States`]), any number of a group. What it keeps and emits is the same,
-//! so a restart may go from one form to the other.
+//! instead of input rows ([`StreamAggregateInput::States`]), any number of a group. Its state has the same layout, so a
+//! restart may go from one form to the other, and the results are the same but for what depends on how the rows are
+//! grouped on the way: whether a sum overflows before later rows bring it back, and the last bits of a sum of floating
+//! point numbers. In two steps an epoch's rows of a task are one running sum, as in Spark; in one step each batch has
+//! its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};

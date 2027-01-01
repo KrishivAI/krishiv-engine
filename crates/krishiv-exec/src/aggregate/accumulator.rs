@@ -172,6 +172,15 @@ impl Values {
         }
     }
 
+    /// The bytes of group `g`'s value beyond its slot, where a copy of it takes exactly those; 0 for a nested value,
+    /// whose buffers [`Accumulator::copies_whole`] stands for.
+    fn heap_of(&self, g: u32) -> usize {
+        match self {
+            Self::Bytes(v) => v.get(g as usize).map_or(0, |b| b.len()),
+            Self::Int(_) | Self::Float(_) | Self::Nested(_) => 0,
+        }
+    }
+
     /// Stores row `i` of `src` as group `g`'s value, keeping `heap` (the
     /// bytes of `Bytes` values) current.
     fn put(&mut self, g: usize, src: &Col<'_>, i: usize, heap: &mut usize) -> Result<()> {
@@ -468,6 +477,23 @@ pub(crate) struct Running<'a> {
 impl Running<'_> {
     /// No snapshot after this row.
     pub(crate) const NONE: u32 = u32::MAX;
+}
+
+/// The first block that a builder of a view column allocates for its values; each next one is twice as large, up to
+/// [`VIEW_BLOCK_MAX`].
+pub(crate) const VIEW_BLOCK: usize = 16 << 10;
+/// The largest block of a view column, but for a longer value.
+const VIEW_BLOCK_MAX: usize = 2 << 20;
+
+/// The bytes that a column of `rows` values, `bytes` in all, allocates for them, beside the first [`VIEW_BLOCK`] of a
+/// view column. One value is allocated as it is. A buffer that grows by doubling has twice the bytes. The blocks of a view column but the last have that
+/// too, as a block ends at a value that does not fit; the last is at most twice the one before it.
+pub(crate) fn column_bound(bytes: usize, rows: usize) -> usize {
+    if rows <= 1 {
+        return bytes;
+    }
+    let last = bytes.saturating_mul(4).min(bytes.max(VIEW_BLOCK_MAX));
+    bytes.saturating_mul(2).saturating_add(last)
 }
 
 impl Accumulator {
@@ -829,6 +855,89 @@ impl Accumulator {
             2
         };
         self.state_bound(g).saturating_mul(copies)
+    }
+
+    /// The bytes that building the partial states of groups `ids`, of `groups` in all, takes at its peak. An upper bound
+    /// for the engine's own accumulators; an aggregate UDF tells only the bytes of its whole state, and these groups'
+    /// share of them is an estimate.
+    pub(crate) fn states_bound(&self, ids: &[u32], groups: usize) -> usize {
+        /// A view, an offset and a validity byte per row, beside the value.
+        const ROW: usize = 32;
+        let sum = |of: &dyn Fn(u32) -> usize| {
+            (ids.iter().map(|&g| of(g))).fold(0_usize, usize::saturating_add)
+        };
+        let fixed = ids.len().saturating_mul(self.group_bytes() + ROW);
+        let varying = match (self.copies_whole(), &self.kind) {
+            (0, Kind::MinMax { values, .. } | Kind::Pick { values, .. }) => {
+                column_bound(sum(&|g| values.heap_of(g)), ids.len())
+            }
+            (0, Kind::By { values, keys, .. }) => column_bound(
+                sum(&|g| values.heap_of(g).saturating_add(keys.heap_of(g))),
+                ids.len(),
+            ),
+            (0, Kind::Udf(u)) => {
+                let share = u.size().div_ceil(groups.max(1));
+                share.saturating_mul(ids.len())
+            }
+            (0, _) => column_bound(sum(&|g| self.group_state_bound(g)), ids.len()),
+            (copies, _) => self.size().saturating_mul(copies),
+        };
+        fixed.saturating_add(varying)
+    }
+
+    /// The bytes that building the partial state of group `g` takes at its peak, where the accumulator knows them by
+    /// group and they can be large; else 0.
+    fn group_state_bound(&self, g: u32) -> usize {
+        match &self.kind {
+            Kind::Exact(e) => e.state_bound(g),
+            Kind::Approx(a) => a.state_bound(g),
+            // A group without a value writes its registers too, and they are copied into their column.
+            Kind::Hll(h) => h.registers().saturating_mul(2),
+            Kind::Bitmap(_) => 2 * super::bitmap::NUM_BYTES,
+            _ => self.build_bound(g),
+        }
+    }
+
+    /// The largest partial state of one of the `groups` groups, where the accumulator knows it; else 0.
+    pub(crate) fn largest_state(&self, groups: usize) -> usize {
+        match &self.kind {
+            // The same for every group, and for the first one to come.
+            Kind::CountMin(_) | Kind::Hll(_) | Kind::Bitmap(_) => self.group_state_bound(0),
+            Kind::Exact(_)
+            | Kind::Approx(_)
+            | Kind::ThetaSketch(_)
+            | Kind::KllSketch(_)
+            | Kind::ApproxTopK(_)
+            | Kind::TupleSketch(_) => (0..u32::try_from(groups).unwrap_or(u32::MAX))
+                .map(|g| self.group_state_bound(g))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// How many times [`size`](Self::size) the partial states of a few groups may take, where what one group holds is
+    /// not known: it may be all of it. 0 for the other accumulators.
+    pub(crate) fn copies_whole(&self) -> usize {
+        match &self.kind {
+            Kind::MinMaxStruct { .. }
+            | Kind::PickNested { .. }
+            | Kind::ByNested { .. }
+            | Kind::Vector(_)
+            | Kind::Mode(_)
+            | Kind::ListAgg(_) => 1,
+            // The column shares the buffers of the input's text while they have at most twice the bytes of its values.
+            Kind::Collect(_) => 2,
+            // Serialized first and then copied into the column.
+            Kind::Hist(_) | Kind::HllSketch(_) => 2,
+            Kind::MinMax { values, .. } | Kind::Pick { values, .. } => {
+                usize::from(matches!(values, Values::Nested(_)))
+            }
+            Kind::By { values, keys, .. } => usize::from(
+                matches!(values, Values::Nested(_)) || matches!(keys, Values::Nested(_)),
+            ),
+            _ => 0,
+        }
     }
 
     /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size) where that can be as large as the

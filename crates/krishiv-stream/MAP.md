@@ -36,8 +36,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
   `aggregate/partial.rs` (S12 D6): `StreamPartialAggregate` folds an epoch's rows to one state row per group before the
   exchange and gives them out at the barrier; the `StreamAggregate` behind it reads them (`StreamAggregateInput::States`)
-  and keeps the same state as without it, so a restart may change between the two forms. It has no state of its own.
-  Groups leave before the barrier when memory is short. No plan uses it yet: a stateful chain still runs as one task.
+  and keeps state of the same layout as without it, so a restart may change between the two forms. It has no state of
+  its own. A task has one running state for a group's rows of an epoch, as Spark's partial aggregate, so a sum can
+  overflow on the way where the one-step form does not. Groups leave before the barrier when memory is short; the room
+  for their rows (`KeyedGroups::{room, cut}`) is held before they are built. No plan uses it yet: a stateful chain still runs as one task.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that

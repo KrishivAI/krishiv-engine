@@ -179,6 +179,13 @@ impl ExactAcc {
                 .sum::<usize>()
     }
 
+    /// The bytes that building the partial state of group `g` takes at its peak: a sorted copy of its pairs, and the
+    /// two columns, which grow by doubling.
+    pub(crate) fn state_bound(&self, g: u32) -> usize {
+        let pairs = self.maps.get(g as usize).map_or(0, HashMap::len);
+        pairs.saturating_mul(48)
+    }
+
     /// The projected size after adding `new` groups (empty maps) and folding
     /// `rows` more values. Each row adds at most one entry, and a hash table
     /// that grows to hold it can double its slots (an entry is 16 bytes, two
@@ -541,6 +548,16 @@ impl GkAcc {
         }
         let (sampled, count, _) = self.compressed(g, relative_error);
         query(&sampled, count, percentages, relative_error)
+    }
+
+    /// The bytes that building the partial state of group `g` takes at its peak: the summary of its samples and its
+    /// buffered values, serialized, and copied into the column. A sample is 24 bytes in each.
+    pub(crate) fn state_bound(&self, g: u32) -> usize {
+        let samples = self.sampled.get(g as usize).map_or(0, Vec::len);
+        let buffered = self.heads.get(g as usize).map_or(0, Vec::len);
+        (samples.saturating_add(buffered))
+            .saturating_mul(4 * 24)
+            .saturating_add(64)
     }
 
     /// The partial state of groups `ids`: the compressed summaries in

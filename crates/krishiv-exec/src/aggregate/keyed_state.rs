@@ -37,6 +37,30 @@ use crate::hash::HashSeed;
 /// refuses, and the step returns `None` with nothing changed.
 pub type Reserve<'a> = &'a mut dyn FnMut(usize) -> bool;
 
+/// The bytes to hold for a table of groups so that, when no more can be had,
+/// its groups can still leave it in batches ([`KeyedGroups::room`]).
+#[derive(Debug, Clone, Copy)]
+pub struct StatesRoom {
+    /// How many times the bytes of the table one group may take.
+    pub(super) copies: usize,
+    /// The bytes one batch aims at. A text or binary value or key of a group that is longer is not in the room: when
+    /// memory is full, that group may have to wait for more.
+    pub(super) step: usize,
+    /// The bytes one group may take beside that.
+    pub(super) least: usize,
+}
+
+impl StatesRoom {
+    /// The bytes of a table of `total` and of one batch given out of it.
+    #[must_use]
+    pub fn with(self, total: usize) -> usize {
+        let batch = (total.saturating_mul(self.copies))
+            .saturating_add(total.min(self.step))
+            .saturating_add(self.least);
+        total.saturating_add(batch)
+    }
+}
+
 /// An aggregation whose groups live outside it; see the module docs.
 #[derive(Debug)]
 pub struct KeyedAggregate {
@@ -101,13 +125,25 @@ impl KeyedAggregate {
     ///
     /// # Errors
     ///
-    /// What merging raises (an ANSI overflow, for example).
+    /// `INTERNAL_ERROR` for rows of another number of columns than the state
+    /// schema's; what merging raises (an ANSI overflow, for example).
     pub fn combine(
         &self,
         states: &RecordBatch,
         reserve: Reserve<'_>,
     ) -> Result<Option<RecordBatch>> {
-        self.states_of(&Batch::new(states.clone()), true, reserve)
+        self.states_of(&self.state_rows(states)?, true, reserve)
+    }
+
+    /// `states` as a batch to fold, when it has the columns of state rows.
+    fn state_rows(&self, states: &RecordBatch) -> Result<Batch> {
+        let (columns, given) = (self.state_schema().fields().len(), states.num_columns());
+        if given != columns {
+            return Err(internal(format!(
+                "state rows of {columns} columns came with {given}"
+            )));
+        }
+        Ok(Batch::new(states.clone()))
     }
 
     /// An empty table of groups.
@@ -143,7 +179,7 @@ impl KeyedAggregate {
     ///
     /// # Errors
     ///
-    /// What merging raises (an ANSI overflow, for example).
+    /// As [`combine`](Self::combine).
     pub fn merge(
         &self,
         stored: &RecordBatch,
@@ -154,7 +190,7 @@ impl KeyedAggregate {
         // Stored first: `first`, `collect_list` and float sums see the
         // groups' rows in arrival order.
         for states in [stored, new] {
-            if !fold(&mut table, &Batch::new(states.clone()), true, reserve)? {
+            if !fold(&mut table, &self.state_rows(states)?, true, reserve)? {
                 return Ok(None);
             }
         }
@@ -169,14 +205,15 @@ impl KeyedAggregate {
     ///
     /// # Errors
     ///
-    /// What evaluating raises (an ANSI overflow of an average, for example).
+    /// `INTERNAL_ERROR` as [`combine`](Self::combine); what evaluating raises
+    /// (an ANSI overflow of an average, for example).
     pub fn finish(
         &self,
         states: &RecordBatch,
         reserve: Reserve<'_>,
     ) -> Result<Option<RecordBatch>> {
         let mut table = AggTable::new(&self.core, &self.seed)?;
-        if !fold(&mut table, &Batch::new(states.clone()), true, reserve)?
+        if !fold(&mut table, &self.state_rows(states)?, true, reserve)?
             || !reserve(with_output(&table))
         {
             return Ok(None);
@@ -237,6 +274,27 @@ impl KeyedGroups {
         self.table.memory_size()
     }
 
+    /// What to hold beside the groups, as they are now, so that they can leave
+    /// in batches of about `step` bytes.
+    #[must_use]
+    pub fn room(&self, step: usize) -> StatesRoom {
+        self.table.states_room(step)
+    }
+
+    /// How many groups [`states`](Self::states) gives of `range`, and the
+    /// bytes it takes beside the table while it builds them, without building
+    /// them. The bytes are an upper bound, but for an aggregate UDF: it tells
+    /// only what all its groups hold, and the state of some is estimated as
+    /// their share.
+    ///
+    /// # Errors
+    ///
+    /// `INTERNAL_ERROR` for a range past the groups.
+    pub fn cut(&self, range: Range<usize>) -> Result<(usize, usize)> {
+        let ids = self.cut_ids(range)?;
+        Ok((ids.len(), self.table.states_bound(&ids)))
+    }
+
     /// The state rows of the groups at `range`, in first-seen order: all of
     /// them, or the first ones (at least one) when they are large states that
     /// would not fit one batch.
@@ -245,15 +303,20 @@ impl KeyedGroups {
     ///
     /// `INTERNAL_ERROR` for a range past the groups.
     pub fn states(&self, range: Range<usize>) -> Result<RecordBatch> {
+        self.table.state_batch(&self.cut_ids(range)?)
+    }
+
+    /// The groups at `range` that one batch takes.
+    fn cut_ids(&self, range: Range<usize>) -> Result<Vec<u32>> {
         if range.end > self.len() {
             return Err(internal(format!(
                 "groups {range:?} of {} were asked for",
                 self.len()
             )));
         }
-        let ids = ids(range)?;
-        let cut = self.table.state_prefix(&ids);
-        self.table.state_batch(ids.get(..cut).unwrap_or(&ids))
+        let mut ids = ids(range)?;
+        ids.truncate(self.table.state_prefix(&ids));
+        Ok(ids)
     }
 }
 

@@ -75,5 +75,7 @@ arrow-array.workspace = true
 async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
+# An aggregate UDF whose state outgrows its reservation (S12 D6).
+krishiv-udf-sdk = { path = "../krishiv-udf-sdk" }
 futures = { workspace = true, features = ["executor"] }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

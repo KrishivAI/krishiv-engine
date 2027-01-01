@@ -273,3 +273,132 @@ fn global_groups_are_empty_until_a_row_comes() {
     let combined = agg.combine(&none, all).unwrap().unwrap();
     assert_eq!(combined, agg.partial(&input(&[]), all).unwrap().unwrap());
 }
+
+#[test]
+fn state_rows_of_another_shape_are_refused() {
+    let all = &mut |_| true;
+    let agg = keyed(vec![0]);
+    let state = agg
+        .partial(&input(&[(Some(1), Some(2), 0.5)]), all)
+        .unwrap()
+        .unwrap();
+    let most: Vec<usize> = (0..state.num_columns() - 1).collect();
+    let narrow = state.project(&most).unwrap();
+    for refused in [
+        agg.combine(&narrow, all),
+        agg.merge(&narrow, &state, all),
+        agg.merge(&state, &narrow, all),
+        agg.finish(&narrow, all),
+    ] {
+        let e = refused.unwrap_err().to_string();
+        assert!(e.contains("INTERNAL_ERROR"), "{e}");
+        assert!(e.contains("columns"), "{e}");
+    }
+}
+
+/// What `cut` tells before the rows are built covers what they take, for
+/// each way a state is kept.
+#[test]
+fn the_bytes_of_a_cut_cover_its_states() {
+    use AggregateFunction as F;
+    let (percentages, array) = (vec![0.5], false);
+    let long = [
+        F::Sum,
+        F::Max,
+        F::CollectList,
+        F::CollectSet,
+        F::Mode,
+        F::ApproxCountDistinct { p: 9 },
+        F::BitmapConstructAgg,
+        F::HllSketchAgg { lg_k: 12 },
+        F::ThetaSketchAgg { lg_nom: 12 },
+        F::CountMinSketch {
+            depth: 2,
+            width: 3_000,
+            seed: 1,
+        },
+        F::ApproxTopK { k: 5, max: 1_000 },
+    ];
+    let double = [
+        F::PercentileApprox {
+            percentages,
+            array,
+            accuracy: 10_000,
+        },
+        F::HistogramNumeric { nb: 50 },
+    ];
+    let text = [
+        F::Max,
+        F::First {
+            ignore_nulls: false,
+        },
+        F::CollectList,
+    ];
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("k", DataType::Int64, true),
+        Field::new("v", DataType::Int64, true),
+        Field::new("f", DataType::Float64, true),
+        Field::new("s", DataType::Utf8View, true),
+        Field::new("t", DataType::Utf8View, true),
+    ]));
+    // One group has most of the rows.
+    let keys = (0..4_000_i64).map(|i| if i % 10 == 0 { i / 10 % 7 } else { 7 });
+    let texts = (0..4_000).map(|i| format!("{i}").repeat(40));
+    let text_keys = (0..4_000).map(|i| "key".repeat(100 * (i % 50)));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from_iter_values(keys)),
+        Arc::new(Int64Array::from_iter_values(0..4_000)),
+        Arc::new(Float64Array::from_iter_values(
+            (0..4_000_i32).map(f64::from),
+        )),
+        Arc::new(arrow_array::StringViewArray::from_iter_values(texts)),
+        Arc::new(arrow_array::StringViewArray::from_iter_values(text_keys)),
+    ];
+    let batch = Batch::new(RecordBatch::try_new(Arc::clone(&schema), columns).unwrap());
+    let all = (long.into_iter().map(|f| (f, 1)))
+        .chain(double.into_iter().map(|f| (f, 2)))
+        .chain(text.into_iter().map(|f| (f, 3)));
+    let mut wrong = Vec::new();
+    for (function, arg) in all {
+        for group_by in [vec![], vec![0], vec![0, 4]] {
+            let what = format!("{function:?} by {group_by:?}");
+            let long_keys = group_by.contains(&4);
+            let ty = schema.field(arg).data_type().clone();
+            let agg = KeyedAggregate::new(AggregateSpec {
+                input: Arc::clone(&schema),
+                group_by,
+                aggregates: vec![AggregateExpr::new(function.clone(), arg, ty, "a")],
+                output: AggregateOutput::Final,
+                ansi: false,
+                spill: None,
+                require_unit_weights: false,
+                moments: Default::default(),
+                unsorted_map_keys_from: usize::MAX,
+                udafs: None,
+            })
+            .unwrap();
+            let mut groups = agg.groups().unwrap();
+            assert!(groups.add(&batch, &mut |_| true).unwrap(), "{what}");
+            let held = groups.memory_size();
+            // A text leaves as part of a batch's step; what every other state takes is in the room without one.
+            let step = if arg == 3 || long_keys { usize::MAX } else { 0 };
+            let room = groups.room(step).with(held);
+            let singles = (0..groups.len()).map(|g| g..g + 1);
+            for range in singles.chain([0..groups.len()]) {
+                let (rows, bytes) = groups.cut(range.clone()).unwrap();
+                let states = groups.states(range.clone()).unwrap();
+                assert_eq!(states.num_rows(), rows, "{what} {range:?}");
+                let built = states.get_array_memory_size();
+                if built > bytes {
+                    wrong.push(format!("{what} {range:?}: built {built} > {bytes}"));
+                }
+                // But for the few bytes every row takes, one group always fits into the room.
+                if rows == 1 && held + bytes > room + 4_096 {
+                    wrong.push(format!("{what} {range:?}: {held} + {bytes} > room {room}"));
+                }
+            }
+            assert!(groups.cut(0..groups.len() + 1).is_err(), "{what}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

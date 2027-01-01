@@ -311,6 +311,64 @@ impl AggTable {
         super::accumulator::state_prefix(&self.accs, ids, &mut 0, cap)
     }
 
+    /// The bytes that [`state_batch`](Self::state_batch) of groups `ids` takes at its peak, beside the table: an upper
+    /// bound but for an aggregate UDF's state ([`Accumulator::states_bound`]).
+    pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
+        /// A view, an offset and a validity byte of one key.
+        const KEY: usize = 32;
+        let keys = match self.core.keys() {
+            0 => 0,
+            n => {
+                let encoded = (ids.iter())
+                    .map(|&g| self.keys.row(g as usize).len())
+                    .fold(0, usize::saturating_add);
+                super::accumulator::column_bound(encoded, ids.len())
+                    .saturating_add(ids.len().saturating_mul(n * KEY))
+            }
+        };
+        (self.accs.iter())
+            .map(|a| a.states_bound(ids, self.len()))
+            .fold(
+                keys.saturating_add(self.states_overhead()),
+                usize::saturating_add,
+            )
+    }
+
+    /// What a batch of partial states takes whatever its rows are: the arrays themselves, their buffers' padding and
+    /// first allocation, and the first block of each view column.
+    fn states_overhead(&self) -> usize {
+        fn column(ty: &DataType) -> usize {
+            let inner = match ty {
+                DataType::Utf8View | DataType::BinaryView => super::accumulator::VIEW_BLOCK,
+                DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+                    column(f.data_type())
+                }
+                DataType::Struct(fields) => (fields.iter())
+                    .map(|f| column(f.data_type()))
+                    .fold(0, usize::saturating_add),
+                _ => 0,
+            };
+            inner.saturating_add(1_536)
+        }
+        (self.core.state_schema.fields().iter())
+            .map(|f| column(f.data_type()))
+            .fold(0, usize::saturating_add)
+    }
+
+    /// The bytes one batch of partial states may take beside a table of `total` bytes: see [`StatesRoom`].
+    ///
+    /// [`StatesRoom`]: super::keyed_state::StatesRoom
+    pub(crate) fn states_room(&self, step: usize) -> super::keyed_state::StatesRoom {
+        let largest = (self.accs.iter())
+            .map(|a| a.largest_state(self.len()))
+            .fold(0, usize::saturating_add);
+        super::keyed_state::StatesRoom {
+            copies: (self.accs.iter().map(Accumulator::copies_whole).max()).unwrap_or(0),
+            step,
+            least: largest.saturating_add(self.states_overhead()),
+        }
+    }
+
     /// Encodes the keys of an input batch (`states`: a batch in the state
     /// layout, else the operator's input).
     pub(crate) fn prepare(&self, batch: &Batch, states: bool) -> Result<Prepared> {

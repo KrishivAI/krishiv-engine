@@ -9,6 +9,10 @@
 //! When the pool refuses the memory of the next batch the groups leave before the barrier, and then more than one row of
 //! a group may: a partial result may always leave early, so nothing is spilled.
 //!
+//! A group has one running state over all of its rows, as in Spark 4.2.0: `AggUtils.planStreamingAggregation` puts a
+//! `Partial` aggregate before the exchange, and `Sum.updateExpressions` adds row after row to its one buffer. So a
+//! `BIGINT` sum that leaves the range on the way overflows even when a later row would bring it back.
+//!
 //! [`StreamAggregate`]: super::StreamAggregate
 //! [`StreamAggregateInput::States`]: super::StreamAggregateInput::States
 
@@ -43,6 +47,8 @@ pub(super) struct Task {
     given: usize,
     /// Whether the groups are being given out; they take no row until they are all gone.
     giving: bool,
+    /// Whether the batch at hand is in the groups already, so that it is not taken again once they are gone.
+    folded: bool,
     epoch: Option<EpochId>,
 }
 
@@ -52,12 +58,6 @@ enum Given {
     NeedMemory(usize),
     /// Every group was given; the task is empty.
     All,
-}
-
-/// The bytes held for groups of `bytes`: theirs, and those of one batch given out of them, so that groups that fit can
-/// also leave.
-fn with_step(bytes: usize) -> usize {
-    bytes.saturating_add(bytes.min(STEP_BYTES))
 }
 
 impl StreamPartialAggregate {
@@ -71,7 +71,9 @@ impl StreamPartialAggregate {
         Ok(Self { columns, keyed })
     }
 
-    /// Folds `batch` into the groups; the bytes that are missing when memory is short, and then no row was taken.
+    /// Folds `batch` into the groups; the bytes that are missing when memory is short, and then no row was taken. When
+    /// the groups turn out larger than they were reserved for, and the pool has no more, the batch is in them and they
+    /// are to be given out.
     fn take(&self, batch: &Batch, task: &mut Task) -> Result<Option<usize>> {
         if task.epoch.is_none() {
             return Err(internal(
@@ -89,12 +91,18 @@ impl StreamPartialAggregate {
                 "a partial stream aggregate of {columns} columns was given {given}"
             )));
         }
-        let memory = &mut task.memory;
-        let added = (task.groups).add(batch, &mut |total| memory.hold(with_step(total)))?;
+        let (memory, room) = (&mut task.memory, task.groups.room(STEP_BYTES));
+        let added = (task.groups).add(batch, &mut |total| memory.hold(room.with(total)))?;
         if !added {
             return Ok(Some(task.memory.refused));
         }
-        task.settle(with_step(task.groups.memory_size()));
+        // The reservation was for a projection, which an aggregate UDF's state may pass.
+        let total = (task.groups.room(STEP_BYTES)).with(task.groups.memory_size());
+        if task.memory.hold(total) {
+            task.settle(total);
+        } else {
+            (task.folded, task.giving) = (true, true);
+        }
         Ok(None)
     }
 
@@ -112,14 +120,18 @@ impl StreamPartialAggregate {
         let mut rows = (STEP_BYTES / (held / groups).max(1)).clamp(1, OUTPUT_ROWS);
         loop {
             let end = groups.min(task.given.saturating_add(rows));
-            let states = task.groups.states(task.given..end)?;
-            let given = states.num_rows();
+            let (given, bound) = task.groups.cut(task.given..end)?;
             if given == 0 {
                 return Err(internal("a partial stream aggregate gave no group"));
             }
-            if task.memory.hold(held + states.get_array_memory_size()) {
-                task.given += given;
-                return Ok(Given::Batch(Batch::new(states)));
+            // Held before the rows are built; then again, as an aggregate UDF's state may be larger than its bound.
+            if task.memory.hold(held.saturating_add(bound)) {
+                let states = task.groups.states(task.given..task.given + given)?;
+                let built = held.saturating_add(states.get_array_memory_size());
+                if task.memory.hold(built) {
+                    task.given += given;
+                    return Ok(Given::Batch(Batch::new(states)));
+                }
             }
             if given == 1 {
                 return Ok(Given::NeedMemory(task.memory.refused));
@@ -162,6 +174,7 @@ impl StreamStateOp for StreamPartialAggregate {
                 },
                 given: 0,
                 giving: false,
+                folded: false,
                 epoch: None,
             }) as LocalState)
         })
@@ -193,8 +206,14 @@ impl StreamStateOp for StreamPartialAggregate {
                     Given::NeedMemory(bytes) => return Ok(OperatorOutput::NeedMemory { bytes }),
                     Given::All => {}
                 }
+                if std::mem::take(&mut task.folded) {
+                    return Ok(OperatorOutput::NeedMoreInput(None));
+                }
             }
             let Some(bytes) = self.take(batch, task)? else {
+                if task.folded {
+                    continue;
+                }
                 return Ok(OperatorOutput::NeedMoreInput(None));
             };
             if task.groups.is_empty() {

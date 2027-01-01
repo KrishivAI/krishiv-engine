@@ -4,7 +4,13 @@
 
 use super::*;
 use crate::aggregate::partial::StreamPartialAggregate;
+use arrow_array::{ArrayRef, Int64Array};
+use krishiv_exec::aggregate::{AggInput, UdafCall, UdafEnv};
 use krishiv_types::batch::Weights;
+use krishiv_udf_sdk::{
+    AggregateProperties, AggregateUdf, ArgField, GroupsAccumulator, InvokeContext, ReturnField,
+    Signature, StateField, UdfArg, UdfError, UdfInputType, UdfLibrary,
+};
 
 /// One task of the partial operator.
 struct Partial {
@@ -349,4 +355,225 @@ async fn a_batch_of_another_shape_or_outside_an_epoch_is_refused() {
     };
     let barrier = EmitTrigger::Barrier(frame);
     assert!((partial.op.emit(&barrier, &mut partial.local).await).is_err());
+}
+
+fn long_schema() -> SchemaRef {
+    Arc::new(Schema::new(vec![
+        Field::new("k", ArrowType::Int64, true),
+        Field::new("v", ArrowType::Int64, true),
+    ]))
+}
+
+fn longs(rows: impl IntoIterator<Item = (i64, i64)>) -> RecordBatch {
+    let (keys, values): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(keys)),
+        Arc::new(Int64Array::from(values)),
+    ];
+    RecordBatch::try_new(long_schema(), columns).expect("a batch")
+}
+
+/// `aggregate` over `long_schema`, by `k` or over all rows.
+fn long_spec(keyed: bool, aggregate: AggregateExpr) -> StreamAggregateSpec {
+    let keys: &[usize] = if keyed { &[0] } else { &[] };
+    let backend = Arc::new(MemoryBackend::new());
+    spec_of(&backend, long_schema(), keys, vec![aggregate], Update)
+}
+
+/// A task has one running sum for all of an epoch's rows, so a `BIGINT` sum under ANSI overflows on the way even when a
+/// later row would bring it back. So it does in Spark 4.2.0: `AggUtils.planStreamingAggregation`
+/// (`sql/core/.../execution/aggregate/AggUtils.scala`) always plans a `Partial` aggregate before the exchange, and
+/// `Sum.updateExpressions` (`sql/catalyst/.../expressions/aggregate/Sum.scala`) adds each row to its one buffer. The one
+/// step form sums each batch for itself and does not overflow here.
+#[tokio::test]
+async fn a_sum_overflows_on_the_way_as_in_spark() {
+    let sum = AggregateExpr::new(AggregateFunction::Sum, 1, ArrowType::Int64, "s");
+    let mut spec = long_spec(true, sum);
+    spec.aggregate.ansi = true;
+    let batches = [longs([(1, i64::MAX)]), longs([(1, 1), (1, -1)])];
+
+    let mut partial = Partial::new(&spec, None).await;
+    partial.begin(1).await;
+    assert_eq!(partial.push(batches[0].clone()), Some(Vec::new()));
+    let second = Batch::new(batches[1].clone());
+    let e = (partial.op.process(0, &second, &mut partial.local)).expect_err("an overflow");
+    assert!(e.to_string().contains("ARITHMETIC_OVERFLOW"), "{e}");
+
+    let mut direct = Run::new(spec).await;
+    direct.begin().await;
+    for batch in batches {
+        direct.push(batch).await;
+    }
+    let out = json_rows(&direct.barrier(BarrierKind::EpochOnly).await.batches);
+    assert_eq!(out, normal(vec![json!({"k": 1, "s": i64::MAX})]));
+}
+
+/// The bytes of state [`Grow`] reports per row it was given.
+const PER_ROW: usize = 1 << 10;
+
+/// `grow(x)`: the number of rows, with a state that reports [`PER_ROW`] bytes for every row it was given.
+#[derive(Debug)]
+struct Grow(Signature);
+
+impl AggregateUdf for Grow {
+    fn name(&self) -> &str {
+        "grow"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn return_field(&self, _: &[ArgField]) -> Result<ReturnField, UdfError> {
+        Ok(ReturnField {
+            data_type: DataType::Long,
+            nullable: false,
+        })
+    }
+    fn state_fields(&self, _: &[ArgField]) -> Result<Vec<StateField>, UdfError> {
+        Ok(vec![StateField {
+            name: "rows".to_owned(),
+            data_type: DataType::Long,
+            nullable: false,
+        }])
+    }
+    fn properties(&self) -> AggregateProperties {
+        AggregateProperties::DEFAULT
+    }
+    fn accumulator(
+        &self,
+        _: &[ArgField],
+        _: &InvokeContext,
+    ) -> Result<Box<dyn GroupsAccumulator>, UdfError> {
+        Ok(Box::new(Grown::default()))
+    }
+}
+
+#[derive(Debug, Default)]
+struct Grown {
+    rows: Vec<i64>,
+    seen: usize,
+}
+
+impl GroupsAccumulator for Grown {
+    fn resize(&mut self, groups: usize) {
+        self.rows.resize(groups, 0);
+    }
+    fn update(&mut self, _: &[UdfArg<'_>], groups: &[u32]) -> Result<(), UdfError> {
+        for &g in groups {
+            self.rows[g as usize] += 1;
+        }
+        self.seen += groups.len();
+        Ok(())
+    }
+    fn merge(&mut self, states: &[ArrayRef], groups: &[u32]) -> Result<(), UdfError> {
+        let states = states[0].as_primitive::<Int64Type>();
+        for (i, &g) in groups.iter().enumerate() {
+            self.rows[g as usize] += states.value(i);
+        }
+        Ok(())
+    }
+    fn state(&self, groups: &[u32]) -> Result<Vec<ArrayRef>, UdfError> {
+        self.evaluate(groups).map(|rows| vec![rows])
+    }
+    fn evaluate(&self, groups: &[u32]) -> Result<ArrayRef, UdfError> {
+        let rows = groups.iter().map(|&g| self.rows[g as usize]);
+        Ok(Arc::new(Int64Array::from_iter_values(rows)))
+    }
+    fn size(&self) -> usize {
+        self.seen * PER_ROW
+    }
+}
+
+fn grow_spec() -> StreamAggregateSpec {
+    let call = UdafCall {
+        name: "grow".to_owned(),
+        version: 1,
+        args: vec![Field::new("arg0", ArrowType::Int64, true)],
+        arg_types: vec![DataType::Long],
+        result: DataType::Long,
+        nullable: false,
+        state: vec![Field::new("rows", ArrowType::Int64, false)],
+    };
+    let mut spec = long_spec(
+        true,
+        AggregateExpr {
+            function: AggregateFunction::Udf(Box::new(call)),
+            args: vec![1],
+            input: AggInput::Raw,
+            mask: None,
+            arg_type: ArrowType::Int64,
+            name: "n".to_owned(),
+            element: None,
+        },
+    );
+    let library = UdfLibrary::new();
+    let signature = Signature::Exact(vec![UdfInputType::Exact(DataType::Long)]);
+    library
+        .register_aggregate(Arc::new(Grow(signature)))
+        .expect("a new name");
+    spec.aggregate.udafs = Some(UdafEnv {
+        library: Arc::new(library),
+        time_zone: None,
+    });
+    spec
+}
+
+/// A batch whose state grows past what was reserved for it is in the groups when the pool refuses the rest: they leave,
+/// and the batch is not taken a second time.
+#[tokio::test]
+async fn a_state_that_outgrows_its_reservation_leaves_with_its_batch() {
+    let spec = grow_spec();
+    let of = |rows: i64| longs((0..rows).map(|i| (i % 100, i)));
+    let mut partial = Partial::new(&spec, Some(3 << 19)).await;
+    partial.begin(1).await;
+    // The second batch grows by a hundred times as much as the first, which is what its reservation goes by.
+    assert_eq!(partial.push(of(10)), Some(Vec::new()));
+    let early = partial.push(of(1_000)).expect("the groups can leave");
+    assert!(!early.is_empty(), "no group left with the batch");
+    assert_eq!(early.iter().map(RecordBatch::num_rows).sum::<usize>(), 100);
+    assert_eq!(partial.push(of(10)), Some(Vec::new()));
+    let last = partial.barrier(1).await.expect("small groups");
+
+    let mut merge = Run::new(merging(spec)).await;
+    merge.begin().await;
+    for batch in early.into_iter().chain(last) {
+        merge.push(batch).await;
+    }
+    let out = json_rows(&merge.barrier(BarrierKind::EpochOnly).await.batches);
+    assert_eq!(out.len(), 100);
+    for row in out {
+        let first = row["k"].as_i64().expect("a key") < 10;
+        assert_eq!(row["n"], if first { 12 } else { 10 }, "{row:?}");
+    }
+}
+
+/// The room for a sketch's state row is held before the row is built, so a pool that has the sketch and not its copy
+/// refuses the batch.
+#[tokio::test]
+async fn a_large_sketch_needs_the_memory_of_its_state_row_first() {
+    const SKETCH: usize = 200_000 * 8;
+    for keyed in [true, false] {
+        let sketch = AggregateFunction::CountMinSketch {
+            depth: 1,
+            width: 200_000,
+            seed: 1,
+        };
+        let sketch = AggregateExpr::new(sketch, 1, ArrowType::Int64, "s");
+        let spec = long_spec(keyed, sketch);
+
+        let mut small = Partial::new(&spec, Some(SKETCH + SKETCH / 2)).await;
+        small.begin(1).await;
+        assert_eq!(small.push(longs([(1, 1)])), None, "keyed: {keyed}");
+
+        let mut partial = Partial::new(&spec, Some(5 << 20)).await;
+        partial.begin(1).await;
+        assert_eq!(partial.push(longs([(1, 1)])), Some(Vec::new()));
+        // The pool has no second sketch beside the first and its copy.
+        let early = partial.push(longs([(2, 2)])).expect("the groups can leave");
+        assert_eq!(early.len(), usize::from(keyed));
+        let last = partial.barrier(1).await.expect("one sketch and its copy");
+        assert_eq!(last.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+    }
 }

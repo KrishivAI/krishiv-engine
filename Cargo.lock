@@ -5960,6 +5960,7 @@ dependencies = [
  "krishiv-state",
  "krishiv-store",
  "krishiv-types",
+ "krishiv-udf-sdk",
  "krishiv-workspace-hack",
  "object_store",
  "proptest",
