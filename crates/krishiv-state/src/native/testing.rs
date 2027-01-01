@@ -9,14 +9,35 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt, ready};
 use futures::stream::{self, BoxStream, StreamExt};
+use krishiv_memory::{MemoryConfig, TreePool};
 
+use super::budget::Budget;
+use super::cache::Cache;
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 use super::output::PART_BYTES;
+use super::read::Reader;
 
 /// Runs `future` on this thread, and the tasks it starts.
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let runtime = tokio::runtime::Builder::new_current_thread().build();
     runtime.unwrap().block_on(future)
+}
+
+/// A cache of `capacity` bytes in a new pool of `limit` bytes.
+pub(crate) fn cache(limit: usize, capacity: usize) -> Arc<Cache> {
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    Arc::new(Cache::new(pool, capacity))
+}
+
+/// A reader of `files` with memory to spare and a cache of its own.
+pub(crate) fn reader(files: &Arc<MemFiles>) -> Reader {
+    let budget = Budget::new(cache(1 << 30, 16 << 20)).unwrap();
+    Reader::new(Arc::<MemFiles>::clone(files), budget)
 }
 
 /// A [`StateFiles`] over a map, which also records every read.
@@ -28,6 +49,10 @@ pub(crate) struct MemFiles {
     pub(crate) uploads: Arc<AtomicUsize>,
     /// The steps of uploads, parts and ends, that still succeed; then one fails. 0 for no failure.
     pub(crate) fail_upload: Arc<AtomicUsize>,
+    /// How often a read is pending before it ends.
+    pub(crate) slow_read: AtomicUsize,
+    /// The reads that still fail.
+    pub(crate) fail_read: AtomicUsize,
 }
 
 /// One upload to [`MemFiles`].
@@ -138,7 +163,17 @@ impl StateFiles for MemFiles {
             .lock()
             .unwrap()
             .push((name.to_owned(), range.clone()));
-        let result = self.find(name).and_then(|bytes| {
+        let left = self.fail_read.load(Ordering::Relaxed);
+        self.fail_read
+            .store(left.saturating_sub(1), Ordering::Relaxed);
+        let found = if left > 0 {
+            Err(StoreError::Missing {
+                file: Arc::from(name),
+            })
+        } else {
+            self.find(name)
+        };
+        let result = found.and_then(|bytes| {
             super::file::reader::slice(&bytes, range.start, range.end - range.start).ok_or_else(
                 || StoreError::Damaged {
                     file: Arc::from(name),
@@ -146,7 +181,14 @@ impl StateFiles for MemFiles {
                 },
             )
         });
-        ready(result).boxed()
+        let pending = self.slow_read.load(Ordering::Relaxed);
+        async move {
+            for _ in 0..pending {
+                tokio::task::yield_now().await;
+            }
+            result
+        }
+        .boxed()
     }
 
     fn size<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<u64, StoreError>> {

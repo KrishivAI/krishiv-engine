@@ -196,7 +196,7 @@ pub(super) async fn write(
     for entry in &inputs {
         sources.push(Source::open(reader, entry, inputs.len(), |_, _| true).await?);
     }
-    let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
+    let mut out = Outputs::new(reader, names, at, job.level, limits);
     let mut near: VecDeque<Cut> = VecDeque::with_capacity(NEAR + 1);
     loop {
         let mut next: Option<(usize, &Cut)> = None;

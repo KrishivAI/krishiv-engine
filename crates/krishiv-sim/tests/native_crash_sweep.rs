@@ -232,12 +232,12 @@ impl Task {
     }
 }
 
-fn backend(store: Arc<dyn ObjectStore>, generation: u32) -> NativeBackend {
+fn backend(store: Arc<dyn ObjectStore>, generation: u32, options: NativeOptions) -> NativeBackend {
     let high = u128::from(mix(seed() ^ u64::from(generation))) << 64;
     let next = AtomicU64::new(0);
     let files = PlainFiles::new(StateStore::for_tests(store), Path::from("q"));
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
-    NativeBackend::new(Arc::new(files), pool, NativeOptions::default())
+    NativeBackend::new(Arc::new(files), pool, options)
         .unwrap()
         .with_store_ids(move || high | u128::from(next.fetch_add(1, Ordering::Relaxed)))
         .with_full_buffer_at(FULL_AT)
@@ -348,6 +348,7 @@ fn run(
     generation: u32,
     epochs: RangeInclusive<u64>,
     published: &Published,
+    options: &NativeOptions,
     kill: Kill,
 ) -> Ended {
     // Every request takes time, so the process waits, and can die, at each, and merges run beside the epochs.
@@ -361,7 +362,7 @@ fn run(
     };
     run_until(store, kill, async |store| {
         let store = Arc::new(ThrottledStore::new(store, latency));
-        let backend = backend(store, generation);
+        let backend = backend(store, generation, options.clone());
         run_epochs(&backend, generation, epochs, published).await
     })
 }
@@ -377,7 +378,7 @@ async fn whole(
     generation: u32,
     checkpoint: &Checkpoint,
 ) -> Result<(), String> {
-    let backend = backend(store, generation);
+    let backend = backend(store, generation, NativeOptions::default());
     for snapshot in &checkpoint.snapshots {
         let checked = backend.verify(snapshot, VerifyDepth::Full).await;
         checked.map_err(|e| format!("{:?}: {e:?}", snapshot.namespace))?;
@@ -397,14 +398,14 @@ fn recover(store: &Arc<InMemory>, last: u64, published: &Published, kill: Kill) 
     let first = from.map_or(0, |c| c.epoch + 1);
     if first <= last {
         process(async {
-            let backend = backend(Arc::clone(store) as _, 2);
+            let backend = backend(Arc::clone(store) as _, 2, NativeOptions::default());
             run_epochs(&backend, 2, first..=last, published).await
         })
         .unwrap_or_else(|e| panic!("{kill:?}: the restart failed: {e}"));
     }
     let newest = newest().unwrap();
     process(async {
-        let backend = backend(Arc::clone(store) as _, 3);
+        let backend = backend(Arc::clone(store) as _, 3, NativeOptions::default());
         let swept = backend.sweep(3, &newest.snapshots).await.unwrap();
         assert_eq!(swept.failed, 0, "{kill:?}: {:?}", swept.first_failure);
         for path in paths(store).await {
@@ -426,26 +427,53 @@ fn base(epochs: u64) -> (InMemory, Vec<Checkpoint>) {
     let store = Arc::new(InMemory::new());
     let published = Published::default();
     if epochs > 0 {
-        let ended = run(&store, 0, 0..=epochs - 1, &published, Kill::Never);
+        let ended = run(
+            &store,
+            0,
+            0..=epochs - 1,
+            &published,
+            &NativeOptions::default(),
+            Kill::Never,
+        );
         assert!(!ended.killed);
     }
     let checkpoints = published.lock().unwrap().clone();
     (store.fork(), checkpoints)
 }
 
-/// Kills generation 1 at every point that `kill_at` names, until a run gets past them all.
+/// Kills generation 1 at every point that `kill_at` names, until a run gets past them all: once without a cache, so
+/// that every read is a request and can be killed, and in tests of their own with the cache, which has new files
+/// before anybody reads them.
 fn sweep(base_epochs: u64, last: u64, kill_at: impl Fn(u64) -> Kill) {
+    let options = NativeOptions {
+        cache_bytes: 0,
+        ..NativeOptions::default()
+    };
+    sweep_with(&options, 10, base_epochs, last, kill_at);
+}
+
+fn sweep_cached(base_epochs: u64, last: u64, kill_at: impl Fn(u64) -> Kill) {
+    sweep_with(&NativeOptions::default(), 5, base_epochs, last, kill_at);
+}
+
+/// Every epoch alone has more than `least` kill points: fewer mean that the sweep missed the work.
+fn sweep_with(
+    options: &NativeOptions,
+    least: u64,
+    base_epochs: u64,
+    last: u64,
+    kill_at: impl Fn(u64) -> Kill,
+) {
     let _alone = alone();
     let (store, checkpoints) = base(base_epochs);
     for n in 1..MAX_KILL_POINTS {
         let store = Arc::new(store.fork());
         let published: Published = Arc::new(Mutex::new(checkpoints.clone()));
         let kill = kill_at(n);
-        let ended = run(&store, 1, base_epochs..=last, &published, kill);
+        let ended = run(&store, 1, base_epochs..=last, &published, options, kill);
         recover(&store, last, &published, kill);
         if !ended.killed {
-            // Every epoch alone has more than this: fewer kills means that the sweep missed the work.
-            assert!(n > 10 * (last - base_epochs + 1), "{n} kill points");
+            assert!(n > least * (last - base_epochs + 1), "{n} kill points");
             return;
         }
     }
@@ -487,13 +515,50 @@ fn a_restart_killed_after_any_request() {
 }
 
 #[test]
+fn a_first_start_with_a_cache_killed_at_any_await() {
+    sweep_cached(0, 2, Kill::Await);
+}
+
+#[test]
+fn a_first_start_with_a_cache_killed_before_any_request() {
+    sweep_cached(0, 2, |n| Kill::Request(n, Side::Before));
+}
+
+#[test]
+fn a_first_start_with_a_cache_killed_after_any_request() {
+    sweep_cached(0, 2, |n| Kill::Request(n, Side::After));
+}
+
+#[test]
+fn a_restart_with_a_cache_killed_at_any_await() {
+    sweep_cached(BEFORE, LAST, Kill::Await);
+}
+
+#[test]
+fn a_restart_with_a_cache_killed_before_any_request() {
+    sweep_cached(BEFORE, LAST, |n| Kill::Request(n, Side::Before));
+}
+
+#[test]
+fn a_restart_with_a_cache_killed_after_any_request() {
+    sweep_cached(BEFORE, LAST, |n| Kill::Request(n, Side::After));
+}
+
+#[test]
 fn a_run_repeats_from_its_seed_and_merges() {
     let _alone = alone();
     let run = || {
         let (store, checkpoints) = base(BEFORE);
         let store = Arc::new(store);
         let published: Published = Arc::new(Mutex::new(checkpoints));
-        let ended = run(&store, 1, BEFORE..=LAST, &published, Kill::Never);
+        let ended = run(
+            &store,
+            1,
+            BEFORE..=LAST,
+            &published,
+            &NativeOptions::default(),
+            Kill::Never,
+        );
         let files = process(paths(&store));
         (ended, files, store, published)
     };
@@ -503,7 +568,7 @@ fn a_run_repeats_from_its_seed_and_merges() {
 
     let newest = published.lock().unwrap().last().cloned().unwrap();
     let needed = process(async {
-        let backend = backend(Arc::clone(&store) as _, 2);
+        let backend = backend(Arc::clone(&store) as _, 2, NativeOptions::default());
         backend.sweep(2, &newest.snapshots).await.unwrap();
         paths(&store).await
     });

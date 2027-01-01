@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use super::*;
 use crate::native::files::StateFiles;
 use crate::native::output::write;
+use crate::native::testing::reader;
 
 fn full() -> bool {
     std::env::var_os("KRISHIV_STATE_FULL").is_some()
@@ -116,9 +117,9 @@ fn separate_cuts(
         ..OutputLimits::default()
     };
     let (names, windows) = (store.names(), Arc::default());
-    let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&store.files);
+    let reader = reader(&store.files);
     let builds = Arc::new(Semaphore::new(1));
-    let written = write(&files, &names, stamp, part, &windows, limits, &builds);
+    let written = write(&reader, &names, stamp, part, &windows, limits, &builds);
     let [file] = <[_; 1]>::try_from(block_on(written).unwrap()).unwrap();
     Arc::new(file)
 }
@@ -173,7 +174,13 @@ fn many_large_cut_files_in_a_full_pool() {
             files.push(if apart { limited(&file, &ranges) } else { file });
         }
         version = of_epoch(epoch, files);
-        catch_up(&store, &mut version);
+        // A read cannot hold so many cuts, and says why. The merges that end this state go on.
+        let all = key(0, "")..key(0, "~~");
+        let scan = store.data.scan(Arc::new(version.clone()), all);
+        let refused = block_on(scan.try_collect::<Vec<_>>()).unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{refused}");
+        assert!(!catch_up(&store, &mut version).is_empty());
         assert_eq!(scan_with_room(&store, &version), before);
     }
 }
@@ -201,6 +208,62 @@ fn epochs_that_only_delete_leave_few_files() {
     }
     assert!(most <= PRESSED, "{most} files");
     assert_eq!(scan_with_room(&store, &version), before);
+}
+
+/// The cuts come in files with rows. With a full pool these move up as far as [`TOP`], and the old file is far above
+/// that, so that only the job that applies cuts may take it.
+#[test]
+fn epochs_with_a_row_and_cuts_rewrite_the_old_file_below_them() {
+    const BOUND: usize = 50_000;
+    const OLD: u8 = 200;
+    let store = pressed();
+    let noise = noise(1 << 20);
+    let old = FileEntry {
+        level: OLD,
+        ..FileEntry::clone(&store.write(at(1, 0), old_rows(), vec![]))
+    };
+    let mut version = of_epoch(1, vec![Arc::new(old)]);
+    let mut expected = old_rows();
+    let (mut most, mut written, mut written_cuts) = (0, 0, 0);
+    for epoch in 2..2 + if full() { 1_500 } else { 500 } {
+        let row = (
+            key(0, &format!("1{epoch:06}")),
+            Some(Bytes::from_static(b"2")),
+        );
+        expected.push(row.clone());
+        let text = |end: u8| {
+            let head = [format!("0{epoch:06}").as_bytes(), &[end]].concat();
+            let from = (written_cuts * 7_919) % (noise.len() - BOUND);
+            written_cuts += 1;
+            Bytes::from([&head[..], &noise[from..from + BOUND - head.len()]].concat())
+        };
+        let bounds = b"abcdefgh".map(text);
+        let own = bounds.chunks(2).map(|pair| Cut {
+            groups: 0..1,
+            from: pair[0].clone(),
+            to: Some(pair[1].clone()),
+            ..cut("", None, CutStamp::OfFile { part: 0 })
+        });
+        let file = store.write(at(epoch, 0), vec![row], own.collect());
+        written += file.size;
+        let files = version.files.iter().cloned().chain([file]).collect();
+        version = of_epoch(epoch, files);
+        catch_up(&store, &mut version);
+        most = most.max(version.files.iter().map(|f| f.size).sum::<u64>());
+        store.files.reads.lock().unwrap().clear();
+    }
+    println!("at most {most} bytes of {written}");
+    assert!(written > 180 << 20, "{written} bytes");
+    assert!(most < 140 << 20, "{most} bytes");
+    expected.sort();
+    let expected: Vec<_> = expected.into_iter().map(|(k, v)| (k, v.unwrap())).collect();
+    assert_eq!(scan_with_room(&store, &version), expected);
+    let files: Vec<_> = (version.files.iter())
+        .map(|f| (f.at, f.level, f.rows, f.cuts, f.size, f.cuts_applied))
+        .collect();
+    let old = version.files.iter().find(|f| f.at == at(1, 0));
+    let old = old.map(|f| (f.rows, f.cuts_applied.is_some(), f.level));
+    assert_eq!(old, Some((2, true, OLD)), "{files:#?}");
 }
 
 #[test]

@@ -67,7 +67,7 @@ impl DataFiles for Data {
         async move {
             let windows = lock(&self.windows).slots();
             output::write(
-                self.reader.shared_files(),
+                &self.reader,
                 &names,
                 at,
                 part,

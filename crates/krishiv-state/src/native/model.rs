@@ -110,6 +110,7 @@ struct Worker {
 struct World {
     files: Arc<MemFiles>,
     data: Data,
+    cache: Arc<Cache>,
     names: NextName,
     workers: Vec<Worker>,
     rows: BTreeMap<Bytes, Bytes>,
@@ -189,10 +190,11 @@ impl World {
         Self {
             data: Data::new(
                 Arc::<MemFiles>::clone(&files),
-                Budget::with_sizes(cache, sizes).unwrap(),
+                Budget::with_sizes(Arc::clone(&cache), sizes).unwrap(),
                 limits,
             ),
             files,
+            cache,
             names,
             workers: vec![Worker {
                 groups: 0..GROUPS,
@@ -420,6 +422,10 @@ impl World {
     }
 
     fn check(&self) {
+        // New files are in the cache: every second time the answers must come from the storage.
+        if self.epoch.is_multiple_of(2) {
+            self.cache.clear();
+        }
         let users = users();
         for worker in &self.workers {
             let groups = || worker.groups.clone();

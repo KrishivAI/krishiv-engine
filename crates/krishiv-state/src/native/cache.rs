@@ -30,7 +30,7 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         ENTRY_BYTES
             + match self {
                 Self::File(file) => file.bytes(),
@@ -154,12 +154,34 @@ impl Cache {
         true
     }
 
+    /// The most that one part, or the parts of one new file, may take.
+    pub(super) const fn share(&self) -> usize {
+        self.capacity / 4
+    }
+
     /// Keeps `part`, if the memory for it can be had.
     pub(crate) fn put(&self, file: &Arc<str>, at: u64, part: Part) {
+        self.insert(file, at, part, true);
+    }
+
+    /// Keeps `part`, which nobody has asked for yet, and says whether it did. If the pool refuses the memory, the parts
+    /// that were asked for stay instead.
+    pub(super) fn offer(&self, file: &Arc<str>, at: u64, part: Part) -> bool {
+        self.insert(file, at, part, false)
+    }
+
+    /// Forgets all parts but keeps their memory.
+    #[cfg(test)]
+    pub(super) fn clear(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.evict_until(0);
+    }
+
+    fn insert(&self, file: &Arc<str>, at: u64, part: Part, replace: bool) -> bool {
         let bytes = part.bytes();
         // One large row must not push out everything else.
-        if bytes > self.capacity / 4 {
-            return;
+        if bytes > self.share() {
+            return false;
         }
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let inner = &mut *inner;
@@ -168,16 +190,17 @@ impl Cache {
         inner.evict_until(self.capacity - bytes);
         let missing = (inner.held + bytes).saturating_sub(inner.reservation.size());
         if missing > 0 && inner.reservation.try_grow(missing).is_err() {
-            let Some(room) = inner.reservation.size().checked_sub(bytes) else {
-                return;
-            };
-            inner.evict_until(room);
+            match inner.reservation.size().checked_sub(bytes) {
+                Some(room) if replace => inner.evict_until(room),
+                _ => return false,
+            }
         }
         inner.clock += 1;
         inner.held += bytes;
         inner.by_use.insert(inner.clock, place.clone());
         let used = inner.clock;
         inner.parts.insert(place, Entry { part, bytes, used });
+        true
     }
 }
 
@@ -256,5 +279,12 @@ mod tests {
         assert!((5..=10).contains(&kept.len()), "{kept:?}");
         assert_eq!(kept.last(), Some(&99));
         assert!(pool.reserved() <= 1 << 20);
+
+        // Parts of a new file do not.
+        assert!(!cache.offer(&file, 100, part(100_000)));
+        assert_eq!(held(&cache), kept);
+        cache.clear();
+        assert!(cache.offer(&file, 100, part(100_000)));
+        assert_eq!(held(&cache), [100]);
     }
 }

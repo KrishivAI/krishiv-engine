@@ -399,7 +399,7 @@ pub(super) async fn rewrite(
         ..limits
     };
     let mut older = Older::new(&job.older);
-    let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
+    let mut out = Outputs::new(reader, names, at, job.level, limits);
     let written = async {
         let mut from = Bytes::new();
         let area = budget.sizes.cuts;

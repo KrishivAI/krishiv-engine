@@ -408,6 +408,23 @@ fn one_run_alone_moves_up_unread() {
 }
 
 #[test]
+fn of_the_files_of_a_merge_only_what_every_read_needs_is_kept() {
+    let store = Store::new();
+    let rows = [("k1", Some("1")), ("k3", Some("3"))];
+    let files = [1, 2].map(|epoch| store.file(at(epoch, 0), &rows, vec![]));
+    let old = version(files.to_vec(), vec![]);
+    assert_eq!(store.scan(&old).len(), 2);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    let new = store.merge(&old, &files.each_ref());
+    store.files.reads.lock().unwrap().clear();
+    // Its index and its filter are there, the block is not.
+    assert_eq!(store.get(&new, "k2"), None);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    assert_eq!(store.get(&new, "k3"), Some(Bytes::from_static(b"3")));
+    assert_eq!(store.files.reads.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_file_that_is_cut_completely_is_not_opened() {
     let store = Store::new();
     let old = store.file(at(1, 0), &[("k", Some("1"))], vec![]);
@@ -806,6 +823,44 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
         pick(&all, &HashSet::new(), &Arc::default()).unwrap().inputs[0].at,
         at(1, 0)
     );
+}
+
+#[test]
+fn cuts_in_files_with_rows_are_applied_too() {
+    let store = Store::new();
+    let old = store.file(at(1, 0), &[("a", Some("1")), ("b", Some("1"))], vec![]);
+    let of = |n: u64, bytes| {
+        let cuts = vec![cut("b", Some("c"), CutStamp::OfFile { part: 0 })];
+        let user = format!("x{n}");
+        charged(&store.file(at(n, 0), &[(&user, Some("2"))], cuts), bytes)
+    };
+    let with = |files: u64, bytes| {
+        let newer = (2..2 + files).map(|n| of(n, bytes));
+        version(newer.chain([Arc::clone(&old)]).collect(), vec![])
+    };
+    // Too few places for a merge of a level, and too few cuts.
+    assert!(
+        pick(
+            &with(4, CUT_ROOM / 2),
+            &HashSet::new(),
+            &WindowSlots::default()
+        )
+        .is_none()
+    );
+    let late = with(5, CUT_ROOM * APPLIED_LATE);
+    assert!(behind(&late, &WindowSlots::default()));
+
+    let mut all = with(5, CUT_ROOM);
+    let before = store.scan(&all);
+    assert!(!behind(&all, &WindowSlots::default()));
+    let job = pick(&all, &HashSet::new(), &WindowSlots::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.inputs[0].at), (1, at(1, 0)));
+    all = store.run(&all, job);
+    let file = all.files.iter().find(|f| f.at == at(1, 0)).unwrap();
+    assert_eq!((file.rows, file.cuts_applied), (1, Some(all.epoch)));
+    assert_eq!(store.scan(&all), before);
+    // The oldest of the others needs the cuts of the four after it, which take less than the limit.
+    assert!(pick(&all, &HashSet::new(), &WindowSlots::default()).is_none());
 }
 
 #[test]

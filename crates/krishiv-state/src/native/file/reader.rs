@@ -107,6 +107,15 @@ impl DataFile {
         })
     }
 
+    /// The file that was just written with `footer` and `index`.
+    pub(super) fn written(footer: Footer, index: Index) -> Self {
+        Self {
+            name: Arc::clone(&footer.name),
+            footer,
+            index,
+        }
+    }
+
     /// The name of the file.
     pub(crate) const fn name(&self) -> &Arc<str> {
         &self.name
@@ -164,6 +173,11 @@ impl DataFile {
     pub(crate) fn filter_at(&self, n: usize) -> Option<Range<u64>> {
         let part = self.index.filters.get(self.index.filter_of(n)?)?;
         Some(part.at.clone())
+    }
+
+    /// Where all filter parts are.
+    pub(crate) fn filters_at(&self) -> impl Iterator<Item = Range<u64>> {
+        self.index.filters.iter().map(|part| part.at.clone())
     }
 
     /// Where the pieces of the cut block are whose slots (first and last) and key groups are `wanted`.
