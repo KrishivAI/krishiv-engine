@@ -20,7 +20,9 @@ mod planning;
 mod row_sum;
 
 pub(crate) use history::history_floors;
-pub(super) use planning::{is_of_the_plan, planning_failed};
+#[cfg(feature = "streaming-state")]
+pub(super) use planning::is_of_the_plan;
+pub(super) use planning::planning_failed;
 pub(super) use row_sum::RowSum;
 #[cfg(test)]
 pub(super) use row_sum::RowSummer;

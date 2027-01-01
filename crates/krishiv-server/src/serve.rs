@@ -35,6 +35,12 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_STREAMS: u32 = 64;
 /// Bytes of request headers per HTTP/2 request.
 const MAX_HEADER_LIST: u32 = 16 * 1024;
+/// Streams an HTTP/2 peer reset before they were accepted, past which its
+/// connection closes.
+const MAX_PENDING_ACCEPT_RESETS: usize = 20;
+/// Streams the server itself had to reset over a connection's life, past which
+/// it closes.
+const MAX_LOCAL_ERROR_RESETS: usize = 1024;
 /// How often an HTTP/2 peer is pinged, and how long it has to answer.
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
@@ -59,6 +65,8 @@ pub(crate) async fn serve<L>(
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_STREAMS)
         .max_header_list_size(MAX_HEADER_LIST)
+        .max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESETS)
+        .max_local_error_reset_streams(MAX_LOCAL_ERROR_RESETS)
         .keep_alive_interval(PING_INTERVAL)
         .keep_alive_timeout(PING_TIMEOUT)
         // WebSocket over HTTP/2, as `axum::serve` offers it.

@@ -138,6 +138,27 @@ def test_selections_are_checked(spark: SparkSession, project: Path) -> None:
         pipeline.dry_run(refresh="shared_counts")
 
 
+def test_a_plan_says_what_a_member_runs_and_reads(spark: SparkSession, tmp_path: Path) -> None:
+    files = tmp_path / "files"
+    spark.range(3).write.parquet(str(files))
+    pipeline = define(spark, tmp_path)
+    pipeline.sql("CREATE MATERIALIZED VIEW plain AS SELECT 1 AS k")
+    pipeline.sql(
+        "CREATE MATERIALIZED VIEW loaded TBLPROPERTIES "
+        "('krishiv.check.known.expr' = 'id >= 0', 'krishiv.check.known.action' = 'warn') "
+        f"AS SELECT id FROM parquet.`{files}`"
+    )
+    members = {member.name.split(".")[-1]: member for member in pipeline.dry_run().members}
+    fields = {
+        name: (member.user_code, member.auto_cdc, member.check_actions, member.connections)
+        for name, member in members.items()
+    }
+    assert fields == {
+        "plain": (False, False, [], []),
+        "loaded": (False, False, ["warn"], ["parquet"]),
+    }
+
+
 def test_a_selection_marks_what_it_adds(spark: SparkSession, project: Path) -> None:
     pipeline = spark.pipelines.load(project)
     assert not any(member.downstream for member in pipeline.dry_run().members)
