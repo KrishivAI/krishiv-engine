@@ -14,11 +14,11 @@ use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_plan::analyzer::{
-    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
+    AccessDecision, AccessPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable,
 };
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session};
+use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session, StatementCheck};
 
 use super::IcebergRestFactory;
 use super::dml_tests::{operations, read_back, run, writable};
@@ -454,6 +454,38 @@ fn a_write_to_a_branch_is_authorized_as_its_base_table() {
             );
         }
     }
+}
+
+/// A statement check lists the write of a branch as its run asks for it: on the table.
+#[test]
+fn a_check_lists_the_write_of_a_branch_on_its_base_table() {
+    let t = Table::new(false);
+    let s = writable(&t.server);
+    for sql in [
+        "INSERT INTO lake.db.t.branch_b VALUES (9L, 'n')",
+        "DELETE FROM lake.db.t.branch_b WHERE id = 1",
+        "UPDATE lake.db.t.branch_b SET name = 'z'",
+        "MERGE INTO lake.db.t.branch_b AS t USING (SELECT 1L AS id) AS s ON t.id = s.id WHEN MATCHED THEN DELETE",
+        "INSERT INTO lake.db.t VALUES (9L, 'n')",
+    ] {
+        let request = StatementCheck {
+            sql: sql.to_owned(),
+            catalog: "spark_catalog".to_owned(),
+            namespace: "default".to_owned(),
+            ..StatementCheck::default()
+        };
+        let caller = Principal::new("statements", PrincipalKind::Service);
+        let a = block_on(s.check_statement(caller, request, ())).unwrap();
+        assert!(a.complete(), "{sql}: {a:?}");
+        let writes: Vec<String> = a
+            .objects
+            .iter()
+            .filter(|o| o.write)
+            .map(|o| format!("{} {} {}", o.privilege, o.kind, o.name.join(".")))
+            .collect();
+        assert_eq!(writes, ["MODIFY table lake.db.t"], "{sql}");
+    }
+    assert_eq!(operations(&t.server), [""; 0]);
 }
 
 /// A push stream's mark belongs to the table, not to a branch: where `spark.wap.branch` would send

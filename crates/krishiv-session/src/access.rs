@@ -192,10 +192,7 @@ impl Session {
         skip_unplaced: bool,
     ) -> Result<(), KrishivError> {
         // A bare `DROP VIEW` of a stored view is checked as the qualified one when it runs.
-        if let Statement::DropView(v) = statement
-            && let Some(stored) = self.stored_drop_view(v, env)
-            && self.stored_namespace_in(env).is_ok()
-        {
+        if let Some(stored) = self.bare_stored_drop(statement, env) {
             return self.add_targets(securables, &stored, env, skip_unplaced);
         }
         for target in required_targets(statement, &env.parser) {
@@ -702,6 +699,26 @@ impl Session {
             // Refused on the table itself, so the failure tells nothing about it.
             Err(_) => Ok(base),
         }
+    }
+
+    /// `used` with each write of a branch (`t.branch_b`) as the write of its table, as
+    /// [`Self::branch_write_securable`] places it when the statement runs; each use once.
+    ///
+    /// # Errors
+    /// The catalog's failure, as when the statement runs.
+    pub(crate) async fn place_branch_writes(
+        &self,
+        used: Vec<SecurableUse>,
+        env: &QueryEnv,
+    ) -> Result<Vec<SecurableUse>, KrishivError> {
+        let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
+        for mut one in used {
+            one.securable = self
+                .branch_write_securable(one.securable, one.privilege, env)
+                .await?;
+            merge_reads(&mut out, std::slice::from_ref(&one));
+        }
+        Ok(out)
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`

@@ -9,7 +9,7 @@ use crate::StorageLevel;
 use crate::session::Session;
 
 /// `parts` as a multi-part table name, every part quoted.
-pub(super) fn quoted_name(parts: &[String]) -> String {
+pub(crate) fn quoted_name(parts: &[String]) -> String {
     parts
         .iter()
         .map(|p| format!("`{}`", p.replace('`', "``")))

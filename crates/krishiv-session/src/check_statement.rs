@@ -20,13 +20,14 @@ use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AnalyzedPlan, PolicyVersion, Privilege, Securable, SecurableUse,
     SparkProfile,
 };
-use krishiv_sql::ast::Statement;
+use krishiv_sql::ast::{CacheKind, DdlName, MergeSource, Statement};
 use krishiv_sql::{CheckRule, IncompleteReason, OwnOptions, check_rule};
 use sha2::{Digest as _, Sha256};
 
 use crate::Session;
-use crate::access::calls_secret;
+use crate::access::{StatementParts, calls_secret, ddl_parts};
 use crate::analyze::Analysis;
+use crate::command::quoted_name;
 use crate::session::QueryEnv;
 
 /// The longest statement text a check takes.
@@ -348,12 +349,16 @@ impl Check {
             .session
             .parts_of_statement(statement.clone(), &text, &redacted)
             .await;
-        let parts = match analyzed {
-            Ok(parts) => parts,
+        self.session
+            .add_targets(&mut targets, &statement, &env, true)?;
+        let analyzed = match analyzed {
+            Ok(parts) => self.as_run(parts, &targets, &statement, &env).await,
+            Err(e) => Err(e),
+        };
+        let (parts, named, targets) = match analyzed {
+            Ok(found) => found,
             Err(e) => {
                 let incomplete = self.failed(e)?;
-                self.session
-                    .add_targets(&mut targets, &statement, &env, true)?;
                 return Ok(Found {
                     objects: listed(&targets),
                     incomplete,
@@ -361,8 +366,6 @@ impl Check {
                 });
             }
         };
-        self.session
-            .add_targets(&mut targets, &statement, &env, true)?;
         let mut incomplete = self.policy.notes().refused;
         if self.delegated() {
             incomplete.insert(IncompleteReason::CatalogIdentity);
@@ -381,7 +384,7 @@ impl Check {
             });
         }
         let mut objects = BTreeSet::new();
-        for plan in &parts.analyzed {
+        for plan in parts.analyzed.iter().chain(&named) {
             read_objects(plan, &mut objects, &mut incomplete);
         }
         for (function, privilege) in self.policy.notes().functions {
@@ -410,6 +413,32 @@ impl Check {
             incomplete,
             warnings,
         })
+    }
+
+    /// What a run asks beyond the analysis of the statement's own queries: the analysis of a relation it reads
+    /// by name alone, and each write of a branch as the write of its table.
+    async fn as_run(
+        &self,
+        mut parts: StatementParts,
+        targets: &[SecurableUse],
+        statement: &Statement,
+        env: &QueryEnv,
+    ) -> Result<(StatementParts, Option<Arc<AnalyzedPlan>>, Vec<SecurableUse>), KrishivError> {
+        let named = match named_read(statement) {
+            Some(name) => {
+                let name = quoted_name(&ddl_parts(name, env)?);
+                let analysis = self.session.table(&name).analysis().await?;
+                Some(Arc::clone(&analysis.analyzed))
+            }
+            None => None,
+        };
+        let used = std::mem::take(&mut parts.info.securables);
+        parts.info.securables = self.session.place_branch_writes(used, env).await?;
+        let targets = self
+            .session
+            .place_branch_writes(targets.to_vec(), env)
+            .await?;
+        Ok((parts, named, targets))
     }
 
     /// The answer of a statement that is not analyzed: what its text says it changes.
@@ -453,6 +482,24 @@ impl Check {
             return Err(error);
         }
         Ok(reasons)
+    }
+}
+
+/// The relation `statement` reads by its name alone, which a run analyzes as `SELECT * FROM name`: a view there
+/// is read through to its tables.
+fn named_read(statement: &Statement) -> Option<&DdlName> {
+    match statement {
+        Statement::Cache(c) => match &c.kind {
+            CacheKind::Cache {
+                name, query: None, ..
+            } => Some(name),
+            _ => None,
+        },
+        Statement::Merge(m) => match &m.source {
+            MergeSource::Table { name, .. } => Some(name),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -533,6 +533,45 @@ fn a_request_without_its_context_is_refused() {
     }
 }
 
+/// `CACHE TABLE` and a `MERGE` source give a name without a query; a run reads it as a query, so a view there is
+/// read through to its tables.
+#[test]
+fn a_relation_read_by_name_alone_is_read_through() {
+    let policy = Arc::new(Asked::default());
+    let s = session(Arc::<Asked>::clone(&policy));
+    for sql in [
+        "CREATE TABLE t (a INT)",
+        "CREATE TABLE m (a INT)",
+        "CREATE VIEW v AS SELECT a FROM t",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    let through = "SELECT table spark_catalog.default.t via spark_catalog.default.v".to_owned();
+    for sql in [
+        "CACHE TABLE v",
+        "CACHE LAZY TABLE v",
+        "MERGE INTO m USING v ON m.a = v.a WHEN MATCHED THEN DELETE",
+    ] {
+        let a = check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert!(a.complete(), "{sql}: {:?}", codes(&a));
+        assert!(lines(&a).contains(&through), "{sql}: {:?}", lines(&a));
+    }
+    // A run of it asks for nothing else.
+    policy.take();
+    let listed = listed(&check(&s, "CACHE TABLE v").unwrap());
+    block_on(s.sql("CACHE TABLE v")).unwrap();
+    for (privilege, securable) in policy.take() {
+        if !matches!(securable, Securable::Path(_)) {
+            let asked = folded(&privilege, &unquoted(&securable));
+            assert!(listed.contains(&asked), "{asked:?} is not in {listed:?}");
+        }
+    }
+    assert!(matches!(
+        check(&s, "CACHE TABLE missing"),
+        Err(CheckRefused::Statement(_))
+    ));
+}
+
 /// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and
 /// one that shadows a table does not hide the table.
 #[test]
