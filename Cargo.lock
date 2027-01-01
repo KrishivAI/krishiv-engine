@@ -6888,9 +6888,7 @@ version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
- "serde_repr",
  "serde_with",
- "url",
 ]
 
 [[package]]

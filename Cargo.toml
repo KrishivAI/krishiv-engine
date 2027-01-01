@@ -434,6 +434,13 @@ codegen-units = 1
 # Every `[patch]` source has a row here: what it replaces crates.io with, the upstream change
 # that removes it, and the date by which it is removed or decided again
 # (`cargo xtask source-guard`; `cargo xtask release-check` fails after that date).
+# The copy goes when a Lance release stops turning on reqwest's `rustls-tls-native-roots`; no
+# upstream change is filed yet, so `upstream` names the repository that generates the client.
+[[workspace.metadata.patches]]
+path = "third_party/lance-namespace-reqwest-client"
+upstream = "https://github.com/lance-format/lance-namespace"
+until = "2027-03-31"
+
 [[workspace.metadata.patches]]
 git = "https://github.com/KrishivAI/arrow-rs"
 rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f"
