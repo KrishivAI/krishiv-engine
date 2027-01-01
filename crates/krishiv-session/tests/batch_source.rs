@@ -576,7 +576,7 @@ mod partitioned {
     #[derive(Clone)]
     struct ReadsItself {
         numbers: Arc<Numbers>,
-        session: Arc<std::sync::OnceLock<Session>>,
+        session: Arc<std::sync::Mutex<Option<Session>>>,
         reads: Arc<AtomicUsize>,
     }
 
@@ -605,7 +605,8 @@ mod partitioned {
         }
 
         fn for_host(&self, _: &dyn std::any::Any) -> Option<Arc<dyn PlannedPartitions>> {
-            let rows = values(self.0.session.get()?, "SELECT k FROM numbers").ok()?;
+            let session = self.0.session.lock().unwrap().clone()?;
+            let rows = values(&session, "SELECT k FROM numbers").ok()?;
             self.0.reads.fetch_add(rows.len(), Ordering::SeqCst);
             Some(Arc::new(Self(self.0.clone(), Arc::clone(&self.1))))
         }
@@ -637,7 +638,7 @@ mod partitioned {
                 None,
             )
             .unwrap();
-        assert!(own.set(session.clone()).is_ok());
+        *own.lock().unwrap() = Some(session.clone());
         assert_eq!(values(&session, "SELECT k FROM numbers").unwrap().len(), 4);
         let (done, is_done) = mpsc::channel();
         let rebound = session.clone();
@@ -650,6 +651,8 @@ mod partitioned {
             .expect("the source waits for its own table");
         assert_eq!(reads.load(Ordering::SeqCst), 4);
         assert_eq!(values(&session, "SELECT k FROM numbers").unwrap().len(), 4);
+        // The session's catalog holds the source, so the source must not keep the session.
+        own.lock().unwrap().take();
     }
 
     type Steps = Arc<std::sync::Mutex<Vec<std::thread::ThreadId>>>;

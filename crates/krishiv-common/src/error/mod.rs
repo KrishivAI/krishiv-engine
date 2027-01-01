@@ -458,6 +458,16 @@ impl KrishivError {
         self
     }
 
+    /// This error with `note` in place of its message, every parameter replaced by `***` and no cause: for an
+    /// error of client code that may quote a secret which cannot be masked. The class, the SQLSTATE and the
+    /// query contexts are kept.
+    #[must_use]
+    pub fn with_message_withheld(self, note: &str) -> Self {
+        let mut error = self.with_redacted_parameters();
+        note.clone_into(&mut error.message);
+        error
+    }
+
     /// The same error caused by `cause` (replacing any earlier cause).
     #[must_use]
     pub fn with_cause(mut self, cause: KrishivError) -> Self {

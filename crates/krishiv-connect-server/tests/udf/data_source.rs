@@ -353,6 +353,35 @@ async fn a_credential_is_masked_in_the_forms_python_gives_it() {
     }
 }
 
+/// A number under a sensitive name in an option's JSON is masked; options with more secrets than are kept leave
+/// neither the client nor the query history a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_and_too_many_secrets_in_json_options_are_not_shown() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let raise = "raise ValueError('boom', json.loads(self.options['conf']))";
+    register_ok(&run, &py, "leak_json", &source("v1", DECLARED, raise)).await;
+    let many = format!(r#"{{"tokens":[{}12345678]}}"#, "7,".repeat(1_000));
+    for (conf, shows) in [(r#"{"a":[{"token":12345678}]}"#, true), (&many, false)] {
+        let plan = read("leak_json", None, &[("conf", conf)], &[]);
+        let status = execute(&run.channel, plan, ADMIN)
+            .await
+            .expect_err("raises");
+        assert_eq!(status.message().contains("boom"), shows, "{status:?}");
+        assert!(!format!("{status:?}").contains("12345678"), "{status:?}");
+    }
+    let errors = "select error_message from system.queries where error_message is not null";
+    let rows = execute(&run.channel, sql(errors), ADMIN)
+        .await
+        .expect("history");
+    let shown = json_rows(&rows).1.concat();
+    assert_eq!(shown.matches("client only").count(), 2, "{shown}");
+    assert!(
+        !shown.contains("boom") && !shown.contains("12345678"),
+        "{shown}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_schema_is_the_sources_or_the_users() {
     let Some(py) = python() else { return };
