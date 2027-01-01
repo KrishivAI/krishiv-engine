@@ -1512,7 +1512,7 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --features arrow-59 --locked
       - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
