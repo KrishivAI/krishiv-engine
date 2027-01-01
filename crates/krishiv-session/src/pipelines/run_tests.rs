@@ -16,12 +16,18 @@ mod continuous;
 #[path = "run_durable_tests.rs"]
 mod durable;
 
-use super::{Events, RefreshJob, RefreshKind, Refresher, Streams, execute, run_with};
+use super::{
+    Events, Found, RefreshJob, RefreshKind, Refresher, Streams, Taken, execute, find, queue,
+    run_with, take,
+};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
+use crate::pipelines::lifecycle::{self, Target};
 use crate::pipelines::record::Member;
 use crate::pipelines::refresh;
 use crate::pipelines::run_record::RunRecord;
+use crate::pipelines::store::runs::StateChange;
+use crate::pipelines::store::{DeployNames, runs::tests as runs};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -1118,6 +1124,48 @@ async fn admin_cannot_resume_after_transfer() {
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
 }
 
+/// The pipeline changes hands and is resumed after the caller's right was looked up and before the write.
+#[tokio::test]
+async fn a_right_that_a_transfer_took_is_checked_again_in_the_write() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    let request = everything(&key);
+    let mut target = lifecycle::resolve(&owner, &key).await.unwrap();
+    let Ok(Found::New(deployment, awaited)) = find(&owner, &request, &target) else {
+        panic!("the request is new");
+    };
+    transfer(&f, &key, "heir").await;
+    let heir = f.as_user("heir", &[]);
+    heir.pipelines().resume(&key).await.unwrap();
+
+    let class = "KRISHIV_PIPELINE_NOT_FOUND";
+    let queued = queue(&owner, &request, &target, &deployment, awaited, false).await;
+    fails_with(queued.map(|_| ()), class);
+    fails_with(
+        take(&owner, &request, &target, false).await.map(|_| ()),
+        class,
+    );
+    let stopped = lifecycle::apply(&owner, &target, StateChange::Stop).await;
+    let error = stopped.unwrap_err();
+    assert_eq!(error.error_class().name(), class);
+    assert!(!target.manages_instead(&owner, &error).await);
+    let status = heir.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.state, LifecycleState::Active);
+    assert!(heir.pipelines().runs(&key, 10).await.unwrap().is_empty());
+
+    // A holder of `MANAGE` goes on by that right, and the run is the new owner's.
+    target.owned = true;
+    let admin = f.as_user("owner", &[]);
+    assert!(target.manages_instead(&admin, &error).await);
+    let Taken::Waiting(waiter) = take(&admin, &request, &target, false).await.unwrap() else {
+        panic!("the request is new");
+    };
+    let store = &f.session.state.runtime.catalog_store;
+    let run_as = store.pipelines(|c| c.run(&target.id, &waiter.run).unwrap().run_as.clone());
+    assert_eq!(run_as.name, "heir");
+}
+
 #[tokio::test]
 async fn a_new_owner_cannot_resume_over_the_previous_owners_code() {
     let f = Fixture::new().await;
@@ -1448,4 +1496,45 @@ async fn an_owner_without_write_files_runs_a_pipeline_in_the_managed_root() {
         .unwrap();
     assert_eq!(recorder.take(), [first("base")]);
     assert_eq!(markers(&f).len(), 1);
+}
+
+/// Another deploy comes between the look-up of a new owner's first run and its queueing.
+#[tokio::test]
+async fn a_run_refused_when_it_is_queued_does_not_accept_a_transfer() {
+    let f = Fixture::new().await;
+    let store = &f.session.state.runtime.catalog_store;
+    let writer = runs::written("none", 1, "q1").writer;
+    let heir = runs::bob();
+    store.change_pipelines(|catalog| {
+        runs::deploy(catalog, 1);
+        catalog.transfer("p", heir.clone(), &heir, 5).unwrap();
+        let names = DeployNames {
+            deploy_id: None,
+            writer: writer.clone(),
+        };
+        catalog.record_unchanged_deploy("p", &names, 2);
+    });
+    let mut request = RunRequest::new(PipelineKey::Id("p".to_owned()), RunTrigger::Manual);
+    request.writer = writer;
+    let target = Target {
+        id: "p".to_owned(),
+        shown: "p".to_owned(),
+        caller: heir,
+        owned: true,
+    };
+    let Ok(Found::New(deployment, true)) = find(&f.session, &request, &target) else {
+        panic!("a new request of the awaited owner");
+    };
+    store.change_pipelines(|catalog| runs::deploy(catalog, 3));
+    let refused = queue(&f.session, &request, &target, &deployment, true, false).await;
+    fails_with(refused.map(|_| ()), "KRISHIV_PIPELINE_CONCURRENT_DEPLOY");
+    let waits = || store.pipelines(|catalog| catalog.row("p").unwrap().awaiting_owner.is_some());
+    assert!(waits());
+
+    // A request without a graph of its own runs the current one, and accepts the transfer.
+    request.writer = runs::written("none", 1, "q2").writer;
+    queue(&f.session, &request, &target, &deployment, true, false)
+        .await
+        .unwrap();
+    assert!(!waits());
 }

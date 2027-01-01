@@ -108,6 +108,8 @@ impl From<Errno> for OpenError {
 pub(super) struct Roots {
     /// Canonical, as `std::fs::canonicalize` gives them.
     dirs: Arc<[PathBuf]>,
+    /// A canonical directory that counts as outside them.
+    kept_out: Option<Arc<FsPath>>,
 }
 
 /// One level of a listing.
@@ -119,11 +121,32 @@ pub(super) struct Level {
 
 impl Roots {
     pub(super) fn new(dirs: Vec<PathBuf>) -> Self {
-        Self { dirs: dirs.into() }
+        Self {
+            dirs: dirs.into(),
+            kept_out: None,
+        }
+    }
+
+    pub(super) fn keeping_out(mut self, dir: PathBuf) -> Self {
+        self.kept_out = Some(dir.into());
+        self
+    }
+
+    /// Whether the directory `path`, no link itself, is the one kept out. A listing passes over it, so that what lies
+    /// beside it can be listed.
+    fn is_kept_out(&self, path: &FsPath) -> bool {
+        self.kept_out.as_ref().is_some_and(|dir| {
+            path.file_name() == dir.file_name()
+                && std::fs::canonicalize(path).is_ok_and(|at| *at == **dir)
+        })
     }
 
     fn holds(&self, target: &FsPath) -> bool {
-        self.dirs.iter().any(|root| target.starts_with(root))
+        let kept_out = self
+            .kept_out
+            .as_ref()
+            .is_some_and(|dir| target.starts_with(dir));
+        !kept_out && self.dirs.iter().any(|root| target.starts_with(root))
     }
 
     /// Opens what `path` resolves to if that is inside the roots. `between` runs after each check
@@ -411,6 +434,7 @@ impl Roots {
             }
         };
         match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory if self.is_kept_out(path) => return Ok(None),
             FileType::Directory => return Ok(Some(Entry::Dir)),
             FileType::RegularFile => {
                 return Ok(Some(Entry::File {

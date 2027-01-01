@@ -408,17 +408,23 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
 async fn made_before(
     session: &Session,
     prepared: &Prepared,
-    id: &str,
+    existing: &Existing,
 ) -> Result<Option<u64>, KrishivError> {
     let request = &prepared.request;
+    let id = existing.id.as_str();
     let store = &session.state.runtime.catalog_store;
     let Some(writer) = prepared.writer().cloned() else {
         return Ok(store.pipelines(|catalog| catalog.version_of_deploy(id, &prepared.names)));
     };
     let (pipeline, names) = (id.to_owned(), prepared.names.clone());
     let first_sent = request.first_sent.clone();
+    let owner = existing.row.owner.clone();
     let found = store
         .commit_pipelines(move |catalog| -> Result<_, LifecycleRefused> {
+            // The caller was allowed by this owner; after a transfer the request is checked again from the start.
+            if let Some(row) = catalog.row(&pipeline).filter(|row| row.owner != owner) {
+                return Ok(Err(Some(row.current_version)));
+            }
             if let Some(run) = catalog.run_of_start(&pipeline, &writer, first_sent.as_ref())? {
                 return Ok(Ok(Some(run.version)));
             }
@@ -463,7 +469,7 @@ async fn sent_twice(
     if let Some(writer) = &prepared.request.writer {
         writer.check_scope(&winner.id, &key_text(&prepared.request))?;
     }
-    let version = made_before(session, prepared, &winner.id).await?;
+    let version = made_before(session, prepared, &winner).await?;
     Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
@@ -531,7 +537,7 @@ async fn attempt(
         }
     };
     if let Some(found) = &existing
-        && let Some(version) = made_before(session, prepared, &found.id).await?
+        && let Some(version) = made_before(session, prepared, found).await?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -657,8 +663,9 @@ async fn attempt(
     pause(Point::BeforeWrite).await;
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
-        if let (Some(id), Some(version)) = (&existing_id, version) {
-            let (pipeline, names) = (id.clone(), prepared.names.clone());
+        if let (Some(found), Some(version)) = (&existing, version) {
+            let (pipeline, names) = (found.id.clone(), prepared.names.clone());
+            let owner = found.row.owner.clone();
             let (starts, first_sent) = (prepared.writer().is_some(), request.first_sent.clone());
             // A new display name of an unchanged pipeline is still registered.
             let alias = match request.key {
@@ -667,10 +674,16 @@ async fn attempt(
             };
             let recorded = store
                 .commit_pipelines(move |catalog| {
-                    let current = catalog.row(&pipeline).map(|row| row.current_version);
+                    let row = catalog.row(&pipeline);
+                    let current = row.map(|row| row.current_version);
                     // A start runs what is current, so its graph must still be that.
                     let moved = starts && current != Some(version);
-                    if moved || catalog.sent_before(&pipeline, &names, first_sent.as_ref()) {
+                    // The caller was allowed by the owner of then.
+                    let transferred = row.is_some_and(|row| row.owner != owner);
+                    if moved
+                        || transferred
+                        || catalog.sent_before(&pipeline, &names, first_sent.as_ref())
+                    {
                         return Err(current);
                     }
                     if let Some(alias) = alias {

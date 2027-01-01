@@ -826,7 +826,7 @@ message PipelineRoot {
   // log could not be listed.
   optional int64 newest_slot = 5;
   // The highest writer token in the log. Unset when no writer with a token wrote to it, and when it
-  // could not be read.
+  // could not be read or is above the highest int64.
   optional int64 max_token = 6;
   // Whether the log is sealed, so that no start follows. Unset when that could not be read.
   optional bool sealed = 7;

@@ -80,6 +80,8 @@ pub struct EngineRuntime {
     pub(crate) formats: Arc<FormatRegistry>,
     /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
     pub(crate) local_roots: Arc<[std::path::PathBuf]>,
+    /// Whether the local store checks what it opens, so that no reader may open a local file by its path.
+    pub(crate) local_confined: bool,
     /// The worker-local index of the next query: unique across the
     /// runtime's sessions, so they share one runner.
     query_index: AtomicU64,
@@ -561,15 +563,21 @@ impl EngineRuntime {
         });
         io.attach_memory(&(Arc::<TreePool>::clone(&memory_tree) as Arc<dyn MemoryPool>));
         let local_roots: Arc<[std::path::PathBuf]> = crate::access::allowed_roots(&config)?.into();
+        let catalog_place = crate::pipelines::durable::place(&config)?;
         // With `krishiv.io.local.allowedRoots` set (server mode), neither reads nor listings follow
         // a link out of the roots (ADR 0046 §3a): the policy checks the paths as written, the store
-        // the file or directory it opens, and what a glob or directory read finds below it.
+        // the file or directory it opens, and what a glob or directory read finds below it. It keeps out of the
+        // pipeline catalog in the same way, with roots or without.
         #[cfg(unix)]
         {
             let local = if local_roots.is_empty() {
                 krishiv_io::SettledLocalFileSystem::new()
             } else {
                 krishiv_io::SettledLocalFileSystem::confined(local_roots.to_vec())
+            };
+            let local = match catalog_place.as_ref().and_then(|place| place.folder()) {
+                Some(folder) => local.keeping_out(folder.to_owned()),
+                None => local,
             };
             let local = Arc::new(local);
             io.register_whole_listing_store(
@@ -660,11 +668,9 @@ impl EngineRuntime {
         let pipeline_runs = Arc::new(crate::pipelines::run::RunLocks::new());
         // Last of what can refuse the start: from here on an older server's pipeline changes fail.
         let formats = Arc::new(crate::vortex::formats()?);
-        let mut catalog_place = None;
         if let Some(opened) =
             crate::pipelines::durable::open(&config, &io, &*executor, pipeline_runs.instance())?
         {
-            catalog_place = Some(opened.place()?);
             catalog_store.keep_pipelines(opened, &*executor);
         }
         let runtime = Self {
@@ -677,6 +683,11 @@ impl EngineRuntime {
             spill: Arc::new(Mutex::new(None)),
             formats,
             pipeline_runs,
+            local_confined: cfg!(unix)
+                && (!local_roots.is_empty()
+                    || catalog_place
+                        .as_ref()
+                        .is_some_and(|place| place.folder().is_some())),
             local_roots,
             query_index: AtomicU64::new(0),
             session_seq: AtomicU64::new(0),

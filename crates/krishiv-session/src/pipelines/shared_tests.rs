@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use krishiv_plan::analyzer::Privilege;
+use krishiv_plan::analyzer::{PrincipalKind, Privilege};
 
 use super::deploy::Point;
 use super::deploy::tests::{Fixture, overtaken};
 use super::{
-    DeployPlan, Effect, FirstSent, PipelineKey, PipelineRun, RunRequest, RunStatus, RunTrigger,
-    RunWriter,
+    DeployPlan, Effect, FirstSent, LifecycleState, PipelineKey, PipelineRun, RunRequest, RunStatus,
+    RunTrigger, RunWriter,
 };
 use crate::pipeline_graph::{
     NameScope, PipelineGraphBuilder, PipelineSpec, PipelineStart, RunSelection, register_sql,
@@ -620,6 +620,32 @@ async fn a_request_is_not_queued_for_the_graph_that_replaced_its_own() {
         "KRISHIV_PIPELINE_CONCURRENT_DEPLOY"
     );
     assert_eq!(run_count(&f).await, 1);
+}
+
+/// The first run of a new owner accepts the transfer, a refused one does not.
+#[tokio::test]
+async fn a_refused_start_does_not_accept_a_transfer() {
+    let f = Fixture::new().await;
+    let start = by_writer_of(&f, "a", GRAPH_2, (1, CHOSEN, "q1"));
+    paused_start(&f, start, true).await;
+    let key = PipelineKey::Id(CHOSEN.to_owned());
+    let pipelines = f.session.pipelines();
+    pipelines
+        .transfer(&key, PrincipalKind::User, "heir")
+        .await
+        .unwrap();
+
+    let heir = f.as_user("heir", &[]);
+    let mut run = run_by_writer(&f, 1, "q1");
+    run.key = key.clone();
+    let refused = heir.pipelines().start(run).await.unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_PIPELINE_CONCURRENT_DEPLOY"
+    );
+    let status = heir.pipelines().status(&key).await.unwrap();
+    assert!(status.awaiting_owner);
+    assert_eq!(status.state, LifecycleState::Stopped);
 }
 
 #[tokio::test]

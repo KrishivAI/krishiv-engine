@@ -34,13 +34,17 @@ impl Server {
         Self { _dir: dir, session }
     }
 
-    /// Starts `new` as the flow `f` of the run. The other servers of a test do not see the query: in one process a
-    /// start with the same checkpoint would stop it, and never come to the log's checks.
-    fn start(&self, mut new: Starting) -> Result<StreamingQuery, KrishivError> {
+    /// Starts `new` as the flow `f` of the run.
+    fn start_here(&self, mut new: Starting) -> Result<StreamingQuery, KrishivError> {
         let run = run_now(&self.session);
         new.flow = Some(FlowStart::new(&self.session, &run, "f".to_owned())?);
-        let query = block_on(within(LIMIT, start(&self.session.state, new)))?
-            .expect("the start did not return")?;
+        block_on(within(LIMIT, start(&self.session.state, new)))?.expect("the start did not return")
+    }
+
+    /// Starts `new` as [`Self::start_here`] does. The other servers of a test do not see the query: in one process a
+    /// start with the same checkpoint would stop it, and never come to the log's checks.
+    fn start(&self, new: Starting) -> Result<StreamingQuery, KrishivError> {
+        let query = self.start_here(new)?;
         run_elsewhere(&query);
         Ok(query)
     }
@@ -215,6 +219,66 @@ fn another_request_with_the_same_token_and_a_lower_token_write_nothing() {
     }
     assert_eq!(entries(&location), before);
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1])]);
+}
+
+/// A start stops the active query with its checkpoint in this process, but only if the log would take the start.
+#[test]
+fn a_refused_start_leaves_the_active_query_running() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let rows = batches(&[1]);
+    let flow_of = |rows: &Arc<MemorySource>| {
+        starting(Arc::clone(rows), EVERY_10_MS, at(&location), &seen, None)
+    };
+    // Kept to the end: a query ends with its session.
+    let older = Server::new(2, "q1");
+    let first = older.start_here(flow_of(&rows)).unwrap();
+    block_on(first.process_all_available()).unwrap();
+    assert!(first.is_active());
+    for (token, request) in [(2, "q2"), (1, "q3")] {
+        let server = Server::new(token, request);
+        fenced(&server.start_here(flow_of(&batches(&[1]))).unwrap_err());
+    }
+    assert!(first.is_active());
+    add(&rows, 2);
+    block_on(first.process_all_available()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [(0, vec![1]), (1, vec![2])]);
+
+    let newer = Server::new(3, "q4");
+    let second = newer.start_here(flow_of(&batches(&[1, 2]))).unwrap();
+    assert!(!first.is_active() && second.is_active());
+    block_on(second.stop()).unwrap();
+}
+
+/// The newer run is active and has not written its start entry when an older request starts here: the log cannot refuse
+/// the older one yet.
+#[test]
+fn a_lower_token_leaves_a_query_that_is_still_starting() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let (newer, older) = (Server::new(2, "q2"), Server::new(1, "q1"));
+    let mut new = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
+    let sink = std::mem::replace(&mut new.sink, Box::new(|_| unreachable!()));
+    let (opening, inside) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    new.sink = Box::new(move |launch| {
+        opening.send(()).unwrap();
+        let _gone = wait.recv();
+        sink(launch)
+    });
+    let stale = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| newer.start_here(new));
+        inside.recv_timeout(LIMIT).unwrap();
+        let second = threads.spawn(|| older.start_here(stale));
+        // Long enough for the second start to ask the log and stop the first, if it did not wait.
+        std::thread::sleep(Duration::from_millis(300));
+        go.send(()).unwrap();
+        let first = first.join().unwrap().unwrap();
+        fenced(&second.join().unwrap().unwrap_err());
+        assert!(first.is_active());
+        block_on(first.stop()).unwrap();
+    });
 }
 
 #[test]

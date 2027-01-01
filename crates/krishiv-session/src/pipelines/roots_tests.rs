@@ -41,26 +41,41 @@ fn each_flow_is_told_from_the_newest_run_that_started_it() {
 #[cfg(feature = "streaming")]
 mod heads {
     use std::path::Path;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    use krishiv_stream::CheckpointLog;
+    use krishiv_plan::analyzer::AllowAll;
+    use krishiv_stream::checkpoint_root::CheckpointRoot;
     use krishiv_stream::recovery::{fence, seal};
+    use krishiv_stream::{CheckpointLog, WriterId};
+    use object_store::ObjectStore;
+    use object_store::memory::InMemory;
+    use object_store::throttle::{ThrottleConfig, ThrottledStore};
 
     use super::super::super::flow_start::FlowStart;
     use super::super::super::store::runs::tests::{finish_in, run_in, run_now};
     use super::super::super::{RunStatus, RunWriter};
+    use super::super::log::{Limits, heads};
     use super::*;
+    use crate::PathPrefixPolicy;
 
     fn location(dir: &Path) -> String {
         format!("file://{}/c", dir.display())
     }
 
-    fn log(session: &Session, dir: &Path) -> CheckpointLog {
-        super::super::log::open(session, &location(dir), &session.query_env()).unwrap()
+    async fn log(session: &Session, dir: &Path) -> CheckpointLog {
+        super::super::log::open(session, &location(dir), &session.query_env())
+            .await
+            .unwrap()
     }
 
     /// A session whose pipeline `p` has an ended run that recorded the flow `f` at [`location`].
     async fn recorded(dir: &Path) -> Session {
-        let session = Session::new().unwrap();
+        recorded_in(Session::new().unwrap(), &location(dir)).await
+    }
+
+    /// `session` with that run, which recorded the checkpoint `root`.
+    async fn recorded_in(session: Session, root: &str) -> Session {
         let writer = RunWriter {
             token: 2,
             scope: "p".to_owned(),
@@ -69,7 +84,7 @@ mod heads {
         run_in(&session, Some(writer));
         let start = FlowStart::new(&session, &run_now(&session), "f".to_owned()).unwrap();
         let flow = start
-            .begin("query".to_owned(), location(dir))
+            .begin("query".to_owned(), root.to_owned())
             .await
             .unwrap();
         flow.ended();
@@ -102,7 +117,7 @@ mod heads {
         assert_eq!(root(&session).await, empty);
         assert!(!dir.path().join("c").exists(), "a read makes no folder");
 
-        let log = log(&session, dir.path());
+        let log = log(&session, dir.path()).await;
         let fenced = fence(&log, 5, None).await.unwrap();
         let after_fence = RootState {
             newest_slot: Some(fenced.slot),
@@ -127,7 +142,7 @@ mod heads {
     async fn an_unreadable_newest_entry_is_listed_with_its_error() {
         let dir = tempfile::tempdir().unwrap();
         let session = recorded(dir.path()).await;
-        let log = log(&session, dir.path());
+        let log = log(&session, dir.path()).await;
         fence(&log, 5, None).await.unwrap();
         let newest = fence(&log, 6, None).await.unwrap().slot;
         let entry = krishiv_stream::log_entry::entry_path(newest);
@@ -137,5 +152,112 @@ mod heads {
         assert_eq!(root.newest_slot, Some(newest));
         assert_eq!((root.max_token, root.sealed), (None, None));
         assert!(root.error_class.is_some());
+    }
+
+    /// The checkpoint is where a run put it. Whether its caller may read there is the policy's to say.
+    #[tokio::test]
+    async fn a_root_the_policy_does_not_allow_is_listed_with_the_refusal() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let none = PathPrefixPolicy::new::<&Path>([], Arc::new(AllowAll)).unwrap();
+        let of = |root: &Path| PathPrefixPolicy::new([root], Arc::new(AllowAll)).unwrap();
+        let objects = none
+            .clone()
+            .with_object_prefixes(["s3://bucket/in"])
+            .unwrap();
+        let local = location(dir.path());
+        for (policy, at) in [
+            (none, local.as_str()),
+            (of(other.path()), local.as_str()),
+            (objects, "s3://bucket/out/c"),
+        ] {
+            let session = Session::builder().access_policy(Arc::new(policy));
+            let session = recorded_in(session.build().unwrap(), at).await;
+            let root = root(&session).await;
+            assert_eq!(
+                root.error_class.as_deref(),
+                Some("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+                "{at}"
+            );
+            assert_eq!((root.newest_slot, root.sealed), (None, None), "{at}");
+            assert_eq!(root.checkpoint_root, at);
+        }
+        let session = Session::builder().access_policy(Arc::new(of(dir.path())));
+        let session = recorded_in(session.build().unwrap(), &local).await;
+        let root = root(&session).await;
+        assert_eq!((root.error_class, root.sealed), (None, Some(false)));
+    }
+
+    #[tokio::test]
+    async fn a_token_that_does_not_fit_the_answer_is_an_error_and_no_other_number() {
+        let highest = i64::MAX.unsigned_abs();
+        let dir = tempfile::tempdir().unwrap();
+        let session = recorded(dir.path()).await;
+        let log = log(&session, dir.path()).await;
+        fence(&log, highest, None).await.unwrap();
+        let fits = root(&session).await;
+        assert_eq!((fits.max_token, fits.error_class), (Some(highest), None));
+
+        let newest = fence(&log, highest + 1, None).await.unwrap().slot;
+        let above = root(&session).await;
+        assert_eq!((above.newest_slot, above.max_token), (Some(newest), None));
+        assert_eq!(
+            above.error_class.as_deref(),
+            Some("KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE")
+        );
+    }
+
+    /// The log of an empty store, whose answers take `wait`.
+    fn slow(wait: Duration) -> (Arc<ThrottledStore<InMemory>>, CheckpointLog) {
+        let config = ThrottleConfig {
+            wait_get_per_call: wait,
+            wait_list_per_call: wait,
+            ..ThrottleConfig::default()
+        };
+        let store = Arc::new(ThrottledStore::new(InMemory::new(), config));
+        let root = CheckpointRoot::new(Arc::clone(&store) as Arc<dyn ObjectStore>, "c".into());
+        (store, CheckpointLog::new(root, WriterId::random()))
+    }
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    #[tokio::test]
+    async fn a_store_that_does_not_answer_fails_only_its_own_row() {
+        let io = tokio::runtime::Handle::current();
+        for (each, all) in [
+            (Duration::from_millis(100), HOUR),
+            (HOUR, Duration::from_millis(100)),
+        ] {
+            let logs = vec![
+                ("slow".to_owned(), Ok(slow(HOUR).1)),
+                ("quick".to_owned(), Ok(slow(Duration::ZERO).1)),
+            ];
+            let read = heads(&io, logs, Limits { each, all }).await.unwrap();
+            let [late, quick] = read.as_slice() else {
+                panic!("{read:?}");
+            };
+            let class = late.error.as_ref().map(|e| e.error_class().name());
+            assert_eq!(class, Some("KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT"));
+            assert!(quick.error.is_none(), "{quick:?}");
+            assert_eq!(quick.sealed, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_stops_its_reads() {
+        let io = tokio::runtime::Handle::current();
+        let (store, log) = slow(HOUR);
+        let limits = Limits {
+            each: HOUR,
+            all: HOUR,
+        };
+        let call = heads(&io, vec![("c".to_owned(), Ok(log))], limits);
+        let dropped = tokio::time::timeout(Duration::from_millis(100), call).await;
+        assert!(dropped.is_err());
+        // The reads hold the store as long as they go on.
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while Arc::strong_count(&store) > 1 {
+            assert!(Instant::now() < give_up, "the reads go on");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }

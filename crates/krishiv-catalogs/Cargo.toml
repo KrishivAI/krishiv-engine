@@ -38,6 +38,7 @@ session = [
     "dep:krishiv-exec",
     "dep:krishiv-connectors-iceberg",
     "dep:async-trait",
+    "dep:uuid",
     "tokio/rt",
 ]
 # A declared Iceberg table as the target of a streaming query, when the session is built (feature `session`).
@@ -124,6 +125,8 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 url = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+# The `Idempotency-Key` of a scan planning request (REST spec: a UUIDv7).
+uuid = { workspace = true, optional = true, features = ["std", "v7"] }
 
 [dev-dependencies]
 krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
