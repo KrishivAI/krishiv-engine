@@ -60,10 +60,10 @@ holds that crate's invariants, and the module docs (`//!`) at the top of the nam
 |---|---|
 | L0 | `krishiv-common` (errors, config registry, redaction, secrets), `krishiv-alloc` |
 | L1 | `krishiv-types` (data types, `Batch`), `krishiv-memory` (pools, spill files), `krishiv-store` (object-store URLs, settings, store building), `krishiv-udf-sdk`, `krishiv-connector-sdk`, `krishiv-udf-sandbox` (the Python UDF workers' Landlock/seccomp sandbox), `krishiv-arrow-bridge` (temporary: moves iceberg-rust's Arrow 58 values to Arrow 60 over the C Data Interface), `krishiv-jose` (the token verifier: JWS/JWK parsing, claim rules, signature checks) |
-| L2 | `krishiv-kernels`, `krishiv-functions` (registry and bindings), `krishiv-io` (formats, scan, runtime filters) |
+| L2 | `krishiv-kernels`, `krishiv-functions` (registry and bindings), `krishiv-io` (formats, scan, runtime filters), `krishiv-aws` (request signing, event-stream frames) |
 | L3 | `krishiv-sql`, `krishiv-plan`, `krishiv-optimizer` |
 | L4 | `krishiv-exec`, `krishiv-plan-codec`, `krishiv-state`, `krishiv-stream`, `krishiv-sql-wasm` (the parser as a WebAssembly module, for checking SQL in a page) |
-| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,iceberg,delta,lance,cdc}` |
+| L5 | `krishiv-session`, `krishiv-udf-pool` (the server's sandboxed Python UDF worker processes), `krishiv-shuffle`, `krishiv-scheduler`, `krishiv-connectors-{kafka,kinesis,pulsar,nats,redis,iceberg,delta,lance,cdc}` |
 | L6 | `krishiv-connect`, `krishiv-flight-sql`, `krishiv-mcp`, `krishiv-server`, `krishiv-python`, `krishiv-ui-assets` |
 | L7 | `krishiv` (facade), `krishiv-cli`, `krishiv-bench-runner`, `krishiv-cluster-operator` (Kubernetes operator); test crates `krishiv-testkit`, `krishiv-sim` |
 
@@ -132,6 +132,7 @@ Do not edit these by hand; each names its generator.
 |---|---|
 | `crates/krishiv-plan-codec/src/proto/krishiv.plan.v1.pb.rs` | `tools/plan-protogen` (`--write`; CI runs `--check`) |
 | `crates/krishiv-connect/src/proto/` | `tools/connect-protogen` |
+| `crates/krishiv-connectors-pulsar/src/proto.pb.rs` | `tools/pulsar-protogen` (`--write`; CI runs `--check`) |
 | `crates/krishiv-common/vendored/spark-error-conditions.json`, `spark-error-conditions-4.2.1.json` | `tests/scripts/gen_error_classes.py` |
 | `crates/krishiv-functions/vendored/spark-functions.tsv` | `tests/scripts/gen_function_registry.py` |
 | `tests/fixtures/spark-*/` and `tests/fixtures/analysis/` (one file per function or coercion file) | the `tests/scripts/gen_*.py` scripts and `KRISHIV_UPDATE_MANIFEST=1` |

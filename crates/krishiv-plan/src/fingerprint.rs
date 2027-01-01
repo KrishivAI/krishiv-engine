@@ -16,6 +16,10 @@
 //!   the Spark profile): a change to ANSI mode, the session time zone or a legacy flag changes
 //!   the analysis, so it is a definition change.
 //!
+//! Types, literals, join kinds, frame bounds and every other enum enter as tags spelled out in
+//! `cache/stable.rs`, never as their `Debug` text or discriminant: renaming or reordering a
+//! variant in a later release leaves the fingerprint equal.
+//!
 //! What is **not** here: comments, table properties, schedules, `INCREMENTAL` mode and code
 //! locations (they are deployment options, design §4.1); client code bytes (the deploy hashes
 //! those and the artifacts beside the plan, §3.2 r3 F5, in the session crate that sees them).
@@ -25,7 +29,7 @@
 //! the difference as `analyzer_changed`. [`ResolutionConf`] is destructured without `..`, so a
 //! new flag does not compile until it is written here and the version is considered (a flag
 //! written only when it is not the default leaves every recorded value as it was). The golden
-//! values in `tests/fingerprint.rs` pin what version 2 writes.
+//! values in `tests/fingerprint.rs` pin what version 3 writes.
 //!
 //! Scan and CTE reference columns are pruned to the referenced ones only when every node of the
 //! plan is one the walk proves: scans and ranges, the one-row relation, project, filter,
@@ -40,13 +44,12 @@ use std::sync::Arc;
 
 use twox_hash::XxHash3_128;
 
-use crate::analyzer::{ResolutionConf, SparkProfile};
-use crate::{
-    CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr, cache,
-};
+use crate::analyzer::{ResolutionConf, SessionZone, SparkProfile};
+use crate::cache::{self, stable};
+use crate::{CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr};
 
 /// The version of what [`plan_fingerprint`] writes.
-pub const FINGERPRINT_VERSION: u8 = 2;
+pub const FINGERPRINT_VERSION: u8 = 3;
 
 /// A member's `plan_fp`: XXH3-128, for change detection only (no security decision reads it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,8 +84,7 @@ pub fn plan_fingerprint(
 ) -> PlanFingerprint {
     let keep = referenced_scan_columns(plan.root());
     let body = cache::fingerprint_digest(plan.root(), keep);
-    let mut bytes = vec![FINGERPRINT_VERSION];
-    write_text(&mut bytes, &format!("{profile:?}"));
+    let mut bytes = vec![FINGERPRINT_VERSION, profile.code()];
     write_conf(&mut bytes, conf);
     bytes.extend_from_slice(&body.to_le_bytes());
     PlanFingerprint(XxHash3_128::oneshot(&bytes))
@@ -114,9 +116,9 @@ fn write_flags(out: &mut Vec<u8>, flags: &[bool]) {
     out.extend(flags.iter().map(|f| u8::from(*f)));
 }
 
-/// Writes every field of `conf`. Booleans go in declaration order; the others by their `Debug`
-/// text (small closed enums and the zone); a flag newer than version 1 only when it is not the
-/// default. Destructured without `..` on purpose.
+/// Writes every field of `conf`. Booleans go in declaration order; the others by the
+/// spelled tags of `cache::stable`, the zone by its offset or id; a flag newer than version 1
+/// only when it is not the default. Destructured without `..` on purpose.
 fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
     let ResolutionConf {
         case_sensitive,
@@ -204,9 +206,19 @@ fn write_conf(out: &mut Vec<u8>, conf: &ResolutionConf) {
             *insert_map_sort_in_distinct,
         ],
     );
-    write_text(out, &format!("{session_zone:?}"));
-    write_text(out, &format!("{cte_precedence:?}"));
-    write_text(out, &format!("{default_collation:?}"));
+    match session_zone {
+        None => write_text(out, "none"),
+        Some(SessionZone::Fixed(seconds)) => {
+            write_text(out, "fixed");
+            out.extend_from_slice(&seconds.to_le_bytes());
+        }
+        Some(SessionZone::Region(region)) => {
+            write_text(out, "region");
+            write_text(out, region.id());
+        }
+    }
+    write_text(out, stable::cte_precedence(*cte_precedence));
+    out.extend_from_slice(&default_collation.id().to_le_bytes());
     // Flags added after version 1 was pinned: written by name, and only when they differ from
     // the default, so a value recorded before the flag existed still compares equal.
     let defaults = ResolutionConf::default();
@@ -254,6 +266,7 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
         p.for_each_expr(&mut |e| collect(e, &mut refs, &mut subplans, &mut seen_exprs));
         let positional = match &p.node {
             PlanNode::Scan(_)
+            | PlanNode::StreamScan(_)
             | PlanNode::OneRowRelation
             | PlanNode::Range { .. }
             | PlanNode::Project { .. }

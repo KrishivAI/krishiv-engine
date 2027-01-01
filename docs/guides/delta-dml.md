@@ -28,7 +28,7 @@ id,region,amount
 
 Each statement returns `num_affected_rows`. `UPDATE`, `DELETE` and `MERGE INTO` work on a table named in a catalog and
 on one addressed by path, ``UPDATE delta.`/data/trips` SET ...``; a path needs the modify privilege on the path when
-[access control](access-control.md) is on. `INSERT INTO` does not take the path form in 0.3: insert into a named table,
+[access control](../deploy/access-control.md) is on. `INSERT INTO` does not take the path form in 0.3: insert into a named table,
 or append with `df.write.format("delta").mode("append").save(path)`.
 
 ## Merge a batch of changes
@@ -66,8 +66,11 @@ not a bare scan of a Delta table is copied to a spill file first, so a large sou
 A `DELETE` without a condition, or with one on partition columns only, removes whole files and rewrites nothing. Otherwise
 the write is copy-on-write: a data file that holds a changed row is rewritten without that row (or with the new
 value), and the commit removes the old file and adds the new one. Files that hold no matching row are left alone, so
-filter on a partition column to keep a change small. Deletion vectors are not written; a table that has them is read
-correctly, but a change rewrites the whole file.
+filter on a partition column to keep a change small. On a table with
+`delta.enableDeletionVectors = true` the changed rows are marked in deletion vectors instead, and only the new row
+values are written (an `UPDATE` without a condition, or with one on partition columns only, still rewrites whole
+files); `spark.databricks.delta.{delete,update,merge}.deletionVectors.persistent = false` turns that off
+for one command.
 
 Writers commit with optimistic concurrency and retry after losing a race; `krishiv.write.commitRetryTimeout` bounds
 all the attempts of one commit.

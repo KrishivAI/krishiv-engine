@@ -110,6 +110,12 @@ impl QueryCatalog {
             else {
                 continue;
             };
+            #[cfg(feature = "jdbc")]
+            if crate::jdbc_write::handles(format) {
+                // A table of a server, never listed as files. The analysis described it
+                // after asking the access policy.
+                continue;
+            }
             let listing = match key {
                 FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
                     let Some(partitions) = partitions else {
@@ -175,7 +181,8 @@ impl QueryCatalog {
             )
             .await?
             .with_partition_columns(listing.partition_columns.to_vec())
-            .with_path_roots(listing.path_roots.clone());
+            .with_path_roots(listing.path_roots.clone())
+            .with_column_widths(self.stored_widths(key));
             self.opened
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -345,6 +352,20 @@ impl QueryCatalog {
             matches!(&*table, TempTable::Files { source, permanent: true, .. }
                 if crate::lance::is_lance(source))
         })
+    }
+
+    /// The `avgLen` of each analyzed column of the permanent table `key` reads (none for any
+    /// other read).
+    fn stored_widths(&self, key: &FilesKey) -> Vec<(String, f64)> {
+        let (FilesKey::Table(k) | FilesKey::Reference { key: k, .. }) = key else {
+            return Vec::new();
+        };
+        self.widths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(k)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// How Delta errors name the table a scan of `key` reads: a permanent table by its

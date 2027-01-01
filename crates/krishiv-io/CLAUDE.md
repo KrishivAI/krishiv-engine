@@ -37,6 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `tests.rs`
 - `protobuf/` Spark's `from_protobuf`/`to_protobuf` outside a file
 - `options.rs` `ProtoOptions`
+- `build.rs` a descriptor set from a Spark struct
 - `schema.rs` Spark's `SchemaConverters`
 - `wire.rs` our own wire reader
 - `decode.rs` `Decoder`
@@ -64,10 +65,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
 - `src/scan_gate.rs` `ScanGate`, admission of the decode working sets of a query's scan streams; `ScanShare`, the same for a scan that decodes with a table format's own reader
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
+- `src/parquet/code_stage.rs` runtime filters on dictionary codes: a row selection per row group from the key's codes (off by default)
 - `src/json/` JSON format: `utf8.rs` malformed UTF-8 of a line or whole file without an `encoding` as Jackson decodes it
 - Nanosecond timestamps in JSON/CSV: `csv/convert.rs` `Kind::TimestampNanos(p)`/`TimestampNtzNanos(p)`
 - `src/orc/` ORC read, forked from orc-rust 0.9.0
 - `src/excel/` the Excel reader, a Krishiv extension with Databricks Runtime 17.1's option names
+- `src/mcap/` MCAP read and write of message rows, a Krishiv extension
 - `src/csv/mod.rs` CSV format (`header.rs`: columns by header name, unknown columns); `src/text/codec.rs` the Hadoop codecs of CSV/JSON/text files and which suffixes name them per Spark line
 - `src/xml_format/` the Spark `xml` data source
 - `src/libsvm/` the Spark `libsvm` data source

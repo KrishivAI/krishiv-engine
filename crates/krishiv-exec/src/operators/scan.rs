@@ -174,6 +174,8 @@ pub struct ScanPushdowns {
     /// [`vector_top_k`](ScanPushdown::vector_top_k) for this request, with
     /// these filters applied first.
     pub vector_top_k: Option<super::VectorTopK>,
+    /// Predicates on fields of `variant_requests`, which may only skip row groups.
+    pub variant_predicates: Vec<krishiv_io::PushdownExpr>,
 }
 
 /// The rows of one file [`ScanPushdown::take`] reads.

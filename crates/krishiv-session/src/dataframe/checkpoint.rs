@@ -208,7 +208,12 @@ impl DataFrame {
         // On the session's executor: listing files needs its runtime, not the caller's.
         let df = self.clone();
         self.session
-            .on_executor(async move { df.analysis().await.map(|_| ()) })
+            .on_executor(async move {
+                let analysis = df.analysis().await?;
+                Ok(krishiv_plan::analyzer::check_batch(
+                    analysis.analyzed.plan.root(),
+                )?)
+            })
             .await?;
         let marker = self.session.next_plan_id();
         // A leaf, not the source's plan: the lineage stays with `LazyCheckpoint::source` until the

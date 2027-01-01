@@ -39,6 +39,9 @@ layer has one), and the fixtures `cast-timestamp-differential`, `dst-transitions
 (type, nullability or analysis error class vs Spark, both ANSI modes); failures are listed with reasons in
 `tests/fixtures/analysis/registry-matrix/`, one file per function name (`KRISHIV_UPDATE_MANIFEST=1` rewrites
 only the changed files).
+`fn_census` counts each (function, argument, type) probe per Spark release as works, refused, gap or not implemented:
+`tests/fixtures/analysis/fn-census/` (tables, `reasons.json`) and the generated `docs/reference/sql/coverage.md`
+(`KRISHIV_UPDATE_MANIFEST=1` rewrites). Both tests share `tests/analyze_case/`.
 The generic `FileFormat` conformance suite (`file_format`, P2-T117: 13 checks over a `FormatFixture`,
 `file_format_conformance!(name, fixture)`; formats with no writer use `(read_only name, fixture)` over sample files) and its `MockFormat`; every format crate instantiates it, directly and
 through the executor (`file_format::drive::ThroughExecutor`, P2-T117b). `file_format::parquet::ParquetFixture`
@@ -62,7 +65,7 @@ filed), different = the engine bug with Spark's rows attached.
 Paths are relative to this crate.
 - `src/golden/` the SQLQueryTestSuite runner, report and manifest; `src/file_format/` the `FileFormat` conformance suite
 - `src/kernel_eval/` kernel evaluation for the Spark function matrix; `src/fn_matrix.rs` matrix loader; `src/fn_replay.rs` its replay through a session
-- `src/hash_fixture.rs` hash golden fixtures; `src/batch_stream.rs` batch == bounded-stream harness (`batch_stream/tolerance.rs`: the ADR 0017 floating-point tolerance, `assert_batch_equals_stream_with`); `src/slt.rs` sqllogictest runner
+- `src/hash_fixture.rs` hash golden fixtures; `src/batch_stream.rs` batch == bounded-stream harness (`batch_stream/tolerance.rs`: the ADR 0017 floating-point tolerance, `assert_batch_equals_stream_with`; the unit test runs the engine's streaming queries against its batch answers); `src/slt.rs` sqllogictest runner
 - `src/partitioned_writes.rs` (P2-T082b acceptance): partitioned writes Spark reads back. `tests/fixtures/partitioned-writes/cases.json` is written by the `write-partition-cases` binary and read by a real Spark 4.2.0 (`tests/scripts/gen_partitioned_write_goldens.py`); test `partitioned_write_goldens` checks the partition directories and that Krishiv reads Spark's schema (partition-type inference included) and rows
 - `src/bin/` report binaries; `tests/` the differential and interop suites (e.g. `registry_matrix.rs`, `file_format_mock.rs`, `parquet_interop.rs`)
 

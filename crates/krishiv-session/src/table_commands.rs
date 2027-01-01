@@ -55,7 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-pub(crate) use provider::PROVIDERS;
+pub(crate) use provider::is_file_provider;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -1371,6 +1371,9 @@ impl Session {
         if let Some(done) = Box::pin(self.alter_ref_or_index(a, original, &env)).await? {
             return Ok(done);
         }
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
         let (name, table) = self.altered_table(a, &env)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
@@ -1467,21 +1470,34 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
+                let typed = |t: &krishiv_sql::ast::DataTypeSpec| {
+                    t.to_column_type()
+                        .map(|(ty, declared)| ColumnChange::Type(ty, declared))
+                };
+                let changes = match action {
+                    ChangeColumnAction::Type(t) => vec![typed(t)?],
+                    ChangeColumnAction::Comment(c) => vec![ColumnChange::Comment(Some(c.clone()))],
                     ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
+                        vec![ColumnChange::Position]
                     }
                     ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
+                        vec![ColumnChange::Nullability]
+                    }
+                    ChangeColumnAction::Hive {
+                        data_type,
+                        comment,
+                        position,
+                    } => {
+                        let mut changes = vec![typed(data_type)?];
+                        changes.extend(comment.clone().map(|c| ColumnChange::Comment(Some(c))));
+                        changes.extend(position.as_ref().map(|_| ColumnChange::Position));
+                        changes
                     }
                     _ => return Err(unsupported("this CHANGE COLUMN")),
                 };
-                self.change_column(&mut changed, column, change, &env)?;
+                for change in changes {
+                    self.change_column(&mut changed, column, change, &env)?;
+                }
             }
             AlterTableAction::AlterColumn {
                 name: column,
@@ -1858,7 +1874,7 @@ use change_column::{ColumnChange, refuse_constraint};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
-mod provider;
+pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
@@ -1887,6 +1903,7 @@ mod owned_directory_tests;
 mod bucket;
 pub(crate) mod column_mapping;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
@@ -1921,6 +1938,8 @@ pub(crate) use lance::{is_lance_table, lance_write_refused};
 mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
+#[cfg(feature = "delta")]
+mod delta_evolution;
 #[cfg(feature = "delta")]
 mod delta_optimize;
 #[cfg(feature = "delta")]

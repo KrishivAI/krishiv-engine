@@ -77,9 +77,14 @@ variants!(
     StreamDeltaScan,
     StreamDeltaJoin,
     StreamSymmetricJoin,
+    StreamDedup,
+    StreamLimit,
+    StreamTopN,
+    StreamWindow,
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    StreamSource,
     UnmatchedBuild,
 );
 
@@ -126,9 +131,14 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
+        PhysNode::StreamDedup(_) => Variant::StreamDedup,
+        PhysNode::StreamLimit(_) => Variant::StreamLimit,
+        PhysNode::StreamTopN(_) => Variant::StreamTopN,
+        PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::StreamSource(_) => Variant::StreamSource,
     }
 }
 
@@ -806,6 +816,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
             | "ivm_distinct"
+            | "stream_source_format"
+            | "stream_source_table"
             | "aggregate_collects"
             | "aggregate_vectors"
             | "aggregate_mode_regr_bit_listagg"
@@ -847,7 +859,11 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("vector_carrier")
                 || n.starts_with("vector_top_k")
                 || n.starts_with("stream_exchange")
-                || n.starts_with("stream_join") =>
+                || n.starts_with("stream_join")
+                || n.starts_with("stream_dedup")
+                || n.starts_with("stream_limit")
+                || n.starts_with("stream_topn")
+                || n.starts_with("stream_window") =>
             {
                 6
             }

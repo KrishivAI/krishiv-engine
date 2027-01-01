@@ -172,7 +172,8 @@ impl Budget {
     fn tighten(&mut self, limit: &ReadLimit) {
         let tighter = |own: &mut Option<u64>, n: u64| *own = Some(own.map_or(n, |o| o.min(n)));
         match limit {
-            ReadLimit::All => {}
+            // The Lance stream has no limit option of its own.
+            ReadLimit::SourceDefault | ReadLimit::All => {}
             ReadLimit::MaxRows(n) => tighter(&mut self.rows, *n),
             ReadLimit::MaxFiles(n) => tighter(&mut self.fragments, *n),
             ReadLimit::MaxBytes(n) => tighter(&mut self.bytes, *n),

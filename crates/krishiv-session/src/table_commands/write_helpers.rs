@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Type, name and writer helpers of the table writes (kept out of `writes.rs`, which is at the
-//! file-size cap).
+//! Helpers of the writes: type checks, the names Spark prints, the writer of a table and
+//! delta-spark's column checks of a `writeTo` overwrite.
 
 use super::*;
 #[cfg(feature = "delta")]

@@ -341,6 +341,9 @@ fn refused(sql: &str) {
 #[test]
 fn a_served_query_returns_the_exact_rows() {
     let data = golden_like();
+    // The optimizer moves the OFFSET below the projection that drops `g`, so
+    // this is a top-k the index serves.
+    same(&data, &l2("ORDER BY d, g LIMIT 5 OFFSET 2"));
     for f in [
         "vector_l2_distance",
         "vector_cosine_similarity",
@@ -400,9 +403,6 @@ fn queries_an_index_cannot_answer_read_every_row() {
     refused(&l2("ORDER BY d"));
     refused(&l2("ORDER BY d LIMIT 65537"));
     refused(&l2("ORDER BY d + 1 LIMIT 5"));
-    // The optimizer does not move an OFFSET below a projection, so a key that
-    // is not selected leaves a full sort and no top-k to offer.
-    refused(&l2("ORDER BY d, g LIMIT 5 OFFSET 2"));
     // The rows a raising filter or key would have failed on must be read.
     refused(&l2("WHERE 10 / g > 1 ORDER BY d LIMIT 5"));
     refused(&l2("ORDER BY d, 10 / g LIMIT 5"));

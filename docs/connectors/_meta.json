@@ -10,8 +10,13 @@
   "aws-glue": "AWS Glue",
   "object-stores": "Object stores: S3, GCS, Azure, HTTP",
   "python-data-sources": "Python data sources",
-  "jdbc": "JDBC (PostgreSQL)",
+  "jdbc": "JDBC (PostgreSQL, MySQL, SQL Server)",
+  "postgresql-streaming-sink": "PostgreSQL streaming sink",
   "sdk": "Connector SDK (Rust)",
   "kafka": "Kafka",
+  "kinesis": "Amazon Kinesis",
+  "pulsar": "Apache Pulsar",
+  "nats": "NATS JetStream",
+  "redis-streams": "Redis Streams",
   "cdc": "Change data capture"
 }

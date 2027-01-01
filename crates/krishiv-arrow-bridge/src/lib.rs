@@ -161,6 +161,30 @@ to_workspace!(
     record_batch_59_to_60
 );
 
+/// Moves an Arrow 59 struct array without nulls to an Arrow 60 record batch of
+/// its fields, without copying its buffers (Vortex reads).
+///
+/// # Errors
+/// `INTERNAL_ERROR` if `array` is not a struct or has NULL rows, or as
+/// [`record_batch_59_to_60`].
+#[cfg(feature = "arrow-59")]
+pub fn struct_59_to_60(array: &arrow_array_59::ArrayRef) -> Result<RecordBatch> {
+    const LABEL: &str = "59 to 60";
+    let rows = array
+        .as_any()
+        .downcast_ref::<arrow_array_59::StructArray>()
+        .filter(|s| arrow_array_59::Array::null_count(*s) == 0)
+        .ok_or_else(|| arrow_error(LABEL, "read struct", "not a struct without NULL rows"))?;
+    let batch = arrow_array_59::RecordBatch::try_new_with_options(
+        Arc::new(arrow_schema_59::Schema::new(rows.fields().clone())),
+        rows.columns().to_vec(),
+        &arrow_array_59::RecordBatchOptions::new()
+            .with_row_count(Some(arrow_array_59::Array::len(rows))),
+    )
+    .map_err(|e| arrow_error(LABEL, "read struct", e))?;
+    record_batch_59_to_60(&batch)
+}
+
 /// Moves an Arrow 60 schema to Arrow 59, unchanged. Only
 /// `krishiv-connectors-lance` may call it.
 ///

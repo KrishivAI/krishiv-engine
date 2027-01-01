@@ -219,6 +219,8 @@ fn restored(epoch: u64, groups: &[(u64, &[u64])], open: &[u64]) -> Started {
         },
         depth: 0,
         background: None,
+        sources: Vec::new(),
+        removed_sources: Vec::new(),
         replay: Replay {
             chain: Vec::new(),
             skipped: Vec::new(),
@@ -381,6 +383,8 @@ async fn after_a_fall_back_the_open_transactions_wait_for_a_manifest_above_all()
     let record = GenerationRestore {
         restored_from: Some(7),
         fall_back: started.fall_back.clone(),
+        sources: Vec::new(),
+        next_source_id: 0,
     };
     log.create_restore(GEN, &record).await.unwrap();
     let ledger = open(&log, &started, &sink, Some(5)).await;

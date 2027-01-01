@@ -180,6 +180,7 @@ fn pushdowns(req: &ScanRequest) -> ScanPushdowns {
         sorted_bounds: None,
         variant_requests: req.variant_requests.clone(),
         vector_top_k: None,
+        variant_predicates: Vec::new(),
     }
 }
 
