@@ -1504,6 +1504,32 @@ async fn a_dropped_handle_has_stopped_once_the_backend_settled() {
     assert_eq!(running(), 0);
 }
 
+/// The same when `close` itself is cancelled while the deletion of old checkpoints is in the middle of a write.
+#[tokio::test]
+async fn a_cancelled_close_leaves_its_deletions_to_the_drop() {
+    let b = backend();
+    let mut h = b
+        .open_handle(&ns(), 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (started, start) = tokio::sync::oneshot::channel::<()>();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    // An abort does not stop a blocking task that has begun.
+    h.releasing = Some(tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = finished.recv();
+        0
+    }));
+    start.await.unwrap_or_else(|e| panic!("{e}"));
+
+    // Polled once and dropped.
+    assert!(Box::new(h).close().now_or_never().is_none());
+    let early = tokio::time::timeout(Duration::from_millis(500), b.settled()).await;
+    assert!(early.is_err(), "settled while the deletion still runs");
+    finish.send(()).unwrap_or_else(|e| panic!("{e}"));
+    b.settled().await;
+}
+
 /// A statement that is cancelled while it waits leaves the wait to whoever deletes the folder after it.
 #[tokio::test]
 async fn every_waiter_waits_for_the_closes_even_after_a_cancelled_one() {

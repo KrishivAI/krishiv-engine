@@ -12,7 +12,7 @@ use krishiv_common::PrincipalKind;
 use super::*;
 use crate::mv::store::{
     CheckRecord, ENTRY_FORMAT_VERSION, MemoryMvStore, MvDefinition, MvEntry, MvFormat, MvOwner,
-    MvState, MvStorage, RefreshRecord, SourceMark, StoredMv,
+    MvState, MvStorage, PendingRoot, RefreshRecord, SourceMark, StoredMv,
 };
 use crate::runtime::EngineRuntime;
 use crate::session::Session;
@@ -87,6 +87,40 @@ fn an_entry_without_marks_is_read_by_its_versions() {
     // One that cannot be read may be the view that needs the files.
     add(&store, "w", versions("4"));
     history_floors(&store, "t").unwrap_err();
+}
+
+#[test]
+fn an_unfinished_full_refresh_holds_what_it_began_at() {
+    let pending = |version| PendingRoot {
+        location: "file:///v/state".to_owned(),
+        query_id: "q".to_owned(),
+        def_fp: "f".to_owned(),
+        deployment_version: None,
+        reasons: Vec::new(),
+        overwrite: true,
+        source_rows: BTreeMap::new(),
+        source_reads: read("file:///t", "t", version).source_reads,
+    };
+    let store = MemoryMvStore::new();
+    let first = MvState {
+        pending_root: Some(pending(4)),
+        ..MvState::default()
+    };
+    add(&store, "first", first);
+    assert_eq!(floors(&store, "t"), [(4, "`first`".to_owned())]);
+    let again = MvState {
+        pending_root: Some(pending(9)),
+        ..read("file:///t", "t", 6)
+    };
+    add(&store, "again", again);
+    let mut found = floors(&store, "t");
+    found.sort();
+    let again = || "`again`".to_owned();
+    assert_eq!(
+        found,
+        [(4, "`first`".to_owned()), (6, again()), (9, again())]
+    );
+    assert_eq!(floors(&store, "other"), []);
 }
 
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
