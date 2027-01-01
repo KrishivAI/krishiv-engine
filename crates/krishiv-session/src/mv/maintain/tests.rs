@@ -27,6 +27,8 @@ fn texts(batches: &[RecordBatch]) -> Vec<Vec<String>> {
     rows
 }
 
+mod upkeep;
+
 struct World {
     dir: tempfile::TempDir,
     session: Session,
@@ -414,6 +416,151 @@ fn a_failed_refresh_does_not_block_the_view() {
     assert_eq!(w.refresh(query), ["missing_operator_state"]);
     w.ok("INSERT INTO s VALUES (9, 1)");
     assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// `c (k, v, w)` maps its columns by name, so that they can be dropped; no view reads `w`.
+fn mapped() -> World {
+    let w = World::new();
+    w.ok("CREATE TABLE c (k INT, v INT, w INT) USING delta");
+    w.ok("ALTER TABLE c SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')");
+    w.ok("INSERT INTO c VALUES (1, 10, 5), (1, 11, 6), (2, 20, 7)");
+    w
+}
+
+const MAPPED: &str = "SELECT k, count(*) AS n, sum(v) AS total FROM c GROUP BY k";
+
+/// The plan is the same after each of these, but the saved sums are of other values.
+#[test]
+fn a_column_that_is_not_the_one_read_before_recomputes_the_view() {
+    for change in [
+        &[
+            "ALTER TABLE c DROP COLUMN v",
+            "ALTER TABLE c ADD COLUMN v INT",
+        ][..],
+        &[
+            "ALTER TABLE c RENAME COLUMN v TO x",
+            "ALTER TABLE c RENAME COLUMN w TO v",
+            "ALTER TABLE c RENAME COLUMN x TO w",
+        ],
+    ] {
+        let w = mapped();
+        w.create("INCREMENTAL AUTO", MAPPED);
+        change.iter().for_each(|text| drop(w.ok(text)));
+        assert_eq!(w.refresh(MAPPED), ["source_schema_changed"], "{change:?}");
+        w.ok("INSERT INTO c (k, v) VALUES (1, 12)");
+        assert_eq!(w.refresh(MAPPED), [""; 0], "{change:?}");
+    }
+}
+
+#[test]
+fn a_column_that_the_view_does_not_read_may_change() {
+    let w = mapped();
+    w.create("INCREMENTAL ALWAYS", MAPPED);
+    w.ok("ALTER TABLE c DROP COLUMN w");
+    w.ok("ALTER TABLE c ADD COLUMN extra INT");
+    w.ok("INSERT INTO c (k, v) VALUES (1, 12)");
+    assert_eq!(w.refresh(MAPPED), [""; 0]);
+}
+
+#[test]
+fn an_always_view_fails_when_its_source_has_another_column() {
+    let w = mapped();
+    w.create("INCREMENTAL ALWAYS", MAPPED);
+    let before = w.state();
+    w.ok("ALTER TABLE c DROP COLUMN v");
+    w.ok("ALTER TABLE c ADD COLUMN v INT");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert!(e.to_string().contains("source_schema_changed"), "{e}");
+    assert_eq!(w.state().root, before.root);
+}
+
+/// The files of the saved state, without the checkpoint's own.
+fn state_files(w: &World) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![std::path::PathBuf::from(&root(&w.state()).location)];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "sst") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(!files.is_empty(), "no state files");
+    files
+}
+
+#[test]
+fn a_view_whose_state_is_gone_is_recomputed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let first = w.state();
+    for file in state_files(&w) {
+        std::fs::remove_file(file).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    assert_ne!(root(&w.state()).query_id, root(&first).query_id);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+#[test]
+fn an_always_view_fails_when_its_state_is_gone() {
+    let w = World::new();
+    w.create("INCREMENTAL ALWAYS", GROUPED);
+    for file in state_files(&w) {
+        std::fs::remove_file(file).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert!(e.to_string().contains("missing_operator_state"), "{e}");
+}
+
+/// A recompute would hide the damage: the refresh fails with it.
+#[test]
+fn corrupt_state_is_not_rebuilt() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    for file in state_files(&w) {
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.iter_mut().for_each(|b| *b ^= 0x5a);
+        std::fs::write(&file, bytes).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    let class = e.error_class().name();
+    assert_eq!(class, "CANNOT_LOAD_STATE_STORE.UNCATEGORIZED", "{e}");
+}
+
+/// No operator of a refresh counts distinct values yet: the plan of the changes cannot be built.
+const UNPLANNED: &str = "SELECT k, count(DISTINCT v) AS n FROM s GROUP BY k";
+
+#[test]
+fn the_error_that_stopped_the_planning_is_in_the_history() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", UNPLANNED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let reasons = w.refresh(UNPLANNED);
+    assert!(
+        reasons.contains(&"incremental_plan_failed".to_owned()),
+        "{reasons:?}"
+    );
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let error = store.history(&name).unwrap().pop().unwrap().plan_error;
+    let error = error.expect("the record has the error");
+    assert!(error.message.contains("DISTINCT"), "{error:?}");
+}
+
+#[test]
+fn an_always_view_that_cannot_be_planned_fails_with_the_error() {
+    let w = World::new();
+    let text = format!("CREATE MATERIALIZED VIEW v INCREMENTAL ALWAYS AS {UNPLANNED}");
+    let e = sql(&w.session, &text).unwrap_err();
+    assert!(e.to_string().contains("DISTINCT"), "{e}");
 }
 
 fn pending(root: &RootRef, state: &MvState) -> PendingRoot {

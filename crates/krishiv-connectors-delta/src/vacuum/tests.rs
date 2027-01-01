@@ -354,7 +354,7 @@ fn valid_of(f: &Fixture, cut_ms: i64) -> Result<ValidSet, krishiv_common::error:
     let root = f.root.clone();
     f.run(move |e| {
         let snapshot = Snapshot::builder_for(root.as_str()).build(e).unwrap();
-        valid_set(e, &snapshot, cut_ms, root.as_str())
+        valid_set(e, &snapshot, &Horizon::at(cut_ms), root.as_str())
     })
 }
 

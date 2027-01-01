@@ -35,7 +35,7 @@ use crate::mv::data_time::{Before, now_us};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    RefreshTrigger, SourceMark, StoredMv,
+    PlanError, RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
@@ -104,6 +104,7 @@ pub(super) fn unsupported(feature: impl Into<String>) -> KrishivError {
 /// parameters of an operator-only class redacted. The full error goes to the log.
 pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
     let client = e.for_client();
+    let text = PlanError::of_client(&client);
     tracing::warn!(
         target: "krishiv::mv",
         view = %quoted(name),
@@ -111,10 +112,7 @@ pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (St
         error = %e,
         "the {what} of a materialized view failed"
     );
-    (
-        client.error().error_class().name().to_owned(),
-        client.error().message().to_string(),
-    )
+    (text.class, text.message)
 }
 
 impl Session {
@@ -263,6 +261,7 @@ impl Session {
         stored: StoredMv,
         mode: RefreshMode,
         reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
     ) -> Result<Refreshed, KrishivError> {
         let StoredMv {
             mut entry,
@@ -295,7 +294,9 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         let mut delta = None;
         let choice = choose(&found, || {
-            let plan = self.plan_reasons(&analysis, &entry.definition.primary_key)?;
+            let plan = self
+                .plan_reasons(&analysis, &entry.definition.primary_key)
+                .inspect_err(|e| *plan_error = Some(PlanError::of(e)))?;
             #[cfg(feature = "streaming-state")]
             {
                 delta = plan.delta;
@@ -321,7 +322,10 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         if mode_of(&entry.definition) != IncrementalMode::Never
             && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
-            && let Some(maintained) = self.maintained(&analysis, delta, versions).await?
+            && let Some(plan) = self
+                .delta_plan_or_reason(&analysis, delta, &entry, reasons, plan_error)
+                .await?
+            && let Some(maintained) = Self::maintained(&analysis, delta, plan, versions)?
         {
             let schema = df.schema().await?;
             let view = crate::mv::maintain::View {

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use krishiv_common::PrincipalKind;
+#[cfg(feature = "delta")]
+use krishiv_common::error::ClientError;
 use krishiv_common::error::KrishivError;
 use serde::{Deserialize, Serialize};
 
@@ -323,6 +325,32 @@ pub struct RefreshRecord {
     /// The view's data time after it; as before when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_time_after_us: Option<i64>,
+    /// Why the plan of an incremental refresh could not be built, of a refresh that recomputed the view for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_error: Option<PlanError>,
+}
+
+/// An error that stopped the planning of an incremental refresh, as users may read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanError {
+    /// The error class.
+    pub class: String,
+    /// The error text.
+    pub message: String,
+}
+
+#[cfg(feature = "delta")]
+impl PlanError {
+    pub(crate) fn of(error: &KrishivError) -> Self {
+        Self::of_client(&error.for_client())
+    }
+
+    pub(crate) fn of_client(client: &ClientError) -> Self {
+        Self {
+            class: client.error().error_class().name().to_owned(),
+            message: client.error().message().to_string(),
+        }
+    }
 }
 
 impl RefreshRecord {

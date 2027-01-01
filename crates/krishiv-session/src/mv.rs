@@ -23,6 +23,8 @@ mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
 pub mod store;
+#[cfg(feature = "delta")]
+pub(crate) mod upkeep;
 
 /// The folder in a view's directory that holds its saved state. Always known: the grants close it to readers of the view,
 /// also in a build that writes none. Its name starts with `_`, so neither a reader nor `VACUUM` of the table takes the

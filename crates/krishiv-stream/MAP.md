@@ -355,6 +355,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
   commits them with its own, in one table commit. A failure to delete old staged files is a warning. It ends only after
   the state its tasks dropped is closed (`StateBackend::settled`): the caller may delete the view's folder right away.
+  `refresh/lost.rs`: `lost_operators`, asked after a start that could not load its state: the operators of the newest
+  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
+  lost state only, and a recompute would hide the damage. `has_checkpoint_of`:
+  whether a root still has the checkpoint of an epoch; without it (gone, or an older copy put back) a saved state must
+  not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a
