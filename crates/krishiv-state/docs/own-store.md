@@ -781,7 +781,9 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
   has room for at least one piece and goes past its start, every job ends within its 32 MiB, and its output has all of
   them applied, as section 4 needs it. The price is time: **each span reads the matching pieces again.** A span is as
   long as 4 MiB of cuts allow, so the bytes read grow with the cuts twice, once by their size and once by the number of
-  spans. At the limit of the rule for applying below, that is slow. T1 has this case: every seal ends.
+  spans. At the limit of the rule for applying below, that is slow, but it ends: with a full pool, more than 256 MiB of
+  cuts that count and bounds alike in their first 32 bytes, one seal waited 395 s and read 49 GB (measured once, debug
+  build, files in memory), and every row was right afterwards. T1 has this case.
 - **Rows larger than a job's memory.** A row over 16 KiB is alone in its block (6), and the merge knows its key from
   the index. So the merge never decodes such a block: it copies the stored bytes in pieces of at most 1 MiB, and
   computes the block's checksum on the way. If the output with this row does not fit in the 16 MiB, it is **uploaded in
