@@ -958,6 +958,7 @@ impl<'a> ContinuousLoop<'a> {
         if checkpoint {
             self.core.source_commits.note(epoch, positions.clone());
         }
+        let ends = checkpoint.then(|| positions.clone());
         if !self.stored_cuts.remove(&epoch) {
             let bytes = EpochCut {
                 epoch,
@@ -977,7 +978,7 @@ impl<'a> ContinuousLoop<'a> {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
             self.core
-                .push_manifest(epoch, self.watermarks.manifest_values())?;
+                .push_manifest(epoch, self.watermarks.manifest_values(), ends)?;
         }
         self.core.prune_handovers(epoch);
         self.forget()

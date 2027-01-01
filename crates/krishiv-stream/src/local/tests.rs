@@ -22,6 +22,7 @@ use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::store::MemoryCheckpointStore;
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
+use crate::record::{RecordHeader, encode_record};
 use crate::sink::{LeftStaged, StagedCleanup};
 use crate::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
@@ -447,6 +448,49 @@ async fn the_manifest_holds_the_facts_of_its_own_epoch() {
         assert_eq!(manifest.bad_records, bad);
         assert_eq!(manifest.data_time_us, data_time);
         assert_eq!(manifest.late_rows, late);
+    }
+
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+}
+
+/// A continuous epoch's record is written before its rows are read, so the loop says where it ended.
+#[tokio::test]
+async fn the_manifest_of_a_continuous_epoch_takes_its_ends_from_the_loop() {
+    let setup = Setup::new();
+    let tables = MemoryTables::new();
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let io = setup.start(Arc::new(sink)).unwrap();
+    let mut run = new_loop(&io);
+    setup.source.add(rows(&[1])).unwrap();
+    run.run_epoch(10, &[]).await.unwrap();
+
+    let path = record_path(EpochId(0));
+    let record = setup.store.get(&path).unwrap();
+    let mut body = decode_record(EpochId(0), &record).unwrap().body;
+    let ends = body.end_offsets.take().unwrap();
+    let header = RecordHeader::new(START_SLOT, None);
+    let without_ends = encode_record(&body, &header, WRITER).unwrap();
+    let refused = io.remember_record(&path, &without_ends).await.unwrap_err();
+    assert!(refused.to_string().contains("no end offsets"), "{refused}");
+
+    body.profile = ProfileKind::Continuous;
+    let continuous = encode_record(&body, &header, WRITER).unwrap();
+    for positions in [Some(ends.clone()), None] {
+        io.remember_record(&path, &continuous).await.unwrap();
+        let facts = EpochFacts {
+            positions: positions.clone(),
+            ..EpochFacts::default()
+        };
+        io.epoch_facts(EpochId(0), &facts);
+        let manifest = io.writer().manifest(EpochId(0), &[], &BTreeSet::new());
+        match positions {
+            Some(_) => assert_eq!(manifest.unwrap().source_offsets, ends),
+            None => {
+                let error = manifest.unwrap_err().to_string();
+                assert!(error.contains("where the sources ended"), "{error}");
+            }
+        }
     }
 
     io.end_tasks();

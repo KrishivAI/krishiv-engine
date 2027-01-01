@@ -981,7 +981,7 @@ impl<'a> EpochBatchedLoop<'a> {
         }
         // `Durable`.
         self.core
-            .push_manifest(epoch, self.watermarks.manifest_values())?;
+            .push_manifest(epoch, self.watermarks.manifest_values(), None)?;
         let Some(()) = self.core.wait_write(epoch, WriteKind::Manifest).await? else {
             return Ok(EpochOutcome::Cancelled);
         };

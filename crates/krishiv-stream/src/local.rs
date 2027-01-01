@@ -25,7 +25,8 @@ use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
 use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
+    EpochId, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit,
+    SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
@@ -733,8 +734,8 @@ impl LocalIo {
     /// which is not written again.
     ///
     /// # Errors
-    /// Bytes that are not a record of the epoch `path` names, a record without end offsets, or the
-    /// source's own error when it cannot be asked.
+    /// Bytes that are not a record of the epoch `path` names, a record without end offsets of a profile
+    /// other than the continuous one, or the source's own error when it cannot be asked.
     pub async fn remember_record(&self, path: &str, bytes: &[u8]) -> Result<(), KrishivError> {
         let epoch = path
             .strip_prefix("epochs/")
@@ -744,14 +745,14 @@ impl LocalIo {
             .filter(|epoch| record_path(*epoch) == path)
             .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
         let record = decode_record(epoch, bytes)?.body;
-        let ends = record.end_offsets.ok_or_else(|| {
-            internal(format!(
+        if record.end_offsets.is_none() && record.profile != ProfileKind::Continuous {
+            return Err(internal(format!(
                 "the record of epoch {} has no end offsets",
                 epoch.0
-            ))
-        })?;
+            )));
+        }
         let closed = ClosedEpoch {
-            ends,
+            ends: record.end_offsets,
             identities: self.sources.identities().await?,
             high_water: self.sources.high_water().await?,
         };
@@ -763,7 +764,8 @@ impl LocalIo {
 /// What the manifest of an epoch needs from its record and from the sources.
 #[derive(Debug, Clone)]
 struct ClosedEpoch {
-    ends: Offsets,
+    /// `None` for a continuous epoch: the loop tells its ends ([`EpochFacts::positions`]).
+    ends: Option<Offsets>,
     /// See [`StreamSource::identity`].
     identities: BTreeMap<SourceId, SourceIdentity>,
     /// See [`StreamSource::high_water`].
@@ -900,13 +902,19 @@ impl CheckpointWriter for LocalWriter {
             .records
             .remove(&epoch)
             .ok_or_else(|| internal(format!("epoch {} has no record", epoch.0)))?;
-        state.offsets.extend(closed.ends);
         let facts = state
             .epoch_facts
             .take()
             .filter(|(of, _)| *of == epoch)
             .map(|(_, facts)| facts)
             .unwrap_or_default();
+        let ends = closed.ends.or(facts.positions).ok_or_else(|| {
+            internal(format!(
+                "nothing says where the sources ended in epoch {}",
+                epoch.0
+            ))
+        })?;
+        state.offsets.extend(ends);
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
             ended_splits
