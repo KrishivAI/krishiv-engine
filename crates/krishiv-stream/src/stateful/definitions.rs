@@ -6,8 +6,8 @@
 //! them all; one that takes over a later part of a task's groups does not, so a rescale to more tasks (which no
 //! query with state does yet) has to bring them along. A definition is
 //! `[version 0x01][kind][TTL in milliseconds, i64 BE][length of the value schema, u32 BE][value schema][key schema]`,
-//! each schema as the Arrow IPC stream of no batches; only a map has a key schema. The TTL is 0, none: no variable
-//! can have one yet.
+//! each schema as the Arrow IPC stream of no batches; only a map has a key schema. The TTL is the one
+//! the variable was first written with, 0 for none: a restart may change its length, but not add or remove it.
 //!
 //! Next to them are the modes of `transformWithState`, `[version 0x01][time mode][output mode]`, which a restart may
 //! not change.
@@ -127,6 +127,16 @@ fn type_fits(stored: &DataType, new: &DataType) -> bool {
     }
 }
 
+/// The schema of the values of `variable`. An expiry time is part of it, as in Spark's state schema.
+fn describe_value(variable: &VariableDefinition) -> String {
+    let value = describe(Some(&variable.value_schema));
+    if variable.ttl_ms.is_some() {
+        format!("value: Struct({value}), ttlExpirationMs: Int64")
+    } else {
+        value
+    }
+}
+
 fn describe(schema: Option<&SchemaRef>) -> String {
     let fields = schema.iter().flat_map(|schema| schema.fields());
     let fields = fields.map(|field| {
@@ -155,10 +165,13 @@ pub(super) fn check_restart(stored: &VariableDefinition, new: &VariableDefinitio
         }
         .into());
     }
-    if !fields_fit(stored.value_schema.fields(), new.value_schema.fields()) {
+    // Another length of the TTL is no other schema: values keep the expiry time they were written with.
+    if stored.ttl_ms.is_some() != new.ttl_ms.is_some()
+        || !fields_fit(stored.value_schema.fields(), new.value_schema.fields())
+    {
         return Err(StateStoreValueSchemaNotCompatible {
-            stored_value_schema: describe(Some(&stored.value_schema)),
-            new_value_schema: describe(Some(&new.value_schema)),
+            stored_value_schema: describe_value(stored),
+            new_value_schema: describe_value(new),
         }
         .into());
     }
@@ -203,7 +216,7 @@ pub(super) fn encode(definition: &VariableDefinition) -> Result<Bytes> {
         VariableKind::Map => 3,
     };
     let mut out = vec![DEFINITION_V1, kind];
-    out.extend_from_slice(&NO_TTL.to_be_bytes());
+    out.extend_from_slice(&definition.ttl_ms.unwrap_or(NO_TTL).to_be_bytes());
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(&value);
     if let Some(key) = &definition.key_schema {
@@ -222,11 +235,11 @@ pub(super) fn decode(name: String, stored: &[u8]) -> Result<VariableDefinition> 
         )));
     }
     let (&ttl, rest) = rest.split_first_chunk().ok_or_else(wrong)?;
-    if i64::from_be_bytes(ttl) != NO_TTL {
-        return Err(corrupt(
-            "a state variable with a TTL, which this version does not know",
-        ));
-    }
+    let ttl_ms = match i64::from_be_bytes(ttl) {
+        NO_TTL => None,
+        ms if ms > 0 => Some(ms),
+        _ => return Err(wrong()),
+    };
     let (&len, rest) = rest.split_first_chunk().ok_or_else(wrong)?;
     let len = usize::try_from(u32::from_be_bytes(len)).map_err(|_| wrong())?;
     let (value, key) = rest.split_at_checked(len).ok_or_else(wrong)?;
@@ -244,6 +257,7 @@ pub(super) fn decode(name: String, stored: &[u8]) -> Result<VariableDefinition> 
         kind,
         key_schema: (!key.is_empty()).then(|| read_schema(key)).transpose()?,
         value_schema: read_schema(value)?,
+        ttl_ms,
     })
 }
 
@@ -349,6 +363,7 @@ mod tests {
             kind,
             key_schema: (kind == VariableKind::Map).then(|| schema("k", false)),
             value_schema: schema("value", true),
+            ttl_ms: None,
         }
     }
 
@@ -403,12 +418,32 @@ mod tests {
     }
 
     #[test]
+    fn a_time_to_live_is_stored_and_may_change_only_its_length() {
+        let plain = definition(VariableKind::Value);
+        let with = |ttl_ms| VariableDefinition {
+            ttl_ms: Some(ttl_ms),
+            ..plain.clone()
+        };
+        let stored = encode(&with(1_500)).unwrap();
+        assert_eq!(decode("v".to_owned(), &stored).unwrap(), with(1_500));
+        assert!(check_restart(&with(1_500), &with(9)).is_ok());
+        for (old, new) in [(plain.clone(), with(9)), (with(9), plain.clone())] {
+            let error = check_restart(&old, &new).unwrap_err().to_string();
+            assert!(
+                error.contains("STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE")
+                    && error.contains("ttlExpirationMs: Int64"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_damaged_or_newer_definition_is_refused() {
         let stored = encode(&definition(VariableKind::Map)).unwrap();
         for len in 0..stored.len().min(40) {
             assert!(decode("v".to_owned(), &stored[..len]).is_err(), "{len}");
         }
-        for (at, byte) in [(0, 2), (1, 1), (1, 9), (9, 5)] {
+        for (at, byte) in [(0, 2), (1, 1), (1, 9), (2, 0x80)] {
             let mut other = stored.to_vec();
             other[at] = byte;
             assert!(decode("v".to_owned(), &other).is_err(), "byte {at}");

@@ -106,6 +106,7 @@ fn a_batch_query_calls_the_processor_once_per_key() {
         specs[0].stateful,
         Some(StatefulCall {
             kind: PROCESSOR,
+            event_time_ttl: false,
             output_mode: OutputMode::Update,
         })
     );

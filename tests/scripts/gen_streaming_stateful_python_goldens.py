@@ -572,6 +572,49 @@ def tws_processing_time_timers(env):
 
 
 @case
+def tws_ttl(env):
+    """State that lives for 12 s, in batches 1 to 4 about 0, 7, 13 and 13 s after batch 1: the handler sleeps.
+    Batch 0 only starts the worker, which takes seconds.
+
+    A read does not extend a life and a write does; each list element and map entry has its own. Map entry 2 is removed
+    and put back in batch 2: batch 3 still has it and batch 4 does not. Entry 3, written over in batch 2, stays."""
+
+    class P(Logged):
+        def init(self, handle):
+            super().init(handle)
+            self.kept = handle.getValueState("kept", "n LONG", 12_000)
+            self.read = handle.getValueState("read", "n LONG", 12_000)
+            self.items = handle.getListState("items", "n LONG", 12_000)
+            self.map = handle.getMapState("map", "n LONG", "n LONG", 12_000)
+
+        def data(self, key, values, times, log):
+            if key == "start":
+                return
+            step = values[0]
+            entries = sorted(self.map.iterator())
+            log(f"kept={plain(self.kept.get())} read={plain(self.read.get())} items={plain(self.items.get())}")
+            log(f"map={plain(entries)} has 2={self.map.containsKey((2,))}")
+            if step == 0:
+                self.read.update((0,))
+                self.map.updateValue((1,), (0,))
+                self.map.updateValue((2,), (0,))
+                self.map.updateValue((3,), (0,))
+            if step == 1:
+                self.map.removeKey((2,))
+                self.map.updateValue((2,), (1,))
+                self.map.updateValue((3,), (1,))
+            if step < 2:
+                self.kept.update((step,))
+                self.items.appendValue((step,))
+            time.sleep((7, 6, 0, 0)[step])
+
+    add(env, ("start", 1000, 0))
+    for step in range(4):
+        add(env, ("a", 1000, step))
+    return tws(env, P(), "ProcessingTime", watermark=None, batches=5)
+
+
+@case
 def tws_late_rows(env):
     """Rows before, at and after the watermark, and a row with a null event time."""
     add(env, ("a", 10_000, 1))

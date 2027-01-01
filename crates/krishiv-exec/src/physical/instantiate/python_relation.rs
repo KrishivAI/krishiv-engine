@@ -64,6 +64,20 @@ fn runner_conf(worker: &WorkerContext) -> RunnerConf {
     }
 }
 
+impl WorkerContext {
+    /// `krishiv.stream.transformWithState.eventTimeTtl` from this worker's
+    /// configuration.
+    #[must_use]
+    pub fn event_time_ttl(&self) -> bool {
+        use krishiv_common::config::{ConfigValue, STREAM_TWS_EVENT_TIME_TTL as E};
+        self.config
+            .as_deref()
+            .map_or(E.default.as_ref(), |c| c.get(&E))
+            .and_then(ConfigValue::as_bool)
+            .unwrap_or(false)
+    }
+}
+
 /// The call site of a map, grouped, cogrouped or stateful node.
 fn relation_spec(
     plan: &PythonRelationPlan,
@@ -115,6 +129,7 @@ pub fn stream_stateful_callers(
 ) -> Result<Box<dyn std::any::Any + Send + Sync>> {
     let call = StatefulCall {
         kind: plan.kind.clone(),
+        event_time_ttl: worker.event_time_ttl(),
         output_mode: plan.output_mode,
     };
     let spec = relation_spec(&plan.udf, plan.keys.len(), &runner_conf(worker), Some(call));
@@ -208,6 +223,7 @@ impl Instantiation<'_> {
             PhysNode::PythonStateful(s) => {
                 let call = StatefulCall {
                     kind: s.kind.clone(),
+                    event_time_ttl: self.worker.event_time_ttl(),
                     output_mode: s.output_mode,
                 };
                 self.relation_lane(&input.schema, &s.udf, s.keys.len(), &conf, Some(call))?

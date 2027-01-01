@@ -125,6 +125,9 @@ pub struct RelationCallSpec {
 pub struct StatefulCall {
     /// The API the UDF is written for.
     pub kind: krishiv_plan::StatefulKind,
+    /// Whether a state variable can have a time to live in event time
+    /// (`krishiv.stream.transformWithState.eventTimeTtl`).
+    pub event_time_ttl: bool,
     /// The output mode the call names.
     pub output_mode: krishiv_plan::analyzer::OutputMode,
 }

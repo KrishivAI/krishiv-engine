@@ -8,6 +8,7 @@
 //! until a checkpoint barrier commits them. The caller decides where the code runs: this module knows no Python.
 
 mod definitions;
+mod expiry;
 mod group_state;
 mod initial;
 mod layout;
@@ -33,7 +34,9 @@ use krishiv_state::KeyGroup;
 
 pub use group_state::GroupStateChange;
 pub use initial::InitialRows;
-pub use operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
+pub use operator::{
+    StatefulOperator, StatefulOperatorSpec, expired_values, next_due_ms, state_definitions,
+};
 pub use server::{
     HandleState, IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId,
     VariableKind,
@@ -100,6 +103,9 @@ impl ProcessorKind {
 pub struct ProcessorSpec {
     /// The API the code is written for.
     pub kind: ProcessorKind,
+    /// Whether a state variable can have a time to live in [`TimeMode::EventTime`], measured on the watermark
+    /// (`krishiv.stream.transformWithState.eventTimeTtl`). Spark refuses one.
+    pub event_time_ttl: bool,
     /// The output mode of the user's call. `transformWithState` refuses a restart with another one.
     pub output_mode: OutputMode,
     /// The grouping columns.

@@ -16,7 +16,7 @@ use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::stateful::{
     Call, CallStep, ProcessorCaller, ProcessorKind, ProcessorSpec, StatefulOperator,
-    StatefulOperatorSpec, TimeMode,
+    StatefulOperatorSpec, TimeMode, expired_values,
 };
 use krishiv_types::StructField;
 use krishiv_types::batch::Batch;
@@ -265,16 +265,10 @@ impl ProcessorCaller for Scripted {
                 ttl,
                 ..command("t")
             };
-            let refused = client
-                .refused(processor(Processor::GetValueState(ttl)))
-                .await;
-            assert!(
-                refused.contains("a time to live for the state variable t"),
-                "{refused}"
-            );
+            client.ok(processor(Processor::GetValueState(ttl))).await;
             let ttl = wire::StateCallCommand {
                 ttl: Some(wire::TtlConfig { duration_ms: -5 }),
-                ..command("t")
+                ..command("u")
             };
             let refused = client
                 .refused(processor(Processor::GetValueState(ttl)))
@@ -285,7 +279,7 @@ impl ProcessorCaller for Scripted {
             );
             let bad = wire::StateCallCommand {
                 schema: "\"long\"".to_owned(),
-                ..command("t")
+                ..command("u")
             };
             let refused = client
                 .refused(processor(Processor::GetValueState(bad)))
@@ -356,6 +350,11 @@ fn parser() -> SchemaParser {
 
 impl Run {
     async fn new(script: Script) -> Self {
+        let opened = Self::open(script, TimeMode::ProcessingTime, false).await;
+        opened.unwrap()
+    }
+
+    async fn open(script: Script, mode: TimeMode, event_time_ttl: bool) -> Result<Self> {
         let long = |name| Field::new(name, ArrowType::Int64, true);
         let time = Field::new(
             "ts",
@@ -379,7 +378,8 @@ impl Run {
             operator: StateOperatorId(3),
             layout: layout(DataType::Long),
             processor: ProcessorSpec {
-                kind: ProcessorKind::TransformWithState(TimeMode::ProcessingTime),
+                kind: ProcessorKind::TransformWithState(mode),
+                event_time_ttl,
                 output_mode: OutputMode::Update,
                 key_fields: vec![long("k")].into(),
                 input_schema: Arc::new(Schema::new(vec![long("k"), time])),
@@ -409,12 +409,12 @@ impl Run {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
-        let local = operator.local_state(&context).await.unwrap();
-        Self {
+        let local = operator.local_state(&context).await?;
+        Ok(Self {
             operator,
             local,
             runs,
-        }
+        })
     }
 
     /// One epoch at `now_ms` with a row for each key; the watermark is 7 ms.
@@ -461,6 +461,28 @@ impl Run {
 
     fn calls(&self) -> usize {
         self.runs.load(Ordering::Relaxed)
+    }
+}
+
+/// The scripted processor gives one variable a time to live.
+#[tokio::test]
+async fn a_time_to_live_in_event_time_needs_the_opt_in() {
+    let open = async |mode, event_time_ttl| {
+        let run = Run::open(|_, _| Box::pin(async {}), mode, event_time_ttl).await;
+        run.map(|_| ()).map_err(|error| error.to_string())
+    };
+    open(TimeMode::EventTime, true).await.unwrap();
+    for (mode, event_time_ttl) in [
+        (TimeMode::EventTime, false),
+        (TimeMode::None, false),
+        (TimeMode::None, true),
+    ] {
+        let error = open(mode, event_time_ttl).await.unwrap_err();
+        assert!(
+            error.contains("STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL")
+                && error.contains(mode.spark_name()),
+            "{error}"
+        );
     }
 }
 
@@ -524,6 +546,39 @@ async fn value_state_round_trips_for_each_key() {
         })
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_value_with_a_time_to_live_expires() {
+    let script: Script = |mut c, _| {
+        Box::pin(async move {
+            c.key(1).await;
+            let now = c
+                .long(wire::timer_value_request::Method::GetProcessingTimer(
+                    wire::GetProcessingTime {},
+                ))
+                .await;
+            let get = value("t", Value::Get(wire::Get {}));
+            let there = c.status(value("t", Value::Exists(wire::Exists {}))).await.0;
+            let read = c.plain(get).await.value;
+            if now == 104 {
+                assert_eq!((there, read), (0, answered("a", 8)), "one before its end");
+                return;
+            }
+            assert_eq!((there, read), (2, Vec::new()), "at {now}");
+            let update = wire::ValueStateUpdate { value: one(8) };
+            c.ok(value("t", Value::ValueStateUpdate(update))).await;
+        })
+    };
+    let mut run = Run::new(script).await;
+    for (epoch, now_ms) in [(0, 100), (1, 104), (2, 105)] {
+        run.epoch(epoch, now_ms, &[1]).await;
+    }
+    assert_eq!(run.calls(), 3);
+    // The sweep of epoch 2 follows its write, which moved the expiry time to 110.
+    assert_eq!(expired_values(&mut run.local).unwrap(), 0);
+    run.epoch(3, 110, &[]).await;
+    assert_eq!(expired_values(&mut run.local).unwrap(), 1);
 }
 
 #[tokio::test]

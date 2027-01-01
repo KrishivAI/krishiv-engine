@@ -24,7 +24,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_stream::stateful::{
-    IteratorId, KeyedStateServer, StatePage, TimeMode, VariableDefinition, VariableId, VariableKind,
+    IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId, VariableKind,
 };
 use krishiv_types::{DataType, StructType};
 use prost::Message;
@@ -136,6 +136,7 @@ struct Variable {
     name: String,
     kind: VariableKind,
     id: VariableId,
+    ttl_ms: Option<i64>,
     value: RowCodec,
     /// The codec of a map's keys.
     key: Option<RowCodec>,
@@ -528,7 +529,7 @@ impl StateProtocol {
         // A length of zero is no time to live.
         if let Some(ttl) = call.ttl.filter(|ttl| ttl.duration_ms != 0) {
             let state_name = call.state_name.clone();
-            if let Some(mode) = (state.time_mode()).filter(|m| *m != TimeMode::ProcessingTime) {
+            if let Some(mode) = (state.time_mode()).filter(|_| !state.accepts_ttl()) {
                 let time_mode = mode.spark_name().to_owned();
                 return Err(StatefulProcessorIncorrectTimeModeToAssignTtl {
                     state_name,
@@ -543,9 +544,8 @@ impl StateProtocol {
                 }
                 .into());
             }
-            let feature = format!("a time to live for the state variable {}", call.state_name);
-            return Err(KrishivUnsupportedFeature { feature }.into());
         }
+        let ttl_ms = (call.ttl.map(|ttl| ttl.duration_ms)).filter(|duration_ms| *duration_ms != 0);
         let codec = |json: &str| match DataType::from_json(json)? {
             DataType::Struct(schema) => RowCodec::new(&schema, self.binary_as_bytes),
             other => Err(misuse(format_args!(
@@ -563,6 +563,7 @@ impl StateProtocol {
         let same = |v: &Arc<Variable>| {
             v.name == call.state_name
                 && v.kind == kind
+                && v.ttl_ms == ttl_ms
                 && v.value.fields() == value.fields()
                 && v.key.as_ref().map(RowCodec::fields) == key.as_ref().map(RowCodec::fields)
         };
@@ -579,11 +580,13 @@ impl StateProtocol {
             kind,
             key_schema: key.as_ref().map(schema),
             value_schema: schema(&value),
+            ttl_ms,
         })?;
         self.variables.push(Arc::new(Variable {
             name: call.state_name,
             kind,
             id,
+            ttl_ms,
             value,
             key,
         }));
@@ -681,7 +684,7 @@ impl StateProtocol {
         };
         match call.method {
             Some(Method::Exists(_)) => {
-                let there = state.list_len(id).await? > 0;
+                let there = state.list_exists(id).await?;
                 return Ok(found(there, || format!("state {name} doesn't exist")));
             }
             Some(Method::ListStateGet(get)) => {
@@ -750,7 +753,8 @@ impl StateProtocol {
             }
             Some(Method::UpdateValue(put)) => {
                 let value = decode_one(&variable.value, &put.value)?;
-                state.map_put(id, &variable.map_key(&put.user_key)?, &value)?;
+                let key = variable.map_key(&put.user_key)?;
+                state.map_put(id, &key, &value).await?;
             }
             Some(Method::RemoveKey(remove)) => {
                 state.map_remove(id, &variable.map_key(&remove.user_key)?)?;
@@ -851,9 +855,10 @@ async fn value_call(
             return Ok(optional(encode_one(&variable.value, value)?));
         }
         Some(Method::ValueStateUpdate(update)) => {
-            state.set_value(id, &decode_one(&variable.value, &update.value)?)?;
+            let value = decode_one(&variable.value, &update.value)?;
+            state.set_value(id, &value).await?;
         }
-        Some(Method::Clear(_)) => state.clear_value(id)?,
+        Some(Method::Clear(_)) => state.clear_value(id).await?,
         None => return Err(misuse("Invalid method call")),
     }
     Ok(ok())

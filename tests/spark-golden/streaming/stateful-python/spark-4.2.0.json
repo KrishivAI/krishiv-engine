@@ -944,6 +944,52 @@
    }
   },
   {
+   "id": "tws-ttl",
+   "what": "State that lives for 12 s, in batches 1 to 4 about 0, 7, 13 and 13 s after batch 1: the handler sleeps. Batch 0 only starts the worker, which takes seconds. A read does not extend a life and a write does; each list element and map entry has its own. Map entry 2 is removed and put back in batch 2: batch 3 still has it and batch 4 does not. Entry 3, written over in batch 2, stays.",
+   "observed": {
+    "calls": [
+     {
+      "batchId": 0,
+      "log": [
+       "data ('start',) [0] wm=0"
+      ]
+     },
+     {
+      "batchId": 1,
+      "log": [
+       "data ('a',) [0] wm=0",
+       "kept=None read=None items=[]",
+       "map=[] has 2=False"
+      ]
+     },
+     {
+      "batchId": 2,
+      "log": [
+       "data ('a',) [1] wm=0",
+       "kept=(0,) read=(0,) items=[(0,)]",
+       "map=[((1,), (0,)), ((2,), (0,)), ((3,), (0,))] has 2=True"
+      ]
+     },
+     {
+      "batchId": 3,
+      "log": [
+       "data ('a',) [2] wm=0",
+       "kept=(1,) read=None items=[(1,)]",
+       "map=[((2,), (1,)), ((3,), (1,))] has 2=True"
+      ]
+     },
+     {
+      "batchId": 4,
+      "log": [
+       "data ('a',) [3] wm=0",
+       "kept=(1,) read=None items=[(1,)]",
+       "map=[((3,), (1,))] has 2=False"
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "tws-late-rows",
    "what": "Rows before, at and after the watermark, and a row with a null event time.",
    "observed": {

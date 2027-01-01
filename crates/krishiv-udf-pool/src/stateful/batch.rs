@@ -145,6 +145,7 @@ pub(crate) fn prepare(
         factory: Arc::new(factory),
         processor: ProcessorSpec {
             kind: ProcessorKind::TransformWithState(mode),
+            event_time_ttl: call.event_time_ttl,
             // A batch query keeps no state, so nothing compares it.
             output_mode: OutputMode::Append,
             key_fields: keys(spec)

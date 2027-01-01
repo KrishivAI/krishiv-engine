@@ -29,7 +29,7 @@ use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, QueryId, TaskId,
 use super::group_state::GroupStateChange;
 use super::initial::InitialRows;
 use super::layout::{
-    GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
+    Expiry, GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
     encode_value, internal, prefix_end, timer_ms,
 };
 use super::operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
@@ -43,6 +43,7 @@ use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
+mod expiry;
 mod golden;
 
 const LATE_FREE: i64 = i64::MIN;
@@ -167,7 +168,7 @@ impl Counter {
             let added = i64::try_from(values.len()).unwrap();
             let count = if let Some(id) = self.count {
                 let count = number(state.value(id).await?.as_ref()) + added;
-                state.set_value(id, &count.to_be_bytes())?;
+                state.set_value(id, &count.to_be_bytes()).await?;
                 if self.script.timers {
                     for ms in values {
                         state.register_timer(*ms).await?;
@@ -264,7 +265,7 @@ impl ProcessorCaller for Counter {
                         state.set_key(at)?;
                         let value = values[span.rows.start].to_be_bytes();
                         if let Some(id) = self.count {
-                            state.set_value(id, &value)?;
+                            state.set_value(id, &value).await?;
                         }
                     }
                     Vec::new()
@@ -298,6 +299,7 @@ fn variable(name: &str, kind: VariableKind) -> VariableDefinition {
         kind,
         key_schema: (kind == VariableKind::Map).then(|| Arc::clone(&schema)),
         value_schema: schema,
+        ttl_ms: None,
     }
 }
 
@@ -377,6 +379,7 @@ impl Query {
             layout: layout(),
             processor: ProcessorSpec {
                 kind: self.kind,
+                event_time_ttl: false,
                 output_mode: OutputMode::Update,
                 key_fields: vec![int("k")].into(),
                 input_schema: input_schema(),
@@ -597,10 +600,26 @@ fn variables_do_not_share_a_prefix() {
 #[test]
 fn values_and_group_states_read_back_and_damage_is_refused() {
     for value in [&b""[..], b"\0abc"] {
-        assert_eq!(decode_value(&encode_value(value)).unwrap(), value);
+        for expiry in [
+            None,
+            Some(Expiry::At(i64::MIN)),
+            Some(Expiry::At(7)),
+            Some(Expiry::Pending(7)),
+        ] {
+            let stored = encode_value(value, expiry);
+            let read = (Bytes::copy_from_slice(value), expiry);
+            assert_eq!(decode_value(&stored).unwrap(), read);
+        }
     }
     assert!(decode_value(&Bytes::new()).is_err());
     assert!(decode_value(&Bytes::from_static(&[9, 1])).is_err());
+    assert!(decode_value(&Bytes::from_static(&[1, 1])).is_err());
+    assert!(decode_value(&Bytes::from_static(&[4, 1])).is_err());
+    // The stored bytes: an expiry time, and a time to live that has not begun.
+    let at = encode_value(b"v", Some(Expiry::At(7)));
+    assert_eq!(at, b"\x01\0\0\0\0\0\0\0\x07v"[..]);
+    let pending = encode_value(b"v", Some(Expiry::Pending(7)));
+    assert_eq!(pending, b"\x04\0\0\0\0\0\0\0\x07v"[..]);
     for value in [None, Some(Bytes::new()), Some(Bytes::from_static(b"v"))] {
         for timeout_ms in [NO_TIMEOUT, 0, 77] {
             let state = GroupStateValue {
@@ -946,9 +965,9 @@ impl ProcessorCaller for Checks {
             assert_eq!(state.list_len(list).await?, 0);
 
             assert!(!state.map_exists(map).await?);
-            state.map_put(map, b"y", b"2")?;
-            state.map_put(map, b"x", b"1")?;
-            state.map_put(map, b"z", b"3")?;
+            state.map_put(map, b"y", b"2").await?;
+            state.map_put(map, b"x", b"1").await?;
+            state.map_put(map, b"z", b"3").await?;
             state.map_remove(map, b"z")?;
             assert_eq!(state.map_get(map, b"y").await?.as_deref(), Some(&b"2"[..]));
             assert_eq!(state.map_get(map, b"z").await?, None);
@@ -1209,6 +1228,13 @@ async fn a_restart_refuses_a_variable_of_another_kind_or_schema() {
             None,
         ),
         (value(schema("value", long.clone(), false)), None),
+        (
+            VariableDefinition {
+                ttl_ms: Some(5),
+                ..seen.clone()
+            },
+            Some(VALUE),
+        ),
     ];
     for (definition, class) in changes {
         let opened = open(vec![definition.clone()], &first).await;
@@ -1290,6 +1316,7 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         layout: layout(),
         processor: ProcessorSpec {
             kind: query.kind,
+            event_time_ttl: false,
             output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),

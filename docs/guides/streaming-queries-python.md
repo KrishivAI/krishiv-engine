@@ -114,8 +114,16 @@ With PySpark, import `SparkSession` from `pyspark.sql` and connect to the server
 `SparkSession.builder.remote("sc://localhost:15002").getOrCreate()`.
 
 In an embedded session the function runs in your own process. On a server it is client code, as any Python UDF: a server
-with authentication lets only an admin run it, in its [isolated Python workers](python-udf-sandbox.md). Two options of
-`transformWithState` are refused for now: a time to live for a state variable, and `eventTimeColumnName`.
+with authentication lets only an admin run it, in its [isolated Python workers](python-udf-sandbox.md). One option of
+`transformWithState` is refused for now: `eventTimeColumnName`.
+
+A state variable of `transformWithState` can have a time to live (`ttlDurationMs`) in the `ProcessingTime` mode. A
+value is then gone that long after the batch that wrote it.
+
+In the `EventTime` mode a time to live is refused, as in Spark, unless the session sets
+`krishiv.stream.transformWithState.eventTimeTtl` to `true`. The time is then measured on the query's watermark, so a
+replay removes the same values. A value written before the first watermark counts from the first one. If the watermark
+moves on by more than the time to live in one step, every value written before that step is gone.
 
 ## Go on after a restart
 

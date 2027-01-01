@@ -202,6 +202,7 @@ impl StatefulOperator {
             slot: place.slot,
         };
         let mut server = KeyedStateServer::new(store, layout, spec.processor.kind, groups);
+        server.event_time_ttl = spec.processor.event_time_ttl;
         if let Some(from) = spec.restore.as_ref().filter(|_| restores) {
             let own = (from.snapshots.iter()).filter(|s| {
                 s.namespace.query == ctx.query && s.namespace.operator == spec.operator
@@ -592,6 +593,15 @@ pub fn state_definitions(local: &mut LocalState) -> Result<Vec<VariableDefinitio
     Ok(Task::of(local)?.server.definitions())
 }
 
+/// How many state values of a task expired and were removed since it started: Spark's
+/// `numValuesRemovedDueToTTLExpiry`, summed over the epochs.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for the state of another operator.
+pub fn expired_values(local: &mut LocalState) -> Result<u64> {
+    Ok(Task::of(local)?.server.expiries.removed)
+}
+
 /// The next time in milliseconds at which a timer or timeout of a task may be due, for epochs without data.
 ///
 /// # Errors
@@ -677,6 +687,9 @@ impl StreamStateOp for StatefulOperator {
             if let Some(rows) = self.barrier(task).await? {
                 return Ok(EmitStep::Batch(rows));
             }
+            // After the timers, as in Spark, and before the commit, so that the epoch's writes and the removal of what
+            // expired are one change of the state.
+            task.server.sweep_expired().await?;
             let snapshots = match frame.kind {
                 BarrierKind::EpochOnly => None,
                 BarrierKind::Checkpoint => Some(vec![task.server.store.commit(frame.epoch).await?]),
@@ -695,6 +708,17 @@ impl StreamStateOp for StatefulOperator {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn may_expire_state(&self) -> bool {
+        // Whether a variable has a time to live is known only when the user's `init` has run.
+        match self.spec.processor.kind {
+            ProcessorKind::TransformWithState(TimeMode::ProcessingTime) => true,
+            ProcessorKind::TransformWithState(TimeMode::EventTime) => {
+                self.spec.processor.event_time_ttl
+            }
+            _ => false,
+        }
     }
 
     fn no_data_epoch(&self) -> NoDataEpoch {

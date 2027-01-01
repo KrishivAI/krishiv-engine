@@ -207,6 +207,7 @@ async fn run(
         udtf: None,
         stateful: Some(StatefulCall {
             kind: StatefulKind::TransformWithState(mode),
+            event_time_ttl: false,
             output_mode: OutputMode::Update,
         }),
     };

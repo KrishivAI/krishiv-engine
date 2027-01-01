@@ -14,6 +14,7 @@
 //! | `0x07` group state | `[user key]` | see [`GroupStateValue`] |
 //! | `0x08` group timeout | `[ordered ms][user key]` | the encoded key row |
 //! | `0x09` definition | the name of a state variable | see [`super::definitions`] |
+//! | `0x0a` expiry | `[ordered ms][tag and rest of the key of a value, list item or map entry]` | `0x00` |
 //! | `0x0b` modes | nothing | see [`super::definitions`] |
 //!
 //! `[name]` is `[length, u16 BE][bytes]` of the state variable. A name and not an assigned number, because two
@@ -23,6 +24,11 @@
 //!
 //! A timer by key has its time in little-endian bytes because only `listTimers` reads this index, and Spark lists
 //! timers in that order: the byte order of the `UnsafeRow` its state store has as the key.
+//!
+//! The flag of a value is `0x00`, or `0x01` when it expires: `[expiry time in milliseconds, i64 BE]` then comes before
+//! the value, and the expiry index has an entry at that time. In event time a value that was written before the first
+//! watermark has the flag `0x04` and, in place of the expiry time, its time to live in milliseconds; its index entry is
+//! at the lowest time, `i64::MIN`.
 //!
 //! No value carries a schema id ([`krishiv_state::ValueSchemaId`]): a variable has the schema its processor declares,
 //! not the state's value schema, and every value starts with a flag or version byte of its own.
@@ -48,11 +54,15 @@ const TAG_TIMER_BY_TIME: u8 = 0x06;
 const TAG_GROUP_STATE: u8 = 0x07;
 const TAG_GROUP_TIMEOUT: u8 = 0x08;
 const TAG_DEFINITION: u8 = 0x09;
-// 0x0a is reserved for the index of expiry times.
+const TAG_EXPIRY: u8 = 0x0a;
 const TAG_MODES: u8 = 0x0b;
 
-/// The first byte of a value without a time to live. `0x01` is reserved for one with an expiry time.
+/// The first byte of a value without a time to live.
 const FLAG_PLAIN: u8 = 0x00;
+/// The first byte of a value with an expiry time.
+const FLAG_EXPIRES: u8 = 0x01;
+/// The first byte of a value whose time to live has not begun.
+const FLAG_PENDING: u8 = 0x04;
 /// The version of a group state value.
 const GROUP_STATE_V1: u8 = 0x01;
 /// "No timeout", as Spark's `GroupStateImpl.NO_TIMESTAMP`.
@@ -165,11 +175,17 @@ impl Layout {
         key(self, key_of.group, TAG_GROUP_STATE, &[&key_of.user])
     }
 
+    /// The key in `group` whose bytes after the key head are `rest`.
+    pub(super) fn with_head(self, group: KeyGroup, rest: &[u8]) -> Bytes {
+        encode_key(group, self.slot, rest)
+    }
+
     /// The prefix of a time index in `group`.
     pub(super) fn time_prefix(self, index: TimeIndex, group: KeyGroup) -> Result<Bytes> {
         match index {
             TimeIndex::Timers(kind) => key(self, group, TAG_TIMER_BY_TIME, &[&[kind]]),
             TimeIndex::Timeouts => key(self, group, TAG_GROUP_TIMEOUT, &[]),
+            TimeIndex::Expiries => key(self, group, TAG_EXPIRY, &[]),
         }
     }
 
@@ -190,6 +206,7 @@ impl Layout {
         match index {
             TimeIndex::Timers(kind) => key(self, group, TAG_TIMER_BY_TIME, &[&[kind], &ms, user]),
             TimeIndex::Timeouts => key(self, group, TAG_GROUP_TIMEOUT, &[&ms, user]),
+            TimeIndex::Expiries => key(self, group, TAG_EXPIRY, &[&ms, user]),
         }
     }
 }
@@ -201,6 +218,8 @@ pub(super) enum TimeIndex {
     Timers(u8),
     /// The timeouts of the group states.
     Timeouts,
+    /// The expiry times of values. Their "user key" is the key of the value after its key head.
+    Expiries,
 }
 
 impl TimeIndex {
@@ -229,18 +248,54 @@ pub(super) fn timer_ms(key: &[u8]) -> Result<i64> {
     fixed::<8>(key, start).map(i64::from_le_bytes)
 }
 
-/// A stored value of a variable: the flag byte, then the value.
-pub(super) fn encode_value(value: &[u8]) -> Bytes {
-    let mut out = Vec::with_capacity(1 + value.len());
-    out.push(FLAG_PLAIN);
+/// When a stored value expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Expiry {
+    /// At this time in milliseconds.
+    At(i64),
+    /// So many milliseconds after the first watermark, which the query did not have when it wrote the value.
+    Pending(i64),
+}
+
+impl Expiry {
+    /// The time of the value's entry in the expiry index.
+    pub(super) fn index_ms(self) -> i64 {
+        match self {
+            Self::At(ms) => ms,
+            Self::Pending(_) => i64::MIN,
+        }
+    }
+}
+
+/// A stored value of a variable: the flag byte, the expiry when it has one, then the value.
+pub(super) fn encode_value(value: &[u8], expiry: Option<Expiry>) -> Bytes {
+    let mut out = Vec::with_capacity(1 + 8 + value.len());
+    let (flag, ms) = match expiry {
+        None => (FLAG_PLAIN, None),
+        Some(Expiry::At(ms)) => (FLAG_EXPIRES, Some(ms)),
+        Some(Expiry::Pending(ttl_ms)) => (FLAG_PENDING, Some(ttl_ms)),
+    };
+    out.push(flag);
+    if let Some(ms) = ms {
+        out.extend_from_slice(&ms.to_be_bytes());
+    }
     out.extend_from_slice(value);
     out.into()
 }
 
-/// The value of [`encode_value`].
-pub(super) fn decode_value(stored: &Bytes) -> Result<Bytes> {
+/// The value and the expiry of [`encode_value`].
+pub(super) fn decode_value(stored: &Bytes) -> Result<(Bytes, Option<Expiry>)> {
     match stored.first() {
-        Some(&FLAG_PLAIN) => Ok(stored.slice(1..)),
+        Some(&FLAG_PLAIN) => Ok((stored.slice(1..), None)),
+        Some(&flag @ (FLAG_EXPIRES | FLAG_PENDING)) => {
+            let ms = i64::from_be_bytes(fixed::<8>(stored, 1)?);
+            let expiry = if flag == FLAG_EXPIRES {
+                Expiry::At(ms)
+            } else {
+                Expiry::Pending(ms)
+            };
+            Ok((stored.slice(9..), Some(expiry)))
+        }
         Some(flag) => Err(corrupt(format!(
             "a state variable's value has the unknown flag {flag}"
         ))),
