@@ -1276,7 +1276,32 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(".");
             let sql = format!("SELECT {written} FROM {from}");
-            plain.analyze_variable_query(&sql).await?;
+            if let Err(e) = plain.analyze_variable_query(&sql).await {
+                // A query does not offer the row lineage columns, which an `UPDATE` may name; the
+                // row-level run drops the assignment.
+                let op = krishiv_exec::planner::RowLevelOperation::Update;
+                let parts: Vec<&str> = target.parts.iter().map(|p| p.value.as_str()).collect();
+                let declared = self.declared_write_parts(table, &self.query_env())?;
+                let column = match (alias, &declared) {
+                    (None, Some(written)) => super::declared_writes::unqualified(&parts, written),
+                    (alias, _) => {
+                        let table = alias.map_or(name.name.as_str(), |a| a.value.as_str());
+                        match parts.as_slice() {
+                            [first, rest @ ..] if first.eq_ignore_ascii_case(table) => rest,
+                            all => all,
+                        }
+                    }
+                };
+                let lineage = operation == "UPDATE TABLE"
+                    && e.error_class().name().starts_with("UNRESOLVED_COLUMN")
+                    && matches!(column, [column] if super::row_level::hidden_columns::is_lineage(
+                        self.row_lineage(op, &quoted).await,
+                        column,
+                    ));
+                if !lineage {
+                    return Err(e);
+                }
+            }
         }
         let slice = |e: &krishiv_sql::ast::Expr| {
             original

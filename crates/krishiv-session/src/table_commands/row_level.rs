@@ -321,6 +321,9 @@ impl Session {
                 char_varchar: declared.clone(),
             })
             .collect();
+        // Before the checks of a target: `DEFAULT` and a name set twice are no error for these.
+        let assignments = hidden_columns::without_lineage(assignments, &columns, caps.row_lineage);
+        let assignments = assignments.as_slice();
         let mut seen: Vec<String> = Vec::new();
         let mut duplicates: Vec<String> = Vec::new();
         for a in assignments {

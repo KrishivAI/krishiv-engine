@@ -5,13 +5,71 @@
 //! keeps its row id and gets the commit's sequence number, an inserted row gets both anew.
 
 use krishiv_common::error::KrishivError;
-use krishiv_exec::planner::{RowLevelTable, RowLineage};
+use krishiv_exec::planner::{
+    RowLevelOperation, RowLevelTable, RowLineage, TableProviderResolver as _,
+};
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
-use super::ident;
+use super::{Assignment, ident, logical_scan};
 use crate::Column;
+use crate::session::Session;
+
+/// Whether `name` is one of the columns `lineage` names. They are metadata columns: a statement may
+/// assign one, and the assignment is dropped (a Spark 4.1.0 + Iceberg 1.12.0 run), as the table
+/// gives every row its own.
+pub(in crate::table_commands) fn is_lineage(lineage: Option<RowLineage>, name: &str) -> bool {
+    lineage.is_some_and(|l| {
+        [l.row_id, l.last_updated]
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(name))
+    })
+}
+
+/// `assignments` without those of a lineage column the table has no column of its own for.
+pub(super) fn without_lineage(
+    assignments: &[Assignment],
+    columns: &[TableColumn],
+    lineage: Option<RowLineage>,
+) -> Vec<Assignment> {
+    let dropped = |a: &Assignment| {
+        !a.nested()
+            && is_lineage(lineage, &a.column)
+            && !columns
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(&a.column))
+    };
+    assignments
+        .iter()
+        .filter(|a| !dropped(a))
+        .cloned()
+        .collect()
+}
+
+impl Session {
+    /// The lineage columns an `op` on the table `quoted` has, `None` when it has none or cannot be
+    /// opened (the statement then fails for its own reason).
+    pub(in crate::table_commands) async fn row_lineage(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+    ) -> Option<RowLineage> {
+        let plain = self.for_row_level(quoted);
+        let probe = plain
+            .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
+            .await
+            .ok()?;
+        // Planning opens a declared catalog's table.
+        plain
+            .physical_probe(&probe.analyzed, &probe.env)
+            .await
+            .ok()?;
+        let scan = logical_scan(probe.analyzed.plan.root())?;
+        let provider = probe.env.catalog.provider(&scan).ok()?;
+        provider.row_level(op)?.capabilities().row_lineage
+    }
+}
 
 /// `columns`, then the table's row lineage columns (if it has them), then its row id columns:
 /// the order the table's row-level scan offers them in.

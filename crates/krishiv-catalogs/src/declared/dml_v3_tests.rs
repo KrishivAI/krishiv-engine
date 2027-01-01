@@ -253,6 +253,125 @@ fn a_by_source_clause_reads_a_column_named_as_the_alias() {
     }
 }
 
+/// The lineage columns are metadata columns, so a statement may name one as a target and the
+/// assignment is dropped (a Spark 4.1.0 + Iceberg 1.12.0 run, both modes): the row counts as
+/// updated, and an inserted one gets its own row id. The value is still resolved.
+#[test]
+fn an_assignment_of_a_lineage_column_is_dropped() {
+    let merge = |id: i64, clause: &str| {
+        format!(
+            "MERGE INTO lake.db.t t USING (SELECT {id}L AS id, 'new' AS name) s ON t.id = s.id \
+             WHEN {clause}"
+        )
+    };
+    for mode in MODES {
+        let (before, _) = after(mode, &[]);
+        let old = before[&2].0.as_str();
+        for column in ["_row_id", "_last_updated_sequence_number", "_ROW_ID"] {
+            for (sql, name) in [
+                (
+                    format!("UPDATE lake.db.t SET {column} = 123L WHERE id = 2"),
+                    old,
+                ),
+                (
+                    format!("UPDATE lake.db.t SET name = 'new', {column} = 123L WHERE id = 2"),
+                    "new",
+                ),
+                (
+                    merge(2, &format!("MATCHED THEN UPDATE SET {column} = 123L")),
+                    old,
+                ),
+                (
+                    merge(
+                        2,
+                        &format!("MATCHED THEN UPDATE SET name = s.name, t.{column} = 123L"),
+                    ),
+                    "new",
+                ),
+            ] {
+                let (got, _) = after(mode, &[&sql]);
+                let what = format!("{mode}: {sql}");
+                check(&what, &before, &got, &[1, 3, 4, 5], &[(2, name)], &[]);
+            }
+            let insert = merge(
+                9,
+                &format!(
+                    "NOT MATCHED THEN INSERT (id, name, {column}) VALUES (s.id, s.name, 123L)"
+                ),
+            );
+            let (got, _) = after(mode, &[&insert]);
+            let what = format!("{mode}: {insert}");
+            check(&what, &before, &got, &[1, 2, 3, 4, 5], &[], &[(9, "new")]);
+        }
+    }
+}
+
+/// `DEFAULT`, a value of another type and a column set twice are no error for a dropped
+/// assignment (the same run). `MERGE` takes no `DEFAULT` on a declared catalog's table at all yet.
+#[test]
+fn a_dropped_assignment_is_not_checked_against_the_column() {
+    const MERGE: &str = "MERGE INTO lake.db.t t USING (SELECT 2L AS id) s ON t.id = s.id \
+                         WHEN MATCHED THEN UPDATE SET";
+    let mode = MODES[0];
+    let (before, _) = after(mode, &[]);
+    let old = before[&2].0.as_str();
+    for set in [
+        "_row_id = DEFAULT",
+        "_row_id = 'abc'",
+        "_row_id = 1L, _ROW_ID = 2L",
+    ] {
+        for sql in [
+            format!("UPDATE lake.db.t SET {set} WHERE id = 2"),
+            format!("{MERGE} {set}"),
+        ] {
+            if sql.starts_with("MERGE") && set.contains("DEFAULT") {
+                continue;
+            }
+            let (got, _) = after(mode, &[&sql]);
+            check(&sql, &before, &got, &[1, 3, 4, 5], &[(2, old)], &[]);
+        }
+    }
+}
+
+/// A dropped assignment's value and qualifier must still resolve, and a table without row lineage
+/// (format version 2) has no such column. The error names what did not resolve.
+#[test]
+fn a_lineage_target_needs_names_that_resolve_and_a_v3_table() {
+    for (version, set, missing) in [
+        (3, "_row_id = nope", "nope"),
+        (3, "name = nope", "nope"),
+        (3, "x._row_id = 123L", "x"),
+        (2, "_row_id = 123L", "_row_id"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        table.metadata["format-version"] = version.into();
+        if version == 3 {
+            table.metadata["next-row-id"] = 0.into();
+        }
+        let (server, _lake) = catalog(&table, &[]);
+        let s = writable(&server);
+        for sql in [
+            format!("UPDATE lake.db.t SET {set} WHERE id = 2"),
+            format!(
+                "MERGE INTO lake.db.t t USING (SELECT 2L AS id) s ON t.id = s.id \
+                 WHEN MATCHED THEN UPDATE SET {set}"
+            ),
+        ] {
+            let e = run(&s, &sql).unwrap_err().to_string();
+            let what = format!("v{version}: {sql}: {e}");
+            assert!(e.contains("UNRESOLVED_COLUMN"), "{what}");
+            assert!(e.contains(&format!("with name `{missing}")), "{what}");
+            // The suggestions of a `MERGE` still list the scan's internal columns.
+            assert!(
+                sql.starts_with("MERGE") || !e.contains("_krishiv_row"),
+                "{what}"
+            );
+        }
+        assert_eq!(operations(&server).len(), 0, "v{version}");
+    }
+}
+
 /// An insert-only `MERGE` is an append, whose rows take their row ids as an `INSERT`'s do.
 #[test]
 fn an_insert_only_merge_appends_with_new_row_ids() {
