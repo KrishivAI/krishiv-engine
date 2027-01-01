@@ -556,7 +556,7 @@ def test_half_of_an_odd_window_is_rounded_up(servers, monkeypatch, end, status):
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(read) * rate)
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     fake = driver(spark=FakeSpark(rows=60))
-    rows = iter((1, 10, 40, 40))  # first output, both ends of the window, caught up
+    rows = iter((1, 10, 40))  # first output, both ends of the window
     monkeypatch.setattr(connect_bench, "committed", lambda *_: next(rows))
     assert connect_bench.kafka_case(fake, "delay", 60, 10, 5.0, "s")["status"] == status
 
@@ -604,12 +604,6 @@ def test_a_server_that_stops_answering_in_the_window_ends_the_case(servers, monk
     assert servers[-2:] == ["drop bench-t", f"remove {connect_bench.SINK}/t"]
 
 
-def test_catching_up_counts_only_the_rows_of_the_completed_batches():
-    spark = FakeSpark()
-    connect_bench.committed(spark, "/x", 2.0, 30)
-    assert spark.selected[-1] == "at <= 2000000 AND id < 30"
-
-
 def test_a_case_that_was_given_up_does_not_kill_the_server(monkeypatch):
     calls = []
     monkeypatch.setattr(connect_bench, "check_owns", lambda *_: None)
@@ -623,12 +617,16 @@ def test_a_case_that_was_given_up_does_not_kill_the_server(monkeypatch):
     assert calls == []
 
 
-def test_a_progress_request_that_stalls_asks_more_of_the_longer_window(servers, monkeypatch):
-    clock, read = [1000.0], iter((1, 3, 3))  # enough rows for the 2 s that were asked for
+@pytest.mark.parametrize(("end", "took"), [(3, 100), (2, 2.9)])  # 20 rows of 500, and 10 of 15
+def test_a_progress_request_that_stalls_asks_more_of_the_longer_window(servers, monkeypatch, end, took):
+    clock, read = [1000.0], iter((1, end, end))  # enough rows for the 2 s that were asked for
+    counts = iter((0, 10_000))
+    monkeypatch.setattr(connect_bench, "has_output", lambda *_: True)
+    monkeypatch.setattr(connect_bench, "committed", lambda *_: next(counts))
 
     def produced(query, rate):
         offset = next(read)
-        clock[0] += 100 if offset == 3 else 0
+        clock[0] += took if offset == end else 0
         return offset * rate
 
     monkeypatch.setattr(connect_bench, "produced", produced)
@@ -638,21 +636,30 @@ def test_a_progress_request_that_stalls_asks_more_of_the_longer_window(servers, 
     assert connect_bench.kafka_case(fake, "delay", 30, 10, 2.0, "s")["status"] == "wrong"
 
 
-def test_the_delays_are_taken_before_the_drain(servers, monkeypatch):
-    order = []
+def test_the_delays_are_of_the_files_written_before_the_drain(servers, monkeypatch):
+    order, until, drained = [], [], []
     consumer = connect_bench.consumer
 
     def consume(spark, topic, sink, **trigger):
         order.append("drain" if trigger else "stream")
+        if trigger:
+            drained.append(time.time())
         return consumer(spark, topic, sink, **trigger)
 
     monkeypatch.setattr(connect_bench, "consumer", consume)
-    monkeypatch.setattr(connect_bench, "delays", lambda *_: order.append("delays") or {})
+    monkeypatch.setattr(connect_bench, "delays", lambda *a: order.append("delays") or until.append(a[-1]) or {})
     monkeypatch.setattr(connect_bench, "has_output", lambda *_: True)
     counts = iter((0, 100))
-    monkeypatch.setattr(connect_bench, "committed", lambda *a: 100 if len(a) > 3 else next(counts))
+    monkeypatch.setattr(connect_bench, "committed", lambda *_: next(counts))
     monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
     sent = iter((1, 3, 3))
     monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(sent) * rate)
     connect_bench.kafka_case(driver(spark=FakeSpark(rows=30)), "delay", 30, 10, 2.0, "s")
-    assert order == ["stream", "delays", "drain"]
+    assert order == ["stream", "drain", "delays"]  # after the drain, which the time of the case ends with
+    assert until[0] <= drained[0]
+
+
+def test_the_delays_are_of_the_rows_the_stream_wrote():
+    spark = FakeSpark()
+    connect_bench.delays(spark, "/x", 0.0, 1.0, 2.0)
+    assert "unix_micros(_metadata.file_modification_time) <= 2000000" in spark.selected

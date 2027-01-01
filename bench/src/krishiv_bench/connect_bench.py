@@ -254,10 +254,20 @@ def check_failed(queries: list) -> None:
             raise RuntimeError(f"the {name} query stopped: {error}")
 
 
-def delays(spark: Any, sink: str, start: float, end: float) -> dict[str, float]:
+def sent_in(start: float, end: float) -> str:
+    return f"unix_micros(sent) BETWEEN {int(start * 1e6)} AND {int(end * 1e6)}"
+
+
+def ids_where(rows: Any, where: str) -> int:
+    return rows.where(where).select("id").distinct().count()
+
+
+def delays(spark: Any, sink: str, start: float, end: float, until: float) -> dict[str, float]:
     """p50 and p99, in seconds, from a row's send to the modification of the file that holds it, of the rows sent from
-    ``start`` to ``end``: startup and the rows sent around the stop are not the stream's delay."""
-    rows = spark.read.parquet(f"{sink}/out").where(f"unix_micros(sent) BETWEEN {int(start * 1e6)} AND {int(end * 1e6)}")
+    ``start`` to ``end``: startup and the rows sent around the stop are not the stream's delay. Only the files written
+    up to ``until`` count, which are the stream's own and not those of the drain."""
+    rows = spark.read.parquet(f"{sink}/out").where(sent_in(start, end))
+    rows = rows.where(f"unix_micros(_metadata.file_modification_time) <= {int(until * 1e6)}")
     rows = rows.selectExpr("unix_micros(_metadata.file_modification_time) - unix_micros(sent) AS us")
     p50, p99 = rows.selectExpr("percentile(us, array(0.5, 0.99)) AS p").collect()[0][0]
     return {"delay_p50_s": p50 / 1e6, "delay_p99_s": p99 / 1e6}
@@ -300,13 +310,11 @@ def bounded(call, seconds: float, what: str) -> Any:
     return found[0]
 
 
-def committed(spark: Any, sink: str, until: float, below: int | None = None) -> int:
+def committed(spark: Any, sink: str, until: float) -> int:
     """Different rows in the files of the sink written up to ``until``: a row written again is no progress. The count
-    may run later than ``until``. With ``below`` only ids under it count. A read that fails raises: a count of 0 would
-    pass old rows off as new ones."""
+    may run later than ``until``. A read that fails raises: a count of 0 would pass old rows off as new ones."""
     rows = spark.read.parquet(f"{sink}/out").selectExpr("id", "unix_micros(_metadata.file_modification_time) AS at")
-    wanted = f"at <= {int(until * 1e6)}" + ("" if below is None else f" AND id < {below}")
-    return rows.where(wanted).select("id").distinct().count()
+    return ids_where(rows, f"at <= {int(until * 1e6)}")
 
 
 def has_output(spark: Any, sink: str) -> bool:
@@ -427,7 +435,7 @@ def stream_case(
         # Counted after the window, by the times of the files: what is written during a count is in neither number.
         early = committed(driver.engine.spark, sink, start)
         # Half of the window as it was: a progress request that stalled made it longer.
-        least = math.ceil(max(seconds, int(end - start), 1) / 2) * rate
+        least = math.ceil(max(seconds, end - start, 1) * rate / 2)
         return sent, committed(driver.engine.spark, sink, end) - early, least
 
     wait_for(lambda: has_output(driver.engine.spark, sink), 120, "no output")
@@ -453,14 +461,18 @@ def stream_case(
     moving = all(min(sent, got) >= least for sent, got, least in moved)
     stop(queries[0])  # first: no batch of the producer ends after its progress is read
     completed = produced(queries[0], rate)
-    if op == "delay" and moving:  # the running query writes the rows of the window: the drain's delays are not its
-        spark = driver.engine.spark
-        wait_for(lambda: committed(spark, sink, time.time(), completed) >= completed, 120, "the sink did not catch up")
+    if op == "delay" and moving:
+        # Every row sent in the window, also one of a batch the producer did not end: the running query writes it, or
+        # its delay would be missing from the percentiles.
+        spark, window_rows = driver.engine.spark, sent_in(*spans[0])
+        due = ids_where(in_topic(spark, topic), window_rows)
+        wait_for(
+            lambda: ids_where(spark.read.parquet(f"{sink}/out"), window_rows) >= due, 120, "the sink did not catch up"
+        )
     stop(queries[1])
+    stopped = time.time()
     check_failed(queries)
     spark = driver.engine.spark
-    if op == "delay" and moving:  # before the drain, which may write rows of the window the stream did not
-        extra |= delays(spark, sink, *spans[0])
     queries.append(consumer(spark, topic, sink, availableNow=True))  # what is still in the topic
     finish(queries[-1])
     taken = time.monotonic() - began
@@ -475,6 +487,8 @@ def stream_case(
     ok = ok and moving
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
+    if op == "delay" and moving:  # after the time of the case is taken: this is no part of it
+        extra |= delays(spark, sink, *spans[0], stopped)
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
     return sample | extra | {"status": "ok" if ok else "wrong", "answer": answer, "want": want}
 

@@ -1001,4 +1001,6 @@ def test_a_compaction_that_skips_files_is_not_timed():
 
 
 def test_a_sum_with_a_fraction_is_not_cut_to_the_integer_below():
-    assert io_data.normalise((decimal.Decimal("1.4"), decimal.Decimal("2.0"), 3.0, None, "a")) == [1.4, 2, 3, None, "a"]
+    close = decimal.Decimal("1.0000000000000001")  # 1.0 as a float
+    row = (decimal.Decimal("1.4"), decimal.Decimal("2.0"), 3.0, close, None, "a")
+    assert io_data.normalise(row) == ["1.4", 2, 3, "1.0000000000000001", None, "a"]
