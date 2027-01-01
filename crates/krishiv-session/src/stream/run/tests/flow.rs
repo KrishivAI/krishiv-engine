@@ -140,7 +140,7 @@ fn a_run_replaced_between_its_commit_and_its_checkpoint_saves_nothing() {
     let (committed, inside) = mpsc::channel();
     let (go, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
-    new.sink = Box::new(move |_| {
+    new.sink = Box::new(move |_, _| {
         Ok(Arc::new(ForeachBatchSink::new(
             SinkId::default_single(),
             Arc::new(move |batch, _: &[RecordBatch]| {
@@ -200,7 +200,7 @@ fn a_flow_that_cannot_make_its_sink_leaves_no_doubt() {
         &Seen::default(),
         None,
     );
-    new.sink = Box::new(|_| Err(internal("no sink".to_string())));
+    new.sink = Box::new(|_, _| Err(internal("no sink".to_string())));
     server.run(new).unwrap_err();
     finish_in(&server.session, RunStatus::Failed);
     let run = run_now(&server.session);
