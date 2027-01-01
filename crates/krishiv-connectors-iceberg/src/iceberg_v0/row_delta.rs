@@ -93,6 +93,7 @@ use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, uniq
 use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_format::WriteFormat;
 use super::write_outcome;
 use crate::plan::deletes::referenced_data_file;
 use crate::plan::{DataFileEntry, DeleteFileEntry, DeleteKind, TaskDeletes};
@@ -885,6 +886,7 @@ impl MorTask {
             metadata: base,
         };
         let schema = base.current_schema();
+        let format = WriteFormat::of_deletes(base.properties())?;
         for (n, d) in touched.iter().enumerate() {
             let f = &d.entry.file;
             let spec = base.partition_spec_by_id(f.spec_id).ok_or_else(|| {
@@ -898,7 +900,7 @@ impl MorTask {
                 self.attempt_id,
                 &w.write_id,
                 n,
-                "parquet",
+                format.extension(),
             );
             let location = locations.location(spec, schema, &partition, &name)?;
             // The file is built whole in memory: its positions, sorted, are the bound.
@@ -910,6 +912,7 @@ impl MorTask {
             guard.data.push(location.clone());
             let file = write_position_deletes(
                 &target,
+                &format,
                 &location,
                 &f.path,
                 f.spec_id,

@@ -207,6 +207,9 @@ pub struct ScopedStores {
     config: Arc<Config>,
     sched: Arc<krishiv_io::IoScheduler>,
     cwd: String,
+    /// Whether these stores may open `hdfs://` (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
 }
 
 impl fmt::Debug for ScopedStores {
@@ -228,7 +231,18 @@ impl ScopedStores {
             config,
             sched,
             cwd: cwd.into(),
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
         }
+    }
+
+    /// Lets these stores open `hdfs://`: only for an embedded runtime, as
+    /// `krishiv_store::StoreRegistry::with_local_hdfs` says (ADR 0080).
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
+        self
     }
 
     /// A path locator whose stores under each scope of `sources` sign with that scope's source, registered under
@@ -260,10 +274,15 @@ impl ScopedStores {
         cache_scope: krishiv_io::CacheScope,
         configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
     ) -> Arc<dyn PathLocator> {
-        let registry = configure(
-            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-                .with_cache_scope(cache_scope),
-        );
+        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+            .with_cache_scope(cache_scope);
+        #[cfg(feature = "hdfs")]
+        let registry = if self.local_hdfs {
+            registry.with_local_hdfs()
+        } else {
+            registry
+        };
+        let registry = configure(registry);
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),

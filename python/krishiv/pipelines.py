@@ -607,6 +607,14 @@ class MemberPlan:
     schema: StructType | None
     #: Not one of the datasets asked for: a run updates it because it reads one of them.
     downstream: bool
+    #: It runs a function or a data source a user wrote, directly or in a view it reads.
+    user_code: bool
+    #: An AUTO CDC flow writes it.
+    auto_cdc: bool
+    #: The actions of the checks its table properties declare. The checks are not evaluated yet.
+    check_actions: list[str]
+    #: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
+    connections: list[str]
 
 
 @dataclass(frozen=True)

@@ -82,12 +82,15 @@ impl ReadError {
         let Self::Session(ConnectError::Server(error)) = self else {
             return None;
         };
-        error.code().map(|state| state.code()).filter(|state| {
-            state.len() == 5
-                && state
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
-        })
+        error
+            .code()
+            .map(tokio_postgres::error::SqlState::code)
+            .filter(|state| {
+                state.len() == 5
+                    && state
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            })
     }
 }
 
@@ -106,12 +109,14 @@ fn session_reason(error: &ConnectError) -> &'static str {
         ConnectError::NoTls | ConnectError::Setup(_) | ConnectError::Tls(_) => "tls_failed",
         ConnectError::SignIn(_) => "auth_method_refused",
         ConnectError::Limit(_) => "server_error",
-        ConnectError::Server(error) => match error.code().map(|state| state.code()) {
-            Some(state) if state.starts_with("28") => "auth_failed",
-            Some("3D000") => "database_missing",
-            Some("42501") => "permission_denied",
-            _ => "server_error",
-        },
+        ConnectError::Server(error) => {
+            match error.code().map(tokio_postgres::error::SqlState::code) {
+                Some(state) if state.starts_with("28") => "auth_failed",
+                Some("3D000") => "database_missing",
+                Some("42501") => "permission_denied",
+                _ => "server_error",
+            }
+        }
     }
 }
 

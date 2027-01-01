@@ -390,7 +390,7 @@ impl Scan {
             .await;
         match rows {
             Ok(rows) => Ok(Reading { rows, lease }),
-            Err(error) => Err(lease.failed(&error).into()),
+            Err(error) => Err(lease.failed(&error)),
         }
     }
 }
@@ -555,7 +555,7 @@ impl Source for Scan {
                     Err(error) => {
                         let error = partition.lease.failed(&error);
                         local.partition = None;
-                        return Err(error.into());
+                        return Err(error);
                     }
                 };
                 local.memory.try_grow(batch.get_array_memory_size())?;

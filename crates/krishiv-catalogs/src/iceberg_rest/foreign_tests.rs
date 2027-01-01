@@ -2,7 +2,7 @@
 //! The calls of a `postgres` catalog against a fake platform: the request, the answer's checks, the statuses, the
 //! pages, and that no error holds the password or the server's text.
 
-#![expect(clippy::unwrap_used, reason = "test helpers")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

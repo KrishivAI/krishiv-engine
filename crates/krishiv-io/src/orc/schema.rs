@@ -57,7 +57,27 @@ pub(crate) struct ArrowSchemaOptions {
     /// Krishiv: Spark's `spark.sql.catalyst.type` attribute by column index, put on each
     /// field's metadata under [`CATALYST_TYPE`].
     catalyst: Arc<HashMap<usize, String>>,
+    /// Krishiv: whether fields carry what an Iceberg table's file says of its columns.
+    iceberg: bool,
+    /// Krishiv: [`RootDataType::iceberg`] of the file, when `iceberg` is set.
+    iceberg_columns: Arc<HashMap<usize, IcebergColumn>>,
 }
+
+/// Krishiv: the attributes Iceberg writes on a column's ORC type (table spec, appendix A).
+#[derive(Debug, Clone, Default)]
+struct IcebergColumn {
+    /// `iceberg.id`, the column's field id.
+    id: Option<String>,
+    /// Whether `iceberg.binary-type` is `UUID`.
+    uuid: bool,
+}
+
+/// The ORC attribute of a column's Iceberg field id.
+pub(crate) const ICEBERG_ID: &str = "iceberg.id";
+
+/// The ORC attribute (and Arrow field metadata key until the Spark schema is made) naming the
+/// Iceberg type a BINARY holds.
+pub(crate) const ICEBERG_BINARY_TYPE: &str = "iceberg.binary-type";
 
 /// The ORC type attribute (and Arrow field metadata key) Spark writes the Catalyst type in:
 /// `OrcUtils.CATALYST_TYPE_ATTRIBUTE_NAME`.
@@ -76,7 +96,16 @@ impl ArrowSchemaOptions {
         Self {
             timestamp_precision: TimestampPrecision::default(),
             catalyst: Arc::default(),
+            iceberg: false,
+            iceberg_columns: Arc::default(),
         }
+    }
+
+    /// Krishiv: put each column's Iceberg field id on its field under
+    /// [`FIELD_ID_KEY`](crate::FIELD_ID_KEY), and mark its uuids with [`ICEBERG_BINARY_TYPE`].
+    pub(crate) fn with_iceberg(mut self, iceberg: bool) -> Self {
+        self.iceberg = iceberg;
+        self
     }
 
     /// Set the timestamp precision for converting ORC timestamps to Arrow.
@@ -96,13 +125,23 @@ impl ArrowSchemaOptions {
         self.timestamp_precision
     }
 
-    /// The Arrow field of the ORC column `col`, with its Catalyst type attribute as metadata.
+    /// The Arrow field of the ORC column `col`, with its Catalyst type attribute (and Iceberg's
+    /// attributes, for a file of an Iceberg table) as metadata.
     fn field(&self, name: impl Into<String>, col: &DataType, nullable: bool) -> Field {
         let field = Field::new(name, col.to_arrow_data_type_with_options(self), nullable);
-        match self.catalyst.get(&col.column_index()) {
-            Some(t) => field.with_metadata(HashMap::from([(CATALYST_TYPE.to_owned(), t.clone())])),
-            None => field,
+        let mut metadata = HashMap::new();
+        if let Some(t) = self.catalyst.get(&col.column_index()) {
+            metadata.insert(CATALYST_TYPE.to_owned(), t.clone());
         }
+        if let Some(c) = self.iceberg_columns.get(&col.column_index()) {
+            if let Some(id) = &c.id {
+                metadata.insert(crate::FIELD_ID_KEY.to_owned(), id.clone());
+            }
+            if c.uuid {
+                metadata.insert(ICEBERG_BINARY_TYPE.to_owned(), "UUID".to_owned());
+            }
+        }
+        field.with_metadata(metadata)
     }
 }
 
@@ -123,6 +162,8 @@ pub(crate) struct RootDataType {
     all_children: HashSet<usize>,
     /// Krishiv: the `spark.sql.catalyst.type` attribute of each column that has one.
     catalyst: Arc<HashMap<usize, String>>,
+    /// Krishiv: Iceberg's attributes of each column that has any.
+    iceberg: Arc<HashMap<usize, IcebergColumn>>,
 }
 
 impl RootDataType {
@@ -155,6 +196,11 @@ impl RootDataType {
     ) -> Schema {
         let options = ArrowSchemaOptions {
             catalyst: Arc::clone(&self.catalyst),
+            iceberg_columns: if options.iceberg {
+                Arc::clone(&self.iceberg)
+            } else {
+                Arc::default()
+            },
             ..options.clone()
         };
         let fields = self
@@ -179,6 +225,7 @@ impl RootDataType {
             children,
             all_children,
             catalyst: Arc::clone(&self.catalyst),
+            iceberg: Arc::clone(&self.iceberg),
         }
     }
 
@@ -195,21 +242,33 @@ impl RootDataType {
         let mut walk = TypeWalk::new(types);
         let children = parse_struct_children_from_proto(&mut walk, 0, 0)?;
         let all_children = get_all_children_indices_set(&children);
+        let attribute = |t: &proto::Type, key: &str| {
+            t.attributes
+                .iter()
+                .find(|a| a.key.as_deref() == Some(key))
+                .and_then(|a| a.value.clone())
+        };
         let catalyst = types
             .iter()
             .enumerate()
-            .filter_map(|(i, t)| {
-                t.attributes
-                    .iter()
-                    .find(|a| a.key.as_deref() == Some(CATALYST_TYPE))
-                    .and_then(|a| a.value.clone())
-                    .map(|v| (i, v))
+            .filter_map(|(i, t)| attribute(t, CATALYST_TYPE).map(|v| (i, v)))
+            .collect();
+        let iceberg = types
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let uuid = t.kind() == proto::r#type::Kind::Binary
+                    && attribute(t, ICEBERG_BINARY_TYPE).as_deref() == Some("UUID");
+                let id = attribute(t, ICEBERG_ID);
+                (i, IcebergColumn { id, uuid })
             })
+            .filter(|(_, c)| c.uuid || c.id.is_some())
             .collect();
         Ok(Self {
             children,
             all_children,
             catalyst: Arc::new(catalyst),
+            iceberg: Arc::new(iceberg),
         })
     }
 }

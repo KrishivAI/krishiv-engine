@@ -317,7 +317,7 @@ impl Charset {
 
     /// Refuses what a CSV or JSON scan cannot read in this charset: a
     /// UTF-16 or UTF-32 file is read only with `multiLine` (as a whole) and
-    /// never written. JSON lines in any charset but UTF-8 need a `lineSep`, as
+    /// written only as CSV. JSON lines in any charset but UTF-8 need a `lineSep`, as
     /// in Spark, whose message names the charset as `given`. JSON keeps Spark's messages; Spark's CSV reader splits
     /// such a file on `\n` bytes and returns damaged rows, refused here.
     ///
@@ -351,7 +351,12 @@ impl Charset {
             };
         }
         if writing {
-            return Err(unsupported(format!("writing {format} files in {name}")));
+            // Only the CSV writer keeps the byte order mark to the file's start.
+            return if format == "csv" {
+                Ok(())
+            } else {
+                Err(unsupported(format!("writing {format} files in {name}")))
+            };
         }
         if multi_line {
             return Ok(());
