@@ -112,6 +112,7 @@ async fn a_materialized_view_and_its_refreshes_are_listed_for_the_owner_and_clus
         primary_key: Vec::new(),
         every: None,
         incremental: "auto".to_owned(),
+        settings: std::collections::BTreeMap::default(),
     };
     f.session
         .create_materialized_view(&["m".to_owned()], definition, &f.dir.path().join("mv"))

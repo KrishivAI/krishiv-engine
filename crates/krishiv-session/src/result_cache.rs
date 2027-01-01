@@ -892,6 +892,7 @@ mod tests {
             primary_key: Vec::new(),
             every: None,
             incremental: "auto".to_owned(),
+            settings: std::collections::BTreeMap::default(),
         };
         rt.block_on(s.create_materialized_view(&["rc_view".to_owned()], definition, &view))
             .unwrap();

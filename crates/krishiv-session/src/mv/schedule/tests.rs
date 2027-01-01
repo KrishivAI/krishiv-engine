@@ -4,10 +4,17 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use krishiv_common::error::ErrorClass;
+use krishiv_plan::analyzer::{AccessDecision, AccessPolicy, PolicyVersion, Privilege, Securable};
 
 use super::*;
 use crate::mv::create::tests::World;
+use crate::mv::refresh::internal;
+use crate::mv::store::{
+    CheckRecord, MemoryMvStore, MvStore, RefreshRecord, RefreshTrigger, StoredMv,
+};
 use crate::store::CreateMode;
 
 const HOUR_US: i64 = 3_600_000_000;
@@ -41,6 +48,25 @@ fn scheduled(w: &World, view: &str) -> usize {
         .iter()
         .filter(|r| r.trigger == RefreshTrigger::Schedule)
         .count()
+}
+
+/// When the newest refresh of `view` started.
+fn newest(w: &World, view: &str) -> Option<i64> {
+    let name = w.session.mv_name(&[view.to_owned()]);
+    let history = w.session.runtime().mvs.store.history(&name).unwrap();
+    history.last().map(|r| r.started_us)
+}
+
+fn entry(w: &World, view: &str) -> MvEntry {
+    let name = w.session.mv_name(&[view.to_owned()]);
+    let stored = w.session.runtime().mvs.store.get(&name).unwrap();
+    stored.unwrap().entry
+}
+
+/// One scheduled refresh of `view`, chosen when its newest had started at `newest`.
+fn refresh_once(w: &World, view: &str, newest: Option<i64>) -> Result<(), KrishivError> {
+    let sessions = sessions(w, &Arc::default());
+    futures::executor::block_on(refresh(&*sessions, entry(w, view), newest))
 }
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -136,7 +162,8 @@ fn a_view_whose_table_was_dropped_is_left_alone() {
     let entry = store.get(&name).unwrap().unwrap().entry;
     let refresh = |entry| {
         let sessions = sessions(&w, &Arc::default());
-        futures::executor::block_on(refresh(&*sessions, entry)).unwrap();
+        let newest = newest(&w, "v");
+        futures::executor::block_on(refresh(&*sessions, entry, newest)).unwrap();
     };
     refresh(entry.clone());
     assert_eq!(scheduled(&w, "v"), 1);
@@ -224,4 +251,224 @@ fn the_next_refresh_is_one_interval_after_the_last() {
     // 1970-01-31 and one month: the last day of February.
     assert_eq!(due(30 * DAY_US, "1 month", 60), 58 * DAY_US);
     assert_eq!(due(i64::MAX - 1, "1 day", 60), i64::MAX);
+}
+
+#[test]
+fn a_view_means_what_it_did_when_it_was_created() {
+    let w = world();
+    w.ok("SET spark.sql.ansi.doubleQuotedIdentifiers = true");
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT \"a\" AS value FROM src");
+    w.ok("SET spark.sql.ansi.doubleQuotedIdentifiers = false");
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE value = 3"), 1);
+    // The sessions of a schedule have the settings of the server.
+    w.ok("INSERT INTO src VALUES (4, 'z')");
+    refresh_once(&w, "v", newest(&w, "v")).unwrap();
+    assert_eq!(w.ok("SELECT * FROM v WHERE value IN (3, 4)"), 2);
+    assert_eq!(
+        w.session
+            .conf()
+            .get("spark.sql.ansi.doubleQuotedIdentifiers")
+            .as_deref(),
+        Some("false")
+    );
+}
+
+/// Allows everything but to manage the server, which `REFRESH MATERIALIZED VIEW` needs.
+struct NoManage;
+
+impl AccessPolicy for NoManage {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = match privilege {
+            Privilege::Manage => AccessDecision::Deny {
+                reason: "not theirs".to_owned(),
+            },
+            _ => AccessDecision::Allow,
+        };
+        std::future::ready(Ok(decision)).boxed()
+    }
+}
+
+#[test]
+fn an_owner_who_lost_the_right_to_refresh_does_not() {
+    let w = world();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    let base = w.session.clone();
+    let owner = move |principal| Ok(base.new_session_as(principal, Arc::new(NoManage)));
+    let refused = futures::executor::block_on(refresh(&owner, entry(&w, "v"), newest(&w, "v")));
+    assert_eq!(refused.unwrap_err().sql_state(), Some("42501"));
+    assert_eq!(scheduled(&w, "v"), 0);
+}
+
+#[test]
+fn a_view_refreshed_since_it_was_chosen_is_not_refreshed_again() {
+    let w = world();
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM src");
+    let chosen = newest(&w, "v");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    refresh_once(&w, "v", chosen).unwrap();
+    assert_eq!(scheduled(&w, "v"), 0);
+    refresh_once(&w, "v", newest(&w, "v")).unwrap();
+    assert_eq!(scheduled(&w, "v"), 1);
+}
+
+#[test]
+fn a_view_that_was_never_filled_is_tried_again() {
+    let w = world();
+    w.ok("CREATE TABLE d (a INT) USING delta");
+    w.ok("INSERT INTO d VALUES (0)");
+    w.err("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT 1 / a AS x FROM d");
+    w.ok("INSERT OVERWRITE d VALUES (1)");
+    refresh_once(&w, "v", newest(&w, "v")).unwrap();
+    assert_eq!(w.ok("SELECT * FROM v"), 1);
+}
+
+/// What the schedule plans at `now` for the view `v`.
+fn planned(schedule: &mut Schedule, w: &World, now: i64) -> i64 {
+    schedule.start_due(now).unwrap();
+    schedule.due[&w.session.mv_name(&["v".to_owned()])].at_us
+}
+
+#[test]
+fn a_clock_that_was_set_back_puts_a_refresh_off_by_one_interval_at_most() {
+    let w = world();
+    let running = start(&w);
+    w.ok("CREATE MATERIALIZED VIEW v REFRESH EVERY '1 hour' AS SELECT a FROM src");
+    stop(running);
+    let mut schedule = Schedule {
+        on: Scheduled(Arc::clone(w.session.runtime())),
+        sessions: sessions(&w, &Arc::default()),
+        due: HashMap::new(),
+        running: HashMap::new(),
+        tasks: JoinSet::new(),
+        lease: Lease::new(),
+    };
+    let last = newest(&w, "v").unwrap();
+    assert_eq!(planned(&mut schedule, &w, last + 1), last + HOUR_US);
+    // One day back: the view is due an hour from then, and stays so at the next look.
+    let back = last - DAY_US;
+    assert_eq!(planned(&mut schedule, &w, back), back + HOUR_US);
+    assert_eq!(planned(&mut schedule, &w, back + 5), back + HOUR_US);
+    assert!(schedule.running.is_empty());
+}
+
+/// The schedule keeps its lease for as long as the run of an abandoned refresh can still commit.
+#[test]
+fn a_stopping_schedule_keeps_its_lease_until_the_last_run_ended() {
+    let w = world();
+    let schedule = start(&w);
+    w.ok("CREATE MATERIALIZED VIEW v REFRESH EVERY '100 milliseconds' AS SELECT a FROM src");
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let mvs = &w.session.runtime().mvs;
+    let writing = futures::executor::block_on(mvs.writing_of(&name));
+    wait_until("a refresh waits for the run", || {
+        mvs.lock_of(&name).try_lock().is_err()
+    });
+    let mut other = Lease::new();
+    std::thread::scope(|s| {
+        let stopping = s.spawn(|| stop(schedule));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!stopping.is_finished());
+        assert!(!other.hold(&*mvs.store, now_us()).unwrap());
+        drop(writing);
+        stopping.join().unwrap();
+    });
+    assert!(other.hold(&*mvs.store, now_us()).unwrap());
+}
+
+/// A store that cannot read the history of the view `broken`.
+#[derive(Default)]
+struct NoHistory(MemoryMvStore);
+
+impl MvStore for NoHistory {
+    fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> {
+        self.0.get(name)
+    }
+
+    fn list(&self) -> Result<Vec<StoredMv>, KrishivError> {
+        self.0.list()
+    }
+
+    fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError> {
+        self.0.create(entry)
+    }
+
+    fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
+        self.0.replace(entry, revision)
+    }
+
+    fn remove(&self, name: &[String]) -> Result<bool, KrishivError> {
+        self.0.remove(name)
+    }
+
+    fn record(
+        &self,
+        name: &[String],
+        id: &str,
+        record: RefreshRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        self.0.record(name, id, record, keep)
+    }
+
+    fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> {
+        if name.last().is_some_and(|n| n == "broken") {
+            return Err(internal("the history is unavailable"));
+        }
+        self.0.history(name)
+    }
+
+    fn record_check(
+        &self,
+        name: &[String],
+        id: &str,
+        check: CheckRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        self.0.record_check(name, id, check, keep)
+    }
+
+    fn checks(&self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError> {
+        self.0.checks(name)
+    }
+}
+
+/// The store leaves the lease to the trait's default too: everybody gets it.
+#[test]
+fn a_history_that_cannot_be_read_holds_up_no_other_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::EngineRuntime::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            dir.path().join("wh").to_str().unwrap(),
+        )
+        .config("krishiv.ivm.minRefreshInterval", "50ms")
+        .mv_store(Arc::new(NoHistory::default()))
+        .build()
+        .unwrap();
+    let session = Session::builder().runtime(runtime).build().unwrap();
+    let w = World { dir, session };
+    w.ok("CREATE TABLE src (a INT) USING delta");
+    let schedule = start(&w);
+    let every = "REFRESH EVERY '100 milliseconds'";
+    for view in ["broken", "good"] {
+        w.ok(&format!(
+            "CREATE MATERIALIZED VIEW {view} {every} AS SELECT a FROM src"
+        ));
+    }
+    w.ok("INSERT INTO src VALUES (3)");
+    wait_until("the other view is refreshed", || {
+        w.ok("SELECT * FROM good") == 1
+    });
+    stop(schedule);
 }

@@ -132,7 +132,7 @@ impl Session {
         if reasons.is_empty() {
             // Its result may come from another plan than the one now chosen; nothing may go on with it.
             entry.state.abandon_pending(now_us());
-            let stopped = match self.rounds(view, &mut entry, &mut revision).await {
+            let stopped = match self.rounds(view, &mut entry, &mut revision, false).await {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
@@ -158,6 +158,51 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
+        let stopped = match self
+            .recompute(view, &mut entry, &mut revision, reasons, false)
+            .await
+        {
+            Ok(done) => return Ok(done),
+            Err(stopped) => stopped,
+        };
+        // Read in parts, an expression above an aggregate or an outer join also runs on what those give for the
+        // first parts alone, rows the query does not have. Whether it is one of them that failed shows when the
+        // sources are read whole.
+        let stopped = if !stopped.cancelled
+            && self.snapshot_part().is_some()
+            && of_a_row(&stopped.error)
+        {
+            tracing::info!(target: "krishiv::mv", view = %name, error = %stopped.error,
+                "the recompute of a materialized view failed on a row: it reads its sources again, not in parts");
+            entry.state.abandon_pending(now_us());
+            match self
+                .recompute(view, &mut entry, &mut revision, reasons, true)
+                .await
+            {
+                Ok(done) => return Ok(done),
+                Err(stopped) => stopped,
+            }
+        } else {
+            stopped
+        };
+        // As above: the next refresh reads the sources anew.
+        if !stopped.cancelled && entry.state.pending_root.is_some() {
+            entry.state.abandon_pending(now_us());
+            self.save_after_failure(entry, revision);
+        }
+        Err(stopped.error)
+    }
+
+    /// Recomputes the view into the pending root, or into a new one when there is none; `whole` reads each source
+    /// in one step whatever its size.
+    async fn recompute(
+        &self,
+        view: &View<'_>,
+        entry: &mut MvEntry,
+        revision: &mut u64,
+        reasons: &RefreshReasons,
+        whole: bool,
+    ) -> Result<Refreshed, Stopped> {
         if let Some(pending) = &mut entry.state.pending_root {
             // The run goes on to these versions.
             pending.source_reads = view.maintained.reads();
@@ -175,18 +220,8 @@ impl Session {
             };
             entry.state.begin_pending(pending, now_us());
         }
-        revision = self.save(entry.clone(), revision)?;
-        match self.rounds(view, &mut entry, &mut revision).await {
-            Ok(done) => Ok(done),
-            Err(stopped) => {
-                // As above: the next refresh reads the sources anew.
-                if !stopped.cancelled && entry.state.pending_root.is_some() {
-                    entry.state.abandon_pending(now_us());
-                    self.save_after_failure(entry, revision);
-                }
-                Err(stopped.error)
-            }
-        }
+        *revision = self.save(entry.clone(), *revision)?;
+        self.rounds(view, entry, revision, whole).await
     }
 
     /// Runs on the pending root, or else on the saved state, until the versions of this refresh are read.
@@ -195,10 +230,11 @@ impl Session {
         view: &View<'_>,
         entry: &mut MvEntry,
         revision: &mut u64,
+        whole: bool,
     ) -> Result<Refreshed, Stopped> {
         let mut rows = 0_u64;
         for _ in 0..ROUNDS {
-            let ran = self.round(view, entry, revision).await?;
+            let ran = self.round(view, entry, revision, whole).await?;
             rows = rows.saturating_add(ran.rows);
             // Another process can have read a source further than this refresh saw it.
             if !ran.finished_open || lost_source(&entry.state, view.maintained).is_some() {
@@ -221,6 +257,7 @@ impl Session {
         view: &View<'_>,
         entry: &mut MvEntry,
         revision: &mut u64,
+        whole: bool,
     ) -> Result<Ran, Stopped> {
         let state = &entry.state;
         let (root, query_id, checked) = match (&state.pending_root, &state.root) {
@@ -238,12 +275,14 @@ impl Session {
         let table = Arc::new(self.view_sink(&view.analysis.env.catalog.delta, view.location)?);
         let job = Job {
             mv: quoted(&entry.name),
+            name: &entry.name,
             root,
             query_id,
             schema: Arc::clone(&view.schema),
             table: Arc::clone(&table) as Arc<dyn MvSink>,
             table_id,
             checked,
+            whole,
         };
         let ran = self.maintain(view.analysis, view.maintained, job).await?;
         // Right after the commit: the table changed even when a later step fails.
@@ -303,6 +342,12 @@ impl Session {
                 "a failed refresh of a materialized view did not record that its state is of no use");
         }
     }
+}
+
+/// Whether the values of a row made an expression fail: a data exception (SQLSTATE class 22), or what the query
+/// itself or a user function raises.
+fn of_a_row(error: &KrishivError) -> bool {
+    (error.sql_state()).is_some_and(|state| ["22", "39", "P0"].iter().any(|c| state.starts_with(c)))
 }
 
 async fn newest(table: &DeltaMvTable, query_id: &str) -> Result<Option<OwnCommit>, KrishivError> {

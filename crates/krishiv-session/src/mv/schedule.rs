@@ -23,8 +23,8 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::mv::data_time::now_us;
 use crate::mv::lease::Lease;
 use crate::mv::refresh::{quoted, unsupported};
-use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
-use crate::mv::store::{MvEntry, MvName, MvOwner, MvStorage, RefreshTrigger};
+use crate::mv::refresher::MvRefresher;
+use crate::mv::store::{MvEntry, MvName, MvOwner, MvStorage};
 use crate::runtime::EngineRuntime;
 use crate::session::Session;
 use crate::store::CatalogStore;
@@ -144,6 +144,10 @@ impl Drop for Scheduled {
 struct Due {
     id: String,
     at_us: i64,
+    /// When this was worked out. Later than now: the clock was set back since.
+    from_us: i64,
+    /// The start of the view's newest refresh at that time.
+    newest: Option<i64>,
 }
 
 struct Schedule {
@@ -173,6 +177,21 @@ impl Schedule {
             }
         }
         self.tasks.shutdown().await;
+        // A refresh's run on its saved state ends on its own, shortly after it was told to. Until then it can
+        // commit, so the lease stays.
+        let runs = Arc::clone(&self.on.0);
+        let ended = async {
+            for view in self.running.keys() {
+                drop(runs.mvs.writing_of(view).await);
+            }
+        };
+        tokio::pin!(ended);
+        while tokio::time::timeout(pause, &mut ended).await.is_err() {
+            if let Err(e) = self.lease.hold(&*runs.mvs.store, now_us()) {
+                tracing::warn!(target: "krishiv::mv", error = %e,
+                    "the lease of the refresh schedule was not renewed");
+            }
+        }
         self.lease.release(&*self.on.0.mvs.store, now_us());
     }
 
@@ -200,8 +219,13 @@ impl Schedule {
             if self.running.contains_key(&entry.name) {
                 continue;
             }
-            let known = self.due.get(&entry.name).filter(|d| d.id == entry.id);
+            let known =
+                (self.due.get(&entry.name)).filter(|d| d.id == entry.id && d.from_us <= now);
             if known.is_some_and(|d| now < d.at_us) {
+                continue;
+            }
+            // Somebody refreshes it right now. The history tells when that began once it has ended.
+            if self.on.0.mvs.lock_of(&entry.name).try_lock().is_err() {
                 continue;
             }
             let interval = match parse_string(every) {
@@ -212,32 +236,50 @@ impl Schedule {
                     continue;
                 }
             };
-            let history = self.on.0.mvs.store.history(&entry.name)?;
-            // A clock that was set back must not put the next refresh off until it has caught up.
-            let last = history.last().map(|r| r.started_us.min(now));
-            let at_us = last.map_or(now, |last| next_due(last, interval, minimum));
+            let newest = match self.on.0.mvs.store.history(&entry.name) {
+                Ok(history) => history.last().map(|r| r.started_us),
+                Err(e) => {
+                    tracing::warn!(target: "krishiv::mv", view = %quoted(&entry.name), error = %e,
+                        "the refresh history of a materialized view cannot be read");
+                    continue;
+                }
+            };
+            let at_us = match (known, newest) {
+                // Nobody refreshed it since: its time has come.
+                (Some(known), newest) if known.newest == newest => known.at_us,
+                // A clock that was set back must not put the next refresh off until it has caught up.
+                (_, Some(newest)) => next_due(newest.min(now), interval, minimum),
+                (_, None) => now,
+            };
             if now < at_us {
-                let id = entry.id;
-                self.due.insert(entry.name, Due { id, at_us });
+                let due = Due {
+                    id: entry.id,
+                    at_us,
+                    from_us: now,
+                    newest,
+                };
+                self.due.insert(entry.name, due);
             } else {
-                ready.push((at_us, next_due(now, interval, minimum), entry));
+                ready.push((at_us, next_due(now, interval, minimum), newest, entry));
             }
         }
         ready.sort_by_key(|(at_us, ..)| *at_us);
         let room = MOST_AT_ONCE.saturating_sub(self.running.len());
-        for (_, next, entry) in ready.into_iter().take(room) {
+        for (_, next, newest, entry) in ready.into_iter().take(room) {
             // Also for an attempt that ends before it can write a history record: it is not made again at
             // every look.
             let due = Due {
                 id: entry.id.clone(),
                 at_us: next,
+                from_us: now,
+                newest,
             };
             self.due.insert(entry.name.clone(), due);
             let name = entry.name.clone();
             let sessions = Arc::clone(&self.sessions);
             let task = self.tasks.spawn(async move {
                 let view = quoted(&entry.name);
-                if let Err(e) = refresh(&*sessions, entry).await {
+                if let Err(e) = refresh(&*sessions, entry, newest).await {
                     tracing::warn!(target: "krishiv::mv", view = %view, error = %e,
                         "a scheduled refresh of a materialized view failed");
                 }
@@ -258,11 +300,15 @@ impl Drop for Opened {
 }
 
 /// Whether the table of the view was dropped after the schedule read the view's record. After a restart the
-/// catalog does not know the table either, but its files are still there.
+/// catalog does not know the table either, but its files are still there. A view whose first refresh failed
+/// before it made the table has no files to miss.
 fn table_dropped(session: &Session, entry: &MvEntry) -> bool {
     let [_, namespace, table] = entry.name.as_slice() else {
         return false;
     };
+    if entry.table_id.is_none() {
+        return false;
+    }
     let MvStorage::Lake { location, .. } = &entry.storage;
     let files = url::Url::parse(location)
         .ok()
@@ -276,8 +322,13 @@ fn table_dropped(session: &Session, entry: &MvEntry) -> bool {
         && files.is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
 }
 
-/// Refreshes the view of `entry` as its owner. Does nothing for a view whose table was dropped.
-async fn refresh(sessions: &OwnerSessions, entry: MvEntry) -> Result<(), KrishivError> {
+/// Refreshes the view of `entry` as its owner, who needs the rights that the statement does. Does nothing for a
+/// view that was dropped, or refreshed since its newest refresh started at `newest`.
+async fn refresh(
+    sessions: &OwnerSessions,
+    entry: MvEntry,
+    newest: Option<i64>,
+) -> Result<(), KrishivError> {
     let opened = Opened(sessions(owner(&entry.owner))?);
     let session = &opened.0;
     if table_dropped(session, &entry) {
@@ -297,9 +348,10 @@ async fn refresh(sessions: &OwnerSessions, entry: MvEntry) -> Result<(), Krishiv
         .await?
         .collect()
         .await?;
-    let request = RefreshRequest::new(RefreshTrigger::Schedule, RefreshMode::Auto);
+    let statement = format!("REFRESH MATERIALIZED VIEW {}", quoted(&entry.name));
+    session.authorize_as(&statement).await?;
     MvRefresher::new(session.clone())
-        .refresh(&entry.name, request)
+        .refresh_due(&entry, newest)
         .await?;
     Ok(())
 }

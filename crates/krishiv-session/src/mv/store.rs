@@ -88,6 +88,10 @@ pub struct MvDefinition {
     pub every: Option<String>,
     /// `INCREMENTAL AUTO | ALWAYS | NEVER`, by its keyword.
     pub incremental: String,
+    /// The session settings at `CREATE` that say what `query` means, by key: every refresh runs under them.
+    /// Empty for a view recorded without them, which is refreshed under the settings of the session that asks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
 }
 
 /// What the last refresh that wrote the table recorded.
@@ -522,7 +526,8 @@ pub trait MvStore: Send + Sync {
     /// `now_us`; `false`, writing nothing, while another holder has it ([`ScheduleLease::take`]).
     /// The holder gives it up with a length of 0.
     ///
-    /// The lease only keeps two servers from doing the same work: it guards no commit.
+    /// The lease only keeps two servers from doing the same work: it guards no commit. By default every
+    /// holder gets it, which is right for a store that one server uses.
     ///
     /// # Errors
     /// The store cannot be written.
@@ -531,7 +536,10 @@ pub trait MvStore: Send + Sync {
         holder: &str,
         now_us: i64,
         length_us: i64,
-    ) -> Result<bool, KrishivError>;
+    ) -> Result<bool, KrishivError> {
+        let _ = (holder, now_us, length_us);
+        Ok(true)
+    }
 }
 
 /// Who runs the refresh schedule of a store's views, and until when (microseconds since the epoch).

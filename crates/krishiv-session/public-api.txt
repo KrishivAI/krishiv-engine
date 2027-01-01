@@ -2392,6 +2392,7 @@ pub krishiv_session::mv::store::MvDefinition::every: core::option::Option<alloc:
 pub krishiv_session::mv::store::MvDefinition::incremental: alloc::string::String
 pub krishiv_session::mv::store::MvDefinition::primary_key: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::mv::store::MvDefinition::query: alloc::string::String
+pub krishiv_session::mv::store::MvDefinition::settings: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 impl core::clone::Clone for krishiv_session::mv::store::MvDefinition
 pub fn krishiv_session::mv::store::MvDefinition::clone(&self) -> krishiv_session::mv::store::MvDefinition
 impl core::cmp::Eq for krishiv_session::mv::store::MvDefinition

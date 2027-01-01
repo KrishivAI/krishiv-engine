@@ -99,6 +99,45 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
         .collect()
 }
 
+impl Session {
+    /// The settings that say what the text of a query means, as they are now: the parser's and name resolution's.
+    pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
+        let config = self.state.conf.snapshot();
+        let values = conf_values(&config, &PARSER_KEYS)
+            .into_iter()
+            .chain(conf_values(&config, &ResolutionConf::KEYS));
+        values.map(|(key, value)| (key.to_owned(), value)).collect()
+    }
+
+    /// This session when its [`Self::meaning_settings`] are `settings`, else a copy of it where they are.
+    ///
+    /// # Errors
+    /// The session is closed, or this version does not take one of the values.
+    pub(crate) fn with_meaning_settings(
+        &self,
+        settings: &BTreeMap<String, String>,
+    ) -> Result<Self, KrishivError> {
+        let now = self.meaning_settings();
+        if now == *settings {
+            return Ok(self.clone());
+        }
+        let copy = self.clone_session()?;
+        copy.state.conf.update(|config| {
+            for key in now.keys().filter(|key| !settings.contains_key(*key)) {
+                config.unset(key);
+            }
+            for (key, value) in settings
+                .iter()
+                .filter(|(key, value)| now.get(*key) != Some(value))
+            {
+                config.set(key, value)?;
+            }
+            Ok(())
+        })?;
+        Ok(copy)
+    }
+}
+
 /// The analysis inputs of one query and the versions they were taken at.
 #[derive(Clone)]
 pub(crate) struct QueryEnv {

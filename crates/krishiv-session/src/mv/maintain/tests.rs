@@ -4,6 +4,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
+use krishiv_common::error::ErrorClass;
 
 use super::STATE_DIR;
 use crate::mv::refresh::tests::sql;
@@ -231,6 +232,34 @@ fn the_first_refresh_reads_its_sources_in_steps() {
     let whole = last_epoch(None);
     assert_eq!(last_epoch(Some("0")), whole);
     assert_eq!(last_epoch(Some("1")), whole + 1);
+}
+
+/// Whichever part comes first sums one key to zero: a division the query never does.
+#[test]
+fn a_first_refresh_that_fails_on_a_part_reads_its_sources_whole() {
+    let w = World::new();
+    w.ok("SET krishiv.ivm.snapshotBytesPerEpoch = 1");
+    w.ok("CREATE TABLE z1 (k INT, v INT) USING delta");
+    w.ok("CREATE TABLE z2 (v INT) USING delta");
+    // One file a statement, read one a step, in any order.
+    w.ok("INSERT INTO z1 VALUES (1, 5), (1, -5), (2, 1)");
+    w.ok("INSERT INTO z1 VALUES (2, 5), (2, -5), (1, 1)");
+    let query = "SELECT k, 100 / sum(v) AS share FROM z1 GROUP BY k";
+    w.create("INCREMENTAL ALWAYS", query);
+    w.assert_holds(query);
+    let state = w.state();
+    assert_eq!(state.abandoned_roots.len(), 1);
+    assert!(state.pending_root.is_none());
+    w.ok("INSERT INTO z1 VALUES (1, 1)");
+    assert_eq!(w.refresh(query), [""; 0]);
+
+    // A row the query does have fails the view.
+    w.ok("INSERT INTO z2 VALUES (0)");
+    let refused = sql(
+        &w.session,
+        "CREATE MATERIALIZED VIEW u INCREMENTAL ALWAYS AS SELECT 100 / sum(v) AS share FROM z2",
+    );
+    assert_eq!(refused.unwrap_err().error_class(), ErrorClass::DivideByZero);
 }
 
 #[test]
