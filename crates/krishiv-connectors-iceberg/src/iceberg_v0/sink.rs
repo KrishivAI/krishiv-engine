@@ -89,7 +89,7 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{RowLevelWrite, WriteOutcomeCell, WriteRequest};
+use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
@@ -106,14 +106,15 @@ use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
 use super::write_outcome;
 
-/// The branch an append commits to.
-const BRANCH: &str = "main";
-
 /// What a write into one opened table needs: the committer, the table as the
 /// provider pinned it (S0), its I/O and limits.
 pub(crate) struct WriteTarget {
     /// The catalog's commit endpoint for the table.
     pub(crate) committer: Arc<dyn CommitTable>,
+    /// The branch the write commits to ([`MAIN_BRANCH`](super::append::MAIN_BRANCH) unless the
+    /// statement names another); one the table lacks is made by the write, from the current
+    /// snapshot.
+    pub(crate) branch: String,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -164,6 +165,8 @@ pub(crate) struct IcebergWriteSink {
     write_id: String,
     /// The caller's `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
+    /// The push-ingest marks the append moves with its rows.
+    ingest_marks: IngestMarks,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
@@ -297,13 +300,24 @@ impl IcebergWriteSink {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
-    /// refusals under `mergeSchema`; the table schema's
+    /// refusals under `mergeSchema`, and for push-ingest marks on a branch; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
         target: Arc<WriteTarget>,
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
+        let ingest_marks = request.ingest_marks()?;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
+        if !ingest_marks.is_empty() && target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "push ingest into branch {} of {}",
+                    target.branch, request.table_name
+                ),
+            }
+            .into());
+        }
         let name = &request.table_name;
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
@@ -311,7 +325,7 @@ impl IcebergWriteSink {
             None
         };
         let write_id = request.write_id.clone();
-        let sink = match merged {
+        let mut sink = match merged {
             None => Self::build(target, &request.input_schema, name, write_id, None)?,
             Some((target, merged)) => {
                 // `merge` matched the rows to these columns; `sink` arranges them.
@@ -321,6 +335,7 @@ impl IcebergWriteSink {
                 s
             }
         };
+        sink.ingest_marks = ingest_marks;
         Ok(sink.with_idempotency_key(request.idempotency_key()))
     }
 
@@ -431,6 +446,7 @@ impl IcebergWriteSink {
             has_required,
             write_id,
             idempotency_key: None,
+            ingest_marks: IngestMarks::default(),
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
@@ -523,14 +539,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
-            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+            self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
-                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+                self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -541,10 +557,16 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         let key = self.idempotency_key.as_deref();
-        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
+        if let Some(found) = write_outcome::deduplicated(&t.base, &t.branch, key) {
             written.delete().await;
             self.outcome.set(found);
             return Ok(());
+        }
+        if !self.ingest_marks.is_empty() && entries.is_empty() {
+            written.delete().await;
+            return Err(internal(
+                "a push-ingest write without rows has no commit to hold its mark".to_owned(),
+            ));
         }
         // The table's own metadata: `t.base` may have a schema that is not committed yet.
         let base = self.merged.as_ref().map_or(&t.base, |m| &m.original);
@@ -573,6 +595,7 @@ impl IcebergWriteSink {
         if let Some(columns) = &self.sketch_columns {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
         }
+        new.set_ingest_marks(self.ingest_marks.clone());
         // From here the commit loop owns cleanup (design note §7.4).
         written.armed = false;
         let query_id = ctx.query().id().0.to_string();
@@ -582,7 +605,7 @@ impl IcebergWriteSink {
             max_metadata_bytes: t.max_metadata_bytes,
         };
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: &t.branch,
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: key,
@@ -607,7 +630,7 @@ impl IcebergWriteSink {
                 .await?
             }
         };
-        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+        if let Some(o) = write_outcome::landed(&table, &t.branch, snapshot_id, key) {
             self.outcome.set(o);
         }
         Ok(())

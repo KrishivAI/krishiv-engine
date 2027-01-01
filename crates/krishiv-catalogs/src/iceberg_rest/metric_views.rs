@@ -20,10 +20,17 @@ use super::error::{RestError, RestLimit};
 use super::transport::{Request, Response};
 use super::types;
 
-/// The error class of a metric view with too many columns, in the catalog's `400`.
+/// The `krishiv_error_class` of a metric view over one of the catalog's limits, in its `400`.
 const TOO_LARGE: &str = "KRISHIV_METRIC_VIEW_TOO_LARGE";
-/// The `code` of the catalog's own `404`. A proxy or a wrong address answers `404` without it.
-const NOT_FOUND: &str = "not_found";
+/// The `details.limit` of that `400` when the limit is the number of columns. The others are sizes.
+const COLUMNS: &str = "dimensions and measures";
+/// The `type` of a `404` for a view that is missing or hidden. Only the type tells it from the `404` of a
+/// proxy, a wrong address or a catalog that is not there.
+const NO_VIEW: [&str; 2] = ["NoSuchViewException", NO_SCHEMA];
+/// The `type` of a `404` for a create over a source that is missing or hidden.
+const NO_SOURCE: &str = "NoSuchTableException";
+/// The `type` of a `404` for a schema that is missing or hidden.
+const NO_SCHEMA: &str = "NoSuchNamespaceException";
 /// The dimensions and measures a metric view may have when the catalog's `400` does not say.
 const DEFAULT_MAX_COLUMNS: u64 = 500;
 
@@ -36,6 +43,8 @@ pub(crate) enum CreateAnswer {
     Exists(Option<String>),
     /// A source is missing, or hidden from the caller.
     SourceMissing,
+    /// The view's schema is missing, or hidden from the caller.
+    SchemaMissing,
     /// More dimensions and measures than the catalog keeps (`limit`).
     TooLarge {
         /// The most dimensions and measures of one view.
@@ -121,17 +130,19 @@ impl RestClient {
             let answer = answer?;
             match answer.status {
                 200 | 201 => Ok(CreateAnswer::Done),
-                404 if self.is_not_found(&answer.body) => Ok(CreateAnswer::SourceMissing),
+                404 => match types::error_model(&answer.body).0.as_deref() {
+                    Some(NO_SOURCE) => Ok(CreateAnswer::SourceMissing),
+                    Some(NO_SCHEMA) => Ok(CreateAnswer::SchemaMissing),
+                    _ => Err(refused(&answer)),
+                },
                 409 => Ok(CreateAnswer::Exists(
-                    self.detail(&answer.body, "existing_kind")
+                    self.error_field(&answer.body, "/details/existing_kind")
                         .and_then(|k| k.as_str().map(str::to_owned)),
                 )),
-                400 if self.is_too_large(&answer.body) => Ok(CreateAnswer::TooLarge {
-                    limit: self
-                        .detail(&answer.body, "limit")
-                        .and_then(|l| l.as_u64())
-                        .unwrap_or(DEFAULT_MAX_COLUMNS),
-                }),
+                400 => match self.column_limit(&answer.body) {
+                    Some(limit) => Ok(CreateAnswer::TooLarge { limit }),
+                    None => Err(refused(&answer)),
+                },
                 _ => Err(refused(&answer)),
             }
         };
@@ -156,7 +167,7 @@ impl RestClient {
                     self.config.limits.max_depth,
                 )?),
                 403 => Ok(LoadAnswer::Unreadable),
-                404 if self.is_not_found(&answer.body) => Ok(LoadAnswer::Missing),
+                404 if is_no_view(&answer.body) => Ok(LoadAnswer::Missing),
                 _ => Err(refused(&answer)),
             }
         };
@@ -178,7 +189,7 @@ impl RestClient {
                 self.metric_view_call(caller, Verb::Delete, &url, None, self.deadline())?;
             match answer.status {
                 200 | 204 => Ok(true),
-                404 if self.is_not_found(&answer.body) => Ok(false),
+                404 if is_no_view(&answer.body) => Ok(false),
                 _ => Err(refused(&answer)),
             }
         };
@@ -246,28 +257,32 @@ impl RestClient {
         }
     }
 
-    /// Whether a `404` is the catalog's "there is no such view or source", by its code only.
-    fn is_not_found(&self, body: &[u8]) -> bool {
-        self.detail(body, "code")
-            .is_some_and(|v| v.as_str() == Some(NOT_FOUND))
+    /// The most columns of a view, when a `400` says there are too many. A number in its details wins over
+    /// the default. `None` for any other refusal, also for a view that is over a limit on a size.
+    fn column_limit(&self, body: &[u8]) -> Option<u64> {
+        if self.error_field(body, "/krishiv_error_class")?.as_str() != Some(TOO_LARGE) {
+            return None;
+        }
+        match self.error_field(body, "/details/limit") {
+            None => Some(DEFAULT_MAX_COLUMNS),
+            Some(Value::String(limit)) if limit == COLUMNS => Some(DEFAULT_MAX_COLUMNS),
+            Some(Value::String(limit)) => limit.parse().ok(),
+            Some(limit) => limit.as_u64(),
+        }
     }
 
-    /// Whether a `400` is the catalog's "too many columns", by its class only.
-    fn is_too_large(&self, body: &[u8]) -> bool {
-        ["type", "class", "error_class", "code"].iter().any(|key| {
-            self.detail(body, key)
-                .is_some_and(|v| v.as_str() == Some(TOO_LARGE))
-        })
-    }
-
-    /// `key` of an error body, beside `error` or in it.
-    fn detail(&self, body: &[u8], key: &str) -> Option<Value> {
+    /// What `pointer` names in the `error` of an error body.
+    fn error_field(&self, body: &[u8], pointer: &str) -> Option<Value> {
         let body = types::parse_limited(body, self.config.limits.max_depth).ok()?;
-        body.get("error")
-            .and_then(|e| e.get(key))
-            .or_else(|| body.get(key))
-            .cloned()
+        body.get("error")?.pointer(pointer).cloned()
     }
+}
+
+/// Whether a `404` says that there is no such view, by its type only.
+fn is_no_view(body: &[u8]) -> bool {
+    types::error_model(body)
+        .0
+        .is_some_and(|kind| NO_VIEW.contains(&kind.as_str()))
 }
 
 fn refused(answer: &Response) -> RestError {

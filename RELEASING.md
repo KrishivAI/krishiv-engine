@@ -325,9 +325,9 @@ a CI change, save `gh run list --workflow ci.yml --event pull_request --status s
 databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and the same command with
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
 PR gate). Compatibility pages (`docs/concepts/compatibility.md`, `known-differences.md`, `compatibility.toml`): before the tag,
-run each "not yet" and "yes" row against the release candidate and correct any row that no longer matches; the
-figures in `compatibility.toml` are typed by hand and must match the summary of `tests/scripts/gen_parity_matrix.py --out DIR`; then
-`cargo xtask docs-compat` regenerates the page. A row that starts to work must change in the same release.
+run each "not yet" and "yes" row against the release candidate and correct any row that no longer matches; then
+`cargo xtask docs-compat` regenerates the page (its name counts come from `tests/parity/capabilities.json`, which
+CI keeps current). A row that starts to work must change in the same release.
 
 Then, in order (each step after the check is the owner's):
 

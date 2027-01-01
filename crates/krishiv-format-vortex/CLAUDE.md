@@ -34,8 +34,11 @@ bytes, damaged data) files written by Vortex at the pin.
   `vortex-io` builds `custom-labels` (C++17 compiler + libclang), so default workspace builds, hooks and default CI jobs
   leave Vortex out. New modules carry `#[cfg(feature = "vortex")]`; a new Vortex dependency is optional and listed in
   the feature. CI's `vortex` job (ci.yml) builds, tests and documents the crate with it; nightly `--all-features` too.
-- Vortex crates at one exact pin (`=0.97.0`), all the same version, `default-features = false`, from
-  `[workspace.dependencies]`. Never the `vortex` facade or `vortex-datafusion`. A pin move is its own PR (note §2).
+- Vortex crates at one exact pin (`=0.93.0`), all the same version, `default-features = false`, from
+  `[workspace.dependencies]`. The pin is 0.93 because later releases need a `pco` that Lance 15 refuses (owner
+  2026-12-31; ADR 0088). 0.93 is on Arrow 59: every Arrow value to or from Vortex crosses `krishiv-arrow-bridge`
+  (feature `arrow-59`), and no Arrow 59 type appears in a public signature.
+  Never the `vortex` facade or `vortex-datafusion`. A pin move is its own PR (note §2).
 - No `vortex_*` type in a public signature (D13): Vortex breaks its API at nearly every release. Checked: `public-api.txt` is the snapshot, and the nightly `public-api` job fails on a diff or on any `vortex_` item in it; update the snapshot with `cargo +nightly-2026-08-12 public-api -ss -p krishiv-format-vortex --features vortex`.
 - Every call into Vortex over a file's bytes runs inside `contain`, and the interrupted state is dropped (note §7).
 - Vortex never gets a runtime of its own: never `with_tokio()`, and `vortex-io`'s `tokio` feature stays off (D5).
@@ -46,7 +49,9 @@ bytes, damaged data) files written by Vortex at the pin.
 
 ## Testing
 `cargo nextest run -p krishiv-format-vortex --features vortex` (needs g++ and libclang, `cargo xtask doctor`). Tests write their files with Vortex itself at the pinned edition
-(`core2026.08.3`) on Vortex's `CurrentThreadRuntime`.
+(`core2026.08.2`) on Vortex's `CurrentThreadRuntime`.
+One read fixture per edition we ever wrote: `tests/fixtures/vortex-krishiv/` (`core2026.08.3` written by the 0.97
+build, `core2026.08.2`), checked by `src/edition_tests.rs`. Never regenerate an old edition's files.
 Files Spark wrote: `tests/fixtures/vortex-spark-0.97.0/spark-{4.2.0,4.3.0}/` (one file per type and `spark.json`, from
 `tests/scripts/gen_vortex_spark.py`), checked by `src/golden_tests.rs`. vortex-spark refuses intervals, TIME, VOID
 and VARIANT.
