@@ -459,6 +459,60 @@ fn sessions_of_another_gap_keep_the_lineage() {
     }
 }
 
+/// A filter on a tumbling window, and a deduplication whose event time is one but no key, read its size too: the detail
+/// tells it, once, and the lineage does not.
+#[test]
+fn a_tumbling_window_in_a_filter_or_an_event_time_is_in_the_detail() {
+    let rows = source(&["t", "v"], true);
+    let id = || FunctionId::Registry {
+        name: "__time_windows".to_owned(),
+        id: 0,
+    };
+    let filtered = |size| {
+        let predicate = windows(id(), size, size, 0);
+        let above = filter(leaf(), &[0, 1], predicate);
+        rows.above(&above).unwrap()
+    };
+    let generated = |size| {
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id(), size, size, 0),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
+        rows.above(&array).unwrap().above(&explode).unwrap()
+    };
+    let by_value = |rows: &Definition| {
+        let sum = by(vec![1], vec![call(AggregateFunction::Sum, 0)]);
+        rows.aggregate(&sum).unwrap()
+    };
+    let first_of = |time| {
+        move |rows: &Definition| (rows.dedup(&dedup(&[(1, None)], time, within(5)))).unwrap()
+    };
+    let differ = |what: &str, one: OperatorHashes, two: OperatorHashes| {
+        assert_eq!(one.lineage, two.lineage, "{what}");
+        assert_ne!(one.detail, two.detail, "{what}");
+    };
+    let (ten, twenty) = (filtered(10), filtered(20));
+    let (one, two) = (by_value(&ten), by_value(&twenty));
+    differ("an aggregate over a filter", one.0, two.0);
+    assert_eq!(one.1, two.1, "told once");
+    let (one, two) = (first_of(None)(&ten), first_of(None)(&twenty));
+    differ("a deduplication over a filter", one.0, two.0);
+    assert_eq!(one.1.rows, two.1.rows, "told once");
+
+    // The rows alone, so that only the event time differs.
+    let windowed = |size| Definition {
+        rows: rows.rows,
+        ..generated(size)
+    };
+    let (one, two) = (
+        first_of(Some(2))(&windowed(10)),
+        first_of(Some(2))(&windowed(20)),
+    );
+    differ("an event time", one.0, two.0);
+}
+
 /// A deduplication of columns 0.. by `keys`, `time` its event time column.
 fn dedup(
     keys: &[(usize, Option<usize>)],

@@ -327,7 +327,7 @@ fn aggregate_stage(
     let keyed = KeyedAggregate::new(aggregate.clone())?;
     let (key, value) = state_columns(&keyed)?;
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?, time);
+    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?, &key_types, time);
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
