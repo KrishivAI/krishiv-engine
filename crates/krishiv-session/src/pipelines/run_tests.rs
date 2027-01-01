@@ -331,7 +331,7 @@ async fn a_table_with_two_flows_runs_before_its_readers_and_selects_them_all() {
     let flow = |name: &str| {
         FlowSpec::new(
             dataset(name),
-            Definition::Sql("SELECT k FROM src".to_owned()),
+            Definition::Sql("SELECT k FROM STREAM src".to_owned()),
         )
     };
     let mut table = MemberSpec::new(dataset("t"), MemberKind::StreamingTable);

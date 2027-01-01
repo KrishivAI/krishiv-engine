@@ -261,7 +261,7 @@ async fn a_first_deploy_records_every_member_and_the_same_graph_again_is_a_noop(
         vec![
             mv("totals", "SELECT k, count(*) AS n FROM cleaned GROUP BY k"),
             view("cleaned", "SELECT k, v FROM src WHERE k > 0"),
-            table("events", "SELECT * FROM src"),
+            table("events", "SELECT * FROM STREAM src"),
         ]
     };
     let first = deploy(&f.session, f.request("p", graph())).await;
@@ -360,7 +360,7 @@ async fn a_dry_run_names_each_members_kind_reads_and_what_it_was_compared_with()
         vec![vec!["cleaned".to_owned()], src.clone()]
     );
 
-    let graph = vec![table("events", "SELECT * FROM src")];
+    let graph = vec![table("events", "SELECT * FROM STREAM src")];
     let first = deploy(&f.session, f.request("p", graph.clone())).await;
     let mut dry = f.request("p", vec![mv("m", "SELECT k FROM src")]);
     dry.dry_run = true;

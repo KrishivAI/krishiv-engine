@@ -39,6 +39,7 @@ use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
+use crate::pipelines::flow_start::FlowStart;
 use crate::stream_sinks::StreamSinkFactory;
 use crate::stream_target::StreamWrite;
 use crate::{DataFrame, Session};
@@ -96,6 +97,8 @@ pub(crate) struct Request {
     pub(crate) trigger: StreamTrigger,
     /// The checkpoint folder the user named.
     pub(crate) checkpoint: Option<String>,
+    /// The pipeline flow the query is.
+    pub(crate) flow: Option<FlowStart>,
 }
 
 /// Starts the query of `df`. Runs on the session's executor.
@@ -200,7 +203,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             checkpoint,
             rights,
             reported,
-            flow: None,
+            flow: request.flow,
         },
     )
     .await?;

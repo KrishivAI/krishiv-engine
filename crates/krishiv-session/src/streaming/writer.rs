@@ -15,6 +15,7 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
+use crate::pipelines::flow_start::FlowStart;
 use crate::stream::{Request, StreamingQuery, Target};
 use crate::{DataFrame, Session};
 
@@ -244,7 +245,7 @@ impl DataStreamWriter {
     /// checkpoint location and the operators of the query; `KRISHIV_UNSUPPORTED_FEATURE` for what cannot run yet;
     /// `KRISHIV_STREAM_QUERY_NAME_ACTIVE` when the session runs a query of that name.
     pub async fn start(self) -> Result<StreamingQuery, KrishivError> {
-        self.check(None).await
+        self.check(None, None).await
     }
 
     /// [`Self::start`] writing to `path`.
@@ -263,7 +264,7 @@ impl DataStreamWriter {
     /// Those of [`Self::start`], and Spark's error for a `path` option beside the argument unless
     /// `spark.sql.legacy.pathOptionBehavior.enabled` is true.
     pub async fn start_path(self, path: &str) -> Result<StreamingQuery, KrishivError> {
-        self.check(Some(path)).await
+        self.check(Some(path), None).await
     }
 
     /// Starts the query into the table `name` (PySpark's `toTable`): an existing Iceberg table of a declared
@@ -291,10 +292,29 @@ impl DataStreamWriter {
     /// `KRISHIV_UNSUPPORTED_FEATURE` for any other table.
     pub async fn to_table(mut self, name: &str) -> Result<StreamingQuery, KrishivError> {
         self.function = Some(Target::Table(name.to_owned()));
-        self.check(None).await
+        self.check(None, None).await
     }
 
-    async fn check(mut self, path: Option<&str>) -> Result<StreamingQuery, KrishivError> {
+    /// Starts the query as `flow` of a pipeline run, into `table` or, without one, the format's sink.
+    ///
+    /// # Errors
+    /// Those of [`Self::start`] and [`Self::to_table`], and `OPERATION_CANCELED` when the run has ended.
+    pub(crate) async fn start_flow(
+        mut self,
+        table: Option<&str>,
+        flow: FlowStart,
+    ) -> Result<StreamingQuery, KrishivError> {
+        if let Some(name) = table {
+            self.function = Some(Target::Table(name.to_owned()));
+        }
+        self.check(None, Some(flow)).await
+    }
+
+    async fn check(
+        mut self,
+        path: Option<&str>,
+        flow: Option<FlowStart>,
+    ) -> Result<StreamingQuery, KrishivError> {
         let df = self.df.clone();
         let session = df.session.clone();
         // A streaming query writes: its checkpoint, and mostly its sink.
@@ -439,6 +459,7 @@ impl DataStreamWriter {
             options: self.options,
             trigger: self.trigger,
             checkpoint,
+            flow,
         };
         let df = self.df;
         session.on_executor(crate::stream::start(df, request)).await

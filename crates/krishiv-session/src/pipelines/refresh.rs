@@ -27,7 +27,7 @@ use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
-use super::analysis;
+use super::analysis::{self, Form};
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
@@ -98,8 +98,9 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         owner.state.principal.as_ref().clone(),
         Arc::clone(&owner.state.policy),
     );
+    let members = &request.graph.members;
     let df =
-        analysis::prepare_definition(&session, &request.graph.members, &graph, definition).await?;
+        analysis::prepare_definition(&session, members, &graph, definition, Form::Batch).await?;
     let df = df.refreshing().internal();
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;

@@ -13,7 +13,7 @@ use krishiv_common::error::{KrishivError, KrishivPipelineGraphInvalid};
 use krishiv_common::principal::Principal;
 use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AccessPolicy, SecurableUse};
-use krishiv_plan::{LogicalPlan, SourceId, SqlArgs, key_fingerprint, plan_fingerprint};
+use krishiv_plan::{LogicalPlan, Origin, SourceId, SqlArgs, key_fingerprint, plan_fingerprint};
 use krishiv_types::{StructField, StructType};
 
 use super::conf::check_plan;
@@ -81,6 +81,12 @@ pub(super) struct Lowered {
     pub(super) member: usize,
     pub(super) inputs: AnalysisInputs,
     plan: Arc<LogicalPlan>,
+    /// The relations it reads through `STREAM`.
+    #[cfg_attr(
+        not(feature = "streaming"),
+        expect(dead_code, reason = "only a streaming build reads a stream")
+    )]
+    streams: Vec<Origin>,
     text: RedactedSql,
     /// The datasets it names, qualified.
     pub(super) reads: BTreeSet<DatasetName>,
@@ -160,11 +166,16 @@ async fn apply(
     Ok(())
 }
 
-/// The plan of the one query `sql` is, as `session` parses it.
-fn lower_text(
-    session: &Session,
-    sql: &str,
-) -> Result<(Arc<LogicalPlan>, RedactedSql), KrishivError> {
+/// One query as `session` parses it.
+struct Query {
+    plan: Arc<LogicalPlan>,
+    /// The relations it reads through `STREAM`.
+    streams: Vec<Origin>,
+    text: RedactedSql,
+}
+
+/// The one query `sql` is, as `session` parses it.
+fn lower_text(session: &Session, sql: &str) -> Result<Query, KrishivError> {
     let env = session.query_env();
     let redacted = krishiv_sql::redact_sql(sql);
     let context =
@@ -182,8 +193,13 @@ fn lower_text(
             "a pipeline definition that is not a query",
         ));
     }
-    let plan = krishiv_sql::lower_definition(query, SourceId(0)).map_err(context)?;
-    Ok((Arc::clone(plan.root()), redacted))
+    let (plan, streams) =
+        krishiv_sql::lower_definition_streams(query, SourceId(0)).map_err(context)?;
+    Ok(Query {
+        plan: Arc::clone(plan.root()),
+        streams,
+        text: redacted,
+    })
 }
 
 /// Parses and lowers every definition, refuses literal credentials in them, and orders the
@@ -211,9 +227,13 @@ pub(super) async fn lower_graph(
             let inputs = effective_inputs(&request.analysis, own);
             apply(session, applied.as_ref(), &inputs).await?;
             applied = Some(inputs.clone());
-            let (plan, text) = lower_text(session, sql)?;
+            let Query {
+                plan,
+                streams,
+                text,
+            } = lower_text(session, sql)?;
             let nested = |sql: &str, args: &SqlArgs| match args {
-                SqlArgs::None => lower_text(session, sql).map(|(plan, _)| plan),
+                SqlArgs::None => lower_text(session, sql).map(|query| query.plan),
                 _ => Err(super::unsupported(
                     "SQL parameters in a pipeline definition",
                 )),
@@ -246,6 +266,7 @@ pub(super) async fn lower_graph(
                 member: index,
                 inputs,
                 plan,
+                streams,
                 text,
                 reads,
                 unqualified,
@@ -337,6 +358,18 @@ pub(super) async fn analyse_graph(
                 analyse(&deploy, members, graph, definition).await
             }
             .map_err(at)?;
+            #[cfg(feature = "streaming")]
+            if matches!(member.kind, MemberKind::StreamingTable | MemberKind::Sink) {
+                let deploy = session.deploy_session(
+                    Arc::clone(&store),
+                    principal.clone(),
+                    Arc::clone(&policy),
+                );
+                let flow = outputs.len();
+                check_flow(&deploy, members, graph, definition, flow)
+                    .await
+                    .map_err(at)?;
+            }
             outputs.push(analysed.schema.clone());
             found.insert(position, analysed);
         }
@@ -363,6 +396,35 @@ pub(super) async fn analyse_graph(
     })
 }
 
+/// How the relations a definition reads through `STREAM` are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    /// As tables: what the definition's columns and fingerprint are found with.
+    Batch,
+    /// As streams: what a flow runs.
+    #[cfg(feature = "streaming")]
+    Stream,
+}
+
+impl Form {
+    async fn plan(
+        self,
+        session: &Session,
+        definition: &Lowered,
+    ) -> Result<Arc<LogicalPlan>, KrishivError> {
+        match self {
+            Self::Batch => {
+                let _ = session;
+                Ok(Arc::clone(&definition.plan))
+            }
+            #[cfg(feature = "streaming")]
+            Self::Stream => {
+                super::flow_plan::streamed(session, &definition.plan, &definition.streams).await
+            }
+        }
+    }
+}
+
 /// The query of one definition in the clean session `deploy`, with the temporary views it reads
 /// created and its settings applied there.
 pub(super) async fn prepare_definition(
@@ -370,6 +432,7 @@ pub(super) async fn prepare_definition(
     members: &[MemberSpec],
     graph: &Graph,
     definition: &Lowered,
+    form: Form,
 ) -> Result<DataFrame, KrishivError> {
     // The temporary views of the graph it reads, directly or through another one.
     let mut needed = BTreeSet::new();
@@ -392,13 +455,15 @@ pub(super) async fn prepare_definition(
         for (_, view) in graph.of_member(index) {
             apply(deploy, applied, &view.inputs).await?;
             applied = Some(&view.inputs);
-            DataFrame::new(deploy.clone(), Arc::clone(&view.plan))
+            let plan = form.plan(deploy, view).await?;
+            DataFrame::new(deploy.clone(), plan)
                 .create_or_replace_temp_view(&quote_identifier(name))
                 .await?;
         }
     }
     apply(deploy, applied, &definition.inputs).await?;
-    Ok(DataFrame::new(deploy.clone(), Arc::clone(&definition.plan)))
+    let plan = form.plan(deploy, definition).await?;
+    Ok(DataFrame::new(deploy.clone(), plan))
 }
 
 /// Analyses one definition in the clean session `deploy`.
@@ -408,7 +473,7 @@ async fn analyse(
     graph: &Graph,
     definition: &Lowered,
 ) -> Result<Found, KrishivError> {
-    let df = prepare_definition(deploy, members, graph, definition).await?;
+    let df = prepare_definition(deploy, members, graph, definition, Form::Batch).await?;
     let env = deploy.query_env();
     let conf = env.analysis.conf;
     let analysis = df
@@ -425,6 +490,34 @@ async fn analyse(
         plan_fp: plan_fingerprint(&analyzed.plan, deploy.state.profile, &conf).into(),
         securables: analyzed.securables.clone(),
     })
+}
+
+/// The name and the `once` mark of the `flow`-th definition of `member`. Its own query is a flow of its name.
+pub(super) fn flow_of(member: &MemberSpec, flow: usize) -> Option<(&DatasetName, bool)> {
+    let own = member.source.iter().map(|_| (&member.name, false));
+    own.chain(member.flows.iter().map(|f| (&f.name, f.once)))
+        .nth(flow)
+}
+
+/// Refuses a flow that could not run as a stream, in the clean session `deploy`.
+#[cfg(feature = "streaming")]
+async fn check_flow(
+    deploy: &Session,
+    members: &[MemberSpec],
+    graph: &Graph,
+    definition: &Lowered,
+    flow: usize,
+) -> Result<(), KrishivError> {
+    let member = members.get(definition.member);
+    let Some((member, (name, once))) = member.and_then(|m| Some((m, flow_of(m, flow)?))) else {
+        return Ok(());
+    };
+    let df = prepare_definition(deploy, members, graph, definition, Form::Stream).await?;
+    let env = deploy.query_env();
+    let analysis = df
+        .analyzed_in_with_text(env, Some(&definition.text))
+        .await?;
+    super::flow_plan::check(analysis.analyzed.plan.root(), member, name, once)
 }
 
 pub(super) fn same_name(a: &str, b: &str, case_sensitive: bool) -> bool {

@@ -41,6 +41,8 @@ mod deploy;
 mod diff;
 pub(crate) mod durable;
 #[cfg(feature = "streaming")]
+mod flow_plan;
+#[cfg(feature = "streaming")]
 pub(crate) mod flow_start;
 mod json;
 mod lifecycle;
