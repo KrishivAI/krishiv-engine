@@ -210,12 +210,15 @@ async fn a_later_call_does_not_reuse_the_token_that_planned_the_statement() {
         .expect("prepare");
     asked_only_with(&calls, FIRST, "planning");
 
-    // The recording catalog has no data to read: what matters is whom it was asked as.
     let fetched = fetch(&mut h, SECOND, Some(&cookie), ticket(&planned)).await;
-    let seen = std::mem::take(&mut *calls.lock().unwrap());
+    asked_only_with(&calls, SECOND, "DoGet");
+    // The recording catalog has no data to read, so the fetch ends after the catalog's answer.
+    let refused = fetched.expect_err("no data");
     assert!(
-        seen.iter().all(|t| t.as_deref() == Some(SECOND)),
-        "DoGet: {seen:?} {fetched:?}"
+        refused
+            .message()
+            .contains("reading the tables of the declared catalog `lake`"),
+        "{refused:?}"
     );
 
     prepared::prepared_info(&mut h, SECOND, &handle.prepared_statement_handle)
