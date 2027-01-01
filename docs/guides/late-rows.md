@@ -75,7 +75,8 @@ default: without it there is no limit, as in Spark, and the action below has no 
 - In the continuous profile, `maxAhead` must be at least `krishiv.stream.maxEpochInterval`.
 - Both settings are fixed for a run when it starts.
 
-> **Status:** the runtime has these checks, but no query uses them yet.
+> **Status:** streaming queries with a watermark use `ignore` and `cap`. `side_output` with a limit is refused at the
+> start with `KRISHIV_INVALID_CONFIG_VALUE`, because no query writes a future-row table yet.
 
 ## Rows the source has lost
 

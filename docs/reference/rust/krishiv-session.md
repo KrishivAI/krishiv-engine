@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopeCheck`
+
+```rust
+pub use scope::ScopeCheck;
+```
+
 #### Re-export `SecretRef`
 
 ```rust
@@ -1390,7 +1396,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -2630,6 +2636,8 @@ Who a declared catalog answers: for a `delegated` catalog, and for an `auth = to
 the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 acting for it; for every other mode the catalog alone (every caller is the server). No token,
 token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+app.
 
 ```rust
 pub struct IdentityKey {
@@ -2797,6 +2805,8 @@ pub struct CatalogCaller {
     pub identity: IdentityKey,
     pub credential: Option<crate::auth::InboundCredential>,
     pub method: Option<crate::auth::Method>,
+    pub metadata_only: bool,
+    pub profile: krishiv_plan::analyzer::SparkProfile,
 }
 ```
 
@@ -2807,6 +2817,8 @@ pub struct CatalogCaller {
 | `identity` | `IdentityKey` | The identity key. |
 | `credential` | `Option<crate::auth::InboundCredential>` | The user token (OIDC or a signed assertion), when the session has one. |
 | `method` | `Option<crate::auth::Method>` | How the session's latest RPC authenticated; `None` for an embedded session. |
+| `metadata_only` | `bool` | The call reads metadata only, to answer a `CheckStatement`: the catalog is not<br>asked for storage credentials, and none is kept from its answer. |
+| `profile` | `krishiv_plan::analyzer::SparkProfile` | The Spark version the session answers as: a catalog reads what differs between versions<br>(how Iceberg's time travel resolves a name) as that version does. |
 
 ##### Implementations
 
@@ -2815,12 +2827,22 @@ pub struct CatalogCaller {
 - ```rust
   pub fn server(catalog: impl Into<String>) -> Self { /* ... */ }
   ```
-  The server itself at `catalog` (no user token).
+  The server itself at `catalog` (no user token), with the default Spark version.
 
 - ```rust
   pub fn new(identity: IdentityKey, method: Option<Method>, credential: Option<InboundCredential>) -> Self { /* ... */ }
   ```
   A user caller.
+
+- ```rust
+  pub fn with_metadata_only(self: Self, on: bool) -> Self { /* ... */ }
+  ```
+  The same caller, reading metadata only (`on`).
+
+- ```rust
+  pub fn with_profile(self: Self, profile: SparkProfile) -> Self { /* ... */ }
+  ```
+  This caller in a session that answers as Spark `profile`.
 
 - ```rust
   pub fn authenticated_with(self: &Self) -> &'static str { /* ... */ }
@@ -3232,119 +3254,6 @@ pub struct LoadedDeclared {
     fn clone_into(self: &Self, target: &mut T) { /* ... */ }
     ```
 
-- **TryFrom**
-  - ```rust
-    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
-    ```
-
-- **TryInto**
-  - ```rust
-    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
-    ```
-
-- **Unpin**
-- **UnsafeUnpin**
-- **UnwindSafe**
-- **WithSubscriber**
-#### Struct `ServerIdentity`
-
-A catalog that answers every caller as the server: any analyzer `Catalog` as a
-[`CallerCatalog`] (a factory of a mode without delegation, a test).
-
-```rust
-pub struct ServerIdentity(pub std::sync::Arc<dyn Catalog>);
-```
-
-##### Fields
-
-| Index | Type | Documentation |
-|-------|------|---------------|
-| 0 | `std::sync::Arc<dyn Catalog>` |  |
-
-##### Implementations
-
-###### Trait Implementations
-
-- **Any**
-  - ```rust
-    fn type_id(self: &Self) -> TypeId { /* ... */ }
-    ```
-
-- **Borrow**
-  - ```rust
-    fn borrow(self: &Self) -> &T { /* ... */ }
-    ```
-
-- **BorrowMut**
-  - ```rust
-    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
-    ```
-
-- **CallerCatalog**
-  - ```rust
-    fn epoch(self: &Self) -> u64 { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_soft_delete(self: &Self) -> Option<&dyn CallerSoftDelete> { /* ... */ }
-    ```
-
-  - ```rust
-    fn as_views(self: &Self) -> Option<&dyn CallerViews> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_table<'a>(self: &'a Self, _caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> { /* ... */ }
-    ```
-
-- **CallerSoftDelete**
-  - ```rust
-    fn list_dropped<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, scope: &'a [String]) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn undrop<'a>(self: &'a Self, _caller: &'a CatalogCaller, kind: DroppedKind, name: &'a [String], id: Option<&'a str>) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
-    ```
-
-- **CallerViews**
-  - ```rust
-    fn create_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, request: &'a CreateMetricViewRequest) -> BoxFuture<'a, Result<CreateMetricViewOutcome, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn load_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent) -> BoxFuture<'a, Result<Option<LoadedMetricView>, KrishivError>> { /* ... */ }
-    ```
-
-  - ```rust
-    fn drop_metric_view<'a>(self: &'a Self, _caller: &'a CatalogCaller, ident: &'a TableIdent, statement_id: &'a str) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
-    ```
-
-- **CastableFrom**
-- **Debug**
-  - ```rust
-    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
-    ```
-
-- **ErasedDestructor**
-- **Freeze**
-- **From**
-  - ```rust
-    fn from(t: T) -> T { /* ... */ }
-    ```
-    Returns the argument unchanged.
-
-- **Instrument**
-- **Into**
-  - ```rust
-    fn into(self: Self) -> U { /* ... */ }
-    ```
-    Calls `U::from(self)`.
-
-- **Read**
-- **RefUnwindSafe**
-- **Same**
-- **Send**
-- **Sync**
 - **TryFrom**
   - ```rust
     fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
@@ -3830,18 +3739,34 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The metric views, when the catalog keeps them. The default keeps none.
 
 - ```rust
+  fn as_sql_views(self: &Self) -> Option<&dyn CallerSqlViews> { /* ... */ }
+  ```
+  The views half, when the catalog stores views. The default stores none.
+
+- ```rust
+  fn writes_views(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+  [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
 
 - ```rust
-  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn base_table(self: &Self, id: &TableIdent) -> Option<TableIdent> { /* ... */ }
+  ```
+  As `Catalog::base_table`.
+
+- ```rust
+  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_table`] with what a scan of the table opens. The default resolves the name
   only: a scan of the table is refused.
 
 - ```rust
-  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
   one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
@@ -3919,6 +3844,18 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
 
 ```rust
 pub use views::CallerViews;
+```
+
+#### Re-export `ServerIdentity`
+
+```rust
+pub use server_identity::ServerIdentity;
+```
+
+#### Re-export `CallerSqlViews`
+
+```rust
+pub use sql_views::CallerSqlViews;
 ```
 
 ## Module `egress`
@@ -4137,6 +4074,7 @@ pub struct QueryRef {
     pub principal: String,
     pub delegated_by: Option<String>,
     pub actor: Option<String>,
+    pub acting_app: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
     pub client_trace_id: Option<String>,
@@ -4159,6 +4097,7 @@ pub struct QueryRef {
 | `principal` | `String` | The principal that ran it. |
 | `delegated_by` | `Option<String>` | The service principal acting for `principal`, if any. |
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
+| `acting_app` | `Option<String>` | The app whose session it is, if any (DP-E1). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
 | `client_trace_id` | `Option<String>` | The caller's own W3C trace id, from the `traceparent` of the request or the session; kept<br>beside `trace_id` so a client's spans can be joined to this query. |
@@ -4975,6 +4914,7 @@ pub struct UsageRecord {
     pub principal: String,
     pub delegated_by: Option<String>,
     pub actor: Option<String>,
+    pub acting_app: Option<String>,
     pub session_id: String,
     pub compute_id: String,
     pub workload_class: Option<String>,
@@ -5009,6 +4949,7 @@ pub struct UsageRecord {
 | `principal` | `String` | The principal charged. |
 | `delegated_by` | `Option<String>` | The service acting for it. |
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
+| `acting_app` | `Option<String>` | The app whose session it is, if any (DP-E1). |
 | `session_id` | `String` | The session. |
 | `compute_id` | `String` | What the usage is billed to. |
 | `workload_class` | `Option<String>` | `interactive`, `batch` and so on, once the query ran. |
@@ -7945,6 +7886,7 @@ pub struct MvState {
     pub pending_root: Option<PendingRoot>,
     pub abandoned_roots: Vec<AbandonedRoot>,
     pub source_reads: std::collections::BTreeMap<String, SourceMark>,
+    pub row_sum: Option<String>,
 }
 ```
 
@@ -7963,6 +7905,7 @@ pub struct MvState {
 | `pending_root` | `Option<PendingRoot>` | The root of a full refresh that has begun and is not yet recorded as [`Self::root`]. |
 | `abandoned_roots` | `Vec<AbandonedRoot>` | The roots given up, whose refresher may still commit to the view's table. |
 | `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | What each source was read at, by the root of its table. |
+| `row_sum` | `Option<String>` | The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as<br>`<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it. |
 
 ##### Implementations
 
@@ -8222,6 +8165,7 @@ pub struct PendingRoot {
     pub deployment_version: Option<u64>,
     pub reasons: Vec<String>,
     pub overwrite: bool,
+    pub source_reads: std::collections::BTreeMap<String, SourceMark>,
 }
 ```
 
@@ -8235,6 +8179,7 @@ pub struct PendingRoot {
 | `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
 | `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
 | `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |
+| `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | The sources by table root, as the refresh found them. A refresh of other tables may not go on with the<br>root; without a value none may. |
 
 ##### Implementations
 
@@ -14368,6 +14313,860 @@ pub use tree::GroupRow;
 
 ```rust
 pub use tree::GroupSlot;
+```
+
+## Module `session_grant`
+
+The platform's grant for a session.
+
+A platform that runs this compute answers the session-open check with a *grant*: a short-lived
+credential the engine later exchanges for a token of the AI gateway, as the person who opened the
+session. This module holds what belongs to the session:
+
+- [`SessionGrant`]: the credential. No `Display`, no comparison, no serialisation; `Debug` prints
+  `<grant>`, and its memory is cleared on drop.
+- [`GrantSchedule`]: when to renew or to ask the open check again, and what each answer does. Pure:
+  the caller passes the time and the jitter.
+- [`GrantGuard`]: the owner. Dropping it, or ending its session, ends the grant; the task that
+  renews it waits on the [`GrantSlot`] behind it and reports the close to the platform.
+- [`GrantKeeper`]: the platform's renew and close routes.
+
+The task itself is in `krishiv-connect-server`, with the gate that runs the open check. A session the
+engine makes without that check (a clone, a child session, a streaming batch) has no guard.
+
+```rust
+pub mod session_grant { /* ... */ }
+```
+
+### Types
+
+#### Struct `SessionGrant`
+
+A grant: a credential, never written anywhere but into a request to the platform.
+
+```rust
+pub struct SessionGrant {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(id: SecretString, lifetime_secs: u64, asked_at: Instant) -> Option<Self> { /* ... */ }
+  ```
+  The grant `id`, which lasts `lifetime_secs` from `asked_at`: the time **before** the request that
+  brought it was sent, so the engine never holds it for longer than the platform does.
+
+- ```rust
+  pub fn expose_secret(self: &Self) -> &str { /* ... */ }
+  ```
+  The id, for the request that sends it to the platform.
+
+- ```rust
+  pub fn is_live(self: &Self, now: Instant) -> bool { /* ... */ }
+  ```
+  Whether the grant can still be exchanged at `now`. An expired one may still be renewed
+  ([`GrantSchedule`]).
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantRef`
+
+The grant a renewal is for.
+
+```rust
+pub struct GrantRef<'a> {
+    pub session: &'a str,
+    pub grant: &'a SessionGrant,
+    pub principal: &'a krishiv_common::principal::Principal,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `session` | `&'a str` | The id the **server** made for the session, never the client's. |
+| `grant` | `&'a SessionGrant` | The current grant. |
+| `principal` | `&'a krishiv_common::principal::Principal` | Whom the session belongs to. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantRef<'a> { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `GrantDenial`
+
+Why the platform ended a grant.
+
+```rust
+pub enum GrantDenial {
+    NotAllowed,
+    Unknown,
+}
+```
+
+##### Variants
+
+###### `NotAllowed`
+
+The person may not use this compute any more: deactivated, no longer a member, or without `RUN`.
+The session ends too.
+
+###### `Unknown`
+
+The platform does not know the grant, or it was closed. Says nothing about the person.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantDenial { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GrantDenial) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `GrantError`
+
+A renewal or a repeated open check that brought no grant.
+
+```rust
+pub enum GrantError {
+    Denied(GrantDenial),
+    Away,
+}
+```
+
+##### Variants
+
+###### `Denied`
+
+The platform refused.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `GrantDenial` |  |
+
+###### `Away`
+
+No usable answer: a timeout, a status but 200, or a body the engine cannot read or that names
+someone else.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantError { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GrantError) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantSlot`
+
+A session's current grant, shared by the session (through its [`GrantGuard`]) and the task that
+renews it.
+
+```rust
+pub struct GrantSlot {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn store(self: &Self, grant: Arc<SessionGrant>) -> bool { /* ... */ }
+  ```
+  Stores `grant` as the current one. `false`, and nothing stored, when the session ended meanwhile:
+  the caller then closes it. The flag is read under the lock that stores.
+
+- ```rust
+  pub fn forget(self: &Self) { /* ... */ }
+  ```
+  Forgets the current grant: the platform ended it.
+
+- ```rust
+  pub fn current(self: &Self) -> Option<Arc<SessionGrant>> { /* ... */ }
+  ```
+  The grant held now, live or expired.
+
+- ```rust
+  pub fn has_ended(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether the session ended or its guard was dropped.
+
+- ```rust
+  pub async fn wait_ended(self: &Self) { /* ... */ }
+  ```
+  Waits until the session ended or its guard was dropped. For the one task that renews the grant.
+
+- ```rust
+  pub fn refuse(self: &Self) { /* ... */ }
+  ```
+  Ends the grant and the session that holds it: the platform refused the person.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> GrantSlot { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantGuard`
+
+Owns a session's grant from the open check on. Dropping it ends the grant, so a session that loses a
+create race, hits a cap or is never stored leaves none alive.
+
+```rust
+pub struct GrantGuard {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(grant: Option<Arc<SessionGrant>>) -> Self { /* ... */ }
+  ```
+  A guard for a session that was just admitted, with the grant the platform gave it, if any.
+
+- ```rust
+  pub fn slot(self: &Self) -> Arc<GrantSlot> { /* ... */ }
+  ```
+  The slot, for the task that renews the grant.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Drop**
+  - ```rust
+    fn drop(self: &mut Self) { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `HeldGrant`
+
+What a session can say about its grant.
+
+```rust
+pub enum HeldGrant {
+    Never,
+    NotNow,
+    Live(std::sync::Arc<SessionGrant>),
+}
+```
+
+##### Variants
+
+###### `Never`
+
+The session was not opened through the platform's check, so it never has a grant.
+
+###### `NotNow`
+
+It was, but holds no grant that can be exchanged now: the platform is away, or was when the session
+opened.
+
+###### `Live`
+
+The grant to exchange.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `std::sync::Arc<SessionGrant>` |  |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> HeldGrant { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Traits
+
+#### Trait `GrantKeeper`
+
+The platform's renew and close routes: one attempt each, with their own timeout.
+
+```rust
+pub trait GrantKeeper: Send + Sync + fmt::Debug {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `renew`: Asks for the lifetime of `of` to start again. The answer is the same grant, or a newer one of the session.
+- `close`: Reports that `session` ended, which ends **every** grant of that id: also one whose answer was
+
+### Constants and Statics
+
+#### Constant `MIN_GRANT_ID`
+
+The shortest grant id the engine takes: 128 bits in base64 without padding.
+
+```rust
+pub const MIN_GRANT_ID: usize = 22;
+```
+
+#### Constant `MAX_GRANT_ID`
+
+The longest grant id the engine takes.
+
+```rust
+pub const MAX_GRANT_ID: usize = 256;
+```
+
+#### Constant `MAX_GRANT_LIFETIME`
+
+The longest lifetime the engine gives a grant; a longer one is cut to it.
+
+```rust
+pub const MAX_GRANT_LIFETIME: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `Ask`
+
+```rust
+pub use schedule::Ask;
+```
+
+#### Re-export `EndReason`
+
+```rust
+pub use schedule::EndReason;
+```
+
+#### Re-export `GrantSchedule`
+
+```rust
+pub use schedule::GrantSchedule;
+```
+
+#### Re-export `Next`
+
+```rust
+pub use schedule::Next;
 ```
 
 ## Module `spark_catalog`

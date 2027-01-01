@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, TableIdent, TableMeta, contract};
 use krishiv_session::EngineRuntime;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
@@ -109,10 +109,10 @@ impl Catalog for AsCaller {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
-        self.0.load_table(&self.1, id, version, form)
+        self.0.load_table(&self.1, id, read, form)
     }
 }
 
@@ -129,7 +129,7 @@ fn load_as(
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(catalog.load_table(caller, id, None, FORM))
+    rt.block_on(catalog.load_table(caller, id, TableRead::Current, FORM))
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn declared_rest_catalog_resolves_names_with_a_static_token() {
     assert_eq!(meta.ident.parts(), ["lake", "db", "t"]);
     assert_eq!(meta.columns.len(), 1);
     assert_eq!(meta.columns[0].name, "x");
-    assert_eq!(meta.version, None);
+    assert_eq!(meta.pin, None);
     for s in server.seen() {
         assert_eq!(s.header("authorization"), Some("Bearer static-token"));
     }
@@ -357,12 +357,16 @@ fn load_table_outside_a_tokio_runtime() {
     let found = poll_without_runtime(catalog.load_table(
         &server_caller,
         &ident(&["db"], "missing"),
-        None,
+        TableRead::Current,
         FORM,
     ));
     assert!(found.unwrap().is_none());
-    let found =
-        poll_without_runtime(catalog.load_table(&server_caller, &ident(&["db"], "t"), None, FORM));
+    let found = poll_without_runtime(catalog.load_table(
+        &server_caller,
+        &ident(&["db"], "t"),
+        TableRead::Current,
+        FORM,
+    ));
     assert!(found.unwrap().is_some());
 }
 
@@ -389,7 +393,7 @@ fn a_v4_table_from_a_rest_catalog_is_refused() {
     let e = poll_without_runtime(catalog.load_table(
         &CatalogCaller::server("lake"),
         &ident(&["db"], "t"),
-        None,
+        TableRead::Current,
         FORM,
     ))
     .err()

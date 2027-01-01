@@ -2,6 +2,7 @@
 //! The refresh of a materialized view from the changes of its tables: a triggered query of one epoch.
 
 mod io;
+pub mod lost;
 pub mod lower;
 pub mod run;
 pub mod start;

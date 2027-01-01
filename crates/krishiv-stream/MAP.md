@@ -113,7 +113,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `slatedb` and `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances, write buffers and the
+  feature; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
+  directory, for a caller that checked the path: a link put in it later is refused), `StateClaim` (instances, write buffers and the
   engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
@@ -166,6 +167,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
   (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
+- `inbox.rs` + `inbox/` (+ `*/tests.rs`; design 0.4-queues §3): the durable buffer in the checkpoint for sources whose
+  broker forgets a confirmed message, `sources/<id>/inbox/<lane>/<seq>.seg`. `segment.rs` the file format; `lane.rs`
+  `LaneWriter` (one writer per lane; list after the PUT and before the confirmation fences an older generation, the
+  highest segment is never deleted, `roll` and `delete_below` empty an idle lane); `receive.rs` `Receiver` (what a connector implements),
+  `InboxLane::run` (collect, write, then confirm; stops at the first error, and so does the source), `InboxLimits`;
+  `source.rs` `Inbox::open` -> `InboxSource` (a `StreamSource`: lane = split, offset = next `seq`, segment = read unit)
+  and one `InboxLane` per receiver; `state.rs` what both share (backlog, committed offsets, failure); `testkit.rs` a
+  fake broker, a faulty store and a clock that skips waits. `options.rs` `InboxLimits::from_options` (`inboxMax*`) and
+  `refuse_start_options`; `StreamSource::refuses_bounded_triggers` is `true` here (no `AvailableNow` or `Once`). A missing or damaged segment is
+  `KRISHIV_STREAM_INBOX_DATA_LOSS`, never a skip.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped; in the continuous profile `StreamSinkWriter::begin` makes `foreach` call the user per row as rows come, and a writer left open is closed with an error on drop; the console still prints an epoch at its commit).
   `mv.rs` (+ `mv/tests.rs`): `MvStreamSink`, a refresh's writes to a materialized view's table: rows are staged in the
   checkpoint root and committed as one overwrite or merge per commit group. `mv/staged.rs`: the staged files, their
@@ -194,8 +205,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
   detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
-  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
-  in more than one task or partition.
+  `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` gives each guard the run's `FutureRowsPolicy`
+  (`check_at_start` refuses `side_output` with a limit, because no query writes the table yet) and refuses state
+  in more than one task or partition. A deduplication without keys (`dropDuplicates([])`) is a stage that fails its first
+  batch with `KRISHIV_STREAM_KEYS_EMPTY`, Spark's text.
 - `definition.rs` (+ `definition/tests.rs`): `Definition`, what a stage's rows and columns are as hashes, followed from the source through
   filters, projections, generators and aggregates by `lower`; it gives an aggregate its `lineage` and `detail` (D1). Column order, names, pruned
   columns, attribute ids, nullability and session settings change neither. A Python function counts by its name and call, not its
@@ -268,7 +281,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
   Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
 - `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
-  stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
+  stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens). The
+  `end` of a struct is found by its name: the analyzer takes any struct with a timestamp `end`, in any position.
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
@@ -360,18 +374,24 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, that `lower_refresh` finds every state named that an operator writes, and a refresh under an earlier plan's ids.
-  `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one),
+  `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one; a
+  scan the lowering refuses, with read options or time travel, is refused here first, while the view can be recomputed),
   `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
   full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
+  `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
+  older copy put back) a saved state must not be run on.
   `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a
   crash left comes first and is then all it does (`RefreshEnd::finished_open`): a table commit whose marker is missing, or
   an epoch with a record and no checkpoint, at that record's versions; `RefreshRun::source_versions` names those. A scan
   goes on where the checkpoint is, whatever `range.from` says; `to` below that is an internal error. With no newer version
   no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
-  commits them with its own, in one table commit. A failure to delete old staged files is a warning.
+  commits them with its own, in one table commit. A failure to delete old staged files is a warning. A write of changes
+  over a checkpoint with no manifest is refused (`start::lost_checkpoint`): only a full refresh starts one, and reading the
+  tables from nothing would add all their rows to the view again. `RunSweep` removes the state of older generations
+  beside the epoch, and once more after a refresh too short for that.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a

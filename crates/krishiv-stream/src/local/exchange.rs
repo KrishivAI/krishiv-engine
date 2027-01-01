@@ -9,9 +9,10 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::{
-    LocalStreamChannel, StreamExchangeReader, StreamExchangeWriter, StreamFrame,
+    AlignmentSpan, LocalStreamChannel, StreamExchangeReader, StreamExchangeWriter, StreamFrame,
 };
 use krishiv_exec::physical::StreamExchangePlan;
+use krishiv_memory::Clock;
 use krishiv_types::stream::{EdgeId, SourceId, TaskId};
 
 use super::{ControlQueue, LocalTask, SinkOutput, internal};
@@ -184,6 +185,20 @@ impl FrameInput for TaskInput {
             Self::Source(source) => source.barrier_cut(),
             Self::Continuous(source) => source.barrier_cut(),
             Self::Edges(edges) => edges.barrier_cut(),
+        }
+    }
+
+    fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
+        match self {
+            Self::Source(source) => source.set_clock(clock),
+            Self::Edges(edges) => edges.set_clock(clock),
+        }
+    }
+
+    fn take_alignment(&mut self) -> Option<AlignmentSpan> {
+        match self {
+            Self::Source(source) => source.take_alignment(),
+            Self::Edges(edges) => edges.take_alignment(),
         }
     }
 }

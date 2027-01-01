@@ -424,6 +424,25 @@ async fn a_table_cannot_use_a_registered_source() {
     );
 }
 
+/// `spark.read.format(format).load().createOrReplaceTempView(view)`.
+fn view_over(format: &str, view: &str) -> pb::Plan {
+    let Some(OpType::Root(input)) = load(format).op_type else {
+        panic!("a root");
+    };
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::CreateDataframeView(Box::new(
+                pb::CreateDataFrameViewCommand {
+                    input: Some(*input),
+                    name: view.to_owned(),
+                    is_global: false,
+                    replace: true,
+                },
+            ))),
+        }))),
+    }
+}
+
 /// `df.createOrReplaceTempView(..)`: the view reads its source after the frame that made it is gone, and
 /// after another registration took the source's name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -431,21 +450,7 @@ async fn a_temp_view_over_a_source_outlives_its_frame() {
     let Some(py) = python() else { return };
     let run = start(Some(&py)).await;
     register_ok(&run, &py, "reg_view", &plain("v1")).await;
-    let Some(OpType::Root(input)) = load("reg_view").op_type else {
-        panic!("a root");
-    };
-    let view = pb::Plan {
-        op_type: Some(OpType::Command(Box::new(pb::Command {
-            command_type: Some(CommandType::CreateDataframeView(Box::new(
-                pb::CreateDataFrameViewCommand {
-                    input: Some(*input),
-                    name: "source_view".to_owned(),
-                    is_global: false,
-                    replace: true,
-                },
-            ))),
-        }))),
-    };
+    let view = view_over("reg_view", "source_view");
     execute(&run.channel, view, ADMIN).await.expect("the view");
     register_ok(&run, &py, "reg_view", &plain("v2")).await;
     for _ in 0..2 {
@@ -454,6 +459,51 @@ async fn a_temp_view_over_a_source_outlives_its_frame() {
             .expect("the view reads its source");
         assert_eq!(json_rows(&rows).1, [r#"["v1"]"#]);
     }
+}
+
+/// A view made while the caller might run client code is asked again at each read: once the right is
+/// revoked, no read through it reaches a worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
+    let Some(py) = python() else { return };
+    let policy = Arc::new(Revocable::default());
+    let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
+    // Each read gives how many its worker ran so far: the sandbox lets a worker write no file the test sees.
+    let marking = format!(
+        "{}\ndef counted(self, partition):\n\
+         \x20   import sys\n\
+         \x20   sys.reads = getattr(sys, 'reads', 0) + 1\n\
+         \x20   yield (str(sys.reads), '', None)[:len(self.schema.fields)]\nR.read = counted",
+        plain("v1")
+    );
+    register_ok(&run, &py, "revoked", &marking).await;
+    let view = view_over("revoked", "revoked_view");
+    execute(&run.channel, view, ADMIN).await.expect("the view");
+    let query = || sql("SELECT tag FROM revoked_view");
+    let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
+    assert_eq!(json_rows(&rows).1, [r#"["1"]"#]);
+
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    for plan in [
+        query(),
+        sql("SELECT 1 WHERE EXISTS (SELECT * FROM revoked_view)"),
+    ] {
+        let refused = execute(&run.channel, plan, ADMIN)
+            .await
+            .expect_err("client code");
+        assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+        assert_eq!(error_class(&refused), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    }
+    policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
+    // The pool kept the one worker of the first read, so its count holds every read that ran: a refused
+    // read on it gives 3, and one that lost it or started another gives another count or a second worker.
+    assert_eq!(
+        json_rows(&rows).1,
+        [r#"["2"]"#],
+        "a refused read ran the source"
+    );
+    assert_eq!(run.pool.live_workers(), 1);
 }
 
 /// Interrupts a read whose reader is `read`, a Python function `endless`, once its first batch arrived: the call ends

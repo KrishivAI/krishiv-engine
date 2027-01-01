@@ -572,6 +572,30 @@ SQLSTATE `40003`.
 The change of the ref <ref> of the Iceberg table <table> may or may not have been applied: <reason>. Look at the table's refs before running it again.
 ~~~
 
+## KRISHIV_ICEBERG_VIEW_COMMIT_FAILED
+
+SQLSTATE `40001`.
+
+~~~text
+The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN
+
+SQLSTATE `40003`.
+
+~~~text
+The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again.
+~~~
+
+## KRISHIV_ICEBERG_VIEW_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+Unsupported change of the Iceberg view <view>: <message>
+~~~
+
 ## KRISHIV_IDEMPOTENCY_KEY_REUSED
 
 SQLSTATE `22023`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -996,6 +1020,14 @@ SQLSTATE `54000`.
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
+## KRISHIV_MQTT_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_MV_CATALOG_UNREADABLE
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1380,6 +1412,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PUBSUB_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_PULSAR_CLIENT_ERROR
 
 SQLSTATE `08000`.
@@ -1436,6 +1476,14 @@ SQLSTATE `54000`.
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
 ~~~
 
+## KRISHIV_PYTHON_WORKER_MEMORY
+
+SQLSTATE `53200`.
+
+~~~text
+A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise "krishiv.session.memoryLimit" (or "krishiv.memory.limit" when that is the smaller), or lower "krishiv.python.worker.maxPerSession" so fewer workers run at once.
+~~~
+
 ## KRISHIV_PYTHON_WORKER_MODULE_MISSING
 
 SQLSTATE `0A000`.
@@ -1490,6 +1538,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_RABBITMQ_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REDIS_CLIENT_ERROR
@@ -1641,7 +1697,7 @@ Another run of the query commits to the table <table> as the <sink>: the newest 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase "krishiv.spill.maxBytes" or run fewer spilling queries at once.
+Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase "krishiv.spill.maxBytes" or run fewer queries at once.
 ~~~
 
 ## KRISHIV_SPILL_FILE_CORRUPT
@@ -1698,6 +1754,22 @@ SQLSTATE `42501`.
 
 ~~~text
 The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+The server already checks <limit> statements, the most at once. Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The check of the statement took longer than <limit> and was stopped.
 ~~~
 
 ## KRISHIV_STATEMENT_EXPIRED
@@ -1954,6 +2026,22 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
+~~~
+
+## KRISHIV_STREAM_INBOX_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_KEYS_EMPTY
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition.
 ~~~
 
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
@@ -2282,6 +2370,22 @@ SQLSTATE `22023`.
 
 ~~~text
 requirement failed: delay threshold (<delay>) should not be negative.
+~~~
+
+## KRISHIV_WEBHOOK_ADDRESS_REFUSED
+
+SQLSTATE `42501`.
+
+~~~text
+A webhook cannot be sent to <host>: <reason>
+~~~
+
+## KRISHIV_WEBHOOK_SIGNATURE_INVALID
+
+SQLSTATE `28000`.
+
+~~~text
+The webhook signature is not valid: <reason>
 ~~~
 
 ## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN
