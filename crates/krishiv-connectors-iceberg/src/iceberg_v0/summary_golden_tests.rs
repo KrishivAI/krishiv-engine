@@ -23,13 +23,7 @@ use super::sink_tests::{Catalog, input_schema};
 use krishiv_io::{CmpOp, ColumnPath, PushdownExpr, ScalarValue};
 
 /// `(variant/statement, why Krishiv's summary differs)`; filled from a run, each entry a decision.
-const REFUSED: &str = "UPDATE of a v3 table through merge-on-read is refused (the rewrite carries no lineage columns)";
-const KNOWN: &[(&str, &str)] = &[
-    ("v3/merge-on-read/part/update", REFUSED),
-    ("v3/merge-on-read/part/update_none", REFUSED),
-    ("v3/merge-on-read/unpart/update", REFUSED),
-    ("v3/merge-on-read/unpart/update_none", REFUSED),
-];
+const KNOWN: &[(&str, &str)] = &[];
 
 fn goldens() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
