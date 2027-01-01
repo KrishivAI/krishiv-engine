@@ -338,35 +338,47 @@ fn check_sinks(sinks: &[RootSink], newest: &Manifest) -> Result<(), KrishivError
     )))
 }
 
-/// The entries that read and that a run or an operator went on from, newest first. A start or a
-/// fence that landed in a slot retention had freed is left out: the entries above it do not carry
-/// its values. With no readable entry above it, it cannot be told apart and counts.
+/// The entries that read and that a run or an operator went on from, newest first.
 fn accepted(view: &LogView) -> Vec<(u64, &LogEntry)> {
-    let mut chain: Vec<(u64, &LogEntry)> = Vec::new();
-    let mut oldest_start: Option<u32> = None;
-    for (slot, entry) in view.entries() {
-        let Ok(entry) = entry else { continue };
+    let mut rule = Accepted::default();
+    view.entries()
+        .filter_map(|(slot, entry)| Some((slot, entry.as_ref().ok()?)))
+        .filter(|(_, entry)| rule.takes(entry))
+        .collect()
+}
+
+/// Tells, newest entry first, which ones a run or an operator went on from. A start or a fence
+/// that landed in a slot retention had freed is left out: the entries above it do not carry its
+/// values. With no readable entry above it, it cannot be told apart and counts.
+#[derive(Debug, Default)]
+pub(super) struct Accepted {
+    /// The highest token, the highest generation and the rollback slot of the last entry taken.
+    above: Option<(Option<u64>, Option<u32>, Option<u64>)>,
+    oldest_start: Option<u32>,
+}
+
+impl Accepted {
+    /// Whether `entry`, the next readable one below those asked about before, was accepted.
+    pub(super) fn takes(&mut self, entry: &LogEntry) -> bool {
         let h = &entry.header;
+        let own = (h.max_token, h.max_generation, h.rollback_slot);
         if entry.kind != EntryKind::Checkpoint {
-            let carried = chain.last().is_none_or(|(_, above)| {
-                let a = &above.header;
-                a.max_token >= h.max_token
-                    && a.max_generation >= h.max_generation
-                    && a.rollback_slot >= h.rollback_slot
-            });
+            let carried = self
+                .above
+                .is_none_or(|a| a.0 >= own.0 && a.1 >= own.1 && a.2 >= own.2);
             // Accepted starts have rising generations.
             let repeated = entry.kind == EntryKind::Start
-                && oldest_start.is_some_and(|g| h.generation >= Some(g));
+                && self.oldest_start.is_some_and(|g| h.generation >= Some(g));
             if !carried || repeated {
-                continue;
+                return false;
             }
             if entry.kind == EntryKind::Start {
-                oldest_start = h.generation;
+                self.oldest_start = h.generation;
             }
         }
-        chain.push((slot, entry));
+        self.above = Some(own);
+        true
     }
-    chain
 }
 
 /// One entry of the log without its body.

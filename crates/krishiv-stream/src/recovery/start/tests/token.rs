@@ -328,6 +328,55 @@ async fn an_in_run_restart_keeps_its_token_and_request() {
 }
 
 #[tokio::test]
+async fn an_in_run_restart_of_another_request_is_refused() {
+    let (_, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    let first = start(&log, &requested(5, "a"), &ok).await.unwrap();
+    let mut other = requested(5, "b");
+    other.claim.restart_after = Some(first.start_slot);
+    refused_as(start(&log, &other, &ok).await, IN_USE);
+    wrote_nothing(&log, &[0, 1, 2], 1).await;
+}
+
+/// The run of request "a" with token 5 at slot 2 went on to its checkpoint at slot 4. A start with
+/// `token` for request "b" that read the log before took slot 3, which retention had freed.
+async fn with_a_dead_start(token: u64) -> CheckpointLog {
+    let (_, log) = ran(&[1]).await;
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    let (_, run) = head_of(&log).await;
+    let generation = run.generation.unwrap();
+    let dead = EntryHeader::start(Some(&run), Some(token), generation + 1);
+    // Accepted, its generation would be below that of every later start.
+    let later = EntryHeader::start(Some(&run), Some(5), generation + 1);
+    let body = |request: &str| {
+        EntryBody::Start(StartBody {
+            update_id: Some(request.to_owned()),
+            expected_checkpoint: None,
+        })
+    };
+    append(&log, 3, &dead, &body("b")).await;
+    append(&log, 4, &later, &body("a")).await;
+    log
+}
+
+#[tokio::test]
+async fn a_start_that_was_never_accepted_does_not_decide_whose_token_it_is() {
+    for token in [5, 6] {
+        let log = with_a_dead_start(token).await;
+        // The start at slot 4 names no request: only the one below the dead start says whose token it is.
+        refused_as(
+            start(&log, &requested(5, "b"), &Fake::default()).await,
+            IN_USE,
+        );
+        start(&log, &requested(5, "a"), &Fake::default())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_listing_that_begins_at_a_hint_still_finds_the_request_that_brought_the_token() {
     let (store, log) = ran(&[1]).await;
     let ok = Fake::default();

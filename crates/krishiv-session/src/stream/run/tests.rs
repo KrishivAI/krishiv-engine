@@ -341,6 +341,7 @@ fn unset_recovery_settings_behave_as_spark() {
     assert_eq!((c.max_failed_starts, c.max_ancestors), (0, 0));
     assert!(!c.destructive_hold_back);
     assert_eq!((c.key_groups, c.started_at_ms), (KEY_GROUPS, 5));
+    assert_eq!(c.claim, WriterClaim::default());
 }
 
 #[test]
@@ -360,6 +361,60 @@ fn set_recovery_settings_reach_the_start() {
     assert_eq!(c.verify_state, VerifyDepth::Full);
     assert_eq!((c.max_failed_starts, c.max_ancestors), (3, 4));
     assert!(c.destructive_hold_back);
+}
+
+#[test]
+fn the_sessions_writer_settings_reach_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    for (choice, upgrade) in [
+        ("allow", StateFormatUpgrade::Allow),
+        ("refuse", StateFormatUpgrade::Refuse),
+    ] {
+        let s = session(
+            &dir,
+            &[
+                ("krishiv.stream.writerToken", "7"),
+                ("krishiv.pipelines.requestId", "q1"),
+                ("krishiv.stream.stateFormatUpgrade", choice),
+            ],
+        );
+        let claim = start_config(&s.state.conf.snapshot(), 5).claim;
+        assert_eq!(
+            claim,
+            WriterClaim {
+                token: Some(7),
+                update_id: Some("q1".to_owned()),
+                state_format_upgrade: Some(upgrade),
+                ..WriterClaim::default()
+            }
+        );
+    }
+}
+
+#[test]
+fn a_query_with_a_lower_token_than_its_checkpoint_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let location = tempfile::tempdir().unwrap();
+    let run = |token: &str| {
+        let s = session(&dir, &[("krishiv.stream.writerToken", token)]);
+        let new = starting(
+            source(&[1]),
+            EVERY_10_MS,
+            at(&location),
+            &Seen::default(),
+            None,
+        );
+        let query = block_on(start(&s.state, new))?;
+        block_on(query.process_all_available())?;
+        block_on(query.stop())
+    };
+    run("2").unwrap();
+    let refused = run("1").unwrap_err();
+    assert_eq!(
+        refused.error_class().name(),
+        "KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN",
+        "{refused}"
+    );
 }
 
 #[test]

@@ -452,6 +452,11 @@ impl PipelineCatalog {
         if current != write.expected || row.is_some_and(|row| row.owner != deployment.owner) {
             return Err(DeployRefused::Moved { version: current });
         }
+        // Another send of this deploy was recorded first. One that changed nothing left the version where it was.
+        let sent = deployment.deploy_id.as_deref();
+        if sent.is_some_and(|sent| self.version_of_deploy(id, sent).is_some()) {
+            return Err(DeployRefused::Moved { version: current });
+        }
         if let Some(other) = write.name.as_ref().and_then(|name| self.names.get(name))
             && other != id
         {

@@ -40,6 +40,7 @@ mod deploy;
 mod diff;
 mod json;
 mod lifecycle;
+mod marker;
 mod names;
 mod plans;
 mod policy;
