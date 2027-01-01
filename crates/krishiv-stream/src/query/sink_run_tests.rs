@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use futures::future::{BoxFuture, FutureExt as _};
+use futures::future::BoxFuture;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, SinkId};
 
@@ -440,7 +440,8 @@ async fn a_failure_between_groups_fails_an_idle_query() {
             background,
             ..Deferring::default()
         });
-        let run = sink.run(&query, ALWAYS, &[], &Env::default());
+        let env = Env::default();
+        let run = sink.run(&query, ALWAYS, &[], &env);
         let ended = tokio::time::timeout(Duration::from_secs(30), run).await;
         let error = ended.expect("the query goes on").unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
