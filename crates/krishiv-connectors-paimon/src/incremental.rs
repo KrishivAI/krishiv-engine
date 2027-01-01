@@ -187,7 +187,10 @@ fn host_zone() -> Option<TimeZone> {
 fn unnamed_zone(tz: Option<&OsStr>, localtime: &Path, timezone: &Path) -> Option<Vec<u8>> {
     let link = std::fs::read_link(localtime).ok();
     let linked = link.is_some_and(|to| to.to_string_lossy().contains("zoneinfo/"));
-    if tz.is_some_and(|tz| !tz.is_empty()) || linked || timezone.exists() {
+    // An empty, unreadable or unknown `/etc/timezone` names nothing.
+    let named =
+        std::fs::read_to_string(timezone).is_ok_and(|zone| resolve_zone(zone.trim()).is_ok());
+    if tz.is_some_and(|tz| !tz.is_empty()) || linked || named {
         return None;
     }
     std::fs::read(localtime).ok()
@@ -504,6 +507,10 @@ mod tests {
         assert_eq!(read(None), Some(b"rules".to_vec()));
         assert_eq!(read(Some("")), Some(b"rules".to_vec()));
         assert_eq!(read(Some("UTC")), None);
+        for nothing in ["", "\n", "No/Such_Zone\n"] {
+            std::fs::write(&named, nothing).unwrap();
+            assert_eq!(read(None), Some(b"rules".to_vec()), "{nothing:?}");
+        }
         std::fs::write(&named, "Asia/Tokyo\n").unwrap();
         assert_eq!(read(None), None);
     }
