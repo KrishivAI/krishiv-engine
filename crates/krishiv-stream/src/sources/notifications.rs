@@ -159,7 +159,7 @@ pub struct NotificationCounts {
     pub missing: u64,
     /// Files older than `maxFileAge` allows.
     pub too_old: u64,
-    /// Messages that could not be acknowledged; they come back and are dropped then.
+    /// Messages that were not acknowledged: the queue refused, or too many waited. They come back.
     pub unacknowledged: u64,
 }
 
