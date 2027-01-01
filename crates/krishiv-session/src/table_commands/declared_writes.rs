@@ -749,17 +749,16 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(DeclaredTarget, Arc<dyn crate::stream_target::StreamTarget>), KrishivError> {
         let loaded = self.load_declared_target(parts, env).await?;
-        let name = loaded.meta.ident.parts();
-        let version = loaded.meta.version;
-        env.catalog.open_write_target(&name, version).await?;
+        let key = DeclaredKey::of(&loaded.meta);
+        env.catalog.open_write_target(&key).await?;
         let provider = env
             .catalog
-            .declared_provider(&name, version)
+            .declared_provider(&key)
             .ok_or_else(|| no_writes(&loaded))?;
         check_mode(&loaded, provider.as_ref(), &WriteMode::Append)?;
         let target = env
             .catalog
-            .open_stream_target(&name, version)
+            .open_stream_target(&key)
             .await?
             .ok_or_else(|| no_writes(&loaded))?;
         Ok((loaded, target))

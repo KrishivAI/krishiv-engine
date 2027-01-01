@@ -8,7 +8,6 @@ use crate::decode_stream::{batch_only_setting, lookup_join_problem, match_join_p
 use crate::encode::{
     Encoder, flagged_schema_bytes, indexes, join_type, rank_like, sort_key, spark_type,
 };
-use crate::encode_source::read_source;
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
