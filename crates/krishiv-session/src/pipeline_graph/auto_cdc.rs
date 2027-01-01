@@ -2,7 +2,7 @@
 //! An Auto CDC flow as its definition says it, the same for SQL and Spark Connect, and the checks of such
 //! flows against the finished graph.
 //!
-//! Only type 1 is applied; a graph with another flow is refused as well.
+//! A graph with a flow that nothing applies, such as one with case-sensitive names, is refused as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

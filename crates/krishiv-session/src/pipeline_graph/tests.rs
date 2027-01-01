@@ -577,21 +577,15 @@ const TYPE_1: &str = "CREATE STREAMING TABLE t FLOW AUTO CDC FROM STREAM s KEYS 
 
 #[cfg(feature = "streaming")]
 #[test]
-fn auto_cdc_of_type_1_is_taken_and_of_type_2_refused() {
-    let (builder, result) = register(TYPE_1);
-    result.unwrap();
-    builder.finish().unwrap();
-    let error = finish_refusal(
+fn auto_cdc_of_both_types_is_taken() {
+    for text in [
+        TYPE_1,
         "CREATE STREAMING TABLE t; CREATE FLOW f AS AUTO CDC INTO t FROM STREAM s KEYS (id) SEQUENCE BY n STORED AS SCD TYPE 2 TRACK HISTORY ON (a)",
-    );
-    assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
-    assert!(
-        error
-            .message()
-            .contains("AUTO CDC flows stored as SCD type 2"),
-        "{}",
-        error.message()
-    );
+    ] {
+        let (builder, result) = register(text);
+        result.unwrap();
+        builder.finish().unwrap();
+    }
 }
 
 #[cfg(not(feature = "streaming"))]

@@ -2,8 +2,9 @@
 //! The sink of an AUTO CDC flow: each epoch's change rows are merged into the auxiliary table and the target.
 //!
 //! It is `foreachBatch` without a user's function. An epoch is applied at its barrier, before its manifest is written,
-//! so a stop in between applies it again on the next start; the merges of SCD type 1 then change nothing. Epochs are
-//! applied one after the other, each to the end, and a commit that is dropped is applied again from the start.
+//! so a stop in between applies it again on the next start, under the same epoch number, and the merges then change
+//! nothing. SCD type 2 needs that number: it marks its rows with it. Epochs are applied one after the other, each to the
+//! end, and a commit that is dropped is applied again from the start.
 //!
 //! The merges carry no writer token, so the tables do not refuse a run that was replaced: the sink says so
 //! ([`StreamSink::enforces_writer_token`] stays `false`), and only the check before each epoch stops such a run.
@@ -29,7 +30,7 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use super::run::SinkFactory;
 use crate::Session;
-use crate::pipelines::auto_cdc::Type1;
+use crate::pipelines::auto_cdc::CdcFlow;
 use crate::rows_reservation::RowsReservation;
 
 /// Applies the rows of one epoch.
@@ -44,11 +45,11 @@ type Apply = Arc<
 pub(super) async fn uses(
     session: &Session,
     changes: &AnalyzedPlan,
-    type1: &Type1,
+    cdc: &CdcFlow,
 ) -> Result<Vec<SecurableUse>, KrishivError> {
     let env = session.query_env();
     let mut uses = Vec::new();
-    for table in type1.tables() {
+    for table in cdc.tables() {
         uses.append(&mut session.authorize_stream_insert(table, &env).await?);
     }
     crate::access::refuse_guarded_write(session, changes)?;
@@ -60,7 +61,7 @@ pub(super) fn factory(
     session: &Session,
     sink_id: SinkId,
     schema: SchemaRef,
-    type1: Arc<Type1>,
+    cdc: Arc<CdcFlow>,
 ) -> SinkFactory {
     let memory = Arc::clone(&session.state.memory);
     let state = Arc::downgrade(&session.state);
@@ -73,11 +74,11 @@ pub(super) fn factory(
                 return ready(Err(crate::partitions::internal(closed))).boxed();
             };
             let session = Session::of_state(state);
-            let (type1, schema) = (Arc::clone(&type1), Arc::clone(&schema));
+            let (cdc, schema) = (Arc::clone(&cdc), Arc::clone(&schema));
             async move {
                 let inner = session.clone();
                 session
-                    .on_executor(async move { type1.apply(&inner, batch, schema, rows).await })
+                    .on_executor(async move { cdc.apply(&inner, batch, schema, rows).await })
                     .await
             }
             .boxed()

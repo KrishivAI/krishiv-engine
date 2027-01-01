@@ -27,7 +27,7 @@ use krishiv_plan::analyzer::AccessPolicy;
 use krishiv_stream::trigger::StreamTrigger;
 
 use super::analysis::{self, Form, Graph, flow_of};
-use super::auto_cdc::Type1;
+use super::auto_cdc::CdcFlow;
 use super::diff::quoted;
 use super::flow_start::FlowStart;
 use super::policy::OwnFolder;
@@ -73,7 +73,7 @@ enum Target {
     /// A table, its name as SQL text.
     Table(String),
     /// The table of an AUTO CDC flow, and its auxiliary table.
-    AutoCdc(Arc<Type1>),
+    AutoCdc(Arc<CdcFlow>),
     Sink {
         format: String,
         options: BTreeMap<String, String>,
@@ -109,8 +109,8 @@ impl Flow {
                 let target = crate::stream::Target::Table(table.clone());
                 writer.start_flow(Some(target), start).await
             }
-            Target::AutoCdc(type1) => {
-                let target = crate::stream::Target::AutoCdc(Arc::clone(type1));
+            Target::AutoCdc(cdc) => {
+                let target = crate::stream::Target::AutoCdc(Arc::clone(cdc));
                 writer.start_flow(Some(target), start).await
             }
             Target::Sink { format, options } => {
@@ -392,17 +392,16 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
             );
             empty(&session, run, member).await?;
             for flow in &flows {
-                if let Target::AutoCdc(type1) = &flow.target {
-                    type1
-                        .create_auxiliary(&session, &flow.df, TABLE_FORMAT)
+                if let Target::AutoCdc(cdc) = &flow.target {
+                    cdc.create_auxiliary(&session, &flow.df, TABLE_FORMAT)
                         .await?;
                 }
             }
         }
     } else {
         for flow in &flows {
-            if let Target::AutoCdc(type1) = &flow.target {
-                type1.check_state(&flow.df.session, &flow.df).await?;
+            if let Target::AutoCdc(cdc) = &flow.target {
+                cdc.check_state(&flow.df.session, &flow.df).await?;
             }
         }
         for (flow, known) in flows.iter_mut().zip(known) {
@@ -507,7 +506,7 @@ async fn frames(
         );
         let df = analysis::prepare_definition(&session, members, graph, definition, Form::Stream);
         let target = match &definition.cdc {
-            Some(spec) => Target::AutoCdc(Arc::new(Type1::new(
+            Some(spec) => Target::AutoCdc(Arc::new(CdcFlow::new(
                 member.ident.clone(),
                 spec.as_ref().clone(),
             )?)),

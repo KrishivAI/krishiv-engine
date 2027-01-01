@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The auxiliary table of an AUTO CDC flow of type 1: its name, its making, and the checks of a resumed flow.
+//! The auxiliary table of an AUTO CDC flow: its name, its making, and the checks of a resumed flow.
 //!
-//! The table stands beside the target, in the same namespace, and holds the keys and the metadata column. Its
-//! properties record the type of the flow and the key columns, so a flow that was changed in a way its tables do not
-//! fit is refused before its first batch. The remedy for each of these refusals is a full refresh.
+//! The table stands beside the target, in the same namespace. Under type 1 it holds the keys and the metadata column,
+//! under type 2 the columns of the target and the id of the batch that took a row out. Its properties record the type
+//! of the flow, the key columns and, under type 2, the columns whose history is kept, so a flow that was changed in a
+//! way its tables do not fit is refused before its first batch. The remedy for each of these refusals is a full refresh.
 //!
 //! Limits:
 //! - Making the table is a drop and a create, which no writer token guards: two servers that start one pipeline from
 //!   nothing at the same moment can meet here. The emptying of the target before it is guarded.
-//! - Nothing drops the table with its pipeline, and its tombstones are never cleaned.
+//! - Nothing drops the table with its pipeline, and its rows are never cleaned.
+//! - Under type 2 it is made from the columns the target has then. A column added to the target by hand later is not in
+//!   it, and the next batch fails until a full refresh.
 
 use std::collections::BTreeMap;
 
@@ -16,22 +19,28 @@ use krishiv_common::error::{
     AutocdcInvalidStateAuxiliaryTableKeyColumnMissing,
     AutocdcInvalidStateAuxiliaryTablePropertyMalformed,
     AutocdcInvalidStateAuxiliaryTablePropertyMissing, AutocdcInvalidStateKeySchemaDrift,
-    AutocdcInvalidStateScdTypeDrift, AutocdcInvalidStateSequencingTypeDrift, KrishivError,
+    AutocdcInvalidStateScdTypeDrift, AutocdcInvalidStateSequencingTypeDrift,
+    AutocdcInvalidStateTrackHistoryDrift, KrishivError,
 };
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
+use super::type2::{DELETED_BY, RECORD_START_AT};
 use super::{
-    DELETE_SEQUENCE, METADATA, RESERVED_PREFIX, Type1, UPSERT_SEQUENCE, sequence_type, shape, typed,
+    CdcFlow, DELETE_SEQUENCE, METADATA, RESERVED_PREFIX, UPSERT_SEQUENCE, history_columns,
+    sequence_type, shape, typed,
 };
 use crate::catalog::quote_parts;
 use crate::dataframe::DataFrame;
 use crate::partitions::{internal, quote_identifier};
+use crate::pipeline_graph::ScdType;
 use crate::session::Session;
 
 const SCD_TYPE: &str = "pipelines.autocdc.scdType";
 const KEY_COLUMNS: &str = "pipelines.autocdc.keyColumnNames";
-/// The recorded form of type 1.
+const TRACKED_COLUMNS: &str = "pipelines.autocdc.trackHistoryColumnNames";
+/// The recorded forms of the types.
 const SCD1: &str = "SCD1";
+const SCD2: &str = "SCD2";
 
 /// The auxiliary table of `target`, in the target's namespace.
 pub(super) fn auxiliary_name(target: &[String]) -> Result<Vec<String>, KrishivError> {
@@ -49,32 +58,53 @@ pub(super) struct StateColumns {
     /// The key columns in the order of `KEYS`, in the source's letter case.
     pub(super) keys: Vec<(String, DataType)>,
     pub(super) sequence: DataType,
+    /// The columns whose history type 2 keeps. `None` is type 1.
+    pub(super) history: Option<Vec<String>>,
 }
 
 impl StateColumns {
     fn metadata(&self) -> DataType {
         let field = |name| StructField::new(name, self.sequence.clone(), true);
-        DataType::Struct(StructType::new([
-            field(DELETE_SEQUENCE),
-            field(UPSERT_SEQUENCE),
-        ]))
+        DataType::Struct(match self.history {
+            None => StructType::new([field(DELETE_SEQUENCE), field(UPSERT_SEQUENCE)]),
+            Some(_) => StructType::new([field(RECORD_START_AT)]),
+        })
+    }
+
+    fn scd_type(&self) -> &'static str {
+        if self.history.is_some() { SCD2 } else { SCD1 }
     }
 
     fn properties(&self) -> BTreeMap<&'static str, String> {
         let names = self.keys.iter().map(|(name, _)| name.as_str());
-        BTreeMap::from([
-            (SCD_TYPE, SCD1.to_owned()),
+        let mut properties = BTreeMap::from([
+            (SCD_TYPE, self.scd_type().to_owned()),
             (KEY_COLUMNS, serde_json::Value::from_iter(names).to_string()),
-        ])
+        ]);
+        if let Some(tracked) = &self.history {
+            let names = tracked.iter().map(String::as_str);
+            let names = serde_json::Value::from_iter(names).to_string();
+            properties.insert(TRACKED_COLUMNS, names);
+        }
+        properties
     }
 
-    /// The statement that makes the auxiliary table `table` in `format`.
-    pub(super) fn create(&self, table: &[String], format: &str) -> String {
-        let metadata = (METADATA.to_owned(), self.metadata());
+    /// The columns of the auxiliary table beside a target with the columns `target`.
+    fn columns(&self, target: &Columns) -> Columns {
+        let (columns, last) = if self.history.is_some() {
+            (target, (DELETED_BY, DataType::Long))
+        } else {
+            (&self.keys, (METADATA, self.metadata()))
+        };
+        let last = (last.0.to_owned(), last.1);
+        columns.iter().cloned().chain([last]).collect()
+    }
+
+    /// The statement that makes the auxiliary table `table` in `format`, beside a target with the columns `target`.
+    pub(super) fn create(&self, table: &[String], format: &str, target: &Columns) -> String {
         let columns: Vec<String> = self
-            .keys
+            .columns(target)
             .iter()
-            .chain([&metadata])
             .map(|(name, data_type)| format!("{} {}", quote_identifier(name), data_type.sql()))
             .collect();
         let properties: Vec<String> = self
@@ -96,7 +126,7 @@ fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-impl Type1 {
+impl CdcFlow {
     /// The columns of the flow's tables, from the frame of its source, a stream or not.
     pub(super) async fn state_columns(
         &self,
@@ -105,6 +135,10 @@ impl Type1 {
         let schema = source.schema().await?;
         let names = schema.fields().iter().map(|f| f.name().clone()).collect();
         let shape = shape(&self.spec, names)?;
+        let history = match self.spec.scd_type {
+            ScdType::Type1 => None,
+            ScdType::Type2 => Some(history_columns(&self.spec, &shape.keys, &shape.selected)?),
+        };
         let sequence = sequence_type(&typed(&self.spec, source, &shape.source)?).await?;
         let keys = shape
             .keys
@@ -116,10 +150,14 @@ impl Type1 {
                 Ok((key, DataType::from_arrow_field(field)?))
             })
             .collect::<Result<_, KrishivError>>()?;
-        Ok(StateColumns { keys, sequence })
+        Ok(StateColumns {
+            keys,
+            sequence,
+            history,
+        })
     }
 
-    /// Makes the auxiliary table new, for a flow that starts from nothing. The target is emptied by the caller.
+    /// Makes the auxiliary table new, for a flow that starts from nothing. The target is there, emptied by the caller.
     ///
     /// # Errors
     /// 42501 without the right to drop and create the table, and the errors of the catalog.
@@ -129,10 +167,11 @@ impl Type1 {
         source: &DataFrame,
         format: &str,
     ) -> Result<(), KrishivError> {
-        let create = self
-            .state_columns(source)
-            .await?
-            .create(&self.auxiliary, format);
+        let (target, _) = session.declared_properties(&self.target).await?;
+        let create =
+            self.state_columns(source)
+                .await?
+                .create(&self.auxiliary, format, &columns_of(target));
         let drop = format!("DROP TABLE IF EXISTS {}", quote_parts(&self.auxiliary));
         session.sql(&drop).await?.collect().await?;
         session.sql(&create).await?.collect().await?;
@@ -151,21 +190,22 @@ impl Type1 {
         let expected = self.state_columns(source).await?;
         let (auxiliary, properties) = session.declared_properties(&self.auxiliary).await?;
         let (target, _) = session.declared_properties(&self.target).await?;
-        let columns = |table: krishiv_plan::analyzer::TableMeta| -> Columns {
-            let columns = table.columns.into_iter();
-            columns.map(|c| (c.name, c.data_type)).collect()
-        };
         drift(
             &quote_parts(&self.target),
             &expected,
-            &columns(target),
-            &columns(auxiliary),
+            &columns_of(target),
+            &columns_of(auxiliary),
             &properties,
         )
     }
 }
 
 type Columns = Vec<(String, DataType)>;
+
+fn columns_of(table: krishiv_plan::analyzer::TableMeta) -> Columns {
+    let columns = table.columns.into_iter();
+    columns.map(|c| (c.name, c.data_type)).collect()
+}
 
 /// Compares what a flow needs with what its tables are.
 fn drift(
@@ -185,23 +225,26 @@ fn drift(
         })
     };
     let recorded_type = property(SCD_TYPE)?;
-    if recorded_type != SCD1 {
+    if recorded_type != expected.scd_type() {
         return Err(AutocdcInvalidStateScdTypeDrift {
             table_name: table_name(),
-            expected_scd_type: SCD1.to_owned(),
+            expected_scd_type: expected.scd_type().to_owned(),
             recorded_scd_type: recorded_type.clone(),
         }
         .into());
     }
-    let raw = property(KEY_COLUMNS)?;
-    let names: Vec<String> = serde_json::from_str(raw).map_err(|_| {
-        KrishivError::from(AutocdcInvalidStateAuxiliaryTablePropertyMalformed {
-            table_name: table_name(),
-            property_name: KEY_COLUMNS.to_owned(),
-            raw_value: raw.clone(),
+    let recorded_names = |name: &str| -> Result<Vec<String>, KrishivError> {
+        let raw = property(name)?;
+        serde_json::from_str(raw).map_err(|_| {
+            AutocdcInvalidStateAuxiliaryTablePropertyMalformed {
+                table_name: table_name(),
+                property_name: name.to_owned(),
+                raw_value: raw.clone(),
+            }
+            .into()
         })
-    })?;
-    let recorded = names
+    };
+    let recorded = recorded_names(KEY_COLUMNS)?
         .into_iter()
         .map(|name| {
             let found = find(auxiliary, &name).cloned();
@@ -227,25 +270,48 @@ fn drift(
         }
         .into());
     }
+    let sequence = match expected.history {
+        None => UPSERT_SEQUENCE,
+        Some(_) => RECORD_START_AT,
+    };
     // The type is read from the target, as Spark does. A target without the column has no recorded type.
     let recorded = find(target, METADATA).and_then(|(_, metadata)| match metadata {
         DataType::Struct(fields) => {
             let mut fields = fields.fields().iter();
             fields
-                .find(|f| f.name() == UPSERT_SEQUENCE)
+                .find(|f| f.name() == sequence)
                 .map(|f| f.data_type().clone())
         }
         _ => None,
     });
-    match recorded {
-        Some(recorded) if same_type(&recorded, &expected.sequence) => Ok(()),
-        recorded => Err(AutocdcInvalidStateSequencingTypeDrift {
+    let same_sequence = recorded
+        .as_ref()
+        .is_some_and(|recorded| same_type(recorded, &expected.sequence));
+    if !same_sequence {
+        return Err(AutocdcInvalidStateSequencingTypeDrift {
             table_name: table_name(),
             expected_sequencing_type: expected.sequence.sql(),
             recorded_sequencing_type: recorded.map_or_else(|| "none".to_owned(), |t| t.sql()),
         }
-        .into()),
+        .into());
     }
+    let Some(tracked) = &expected.history else {
+        return Ok(());
+    };
+    let recorded = recorded_names(TRACKED_COLUMNS)?;
+    let is_recorded = |name: &String| {
+        let mut recorded = recorded.iter();
+        recorded.any(|other| super::same_name(other, name, false))
+    };
+    if recorded.len() == tracked.len() && tracked.iter().all(is_recorded) {
+        return Ok(());
+    }
+    Err(AutocdcInvalidStateTrackHistoryDrift {
+        table_name: table_name(),
+        expected_track_history_columns: tracked.join(", "),
+        recorded_track_history_columns: recorded.join(", "),
+    }
+    .into())
 }
 
 fn find<'a>(columns: &'a Columns, name: &str) -> Option<&'a (String, DataType)> {
@@ -266,7 +332,7 @@ fn ddl(columns: &Columns) -> String {
 }
 
 /// Whether a column of type `expected` is stored as `stored`, whatever may be null in it.
-fn same_type(stored: &DataType, expected: &DataType) -> bool {
+pub(super) fn same_type(stored: &DataType, expected: &DataType) -> bool {
     as_stored(stored).catalog_string() == as_stored(expected).catalog_string()
 }
 
@@ -303,6 +369,15 @@ mod tests {
         StateColumns {
             keys: columns(keys),
             sequence,
+            history: None,
+        }
+    }
+
+    /// A flow of type 2 with the key `a` that keeps the history of `tracked`.
+    fn with_history(tracked: &[&str]) -> StateColumns {
+        StateColumns {
+            history: Some(tracked.iter().map(|name| (*name).to_owned()).collect()),
+            ..expected(&[("a", DataType::Integer)], DataType::Long)
         }
     }
 
@@ -338,11 +413,51 @@ mod tests {
             DataType::Long,
         );
         assert_eq!(
-            state.create(&["c".to_owned(), "x.y".to_owned()], "iceberg"),
+            state.create(&["c".to_owned(), "x.y".to_owned()], "iceberg", &Vec::new()),
             "CREATE TABLE `c`.`x.y` (`i``d` INT, `a'\"b` BIGINT, `__spark_autocdc_metadata` \
              STRUCT<deleteSequence: BIGINT, upsertSequence: BIGINT>) USING iceberg TBLPROPERTIES \
              ('pipelines.autocdc.keyColumnNames' = '[\"i`d\",\"a\\'\\\\\"b\"]', \
              'pipelines.autocdc.scdType' = 'SCD1')"
+        );
+    }
+
+    #[test]
+    fn the_statement_of_type_2_has_the_columns_of_the_target() {
+        let target = columns(&[("a", DataType::Integer), ("__START_AT", DataType::Long)]);
+        assert_eq!(
+            with_history(&["v", "w"]).create(&["t".to_owned()], "iceberg", &target),
+            "CREATE TABLE `t` (`a` INT, `__START_AT` BIGINT, `__spark_autocdc_deleted_by_batch_id` BIGINT) USING \
+             iceberg TBLPROPERTIES ('pipelines.autocdc.keyColumnNames' = '[\"a\"]', 'pipelines.autocdc.scdType' = \
+             'SCD2', 'pipelines.autocdc.trackHistoryColumnNames' = '[\"v\",\"w\"]')"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_tracked_columns_is_refused() {
+        let flow = with_history(&["v", "w"]);
+        assert_eq!(resumed(&flow, &with_history(&["W", "v"]), |_| ()), Ok(()));
+        for other in [&["v"][..], &["v", "x"], &[], &["v", "w", "x"]] {
+            let error = resumed(&flow, &with_history(other), |_| ()).unwrap_err();
+            assert!(error.contains("TRACK_HISTORY_DRIFT"), "{error}");
+            assert!(error.contains("v, w"), "{error}");
+        }
+        let type1 = expected(&[("a", DataType::Integer)], DataType::Long);
+        for (old, new) in [(&flow, &type1), (&type1, &flow)] {
+            let error = resumed(old, new, |_| ()).unwrap_err();
+            assert!(error.contains("SCD_TYPE_DRIFT"), "{error}");
+        }
+        let error = resumed(&flow, &flow, |p| drop(p.remove(TRACKED_COLUMNS))).unwrap_err();
+        assert!(
+            error.contains("AUXILIARY_TABLE_PROPERTY_MISSING"),
+            "{error}"
+        );
+        let error = resumed(&flow, &flow, |p| {
+            p.insert(TRACKED_COLUMNS.to_owned(), "v".to_owned());
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("AUXILIARY_TABLE_PROPERTY_MALFORMED"),
+            "{error}"
         );
     }
 
