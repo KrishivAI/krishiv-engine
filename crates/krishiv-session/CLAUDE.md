@@ -38,6 +38,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/records/` the in-memory record store behind `system.query_history` and `system.usage`, fed by the event bus
 - `src/sessions.rs` the runtime's session registry
 - `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/ingest_streams.rs` the runtime's push ingest calls behind `system.ingest_streams`
 - `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
 - `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
 - `src/stream/manager.rs` `StreamingQueryManager`, the queries of one session
@@ -78,7 +79,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/store_catalog.rs` `StoreCatalog`: the in-memory `CatalogStore` as a `krishiv_plan` `Catalog` and `CatalogWrite`
 - `src/resource_groups/` `ResourceGroups`, an `AdmissionController` over a Trino-shaped group file, selectors, and the tree with its dispatcher
 - `src/dataframe/merge.rs` `DataFrame::merge_into` and `MergeIntoWriter`, run through the SQL merge
-- `src/dataframe/keeping.rs` `DataFrame::keeping`: resources a frame owns (a Python data source's `SourceGuard`)
+- `src/dataframe/keeping.rs` `DataFrame::keeping`: resources a frame owns (a Python data source's `SourceGuard`); `hold`: a frame takes over what another it reads owns
 - `src/dataframe/metadata.rs` `DataFrame::schema_for_metadata` / `analyzed_for_metadata`
 - `src/dataframe/input_files.rs` `DataFrame::input_files` (Spark's `inputFiles`)
 - `src/dataframe/changes.rs` `DataFrameReader::changes`: the option checks and the refusal
@@ -122,6 +123,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
 - `src/table_commands/declared_writes.rs` writes into a declared catalog's table: `INSERT`, and the target of a row-level statement, a branch included
+- `src/table_commands/push_ingest.rs` `Session::open_push` and `PushIngest`; `push_group.rs` the commits push ingest streams share
 - `src/table_commands/files.rs` a managed table's directory
 - `src/table_commands/alter_columns.rs` `ALTER`/`CHANGE COLUMN` on session-catalog tables, and the refusals of `ADD`/`DROP CONSTRAINT`
 - `src/table_commands/declared_alter.rs` (+ `declared_alter/fields.rs`: `REPLACE COLUMNS`, partition fields, write order, identifier fields) `ALTER TABLE` columns and properties and `COMMENT ON TABLE` on a declared Iceberg catalog's table
