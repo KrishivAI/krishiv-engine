@@ -38,6 +38,7 @@ pub use rest_plan::{PlanLimits, PlanRequest, RestPlanTransport, ServerPlan};
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
         CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_batch, append_with,
-        apply_commit, live_files, metadata_json, write_batch, write_table, write_table_with,
+        apply_commit, live_files, metadata_json, storage_registrations, write_batch, write_table,
+        write_table_with,
     };
 }

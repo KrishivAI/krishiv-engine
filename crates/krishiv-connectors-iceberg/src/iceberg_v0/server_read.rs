@@ -217,7 +217,7 @@ impl BoundScan for BoundServerScan {
 
 /// The scan of the planned files, which skips files and row groups by the query's filters. They come before
 /// those of a build, in the order the query has them: a conjunct that may raise keeps the later ones from
-/// dropping rows (`PushedFilter::rows`).
+/// dropping single rows (`PushedFilter::rows`), not from skipping whole files and row groups, as in every scan.
 struct FilteredScan {
     scan: Arc<dyn ScanPushdown>,
     filters: Vec<PushedFilter>,

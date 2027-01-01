@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
-use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
+use krishiv_connectors_iceberg::testing::{WrittenTable, storage_registrations, write_table};
 use krishiv_session::catalog_decl::DeclMode;
 use serde_json::{Value, json};
 
@@ -215,6 +215,30 @@ fn explain_asks_for_no_plan_and_each_run_asks_for_one() {
         block_on(frame.collect()).unwrap();
     }
     assert_eq!(plan_bodies(&server).len(), 2);
+}
+
+/// A run leaves no storage registration behind, however often one query runs. Other tests of the process may
+/// hold some of their own at the same time, hence the bound instead of an equal count.
+#[test]
+fn repeated_runs_keep_no_storage_registration() {
+    const RUNS: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog(&table, move |_| ok(&plan));
+    let s = session(&server, None);
+    let frame = block_on(s.sql("SELECT id FROM lake.db.t WHERE id > 1")).unwrap();
+    block_on(frame.collect()).unwrap();
+    let before = storage_registrations();
+    for _ in 0..RUNS {
+        block_on(frame.collect()).unwrap();
+    }
+    let after = storage_registrations();
+    assert_eq!(plan_bodies(&server).len(), RUNS + 1);
+    assert!(
+        after < before + RUNS,
+        "{before} registrations, then {after}"
+    );
 }
 
 #[test]

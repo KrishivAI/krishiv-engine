@@ -86,7 +86,7 @@ fn the_older_form_is_sent() {
 }
 
 #[test]
-fn several_conjuncts_are_one_tree_of_two_sided_ands() {
+fn several_conjuncts_are_one_tree_of_two_sided_and_nodes() {
     let parts = [1, 2, 3].map(|v| long("a", CmpOp::Gt, v));
     let gt = |v: i64| json!({"type": "gt", "term": "a", "value": v});
     assert_eq!(

@@ -1320,7 +1320,8 @@ impl RestTable {
             if self.planner.is_some() {
                 return self.planned_by_catalog(inputs);
             }
-            let provider = self.open_files(&inputs, write, None).await?;
+            let (provider, registration) = self.open_files(&inputs, write, None).await?;
+            self.keep(registration);
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
     }
@@ -1363,12 +1364,14 @@ impl RestTable {
     }
 
     /// The provider over the table's files: those of the catalog's answer to `request`, or those of the manifests.
+    /// With the storage registration it was opened through: manifests are read through it later, so a caller that
+    /// reads them keeps it; a scan the catalog planned reads none and needs it no longer.
     fn open_files<'a>(
         &'a self,
         inputs: &'a ScanInputs,
         write: bool,
         request: Option<PlanRequest>,
-    ) -> BoxFuture<'a, Result<IcebergTableProvider, KrishivError>> {
+    ) -> BoxFuture<'a, Result<(IcebergTableProvider, StorageRegistration), KrishivError>> {
         Box::pin(async move {
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
             // storage request otherwise; never the server's own or ambient credentials.
@@ -1413,10 +1416,7 @@ impl RestTable {
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
                 planned,
             };
-            let (provider, registration) =
-                open_iceberg(table, registration, inputs, "the Iceberg REST table").await?;
-            self.keep(registration);
-            Ok(provider)
+            open_iceberg(table, registration, inputs, "the Iceberg REST table").await
         })
     }
 }
