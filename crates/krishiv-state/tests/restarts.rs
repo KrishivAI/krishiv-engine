@@ -810,39 +810,28 @@ fn power_losses(store: &'static str, large: usize, seeds: Range<u64>) {
 
 /// Any one sync fails, then the power: the start ends with an error or waits, and no checkpoint it made is lost, also
 /// not after a restart, one more checkpoint and a second power loss.
+///
+/// Up to `tries` of the syncs, evenly spread; this run takes every fourth of them, from `part` (0 to 3). Most of its
+/// time is a wait, so the four parts run side by side, but as tests of their own and never as threads of one process:
+/// the store limits its reads and merges per process, and a paused clock whose thread waits for a permit of a thread
+/// with another clock jumps ahead, over any timeout.
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::print_stdout,
     reason = "how the starts ended belongs in the test's output"
 )]
-fn failed_syncs(store: &'static str, large: usize, tries: u64) {
+fn failed_syncs(store: &'static str, large: usize, tries: u64, part: u64) {
     let syncs = syncs_of(store, 3, large);
-    // Up to `tries` of them, evenly spread. Each has a disk of its own, and most of its time is a wait: a few at once.
     let step = syncs.div_ceil(tries);
-    let next = AtomicU64::new(0);
-    let worker = || {
-        let mut ends = Vec::new();
-        loop {
-            let nth = 1 + next.fetch_add(1, Ordering::Relaxed) * step;
-            if nth > syncs {
-                return ends;
-            }
-            ends.extend(a_start_with_a_failed_sync(store, large, nth));
+    let mut ends: BTreeMap<&str, usize> = BTreeMap::new();
+    let mine = (part..).step_by(4).map(|i| 1 + i * step);
+    for nth in mine.take_while(|nth| *nth <= syncs) {
+        if let Some(name) = a_start_with_a_failed_sync(store, large, nth) {
+            *ends.entry(name).or_default() += 1;
         }
-    };
-    let ended: Vec<&str> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..4).map(|_| scope.spawn(worker)).collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
-    let mut ends: BTreeMap<&str, u32> = BTreeMap::new();
-    for name in &ended {
-        *ends.entry(name).or_default() += 1;
     }
-    println!("{store}: starts with a failed sync, of {syncs}, ended {ends:?}");
-    assert!(ended.len() >= 20, "{store}: {ends:?}");
+    println!("{store}: part {part}: starts with a failed sync, of {syncs}, ended {ends:?}");
+    assert!(ends.values().sum::<usize>() >= 5, "{store}: {ends:?}");
 }
 
 /// How a start ended whose `nth` sync failed, if it came to that sync. Every checkpoint is whole after it.
@@ -879,8 +868,8 @@ fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint(store: &'static str) 
 }
 
 #[cfg(target_os = "linux")]
-fn a_failed_sync_never_loses_a_checkpoint(store: &'static str) {
-    failed_syncs(store, 0, 60);
+fn a_failed_sync_never_loses_a_checkpoint(store: &'static str, part: u64) {
+    failed_syncs(store, 0, 60, part);
 }
 
 /// The bytes of a row that makes the store upload a file in parts: over the 10 MiB at which SlateDB's writer changes to
@@ -907,8 +896,8 @@ fn a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint(store: &'stat
 }
 
 #[cfg(target_os = "linux")]
-fn a_failed_sync_with_files_in_parts_never_loses_a_checkpoint(store: &'static str) {
-    failed_syncs(store, large_row(store), 30);
+fn a_failed_sync_with_files_in_parts_never_loses_a_checkpoint(store: &'static str, part: u64) {
+    failed_syncs(store, large_row(store), 30, part);
 }
 
 /// The first start makes the directories of the checkpoint location and ends at one of its first syncs. The next start
@@ -1123,11 +1112,30 @@ for_each_store!(
     #[cfg(target_os = "linux")]
     a_power_loss_at_any_sync_keeps_each_retained_checkpoint,
     #[cfg(target_os = "linux")]
-    a_failed_sync_never_loses_a_checkpoint,
-    #[cfg(target_os = "linux")]
     a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint,
     #[cfg(target_os = "linux")]
-    a_failed_sync_with_files_in_parts_never_loses_a_checkpoint,
-    #[cfg(target_os = "linux")]
     directories_of_a_start_that_died_before_their_sync_are_synced_by_the_next,
+);
+
+/// Tests in four parts, each a process of its own under nextest.
+#[cfg(target_os = "linux")]
+macro_rules! in_four_parts {
+    ($($test:ident),* $(,)?) => {
+        $(mod $test {
+            #[test] fn on_slatedb_1() { super::$test("slatedb", 0); }
+            #[test] fn on_slatedb_2() { super::$test("slatedb", 1); }
+            #[test] fn on_slatedb_3() { super::$test("slatedb", 2); }
+            #[test] fn on_slatedb_4() { super::$test("slatedb", 3); }
+            #[test] fn on_native_1() { super::$test("native", 0); }
+            #[test] fn on_native_2() { super::$test("native", 1); }
+            #[test] fn on_native_3() { super::$test("native", 2); }
+            #[test] fn on_native_4() { super::$test("native", 3); }
+        })*
+    };
+}
+
+#[cfg(target_os = "linux")]
+in_four_parts!(
+    a_failed_sync_never_loses_a_checkpoint,
+    a_failed_sync_with_files_in_parts_never_loses_a_checkpoint,
 );
