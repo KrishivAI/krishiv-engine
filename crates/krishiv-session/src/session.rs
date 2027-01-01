@@ -1486,9 +1486,6 @@ impl Session {
                 file_format: Some(&file_format),
             }),
         )?;
-        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
-        // without one comes back as the same nodes (views are trusted by node identity).
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)

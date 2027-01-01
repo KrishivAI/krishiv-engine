@@ -394,8 +394,18 @@ pub(crate) struct HubUpload {
     pub(crate) held: usize,
 }
 
-/// The parts of one file are held in memory until `complete`; a larger file is refused.
+/// A file is held in memory while it is uploaded; a larger one is refused.
 const MAX_FILE_BYTES: usize = 1 << 30;
+
+/// Refuses a file of `bytes` that is over [`MAX_FILE_BYTES`].
+pub(crate) fn check_file_size(bytes: usize) -> Result<()> {
+    if bytes > MAX_FILE_BYTES {
+        return Err(failed(
+            "writing a file over 1 GiB to hf:// is not supported",
+        ));
+    }
+    Ok(())
+}
 
 impl fmt::Debug for HubUpload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -407,8 +417,7 @@ impl fmt::Debug for HubUpload {
 impl MultipartUpload for HubUpload {
     fn put_part(&mut self, data: PutPayload) -> UploadPart {
         let held = self.held.saturating_add(data.content_length());
-        if held > MAX_FILE_BYTES {
-            let refused = failed("writing a file over 1 GiB to hf:// is not supported");
+        if let Err(refused) = check_file_size(held) {
             return futures::future::ready(Err(refused)).boxed();
         }
         self.held = held;

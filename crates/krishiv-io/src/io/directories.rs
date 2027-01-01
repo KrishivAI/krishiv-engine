@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use object_store::path::Path;
-use object_store::{ObjectMeta, ObjectStore};
+use object_store::{ListResult, ObjectMeta, ObjectStore};
 
 use super::{Held, IoContext, Result, StoreId};
 
@@ -74,9 +74,25 @@ impl IoContext {
         let mut parts: Vec<_> = path.parts().collect();
         parts.pop();
         let parent = Path::from_iter(parts);
+        // HDFS lets a principal write below a directory it may not list. The answer is then
+        // "no such directory", as the path's own listing says.
+        let hdfs = (store.key().split_once("://"))
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hdfs"));
         let listed = self
             .metadata_request(&lane, store, &parent, || {
-                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
+                let list = s.list_with_delimiter((parent.as_ref() != "").then_some(&parent));
+                async move {
+                    match list.await {
+                        Err(object_store::Error::PermissionDenied { .. }) if hdfs => {
+                            Ok(ListResult {
+                                common_prefixes: Vec::new(),
+                                objects: Vec::new(),
+                                extensions: Default::default(),
+                            })
+                        }
+                        listed => listed,
+                    }
+                }
             })
             .await?;
         Ok(listed.common_prefixes.iter().any(|p| p == path))

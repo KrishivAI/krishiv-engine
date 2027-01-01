@@ -334,13 +334,13 @@ fn values(s: &Session, path: &str) -> Vec<String> {
     for batch in &batches {
         let column = batch.column(0);
         match column.as_string_view_opt() {
-            Some(c) => values.extend(c.iter().flatten().map(str::to_owned)),
+            // A null row is a wrong row: fail on it.
+            Some(c) => values.extend(c.iter().map(|v| v.unwrap().to_owned())),
             None => values.extend(
                 column
                     .as_string::<i32>()
                     .iter()
-                    .flatten()
-                    .map(str::to_owned),
+                    .map(|v| v.unwrap().to_owned()),
             ),
         }
     }

@@ -55,23 +55,31 @@ async fn reads_writes_lists_and_renames() {
     ));
     let run = AssertUnwindSafe(scenario(Arc::clone(&store), root.clone()));
     let result = run.catch_unwind().await;
-    remove(&*store, &root).await;
+    let removed = remove(&*store, &root).await;
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
+    // After a passing run everything is there, so every deletion succeeds.
+    removed.unwrap();
 }
 
-/// Removes what the run left under `root`, best effort.
-async fn remove(store: &dyn ObjectStore, root: &Path) {
+/// Removes what the run left under `root`: every deletion is tried, and the first failure is
+/// returned.
+async fn remove(store: &dyn ObjectStore, root: &Path) -> object_store::Result<()> {
+    let mut result = Ok(());
     let left: Vec<_> = store.list(Some(root)).collect().await;
-    for meta in left.into_iter().flatten() {
-        let _ = store.delete(&meta.location).await;
+    for meta in left {
+        let deleted = match meta {
+            Ok(meta) => store.delete(&meta.location).await,
+            Err(e) => Err(e),
+        };
+        result = result.and(deleted);
     }
     // Deepest first: a directory is deleted only when empty.
     for dir in ["x/y", "x", "dir"] {
-        let _ = store.delete(&Path::from(format!("{root}/{dir}"))).await;
+        result = result.and(store.delete(&Path::from(format!("{root}/{dir}"))).await);
     }
-    let _ = store.delete(root).await;
+    result.and(store.delete(root).await)
 }
 
 async fn scenario(store: Arc<dyn ObjectStore>, root: Path) {
@@ -140,6 +148,10 @@ async fn scenario(store: Arc<dyn ObjectStore>, root: Path) {
         .await
         .unwrap();
     assert!(bytes[..] == whole[..], "the parts are not in call order");
+    // A range that starts inside the file and crosses the parts.
+    let middle = (3 << 20) - 1..(3 << 20) + 1;
+    let bytes = store.get_range(&at("dir/big"), middle).await.unwrap();
+    assert_eq!(&bytes[..], [1, 2]);
     assert!(
         store
             .get_range(&at("dir/big"), size..size + 1)

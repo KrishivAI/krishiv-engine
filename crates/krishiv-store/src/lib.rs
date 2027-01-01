@@ -50,6 +50,7 @@ mod settings;
 pub mod signer_calls;
 mod staged;
 mod stores;
+mod transient;
 
 /// Whether this build has the cloud store builders (the `cloud` feature). Another crate in the
 /// build can turn the feature on, so a dependent's own `cloud` feature does not decide it.
@@ -89,3 +90,4 @@ pub use stores::{
 };
 #[cfg(feature = "remote-signing")]
 pub use stores::{RemoteSigner, SignRequest, SignedRequest};
+pub use transient::TransientError;

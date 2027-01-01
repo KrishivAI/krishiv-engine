@@ -331,3 +331,31 @@ fn a_read_keeps_its_references_and_is_expanded_inside_a_subquery() {
     let counted = strings(&s, "SELECT CAST((SELECT count(*) FROM frames) AS STRING)");
     assert_eq!(counted, [all.to_string()]);
 }
+
+/// A temporary view keeps the expanded plan, so an SQL view over one is an ordinary view, and a
+/// permanent view over one is refused when it is created, not when it is read.
+#[test]
+fn views_over_a_temporary_view_of_a_read() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    block_on(read(&s, &root, "frames").create_or_replace_temp_view("frames")).unwrap();
+    strings(&s, "CREATE TEMPORARY VIEW again AS SELECT task FROM frames");
+    assert_eq!(
+        strings(&s, "SELECT CAST(count(*) AS STRING) FROM again"),
+        ["5"]
+    );
+    let error = block_on(async {
+        s.sql("CREATE VIEW kept AS SELECT task FROM frames")
+            .await?
+            .collect()
+            .await
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "INVALID_TEMP_OBJ_REFERENCE",
+        "{error}"
+    );
+}

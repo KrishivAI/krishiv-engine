@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -22,6 +23,7 @@ use object_store::{
 };
 
 use crate::StagedStore;
+use crate::TransientError;
 use crate::hf_write::{HubUpload, Staged};
 
 const STORE: &str = "hf";
@@ -208,14 +210,13 @@ impl Tree {
                     source: "the Hub answered 403".into(),
                 });
             }
-            // Asked again by the reader, which retries an interrupted request.
+            // Asked again by the reader, no sooner than the Hub says.
             429 | 502 | 503 | 504 => {
                 return Err(Error::Generic {
                     store: STORE,
-                    source: Box::new(std::io::Error::new(
-                        std::io::ErrorKind::Interrupted,
-                        format!("listing: the Hub answered {status}"),
-                    )),
+                    source: Box::new(TransientError {
+                        retry_after: retry_after(response.headers()),
+                    }),
                 });
             }
             _ => return Err(failed(format!("listing: the Hub answered {status}"))),
@@ -378,6 +379,12 @@ fn parse_page(body: &[u8], out: &mut Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
+/// A `Retry-After` in seconds (the Hub sends no date).
+fn retry_after(headers: &http::HeaderMap) -> Option<Duration> {
+    let value = headers.get(http::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse().ok().map(Duration::from_secs)
+}
+
 /// The files among `entries`, listed at `commit`.
 fn files_of(entries: Vec<Entry>, commit: &str) -> Vec<ObjectMeta> {
     entries
@@ -415,6 +422,7 @@ impl ObjectStore for HfStore {
                 implementer: "HfStore".to_owned(),
             });
         }
+        crate::hf_write::check_file_size(payload.content_length())?;
         staged
             .put(&self.tree, location, Bytes::from(payload))
             .await?;
@@ -543,5 +551,26 @@ impl ObjectStore for HfStore {
 
     async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
         read_only()
+    }
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+
+    #[test]
+    fn seconds_are_read_and_anything_else_is_not() {
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("30"),
+        );
+        assert_eq!(retry_after(&headers), Some(Duration::from_secs(30)));
+        headers.insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("soon"),
+        );
+        assert_eq!(retry_after(&headers), None);
     }
 }
