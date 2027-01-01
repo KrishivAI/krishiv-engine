@@ -119,7 +119,8 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
     ) -> BoxFuture<'a, Result<SweepReport>>;
 
     /// Waits until the handles dropped so far have stopped their background work, so that nothing of theirs still
-    /// writes to the state's folder. A handle that is still open is not waited for.
+    /// writes to the state's folder. A handle that is still open is not waited for. Any number of callers may wait, and
+    /// one that stops waiting does not change what the others wait for.
     fn settled(&self) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }

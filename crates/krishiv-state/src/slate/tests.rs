@@ -1149,13 +1149,38 @@ async fn a_dropped_handle_has_stopped_once_the_backend_settled() {
         .unwrap_or_else(|e| panic!("{e}"));
     let running = || {
         let tasks = b.closing.0.lock().unwrap_or_else(PoisonError::into_inner);
-        tasks.iter().filter(|task| !task.is_finished()).count()
+        tasks
+            .iter()
+            .filter(|close| !close.task.is_finished())
+            .count()
     };
     drop(h);
     // The drop does not wait: this runtime has one thread, so the close has not begun.
     assert_eq!(running(), 1);
-    let closing = b.closing.0.lock().unwrap_or_else(PoisonError::into_inner)[0].abort_handle();
+    let closing = (b.closing.0.lock().unwrap_or_else(PoisonError::into_inner)[0].task).clone();
     b.clone().settled().await;
     assert!(closing.is_finished());
     assert_eq!(running(), 0);
+}
+
+/// A statement that is cancelled while it waits leaves the wait to whoever deletes the folder after it.
+#[tokio::test]
+async fn every_waiter_waits_for_the_closes_even_after_a_cancelled_one() {
+    let b = backend();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    b.closing.add(tokio::spawn(finished.map(drop)));
+
+    // Polled once and dropped.
+    assert!(b.settled().now_or_never().is_none());
+    let (mut first, mut second) = (b.settled(), b.settled());
+    assert!(futures::poll!(&mut first).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+
+    finish
+        .send(())
+        .unwrap_or_else(|()| panic!("the task is gone"));
+    first.await;
+    second.await;
+    let left = b.closing.0.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(left.is_empty());
 }

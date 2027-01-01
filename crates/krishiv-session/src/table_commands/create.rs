@@ -1038,9 +1038,12 @@ impl Session {
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
             let forgotten = self.with_view_names(|| {
+                // Read before the entry goes: a store that cannot be read leaves the table as it was.
+                let views = self.views_of(&table)?;
                 let store = &self.state.catalog.store;
-                (store.drop_table_entry(&table)).map(|_| self.forget_views_of(&table))
-            });
+                let dropped = store.drop_table_entry(&table);
+                Ok::<_, KrishivError>(dropped.map(|_| self.forget_views(&views)))
+            })?;
             let Some(forgotten) = forgotten else {
                 return Ok(false);
             };

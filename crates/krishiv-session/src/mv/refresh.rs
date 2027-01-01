@@ -520,14 +520,25 @@ impl Session {
     }
 }
 
-/// `path` with the links of its existing part resolved: a view's directory is made by its first
-/// refresh, so it may not exist yet.
+/// The directory that reads and writes of `path` really use, as [`MvStorage`] records it: `.` and `..` folded in the
+/// text, then the links of its existing part resolved. A view's directory is made by its first refresh, so it may not
+/// exist yet. The file system alone would say that `missing/../wh` is not there, although `wh` is.
 pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
+    let folded = crate::access::lexical_dir(path).ok();
+    let folded = folded.and_then(|at| {
+        let local = at.display.strip_prefix("file:")?;
+        Some(krishiv_exec::files::native_path(local))
+    });
+    links_resolved(folded.as_deref().unwrap_or(path))
+}
+
+/// `path` with the links of its existing part resolved.
+fn links_resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolved(parent).join(name),
+        (Some(parent), Some(name)) => links_resolved(parent).join(name),
         _ => path.to_owned(),
     }
 }

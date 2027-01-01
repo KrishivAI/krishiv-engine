@@ -48,7 +48,7 @@ use ::slatedb::{
     WriteBatch,
 };
 use bytes::Bytes;
-use futures::future::{BoxFuture, FutureExt as _};
+use futures::future::{BoxFuture, FutureExt as _, Shared};
 use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
@@ -59,7 +59,7 @@ use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
 use object_store::ObjectStore;
 use object_store::path::Path;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use uuid::Uuid;
 
 use self::compaction_store::CompactionStore;
@@ -196,21 +196,38 @@ pub struct SlateDbBackend {
 }
 
 /// The tasks that close dropped handles, for [`StateBackend::settled`] to wait for.
+///
+/// A task stays in the list until it has finished, not until somebody waits for it: several callers may wait at once,
+/// and one that is cancelled must not take the tasks away from the next.
 #[derive(Clone, Default)]
-struct Closing(Arc<Mutex<Vec<JoinHandle<()>>>>);
+struct Closing(Arc<Mutex<Vec<Close>>>);
+
+/// The close of one dropped handle.
+struct Close {
+    task: AbortHandle,
+    /// Ready once the task has stopped, however it did, for any number of waiters.
+    stopped: Shared<BoxFuture<'static, ()>>,
+}
 
 impl Closing {
     fn add(&self, task: JoinHandle<()>) {
         let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // A query that never waits must not collect them.
-        tasks.retain(|task| !task.is_finished());
-        tasks.push(task);
+        tasks.retain(|close| !close.task.is_finished());
+        tasks.push(Close {
+            task: task.abort_handle(),
+            // A close that failed or panicked has stopped too.
+            stopped: task.map(drop).boxed().shared(),
+        });
     }
 
     async fn wait(&self) {
-        let tasks = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
-        // A close that failed or panicked has stopped too.
-        drop(futures::future::join_all(tasks).await);
+        let stopped: Vec<_> = (self.0.lock().unwrap_or_else(PoisonError::into_inner).iter())
+            .map(|close| close.stopped.clone())
+            .collect();
+        futures::future::join_all(stopped).await;
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.retain(|close| !close.task.is_finished());
     }
 }
 
