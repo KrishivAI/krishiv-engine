@@ -58,7 +58,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 | `allowUnprovenKey` | `false` | Write even if the query does not prove its rows unique by `upsertKey`. |
 | `deleteColumn` | none | A boolean column of the query. A row where it is true deletes the row with its key. The column itself is not written. Needs `upsertKey`. |
 | `markTable` | `krishiv_sink_marks` in the target's schema | The mark table. |
-| `onLostCommitMark` | `fail` | What to do when the mark row is gone or older than the checkpoint, or when a restart names another server, table or mark table: `fail`, `skip` (leave the commit out) or `commit` (apply it again; needs `upsertKey`). |
+| `onLostCommitMark` | `fail` | What to do when the mark row is gone or older than the checkpoint, or when a restart finds another server, table or mark table (also one dropped and created again under its name): `fail`, `skip` (leave the commit out) or `commit` (apply it again; needs `upsertKey`). |
 | `delivery` | `exactly_once` | The only value that starts. `idempotent` and `at_least_once` are reserved names and are refused. |
 | `batchsize` | `1000` | The most rows in one statement. |
 | `maxRetries` | `5` | How often a commit is tried again after a failure that can pass. |
@@ -142,7 +142,7 @@ table's owner to run. One mark table serves any number of queries.
 |---|---|
 | Connection lost, server restarting, too many connections, deadlock, serialization failure, lock timeout | The commit is tried again, up to `maxRetries` times. |
 | No answer to `COMMIT` | The mark row is read, and the commit is applied only if it is not there. |
-| A restart with another `url` server, port or database, another target table, another `markTable` or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
+| A restart with another `url` server, port or database, another target table, another `markTable` (or one that was dropped and created again) or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
 | Constraint, data, permission, syntax or sign-in error | The query fails. The error names the table and the server's error code, never the values of a row. |
 
 The sink waits at most 90 seconds for a lock, and asks the server to end its transaction after 60 seconds without a statement. It closes its connection

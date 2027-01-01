@@ -19,10 +19,15 @@
 //!   vector to put back that a `VACUUM` deleted; `delta.setTransactionRetentionDuration` at the
 //!   head or at the version, whose reader skips an expired `txn`, so that neither an earlier
 //!   restore nor the version's epoch could be told.
+//! - A checkpoint made while that property was set lacks the expired `txn`s for good, also after
+//!   the property is gone. So a `txn` that a snapshot does not show is looked for in the commit
+//!   files, which keep it ([`DeltaMvTable::last_txn`]); when log cleanup deleted some of them, its
+//!   absence is not proven and the restore is refused.
 //! - A repeated restore of the same start (scope, sink, token, generation, version) finds the
 //!   first by its idempotency key and answers `NoOp`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -51,6 +56,16 @@ use crate::write::sink::select_removes;
 
 fn refused(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
+}
+
+/// What the commit files of some versions say about an app id.
+enum LastTxn {
+    /// Its newest `txn`, and the version that has it.
+    At { version: u64, epoch: i64 },
+    /// None of them has one.
+    Never,
+    /// None of the newer ones has one, and this one is gone.
+    Unknown { missing: u64 },
 }
 
 /// The files and schema one restore commit changes.
@@ -112,6 +127,17 @@ impl DeltaMvTable {
             }
             if self.holds_mark(&snapshot, &done_before).await? {
                 return self.restored_before(&done_before, snapshot.version()).await;
+            }
+            // An earlier restore to the version is above it.
+            let above = target.saturating_add(1)..=snapshot.version();
+            match self.last_txn(&done_before.app_id, above).await? {
+                LastTxn::At { version, .. } => {
+                    return Ok(SinkCommit::NoOp {
+                        version: delta(version),
+                    });
+                }
+                LastTxn::Unknown { missing } => return Err(self.cleaned_up(target, missing)),
+                LastTxn::Never => {}
             }
             check_write(&name, &WriteProtocol::of(&snapshot))?;
             let restored = self.snapshot(target).await?;
@@ -175,6 +201,33 @@ impl DeltaMvTable {
         ))
     }
 
+    /// The refusal of a restore to `version` for the commit file `missing`.
+    fn cleaned_up(&self, version: u64, missing: u64) -> KrishivError {
+        refused(format!(
+            "restoring the Delta table {} to version {version}: its checkpoints do not show what \
+             the stream wrote, and the commit file of version {missing}, which could, was deleted",
+            self.label()
+        ))
+    }
+
+    /// The newest `txn` of `app` in the commit files of `versions`, which no checkpoint shortens.
+    async fn last_txn(
+        &self,
+        app: &str,
+        versions: RangeInclusive<u64>,
+    ) -> Result<LastTxn, KrishivError> {
+        for version in versions.rev() {
+            let Some(commit) = self.read(version).await? else {
+                return Ok(LastTxn::Unknown { missing: version });
+            };
+            let txn = commit.txns.iter().find(|(id, _)| id == app);
+            if let Some(epoch) = txn.and_then(|(_, epoch)| *epoch) {
+                return Ok(LastTxn::At { version, epoch });
+            }
+        }
+        Ok(LastTxn::Never)
+    }
+
     async fn restored_before(&self, key: &SinkTxn, head: u64) -> Result<SinkCommit, KrishivError> {
         let version = self.marked_version(&key.app_id, key.version, head).await;
         Ok(SinkCommit::NoOp {
@@ -236,6 +289,14 @@ impl DeltaMvTable {
                     .map_err(|err| from_kernel(&err, &label))
             })
             .await??;
+        let held = match held {
+            Some(epoch) => Some(epoch),
+            None => match self.last_txn(&txn.app_id, 0..=version).await? {
+                LastTxn::At { epoch, .. } => Some(epoch),
+                LastTxn::Never => None,
+                LastTxn::Unknown { missing } => return Err(self.cleaned_up(version, missing)),
+            },
+        };
         match held {
             Some(epoch) if epoch > txn.version => no(&format!(
                 ", which holds epoch {epoch} of the stream, for a start after epoch {}",

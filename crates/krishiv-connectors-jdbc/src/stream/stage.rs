@@ -10,8 +10,8 @@
 //! carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the written columns
 //! in the target's order, the delete column last when there is one.
 //!
-//! Format version 1 of a prepared transaction starts with where its rows are to go
-//! (`stream/destination.rs`). Then, integers in little-endian order: fragment `u32`,
+//! Format version 2 of a prepared transaction starts with where its rows are to go
+//! (`stream/destination.rs`); version 1 has only what follows, and is still read. Then, integers in little-endian order: fragment `u32`,
 //! partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
 //! `u64`, the length of its stream `u64`, and the stream itself or the file's path (length `u16`).
 
@@ -39,7 +39,9 @@ use crate::clock::{Clock, SparkLine};
 use crate::write::transaction::MAX_INSERT_BYTES;
 
 /// The format version this module writes.
-pub const FORMAT: u8 = 1;
+pub const FORMAT: u8 = 2;
+/// The oldest version it reads: rows alone, without their destination.
+pub const OLDEST: u8 = 1;
 /// Up to this many bytes a task's rows travel in its prepared transaction.
 pub const INLINE_BYTES: usize = 64 << 10;
 
@@ -61,7 +63,7 @@ pub enum StageError {
     #[error("a staged transaction is damaged: {0}")]
     Damaged(&'static str),
     /// A prepared transaction of a later engine.
-    #[error("a staged transaction has format version {0}, this engine reads version 1")]
+    #[error("a staged transaction has format version {0}, this engine reads {OLDEST} to {FORMAT}")]
     Version(u8),
     /// The target or the query changed between staging and applying.
     #[error("rows were staged for the columns ({staged}), the sink now writes ({now})")]
@@ -265,7 +267,7 @@ impl Staged {
         !self.chunks.is_empty()
     }
 
-    /// The bytes of the rows in a prepared transaction, format version [`FORMAT`].
+    /// The bytes of the rows in a prepared transaction; the same in every format version so far.
     ///
     /// # Errors
     /// [`StageError::Damaged`] when a part is too long for the format.
@@ -304,7 +306,7 @@ impl Staged {
     /// # Errors
     /// [`StageError::Version`], [`StageError::Damaged`].
     pub fn decode(version: u8, mut bytes: &[u8]) -> Result<Self, StageError> {
-        if version != FORMAT {
+        if !(OLDEST..=FORMAT).contains(&version) {
             return Err(StageError::Version(version));
         }
         let from = &mut bytes;

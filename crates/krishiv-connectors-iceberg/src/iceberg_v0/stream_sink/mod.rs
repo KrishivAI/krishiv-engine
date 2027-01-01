@@ -49,7 +49,7 @@ pub struct StreamSinkOptions {
     pub token: Option<u64>,
     /// What the tokens are compared in (`krishiv.stream.writerScope`); none for the query's id.
     pub scope: Option<String>,
-    /// What a restart does when the table lost the sink's mark.
+    /// What a commit does when the table lost the sink's mark.
     pub on_lost_mark: OnLostMark,
     /// Leaves files out that the changed table cannot take, instead of failing the query.
     pub skip_incompatible: bool,

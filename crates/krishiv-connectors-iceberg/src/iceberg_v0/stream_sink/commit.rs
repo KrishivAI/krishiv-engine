@@ -6,6 +6,11 @@
 //! that the table holds ([`GroupCommit::decide`]), and the commit loop looks for the mark again
 //! at each attempt, so an epoch that landed is never added twice.
 //!
+//! A mark that is certainly lost ([`Committer::rolled_back`]: the table was put back to an older
+//! snapshot) fails every group unless `onLostCommitMark` says otherwise, also a new epoch and a
+//! recovered one without files: its mark would move past the rows that are gone, and no later
+//! start could tell. A mark that `expire_snapshots` may have removed is written again.
+//!
 //! The prepared files are never deleted here, whatever the outcome: the checkpoint names them and
 //! a later attempt commits them.
 
@@ -194,6 +199,20 @@ impl Committer {
 
         let stored = self.stored(base);
         let at = stored.map(|s| s.epoch);
+        if let Some(expected) = group.committed_through.filter(|c| at < Some(*c))
+            && self.on_lost == OnLostMark::Fail
+        {
+            if self.rolled_back(base, at) {
+                return Err(mark_lost(&self.mark, &name, group.epoch, at, expected));
+            }
+            tracing::warn!(
+                table = name,
+                epoch = group.epoch,
+                expected,
+                "the mark of the stream's last commit is not in the table's history, which \
+                 expire_snapshots cut: the rows of that commit cannot be checked"
+            );
+        }
         // A file set that landed under an older mark is not committed again with this one.
         let staged: Vec<(&Payload, &StagedFile)> = payloads
             .iter()
@@ -287,6 +306,16 @@ impl Committer {
                     timestamp_ms: s.timestamp_ms(),
                 })
             })
+    }
+
+    /// Whether the branch never held, or no longer holds, what came after the mark `at`: the
+    /// history is complete down to that mark, or to its first snapshot when there is none. A
+    /// history that ends at an expired snapshot says nothing.
+    fn rolled_back(&self, base: &TableMetadata, at: Option<u64>) -> bool {
+        at.is_some()
+            || ref_history(base, &self.branch)
+                .iter()
+                .all(|id| base.snapshot_by_id(*id).is_some())
     }
 
     /// What an earlier group of this recovery found lost. A group that finds the loss itself

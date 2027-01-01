@@ -701,3 +701,69 @@ async fn a_restart_that_writes_elsewhere_is_refused_while_rows_wait() {
         .unwrap();
     restart(&[commit], other, None, &prepared).await.unwrap();
 }
+
+/// A start commits the groups of a finished checkpoint before it recovers the others.
+#[tokio::test]
+async fn a_recovered_commit_checks_where_its_rows_were_to_go() {
+    let server = Server::new();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let first = run(&server, &store, "first").await;
+    let prepared = stage(&first, 2, Some(large(2))).await;
+    drop(first);
+    let commit = async |more: &[(&'static str, &'static str)], place: &str, through| {
+        let mut asked = start(&server, &[&KEYED[..], more].concat());
+        asked.store = Arc::clone(&store);
+        asked.writer = "second".into();
+        asked.lineage = Arc::new(Restarts);
+        asked.place = place.into();
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let mut key = group(2, through);
+        key.recovered = true;
+        key.recovered_set_has_files = true;
+        sink.commit(key, vec![prepared.clone()]).await
+    };
+    let same = "postgresql://db:5432/app";
+    let other = "postgresql://other:5432/app";
+    for (more, place) in [(&[("markTable", "other_marks")][..], same), (&[], other)] {
+        let text = told(&commit(more, place, None).await.unwrap_err());
+        assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+    }
+    // The mark table of the same name is another one now, and empty.
+    server.with(|database| database.catalog.recreate_marks());
+    let text = told(&commit(&[], same, None).await.unwrap_err());
+    assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+    assert!(server.with(|database| database.applied.is_empty() && database.mark.is_none()));
+
+    let skip = [("onLostCommitMark", "skip")];
+    commit(&skip, other, Some(1)).await.unwrap();
+    assert!(server.with(|database| database.applied.is_empty()));
+    server.with(|database| database.mark = None);
+    let accept = [("onLostCommitMark", "commit")];
+    let done = commit(&accept, other, None).await.unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert!(server.with(|database| !database.applied.is_empty()));
+}
+
+/// Format 1 is the rows alone: it does not say where they were to go.
+#[tokio::test]
+async fn rows_staged_in_the_older_format_are_applied() {
+    let server = Server::new();
+    let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
+    let mut txn = stage(&sink, 2, Some(rows(&[(1, None, None)]))).await;
+    let TxnPayload::Inline(bytes) = &txn.payload else {
+        panic!("{txn:?}");
+    };
+    let (_, old) = Destination::split(bytes).unwrap();
+    txn.payload = TxnPayload::Inline(old.to_vec().into());
+    txn.format_version = 1;
+    let keep = [txn.clone()];
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let asked = StagedCleanup {
+        keep: &keep,
+        ..cleanup(&ours)
+    };
+    sink.recover(QUERY, &sink_id(), asked).await.unwrap();
+    let done = sink.commit(group(2, None), vec![txn]).await.unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert_eq!(server.with(|database| database.applied.len()), 1);
+}

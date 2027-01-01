@@ -30,6 +30,8 @@ pub(in crate::stream) struct Catalog {
 
 const TARGET_OID: &str = "100";
 const MARK_OID: &str = "200";
+/// The object id of a mark table of another name.
+const OTHER_MARK_OID: &str = "201";
 
 fn column(name: &str, kind: &str, not_null: bool) -> Vec<Option<String>> {
     let not_null = if not_null { "true" } else { "false" };
@@ -77,6 +79,13 @@ impl Catalog {
         }
     }
 
+    /// Drops the mark table and creates it again: the same name, another object.
+    pub(in crate::stream) fn recreate_marks(&mut self) {
+        for row in &mut self.marks {
+            row[0] = Some("300".to_owned());
+        }
+    }
+
     fn set(&mut self, name: &str, place: usize, value: &str) {
         for column in &mut self.columns {
             if column[0].as_deref() == Some(name) {
@@ -108,14 +117,19 @@ impl Transactions for Catalog {
                 let name = value.rsplit('.').next().unwrap_or(value).trim_matches('"');
                 let mut marks = self.marks.clone();
                 for row in &mut marks {
+                    if name != "krishiv_sink_marks" {
+                        row[0] = Some(OTHER_MARK_OID.to_owned());
+                    }
                     row[2] = Some(name.to_owned());
                 }
                 marks
             }
             RELATION => self.target.clone(),
-            COLUMNS if value == MARK_OID => self.mark_columns.clone(),
+            COLUMNS if [MARK_OID, OTHER_MARK_OID, "300"].contains(&value) => {
+                self.mark_columns.clone()
+            }
             COLUMNS => self.columns.clone(),
-            INDEXES if value == MARK_OID => {
+            INDEXES if [MARK_OID, OTHER_MARK_OID, "300"].contains(&value) => {
                 vec![
                     row(&["9", "scope", "false", "true", "true"]),
                     row(&["9", "sink_id", "false", "true", "true"]),
@@ -384,7 +398,8 @@ fn limits() -> Limits {
 
 async fn marks(catalog: &mut Catalog, given: Option<&str>) -> Result<String, CheckError> {
     let target = relation(catalog, "events").await?.unwrap();
-    mark_table(catalog, &limits(), &target, given).await
+    let found = mark_table(catalog, &limits(), &target, given).await?;
+    Ok(found.quoted())
 }
 
 #[tokio::test]

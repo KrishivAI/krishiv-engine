@@ -341,3 +341,60 @@ fn a_restore_is_refused_when_the_marks_can_expire() {
     committed(&env.restore(&by(6, 1), at[0]).unwrap());
     assert_eq!(env.kv(), rows(0..2));
 }
+
+impl Env {
+    /// A checkpoint of the head.
+    fn checkpoint(&self) {
+        let sink = self.sink();
+        self.rt.block_on(async {
+            let head = sink.latest().await.unwrap();
+            let made = sink
+                .engine
+                .delta_blocking(move |e| head.checkpoint(e, None).map(|_| ()))
+                .await;
+            made.unwrap().unwrap();
+        });
+    }
+
+    /// Makes a checkpoint without the `txn`s so far: every one is expired while it is made.
+    fn checkpoint_without_txns(&mut self) -> u64 {
+        const RETENTION: &str = "delta.setTransactionRetentionDuration";
+        self.sync();
+        let config = with(&stream_config(), RETENTION, "interval 0 seconds");
+        self.alter(&base_fields(), &[], &config);
+        self.checkpoint();
+        self.alter(&base_fields(), &[], &stream_config())
+    }
+}
+
+/// The property is gone again, but the checkpoint made under it forgot the restore.
+#[test]
+fn a_repeated_restore_is_found_after_its_txn_expired() {
+    let mut env = Env::stream();
+    let at = env.epochs(3);
+    let done = committed(&env.restore(&by(6, 1), at[0]).unwrap());
+    env.write(&by(6, 2), done, &[2, 3]).unwrap();
+    env.checkpoint_without_txns();
+    match env.restore(&by(6, 1), at[0]).unwrap() {
+        SinkCommit::NoOp { version } => assert_eq!(version, v(done)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(env.kv(), rows(0..4));
+
+    std::fs::remove_file(env.log.join(format!("{done:020}.json"))).unwrap();
+    env.assert_refused(&by(6, 1), at[0], "the commit file of version");
+}
+
+/// The version's checkpoint forgot the epochs it holds; its commit files did not.
+#[test]
+fn a_later_epoch_at_the_version_is_found_after_its_txn_expired() {
+    let mut env = Env::stream();
+    let at = env.epochs(2);
+    let to = env.checkpoint_without_txns();
+    env.assert_refused(&by(6, 1), to, "holds epoch 2");
+    committed(&env.restore(&by(6, 2), to).unwrap());
+    assert_eq!(env.kv(), rows(0..4));
+
+    std::fs::remove_file(env.log.join(format!("{:020}.json", at[1]))).unwrap();
+    env.assert_refused(&by(7, 1), to, "the commit file of version");
+}

@@ -289,6 +289,117 @@ fn a_crash_before_the_checkpoint_deletes_the_files_and_the_epoch_runs_again() {
     assert_eq!(f.rows(), expected(0..20));
 }
 
+/// Two tables may have one `write.data.path`: a restart deletes only the files for its own.
+#[test]
+fn a_restart_leaves_the_files_of_another_table_in_its_folder() {
+    let f = Fixture::new(false);
+    let first = f.sink(options());
+    let txn = f.prepare(&first, 1, 0, (0, 10));
+    let own = staged_at(&txn);
+    let id = names::table_id(&f.catalog.metadata());
+    let other = local_path(&own.replace(&id, &"0".repeat(32)));
+    std::fs::copy(local_path(&own), &other).unwrap();
+
+    let second = f.sink(options());
+    assert_eq!(f.recover(&second, 2, None, &[]), LeftStaged::default());
+    assert!(!std::fs::exists(local_path(&own)).unwrap());
+    assert!(std::fs::exists(&other).unwrap());
+}
+
+fn assert_mark_lost(done: Result<StreamCommitOutcome, KrishivError>) {
+    let error = done.unwrap_err();
+    let class = ErrorClass::KrishivStreamCommitMarkLost;
+    assert_eq!(error.error_class(), class, "{error}");
+}
+
+/// The table is put back to an older snapshot after a clean stop: nothing waits for a commit, and
+/// the next epoch's mark would hide the epoch that is gone.
+#[test]
+fn a_rollback_after_a_clean_stop_stops_the_query_until_the_option_is_set() {
+    // Back to the first epoch's snapshot, and to a table without any.
+    for back in [1, 0] {
+        for on_lost in [OnLostMark::Commit, OnLostMark::Skip] {
+            let f = Fixture::new(false);
+            let first = f.sink(options());
+            let mut states = vec![f.catalog.state()];
+            for epoch in 0..2 {
+                let from = i64::try_from(epoch).unwrap() * 10;
+                let txn = f.prepare(&first, 1, epoch, (from, from + 10));
+                f.commit(&first, epoch, false, &[txn]).unwrap();
+                states.push(f.catalog.state());
+            }
+            f.catalog.restore(states.swap_remove(back));
+            let kept = i64::try_from(back).unwrap() * 10;
+
+            let second = f.sink(options());
+            f.recover(&second, 2, Some(1), &[]);
+            let next = f.prepare(&second, 2, 2, (20, 30));
+            assert_mark_lost(f.commit(&second, 2, false, std::slice::from_ref(&next)));
+            // A recovered epoch without rows would hide it as well.
+            let empty = f.prepare(&second, 2, 2, (0, 0));
+            assert_mark_lost(f.commit(&second, 2, true, &[empty]));
+            assert_eq!(f.snapshots(), back, "nothing is committed");
+
+            // The next start has the epoch in its checkpoint and asks the option.
+            let mut o = options();
+            o.on_lost_mark = on_lost;
+            let third = f.sink(o);
+            f.commit(&third, 2, true, &[next]).unwrap();
+            let last = f.prepare(&f.sink(options()), 3, 3, (30, 40));
+            f.commit(&f.sink(options()), 3, false, &[last]).unwrap();
+            let written = if on_lost == OnLostMark::Commit {
+                20..40
+            } else {
+                30..40
+            };
+            assert_eq!(f.rows(), expected((0..kept).chain(written)));
+        }
+    }
+}
+
+/// An expired mark says nothing about the rows: a new epoch goes on and writes it again.
+#[test]
+fn an_expired_mark_does_not_stop_a_new_epoch() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = f.catalog.metadata().current_snapshot_id().unwrap();
+    // Another writer's commit on top, then the snapshot with the mark expires.
+    let mut other = options();
+    other.query_id = QueryId(8);
+    let other = f.sink(other);
+    let mut ctx = context(1);
+    ctx.query = QueryId(8);
+    let mut writer = other.writer(&ctx).unwrap();
+    let txn = f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(10, 20))).await.unwrap();
+        writer.prepare(EpochId(0)).await.unwrap()
+    });
+    let key = StreamCommit {
+        query_id: QueryId(8),
+        sink_id: SinkId::default_single(),
+        c: EpochId(0),
+        committed_through: None,
+        recovered: false,
+        recovered_set_has_files: false,
+    };
+    f.env.rt.block_on(other.commit(key, vec![txn])).unwrap();
+    let (metadata, location) = f.catalog.state();
+    let expired = metadata
+        .into_builder(None)
+        .remove_snapshots(&[marked])
+        .build()
+        .unwrap()
+        .metadata;
+    f.catalog.restore((expired, location));
+
+    let next = f.prepare(&sink, 1, 1, (20, 30));
+    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert_eq!(f.rows(), expected(0..30));
+}
+
 /// A restart knows the sink's files by name in the table's format too: it commits the ones of the
 /// checkpoint and deletes the others.
 #[test]
@@ -470,12 +581,16 @@ fn a_recovered_file_that_the_sink_did_not_stage_is_refused() {
     let (folder, name) = own.rsplit_once('/').unwrap();
     let table = f.catalog.metadata().location().to_owned();
     // The right name outside the table, also in a folder whose name only starts like the table's;
-    // another query's name; a name of no stream.
+    // another query's name; the name of this query's file for another table with the same
+    // `write.data.path`; a name of no stream.
     let other_query = name.replace(&format!("{:032x}", QUERY.0), &format!("{:032x}", 8));
     assert_ne!(other_query, name);
+    let other_table = name.replace(&names::table_id(&f.catalog.metadata()), &"0".repeat(32));
+    assert_ne!(other_table, name);
     let foreign = [
         format!("{table}-other/data/{name}"),
         format!("{folder}/{other_query}"),
+        format!("{folder}/{other_table}"),
         format!("{folder}/part-0.parquet"),
     ];
     for to in foreign {

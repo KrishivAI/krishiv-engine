@@ -18,7 +18,7 @@ use super::super::dynamic::staged::StagedFile;
 use super::super::sink::{check_required, unique_u64};
 use super::super::storage::Registered;
 use super::super::write::{DEFAULT_MAX_OPEN_FILES, DataFileWriter, TaskIds};
-use super::names::Staged;
+use super::names::{Staged, table_id};
 use super::payload::Payload;
 
 /// What every task of a sink writes with.
@@ -57,7 +57,11 @@ impl TaskWriter {
                 TaskIds {
                     partition_id: self.partition,
                     attempt_id: unique_u64(),
-                    write_id: &self.staged.write_id(self.target.query, &self.target.sink),
+                    write_id: &self.staged.write_id(
+                        &table_id(&self.target.metadata),
+                        self.target.query,
+                        &self.target.sink,
+                    ),
                 },
                 DEFAULT_MAX_OPEN_FILES,
                 self.exec.consumer().reservation(),

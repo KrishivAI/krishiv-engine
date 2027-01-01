@@ -596,7 +596,7 @@ pub fn prove_key(
     Err(CheckError::KeyUnproven { hint })
 }
 
-/// Finds the mark table, creates it if there is none, and checks it. Gives its quoted name.
+/// Finds the mark table, creates it if there is none, and checks it.
 ///
 /// The session is outside a transaction, before and after.
 ///
@@ -607,7 +607,7 @@ pub async fn mark_table(
     limits: &Limits,
     target: &Relation,
     given: Option<&str>,
-) -> Result<String, CheckError> {
+) -> Result<Relation, CheckError> {
     session.begin(limits).await?;
     let name = match given {
         None => quoted(&[&target.schema, mark::DEFAULT_TABLE]),
@@ -655,7 +655,7 @@ pub async fn mark_table(
         // Unknown is as good as failed here: the next start looks again.
         CommitError::RolledBack(error) | CommitError::Unknown(error) => error,
     })?;
-    Ok(found.quoted())
+    Ok(found)
 }
 
 /// What is wrong with a mark table, if anything is.

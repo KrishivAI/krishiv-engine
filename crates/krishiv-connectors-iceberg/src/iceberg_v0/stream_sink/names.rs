@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The names of the files that a streaming query stages, and which of them a restart may delete.
 //!
-//! A file's write id is `s<query>-g<generation>-e<epoch>-w<writer>-<sink>`. The epoch in it is a
-//! lower bound of the file's own: a task opens a file before it knows which epoch the rows end in.
+//! A file's write id is `s<query>-g<generation>-e<epoch>-w<writer>-t<table>-<sink>`. The epoch in
+//! it is a lower bound of the file's own: a task opens a file before it knows which epoch the rows
+//! end in. The table is there by its uuid, because two tables may have one `write.data.path`.
 
 use std::collections::BTreeSet;
 
+use iceberg::spec::TableMetadata;
 use krishiv_stream::WriterId;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
@@ -20,10 +22,10 @@ pub(super) struct Staged {
 }
 
 impl Staged {
-    /// The write id for the files of `sink` in `query`.
-    pub(super) fn write_id(&self, query: QueryId, sink: &SinkId) -> String {
+    /// The write id for the files of `sink` in `query` for the table of [`table_id`] `table`.
+    pub(super) fn write_id(&self, table: &str, query: QueryId, sink: &SinkId) -> String {
         format!(
-            "{}{}-e{}-w{}-{}",
+            "{}{}-e{}-w{}-t{table}-{}",
             prefix(query),
             self.generation,
             self.epoch,
@@ -32,8 +34,8 @@ impl Staged {
         )
     }
 
-    /// Reads the name of a data file; `None` when `sink` of `query` did not stage it.
-    pub(super) fn parse(name: &str, query: QueryId, sink: &SinkId) -> Option<Self> {
+    /// Reads the name of a data file; `None` when `sink` of `query` did not stage it for `table`.
+    pub(super) fn parse(name: &str, table: &str, query: QueryId, sink: &SinkId) -> Option<Self> {
         let (name, format) = name.rsplit_once('.')?;
         // The table's `write.format.default` at the time of the write.
         matches!(format, "parquet" | "avro" | "orc").then_some(())?;
@@ -45,15 +47,21 @@ impl Staged {
         let (_, rest) = stem.split_once(&marker)?;
         let (generation, rest) = rest.split_once("-e")?;
         let (epoch, rest) = rest.split_once("-w")?;
-        let (writer, of) = rest.split_once('-')?;
+        let (writer, rest) = rest.split_once('-')?;
+        let (of_table, of) = rest.strip_prefix('t')?.split_once('-')?;
         let hex = writer.len() == 32 && writer.bytes().all(|b| b.is_ascii_hexdigit());
-        (hex && of == sink.as_str()).then_some(())?;
+        (hex && of_table == table && of == sink.as_str()).then_some(())?;
         Some(Self {
             generation: generation.parse().ok()?,
             epoch: epoch.parse().ok()?,
             writer: writer.to_owned(),
         })
     }
+}
+
+/// The table's uuid as the names carry it.
+pub(super) fn table_id(metadata: &TableMetadata) -> String {
+    metadata.uuid().simple().to_string()
 }
 
 fn prefix(query: QueryId) -> String {

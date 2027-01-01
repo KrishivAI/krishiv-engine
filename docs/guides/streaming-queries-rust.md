@@ -148,7 +148,7 @@ so a short trigger makes many small files.
 
 | Option | Values | Meaning |
 |---|---|---|
-| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A restart does not find the mark of its last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. A restart with no files to commit goes on and writes the mark again |
+| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A commit does not find the mark of the query's last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. The query also fails when it has nothing to write again, because rows of earlier batches are missing. Only when `expire_snapshots` may have removed the snapshot with the mark does a new batch go on and write the mark again |
 | `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit: fail, or leave them out |
 
 ## Watch and stop a query

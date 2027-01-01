@@ -286,9 +286,10 @@ impl PostgresSink {
         };
         let destination = Destination {
             target_oid: owner.target_oid,
+            mark_oid: mark_table.oid,
             place,
             target_name: owner.target_name.clone(),
-            mark_table,
+            mark_table: mark_table.quoted(),
         };
         let shared = Arc::new(Shared {
             stage: Arc::new(Stage::new(store, root, id.to_string())),
@@ -366,8 +367,8 @@ impl Shared {
         Ok(self.decode_whole(txn)?.1)
     }
 
-    /// Where the rows of `txn` were to go, and the rows.
-    fn decode_whole(&self, txn: &PreparedTxn) -> Result<(Destination, Staged)> {
+    /// Where the rows of `txn` were to go, unless an older format does not say, and the rows.
+    fn decode_whole(&self, txn: &PreparedTxn) -> Result<(Option<Destination>, Staged)> {
         let TxnPayload::Inline(bytes) = &txn.payload else {
             return Err(internal(format!(
                 "sink {} got a prepared transaction it did not write",
@@ -375,10 +376,14 @@ impl Shared {
             )));
         };
         let read = || {
-            if txn.format_version != stage::FORMAT {
-                return Err(StageError::Version(txn.format_version));
-            }
-            let (destination, rows) = Destination::split(bytes)?;
+            let (destination, rows) = match txn.format_version {
+                stage::OLDEST => (None, &bytes[..]),
+                stage::FORMAT => {
+                    let (destination, rows) = Destination::split(bytes)?;
+                    (Some(destination), rows)
+                }
+                other => return Err(StageError::Version(other)),
+            };
             Ok((destination, Staged::decode(txn.format_version, rows)?))
         };
         read().map_err(|error| self.staged(&error))
@@ -388,11 +393,12 @@ impl Shared {
     /// they are stored already. `through` is the newest group known to be committed.
     ///
     /// The options for a lost mark answer that question too. `skip` does so only above a known group:
-    /// without one, a commit takes a missing mark for its first and writes the rows.
+    /// without one, a commit takes a missing mark for its first and writes the rows. Rows of a format
+    /// that names no destination pass, as they did in the engine that staged them.
     fn check_destination(
         &self,
         epoch: EpochId,
-        staged: &Destination,
+        staged: Option<&Destination>,
         through: Option<EpochId>,
     ) -> Result<()> {
         let answered = match self.options.on_lost_mark {
@@ -400,7 +406,10 @@ impl Shared {
             OnLostMark::Skip => through.is_some(),
             OnLostMark::Commit => true,
         };
-        if answered || Some(epoch) <= through || staged.same_mark(&self.destination) {
+        let Some(staged) = staged.filter(|staged| !staged.same_mark(&self.destination)) else {
+            return Ok(());
+        };
+        if answered || Some(epoch) <= through {
             return Ok(());
         }
         Err(KrishivStreamSinkChanged {
@@ -481,8 +490,10 @@ impl Shared {
         self.clean(key.c.0).await;
         let mut rows = Vec::with_capacity(txns.len());
         for txn in &txns {
-            let staged = self.decode(txn)?;
+            let (destination, staged) = self.decode_whole(txn)?;
             if staged.has_rows() {
+                // Here too: a start commits the groups of a finished checkpoint before it recovers.
+                self.check_destination(txn.epoch, destination.as_ref(), key.committed_through)?;
                 rows.push((txn.epoch.0, staged));
             }
         }
@@ -643,7 +654,11 @@ impl StreamSink for PostgresSink {
             for txn in cleanup.keep {
                 let (destination, staged) = shared.decode_whole(txn)?;
                 if staged.has_rows() {
-                    shared.check_destination(txn.epoch, &destination, cleanup.committed_through)?;
+                    shared.check_destination(
+                        txn.epoch,
+                        destination.as_ref(),
+                        cleanup.committed_through,
+                    )?;
                 }
                 keep.push(staged);
             }

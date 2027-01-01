@@ -5,6 +5,7 @@ use super::super::super::data_file::file_name;
 use super::*;
 
 const QUERY: QueryId = QueryId(0xabc);
+const TABLE: &str = "0192f0c1a2b37c4d8e5f60718293a4b5";
 
 fn staged(generation: u32, epoch: u64) -> Staged {
     Staged {
@@ -19,9 +20,9 @@ fn a_name_reads_back() {
     let sink = SinkId::parse("a-b_1").unwrap();
     let file = staged(3, 12);
     for format in ["parquet", "avro", "orc"] {
-        let name = file_name(4, 99, &file.write_id(QUERY, &sink), 100_001, format);
+        let name = file_name(4, 99, &file.write_id(TABLE, QUERY, &sink), 100_001, format);
         assert_eq!(
-            Staged::parse(&name, QUERY, &sink).as_ref(),
+            Staged::parse(&name, TABLE, QUERY, &sink).as_ref(),
             Some(&file),
             "{name}"
         );
@@ -31,11 +32,19 @@ fn a_name_reads_back() {
 #[test]
 fn names_of_others_are_not_read() {
     let sink = SinkId::parse("a").unwrap();
-    let name = file_name(0, 1, &staged(0, 0).write_id(QUERY, &sink), 1, "parquet");
-    assert!(Staged::parse(&name, QUERY, &sink).is_some());
-    assert_eq!(Staged::parse(&name, QueryId(0xabd), &sink), None);
+    let name = file_name(
+        0,
+        1,
+        &staged(0, 0).write_id(TABLE, QUERY, &sink),
+        1,
+        "parquet",
+    );
+    assert!(Staged::parse(&name, TABLE, QUERY, &sink).is_some());
+    assert_eq!(Staged::parse(&name, TABLE, QueryId(0xabd), &sink), None);
+    let other_table = TABLE.replace('0', "1");
+    assert_eq!(Staged::parse(&name, &other_table, QUERY, &sink), None);
     assert_eq!(
-        Staged::parse(&name, QUERY, &SinkId::parse("a-1").unwrap()),
+        Staged::parse(&name, TABLE, QUERY, &SinkId::parse("a-1").unwrap()),
         None
     );
     for other in [
@@ -45,10 +54,11 @@ fn names_of_others_are_not_read() {
         "",
         &name.replace(".parquet", "-deletes.parquet"),
         &name.replace("-g0", "-gx"),
+        &name.replace(&format!("-t{TABLE}"), ""),
         &name.replace(".parquet", ".puffin"),
         name.trim_end_matches(".parquet"),
     ] {
-        assert_eq!(Staged::parse(other, QUERY, &sink), None, "{other}");
+        assert_eq!(Staged::parse(other, TABLE, QUERY, &sink), None, "{other}");
     }
 }
 

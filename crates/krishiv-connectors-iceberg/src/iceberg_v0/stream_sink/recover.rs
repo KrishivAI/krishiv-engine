@@ -14,7 +14,7 @@ use super::super::data_file::DataLocations;
 use super::super::dynamic::staged::StagedFile;
 use super::super::storage::{Registered, delete_or_warn};
 use super::commit::Committer;
-use super::names::{Staged, Sweep, hex_ids};
+use super::names::{Staged, Sweep, hex_ids, table_id};
 use super::payload::Payload;
 use super::writer::Target;
 
@@ -53,6 +53,8 @@ pub(super) struct OwnFiles<'a> {
     registered: &'a Registered,
     /// The table's location and its data folder.
     roots: Vec<LocatedPath>,
+    /// The table as the names carry it.
+    table: String,
     query: QueryId,
     sink: &'a SinkId,
 }
@@ -77,13 +79,14 @@ impl<'a> OwnFiles<'a> {
         Ok(Self {
             registered,
             roots,
+            table: table_id(metadata),
             query,
             sink,
         })
     }
 
     /// Whether the sink staged the file at `location`: it is in the table's folders and has a
-    /// name that the sink gives.
+    /// name that the sink gives for this table.
     ///
     /// # Errors
     /// A location that cannot be placed.
@@ -92,7 +95,7 @@ impl<'a> OwnFiles<'a> {
         let named = at
             .path
             .filename()
-            .is_some_and(|name| Staged::parse(name, self.query, self.sink).is_some());
+            .is_some_and(|name| Staged::parse(name, &self.table, self.query, self.sink).is_some());
         Ok(named
             && self
                 .roots
@@ -142,11 +145,12 @@ pub(super) async fn sweep(
     };
     let at = target.registered.paths.locate(&folder)?;
     let prefix: &str = at.path.as_ref();
+    let table = table_id(&target.metadata);
     let shown = at.display.trim_end_matches('/');
     for meta in target.registered.io.list(&at.store, &at.path).await? {
         let key: &str = meta.location.as_ref();
         let name = key.rsplit_once('/').map_or(key, |(_, name)| name);
-        let Some(file) = Staged::parse(name, target.query, &target.sink) else {
+        let Some(file) = Staged::parse(name, &table, target.query, &target.sink) else {
             continue;
         };
         let relative = key
