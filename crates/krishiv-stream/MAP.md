@@ -38,7 +38,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
   yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not
   counted. A row is late by its **own** window, before the merge, also beside an open session, in both modes (Spark filters where
-  it restores the sessions); complete mode evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
+  it restores the sessions), but only in a query with a watermark (`watermark` in the spec: without one the view is 0 too,
+  and would drop the sessions that end before 1970); append mode without one is refused; complete mode evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
   `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
   `[group][key][start]` -> header, end, partial row; `session_expiry_index` holds `[group][end][key][start]` -> the size class of the
   session's value, so that a barrier reserves the memory of the closing sessions before it reads them; the entry is

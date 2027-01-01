@@ -3,8 +3,9 @@
 //!
 //! A row arrives with its own window, `[t, t + gap)`, in the session column of the grouping keys. A row without a
 //! window, or with an empty one (a NULL time, a NULL gap, a gap of zero or less), belongs to no session and is dropped
-//! without being counted. A row is late when its **own** window ends at or before the late-event watermark, in both
-//! modes, also when a session it would have joined is still in the state: Spark filters before it reads the state.
+//! without being counted. In a query with a watermark a row is late when its **own** window ends at or before the
+//! late-event watermark, in both modes, also when a session it would have joined is still in the state: Spark filters
+//! before it reads the state. In a query without one, which only complete mode allows, no row is late.
 //!
 //! The rows of a batch are aggregated by key and window, then merged with the sessions of the key that they overlap or
 //! touch, in the order of the starts. The merged session replaces its parts. A batch is taken in slices of whole keys when
@@ -100,6 +101,9 @@ pub struct SessionAggregateSpec {
     pub session: usize,
     /// What a barrier emits.
     pub output: SessionOutput,
+    /// Whether the event time of the session has a watermark; append mode needs one. Without it no row is late. The
+    /// epoch's [`WatermarkView`] cannot say so: it is 0 then, as it is before the first event of a query that has one.
+    pub watermark: bool,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
     /// The snapshots of the checkpoint the query starts from; empty for a new query.
@@ -258,9 +262,9 @@ impl SessionAggregate {
     /// Checks `spec` and makes the operator.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when the spec contradicts itself, has no grouping key besides the session (the planner refuses
-    /// such a query first) or a key type without a state key; `KRISHIV_UNSUPPORTED_FEATURE` for a collated key and for
-    /// a map with unsorted keys.
+    /// `INTERNAL_ERROR` when the spec contradicts itself, has no grouping key besides the session or asks for append
+    /// mode without a watermark (the planner refuses both queries first), or has a key type without a state key;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a collated key and for a map with unsorted keys.
     pub fn new(spec: SessionAggregateSpec) -> Result<Self> {
         let keys = &spec.aggregate.group_by;
         if spec.key_types.len() != keys.len() || spec.session >= keys.len() {
@@ -274,6 +278,11 @@ impl SessionAggregate {
         if keys.len() < 2 {
             return Err(internal(
                 "a session aggregate has no key besides its session",
+            ));
+        }
+        if spec.output == SessionOutput::Append && !spec.watermark {
+            return Err(internal(
+                "a session aggregate in append mode has no watermark",
             ));
         }
         let keyed = KeyedAggregate::new(spec.aggregate.clone())?;
@@ -375,14 +384,15 @@ impl SessionAggregate {
     fn sort_out(&self, rows: &RecordBatch, watermark: WatermarkView) -> Result<Sorted> {
         let ordinal = self.spec.aggregate.group_by[self.spec.session];
         let bounds = read_bounds(rows.column(ordinal))?;
-        // In both modes: Spark filters where it restores the sessions, before the mode matters.
-        let late_us = watermark.for_late_events_us;
+        // In both modes: Spark filters where it restores the sessions, before the mode matters. Without a watermark it
+        // has no filter, and the view's 0 would drop the sessions that end before 1970.
+        let late_us = (self.spec.watermark).then_some(watermark.for_late_events_us);
         let valid = |row: usize| {
             let bounds: Option<Bounds> = bounds.get(row).copied().flatten();
             bounds.filter(|bounds| bounds.end > bounds.start)
         };
         let late = BooleanBuffer::collect_bool(bounds.len(), |row| {
-            valid(row).is_some_and(|bounds| bounds.end <= late_us)
+            valid(row).is_some_and(|bounds| late_us.is_some_and(|late_us| bounds.end <= late_us))
         });
         let windows: Vec<Bounds> = (0..bounds.len())
             .filter(|&row| !late.value(row))

@@ -7,13 +7,15 @@ const GOLDEN: &str =
     include_str!("../../../../../tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json");
 
 /// The runs that are replayed.
-const RUNS: [&str; 10] = [
+const RUNS: [&str; 12] = [
     "null_time_session_complete",
     "session_append",
     "session_append_dynamic_gap_expr",
     "session_append_gap_column",
     "session_append_noDataBatches_disabled",
     "session_complete",
+    "session_complete_before_1970",
+    "session_complete_before_1970_watermark",
     "session_complete_gap_column",
     "session_complete_late",
     "session_complete_negative_gap_literal",
@@ -75,10 +77,11 @@ fn input<'a>(name: &str, step: &'a Value) -> Vec<Row<'a>> {
         .collect()
 }
 
-/// The watermark of a batch in seconds; the fixture's are all in the first minute of 1970.
+/// The watermark of a batch in seconds; the fixture's are all in the first minute of 1970. Without one it is 0, which is
+/// what the engine gives the operator then.
 fn watermark(progress: &Value) -> i64 {
     let Some(text) = progress["watermark"].as_str() else {
-        return NEVER;
+        return 0;
     };
     let seconds = text
         .strip_prefix("1970-01-01T00:00:")
@@ -117,8 +120,14 @@ async fn replay(name: &str, case: &Value, checkpoint_every: u64) {
         }
         normal(rows)
     };
-    let mut run = Run::new(spec(&backend(), output)).await;
-    let mut late_at = NEVER;
+    let mut spec = spec(&backend(), output);
+    spec.watermark = (list(case, "steps").iter())
+        .filter_map(|step| step["batches"].as_array())
+        .flatten()
+        .any(|batch| batch["progress"]["watermark"].is_string());
+    let mut run = Run::new(spec).await;
+    // A watermark starts at 0, and the first batch has late rows too.
+    let mut late_at = 0;
     let mut replayed = 0;
     for step in list(case, "steps") {
         if step["input"].is_null() {

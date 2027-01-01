@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The session window operator over epochs, watermarks, barriers, restores and a full pool.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use arrow_array::{Array, Int32Array, StringArray, StructArray};
 use arrow_buffer::NullBuffer;
 use arrow_schema::{Field, Schema};
 use futures::StreamExt as _;
+use futures::stream::BoxStream;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput, MomentRules};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::MemoryBackend;
+use krishiv_memory::MemoryPool;
+use krishiv_state::{MemoryBackend, StateHandle};
 use krishiv_types::stream::{EpochContext, QueryId, TaskId};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
@@ -96,6 +100,7 @@ fn spec_of(
         key_types,
         session: 1,
         output,
+        watermark: true,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         restore: Vec::new(),
     }
@@ -1171,9 +1176,76 @@ async fn a_prefetch_keeps_only_the_keys_that_fit_its_budget() {
     assert_eq!(run.bounds().await, vec![(1, 7); SCANS]);
 }
 
-/// Small sessions, then large ones: what a step reads was held before, by the sizes in the index.
+/// The sessions' handle, which checks at every read that the pool holds the bytes the read returns.
+struct Guarded {
+    inner: Box<dyn StateHandle>,
+    pool: Arc<dyn MemoryPool>,
+    /// What the pool held before the step.
+    before: usize,
+    /// The bytes read.
+    read: Arc<AtomicUsize>,
+}
+
+impl StateHandle for Guarded {
+    fn multi_get<'a>(
+        &'a self,
+        keys: &'a [KeyRef<'a>],
+        at: EpochId,
+    ) -> BoxFuture<'a, Result<Vec<Option<Bytes>>>> {
+        let held = self.pool.reserved() - self.before;
+        let (values, total) = (self.inner.multi_get(keys, at), Arc::clone(&self.read));
+        Box::pin(async move {
+            let values = values.await?;
+            let keys: usize = keys.iter().map(|key| key.0.len()).sum();
+            let read = keys + values.iter().flatten().map(Bytes::len).sum::<usize>();
+            assert!(read <= held, "read {read} bytes and held {held}");
+            total.fetch_add(read, Ordering::SeqCst);
+            Ok(values)
+        })
+    }
+
+    fn scan_range<'a>(
+        &'a self,
+        from: KeyRef<'a>,
+        to: KeyRef<'a>,
+        at: EpochId,
+    ) -> BoxStream<'a, Result<(Bytes, Bytes)>> {
+        self.inner.scan_range(from, to, at)
+    }
+
+    fn put(&mut self, key: Bytes, value: Bytes) {
+        self.inner.put(key, value);
+    }
+
+    fn delete(&mut self, key: Bytes) {
+        self.inner.delete(key);
+    }
+
+    fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>) {
+        self.inner.delete_range(from, to);
+    }
+
+    fn buffered_bytes(&self) -> usize {
+        self.inner.buffered_bytes()
+    }
+
+    fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
+        self.inner.flush()
+    }
+
+    fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
+        self.inner.commit_epoch(epoch)
+    }
+
+    fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {
+        self.inner.release(through)
+    }
+}
+
+/// Small sessions, then large ones, all committed: the pool holds what a step reads when the state is asked for it, by
+/// the sizes in the index, and a step the pool refuses reads nothing.
 #[tokio::test]
-async fn a_barrier_holds_the_memory_of_the_sessions_it_reads() {
+async fn a_barrier_holds_the_memory_of_the_sessions_before_it_reads_them() {
     const LARGE: usize = 65_000;
     for (small, limit) in [
         (600, None),
@@ -1183,40 +1255,91 @@ async fn a_barrier_holds_the_memory_of_the_sessions_it_reads() {
         (0, Some(32 << 10)),
     ] {
         let at = format!("{small} small, {limit:?}");
-        let mut run = Run::with(spec(&backend(), Append), limit, 0..KEY_GROUPS).await;
-        run.begin(NEVER, 10_000).await;
-        let op = &run.op;
-        let task = task_of(&mut run.local).expect("the task");
+        let op = SessionAggregate::new(spec(&backend(), Append)).expect("an operator");
+        let ctx = context(limit, 0..KEY_GROUPS);
+        let mut local = op.local_state(&ctx).await.expect("a task");
+        let task = task_of(&mut local).expect("the task");
+        let namespace = StateNamespace {
+            query: ctx.query,
+            operator: op.spec.operator,
+            name: op.names[0].as_str().into(),
+        };
+        let inner = MemoryBackend::new();
+        let inner = inner.open(&namespace, 0, 0..KEY_GROUPS, &[]).await;
+        let pool = Arc::clone(ctx.exec.query().pool());
+        let read = Arc::new(AtomicUsize::new(0));
+        task.sessions.handle = Box::new(Guarded {
+            inner: inner.expect("a state handle"),
+            before: pool.reserved(),
+            pool,
+            read: Arc::clone(&read),
+        });
         for n in 0..small + 200 {
             let start = i64::try_from(n).expect("a time") * 10;
             let bounds = seconds(start, start + 5);
             let mut value = value_header(bounds.end);
             value.resize(if n < small { 30 } else { LARGE }, 0);
             let index = (index_key(&[0, 0, 7], bounds), index_value(value.len()));
-            task.index.overlay.put(index.0, index.1);
+            task.index.handle.put(index.0, index.1);
             let key = session_key(&[0, 0, 7], bounds.start);
-            task.sessions.overlay.put(key, value.into());
+            task.sessions.handle.put(key, value.into());
         }
+        for table in [&mut task.sessions, &mut task.index] {
+            let committed = table.handle.commit_epoch(EpochId(1)).await;
+            committed.expect("a commit");
+        }
+        task.watermark.for_eviction_us = 10_000 * SECOND;
         task.emission = Some(op.emission(task).expect("an emission"));
         let wave = read_wave(&mut task.index, task.emission.as_ref()).await;
         let wave = wave.expect("index entries");
         let closed = read_closed(task, &wave).await.expect("an answer");
         let held = task.scratch.memory.size();
+        let read = read.load(Ordering::SeqCst);
         let Some(closed) = closed else {
             // Not even one fits.
             assert!(limit.is_some_and(|limit| limit < LARGE), "{at}");
             assert!(task.scratch.refused >= LARGE, "{at}");
-            assert_eq!(held, 0, "{at}");
+            assert_eq!((held, read), (0, 0), "{at}");
             continue;
         };
-        let read: usize = closed.iter().map(|(k, v)| k.len() + v.len()).sum();
-        assert!(!closed.is_empty() && read <= held, "{at}: {read}, {held}");
+        let given: usize = closed.iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(!closed.is_empty() && given == read, "{at}: {given}, {read}");
         assert!(held <= limit.unwrap_or(STEP_BYTES), "{at}: {held}");
         assert!(closed.len() < small + 200, "{at}");
         if limit.is_none() {
             assert!(closed.len() > small, "{at}: {}", closed.len());
         }
     }
+}
+
+/// Without a watermark the operator's view is 0, as it is before the first event of a query that has one.
+#[tokio::test]
+async fn only_a_query_with_a_watermark_has_late_rows() {
+    let input = [row("a", -20, 5, 1), row("b", -5, 5, 2), row("c", -4, 5, 4)];
+    for (watermark, late, expected) in [
+        (
+            false,
+            0,
+            vec![
+                session("a", -20, -15, 1, 1),
+                session("b", -5, 0, 1, 2),
+                session("c", -4, 1, 1, 4),
+            ],
+        ),
+        (true, 2, vec![session("c", -4, 1, 1, 4)]),
+    ] {
+        let mut spec = spec(&backend(), Complete);
+        spec.watermark = watermark;
+        let mut run = Run::new(spec).await;
+        let found = run.epoch((0, 0), &input, BarrierKind::EpochOnly).await;
+        assert_eq!(found, normal(expected), "{watermark}");
+        let found: u64 = run.late().iter().map(|late| late.rows).sum();
+        assert_eq!(found, late, "{watermark}");
+    }
+    // Append mode could never emit.
+    let mut spec = spec(&backend(), Append);
+    spec.watermark = false;
+    assert!(SessionAggregate::new(spec).is_err());
 }
 
 #[tokio::test]
