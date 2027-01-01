@@ -271,10 +271,10 @@ impl Shared {
         .map_err(|e| client_error("look at a message of a stream", &e))?;
         if time == NO_MESSAGE {
             // Retention only moves the start of a stream forward, and the offset `end` held a chunk of the broker. A
-            // stream that begins earlier, or has a message there, is another one, or a replica that has dropped less,
-            // which gets time. Otherwise the stream can be the same one, but it has nothing left before `end`: messages
+            // stream that begins earlier, or delivers a message from there or before (even one that it has dropped by the
+            // time of its statistics), is another one, or a replica that has dropped less, which gets time. Otherwise the stream can be the same one, but it has nothing left before `end`: messages
             // that a read got from there are from another one, or cannot be told apart.
-            let taken = chunk.is_some_and(|c| c.first == end);
+            let taken = chunk.is_some_and(|c| c.first <= end);
             return Ok((stats.first >= end && !taken).then_some(Recorded::Removed));
         }
         // A chunk that begins after `last`, or a stream that begins after it with no message left: the broker has

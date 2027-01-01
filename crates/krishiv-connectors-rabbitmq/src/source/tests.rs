@@ -755,6 +755,17 @@ async fn a_start_of_a_stream_with_only_chunks_of_the_broker_does_not_wait() {
         .await
         .unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+    // One that drops its first message only after it has delivered it for the check.
+    fake.delete("orders");
+    add(&fake, "orders", 5, &["a"]);
+    add(&fake, "orders", 5, &["b"]);
+    fake.before(Kind::Stats, |_| {});
+    fake.before(Kind::Stats, |state| state.trim("orders", 1));
+    let error = latest
+        .latest_offset(&start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
 }
 
 #[tokio::test]

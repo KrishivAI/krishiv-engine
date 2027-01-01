@@ -91,6 +91,8 @@ pub(crate) struct State {
     cuts: u64,
     /// What happens once requests are answered, in this order: each waits for one request of its kind.
     after: VecDeque<(Kind, Then)>,
+    /// Run before the next request of their kind is answered.
+    before: VecDeque<(Kind, Then)>,
 }
 
 type Then = Box<dyn FnOnce(&mut State) + Send>;
@@ -287,6 +289,11 @@ impl Fake {
     /// Runs `then` once the next request of this kind is answered, after everything that was set up before.
     pub(crate) fn after(&self, kind: Kind, then: impl FnOnce(&mut State) + Send + 'static) {
         self.state().after.push_back((kind, Box::new(then)));
+    }
+
+    /// Runs `then` before the next request of this kind is answered: what was sent before it is already out.
+    pub(crate) fn before(&self, kind: Kind, then: impl FnOnce(&mut State) + Send + 'static) {
+        self.state().before.push_back((kind, Box::new(then)));
     }
 
     /// Once the next request of this kind is answered, the stream is another one with these messages.
@@ -767,6 +774,16 @@ impl StreamSession {
         }
         let login = matches!(request, Request::SaslAuthenticate { .. });
         let close = matches!(request, Request::Close { .. });
+        let mut state = lock(&self.state);
+        if state
+            .before
+            .front()
+            .is_some_and(|(of, _)| Some(*of) == kind)
+            && let Some((_, then)) = state.before.pop_front()
+        {
+            then(&mut state);
+        }
+        drop(state);
         let (code, answer) = self.answer(request);
         let mut state = lock(&self.state);
         if state.after.front().is_some_and(|(of, _)| Some(*of) == kind)
