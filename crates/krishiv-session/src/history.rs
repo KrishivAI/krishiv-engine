@@ -160,6 +160,15 @@ impl QueryOptions {
         self
     }
 
+    /// The same options without the operation id, for the queries a request runs beside its own
+    /// statement (a pivot's values query, the first of two compared plans): the id names one
+    /// statement only.
+    #[doc(hidden)]
+    pub fn without_operation_id(mut self) -> Self {
+        self.operation_id = None;
+        self
+    }
+
     /// Limits each query the statement runs to `limit` from the start of
     /// its execution (a SQL script is one query: the limit counts from its start) (`KRISHIV_QUERY_TIMEOUT` past it). With
     /// `krishiv.query.maxExecutionTime` also set, the shorter applies: a
