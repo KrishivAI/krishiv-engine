@@ -341,7 +341,8 @@ impl<B: FnMut(&PhysNode) -> Result<ChangeBinding>> Cut<'_, B> {
         let ChangeBinding { id, source, range } = (self.bind)(node)?;
         let source = StreamDeltaScan::new(id, source, range.from, range.to);
         let rows = Rows::constant(constant, source.schema().fields().len());
-        self.source(id, Arc::new(source), stage_name(node), rows)
+        let source: Arc<dyn StreamSource> = Arc::new(source);
+        self.source(id, &source, stage_name(node), rows)
     }
 
     fn scan(&mut self, node: &PhysNode, plan: &StreamDeltaScanPlan) -> Result<Branches> {
@@ -353,21 +354,22 @@ impl<B: FnMut(&PhysNode) -> Result<ChangeBinding>> Cut<'_, B> {
         };
         let source = delta_scan(&plan, id, source)?;
         let rows = Rows::scan(&plan.scan, &source.schema())?;
-        self.source(id, Arc::new(source), "StreamDeltaScan", rows)
+        let source: Arc<dyn StreamSource> = Arc::new(source);
+        self.source(id, &source, "StreamDeltaScan", rows)
     }
 
     /// The fragment that reads `source`, whose rows are `rows`.
     fn source(
         &mut self,
         id: SourceId,
-        source: Arc<dyn StreamSource>,
+        source: &Arc<dyn StreamSource>,
         name: &'static str,
         rows: Rows,
     ) -> Result<Branches> {
         // A task needs a stage, and a scan may have none above it.
         let all = (0..source.schema().fields().len()).collect();
         let select = Select::new(&source.schema(), all)?;
-        self.sources.push(Arc::clone(&source));
+        self.sources.push(Arc::clone(source));
         let open = Open {
             input: LocalInput::Source(id),
             schema: source.schema(),

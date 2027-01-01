@@ -533,7 +533,7 @@ async fn a_late_retraction_follows_the_policy() {
     })
     .await;
     run.step(&[(0, &[(A, ONE, -1)]), (1, &[(A, TWO, 1)])]).await;
-    assert_eq!(dropped(run.op.take_late(&mut run.local)), 1);
+    assert_eq!(dropped(&run.op.take_late(&mut run.local)), 1);
     run.step(&[(0, &[(A, ONE, 1)])]).await;
     assert_eq!(run.sink, sink(&[(&[A, ONE, A, TWO], 1)]));
 }

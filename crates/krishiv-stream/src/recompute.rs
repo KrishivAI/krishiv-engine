@@ -215,7 +215,7 @@ impl RecomputeTask {
         for ((norm_key, key), value) in wanted.iter().zip(&found) {
             if let Some(value) = value {
                 let row = self.out.body(key, value)?;
-                state.load_out(norm_key.to_vec(), row.to_vec());
+                state.load_out((*norm_key).clone(), row.to_vec());
             }
         }
         Ok(None)

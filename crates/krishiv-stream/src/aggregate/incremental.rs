@@ -137,6 +137,9 @@ struct IncAggregateTask {
 /// The change of one row, per call: `None` for a row the call skips.
 type Values = Vec<Option<i128>>;
 
+/// The argument values of a changed row, and its weight.
+type NetChange<'a> = (&'a [Option<i128>], i64);
+
 /// A net change: weight per distinct argument values. Wide, since the changes of one epoch may leave 64 bits on the
 /// way to a net change that fits.
 type Changes = BTreeMap<Values, i128>;
@@ -520,7 +523,7 @@ impl StreamIncAggregate {
     }
 
     /// The changes that are left of `changes`.
-    fn net<'a>(&self, changes: &'a Changes) -> Result<Vec<(&'a [Option<i128>], i64)>> {
+    fn net<'a>(&self, changes: &'a Changes) -> Result<Vec<NetChange<'a>>> {
         changes
             .iter()
             .filter(|(_, weight)| **weight != 0)

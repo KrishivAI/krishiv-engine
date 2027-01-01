@@ -60,7 +60,10 @@ struct DamagedHandle {
 
 impl DamagedHandle {
     fn value(damage: Option<Damage>, value: Bytes) -> Bytes {
-        damage.map_or(value.clone(), |damage| damage.of(&value))
+        match damage {
+            Some(damage) => damage.of(&value),
+            None => value,
+        }
     }
 }
 

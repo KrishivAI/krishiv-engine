@@ -696,7 +696,7 @@ impl StreamDeltaJoin {
     /// The rows of `joined`, which passed the residual condition already.
     pub(crate) fn rows(&self, joined: Joined) -> Result<Option<Batch>> {
         self.whole(joined)?
-            .map(|(data, weights)| Ok(Batch::with_weights(data, Weights::Column(weights))?))
+            .map(|(data, weights)| Batch::with_weights(data, Weights::Column(weights)))
             .transpose()
     }
 

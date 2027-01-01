@@ -388,7 +388,7 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 pub(crate) mod damage;
 /// The weight of the retractions `late` counts.
 #[cfg(test)]
-pub(crate) fn dropped(late: Vec<LateRows>) -> u64 {
+pub(crate) fn dropped(late: &[LateRows]) -> u64 {
     late.iter().map(|late| late.rows).sum()
 }
 

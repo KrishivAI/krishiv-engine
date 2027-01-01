@@ -215,7 +215,7 @@ async fn a_late_retraction_follows_the_policy() {
         .await
         .expect("dropped");
     assert_eq!(out, Vec::<i64>::new());
-    assert_eq!(dropped(run.op.take_late(&mut run.local)), 1);
+    assert_eq!(dropped(&run.op.take_late(&mut run.local)), 1);
 }
 
 #[tokio::test]

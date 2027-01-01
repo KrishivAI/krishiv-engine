@@ -193,10 +193,12 @@ pub async fn run_refresh(
             Box::pin(run_generation(
                 run,
                 &tables,
-                &log,
-                &metadata,
-                &started,
-                &assignment,
+                Generation {
+                    log: &log,
+                    metadata: &metadata,
+                    started: &started,
+                    assignment: &assignment,
+                },
                 env,
                 on_started,
             ))
@@ -356,6 +358,15 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
     }
 }
 
+/// The generation a run took, and what it starts from.
+#[derive(Clone, Copy)]
+struct Generation<'a> {
+    log: &'a CheckpointLog,
+    metadata: &'a CheckpointMetadata,
+    started: &'a Started,
+    assignment: &'a StateAssignment,
+}
+
 /// Everything after the generation is taken.
 #[expect(
     clippy::too_many_lines,
@@ -364,13 +375,16 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
 async fn run_generation(
     run: RefreshRun,
     tables: &[bool],
-    log: &CheckpointLog,
-    metadata: &CheckpointMetadata,
-    started: &Started,
-    assignment: &StateAssignment,
+    generation: Generation<'_>,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<Option<RefreshEnd>> {
+    let Generation {
+        log,
+        metadata,
+        started,
+        assignment,
+    } = generation;
     // The epochs since the older checkpoint may already be in the table, under numbers a run from it would use again.
     if let Some(FallBack { skipped, .. }) = &started.fall_back {
         return Err(damaged_checkpoint(skipped));

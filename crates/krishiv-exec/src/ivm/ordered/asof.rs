@@ -175,7 +175,6 @@ impl AsOf {
     }
 
     /// The weights of a left and a right state key, zero for one that is not stored.
-    #[must_use]
     pub fn weights(&self) -> [impl Fn(&[u8]) -> i64 + '_; 2] {
         [&self.left, &self.right].map(|side| |state_key: &[u8]| side.set.weight(state_key))
     }
