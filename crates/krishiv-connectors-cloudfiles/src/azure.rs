@@ -347,6 +347,7 @@ mod tests {
         let queue = queue_at(&fake, named("events", None), 3);
         assert_eq!(queue.receive(70).await.unwrap().len(), 70);
         assert_eq!(fake.requests().len(), 3);
+        drop(queue);
         let queue = queue_at(&fake, named("events", None), 1);
         assert_eq!(queue.receive(1000).await.unwrap().len(), 10);
     }

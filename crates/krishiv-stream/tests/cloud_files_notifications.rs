@@ -582,8 +582,9 @@ fn a_cut_counts_all_messages_that_stay() -> TestResult {
     Ok(())
 }
 
-/// A file can wait for many cuts while messages about it keep coming. Only 10,000 of them are kept,
-/// the newest; the others come back, and are removed once the file is in the log.
+/// A file can wait for many cuts, behind older files that fill them, while messages about it keep
+/// coming. The messages kept name at most 10,000 files, and the newest are kept; the others come
+/// back, and are removed once the file is in the log.
 #[test]
 fn messages_about_a_file_that_keeps_waiting_do_not_pile_up() -> TestResult {
     let query = Query::default();
@@ -594,28 +595,33 @@ fn messages_about_a_file_that_keeps_waiting_do_not_pile_up() -> TestResult {
             // Named twice, it still counts once.
             query.queue.created(&["data/waits", "data/waits"]);
         }
-        let key = format!("data/older-{older}");
-        query.bucket.put(&key, older);
-        query.queue.created(&[&key]);
-        running.cut_at_most(&ReadLimit::MaxBytes(15))?;
+        let keys: Vec<String> = (0..12).map(|n| format!("data/{older}-{n}")).collect();
+        for key in &keys {
+            query.bucket.put(key, older);
+        }
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        query.queue.created(&keys);
+        running.cut_at_most(&ReadLimit::MaxFiles(12))?;
         assert_eq!(query.queue.acknowledged().len(), usize::try_from(older)?);
     }
+    // The last message about 12 older files was kept with 9,988 about the one that waits.
     assert_eq!(running.counts().received, 12_003);
-    assert_eq!(running.counts().unacknowledged, 2_000);
+    assert_eq!(running.counts().unacknowledged, 2_012);
 
     running.cut()?;
     let acknowledged = query.queue.acknowledged();
-    assert_eq!(acknowledged.len(), 10_003);
+    assert_eq!(acknowledged.len(), 9_991);
     assert!(!acknowledged.contains(&"r1".to_owned()));
     assert!(acknowledged.contains(&"r12002".to_owned()));
     query.queue.end_visibility_timeout();
     running.cut()?;
     assert_eq!(query.queue.acknowledged().len(), 12_003);
-    let loaded = running.loaded().concat();
+    let loaded = running.loaded();
     assert_eq!(
-        loaded,
-        ["data/older-1", "data/older-2", "data/older-3", "data/waits"]
+        loaded.iter().map(Vec::len).collect::<Vec<_>>(),
+        [12, 12, 12, 1]
     );
+    assert_eq!(loaded[3], ["data/waits"]);
     Ok(())
 }
 
