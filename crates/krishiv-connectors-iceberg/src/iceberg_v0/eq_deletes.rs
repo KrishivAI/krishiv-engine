@@ -41,14 +41,14 @@ use foldhash::fast::FixedState;
 use futures::{StreamExt, TryStreamExt};
 use hashbrown::HashTable;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::{
-    ByteRange, ColumnPath, FieldMapping, FileFormat as _, FileRef, FormatOptions, IoContext,
-    MetadataCols, ScanOptions, ScanRequest, ScanStream, WithoutFieldIds,
+    ByteRange, ColumnPath, FieldMapping, FileRef, IoContext, MetadataCols, ScanOptions,
+    ScanRequest, ScanStream, WithoutFieldIds,
 };
 use krishiv_memory::{ConsumerHandle, Reservation};
 
-use crate::plan::{DeleteFileEntry, FileFormatKind, SchemaField};
+use super::read_format;
+use crate::plan::{DeleteFileEntry, SchemaField};
 
 /// The per-file constant column holding the data file's index in the scan.
 pub(super) const FILE_ORDINAL: &str = "_krishiv_iceberg_file";
@@ -280,12 +280,7 @@ async fn read_keys(
     d: &DeleteFileEntry,
 ) -> Result<KeySet, KrishivError> {
     let f = &d.entry.file;
-    if f.format != FileFormatKind::Parquet {
-        return Err(unsupported(format!(
-            "reading Iceberg {:?} equality delete files ({})",
-            f.format, f.path
-        )));
-    }
+    let format = read_format::format_of(f, "equality delete files")?;
     let columns = key_paths(fields, d)?;
     let mut file = locate(&f.path)?;
     file.size = f.size;
@@ -295,11 +290,11 @@ async fn read_keys(
     let mut charge = mem.reservation();
     let mut stream = ScanStream::open(
         io,
-        &ParquetFormat,
+        format.as_ref(),
         file.clone(),
         ByteRange::whole(file.size),
         &req,
-        &FormatOptions::defaults(ParquetFormat.options()),
+        &read_format::read_options(),
         mem.reservation(),
         ScanOptions::default(),
     )

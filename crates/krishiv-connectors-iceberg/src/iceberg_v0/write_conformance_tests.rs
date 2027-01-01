@@ -18,14 +18,16 @@
 //! Pending (no Krishiv write path on main yet): Iceberg MERGE, position deletes, deletion vectors and equality
 //! deletes written by Krishiv (PR-36b units 2-4); Delta MERGE, deletion vectors and CDF (PR-37, #782).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use krishiv_exec::planner::TableProvider as _;
+use krishiv_exec::planner::{RowLevelOperation, TableProvider as _};
 use krishiv_exec::testing::Batches;
 use krishiv_types::batch::Batch;
 use serde_json::{Value, json};
 
+use super::mor_tests::{Mor, delete_entries};
 use super::provider_tests::{env_in, provider_session};
 use super::sink_tests::{Catalog, PerDriver, input_schema, provider, range, request, rows, run};
 use super::table::IcebergTable;
@@ -39,13 +41,24 @@ fn out_dir() -> PathBuf {
     )
 }
 
-/// Table name, format version, identity-partitioned by `x`.
-const TABLES: [(&str, u8, bool); 4] = [
+/// Table name (with `avro` or `orc`: `write.format.default` is that), format version, identity-partitioned by `x`.
+const TABLES: [(&str, u8, bool); 10] = [
     ("unpart", 2, false),
     ("part", 2, true),
     ("v3", 3, false),
     ("v3part", 3, true),
+    ("avro", 2, false),
+    ("avropart", 2, true),
+    ("v3avro", 3, false),
+    ("orc", 2, false),
+    ("orcpart", 2, true),
+    ("v3orc", 3, false),
 ];
+
+/// The `write.format.default` of the table `name`, when it is not Parquet.
+fn format_of(name: &str) -> Option<&'static str> {
+    ["avro", "orc"].into_iter().find(|f| name.contains(f))
+}
 
 fn create(
     env: &super::provider_tests::Env,
@@ -62,6 +75,12 @@ fn create(
     };
     let builder = iceberg::TableCreation::builder()
         .name(name.to_owned())
+        .properties(
+            format_of(name)
+                .map(|f| ("write.format.default".to_owned(), f.to_owned()))
+                .into_iter()
+                .collect::<HashMap<_, _>>(),
+        )
         .format_version(format);
     let creation = if partitioned {
         let spec = PartitionSpec::builder(schema.clone())
@@ -166,6 +185,19 @@ fn krishiv_writes_the_warehouse() {
         let input = Batches::new(input_schema(), vec![Batch::new(range(100, 130))]);
         run(&env, sink, input, None).0.unwrap();
 
+        // Position delete files of the table's format, one per data file with a deleted row.
+        let deleted = if let (Some(format), 2) = (format_of(name), version) {
+            let m = Mor::open(&env, &catalog, RowLevelOperation::Delete)
+                .delete("id IN (3, 4, 104)")
+                .unwrap();
+            let files = delete_entries(&env, &m);
+            let suffix = format!("-deletes.{format}");
+            assert!(files.iter().all(|d| d.name.ends_with(&suffix)));
+            files.iter().map(|d| d.records).sum::<u64>()
+        } else {
+            0
+        };
+
         // The final metadata as the Hadoop catalog names it.
         let meta_dir = wh.join("db").join(name).join("metadata");
         std::fs::copy(
@@ -180,6 +212,7 @@ fn krishiv_writes_the_warehouse() {
             json!({
                 "format_version": version,
                 "partitioned": partitioned,
+                "deleted": deleted,
                 "rows": krishiv_rows(&env, &catalog.location(), name, &VersionSpec::Current),
                 "snapshots": snapshot_json(&m),
                 "next_row_id": m.next_row_id(),
@@ -296,7 +329,7 @@ fn krishiv_agrees_with_spark_readback() {
             .map(|f| f["record_count"].as_i64().unwrap())
             .sum();
         assert_eq!(
-            usize::try_from(records).unwrap(),
+            usize::try_from(records - k["deleted"].as_i64().unwrap()).unwrap(),
             k["rows"].as_array().unwrap().len(),
             "{name}: files"
         );

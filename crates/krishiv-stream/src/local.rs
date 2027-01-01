@@ -6,7 +6,8 @@
 //!
 //! A task reads one source, of which a query may have several, or the rows other tasks send it over
 //! a hash exchange. The state a task acks goes into the manifest; an ack with watermarks or a staged
-//! sink transaction is refused, since this writer would leave them out.
+//! sink transaction is refused, since this writer would leave them out. A batch-scoped sink may stage
+//! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -109,6 +110,8 @@ pub struct ManifestFacts {
     pub next_operator_id: u32,
     /// The operators that keep state, by id.
     pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The next state slot of the checkpoint.
+    pub next_state_slot: u32,
     /// The plan features a reader needs.
     pub plan_features: BTreeSet<String>,
 }
@@ -826,10 +829,16 @@ impl LocalWriter {
 /// `foreachBatch` (R14): a function that fails leaves no manifest, so a restart replays the
 /// epoch's record and calls it again with the same batch id and rows.
 impl BatchSinkHook for LocalWriter {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        mut txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
+            // `check_ack` refuses what another sink staged.
+            txns.retain(|t| t.sink_id == self.sink_id);
             let committed_through = lock(&self.state).committed_through;
-            self.commit_sink(epoch, committed_through, Vec::new())
+            self.commit_sink(epoch, committed_through, txns)
                 .await
                 .map(drop)
         })
@@ -841,11 +850,16 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose. The transactions of `committed`, the batch-scoped
+/// sink, are committed by then ([`BatchSinkHook::call`]).
+fn check_ack(ack: &BarrierAck, committed: Option<&SinkId>) -> Result<(), KrishivError> {
     let lost = if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if ack
+        .prepared
+        .iter()
+        .any(|t| t.payload != TxnPayload::None && committed != Some(&t.sink_id))
+    {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -863,9 +877,10 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, committed)?;
             for snapshot in &ack.state {
                 let operator = snapshot.namespace.operator;
                 if !self.facts.operators.contains_key(&operator) {
@@ -922,6 +937,7 @@ impl CheckpointWriter for LocalWriter {
             )]),
             operators: self.facts.operators.clone(),
             next_operator_id: self.facts.next_operator_id,
+            next_state_slot: self.facts.next_state_slot,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
             source_identities: closed.identities,

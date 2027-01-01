@@ -13,7 +13,7 @@ Paths are relative to this crate.
 - `src/config/registry/memory.rs` the `krishiv.memory.*` entries and the session memory limit
 - `src/config/registry/observability.rs` the query history, event log, system table, metrics and web UI entries
 - `src/config/registry/query.rs` the query limit, table cache, checkpoint, network and agent entries
-- `src/config/registry/files.rs` the file source and sink entries: split sizes, bucketing, commit protocol, overwrite mode and Avro
+- `src/config/registry/files.rs` the file source and sink entries: split sizes, bucketing, commit protocol, overwrite mode, Avro and the ORC codec
 - `src/config/registry/sql.rs` the `krishiv.sql.*` entries that are not about files or the optimizer, with Spark's legacy switches
 - `src/config/registry/optimizer.rs` the optimizer entries
 - `src/config/registry/experimental.rs` the `krishiv.experimental.*` switches that belong to no other topic
@@ -26,6 +26,7 @@ Paths are relative to this crate.
 - `src/config/registry/spill.rs` the `krishiv.spill.*` entries, and `src/config/registry/state.rs` the `krishiv.state.*` entries (the SlateDB state backend: instances per worker, put buffer, block cache)
 - `src/config/registry/stream.rs` the `krishiv.stream.*` entries: the streaming runtime (`minInputBytes`, `receiverBytes`, `maxFrameBytes`, `krishiv.experimental.unalignedCheckpoints`), and retention and recovery read when a streaming query starts (`minEpochsToRetain`, `recovery.onCorruptCheckpoint`, `verifyState`, `maxFailedStarts`, `maxAncestors`, `closeTimeout`, `sinkCommitRetryTimeout`), the writer token (`writerToken`) and `stateFormatUpgrade`, and epochs and late rows (`maxEpochInterval`, `krishiv.experimental.stream.adaptEpochs`, `delivery`, `lateRows`)
 - `src/config/registry/server.rs` the `krishiv.server.*` and Connect listener entries, and `krishiv.workload.resourceGroups.file`
+- `src/config/registry/udf.rs` the `krishiv.udf.*` entries of WebAssembly, JavaScript and TypeScript functions: the switch, the memory limits and the batch time limit
 - `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
 - `src/config/spark_empty_text.rs` `spark_empty_text`: how each Spark SQL entry's converter refuses the empty text per release (`EmptyRefusal`, Spark's `INVALID_CONF_VALUE.*`), what `${key}` of an unset key raises; table `spark_empty_text_table.rs` generated with the defaults by `tests/scripts/gen_spark_sql_defaults.py`

@@ -120,6 +120,7 @@ pub(crate) fn is_aes_function(name: &str) -> bool {
 mod fold;
 mod fold_ops;
 mod fold_size;
+mod free_ids;
 mod generate;
 mod having_subquery;
 mod hints;
@@ -982,9 +983,10 @@ pub struct AnalysisTimings {
 }
 
 /// A resolved plan and what a cache, the policy layer and EXPLAIN need.
-/// Equality ignores [`Self::timings`], [`Self::output_declared`] and [`Self::output_comments`] (which follow from
-/// the plan, the catalog and `spark.sql.legacy.charVarcharAsString`, all in the fingerprint).
+/// Equality ignores [`Self::timings`], [`Self::output_declared`], [`Self::output_comments`] and
+/// [`Self::output_metadata`] (which follow from the plan, the catalog and `spark.sql.legacy.charVarcharAsString`, all in the fingerprint).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AnalyzedPlan {
     /// The resolved plan.
     pub plan: Plan,
@@ -997,6 +999,9 @@ pub struct AnalyzedPlan {
     /// and CTE references; any other expression, a written cast included, has none). Known limit: a read of a
     /// permanent view gives its columns the comments of the columns under them, not the view's stored ones.
     pub output_comments: Vec<Option<String>>,
+    /// Per output column, its field metadata: what `Column.alias(name, metadata=...)` or `DataFrame.withMetadata`
+    /// gave it, else its comment. It follows a column as the comment does.
+    pub output_metadata: Vec<krishiv_types::Metadata>,
     /// The version pinned per table.
     pub pins: BTreeMap<TableIdent, TableVersion>,
     /// The securables read, in first-use order.
@@ -1023,6 +1028,19 @@ pub struct AnalyzedPlan {
     /// The view side table: the views inlined before binding, located in [`Self::plan`] (filled by the
     /// session that inlines them; see [`views::ViewExpansion`]).
     pub views: Vec<views::ViewExpansion>,
+    /// The base tables read through views, one entry per table and path of views (filled by the session, as
+    /// [`Self::views`] is; see [`views::ViewRead`]). It names tables the caller may not be allowed to see:
+    /// nothing prints it. A table read directly is in [`Self::securables`] only.
+    pub view_reads: Vec<views::ViewRead>,
+}
+
+impl AnalyzedPlan {
+    /// This analysis with `plan` in its plan's place (a cached subplan substituted, input files bound): what
+    /// the query read, [`Self::view_reads`] included, stays what the analysis found.
+    #[must_use]
+    pub fn with_plan(self, plan: Plan) -> Self {
+        Self { plan, ..self }
+    }
 }
 
 impl PartialEq for AnalyzedPlan {
@@ -1039,6 +1057,7 @@ impl PartialEq for AnalyzedPlan {
             && self.warnings == other.warnings
             && self.single_partition == other.single_partition
             && self.views == other.views
+            && self.view_reads == other.view_reads
     }
 }
 
@@ -1421,6 +1440,7 @@ async fn analyze_with(
         warnings,
         output_declared,
         output_comments,
+        output_metadata,
         entry,
         warm_started,
         hinted,
@@ -1498,6 +1518,7 @@ async fn analyze_with(
         output,
         output_declared,
         output_comments,
+        output_metadata,
         pins,
         securables,
         found,
@@ -1512,5 +1533,6 @@ async fn analyze_with(
         warnings,
         single_partition,
         views: Vec::new(),
+        view_reads: Vec::new(),
     })
 }

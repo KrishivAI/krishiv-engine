@@ -137,7 +137,8 @@ pub struct MemberRun {
     /// record does not say.
     pub refresh_kind: Option<RefreshKind>,
     /// Why, when it was not its first or an ordinary refresh: `full_refresh_requested`,
-    /// `decision_full_refresh` or `definition_changed`.
+    /// `decision_full_refresh`, `definition_changed` or `full_recompute_only` (the
+    /// refresher computed a member planned as incremental in full).
     pub refresh_reasons: Vec<String>,
     /// The error class of a failed refresh.
     pub error_class: Option<String>,
@@ -184,6 +185,8 @@ pub(super) struct Target {
     pub(super) id: String,
     pub(super) shown: String,
     pub(super) caller: OwnerIdentity,
+    /// Whether the caller owns it, and does not only hold `MANAGE`.
+    pub(super) owned: bool,
 }
 
 /// The pipeline of `key`, for its owner or a holder of `MANAGE` on the cluster. Everyone else gets the error of a
@@ -210,7 +213,12 @@ pub(super) async fn resolve(session: &Session, key: &PipelineKey) -> Result<Targ
     let owned = matches!(found, Some((_, true)));
     let allowed = owned || manages(session).await;
     match found {
-        Some((id, _)) if allowed => Ok(Target { id, shown, caller }),
+        Some((id, owned)) if allowed => Ok(Target {
+            id,
+            shown,
+            caller,
+            owned,
+        }),
         _ => Err(KrishivPipelineNotFound { pipeline: shown }.into()),
     }
 }

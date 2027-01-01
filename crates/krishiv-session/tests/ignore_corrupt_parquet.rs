@@ -17,6 +17,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::executor::block_on;
 use krishiv_session::Session;
+use krishiv_session::functions::col;
 
 /// The good file's bytes, written by Krishiv: 1,000 rows of `id`, `s`.
 fn good_file(s: &Session, dir: &Path) -> Vec<u8> {
@@ -428,9 +429,9 @@ fn partitions_and_declared_tables_skip_a_corrupt_footer() {
 fn shown(s: &Session, path: &Path) -> Result<(String, String), (String, String)> {
     let df = s.read().parquet([path.to_str().unwrap().to_owned()]);
     let got = block_on(async {
-        df.create_or_replace_temp_view("t").await?;
-        s.sql("SELECT _metadata.file_path, _metadata.file_name FROM t LIMIT 1")
-            .await?
+        // Not through a temporary view: Spark hides `_metadata` behind one.
+        df.select([col("_metadata.file_path"), col("_metadata.file_name")])
+            .limit(1)
             .collect()
             .await
     });

@@ -3,6 +3,7 @@
 
 use super::recovery::{parts, push_routed, task_over};
 use super::*;
+use crate::state_layout::RestoreFrom;
 use krishiv_memory::Reservation;
 
 fn join(how: StreamJoinType, backend: &Arc<MemoryBackend>, bucket: i64) -> SymmetricJoinSpec {
@@ -14,7 +15,7 @@ fn join(how: StreamJoinType, backend: &Arc<MemoryBackend>, bucket: i64) -> Symme
 
 /// A new task over the state of `run`'s checkpoint.
 async fn restored(run: &mut Run, mut spec: SymmetricJoinSpec) -> Run {
-    spec.restore = run.checkpoint().await;
+    spec.restore = RestoreFrom::for_tests(&run.checkpoint().await);
     let mut again = Run::new(spec).await;
     again.epoch = run.epoch;
     again
@@ -240,7 +241,7 @@ async fn a_full_pool_at_a_barrier_loses_and_repeats_nothing() {
         let Ok(EmitStep::NeedMemory { bytes }) = step else {
             panic!("a full pool gave {step:?}");
         };
-        assert_eq!(bytes, 135);
+        assert_eq!(bytes, 137);
         assert_eq!(run.stored(Left).await, 2);
     }
     other.shrink(other.size());
@@ -298,7 +299,7 @@ async fn more_tasks_return_the_unmatched_rows_of_one() {
     let mut tasks = Vec::new();
     for groups in parts(8) {
         let mut spec = spec();
-        spec.restore.clone_from(&snapshots);
+        spec.restore = RestoreFrom::for_tests(&snapshots);
         let mut run = task_over(spec, groups.clone(), 1).await;
         run.begin(NO_WATERMARK).await;
         tasks.push((groups, run));

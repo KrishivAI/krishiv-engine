@@ -1,8 +1,8 @@
 # The Python UDF worker interpreter of krishiv-udf-pool's tests (CI, nightly and coverage jobs).
 # Every package the worker imports is listed here, and the file is compiled and installed with --no-deps.
 # protobuf: PySpark's stateful processor client (`transformWithState`) imports it for the state messages.
-# pyspark-client also declares the rest of the Spark Connect client's gRPC stack (grpcio, grpcio-status,
-# googleapis-common-protos, typing-extensions), which a UDF worker never imports.
+# grpcio, grpcio-status, googleapis-common-protos, typing-extensions: the Spark Connect client's gRPC stack, which
+# only a streaming query's `foreachBatch` worker imports (its session is a Spark Connect session).
 # Regenerate requirements.txt after a change here (hash-pinned, installed with --require-hashes --no-deps):
 #   uv pip compile tests/udf-worker/requirements.in --no-deps --generate-hashes --python-version 3.12 \
 #     --python-platform x86_64-unknown-linux-gnu -o tests/udf-worker/requirements.txt
@@ -11,6 +11,10 @@ pyarrow==26.0.1
 pandas==3.1.1
 numpy==2.5.4
 protobuf==7.36.2
+grpcio==1.86.1
+grpcio-status==1.86.1
+googleapis-common-protos==1.76.0
+typing-extensions==4.16.0
 python-dateutil==4.0.0
 pyyaml==6.0.3
 tzdata==2026.6

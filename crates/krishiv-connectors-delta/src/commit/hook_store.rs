@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A store for the commit tests that runs a hook at the moments the commit loop must survive:
-//! after a put landed but before its answer (the answer is then lost), and after a `head`
-//! found no object (so another writer's commit lands right after a winner read).
+//! after a put landed but before its answer (the answer is then lost), after a `head` found no
+//! object (so another writer's commit lands right after a winner read), and after a `head` found
+//! one (so log cleanup removes it right after a look).
 
 use std::fmt;
 use std::ops::Range;
@@ -23,6 +24,7 @@ pub(super) struct HookStore {
     inner: Arc<dyn ObjectStore>,
     after_put: Mutex<Option<(Hook, bool)>>,
     after_missing_head: Mutex<Option<Hook>>,
+    after_found_head: Mutex<Option<Hook>>,
 }
 
 impl fmt::Debug for HookStore {
@@ -50,6 +52,7 @@ impl HookStore {
             inner,
             after_put: Mutex::new(None),
             after_missing_head: Mutex::new(None),
+            after_found_head: Mutex::new(None),
         })
     }
 
@@ -67,6 +70,14 @@ impl HookStore {
     pub(super) fn on_missing_head(&self, suffix: &str, hook: impl FnOnce() + Send + 'static) {
         *self
             .after_missing_head
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((suffix.to_owned(), Box::new(hook)));
+    }
+
+    /// The next `head` of a path ending in `suffix` that finds the object runs `hook` after.
+    pub(super) fn on_found_head(&self, suffix: &str, hook: impl FnOnce() + Send + 'static) {
+        *self
+            .after_found_head
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some((suffix.to_owned(), Box::new(hook)));
     }
@@ -113,12 +124,14 @@ impl ObjectStore for HookStore {
     async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
         let head = options.head;
         let result = self.inner.get_opts(location, options).await;
-        if head && matches!(result, Err(object_store::Error::NotFound { .. })) {
+        let hooks = match &result {
+            Ok(_) => Some(&self.after_found_head),
+            Err(object_store::Error::NotFound { .. }) => Some(&self.after_missing_head),
+            Err(_) => None,
+        };
+        if head && let Some(hooks) = hooks {
             let hook = {
-                let mut slot = self
-                    .after_missing_head
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mut slot = hooks.lock().unwrap_or_else(PoisonError::into_inner);
                 match slot.as_ref() {
                     Some((suffix, _)) if location.as_ref().ends_with(suffix.as_str()) => {
                         slot.take()
