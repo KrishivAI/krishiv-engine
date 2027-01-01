@@ -11,7 +11,8 @@ use std::mem::{align_of, offset_of, size_of};
 use std::sync::Arc;
 
 use krishiv_arrow_bridge::{
-    record_batch_59_to_60, record_batch_60_to_59, schema_59_to_60, schema_60_to_59,
+    record_batch_59_to_60, record_batch_60_to_59, record_batch_60_to_59_owned, schema_59_to_60,
+    schema_60_to_59,
 };
 use samples::{SpecArray, SpecSchema};
 
@@ -537,9 +538,39 @@ fn a_struct_validity_is_copied() {
     );
     let source = inner.nulls().unwrap().buffer().as_ptr();
     let batch = RecordBatch::try_from_iter([("s", Arc::new(inner) as _)]).unwrap();
-    let moved = record_batch_60_to_59(&batch).unwrap();
+    let moved = record_batch_60_to_59_owned(&batch).unwrap();
     let data = moved.column(0).to_data();
     let copied = data.nulls().unwrap();
     assert_ne!(copied.buffer().as_ptr(), source);
     assert_eq!(copied.iter().collect::<Vec<_>>(), [true, false]);
+}
+
+/// A slice crosses as its own rows only, not the allocation it was cut from.
+#[test]
+fn an_owned_batch_holds_only_its_rows() {
+    use arrow_array::{Array, BinaryArray, RecordBatch, StringViewArray, StructArray};
+    use arrow_array_59::Array as _;
+
+    let big = vec![7_u8; 1 << 20];
+    let bytes = BinaryArray::from(vec![big.as_slice(), b"x"]);
+    let long = "a string too long for a view".repeat(1000);
+    let text = StringViewArray::from(vec![long.as_str(), "another string past twelve"]);
+    let field = Arc::new(arrow_schema::Field::new(
+        "t",
+        arrow_schema::DataType::Utf8View,
+        false,
+    ));
+    let nested = StructArray::from(vec![(field, Arc::new(text) as _)]);
+    let batch = RecordBatch::try_from_iter([
+        ("b", Arc::new(bytes) as _),
+        ("s", Arc::new(nested) as Arc<dyn Array>),
+    ])
+    .unwrap()
+    .slice(1, 1);
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    for column in owned.columns() {
+        let held = column.get_array_memory_size();
+        // A new block for long views is a few KiB; the source had 1 MiB.
+        assert!(held < 64 << 10, "{held}");
+    }
 }

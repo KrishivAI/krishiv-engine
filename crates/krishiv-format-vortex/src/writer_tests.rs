@@ -176,6 +176,24 @@ fn wide_rows_after_narrow_ones_are_counted() {
     assert!(e.buffered_bytes() >= WIDE * WIDTH, "{}", e.buffered_bytes());
 }
 
+/// Vortex keeps the validity of a struct until the file ends.
+#[test]
+fn struct_validity_is_counted_until_the_file_ends() {
+    const ROWS: usize = 1 << 16;
+    let child: ArrayRef = Arc::new(Int8Array::from(vec![1; ROWS]));
+    let nulls: Vec<bool> = (0..ROWS).map(|i| i % 2 == 0).collect();
+    let field = Arc::new(Field::new("i", DataType::Int8, true));
+    let s = StructArray::new(vec![field].into(), vec![child], Some(nulls.into()));
+    let rows = nullable(&[("s", Arc::new(s))]);
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
+    for _ in 0..512 {
+        e.write(&rows).unwrap();
+    }
+    // A bit a row, besides what the layouts and the sink hold.
+    let validity = 512 * ROWS / 8;
+    assert!(e.buffered_bytes() >= validity, "{}", e.buffered_bytes());
+}
+
 /// Rows too few to leave the first layout are counted all the same.
 #[test]
 fn rows_still_being_gathered_count_as_held() {

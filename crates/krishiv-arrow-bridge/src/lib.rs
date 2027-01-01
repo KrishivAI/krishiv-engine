@@ -273,9 +273,7 @@ pub fn record_batch_60_to_59(batch: &RecordBatch) -> Result<arrow_array_59::Reco
         .iter()
         .map(|column| {
             let column = arrow_array::make_array(fresh_empties(column.to_data())?);
-            let moved = unsafe_move::to_59::array(&column)?;
-            let owned = own_validity(&arrow_array_59::Array::to_data(&moved))?;
-            Ok(owned.map_or(moved, arrow_array_59::make_array))
+            unsafe_move::to_59::array(&column)
         })
         .collect::<Result<Vec<_>>>()?;
     arrow_array_59::RecordBatch::try_new_with_options(
@@ -308,36 +306,63 @@ fn fresh_empties(data: arrow_data::ArrayData) -> Result<arrow_data::ArrayData> {
         .map_err(|e| arrow_error("60 to 59", "rebuild empty child", e))
 }
 
-/// `data` with the validity of its structs in buffers of their own, or `None`
-/// if it has no such validity. An imported buffer keeps the whole export of its
-/// column alive, and Vortex holds a struct's validity until the file ends.
+/// As [`record_batch_60_to_59`], with every buffer of the result a copy of
+/// only the rows it holds (Vortex writes). Vortex keeps parts of a batch after
+/// the write; an imported buffer keeps the whole export of its column alive,
+/// and a slice the whole allocation it was cut from.
+///
+/// # Errors
+/// As [`record_batch_60_to_59`].
 #[cfg(feature = "arrow-59")]
-fn own_validity(data: &arrow_data_59::ArrayData) -> Result<Option<arrow_data_59::ArrayData>> {
-    let mut changed = false;
-    let mut children = Vec::with_capacity(data.child_data().len());
-    for child in data.child_data() {
-        let owned = own_validity(child)?;
-        changed |= owned.is_some();
-        children.push(owned.unwrap_or_else(|| child.clone()));
-    }
-    let nulls = data
-        .nulls()
-        .filter(|_| matches!(data.data_type(), arrow_schema_59::DataType::Struct(_)));
-    if !changed && nulls.is_none() {
-        return Ok(None);
-    }
-    let mut builder = data.clone().into_builder().child_data(children);
-    if let Some(nulls) = nulls {
-        let mut own = arrow_array_59::builder::NullBufferBuilder::new(nulls.len());
-        for valid in nulls.iter() {
-            own.append(valid);
+pub fn record_batch_60_to_59_owned(batch: &RecordBatch) -> Result<arrow_array_59::RecordBatch> {
+    let moved = record_batch_60_to_59(batch)?;
+    let columns = moved
+        .columns()
+        .iter()
+        .map(|column| own(&arrow_array_59::Array::to_data(column)).map(arrow_array_59::make_array))
+        .collect::<Result<Vec<_>>>()?;
+    arrow_array_59::RecordBatch::try_new_with_options(
+        moved.schema(),
+        columns,
+        &arrow_array_59::RecordBatchOptions::new().with_row_count(Some(moved.num_rows())),
+    )
+    .map_err(|e| arrow_error("60 to 59", "rebuild batch", e))
+}
+
+/// A copy of `data` in buffers of its own.
+#[cfg(feature = "arrow-59")]
+fn own(data: &arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> {
+    let mut copy = arrow_data_59::transform::MutableArrayData::new(vec![data], false, data.len());
+    copy.try_extend(0, 0, data.len())
+        .map_err(|e| arrow_error("60 to 59", "copy a column", e))?;
+    own_views(copy.freeze())
+}
+
+/// `data` with the bytes of its string and binary views copied too: the copy
+/// above shares them.
+#[cfg(feature = "arrow-59")]
+fn own_views(data: arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> {
+    use arrow_array_59::{Array as _, BinaryViewArray, StringViewArray};
+    use arrow_schema_59::DataType as T;
+    match data.data_type() {
+        T::Utf8View => {
+            let views = StringViewArray::from(data);
+            Ok(views.iter().collect::<StringViewArray>().to_data())
         }
-        builder = builder.nulls(own.finish());
+        T::BinaryView => {
+            let views = BinaryViewArray::from(data);
+            Ok(views.iter().collect::<BinaryViewArray>().to_data())
+        }
+        _ if data.child_data().is_empty() => Ok(data),
+        _ => {
+            let children = data.child_data().iter().cloned().map(own_views);
+            let children = children.collect::<Result<Vec<_>>>()?;
+            data.into_builder()
+                .child_data(children)
+                .build()
+                .map_err(|e| arrow_error("60 to 59", "rebuild a column", e))
+        }
     }
-    builder
-        .build()
-        .map(Some)
-        .map_err(|e| arrow_error("60 to 59", "copy struct validity", e))
 }
 
 #[cfg(test)]

@@ -17,14 +17,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use arrow_array::{Array, RecordBatch};
+use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::{FutureExt, StreamExt, stream};
-use krishiv_arrow_bridge::arrow59::SchemaRef as StoredSchema;
-use krishiv_arrow_bridge::{record_batch_60_to_59, schema_59_to_60, schema_60_to_59};
+use krishiv_arrow_bridge::arrow59::{
+    Array as _, ArrayRef as StoredArray, SchemaRef as StoredSchema, StructArray as StoredStruct,
+};
+use krishiv_arrow_bridge::{record_batch_60_to_59_owned, schema_59_to_60, schema_60_to_59};
 use krishiv_common::error::UnsupportedDataTypeForDatasource;
 use krishiv_io::{Encoder, FormatError, FormatResult, WrittenFile};
 use krishiv_types::DataType as SparkType;
@@ -182,6 +184,20 @@ impl Recent {
     }
 }
 
+/// The bytes of the validity of the structs in `array`, which Vortex collects
+/// until the file ends.
+fn struct_validity(array: &StoredArray) -> u64 {
+    let Some(columns) = array.as_any().downcast_ref::<StoredStruct>() else {
+        return 0;
+    };
+    let own = array.nulls().map_or(0, |_| array.len().div_ceil(8) as u64);
+    columns
+        .columns()
+        .iter()
+        .map(struct_validity)
+        .fold(own, u64::saturating_add)
+}
+
 fn leaf_columns(dtype: &DType) -> u64 {
     dtype.as_struct_fields_opt().map_or(1, |columns| {
         columns.fields().map(|f| leaf_columns(&f)).sum()
@@ -237,6 +253,8 @@ pub(crate) struct VortexEncoder {
     /// Leaf columns of the file.
     leaves: u64,
     recent: Recent,
+    /// Bytes of struct validity held until the file ends.
+    validity: u64,
     /// Vortex's writer, until it ends or fails.
     writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
     runner: Runner,
@@ -271,6 +289,7 @@ impl VortexEncoder {
             counted,
             leaves,
             recent: Recent::default(),
+            validity: 0,
             writer: Some(writer),
             runner: Runner::new(tasks),
             dead: None,
@@ -295,8 +314,17 @@ impl VortexEncoder {
     }
 
     fn push(&mut self, batch: &RecordBatch) -> Result<(), String> {
+        let batch = record_batch_60_to_59_owned(batch).map_err(|e| e.to_string())?;
+        let bytes = batch
+            .columns()
+            .iter()
+            .map(krishiv_arrow_bridge::arrow59::Array::get_array_memory_size);
+        self.recent
+            .push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
+        for column in batch.columns() {
+            self.validity = self.validity.saturating_add(struct_validity(column));
+        }
         let (session, schema) = (&self.session, &self.schema);
-        let batch = record_batch_60_to_59(batch).map_err(|e| e.to_string())?;
         let chunk = caught(|| session.arrow().from_arrow_record_batch(batch, schema))
             .map_err(|panic| format!("converting a batch panicked: {panic}"))?
             .map_err(|e| e.to_string())?;
@@ -356,12 +384,6 @@ impl Encoder for VortexEncoder {
         if batch.num_rows() == 0 {
             return Ok(());
         }
-        let bytes = batch.columns().iter().map(|c| {
-            let slice = c.to_data().get_slice_memory_size();
-            slice.unwrap_or_else(|_| c.get_array_memory_size())
-        });
-        self.recent
-            .push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
         let pushed = self.push(batch);
         self.or_dead(pushed)
     }
@@ -384,7 +406,8 @@ impl Encoder for VortexEncoder {
         let held = self
             .counted
             .buffered_bytes()
-            .saturating_add(self.recent.repartitioned(self.leaves));
+            .saturating_add(self.recent.repartitioned(self.leaves))
+            .saturating_add(self.validity);
         usize::try_from(held)
             .unwrap_or(usize::MAX)
             .saturating_add(locked(&self.sink.0).capacity())
