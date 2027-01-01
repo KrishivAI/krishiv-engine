@@ -36,14 +36,14 @@ pub(crate) struct Candidate {
 
 impl Candidate {
     /// The share of its rows that its deletion vector deletes; `None` without `numRecords`.
-    fn deleted_ratio(&self) -> Option<f64> {
+    pub(crate) fn deleted_ratio(&self) -> Option<f64> {
         let records = self.records?;
         let live = records.saturating_sub(self.deleted.unwrap_or(0));
         Some(1.0 - ratio(live, records))
     }
 
     /// Its size without the deleted rows, or its size when the rows are not known.
-    fn logical_size(&self) -> u64 {
+    pub(crate) fn logical_size(&self) -> u64 {
         let Some(records) = self.records else {
             return self.size;
         };

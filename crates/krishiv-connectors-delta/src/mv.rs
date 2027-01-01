@@ -40,6 +40,7 @@ use crate::error::from_kernel;
 use crate::features::snapshot_error;
 
 mod changes;
+pub mod compact;
 mod delta_apply;
 mod locate;
 mod rewrite;

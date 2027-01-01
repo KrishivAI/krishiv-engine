@@ -433,7 +433,7 @@ impl Session {
     ///
     /// The query runs in the session, so the session stands where the view was defined: else
     /// its names could resolve to other tables. The caller checked the owner.
-    async fn check_refresh(&self, entry: &MvEntry) -> Result<String, KrishivError> {
+    pub(super) async fn check_refresh(&self, entry: &MvEntry) -> Result<String, KrishivError> {
         let (catalog, namespace) = self.state.catalog.position_parts();
         if catalog != entry.definition.current_catalog
             || namespace != entry.definition.current_namespace

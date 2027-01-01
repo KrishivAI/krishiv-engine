@@ -99,7 +99,7 @@ impl MvRefresher {
         }
         let session = &self.session;
         let lock = session.runtime().mvs.lock_of(mv);
-        let _held = lock.lock().await;
+        let held = lock.lock().await;
         let store = Arc::clone(&session.runtime().mvs.store);
         let stored = store
             .get(mv)?
@@ -172,6 +172,11 @@ impl MvRefresher {
                     "the drift check of a materialized view was not recorded"
                 );
             }
+        }
+        drop(held);
+        if matches!(outcome, RefreshOutcome::Committed { .. }) {
+            // Boxed: the copy of the files is itself a query.
+            Box::pin(session.compact_view_after_refresh(mv)).await;
         }
         let table_version = match &outcome {
             RefreshOutcome::Committed { table_version, .. } => Some(*table_version),
