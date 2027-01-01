@@ -123,7 +123,7 @@ async fn the_merge_of_large_sketches_is_reserved() {
     for (width, rows_layout) in cases() {
         let run = |limit| {
             let sp = sketch_spec(&s, width);
-            finalize_batches(sp, &s, &b, 2, limit, false, None, rows_layout)
+            finalize_batches(sp, &s, &b, 2, limit, Spill::No, rows_layout)
         };
         refused(run(4 * bytes(width)).await, "merge");
         let out = run(enough(width)).await.unwrap();
@@ -141,7 +141,7 @@ async fn the_spill_of_a_large_sketch_is_reserved() {
             let (_dir, scope) = spill_dir();
             let mut sp = sketch_spec(&s, width);
             sp.spill = Some(scope);
-            let out = finalize_batches(sp, &s, &b, 1, limit, true, None, rows_layout).await;
+            let out = finalize_batches(sp, &s, &b, 1, limit, Spill::First, rows_layout).await;
             refused(out, &format!("spill under {limit} bytes"));
         }
     }
@@ -154,13 +154,13 @@ async fn the_spill_of_a_large_sketch_is_reserved() {
 async fn a_large_sketch_goes_through_the_disk_phase() {
     let (s, b) = input();
     for (width, rows_layout) in cases() {
-        for free in [Some(no_copy(width)), None] {
+        for spill in [Spill::Leaving(no_copy(width)), Spill::First] {
             let (_dir, scope) = spill_dir();
             let mut sp = sketch_spec(&s, width);
             sp.spill = Some(scope);
             let limit = enough(width);
-            let out = finalize_batches(sp, &s, &b, 1, limit, true, free, rows_layout).await;
-            if free.is_none() {
+            let out = finalize_batches(sp, &s, &b, 1, limit, spill, rows_layout).await;
+            if matches!(spill, Spill::First) {
                 assert!(sketch_len(&out.unwrap()) >= bytes(width));
             } else {
                 refused(out, "disk phase");
