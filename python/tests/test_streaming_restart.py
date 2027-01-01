@@ -72,4 +72,5 @@ def test_counts_go_on_after_a_restart(tmp_path: Path) -> None:
     again, resumed = _run(checkpoint, count)
     assert again > count
     # A run that ignored the checkpoint would begin at batch 0 again.
-    assert resumed == committed + 1
+    # A stop can leave a manifest without its marker; the next start commits it, so its first new batch is one later.
+    assert resumed in (committed + 1, committed + 2)
