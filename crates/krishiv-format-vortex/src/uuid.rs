@@ -7,7 +7,6 @@
 
 use std::fmt;
 
-use vortex_array::dtype::DType;
 use vortex_array::dtype::extension::{ExtDType, ExtId, ExtVTable};
 use vortex_array::scalar::ScalarValue;
 use vortex_error::VortexResult;
@@ -16,45 +15,38 @@ use vortex_error::VortexResult;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct OpaqueUuid;
 
-/// The metadata as stored, and the storage with a nullable top level.
+/// The metadata as the file states it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Stored {
-    bytes: Vec<u8>,
-    storage: DType,
-}
+pub(crate) struct Stored(Vec<u8>);
 
 impl fmt::Display for Stored {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}B", self.bytes.len())
+        write!(f, "{}B", self.0.len())
     }
 }
 
 impl ExtVTable for OpaqueUuid {
     type Metadata = Stored;
-    type StoredMetadata = Vec<u8>;
     type NativeValue<'a> = &'a ScalarValue;
 
     fn id(&self) -> ExtId {
-        ExtId::from("vortex.uuid")
+        ExtId::new("vortex.uuid")
     }
 
     fn serialize_metadata(&self, metadata: &Stored) -> VortexResult<Vec<u8>> {
-        Ok(metadata.bytes.clone())
+        Ok(metadata.0.clone())
     }
 
-    fn deserialize_metadata(&self, bytes: &[u8]) -> VortexResult<Vec<u8>> {
-        Ok(bytes.to_vec())
+    fn deserialize_metadata(&self, bytes: &[u8]) -> VortexResult<Stored> {
+        Ok(Stored(bytes.to_vec()))
     }
 
-    fn metadata_from_storage(&self, bytes: Vec<u8>, storage: &DType) -> VortexResult<Stored> {
-        Ok(Stored {
-            bytes,
-            storage: storage.as_nullable(),
-        })
+    fn validate_dtype(_: &ExtDType<Self>) -> VortexResult<()> {
+        Ok(())
     }
 
-    fn storage_dtype(metadata: &Stored) -> DType {
-        metadata.storage.clone()
+    fn validate_scalar_value(_: &ExtDType<Self>, _: &ScalarValue) -> VortexResult<()> {
+        Ok(())
     }
 
     fn unpack_native<'a>(

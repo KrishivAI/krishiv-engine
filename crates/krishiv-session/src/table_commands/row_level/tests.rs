@@ -345,7 +345,7 @@ fn put_table(
     session.state.catalog.put(
         "t",
         crate::catalog::TempTable::Provider {
-            user_code: false,
+            code: crate::catalog::SourceCode::Engine,
             columns,
             table: Arc::new(Table {
                 files: Arc::clone(files),
@@ -1924,7 +1924,7 @@ mod merge {
         session.state.catalog.put(
             "src_table",
             crate::catalog::TempTable::Provider {
-                user_code: false,
+                code: crate::catalog::SourceCode::Engine,
                 columns: vec![
                     TableColumn {
                         name: "id".to_owned(),
