@@ -644,7 +644,7 @@ async fn attempt(
             // A new display name of an unchanged pipeline is still registered.
             let alias = match request.key {
                 PipelineKey::Storage(_) => request.display_name.clone(),
-                PipelineKey::Name(_) => None,
+                PipelineKey::Name(_) | PipelineKey::Id(_) => None,
             };
             let recorded = store
                 .commit_pipelines(move |catalog| {
