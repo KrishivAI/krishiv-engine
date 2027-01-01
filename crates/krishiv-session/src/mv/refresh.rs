@@ -78,10 +78,10 @@ pub(super) enum Refreshed {
 
 /// What a refresh reads, taken before its query runs, so a source that changes during the run is
 /// seen by the next refresh.
-struct Inputs {
-    plan_fp: String,
+pub(super) struct Inputs {
+    pub(super) plan_fp: String,
     /// `None` when the query's result can change while these do not: it is never skipped.
-    source_versions: Option<BTreeMap<String, String>>,
+    pub(super) source_versions: Option<BTreeMap<String, String>>,
     /// The root of every Delta table read at its latest version, and when that was committed.
     sources: Vec<(String, Option<i64>)>,
 }
@@ -271,10 +271,12 @@ impl Session {
         let location = self.check_refresh(&entry).await?;
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let (df, analysis) = self.view_query(&entry.definition.query).await?;
+        let (df, analysis) = self
+            .mv_query(&entry.definition.query, Some(&quoted(&entry.name)))
+            .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
-        self.settle_pending(&mut entry, &mut revision, mode, &inputs.plan_fp, &location)
+        self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
             .await?;
         let sink = sink_state(&entry, &analysis.env.catalog.delta, &location).await?;
         // Without a recorded version the table was not looked at.
@@ -377,7 +379,7 @@ impl Session {
             return Err(internal("a Delta commit reported another format's version"));
         };
         // Right after the commit: the table changed even when a later step fails.
-        self.refresh_files();
+        self.view_written(&entry.name);
         let table_version = i64::try_from(version)
             .map_err(|_| internal("the table version does not fit the catalog entry"))?;
         entry.state.table_version = Some(table_version);
@@ -477,12 +479,13 @@ impl Session {
     }
 
     /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
-    /// for a principal that may read everything it shows and write what it reads.
-    pub(super) async fn view_query(
+    /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
+    pub(super) async fn mv_query(
         &self,
         query: &str,
+        view: Option<&str>,
     ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
-        let df = self.mv_frame(query).await?.refreshing();
+        let df = self.mv_frame(query, view).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
@@ -490,16 +493,32 @@ impl Session {
         Ok((df, analysis))
     }
 
-    /// The view's query as a frame of this session.
-    async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
+    /// The view's query as a frame of this session. With the quoted name of the recorded `view`, a query that now
+    /// reads something only this session knows is refused.
+    async fn mv_frame(&self, query: &str, view: Option<&str>) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
         let statement = krishiv_sql::parse_statement(query, &self.parser_options())
             .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        if !matches!(statement, Statement::Query(_)) {
+        let Statement::Query(parsed) = statement else {
             return Err(unsupported("a materialized view that is not a query"));
+        };
+        if let Some(view) = view {
+            let env = self.query_env();
+            Box::pin(self.refuse_session_reads(view, &parsed, &env)).await?;
         }
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
+    }
+
+    /// Drops what the sessions keep of the view's rows from before a commit: cached relations and listed
+    /// files, and for a table of the session catalog its statistics and its version, as any write does.
+    pub(super) fn view_written(&self, name: &[String]) {
+        if let [catalog, namespace, view] = name
+            && catalog == crate::catalog::CATALOG
+        {
+            self.table_data_changed(namespace, view);
+        }
+        self.refresh_files();
     }
 
     /// Writes `entry` over `revision`, and returns the new revision.
@@ -514,7 +533,7 @@ impl Session {
 
 /// `path` with the links of its existing part resolved: a view's directory is made by its first
 /// refresh, so it may not exist yet.
-fn resolved(path: &Path) -> std::path::PathBuf {
+pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }

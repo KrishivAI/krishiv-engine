@@ -3,20 +3,22 @@
 //! per-key-group meta record.
 //!
 //! ```text
-//! row     (key group u16 BE) (bucket end i64) (join key, norm v1) (event time i64) (epoch u64 BE) (counter u32 BE)
+//! row     (key group u16 BE) (slot u16 BE) (bucket end i64) (join key, norm v1) (event time i64) (epoch u64 BE)
+//!         (counter u32 BE)
 //! marker  row key ++ 0x01, with an empty value
-//! meta    (key group u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE)
+//! meta    (key group u16 BE) (slot u16 BE) (side u8) -> 0x01 (bucket width i64 BE) (evicted up to i64 BE)
 //! ```
 //!
-//! `i64` fields of a key are stored sign-flipped, so bytes sort as the numbers do. A row value starts with its format
-//! byte, so it is never empty and a marker's value always is. The join key's bytes are prefix-free, so a marker sorts
-//! right after its row and equals no other row's key.
+//! Each side's rows and the meta records have a slot of their own ([`crate::state_layout`]). `i64` fields of a key are
+//! stored sign-flipped, so bytes sort as the numbers do. A row value starts with its format byte and the id of the
+//! side's schema, so it is never empty and a marker's value always is. The join key's bytes are prefix-free, so a
+//! marker sorts right after its row and equals no other row's key.
 
 use bytes::Bytes;
-use krishiv_state::KeyGroup;
 use krishiv_state::key::{
-    decode_ordered_i64, encode_key, encode_window_key, ordered_i64, window_bound,
+    KEY_HEAD_BYTES, decode_ordered_i64, encode_key, encode_window_key, ordered_i64,
 };
+use krishiv_state::{KeyGroup, StateSlot};
 
 use super::bounds::JoinSide;
 
@@ -26,8 +28,8 @@ pub const NULL_TIME: i64 = i64::MAX;
 /// The bytes of a row key after its join key: event time, epoch and counter.
 pub const ROW_SUFFIX_LEN: usize = 20;
 
-/// The bytes of a row key before its join key: key group and bucket.
-pub const ROW_PREFIX_LEN: usize = 10;
+/// The bytes of a row key before its join key: key group, slot and bucket.
+pub const ROW_PREFIX_LEN: usize = KEY_HEAD_BYTES + 8;
 
 /// The last byte of a matched marker's key.
 pub const MARKER: u8 = 0x01;
@@ -88,6 +90,8 @@ impl Buckets {
 pub struct RowKey<'a> {
     /// The key group of the join key.
     pub group: KeyGroup,
+    /// The slot of the side's rows.
+    pub slot: StateSlot,
     /// The bucket's end.
     pub bucket_end_us: i64,
     /// The join key, `norm v1`.
@@ -109,19 +113,21 @@ impl<'a> RowKey<'a> {
         user.extend_from_slice(&ordered_i64(self.event_us));
         user.extend_from_slice(&self.epoch.to_be_bytes());
         user.extend_from_slice(&self.counter.to_be_bytes());
-        encode_window_key(self.group, self.bucket_end_us, &user)
+        encode_window_key(self.group, self.slot, self.bucket_end_us, &user)
     }
 
     /// Reads a row key (not a marker's) back; `None` when the bytes are not one.
     #[must_use]
     pub fn decode(key: &'a [u8]) -> Option<Self> {
         let (group, rest) = key.split_first_chunk::<2>()?;
+        let (slot, rest) = rest.split_first_chunk::<2>()?;
         let (bucket, rest) = rest.split_first_chunk::<8>()?;
         let (rest, counter) = rest.split_last_chunk::<4>()?;
         let (rest, epoch) = rest.split_last_chunk::<8>()?;
         let (join_key, event) = rest.split_last_chunk::<8>()?;
         Some(Self {
             group: KeyGroup::new(u32::from(u16::from_be_bytes(*group)))?,
+            slot: StateSlot(u16::from_be_bytes(*slot)),
             bucket_end_us: decode_ordered_i64(*bucket),
             join_key,
             event_us: decode_ordered_i64(*event),
@@ -145,6 +151,7 @@ pub fn marker_key(row_key: &[u8]) -> Bytes {
 #[must_use]
 pub fn probe_scan(
     group: KeyGroup,
+    slot: StateSlot,
     bucket_end_us: i64,
     join_key: &[u8],
     from_us: i64,
@@ -158,17 +165,9 @@ pub fn probe_scan(
             // Above every epoch and counter, and above the marker of the last of them.
             user.extend_from_slice(&[0xff; ROW_SUFFIX_LEN - 8 + 2]);
         }
-        encode_window_key(group, bucket_end_us, &user)
+        encode_window_key(group, slot, bucket_end_us, &user)
     };
     (at(from_us, false), at(to_us, true))
-}
-
-/// The half-open key range of `group`'s buckets that hold only times up to `expired_us`.
-#[must_use]
-pub fn expired_buckets(group: KeyGroup, expired_us: i64) -> (Bytes, Bytes) {
-    // The bucket of NULL times never expires.
-    let end = expired_us.saturating_add(1);
-    (window_bound(group, i64::MIN), window_bound(group, end))
 }
 
 /// What a side's state says about its rows that found a match.
@@ -205,9 +204,10 @@ pub struct JoinMeta {
 impl JoinMeta {
     /// The record's key.
     #[must_use]
-    pub fn key(group: KeyGroup, side: JoinSide) -> Bytes {
+    pub fn key(group: KeyGroup, slot: StateSlot, side: JoinSide) -> Bytes {
         encode_key(
             group,
+            slot,
             &[match side {
                 JoinSide::Left => 0,
                 JoinSide::Right => 1,

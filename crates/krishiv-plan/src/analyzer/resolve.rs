@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 2, Resolve: one bottom-up pass over the relations.
 
+pub(super) use super::free_ids::first_free_id;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{FailedToParseTooComplex, TableOrViewNotFound};
 use krishiv_common::stack::on_big_stack;
+use krishiv_types::Metadata;
+
+mod construct;
 
 use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
@@ -131,6 +135,9 @@ pub(super) struct Carrier {
     /// (`resolveDataFrameStarByPlanId`, v4.2.0 l. 698-710; 4.0.5 Connect run:
     /// `a2.union(a2.select("id", "x")).select("id").select(a2["*"])`).
     pub(super) ambiguous: bool,
+    /// The relation's metadata columns (a file table's `_metadata`, hidden or already read): what
+    /// `df.metadataColumn(name)` finds.
+    pub(super) metadata: Arc<[Attr]>,
 }
 
 impl Carrier {
@@ -140,6 +147,7 @@ impl Carrier {
             out,
             star_only: false,
             ambiguous: false,
+            metadata: Arc::from(Vec::new()),
         }
     }
 }
@@ -244,8 +252,8 @@ pub(super) struct Resolver<'a> {
     pub(super) uncacheable: bool,
     /// This resolution started from a prefix entry.
     pub(super) warm_started: bool,
-    /// The names of the tables the input reads, as written.
-    pub(super) read_tables: Vec<Vec<String>>,
+    /// The tables the input reads: the name as written and the version.
+    pub(super) read_tables: Vec<(Vec<String>, super::selected::Selected)>,
     /// One shared expression per column id, used wherever a projection passes that column through
     /// unchanged. A chain of `withColumn` steps then holds one expression per column instead of one per
     /// column per step, and passes that skip an expression already seen skip it.
@@ -329,6 +337,8 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes with explicit field metadata (`ExprNode::WithMetadata`), by id. Its comment is in `comments` too.
+    pub(super) field_metadata: HashMap<AttrId, Arc<krishiv_types::Metadata>>,
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
@@ -353,6 +363,7 @@ type Resolved = (
     Vec<String>,
     Vec<Option<String>>,
     Vec<Option<String>>,
+    Vec<Metadata>,
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
@@ -368,58 +379,8 @@ pub(super) fn resolve(
 ) -> Result<Resolved, AnalysisError> {
     let mut other = ctx.clone();
     other.conf.ansi = !ctx.conf.ansi;
-    let mut r = Resolver {
-        ctx,
-        flipped: &other,
-        b,
-        next_id: 0,
-        next_env: 0,
-        loops: Vec::new(),
-        memo: HashMap::new(),
-        closed: HashMap::new(),
-        canon: HashMap::new(),
-        observed: HashMap::new(),
-        observing: false,
-        keys: HashMap::new(),
-        uncacheable: false,
-        warm_started: false,
-        read_tables: Vec::new(),
-        pass_exprs: HashMap::new(),
-        columns: vec![BTreeSet::new(); b.securables.len()],
-        depth: 0,
-        expr_depth: 0,
-        implicit_casts: std::cell::Cell::new(0),
-        secret: std::collections::HashSet::new(),
-        rebound: std::collections::HashMap::new(),
-        secret_scope: false,
-        in_cond: false,
-        op_outer: None,
-        root_env: None,
-        folds: std::cell::RefCell::default(),
-        lambdas: Vec::new(),
-        frame: None,
-        fn_path: Vec::new(),
-        view_nodes: HashSet::new(),
-        view_collation_nodes: HashMap::new(),
-        collation_scopes: None,
-        default_collation: ctx.conf.default_collation,
-        in_stored_view: false,
-        in_policy: false,
-        sql_calls: 0,
-        inlined_calls: Vec::new(),
-        pending_nondeterministic: None,
-        built_ids: std::collections::HashSet::new(),
-        folded_limits: Vec::new(),
-        declared: HashMap::new(),
-        comments: HashMap::new(),
-        session_ranges: std::collections::HashSet::new(),
-        window_columns: std::collections::HashSet::new(),
-        saw_hint: false,
-        saw_stream: false,
-        streaming_ctes: std::collections::HashSet::new(),
-    };
-    // Fresh ids start past every id the input already holds (a plan that
-    // is resolved in part, or re-analysed).
+    let mut r = Resolver::new(ctx, &other, b);
+    // Fresh ids start past every id the input holds (a plan resolved in part, or re-analysed).
     r.next_id = first_free_id(plan.root())?;
     let start_id = r.next_id;
     let env = r.env(Vec::new(), 0, Vec::new());
@@ -480,6 +441,17 @@ pub(super) fn resolve(
         .iter()
         .map(|a| r.comments.get(&a.col.id).map(ToString::to_string))
         .collect();
+    let metadata = rel
+        .out
+        .iter()
+        .map(|a| match r.field_metadata.get(&a.col.id) {
+            Some(m) => m.as_ref().clone(),
+            None => r
+                .comments
+                .get(&a.col.id)
+                .map_or_else(Metadata::empty, |c| Metadata::with_comment(c.as_ref())),
+        })
+        .collect();
     let uses = b
         .securables
         .iter()
@@ -497,6 +469,7 @@ pub(super) fn resolve(
         warnings,
         declared,
         comments,
+        metadata,
         entry,
         r.warm_started,
         hinted,
@@ -504,70 +477,11 @@ pub(super) fn resolve(
     ))
 }
 
-/// One past the largest attribute id in `root` (a `Shift` counted at its
-/// offset).
-pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
-    use crate::walk::{Node, visit_distinct};
-    use crate::{ExprNode, ResolvedExpr};
-    let mut top = 0_u64;
-    let mut shifts = 0_u64;
-    let _ = visit_distinct(Node::Plan(root), |node| {
-        let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
-        match node {
-            Node::Plan(p) => match &p.node {
-                PlanNode::Scan(crate::Scan { output, .. })
-                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => {
-                    output.iter().for_each(&mut bump);
-                }
-                PlanNode::Range { output, .. } => bump(output),
-                PlanNode::MapPartitions { output, .. }
-                | PlanNode::GroupMap { output, .. }
-                | PlanNode::CoGroupMap { output, .. }
-                | PlanNode::PythonTableFunction { output, .. }
-                | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
-                PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
-                PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
-                // The `exists` column is defined by the join alone: an
-                // unread one appears nowhere else.
-                PlanNode::Join {
-                    kind: crate::JoinKind::Existence(id),
-                    ..
-                } => top = top.max(id.0.saturating_add(1)),
-                _ => {}
-            },
-            Node::Expr(e) => {
-                if let ExprNode::Resolved(
-                    ResolvedExpr::Column(c)
-                    | ResolvedExpr::OuterColumn(c)
-                    | ResolvedExpr::LambdaVar(c)
-                    | ResolvedExpr::Alias { output: c, .. },
-                ) = &e.node
-                {
-                    bump(c);
-                }
-                if let ExprNode::Lambda { params, .. } = &e.node {
-                    // Unresolved lambdas carry placeholder identities (see
-                    // `Expr::lambda`); only bound variables reserve ids.
-                    params
-                        .iter()
-                        .filter(|c| c.id.0 != u64::MAX)
-                        .for_each(&mut bump);
-                }
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    let next = top.saturating_add(shifts);
-    if next > super::ops::MAX_ID {
-        return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
-    }
-    Ok(next)
-}
-
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
-        Arc::make_mut(&mut r.carriers).insert(id, vec![Carrier::own(Arc::clone(&r.out))]);
+        let carrier = Carrier::of(&r);
+        Arc::make_mut(&mut r.carriers).insert(id, vec![carrier]);
     }
     r
 }
@@ -653,8 +567,14 @@ impl Resolver<'_> {
                     | PlanNode::Read(ReadSource::Files { .. }) => self.uncacheable = true,
                     // `Read(Local)` is cacheable on purpose (content-addressed,
                     // so a kept analysis of it stays valid): it falls to the wildcard.
-                    PlanNode::Read(ReadSource::Table { name, .. }) => {
-                        self.read_tables.push(name.clone());
+                    PlanNode::Read(ReadSource::Table {
+                        name,
+                        time_travel,
+                        options,
+                        ..
+                    }) => {
+                        let selected = self.b.tables.selected(time_travel.as_ref(), options);
+                        self.read_tables.push((name.clone(), selected));
                     }
                     _ => {}
                 }
@@ -875,6 +795,7 @@ impl Resolver<'_> {
             }
             r.outer = [r.outer, self.op_outer].into_iter().flatten().min();
             self.op_outer = saved;
+            super::ops::refresh_carried_metadata(&p, &mut r);
             if r.outer.is_none() {
                 self.closed.insert((key.0, env.ctes_id), r.clone());
             }
@@ -1120,10 +1041,10 @@ impl Resolver<'_> {
         // of nested subqueries) stays small.
         match &p.node {
             PlanNode::Read(ReadSource::Table {
-                time_travel: _,
+                time_travel,
                 name,
                 options,
-            }) => self.read(p, name, options, env),
+            }) => self.read(p, name, time_travel.as_ref(), options, env),
             PlanNode::OneRowRelation => Ok(self.wrap(Arc::clone(p), o.plan_id, Vec::new(), &[])),
             PlanNode::Project { input, exprs } => self.project(p, input, exprs, env),
             PlanNode::Generate {
@@ -1567,23 +1488,34 @@ impl Resolver<'_> {
         let cs = self.ctx.conf.case_sensitive;
         let mut exprs = Vec::new();
         let mut taken = HashSet::new();
+        // The bound value has no metadata node: the alias takes it from the item as written.
+        let value = |i: usize| {
+            let expr = Arc::clone(&news[i].1.expr);
+            match super::char_varchar::explicit_metadata(Some(&columns[i].1)) {
+                Some(metadata) => Arc::new(Expr::new(ExprNode::WithMetadata {
+                    expr,
+                    metadata: metadata.clone(),
+                })),
+                None => expr,
+            }
+        };
         for a in c.out.iter() {
             match news.iter().rposition(|(n, _)| same(n, &a.col.name, cs)) {
                 Some(i) => {
                     taken.insert(i);
                     exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                        expr: Arc::clone(&news[i].1.expr),
+                        expr: value(i),
                         name: news[i].0.clone(),
                     })));
                 }
                 None => exprs.push(self.pass_expr(&a.col)),
             }
         }
-        for (i, (name, b)) in news.iter().enumerate() {
+        for (i, (name, _)) in news.iter().enumerate() {
             let later = news[i + 1..].iter().any(|(n, _)| same(n, name, cs));
             if !taken.contains(&i) && !later {
                 exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                    expr: Arc::clone(&b.expr),
+                    expr: value(i),
                     name: name.clone(),
                 })));
             }
@@ -1692,8 +1624,14 @@ impl Resolver<'_> {
                 {
                     roots.push(lowered);
                 }
-                if let PlanNode::Read(ReadSource::Table { name, .. }) = &p.node
-                    && let Some(BoundTable::Missing) = self.b.tables.get(name)
+                if let PlanNode::Read(ReadSource::Table {
+                    name,
+                    time_travel,
+                    options,
+                    ..
+                }) = &p.node
+                    && let Some(BoundTable::Missing) =
+                        self.b.tables.read(name, time_travel.as_ref(), options)
                 {
                     missing = Some(AnalysisError::new(
                         TableOrViewNotFound {

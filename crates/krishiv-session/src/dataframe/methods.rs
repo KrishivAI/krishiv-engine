@@ -20,6 +20,21 @@ fn names(cols: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 }
 
 impl DataFrame {
+    /// The metadata column `name` of this DataFrame (PySpark's `metadataColumn`), such as the
+    /// `_metadata` struct of a file source: never a data column, and found after a `select` that
+    /// left it out. Unlike in Spark, a file with a data column `_metadata` has no metadata column.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let df = s.table("t");
+    /// let paths = df.select([df.metadata_column("_metadata").get_field("file_path")]);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn metadata_column(&self, name: &str) -> Column {
+        Column::metadata(name, self.id())
+    }
+
     fn column_names_op(&self, op: ColumnNamesOp) -> Self {
         self.derive(PlanNode::ColumnNames {
             input: Arc::clone(&self.plan),
@@ -79,6 +94,21 @@ impl DataFrame {
         self.column_names_op(ColumnNamesOp::DeduplicateWithinWatermark { subset })
     }
 
+    /// PySpark's `dropDuplicates([])` of a streaming frame, with `within_watermark` its
+    /// `dropDuplicatesWithinWatermark([])`: no column is compared, which is not the whole row that an empty `subset`
+    /// is to [`DataFrame::drop_duplicates`]. As in Spark the query starts, and ends with `STREAM_FAILED` in its first
+    /// batch with rows. For the Python binding.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drop_duplicates_by_nothing(&self, within_watermark: bool) -> Self {
+        let none = Vec::new();
+        self.column_names_op(if within_watermark {
+            ColumnNamesOp::DeduplicateWithinWatermark { subset: Some(none) }
+        } else {
+            ColumnNamesOp::Deduplicate { subset: none }
+        })
+    }
+
     /// Marks `event_time` as the event-time column of a streaming frame, with a watermark that trails the greatest
     /// value seen by `delay`, an interval such as `10 minutes` (PySpark's `withWatermark`). It decides which rows
     /// are late and when state is dropped; the rows stay the same. A batch frame ignores it.
@@ -101,6 +131,7 @@ impl DataFrame {
                 name: parse_attribute_name(event_time)?,
                 plan_id: None,
                 by_identifier: false,
+                metadata: false,
             }))),
             delay_ms,
         }))

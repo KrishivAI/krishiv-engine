@@ -168,6 +168,7 @@ fn join_stage(
                 &state.conf,
                 JoinState {
                     backend: state.backend,
+                    layout: state.layout,
                     restore: state.restore,
                 },
             )?;

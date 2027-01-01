@@ -9,11 +9,14 @@ use krishiv_exec::FnPredicate;
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
+use krishiv_state::key::{slot_end, slot_start};
 use krishiv_types::DataType;
 use krishiv_types::stream::TaskId;
 
 use super::super::bounds::TimeEnd;
 use super::*;
+use crate::state_layout::{RestoreFrom, test_layout};
 use krishiv_types::stream::QueryId;
 
 mod goldens;
@@ -109,6 +112,7 @@ fn side() -> JoinSideSpec {
 
 /// `l.k = r.k AND r.t BETWEEN l.t AND l.t + 10 seconds`, with one-second buckets.
 fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
+    let names = SymmetricJoin::state_names(&[DataType::Long]).expect("the names");
     SymmetricJoinSpec {
         operator: StateOperatorId(3),
         join_type: StreamJoinType::Inner,
@@ -127,7 +131,8 @@ fn interval(backend: &Arc<MemoryBackend>) -> SymmetricJoinSpec {
         residual: None,
         bucket_us: Some(S),
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names),
+        restore: None,
     }
 }
 
@@ -289,21 +294,24 @@ impl Run {
 
     /// How many rows a side holds, those of NULL time included and those of passed buckets not.
     async fn stored(&mut self, side: JoinSide) -> usize {
-        let state = &self.task().sides[index(side)];
+        let JoinTask { handle, sides, .. } = self.task();
+        let (handle, state) = (handle.as_ref(), &sides[index(side)]);
         let evicted = |key: &[u8]| {
             let meta = &state.meta[&group_of(key)];
-            key < &expired_buckets(group_of(key), meta.evicted_us).1[..]
+            key < &state.place.expired(group_of(key), meta.evicted_us).1[..]
         };
-        let held = scan(state, &state.overlay, false).await;
-        let all = scan(state, &state.overlay, true).await;
+        let held = scan(handle, state, &state.overlay, false).await;
+        let all = scan(handle, state, &state.overlay, true).await;
         let live = |key: &Bytes| held.contains(key) || !evicted(key);
         all.iter().filter(|key| live(key)).count()
     }
 
     /// How many rows the store holds of a side, evicted ones that wait for a checkpoint included.
     async fn committed(&mut self, side: JoinSide) -> usize {
-        let state = &self.task().sides[index(side)];
-        scan(state, &Overlay::default(), true).await.len()
+        let JoinTask { handle, sides, .. } = self.task();
+        let state = &sides[index(side)];
+        let overlay = Overlay::default();
+        scan(handle.as_ref(), state, &overlay, true).await.len()
     }
 }
 
@@ -312,27 +320,28 @@ fn group_of(key: &[u8]) -> KeyGroup {
 }
 
 /// The keys of the rows in `overlay` and, if `committed`, in the side's store, without the matched markers.
-async fn scan(state: &SideState, overlay: &Overlay, committed: bool) -> Vec<Bytes> {
-    let groups = state
-        .meta
-        .first_key_value()
-        .zip(state.meta.last_key_value());
-    let ((&first, _), (&last, _)) = groups.expect("an owned key group");
-    let from = expired_buckets(first, 0).0;
-    // Up to the next key group, so that the bucket of NULL times is read too.
-    let last = expired_buckets(last, 0).0;
-    let to = Bytes::copy_from_slice(&(u16::from_be_bytes([last[0], last[1]]) + 1).to_be_bytes());
-    let span = Span {
-        from: &from,
-        to: &to,
-        committed_from: if committed { &from } else { &to },
-    };
-    let read = overlay.read(state.handle.as_ref(), LAST_COMMIT, span, usize::MAX);
+async fn scan(
+    handle: &dyn StateHandle,
+    state: &SideState,
+    overlay: &Overlay,
+    committed: bool,
+) -> Vec<Bytes> {
     let mut keys: Vec<Bytes> = Vec::new();
-    for (key, _) in read.await.expect("a scan").entries {
-        // A marker is its row's key and one byte more.
-        if !keys.last().is_some_and(|row| key.starts_with(row)) {
-            keys.push(key);
+    for &group in state.meta.keys() {
+        // The whole slot, so that the bucket of NULL times is read too.
+        let slot = state.place.slot;
+        let (from, to) = (slot_start(group, slot), slot_end(group, slot));
+        let span = Span {
+            from: &from,
+            to: &to,
+            committed_from: if committed { &from } else { &to },
+        };
+        let read = overlay.read(handle, LAST_COMMIT, span, usize::MAX);
+        for (key, _) in read.await.expect("a scan").entries {
+            // A marker is its row's key and one byte more.
+            if !keys.last().is_some_and(|row| key.starts_with(row)) {
+                keys.push(key);
+            }
         }
     }
     keys
@@ -602,7 +611,7 @@ async fn every_barrier_evicts_and_a_checkpoint_empties_the_overlay() {
         None
     );
     assert!(run.task().memory.size() > 0);
-    assert_eq!(run.checkpoint().await.len(), 3);
+    assert_eq!(run.checkpoint().await.len(), 1);
     assert_eq!(run.task().held(), 0);
     assert_eq!(run.task().memory.size(), 0);
     assert_eq!(run.stored(Left).await, 3);
@@ -677,7 +686,7 @@ async fn a_restored_join_repeats_nothing_and_keeps_its_bucket_width() {
 
     let mut spec = interval(&backend);
     spec.bucket_us = Some(7 * S);
-    spec.restore = restore;
+    spec.restore = RestoreFrom::for_tests(&restore);
     let mut again = Run::new(spec).await;
     again.epoch = 1;
     again.begin(NO_WATERMARK).await;
@@ -820,7 +829,7 @@ async fn the_join_is_the_nested_loop_over_the_on_time_rows() {
                 let restore = run.checkpoint().await;
                 if next(2) == 0 {
                     let mut spec = interval(&backend);
-                    spec.restore = restore;
+                    spec.restore = RestoreFrom::for_tests(&restore);
                     let epoch = run.epoch;
                     run = Run::new(spec).await;
                     run.epoch = epoch;
@@ -847,4 +856,22 @@ async fn the_join_is_the_nested_loop_over_the_on_time_rows() {
         assert!(!expected.is_empty());
         assert_eq!(got, expected, "seed {seed}");
     }
+}
+
+/// Only a watermark that moved makes the join write in an epoch without rows: its `meta` record.
+#[tokio::test]
+async fn an_epoch_without_rows_or_watermark_movement_writes_nothing() {
+    let mut run = Run::new(interval(&Arc::default())).await;
+    run.begin(1).await;
+    run.push(Left, &batch(&[row(1, 5, 10)])).await;
+    let first = run.checkpoint().await;
+    for _ in 0..3 {
+        run.begin(1).await;
+        assert_eq!(run.checkpoint().await, first);
+    }
+    run.begin(2).await;
+    let moved = run.checkpoint().await;
+    assert_eq!(moved[0].epoch, EpochId(5));
+    run.begin(2).await;
+    assert_eq!(run.checkpoint().await, moved);
 }

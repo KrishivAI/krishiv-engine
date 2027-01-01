@@ -43,6 +43,30 @@ pub(super) struct Rows {
     columns: Vec<u128>,
 }
 
+/// The name of the table that `source` reads.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a source whose changes a refresh does not follow.
+pub(super) fn table_name(source: &ReadSource) -> Result<&[String]> {
+    let ReadSource::Table {
+        name,
+        options,
+        time_travel: None,
+    } = source
+    else {
+        return Err(unsupported(
+            "an incremental refresh from a source that is not a table at its current version",
+        ));
+    };
+    if !options.is_empty() {
+        // Two scans of one table may differ in them alone.
+        return Err(unsupported(
+            "an incremental refresh from a table read with options",
+        ));
+    }
+    Ok(name)
+}
+
 /// An input of a stateful operator.
 pub(super) struct Input {
     pub(super) rows: Rows,
@@ -52,22 +76,7 @@ pub(super) struct Input {
 impl Rows {
     /// The changes `scan` reads, as the columns of `schema`.
     pub(super) fn scan(scan: &ScanNode, schema: &Schema) -> Result<Self> {
-        let ReadSource::Table {
-            name,
-            options,
-            time_travel: None,
-        } = &scan.scan.source
-        else {
-            return Err(unsupported(
-                "an incremental refresh from a source that is not a table at its current version",
-            ));
-        };
-        if !options.is_empty() {
-            // Two scans of one table may differ in them alone.
-            return Err(unsupported(
-                "an incremental refresh from a table read with options",
-            ));
-        }
+        let name = table_name(&scan.scan.source)?;
         let path = |tag, parts: &[String]| {
             let hasher = DefinitionHasher::new(tag).number(parts.len() as u64);
             (parts.iter()).fold(hasher, |hasher, part| hasher.bytes(part.as_bytes()))

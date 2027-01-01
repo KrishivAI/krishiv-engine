@@ -390,6 +390,19 @@ impl<F: FormatFixture> FormatFixture for ThroughExecutor<F> {
     fn footerless(&self) -> bool {
         self.0.footerless()
     }
+    fn metadata_has_schema(&self) -> bool {
+        self.0.metadata_has_schema()
+    }
+    fn keeps_extension_tags(&self) -> bool {
+        self.0.keeps_extension_tags()
+    }
+    fn caches_footer(&self) -> bool {
+        self.0.caches_footer()
+    }
+
+    fn writes_on_close(&self) -> bool {
+        self.0.writes_on_close()
+    }
     fn holds_nul(&self) -> bool {
         self.0.holds_nul()
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the incremental-view operators share: a state namespace of a task with the writes held since the last
+//! What the incremental-view operators share: one state of a task's operator with the writes held since the last
 //! checkpoint, entries whose value is a weight, and the Δ of an epoch as one set of columns.
 
 use std::ops::Range;
@@ -13,50 +13,18 @@ use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
 use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
-use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateNamespace, StateSnapshot};
+use krishiv_state::{KeyGroup, StateHandle};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
-use crate::context::StreamTaskContext;
 use crate::join::overlay::{Overlay, Span};
-use crate::released::ReleasedThrough;
+use crate::state_layout::StatePlace;
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
 /// The bytes of one slice of a key's stored entries.
 pub(crate) const LOAD_SLICE_BYTES: usize = 64 * 1024;
-
-/// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
-pub(crate) const NO_TTL: u8 = 0x00;
-
-/// The snapshots of `restore` that a task with the key groups `groups` opens `namespace` from: several after a
-/// rescale, none for a query that starts without a checkpoint. The backend checks that together they cover `groups`.
-///
-/// # Errors
-/// An internal error when the restore has snapshots, but none of `namespace` holds any of `groups`.
-pub(crate) fn sources(
-    restore: &[StateSnapshot],
-    namespace: &StateNamespace,
-    groups: &Range<u32>,
-) -> Result<Vec<StateSnapshot>> {
-    let from: Vec<StateSnapshot> = restore
-        .iter()
-        .filter(|snapshot| {
-            snapshot.namespace == *namespace
-                && snapshot.groups.start < groups.end
-                && snapshot.groups.end > groups.start
-        })
-        .cloned()
-        .collect();
-    if from.is_empty() && !restore.is_empty() {
-        return Err(internal(format!(
-            "no snapshot of the state `{}` covers key groups {}..{}",
-            namespace.name, groups.start, groups.end
-        )));
-    }
-    Ok(from)
-}
 
 /// What evaluating an epoch's Δ did.
 pub(crate) enum Evaluated {
@@ -91,43 +59,29 @@ pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
     3 * pending_bytes + rows * 128
 }
 
-/// One state namespace of a task: what is committed, and the writes since.
+/// One state of a task's operator: its place in the operator's handle, and the writes since the last commit.
 pub(crate) struct Table {
-    pub(crate) handle: Box<dyn StateHandle>,
+    pub(crate) place: StatePlace,
     pub(crate) overlay: Overlay,
-    released: ReleasedThrough,
 }
 
 impl Table {
-    /// Opens `namespace` for the key groups of a task, from the snapshots of `restore` that hold some of them.
-    pub(crate) async fn open(
-        backend: &dyn StateBackend,
-        restore: &[StateSnapshot],
-        namespace: StateNamespace,
-        ctx: &StreamTaskContext,
-    ) -> Result<Self> {
-        let groups = &ctx.key_groups;
-        let from = sources(restore, &namespace, groups)?;
-        let handle = backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
-        Ok(Self {
-            handle,
+    pub(crate) fn new(place: StatePlace) -> Self {
+        Self {
+            place,
             overlay: Overlay::default(),
-            released: ctx.released.clone(),
-        })
+        }
     }
 
-    /// Every entry whose state key starts with `norm_key`, without its key group, and its weight; not charged.
-    ///
-    /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
+    /// Every entry whose state key starts with `norm_key`, without its key group and slot, and its weight; not charged.
     #[cfg(test)]
     pub(crate) async fn entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
     ) -> Result<Vec<(Vec<u8>, i64)>> {
-        let prefix = encode_key(group, norm_key);
+        let prefix = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&prefix).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = prefix.len() - norm_key.len();
@@ -138,7 +92,7 @@ impl Table {
         };
         let chunk = self
             .overlay
-            .read(self.handle.as_ref(), LAST_COMMIT, span, usize::MAX)
+            .read(handle, LAST_COMMIT, span, usize::MAX)
             .await?;
         if chunk.next.is_some() {
             return Err(internal("the entries of a key were not read whole"));
@@ -146,21 +100,27 @@ impl Table {
         chunk
             .entries
             .into_iter()
-            .map(|(key, value)| Ok((key.get(skip..).unwrap_or(&[]).to_vec(), weight_of(&value)?)))
+            .map(|(key, value)| {
+                Ok((
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                ))
+            })
             .collect()
     }
 
-    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group, and its weight. The
-    /// entries are read in slices, and each slice is charged to `memory` before it is copied; returns the bytes that
-    /// are missing when the pool refuses one.
+    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group and slot, and its
+    /// weight. The entries are read in slices, and each slice is charged to `memory` before it is copied; returns the
+    /// bytes that are missing when the pool refuses one.
     pub(crate) async fn load_entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
         memory: &mut Reservation,
         mut each: impl FnMut(Vec<u8>, i64) + Send,
     ) -> Result<Option<usize>> {
-        let mut from = encode_key(group, norm_key);
+        let mut from = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&from).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = from.len() - norm_key.len();
@@ -172,7 +132,7 @@ impl Table {
             };
             let chunk = self
                 .overlay
-                .read(self.handle.as_ref(), LAST_COMMIT, span, LOAD_SLICE_BYTES)
+                .read(handle, LAST_COMMIT, span, LOAD_SLICE_BYTES)
                 .await?;
             let bytes = chunk
                 .entries
@@ -183,7 +143,10 @@ impl Table {
                 return Ok(Some(bytes));
             }
             for (key, value) in chunk.entries {
-                each(key.get(skip..).unwrap_or(&[]).to_vec(), weight_of(&value)?);
+                each(
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                );
             }
             match chunk.next {
                 Some(next) => from = next,
@@ -197,14 +160,13 @@ impl Table {
         if weight == 0 {
             self.overlay.delete(key);
         } else {
-            self.overlay.put(key, weight_value(weight));
+            self.overlay.put(key, weight_value(self.place, weight));
         }
     }
 
-    /// Writes what is held to the state and commits it.
-    pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        self.overlay.drain_into(self.handle.as_mut());
-        self.released.commit(self.handle.as_mut(), epoch).await
+    /// Writes what is held to `handle`; the task commits it once, after its last table.
+    pub(crate) fn stage(&mut self, handle: &mut dyn StateHandle) {
+        self.overlay.drain_into(handle);
     }
 }
 
@@ -237,21 +199,24 @@ pub(crate) fn arrow_error(e: &ArrowError) -> KrishivError {
     ))
 }
 
-pub(crate) fn weight_value(weight: i64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
-    value.extend_from_slice(&weight.to_be_bytes());
-    value.into()
+/// The stored value of the bytes `body` of a state at `place`.
+pub(crate) fn value_of(place: StatePlace, body: &[u8]) -> Bytes {
+    let mut value = place.start_value(body.len());
+    value.extend_from_slice(body);
+    value.freeze()
 }
 
-pub(crate) fn weight_of(value: &[u8]) -> Result<i64> {
-    match value.split_first() {
-        Some((&NO_TTL, weight)) => <[u8; 8]>::try_from(weight).ok().map(i64::from_be_bytes),
-        _ => None,
-    }
-    // An entry of weight 0 is deleted, so a stored weight is positive.
-    .filter(|&weight| weight > 0)
-    .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
+pub(crate) fn weight_value(place: StatePlace, weight: i64) -> Bytes {
+    value_of(place, &weight.to_be_bytes())
+}
+
+pub(crate) fn weight_of(place: StatePlace, value: &[u8]) -> Result<i64> {
+    <[u8; 8]>::try_from(place.read_value(value)?)
+        .ok()
+        .map(i64::from_be_bytes)
+        // An entry of weight 0 is deleted, so a stored weight is positive.
+        .filter(|&weight| weight > 0)
+        .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
 }
 
 /// The key group of a row, refused when another task owns it.
@@ -286,16 +251,23 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 
 #[cfg(test)]
 mod tests {
+    use krishiv_state::{StateSlot, ValueSchemaId};
+
     use super::*;
 
     #[test]
     fn only_a_positive_stored_weight_is_read() {
-        assert_eq!(weight_of(&weight_value(3)).expect("a weight"), 3);
+        let place = StatePlace {
+            slot: StateSlot(6),
+            value_schema: ValueSchemaId(0),
+        };
+        let value = weight_value(place, 3);
+        assert_eq!(weight_of(place, &value).expect("a weight"), 3);
         for bad in [0, -1, i64::MIN] {
-            weight_of(&weight_value(bad)).expect_err("no entry has this weight");
+            weight_of(place, &weight_value(place, bad)).expect_err("no entry has this weight");
         }
-        let value = weight_value(1);
-        weight_of(&value[..8]).expect_err("cut short");
-        weight_of(&[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
+        weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
     }
 }

@@ -24,7 +24,7 @@ use super::io::{RefreshIo, SinkState};
 use super::lower::{
     ChangeBinding, LoweredRefresh, RefreshState, SourceRange, lower_refresh, unsupported,
 };
-use super::start::{lower_assigned, source_names, state_plan};
+use super::start::{lost_checkpoint, lower_assigned, source_names, state_plan};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -33,6 +33,7 @@ use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
+use crate::coordinator::sweep::RunSweep;
 use crate::delta_scan::version_of;
 use crate::generation::EndReason;
 use crate::ivm_state::internal;
@@ -175,16 +176,16 @@ pub async fn run_refresh(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
-            Box::pin(run_generation(
-                run,
-                &log,
-                &metadata,
-                &started,
-                &assignment,
-                env,
-                on_started,
-            ))
-            .await
+            let clock = Arc::clone(&run.clock);
+            let warn = |message: &str| env.warn(message);
+            let sweeper = checks.sweeper(Arc::new(run.sink.root.clone()), started.generation);
+            let generation = Generation {
+                metadata: &metadata,
+                started: &started,
+                assignment: &assignment,
+                sweep: &RunSweep::new(sweeper, &*clock, &warn),
+            };
+            Box::pin(run_generation(run, &log, generation, env, on_started)).await
         }
         Err(e) => Err(e),
     };
@@ -211,6 +212,7 @@ fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
+        layouts: BTreeMap::new(),
         eval: run.eval.clone(),
     };
     let mut scans = (0..).map(SourceId).zip(&run.sources);
@@ -303,6 +305,16 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
     }
 }
 
+/// The generation a refresh runs as, and what its start found.
+#[derive(Clone, Copy)]
+struct Generation<'a> {
+    metadata: &'a CheckpointMetadata,
+    started: &'a Started,
+    assignment: &'a StateAssignment,
+    /// Removes the state of older generations.
+    sweep: &'a RunSweep<'a>,
+}
+
 /// Everything after the generation is taken.
 #[expect(
     clippy::too_many_lines,
@@ -311,12 +323,16 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
 async fn run_generation(
     run: RefreshRun,
     log: &CheckpointLog,
-    metadata: &CheckpointMetadata,
-    started: &Started,
-    assignment: &StateAssignment,
+    generation: Generation<'_>,
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<Option<RefreshEnd>> {
+    let Generation {
+        metadata,
+        started,
+        assignment,
+        sweep,
+    } = generation;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
     }
@@ -361,6 +377,11 @@ async fn run_generation(
         return Err(unsupported(
             "a refresh that replaces the table from a checkpoint that already has its first refresh",
         ));
+    }
+    // Only a full refresh starts a checkpoint: read from nothing, the whole tables would be added to the rows the
+    // view already has.
+    if matches!(run.sink.write, MvWrite::Delta { .. }) && restored.is_none() {
+        return Err(lost_checkpoint(&assignment.operators));
     }
     let sources: Vec<(SourceId, RefreshSource)> = (started.sources.iter().map(|s| s.id))
         .zip(run.sources)
@@ -474,6 +495,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },
@@ -492,7 +516,7 @@ async fn run_generation(
         state: Mutex::new(sink_state),
     };
 
-    let result = async {
+    let epochs = async {
         let mut epochs = EpochBatchedLoop::new(
             &io,
             &io,
@@ -507,13 +531,15 @@ async fn run_generation(
         let result = run_epoch(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;
         result
-    }
-    .await;
+    };
+    let result = sweep.beside(Box::pin(epochs)).await;
     // On every way out: a task with state would still hold it when the claim on the state goes back.
     io.inner.stop_tasks().await;
     let Some(epoch) = result? else {
         return Ok(None);
     };
+    // A refresh is short: most end before a sweep was due beside them.
+    sweep.last().await;
     clean_staged(&io, &sink, log, started.generation, &sink_id, env).await;
     Ok(Some(RefreshEnd {
         epoch,
