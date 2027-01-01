@@ -8,7 +8,7 @@
 //! - `explain`: `DataFrame::explain` in the requested mode;
 //! - `tree_string`: Spark's `StructType.treeString` (`analyze::types`);
 //! - `is_local`: whether the translated root is a local relation (Spark's
-//!   `LocalRelation`); `is_streaming`: always false (no streaming sources);
+//!   `LocalRelation`); `is_streaming`: whether a source is a stream;
 //! - `input_files`: the paths of the file scans, as written;
 //! - `spark_version`: the session profile's release (`4.3.0` for 4.3, the default);
 //! - `ddl_parse`, `json_to_ddl`: Spark's type parsers and `toDDL`;
@@ -53,7 +53,7 @@ use krishiv_connect::proto::v4_3::analyze_plan_request::Analyze;
 use krishiv_connect::proto::v4_3::analyze_plan_request::explain::ExplainMode as ProtoMode;
 use krishiv_connect::proto::v4_3::analyze_plan_response as res;
 use krishiv_plan::{LogicalPlan, PlanNode, ReadSource};
-use krishiv_session::{DataFrame, ExplainMode, QueryOptions};
+use krishiv_session::{DataFrame, ExplainMode, QueryOptions, Session};
 
 use crate::cache::{proto_of, storage_level_of};
 use crate::execute::{
@@ -63,10 +63,12 @@ use crate::manager::SessionEntry;
 use crate::operation::ExecuteLimits;
 
 /// Answers `request` on the session `entry`; `options` carry the RPC's own authentication, so
-/// a delegated catalog's metadata is read with this request's token (P3-T067 §3.3).
+/// a delegated catalog's metadata is read with this request's token (P3-T067 §3.3). An operation id in them is
+/// taken before anything of the request runs.
 ///
 /// # Errors
 /// The plan's decoding, translation and analysis errors;
+/// the `INVALID_HANDLE` errors of a malformed or used operation id;
 /// `CONNECT_INVALID_PLAN.UNKNOWN_ANALYZE_METHOD` for an unset arm;
 /// `CONNECT_INVALID_PLAN.INVALID_ENUM` for an unspecified explain mode
 /// (Spark throws a classless `UnsupportedOperationException`: a recorded
@@ -77,9 +79,14 @@ pub async fn analyze_plan(
     limits: &ExecuteLimits,
     options: &QueryOptions,
 ) -> Result<pb::AnalyzePlanResponse, KrishivError> {
+    // The operation id is taken before anything runs: translating a catalog relation performs its operation, so
+    // a malformed or used id is refused first. It names the request's own statement, the frame made on `named`;
+    // what translation runs carries none.
+    let named = entry.session().for_request(options.clone())?;
+    let options = &options.clone().without_operation_id();
     // A persisted Python UDF is typed like a registered one, so a fresh session's first request may be an analysis.
     load_persisted_udfs(entry).await;
-    let result = analyze(entry, options, request.analyze.as_ref(), limits).await?;
+    let result = analyze(entry, &named, options, request.analyze.as_ref(), limits).await?;
     Ok(pb::AnalyzePlanResponse {
         session_id: request.session_id.clone(),
         server_side_session_id: entry.server_side_id().to_owned(),
@@ -87,25 +94,27 @@ pub async fn analyze_plan(
     })
 }
 
-/// The request's relation (`persist`, `unpersist`, `get_storage_level`) as a `DataFrame`.
+/// The request's relation (`persist`, `unpersist`, `get_storage_level`) as a `DataFrame` of `named`.
 async fn frame_of_relation(
     entry: &SessionEntry,
+    named: &Session,
     options: &QueryOptions,
     relation: Option<&pb::Relation>,
 ) -> Result<DataFrame, KrishivError> {
     let empty = pb::Relation::default();
     request_relation(entry, relation.unwrap_or(&empty), options)
         .await?
-        .frame(entry.session(), options.clone())
+        .frame(named, options.clone())
         .await
 }
 
-/// The request's plan as a `DataFrame` (translated, not analyzed). The
+/// The request's plan as a `DataFrame` of `named` (translated, not analyzed). The
 /// plan is borrowed, never cloned: a deep plan's copy (and its drop) would
 /// recurse on the async worker's stack (translation runs a deep plan on a
 /// big stack of its own).
 async fn frame(
     entry: &SessionEntry,
+    named: &Session,
     options: &QueryOptions,
     plan: Option<&pb::Plan>,
     limits: &ExecuteLimits,
@@ -113,13 +122,14 @@ async fn frame(
     let empty = pb::Plan::default();
     request_plan(entry, plan.unwrap_or(&empty), limits, options)
         .await?
-        .frame(entry.session(), options.clone())
+        .frame(named, options.clone())
         .await
 }
 
 /// [`frame`] for a request that answers only the schema.
 async fn schema_frame(
     entry: &SessionEntry,
+    named: &Session,
     options: &QueryOptions,
     plan: Option<&pb::Plan>,
     limits: &ExecuteLimits,
@@ -127,12 +137,13 @@ async fn schema_frame(
     let empty = pb::Plan::default();
     request_schema_plan(entry, plan.unwrap_or(&empty), limits, options)
         .await?
-        .frame(entry.session(), options.clone())
+        .frame(named, options.clone())
         .await
 }
 
 async fn analyze(
     entry: &SessionEntry,
+    named: &Session,
     options: &QueryOptions,
     analyze: Option<&Analyze>,
     limits: &ExecuteLimits,
@@ -146,7 +157,7 @@ async fn analyze(
             .into());
         }
         Some(Analyze::Schema(s)) => {
-            let df = schema_frame(entry, options, s.plan.as_ref(), limits).await?;
+            let df = schema_frame(entry, named, options, s.plan.as_ref(), limits).await?;
             res::Result::Schema(res::Schema {
                 schema: Some(schema::proto_schema(&*df.schema_for_metadata().await?)?),
             })
@@ -155,7 +166,7 @@ async fn analyze(
             // Spark builds the Dataset (translation, analysis) before it
             // reads the mode: a metadata analysis here (`Browse`), then the
             // explain a principal may see (see the module docs).
-            let df = frame(entry, options, e.plan.as_ref(), limits).await?;
+            let df = frame(entry, named, options, e.plan.as_ref(), limits).await?;
             df.schema_for_metadata().await?;
             let mode = explain_mode(e.explain_mode)?;
             res::Result::Explain(res::Explain {
@@ -163,7 +174,7 @@ async fn analyze(
             })
         }
         Some(Analyze::TreeString(t)) => {
-            let df = schema_frame(entry, options, t.plan.as_ref(), limits).await?;
+            let df = schema_frame(entry, named, options, t.plan.as_ref(), limits).await?;
             let spark = schema::spark_schema(&*df.schema_for_metadata().await?)?;
             res::Result::TreeString(res::TreeString {
                 tree_string: types::tree_string(&spark, t.level),
@@ -184,7 +195,7 @@ async fn analyze(
                 PlanNode::InlineTable { .. } | PlanNode::Read(ReadSource::Local(_))
             );
             requested
-                .frame(session, options.clone())
+                .frame(named, options.clone())
                 .await?
                 .schema_for_metadata()
                 .await?;
@@ -192,17 +203,19 @@ async fn analyze(
         }
         Some(Analyze::IsStreaming(s)) => {
             // Analyzed so that an invalid plan fails as in Spark.
-            frame(entry, options, s.plan.as_ref(), limits)
-                .await?
-                .schema_for_metadata()
-                .await?;
-            res::Result::IsStreaming(res::IsStreaming {
-                is_streaming: false,
-            })
+            let df = frame(entry, named, options, s.plan.as_ref(), limits).await?;
+            #[cfg(feature = "streaming")]
+            let is_streaming = df.is_streaming().await?;
+            #[cfg(not(feature = "streaming"))]
+            let is_streaming = {
+                df.schema_for_metadata().await?;
+                false
+            };
+            res::Result::IsStreaming(res::IsStreaming { is_streaming })
         }
         Some(Analyze::InputFiles(f)) => {
             // The paths themselves are shown: `Select` on them (ADR 0046 §3b).
-            let analyzed = frame(entry, options, f.plan.as_ref(), limits)
+            let analyzed = frame(entry, named, options, f.plan.as_ref(), limits)
                 .await?
                 .analyzed()
                 .await?;
@@ -222,16 +235,21 @@ async fn analyze(
             )?)?),
         }),
         Some(Analyze::SameSemantics(s)) => {
-            let target =
-                semantic_hash(frame(entry, options, s.target_plan.as_ref(), limits).await?).await?;
+            // Two statements: the operation id names the second.
+            let target = semantic_hash(
+                frame(entry, session, options, s.target_plan.as_ref(), limits).await?,
+            )
+            .await?;
             let other =
-                semantic_hash(frame(entry, options, s.other_plan.as_ref(), limits).await?).await?;
+                semantic_hash(frame(entry, named, options, s.other_plan.as_ref(), limits).await?)
+                    .await?;
             res::Result::SameSemantics(res::SameSemantics {
                 result: target == other,
             })
         }
         Some(Analyze::SemanticHash(s)) => {
-            let hash = semantic_hash(frame(entry, options, s.plan.as_ref(), limits).await?).await?;
+            let hash =
+                semantic_hash(frame(entry, named, options, s.plan.as_ref(), limits).await?).await?;
             res::Result::SemanticHash(res::SemanticHash {
                 result: fold_hash(hash),
             })
@@ -239,7 +257,7 @@ async fn analyze(
         Some(Analyze::Persist(p)) => {
             crate::auth::enforce(&crate::auth::Check::SideEffect, session).await?;
             // `persist(level)`, or `persist()` (the session's default level) without one.
-            let df = frame_of_relation(entry, options, p.relation.as_ref()).await?;
+            let df = frame_of_relation(entry, named, options, p.relation.as_ref()).await?;
             let df = match &p.storage_level {
                 Some(level) => df.persist(storage_level_of(level)),
                 None => df.cache(),
@@ -252,14 +270,14 @@ async fn analyze(
         Some(Analyze::Unpersist(u)) => {
             crate::auth::enforce(&crate::auth::Check::SideEffect, session).await?;
             // `blocking` is accepted: removal is synchronous either way.
-            frame_of_relation(entry, options, u.relation.as_ref())
+            frame_of_relation(entry, named, options, u.relation.as_ref())
                 .await?
                 .unpersist()
                 .await?;
             res::Result::Unpersist(res::Unpersist {})
         }
         Some(Analyze::GetStorageLevel(g)) => {
-            let level = frame_of_relation(entry, options, g.relation.as_ref())
+            let level = frame_of_relation(entry, named, options, g.relation.as_ref())
                 .await?
                 .storage_level()
                 .await?;
