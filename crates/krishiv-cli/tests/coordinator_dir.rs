@@ -32,6 +32,8 @@ struct Running {
     child: Child,
     /// What it printed up to its last address.
     printed: Vec<String>,
+    /// Held open: the server prints after its addresses, and a closed pipe would end it.
+    _stdout: std::io::Lines<BufReader<std::process::ChildStdout>>,
 }
 
 impl Drop for Running {
@@ -57,9 +59,10 @@ impl Running {
         let mut run = Self {
             child,
             printed: Vec::new(),
+            _stdout: BufReader::new(out).lines(),
         };
         let mut addresses = 0;
-        for line in BufReader::new(out).lines() {
+        while let Some(line) = run._stdout.next() {
             let line = line.expect("utf-8");
             if line.contains(" on http://") || line.contains(" on sc://") {
                 addresses += 1;

@@ -35,7 +35,8 @@ mod reads;
 mod table_changes;
 #[cfg(feature = "delta")]
 pub(crate) use reads::{
-    DeltaCache, DeltaReads, is_change_feed_key, names_change_range, reads_change_feed, state_of,
+    DeltaCache, DeltaReads, columns_of, is_change_feed_key, names_change_range, reads_change_feed,
+    state_of,
 };
 #[cfg(feature = "delta")]
 pub(crate) use table_changes::rewrite_calls as rewrite_table_changes;

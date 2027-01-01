@@ -13,11 +13,14 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod identity;
+mod keep;
+mod source;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
-mod identity;
-mod source;
 pub use identity::{TableFormatIdentity, TableIdentity, TableStorage};
+
+use keep::KeepAlive;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ConnectorVersion, ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel,
@@ -90,6 +93,8 @@ pub struct LogicalPlan {
     pub node: PlanNode,
     /// Where it came from.
     pub origin: Origin,
+    /// See [`LogicalPlan::keeping`].
+    keep: KeepAlive,
 }
 
 /// What joins the parts of a qualified table-function name in
@@ -1035,6 +1040,7 @@ impl LogicalPlan {
         Self {
             node,
             origin: Origin::UNKNOWN,
+            keep: KeepAlive(None),
         }
     }
 
