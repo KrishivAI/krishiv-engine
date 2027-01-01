@@ -9,7 +9,7 @@ use std::sync::Arc;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
-use krishiv_plan::TableVersion;
+use krishiv_plan::{TableRead, TableVersion, TableVersionSpec};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, CatalogSetup,
@@ -158,16 +158,22 @@ fn the_catalog_reads_a_snapshot_by_id_and_lists_the_warehouse() {
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
     let first = TableVersion(table.snapshots[0]);
-    let at = block_on(catalog.load_declared(&caller, &ident(&["db"], "t"), Some(first), FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(at.meta.version, Some(first));
+    let at = block_on(catalog.load_declared(
+        &caller,
+        &ident(&["db"], "t"),
+        TableRead::Spec(TableVersionSpec::Version(first.0.to_string())),
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(at.meta.version(), Some(first));
     assert!(at.table.is_some());
     // The hint says 1, but version 2 is there: it is the current one.
-    let current = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.version, Some(TableVersion(table.snapshots[1])));
+    let current =
+        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), TableRead::Current, FORM))
+            .unwrap()
+            .unwrap();
+    assert_eq!(current.version(), Some(TableVersion(table.snapshots[1])));
     assert_eq!(
         block_on(catalog.list_namespaces(&caller, &[])).unwrap(),
         Some(vec![ns(&["db"])])
@@ -190,7 +196,7 @@ fn the_catalog_reads_a_snapshot_by_id_and_lists_the_warehouse() {
         ident(&[], "t"),
     ] {
         assert!(
-            block_on(catalog.load_table(&caller, &id, None, FORM))
+            block_on(catalog.load_table(&caller, &id, TableRead::Current, FORM))
                 .unwrap()
                 .is_none(),
             "{id:?}"
@@ -303,7 +309,8 @@ fn metadata_the_catalog_cannot_read_is_refused() {
     let catalog = embedded(dir.path());
     let caller = CatalogCaller::server("lake");
     std::fs::write(meta.join("v2.metadata.json"), "{").unwrap();
-    let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM)).unwrap_err();
+    let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), TableRead::Current, FORM))
+        .unwrap_err();
     assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
     std::fs::write(
         meta.join("v3.metadata.json"),
@@ -312,7 +319,8 @@ fn metadata_the_catalog_cannot_read_is_refused() {
         ],
     )
     .unwrap();
-    let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM)).unwrap_err();
+    let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), TableRead::Current, FORM))
+        .unwrap_err();
     assert_eq!(class(&e), "KRISHIV_CATALOG_FAILURE", "{e}");
 }
 

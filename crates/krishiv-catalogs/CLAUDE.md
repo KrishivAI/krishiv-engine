@@ -19,6 +19,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_rest/` the Iceberg REST read client, wire forms from the spec and the Java client at `apache-iceberg-1.12.0`
 - `src/iceberg_rest/metric_views.rs`, `src/declared/metric_views.rs` metric views kept by the platform (`option.metricViewsUrl`)
 - `src/http/` and `src/auth/` the layer the REST catalogs share
+- `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
+- `src/declared/rest_views.rs`, `src/declared/sql_views.rs` creating and changing the views of a declared REST or SQL catalog
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read
 - `src/iceberg_hadoop/` `HadoopWarehouse`, Iceberg's file-system ("Hadoop") catalog layout; `commit.rs` its commit
 - `src/opened.rs` the file or directory that is open goes through the location policy (`check_opened`, `anchored`)
@@ -28,6 +30,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/glue/` the AWS Glue Data Catalog read-only client
 - `src/declared.rs` `IcebergRestFactory`, the session registry's `iceberg-rest` factory
 - `src/declared/store_options.rs` the store options `allowConfigKeys` lets an Iceberg REST catalog set
+- `src/declared/iceberg_read.rs` the version and metadata a read's name, clause or options ask of an Iceberg table, and the branch a write goes to
 - `src/declared/sql.rs` `IcebergSqlFactory`, the `sql` factory
 - `src/declared/sql_commit.rs` `SqlPointerStore`, the connector's `PointerStore` over a SQL catalog's row
 - `src/declared/sql_ddl.rs` the DDL of a `sql` catalog; `src/declared/iceberg_ddl.rs` what CREATE and REPLACE TABLE, plain and `AS SELECT`, share with Hive and Glue

@@ -189,14 +189,15 @@ impl CallerCatalog for Writer {
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        _version: Option<krishiv_plan::TableVersion>,
+        _read: krishiv_plan::TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         let found = self.tables().contains(&dotted(id));
         let meta = found.then(|| TableMeta {
             ident: id.clone(),
             columns: vec![TableColumn::new("x", DataType::Integer, true)],
-            version: Some(TableVersion(1)),
+            pin: Some(TableVersion(1).into()),
+            canonical: Default::default(),
             kind: TableKind::Table,
             file_metadata: Default::default(),
             column_comments: Default::default(),

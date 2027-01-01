@@ -2,12 +2,14 @@
 //! The ORC writer: stripes of encoded and compressed columns, then the statistics, the footer
 //! and the postscript.
 //!
-//! Types, attributes and options follow Spark 4.2 (`OrcUtils`, `OrcSerializer`, `OrcOptions`).
+//! Types, attributes and options follow Spark 4.2 (`OrcUtils`, `OrcSerializer`, `OrcOptions`),
+//! or Iceberg's Java writer for the files of its tables (`iceberg`).
 //! Not written: dictionary encoding, row indexes and bloom filters. The writer time zone is
 //! UTC, and dates and timestamps are in the proleptic Gregorian calendar.
 
 mod column;
 mod compress;
+mod iceberg;
 pub(super) mod options;
 mod proto;
 mod stats;
@@ -16,7 +18,9 @@ use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 use bytes::Bytes;
 
-use self::column::{ColumnWriter, StripeParts};
+use self::column::{ColumnWriter, StripeParts, Style};
+use self::compress::Codec;
+pub use self::iceberg::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 use self::proto::Message;
 use self::stats::ColumnStats;
 use super::compression::CompressionType;
@@ -48,7 +52,13 @@ const PROLEPTIC_GREGORIAN: u64 = 2;
 
 /// Writes batches as one ORC file.
 pub(super) struct OrcEncoder {
-    codec: Option<CompressionType>,
+    codec: Codec,
+    /// Encoded bytes, before compression, at which a stripe ends.
+    stripe_bytes: usize,
+    /// Key-value pairs of the footer.
+    metadata: Vec<(String, String)>,
+    /// The columns whose statistics [`Encoder::finish`] returns, by column id.
+    described: Vec<iceberg::Described>,
     root: ColumnWriter,
     /// `Type` messages, by column id.
     types: Vec<Message>,
@@ -71,14 +81,34 @@ impl OrcEncoder {
     /// # Errors
     /// A column type that Spark does not write to ORC, or an unknown or unsupported codec.
     pub(super) fn new(schema: &Schema, o: &FormatOptions) -> FormatResult<Self> {
-        let codec = options::compression(o)?;
+        let codec = options::compression(o)?.into();
+        let version = (
+            "org.apache.spark.version".to_owned(),
+            SPARK_FILE_VERSION.to_owned(),
+        );
+        Self::with(schema, Style::Spark, codec, STRIPE_BYTES, vec![version])
+    }
+
+    fn with(
+        schema: &Schema,
+        style: Style,
+        codec: Codec,
+        stripe_bytes: usize,
+        metadata: Vec<(String, String)>,
+    ) -> FormatResult<Self> {
         let mut types = Vec::new();
-        let mut root = ColumnWriter::root(schema.fields(), &mut types)?;
+        let mut root = ColumnWriter::root(schema.fields(), style, &mut types)?;
         // The statistics of no rows: a file without stripes has them too.
         let mut empty = StripeParts::default();
         root.finish_stripe(&mut empty);
         Ok(Self {
             codec,
+            stripe_bytes,
+            metadata,
+            described: match style {
+                Style::Spark => Vec::new(),
+                Style::Iceberg => iceberg::described(schema.fields()),
+            },
             root,
             types,
             out: MAGIC.to_vec(),
@@ -159,11 +189,12 @@ impl OrcEncoder {
         for t in &self.types {
             footer.message(4, t);
         }
-        let mut version = Message::default();
-        version
-            .bytes(1, b"org.apache.spark.version")
-            .bytes(2, SPARK_FILE_VERSION.as_bytes());
-        footer.message(5, &version).uint(6, self.rows);
+        for (name, value) in &self.metadata {
+            let mut item = Message::default();
+            item.bytes(1, name.as_bytes()).bytes(2, value.as_bytes());
+            footer.message(5, &item);
+        }
+        footer.uint(6, self.rows);
         for s in &self.stats {
             footer.message(7, &s.message());
         }
@@ -180,8 +211,8 @@ impl OrcEncoder {
         let mut postscript = Message::default();
         postscript
             .uint(1, self.position() - metadata_end)
-            .uint(2, compression_kind(self.codec));
-        if self.codec.is_some() {
+            .uint(2, compression_kind(self.codec.kind));
+        if self.codec.kind.is_some() {
             postscript.uint(3, compress::BLOCK as u64);
         }
         postscript
@@ -219,7 +250,7 @@ impl Encoder for OrcEncoder {
             self.root.write_root(part.columns(), rows)?;
             self.stripe_rows += rows as u64;
             from += rows;
-            if self.root.estimate() >= STRIPE_BYTES {
+            if self.root.estimate() >= self.stripe_bytes {
                 self.end_stripe()?;
             }
         }
@@ -247,7 +278,7 @@ impl Encoder for OrcEncoder {
             FileStatistics {
                 rows: Precision::Exact(self.rows),
                 bytes: Precision::Exact(size),
-                ..FileStatistics::default()
+                columns: iceberg::statistics(&self.described, &self.stats, self.rows),
             },
         ))
     }

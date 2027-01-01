@@ -9,7 +9,8 @@ check compares one engine's record (JSON files in `OUT`, never committed) with t
 ## `iceberg_write_conformance.sh` (Krishiv first)
 
 1. `write_conformance_tests::krishiv_writes_the_warehouse` writes `unpart`, `part` (identity(x)), `v3`, `v3part`
-   and, with `write.format.default` = Avro, `avro` and `avropart` (which also get Avro position deletes) and `v3avro`
+   and, with `write.format.default` = Avro or ORC, `avro`, `avropart`, `orc` and `orcpart` (which also get position
+   deletes of that format), `v3avro` and `v3orc`
    through the append sink (two appends each, the first by two drivers, one NULL id) into a Hadoop-catalog layout.
 2. `gen_iceberg_write_readback.py` (Spark) records rows, snapshots and their summaries, history, schema, files,
    partitions and, for v3, `_row_id` / `_last_updated_sequence_number`; appends two rows; records again

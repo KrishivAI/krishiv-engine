@@ -47,6 +47,7 @@ mod policy;
 mod refreshing;
 mod scope;
 mod settings;
+pub mod signer_calls;
 mod staged;
 mod stores;
 

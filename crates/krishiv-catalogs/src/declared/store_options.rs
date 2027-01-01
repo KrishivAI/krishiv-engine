@@ -193,6 +193,7 @@ mod tests {
                     config: map(config),
                 })
                 .collect(),
+            remote_signing: None,
             restricted: false,
         }
     }

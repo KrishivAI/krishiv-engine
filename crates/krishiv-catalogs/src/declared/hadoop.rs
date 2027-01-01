@@ -11,9 +11,10 @@
 //!   query. Every directory and file is checked as what was opened against the location policy (embedded: any
 //!   absolute path; server: under the allowed roots). The current metadata file is the one the version hint names
 //!   or a later one, read as the SQL catalog reads it (capped, gzip or not) and opened through the Iceberg
-//!   connector; `VERSION AS OF` reads an older snapshot.
+//!   connector; `AS OF` clauses and `t.branch_x` names read another version
+//!   (`iceberg_read.rs`), and metadata tables are refused.
 //! - **Writes** need `option.write = true` (default `false`: refused at the capability check). A table loaded at its
-//!   current version then commits through [`super::hadoop_commit`]; one read at an older version never does. There is
+//!   current version or at a branch then commits through [`super::hadoop_commit`]; one read at an older version never does. There is
 //!   no `CREATE`, `DROP` or `ALTER` here.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_connectors_iceberg::{PointerStore, procedure as maintenance_procedure};
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{
@@ -32,7 +33,8 @@ use krishiv_session::catalog_registry::{
 };
 
 use super::hadoop_commit::{HadoopPointerStore, HadoopProcedureTables};
-use super::local_iceberg::{Found, MetadataReader, loaded};
+use super::iceberg_read::{base_ident, describe, is_writable, write_branch};
+use super::local_iceberg::{Found, MetadataReader, find_named, loaded};
 use super::table::EmbeddedLocations;
 use super::{key_of, unsupported, writes};
 use crate::iceberg_hadoop::HadoopWarehouse;
@@ -225,16 +227,20 @@ impl CallerCatalog for HadoopCatalog {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {
+        base_ident(id)
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -242,9 +248,9 @@ impl CallerCatalog for HadoopCatalog {
 
     fn load_declared<'a>(
         &'a self,
-        _caller: &'a CatalogCaller,
+        caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -252,29 +258,46 @@ impl CallerCatalog for HadoopCatalog {
             if form.temporary_only || id.namespace.is_empty() {
                 return Ok(None);
             }
-            let (namespace, name) = (id.namespace.clone(), id.name.clone());
-            let Some(found) = self.blocking(move |c| c.find(&namespace, &name)).await? else {
+            let asked = id.clone();
+            let Some(named) = self
+                .blocking(move |c| {
+                    find_named(&c.name, &asked, |namespace, name| c.find(namespace, name))
+                })
+                .await?
+            else {
                 return Ok(None);
             };
-            let relation = self.inner.relation(&id.namespace, &id.name);
-            let pointer = (self.writes && version.is_none()).then(|| {
+            let Some((meta, spec)) = describe(
+                &self.inner.name,
+                &named.namespace,
+                &named.name,
+                &named.found.metadata,
+                caller.profile,
+                named.selector,
+                &read,
+            )?
+            else {
+                return Ok(None);
+            };
+            let pointer = (self.writes && is_writable(&meta, &read)).then(|| {
                 Arc::new(HadoopPointerStore::new(
                     Arc::clone(&self.inner),
-                    &id.namespace,
-                    &id.name,
+                    &named.namespace,
+                    &named.name,
                     Arc::clone(&self.epoch),
                 )) as Arc<dyn PointerStore>
             });
-            loaded(
-                &self.inner.name,
-                id,
-                version,
-                found,
+            let relation = self.inner.relation(&named.namespace, &named.name);
+            let branch = write_branch(&meta, &read);
+            Ok(Some(loaded(
+                meta,
+                spec,
+                named.found,
                 relation,
                 "the Iceberg file-system catalog table",
                 pointer,
-            )
-            .map(Some)
+                branch,
+            )))
         })
     }
 

@@ -14,7 +14,8 @@
       <part name='OrderBy' value='ORDER BY %1'/>
       <part name='Top' value='LIMIT %1'/>
     </format-select>
-    <!-- Spark escapes with a backslash; a doubled quote is not an escape before Spark 4.0. -->
+    <!-- Spark escapes with a backslash; a doubled quote is not an escape before Spark 4.0. Extended also writes line
+         feed, carriage return and form feed as escapes Spark does not decode; see the BI guide's Tableau limit. -->
     <format-string-literal value='Extended'/>
     <id-quotes value='`'/>
   </sql-format>

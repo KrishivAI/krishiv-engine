@@ -1373,11 +1373,10 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | hadoop | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
-                                         (hadoop: required, /path, file:///path or an object-store URL; no uri)
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
 krishiv.catalog.<name>.clientId        = krishiv                              (client-credentials)
@@ -1388,10 +1387,10 @@ krishiv.catalog.<name>.delegation      = exchange | forward                    (
 krishiv.catalog.<name>.actorToken      = client-credentials | none             (exchange; default client-credentials)
 krishiv.catalog.<name>.storage         = vended | allowed-prefixes
 krishiv.catalog.<name>.tenants         = acme, globex                         (absent: every tenant)
-krishiv.catalog.<name>.allowConfigKeys = s3.endpoint, s3.path-style-access, client.region (iceberg-rest, vended)
+krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, hadoop, sql; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1405,7 +1404,6 @@ krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
-krishiv.catalog.<name>.option.kerberos.principal / .keytab / .servicePrincipal / .kdc / .protection  (hive)
 krishiv.catalog.default                = <name>
 ```
 
@@ -1561,7 +1559,6 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
-    Hadoop,
     Memory,
 }
 ```
@@ -1588,11 +1585,6 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
-
-###### `Hadoop`
-
-Iceberg's file-system ("Hadoop") catalog: tables under a `warehouse` path, found through
-`metadata/version-hint.text` (`type = hadoop`, Spark's `type = hadoop`).
 
 ###### `Memory`
 
@@ -2294,7 +2286,7 @@ pub struct CatalogDecl {
 | `auth` | `CatalogAuth` | `auth` with its credentials. |
 | `storage` | `CatalogStorage` | `storage`. |
 | `tenants` | `Option<std::collections::BTreeSet<String>>` | `tenants`: `None` means every tenant (and principals without one). |
-| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`: the store options the catalog may set for its tables (`s3.endpoint`, `s3.path-style-access`,<br>`client.region`), checked by the catalog's factory. Empty unless the catalog is `iceberg-rest` with vended storage. |
+| `allow_config_keys` | `std::collections::BTreeSet<String>` | `allowConfigKeys`. |
 | `allow_insecure` | `bool` | `allowInsecure`. |
 | `options` | `std::collections::BTreeMap<String, String>` | `option.<key>` values. |
 
@@ -2308,17 +2300,9 @@ pub struct CatalogDecl {
   Whether a principal of `tenant` sees this catalog (§2.4: hidden means absent).
 
 - ```rust
-  pub fn uris(self: &Self) -> Vec<&str> { /* ... */ }
-  ```
-  The addresses `uri` names: a Hive catalog's is a comma-separated list, as
-  `hive.metastore.uris` is (trailing commas are dropped, as Java's `split` does; an empty entry
-  between two commas is kept and refused later); any other type's is one address.
-
-- ```rust
   pub fn declared_hosts(self: &Self) -> Vec<String> { /* ... */ }
   ```
-  The hosts this catalog's own clients may reach at private addresses by name: its
-  `uri`, its token endpoint and the endpoints its options declare, and nothing a catalog response names.
+  The hosts this catalog's own clients may reach at private addresses by name.
 
 ###### Trait Implementations
 
@@ -2813,6 +2797,7 @@ pub struct CatalogCaller {
     pub identity: IdentityKey,
     pub credential: Option<crate::auth::InboundCredential>,
     pub method: Option<crate::auth::Method>,
+    pub profile: krishiv_plan::analyzer::SparkProfile,
 }
 ```
 
@@ -2823,6 +2808,7 @@ pub struct CatalogCaller {
 | `identity` | `IdentityKey` | The identity key. |
 | `credential` | `Option<crate::auth::InboundCredential>` | The user token (OIDC or a signed assertion), when the session has one. |
 | `method` | `Option<crate::auth::Method>` | How the session's latest RPC authenticated; `None` for an embedded session. |
+| `profile` | `krishiv_plan::analyzer::SparkProfile` | The Spark version the session answers as: a catalog reads what differs between versions<br>(how Iceberg's time travel resolves a name) as that version does. |
 
 ##### Implementations
 
@@ -2831,12 +2817,17 @@ pub struct CatalogCaller {
 - ```rust
   pub fn server(catalog: impl Into<String>) -> Self { /* ... */ }
   ```
-  The server itself at `catalog` (no user token).
+  The server itself at `catalog` (no user token), with the default Spark version.
 
 - ```rust
   pub fn new(identity: IdentityKey, method: Option<Method>, credential: Option<InboundCredential>) -> Self { /* ... */ }
   ```
   A user caller.
+
+- ```rust
+  pub fn with_profile(self: Self, profile: SparkProfile) -> Self { /* ... */ }
+  ```
+  This caller in a session that answers as Spark `profile`.
 
 - ```rust
   pub fn authenticated_with(self: &Self) -> &'static str { /* ... */ }
@@ -3666,8 +3657,8 @@ This trait is implemented for the following types:
 #### Trait `CallerWrite`
 
 The write half of a declared catalog (UC-8), with the caller of each call: the part of
-[`CatalogWrite`] a caller-aware catalog offers. `alter_table` is not here: the declared catalog
-refuses it by name.
+[`CatalogWrite`] a caller-aware catalog offers. `alter_table` and `rename_table` are not here: the
+declared catalog refuses them by name.
 
 ```rust
 pub trait CallerWrite: Send + Sync {
@@ -3687,40 +3678,16 @@ pub trait CallerWrite: Send + Sync {
 ##### Provided Methods
 
 - ```rust
-  fn replaces_tables(self: &Self) -> bool { /* ... */ }
+  fn keeps_not_null(self: &Self) -> bool { /* ... */ }
   ```
-  As [`CatalogWrite::replaces_tables`].
-
-- ```rust
-  fn creates_iceberg(self: &Self) -> bool { /* ... */ }
-  ```
-  As [`CatalogWrite::creates_iceberg`].
+  Whether tables created here keep `NOT NULL` whatever `USING` says
+  ([`CatalogWrite::keeps_not_null`]).
 
 - ```rust
   fn alter_namespace<'a>(self: &'a Self, caller: &'a CatalogCaller, namespace: &'a [String], changes: &'a [NamespaceChange]) -> Option<BoxFuture<'a, Result<(), KrishivError>>> { /* ... */ }
   ```
   As [`CatalogWrite::alter_namespace`], for `caller`; `None` when the catalog cannot change
   a namespace, as by default. The declared catalog then refuses the statement by name.
-
-- ```rust
-  fn stage_create_table<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: ScanInputs) -> Option<BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>>> { /* ... */ }
-  ```
-  The first half of `CREATE TABLE ... AS SELECT`: the table of `info` described but not yet
-  visible, whose first commit creates it; `Ok(None)` when it exists and `mode` ignores that.
-  `None` when the catalog cannot stage a table, as by default: the statement is then refused.
-  `inputs` are the statement's I/O, confined as a read of the table's would be.
-
-- ```rust
-  fn create_table_with<'a>(self: &'a Self, caller: &'a CatalogCaller, info: TableInfo, mode: CreateMode, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<bool, KrishivError>> { /* ... */ }
-  ```
-  As `create_table`, with the statement's I/O (`None` outside a statement) for a catalog
-  that writes the new table's first metadata itself. The default does not need it.
-
-- ```rust
-  fn rename_table<'a>(self: &'a Self, caller: &'a CatalogCaller, from: &'a TableIdent, to: &'a TableIdent) -> BoxFuture<'a, Result<(), KrishivError>> { /* ... */ }
-  ```
-  As [`CatalogWrite::rename_table`], for `caller`. `to` holds the parts of the new name as written, without the
-  session's defaults. The default refuses by name.
 
 #### Trait `CallerCatalog`
 
@@ -3743,7 +3710,7 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
 - ```rust
   fn as_write(self: &Self) -> Option<&dyn CallerWrite> { /* ... */ }
   ```
-  The write half, when the catalog has one (a declared catalog with `option.write`).
+  The write half, when the catalog has one (a declared Unity catalog with `option.write`).
   The default is read-only.
 
 - ```rust
@@ -3757,18 +3724,34 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
   The metric views, when the catalog keeps them. The default keeps none.
 
 - ```rust
+  fn as_sql_views(self: &Self) -> Option<&dyn CallerSqlViews> { /* ... */ }
+  ```
+  The views half, when the catalog stores views. The default stores none.
+
+- ```rust
+  fn writes_views(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether statements may change the catalog's views (a declared catalog's `option.write`). Apart from
+  [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
+
+- ```rust
   fn epoch(self: &Self) -> u64 { /* ... */ }
   ```
   As `Catalog::epoch`.
 
 - ```rust
-  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn base_table(self: &Self, id: &TableIdent) -> Option<TableIdent> { /* ... */ }
+  ```
+  As `Catalog::base_table`.
+
+- ```rust
+  fn load_declared<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_table`] with what a scan of the table opens. The default resolves the name
   only: a scan of the table is refused.
 
 - ```rust
-  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, version: Option<TableVersion>, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
+  fn load_declared_with<'a>(self: &'a Self, caller: &'a CatalogCaller, id: &'a TableIdent, read: TableRead, form: NameForm, inputs: Option<ScanInputs>) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> { /* ... */ }
   ```
   [`Self::load_declared`] inside a query, with what the query's scans read with (`None` outside
   one: a listing, a `spark.catalog` lookup). A catalog whose table schema lives in a file the
@@ -3842,16 +3825,22 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
 
 ### Re-exports
 
+#### Re-export `CallerViews`
+
+```rust
+pub use views::CallerViews;
+```
+
 #### Re-export `ServerIdentity`
 
 ```rust
 pub use server_identity::ServerIdentity;
 ```
 
-#### Re-export `CallerViews`
+#### Re-export `CallerSqlViews`
 
 ```rust
-pub use views::CallerViews;
+pub use sql_views::CallerSqlViews;
 ```
 
 ## Module `egress`
@@ -12501,6 +12490,10 @@ pub struct MemberPlan {
     pub lints: Vec<String>,
     pub schema: Option<krishiv_types::StructType>,
     pub downstream: bool,
+    pub user_code: bool,
+    pub auto_cdc: bool,
+    pub check_actions: Vec<String>,
+    pub connections: Vec<String>,
 }
 ```
 
@@ -12518,6 +12511,10 @@ pub struct MemberPlan {
 | `lints` | `Vec<String>` | Lint findings. |
 | `schema` | `Option<krishiv_types::StructType>` | The schema of the dataset in the new graph, `None` when it is removed. |
 | `downstream` | `bool` | Whether the run refreshes it only because it reads a selected dataset, directly or not.<br>Always false without a selection. |
+| `user_code` | `bool` | Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python<br>data source, directly or in a view it reads. For a removed member, whether client code was<br>deployed with it. |
+| `auto_cdc` | `bool` | Whether an AUTO CDC flow writes it. |
+| `check_actions` | `Vec<String>` | The actions of the checks its table properties declare (`krishiv.check.<name>.action`),<br>each once, in lower case. The checks are not evaluated yet, which a lint says. |
+| `connections` | `Vec<String>` | What it uses outside the catalog, each name once: the format of a source read by path or of<br>a sink, in lower case, and the scope of each secret the options of a read refer to. Never<br>the value of a secret. For a removed member, the format of its sink. |
 
 ##### Implementations
 
@@ -13450,6 +13447,12 @@ pub struct Pipelines<'s> {
   pub async fn status(self: &Self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> { /* ... */ }
   ```
   The state of one pipeline.
+
+- ```rust
+  pub async fn is_owner(self: &Self, key: &PipelineKey) -> Result<bool, KrishivError> { /* ... */ }
+  ```
+  Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+  [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
 
 - ```rust
   pub async fn list(self: &Self) -> Result<Vec<PipelineStatus>, KrishivError> { /* ... */ }
@@ -16312,6 +16315,30 @@ pub use table_commands::ingest::IfTableMissing;
 
 ```rust
 pub use table_commands::ingest::IngestTarget;
+```
+
+### Re-export `PushClock`
+
+```rust
+pub use table_commands::push_group::PushClock;
+```
+
+### Re-export `PushIngest`
+
+```rust
+pub use table_commands::push_ingest::PushIngest;
+```
+
+### Re-export `PushStart`
+
+```rust
+pub use table_commands::push_ingest::PushStart;
+```
+
+### Re-export `PushTarget`
+
+```rust
+pub use table_commands::push_ingest::PushTarget;
 ```
 
 ### Re-export `SessionFunctions`

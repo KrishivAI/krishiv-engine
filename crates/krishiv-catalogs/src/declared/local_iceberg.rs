@@ -10,16 +10,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::error::{KrishivCatalogLimitExceeded, KrishivError};
-use krishiv_connectors_iceberg::plan::VersionSpec;
+use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
-use krishiv_connectors_iceberg::{IcebergMetadata, StagedTable, StorageRegistration};
+use krishiv_connectors_iceberg::{IcebergMetadata, StagedTable, StorageRegistration, WriteBranch};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{
-    BoxFuture, FileMetadata, TableColumn, TableIdent, TableKind, TableMeta,
-};
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+use krishiv_plan::analyzer::SparkProfile;
+use krishiv_plan::analyzer::{BoxFuture, TableIdent, TableMeta};
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+use krishiv_plan::{Pin, TableRead, TableVersion};
 use krishiv_session::catalog_registry::{DeclaredTable, LoadedDeclared, ScanInputs};
 
+#[cfg(any(feature = "hive-session", feature = "glue-session", feature = "sqlite"))]
+use super::iceberg_read::describe;
+use super::iceberg_read::{LastPart, base_table, metadata_table_refused};
 use super::table::{OpenTable, open_iceberg};
 use super::{quoted, unsupported};
 use crate::location::{LocationPolicy, check_location};
@@ -175,72 +179,81 @@ pub(super) async fn read_remote(
     .map_err(|e| unfinished(&e))?
 }
 
-/// What the analyzer sees of table `id` of the catalog named `catalog` at `spec`, and the snapshot that is.
-fn described(
-    catalog: &str,
-    id: &TableIdent,
-    metadata: &IcebergMetadata,
-    spec: &VersionSpec,
-) -> Result<(TableMeta, Option<i64>), KrishivError> {
-    let snapshot = metadata.snapshot(spec)?;
-    let mut columns = Vec::new();
-    let mut column_comments = std::collections::BTreeMap::new();
-    for f in snapshot.schema.fields() {
-        columns.push(TableColumn::new(
-            f.name(),
-            f.data_type().clone(),
-            f.nullable(),
-        ));
-        if let Some(c) = f.metadata().comment() {
-            column_comments.insert(f.name().to_owned(), c.to_owned());
-        }
-    }
-    let meta = TableMeta {
-        ident: TableIdent {
-            catalog: catalog.to_owned(),
-            namespace: id.namespace.clone(),
-            name: id.name.clone(),
-        },
-        columns,
-        version: snapshot.snapshot_id.map(TableVersion),
-        kind: TableKind::Table,
-        file_metadata: FileMetadata::None,
-        column_comments,
-    };
-    Ok((meta, snapshot.snapshot_id))
+/// A table a name reaches: what `find` gave, whose table that is, and the selector its last part is.
+pub(super) struct Named<T> {
+    pub(super) found: T,
+    pub(super) namespace: Vec<String>,
+    pub(super) name: String,
+    pub(super) selector: Option<Selector>,
 }
 
-/// The loaded form of `found`, table `id` of the catalog named `catalog` at `version` (the current snapshot when
-/// `None`). `relation` names it in errors; `what` names the table kind in a scan failure. The table writes when there
-/// is a `committer`.
-pub(super) fn loaded(
+/// The table `id` reaches in Iceberg's order (see [`iceberg_read`](super::iceberg_read)): the full name first, then
+/// its prefix with the last part as a selector. `None` when neither is a table.
+///
+/// # Errors
+/// As `find`; the refusal of a metadata table of the catalog named `catalog`.
+pub(super) fn find_named<T>(
     catalog: &str,
     id: &TableIdent,
-    version: Option<TableVersion>,
+    find: impl Fn(&[String], &str) -> Result<Option<T>, KrishivError>,
+) -> Result<Option<Named<T>>, KrishivError> {
+    if let Some(found) = find(&id.namespace, &id.name)? {
+        return Ok(Some(Named {
+            found,
+            namespace: id.namespace.clone(),
+            name: id.name.clone(),
+            selector: None,
+        }));
+    }
+    let (Some((parent, table)), Some(part)) =
+        (base_table(&id.namespace), LastPart::parse(&id.name))
+    else {
+        return Ok(None);
+    };
+    let Some(found) = find(parent, table)? else {
+        return Ok(None);
+    };
+    match part {
+        LastPart::MetadataTable => Err(metadata_table_refused(catalog, parent, table, &id.name)),
+        LastPart::Selector(selector) => Ok(Some(Named {
+            found,
+            namespace: parent.to_vec(),
+            name: table.to_owned(),
+            selector: Some(selector),
+        })),
+    }
+}
+
+/// The loaded form of a table described by [`describe`](super::iceberg_read::describe) as `meta`, whose scan opens
+/// `spec`. `what` names the table kind in a scan failure. The table writes when there is a `committer`, to `branch`
+/// when the statement names one.
+pub(super) fn loaded(
+    meta: TableMeta,
+    spec: VersionSpec,
     found: Found,
     relation: String,
     what: &'static str,
     committer: Option<Arc<dyn PointerStore>>,
-) -> Result<LoadedDeclared, KrishivError> {
-    let spec = version.map_or(VersionSpec::Current, |v| VersionSpec::Id(v.0));
-    let (meta, snapshot_id) = described(catalog, id, &found.metadata, &spec)?;
+    branch: Option<WriteBranch>,
+) -> LoadedDeclared {
     let table = LocalTable {
         relation,
-        namespace: id.namespace.clone(),
-        name: id.name.clone(),
-        // A provider opened by snapshot id is a time travel, which takes no write. `found` holds the metadata of
-        // this load, so its current snapshot is the one resolved above.
-        spec: match snapshot_id {
-            Some(id) if committer.is_none() => VersionSpec::Id(id),
-            _ => VersionSpec::Current,
+        namespace: meta.ident.namespace.clone(),
+        name: meta.ident.name.clone(),
+        // A write takes the current state; `describe` names the snapshot it loaded.
+        spec: if committer.is_some() && branch.is_none() {
+            VersionSpec::Current
+        } else {
+            spec
         },
+        branch,
         found,
         what,
         committer,
         staged: None,
         registrations: Mutex::new(Vec::new()),
     };
-    Ok(LoadedDeclared::new(meta, Some(Arc::new(table))))
+    LoadedDeclared::new(meta, Some(Arc::new(table)))
 }
 
 /// The loaded form of `staged`, the table `id` of the catalog named `catalog` that the statement's write creates, or
@@ -258,8 +271,17 @@ pub(super) fn staged(
     replaces: bool,
 ) -> Result<LoadedDeclared, KrishivError> {
     let metadata = staged.metadata();
-    let (mut meta, _) = described(catalog, id, &metadata, &VersionSpec::Current)?;
-    meta.version = replaces.then_some(TableVersion(i64::MIN));
+    let (mut meta, _) = describe(
+        catalog,
+        &id.namespace,
+        &id.name,
+        &metadata,
+        SparkProfile::V4_1,
+        None,
+        &TableRead::Current,
+    )?
+    .ok_or_else(|| unsupported(format!("writing {relation}: it has no current state")))?;
+    meta.pin = replaces.then(|| Pin::from(TableVersion(i64::MIN)));
     let metadata_location = format!(
         "{}/metadata/staged.metadata.json",
         metadata.location().trim_end_matches('/')
@@ -269,6 +291,7 @@ pub(super) fn staged(
         namespace: id.namespace.clone(),
         name: id.name.clone(),
         spec: VersionSpec::Current,
+        branch: None,
         found: Found {
             metadata,
             metadata_location,
@@ -288,6 +311,8 @@ struct LocalTable {
     name: String,
     found: Found,
     spec: VersionSpec,
+    /// The branch the table writes; `None` for the table itself.
+    branch: Option<WriteBranch>,
     what: &'static str,
     /// What a commit moves, when the table writes.
     committer: Option<Arc<dyn PointerStore>>,
@@ -320,6 +345,7 @@ impl DeclaredTable for LocalTable {
                 namespace: self.namespace.clone(),
                 name: self.name.clone(),
                 spec: self.spec.clone(),
+                branch: self.branch.clone(),
                 committer: None,
                 pointer_store: self.committer.clone(),
                 staged: self.staged.clone(),

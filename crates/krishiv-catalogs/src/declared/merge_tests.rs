@@ -469,9 +469,9 @@ fn a_merge_whose_answer_is_lost_is_found_done() {
     }
 }
 
-/// A read-only catalog and a merge-on-read table refuse a `MERGE` before anything is written.
+/// A read-only catalog refuses a `MERGE` before anything is written; a merge-on-read table takes it.
 #[test]
-fn a_merge_that_cannot_be_done_changes_nothing() {
+fn a_read_only_catalog_refuses_a_merge_and_merge_on_read_takes_it() {
     let merge =
         "MERGE INTO <t> t USING (SELECT 3L AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE";
     let unchanged = |lake: &Lake, before: &str| {
@@ -490,19 +490,7 @@ fn a_merge_that_cannot_be_done_changes_nothing() {
         unchanged(&lake, &before);
     }
     for lake in lakes_with(&[("write.merge.mode", "merge-on-read")]) {
-        let before = (lake.metadata)();
-        let e = lake.run(&lake.writable(), merge).expect_err(lake.name);
-        assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{}: {e}",
-            lake.name
-        );
-        assert!(
-            e.to_string().contains("merge-on-read"),
-            "{}: {e}",
-            lake.name
-        );
-        unchanged(&lake, &before);
+        lake.run(&lake.writable(), merge).expect(lake.name);
+        assert_eq!(lake.rows(), pairs(&[(1, "a"), (2, "b")]), "{}", lake.name);
     }
 }

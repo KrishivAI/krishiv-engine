@@ -14,7 +14,7 @@ use super::{
     Catalog, CatalogWrite, ColumnPosition, CreateMode, NameForm, NamespaceChange, NamespaceInfo,
     TableChange, TableColumn, TableIdent, TableInfo, TableMeta,
 };
-use crate::TableVersion;
+use crate::{TableRead, TableVersion};
 use krishiv_types::DataType;
 
 /// The outcome of one case: `Err` names what went wrong.
@@ -63,7 +63,7 @@ pub async fn read_only_contract(catalog: &dyn Catalog) -> Check {
         name: "nothing".to_owned(),
     };
     let found = catalog
-        .load_table(&missing, None, form())
+        .load_table(&missing, TableRead::Current, form())
         .await
         .map_err(|e| format!("loading an unknown table is an error, not absence: {e}"))?;
     ensure!(found.is_none(), "an unknown table was found");
@@ -145,7 +145,7 @@ fn add(name: &str) -> TableChange {
 
 async fn load(catalog: &dyn Catalog, name: &str) -> Result<Option<TableMeta>, String> {
     catalog
-        .load_table(&id(catalog, name), None, form())
+        .load_table(&id(catalog, name), TableRead::Current, form())
         .await
         .map_err(|e| format!("load_table({name}) failed: {e}"))
 }
@@ -157,7 +157,7 @@ async fn must_load(catalog: &dyn Catalog, name: &str) -> Result<TableMeta, Strin
 }
 
 fn version(meta: &TableMeta) -> Result<TableVersion, String> {
-    meta.version.ok_or_else(|| {
+    meta.version().ok_or_else(|| {
         "a table of a writable catalog has a version (alter_table's guard)".to_owned()
     })
 }
@@ -290,7 +290,7 @@ async fn alter_table(catalog: &dyn Catalog, write: &dyn CatalogWrite) -> Check {
     );
     let unchanged = must_load(catalog, "t").await?;
     ensure!(
-        names(&unchanged) == names(&current) && unchanged.version == current.version,
+        names(&unchanged) == names(&current) && unchanged.version() == current.version(),
         "a failed alter_table changed the table: {:?}",
         names(&unchanged)
     );

@@ -20,7 +20,7 @@ pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
 pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::new_table::{CreateOutcome, TableDefinition, create_table};
-pub use iceberg_v0::provider::IcebergTableProvider;
+pub use iceberg_v0::provider::{IcebergTableProvider, WriteBranch};
 pub use iceberg_v0::replace::Replacement;
 pub use iceberg_v0::rest_commit::replace_table;
 pub use iceberg_v0::staged_commit::{StagedBase, StagedTable};
@@ -28,7 +28,9 @@ pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::stream_source::{
     IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
 };
-pub use iceberg_v0::table::{IcebergMetadata, IcebergTable};
+pub use iceberg_v0::table::{IcebergMetadata, IcebergRead, IcebergTable, pinned_version};
+pub use iceberg_v0::view::IcebergViewMetadata;
+pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 
@@ -37,6 +39,6 @@ pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
 pub mod testing {
     pub use crate::iceberg_v0::testing::{
         CommitRefusal, LiveFile, LocalIo, WrittenTable, append, append_batch, append_with,
-        apply_commit, live_files, write_table, write_table_with,
+        apply_commit, live_files, metadata_json, write_batch, write_table, write_table_with,
     };
 }

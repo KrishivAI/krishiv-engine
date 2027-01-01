@@ -1176,6 +1176,17 @@ fn sql_catalogs_parse_from_every_spelling() {
         ],
         "krishiv.catalog.lake.option.lock-enabled",
     ));
+    // `write = true` lets statements change the catalog's views.
+    let writable = [
+        ("krishiv.catalog.lake.type", "sql"),
+        ("krishiv.catalog.lake.uri", "sqlite:////x.db"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let d = parse(&writable, DeclMode::Embedded).unwrap();
+    assert_eq!(
+        d.catalogs[0].options.get("write").map(String::as_str),
+        Some("true")
+    );
     for (pairs, key) in refused {
         let e = parse(&pairs, DeclMode::Embedded).unwrap_err();
         assert_eq!(

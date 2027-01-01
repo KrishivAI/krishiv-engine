@@ -17,8 +17,6 @@ deletes and an overwrite, iceberg-iceberg and iceberg-Parquet joins, aggregates.
 
 Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
 
-- Time travel (`VERSION AS OF`, `TIMESTAMP AS OF`) on an Iceberg table is refused in 0.3 (`docs/connectors/iceberg.md`);
-  `test_time_travel_is_refused_not_ignored` pins the refusal, a strict `xfail` the intended result.
 - Krishiv's data files embed an Arrow schema whose string columns are `string_view`. pyarrow cannot filter one by a
   string literal, nor merge it with a `string` column of a file PyIceberg wrote, so a PyIceberg row filter on a string
   column and a scan over files of both writers fail (`test_string_filter_reads_krishiv_written_rows`,
@@ -53,8 +51,7 @@ summary (`.github/workflows/iceberg-interop.yml`). The container the suite start
 PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `catalog.db` (IF-2a PR 1).
 
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
-  later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
-  `VERSION AS OF` on declared tables).
+  later PyIceberg commit, and time-travels to the first snapshot with `VERSION AS OF`.
 - `test_b_*`: with `option.write = true`, Krishiv appends to a table PyIceberg created, and creates, renames and drops
   tables and schemas that PyIceberg then loads, appends to or no longer finds.
 
@@ -96,3 +93,17 @@ Nessie's Iceberg REST endpoint (`/iceberg`): PyIceberg writes and Krishiv reads;
 PyIceberg reads (integer columns only). The session declares `storage = allowed-prefixes` with static `fs.s3a.*` keys.
 Nessie's table config names PyIceberg's `FsspecFileIO` even for a client that asks for another, so the test swaps in
 `PyArrowFileIO` (s3fs is not a dependency here). Marked `docker`.
+
+## Users without rights (Lakekeeper, OpenFGA, Keycloak)
+
+`test_lakekeeper_permissions.py` starts a second Lakekeeper with OpenFGA rules, Keycloak for the sign-in and one
+`krishiv server` with `auth = delegated`, `delegation = forward` and `storage = vended`. `peter` may read the schema
+`tpch`; `anna` may not, and holds the same Krishiv role. The checks: reads by name, before and after peter's in the same
+server; writes; the data and metadata files by path; listings, `EXPLAIN` and a view; and a right taken away while the
+server runs, which ends within the 30 s for which Krishiv keeps a user's table metadata. Over Flight SQL the tests cover
+the files by path and the shared cache only: Flight SQL does not hand the user's token to a delegated catalog yet, and
+`test_flight_sql_reaches_no_delegated_catalog_yet` pins the error both users get for it.
+
+It needs `KRISHIV_SERVER_BIN`, a `krishiv` built with `cloud,iceberg,connect,flight-sql,catalog-iceberg-rest`, and
+`pyspark-client` and `adbc-driver-flightsql` in the Python environment. Without the variable the module is skipped. The
+nightly job builds the binary and sets it; the merge queue does not run this module.
