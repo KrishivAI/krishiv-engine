@@ -47,6 +47,7 @@ use crate::catalog_registry::DeclaredKey;
 
 mod connectors;
 mod declared;
+pub(crate) mod declared_pins;
 pub(crate) use declared::confined_inputs;
 #[cfg(test)]
 mod declared_tests;

@@ -419,3 +419,31 @@ fn a_member_state_goes_with_the_member_and_stays_over_a_changed_definition() {
     let new = catalog.replace_member_state("p", &a, 3, None, state());
     assert!(new > old, "a revision is never given twice");
 }
+
+#[test]
+fn the_saved_state_of_a_removed_member_is_listed_until_it_is_deleted() {
+    let mut catalog = PipelineCatalog::default();
+    let (a, b) = (name("c.s.a"), name("c.s.b"));
+    let both = [("c.s.a", None), ("c.s.b", None)];
+    catalog.deploy(write("p", 1, &both)).unwrap();
+    for (member, query_id) in [(&a, "qa"), (&b, "qb")] {
+        let mut state = MemberState::default();
+        state.state.root = Some(crate::mv::store::RootRef {
+            location: "/r".to_owned(),
+            query_id: query_id.to_owned(),
+            epoch: 1,
+            source_rows: BTreeMap::new(),
+        });
+        catalog
+            .replace_member_state("p", member, 1, None, state)
+            .unwrap();
+    }
+    assert!(catalog.removed_roots("p").is_empty());
+    catalog.deploy(write("p", 2, &[("c.s.b", None)])).unwrap();
+    let removed = [(a, "qa".to_owned())];
+    assert_eq!(catalog.removed_roots("p"), removed);
+    catalog.forget_removed_roots("p", &[(b, "qa".to_owned())]);
+    assert_eq!(catalog.removed_roots("p"), removed);
+    catalog.forget_removed_roots("p", &removed);
+    assert!(catalog.removed_roots("p").is_empty());
+}

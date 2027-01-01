@@ -131,10 +131,6 @@ pub(super) struct RefreshJob<'a> {
     )]
     pub(super) storage: Option<&'a str>,
     /// The table versions the members refreshed earlier in this run committed.
-    #[cfg_attr(
-        not(all(feature = "delta", feature = "streaming-state")),
-        expect(dead_code, reason = "only the incremental refresh uses it")
-    )]
     pub(super) upstream: &'a BTreeMap<DatasetName, TableVersion>,
 }
 
@@ -161,6 +157,9 @@ pub(super) trait Refresher: Send + Sync {
     ) -> (RefreshKind, Option<&'static str>) {
         (planned, None)
     }
+
+    /// Called once when a run of `pipeline_id` starts, after its `storage` is known to be the pipeline's own.
+    fn before_run(&self, _session: &Session, _pipeline_id: &str, _storage: Option<&str>) {}
 
     fn refresh<'a>(
         &'a self,
@@ -693,6 +692,11 @@ async fn drive(
         Arc::clone(&state.policy),
     );
     claim_storage(&owner, snapshot).await?;
+    refresher.before_run(
+        &owner,
+        &snapshot.deployment.pipeline_id,
+        snapshot.storage.as_deref(),
+    );
     let steps = plan(&owner, snapshot, events).await?;
     let mut committed = BTreeMap::new();
     for Step {

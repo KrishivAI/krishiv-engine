@@ -27,6 +27,7 @@ struct World {
     server: Server,
     src: Arc<Mutex<Lake>>,
     t: Arc<Mutex<Lake>>,
+    u: Arc<Mutex<Lake>>,
     warehouse: TempDir,
     _tables: [TempDir; 3],
 }
@@ -60,6 +61,7 @@ impl World {
             server,
             src: Arc::clone(&lakes[0]),
             t: Arc::clone(&lakes[1]),
+            u: Arc::clone(&lakes[2]),
             warehouse,
             _tables: tables,
         };
@@ -336,4 +338,54 @@ fn the_statement_for_a_view_of_the_session_does_not_know_a_pipelines_view() {
     let asked = "REFRESH MATERIALIZED VIEW lake.db.t";
     block_on(async { w.session.sql(asked).await?.collect().await }).unwrap_err();
     assert_eq!((head(&w.t), commits()), before);
+}
+
+/// Another writer commits to `t` after this run did and before `u` reads it. What `u` reads and the version that the
+/// next refresh goes on from have to be one snapshot: `u` is refreshed from the changes up to the run's own commit,
+/// or the run fails and the next one reads the table as it is.
+#[test]
+fn a_write_between_two_views_of_a_run_is_not_read_as_the_runs_own() {
+    let maintained = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
+    let recomputed = "SELECT id, name FROM lake.db.t ORDER BY id DESC LIMIT 2";
+    for (second, first_run) in [(maintained, true), (maintained, false), (recomputed, true)] {
+        let w = World::new(&[("t", QUERY), ("u", second)]);
+        if !first_run {
+            w.run("u");
+            w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+        }
+        let before = head(&w.u);
+        w.t.lock().unwrap().then(&[Fault::FollowedByAnother]);
+        let ran = w.try_run("u", false);
+        if first_run {
+            let refused = ran.unwrap_err().to_string();
+            assert!(refused.contains("run the pipeline again"), "{refused}");
+            assert_eq!(head(&w.u), before, "nothing was committed to u");
+        } else {
+            assert_eq!(ran.unwrap(), incremental());
+            let held = rows(&w.session, "SELECT id, name FROM lake.db.u");
+            assert_eq!(held, pairs(&[(3, "C!"), (4, "D!")]));
+        }
+        w.sql("INSERT INTO lake.db.src VALUES (5, 'e')");
+        w.run("u");
+        w.check("t", QUERY);
+        w.check("u", second);
+    }
+}
+
+/// A view removed from the pipeline leaves no state files behind once the pipeline ran again.
+#[test]
+fn the_state_files_of_a_removed_view_are_deleted_by_the_next_run() {
+    let second = "SELECT id, name FROM lake.db.src WHERE id > 1";
+    let w = World::new(&[("t", QUERY), ("u", second)]);
+    w.run("t");
+    let folders = || {
+        let states = w.warehouse.path().join("pipeline/_krishiv_state");
+        std::fs::read_dir(states).unwrap().count()
+    };
+    assert_eq!(folders(), 2);
+    w.deploy(&[("u", second)]);
+    w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+    assert_eq!(w.run("u"), incremental());
+    assert_eq!(folders(), 1);
+    w.check("u", second);
 }

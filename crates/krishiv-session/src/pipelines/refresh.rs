@@ -9,7 +9,8 @@
 //! to modify the table is asked again at each refresh, before the table is loaded. The rows are
 //! held in memory, charged to the session's pool, until the commit, which drops what the caches
 //! hold of the table. The query reads its sources and never a cached result, and a resource
-//! group's result caps do not stop it.
+//! group's result caps do not stop it. A table that an earlier member of the run committed is read at that
+//! snapshot, or the refresh fails.
 //!
 //! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
 //! tables of the session catalog.
@@ -22,19 +23,23 @@ use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
-use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
+use krishiv_exec::mv_table::{
+    MvCommit, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
+};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
+use super::DatasetName;
 use super::analysis;
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{
     MemberRefresh, RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request,
 };
-use crate::dataframe::DataFrame;
+use crate::catalog::declared_pins;
+use crate::dataframe::{Analysis, DataFrame};
 use crate::partitions::quote_identifier;
 use crate::rows_reservation::RowsReservation;
 use crate::session::Session;
@@ -88,7 +93,7 @@ impl Prepared {
     /// The query with the declared columns in their order and under their declared names, as [`rows`] gives
     /// them: what a refresh from changes computes, since its saved state holds the table's own columns.
     #[cfg_attr(
-        not(all(feature = "delta", feature = "streaming-state")),
+        not(any(test, all(feature = "delta", feature = "streaming-state"))),
         expect(dead_code, reason = "only the incremental refresh uses it")
     )]
     pub(super) async fn declared_frame(&self) -> Result<DataFrame, KrishivError> {
@@ -139,14 +144,44 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Prepared, KrishivError> {
     let df =
         analysis::prepare_definition(&session, &request.graph.members, &graph, definition).await?;
     let df = df.refreshing().internal();
-    let analysis = df.action_analysis().await?;
-    crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
+    checked_analysis(&session, &df).await?;
     Ok(Prepared {
         declared: spec.schema.clone(),
         case_sensitive: sensitive,
         session,
         df,
     })
+}
+
+/// The analysis of `df`, whose rows are to be stored in a member's table, with the checks of a view of the store.
+///
+/// # Errors
+/// Those of the analysis, and a query whose rows may not be stored for its owner.
+pub(super) async fn checked_analysis(
+    session: &Session,
+    df: &DataFrame,
+) -> Result<Analysis, KrishivError> {
+    let analysis = df.action_analysis().await?;
+    session
+        .authorize_shown_definer_reads(&analysis.analyzed)
+        .await?;
+    crate::access::refuse_guarded_write(session, &analysis.analyzed)?;
+    Ok(analysis)
+}
+
+/// The snapshot that an earlier member of the run committed to each table, by table id.
+pub(super) fn pins(upstream: &BTreeMap<DatasetName, TableVersion>) -> BTreeMap<String, i64> {
+    upstream
+        .values()
+        .filter_map(|version| match version {
+            TableVersion::Iceberg {
+                table_uuid,
+                snapshot_id: Some(snapshot),
+                ..
+            } => Some((table_uuid.clone(), *snapshot)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Computes the member again and replaces its table.
@@ -170,13 +205,14 @@ pub(super) async fn refresh(
         .checked_add(1)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
     // Held until the commit: the rows stay charged while they are written.
-    let (schema, rows, _reservation) = rows(
+    let rows = rows(
         df,
         prepared.declared.as_ref(),
         prepared.case_sensitive,
         &session.state.memory,
-    )
-    .await?;
+    );
+    let (schema, rows, _reservation) =
+        declared_pins::scope(Arc::new(pins(job.upstream)), rows).await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;

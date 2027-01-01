@@ -11,7 +11,6 @@
 //! [`super::refresh`], which computes them again in full. A member that an earlier member of the same run feeds reads
 //! it at the snapshot that refresh committed.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,12 +20,11 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
 use krishiv_plan::ivm::reason::RefreshReason;
 
-use super::DatasetName;
 use super::diff::quoted;
 use super::record::{
     Member, OwnerKind, PipelineDeployment, StoredDefinition, StoredFormat, StoredKind,
 };
-use super::refresh::{self, Prepared, mark_id};
+use super::refresh::{self, Prepared, checked_analysis, mark_id, pins};
 use super::run::{MemberRefresh, RefreshJob, RefreshKind, Refresher};
 use super::store::member_states::MemberState;
 use crate::Session;
@@ -57,6 +55,10 @@ impl Refresher for IncrementalRefresher {
         }
     }
 
+    fn before_run(&self, session: &Session, pipeline_id: &str, storage: Option<&str>) {
+        delete_removed_roots(&session.state.runtime.catalog_store, pipeline_id, storage);
+    }
+
     fn refresh<'a>(
         &'a self,
         job: RefreshJob<'a>,
@@ -80,8 +82,8 @@ async fn refresh_from_changes(job: RefreshJob<'_>) -> Result<MemberRefresh, Kris
         return Ok(done);
     };
     let df = prepared.declared_frame().await?;
-    let analysis = df.action_analysis().await?;
     let session = &prepared.session;
+    let analysis = checked_analysis(session, &df).await?;
     let target = session.declared_mv_sink(&member.ident).await?;
     let mut stored = home.load();
     if stored.entry.table_id.as_ref() != Some(&target.table_id) {
@@ -150,19 +152,44 @@ fn outcome(planned: RefreshKind, ran: &Ran) -> (RefreshKind, Vec<String>) {
     }
 }
 
-/// The snapshot to read each table at that an earlier member of the run committed, by table id.
-fn pins(upstream: &BTreeMap<DatasetName, TableVersion>) -> BTreeMap<String, i64> {
-    upstream
-        .values()
-        .filter_map(|version| match version {
-            TableVersion::Iceberg {
-                table_uuid,
-                snapshot_id: Some(snapshot),
-                ..
-            } => Some((table_uuid.clone(), *snapshot)),
-            _ => None,
-        })
-        .collect()
+/// Deletes the saved state of the members that deploys removed from `pipeline_id`. What cannot be deleted now is
+/// tried again by the next run.
+fn delete_removed_roots(catalog: &InMemoryCatalogStore, pipeline_id: &str, storage: Option<&str>) {
+    let mut roots = catalog.pipelines(|catalog| catalog.removed_roots(pipeline_id).to_vec());
+    roots.retain(|(member, query_id)| {
+        // Only ever a folder this module named; without a local storage it named none.
+        let folder = uuid::Uuid::try_parse(query_id)
+            .ok()
+            .and_then(|_| member_folder(storage?, pipeline_id, member));
+        let Some(folder) = folder else {
+            return true;
+        };
+        match std::fs::remove_dir_all(folder.join(query_id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(target: "krishiv::pipelines", dataset = %quoted(member), error = %e,
+                    "the saved state of a removed pipeline dataset was not deleted");
+                false
+            }
+            _ => {
+                // Only when it is empty now.
+                let _ = std::fs::remove_dir(&folder);
+                true
+            }
+        }
+    });
+    if !roots.is_empty() {
+        catalog.change_pipelines(|catalog| catalog.forget_removed_roots(pipeline_id, &roots));
+    }
+}
+
+/// The folder of `member`'s saved state; `None` when `storage` is no local folder.
+fn member_folder(storage: &str, pipeline_id: &str, member: &[String]) -> Option<PathBuf> {
+    let root = url::Url::parse(storage)
+        .ok()
+        .filter(|url| url.scheme() == "file")?
+        .to_file_path()
+        .ok()?;
+    Some(root.join(STATE_DIR).join(mark_id(pipeline_id, member)))
 }
 
 /// Forgets what `member`'s incremental refreshes recorded, for a refresh that does not go on from it.
@@ -295,13 +322,7 @@ impl<'a> MemberHome<'a> {
     ) -> Option<Self> {
         let query = query_with_state(member)?;
         let storage = storage?;
-        let folder = url::Url::parse(storage)
-            .ok()
-            .filter(|url| url.scheme() == "file")?
-            .to_file_path()
-            .ok()?
-            .join(STATE_DIR)
-            .join(mark_id(&deployment.pipeline_id, &member.ident));
+        let folder = member_folder(storage, &deployment.pipeline_id, &member.ident)?;
         Some(Self {
             catalog,
             deployment,

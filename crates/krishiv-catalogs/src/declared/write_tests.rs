@@ -45,6 +45,8 @@ pub(super) enum Fault {
     UnknownAfterApply,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
+    /// Applied and answered; then another writer rewrites the table: a newer snapshot with the same rows.
+    FollowedByAnother,
 }
 
 /// The class of a [`Fault::RefusedWithClass`] answer.
@@ -112,6 +114,30 @@ impl Lake {
         .to_string()
     }
 
+    /// A `replace` snapshot over the files of the current one.
+    fn rewrite(&mut self) {
+        let current = self.metadata["current-snapshot-id"].clone();
+        let snapshots = self.metadata["snapshots"].as_array_mut().unwrap();
+        let mut next = (snapshots.iter().find(|s| s["snapshot-id"] == current))
+            .unwrap()
+            .clone();
+        let id = current.as_i64().unwrap() ^ 1;
+        let sequence = next["sequence-number"].as_i64().unwrap() + 1;
+        next["snapshot-id"] = id.into();
+        next["parent-snapshot-id"] = current;
+        next["sequence-number"] = sequence.into();
+        next["summary"] = serde_json::json!({"operation": "replace"});
+        snapshots.push(next);
+        self.metadata["current-snapshot-id"] = id.into();
+        self.metadata["refs"]["main"]["snapshot-id"] = id.into();
+        self.metadata["last-sequence-number"] = sequence.into();
+        self.version += 1;
+        self.location = format!(
+            "{}/metadata/v{}-rest.metadata.json",
+            self.root, self.version
+        );
+    }
+
     fn commit(&mut self, body: &[u8]) -> Reply {
         if let Some((metadata, location)) = self.overtaking.take() {
             self.metadata = metadata;
@@ -141,6 +167,11 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
+                    Fault::FollowedByAnother => {
+                        let answer = self.load_body();
+                        self.rewrite();
+                        Reply::Json(200, answer)
+                    }
                     // `RefusedWithClass` returned above.
                     Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
                     Fault::UnknownAfterApply => {

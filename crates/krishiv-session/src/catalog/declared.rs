@@ -19,7 +19,7 @@ use krishiv_plan::analyzer::timestamp_micros;
 use krishiv_plan::{LogicalPlan, ReadSource, Scan, TableVersionSpec, TimeTravelOption};
 
 use super::scans::collect_scans;
-use super::{CATALOG, QueryCatalog, run_on, unsupported};
+use super::{CATALOG, QueryCatalog, declared_pins, run_on, unsupported};
 use crate::access::PathPrefixPolicy;
 use crate::catalog_registry::{DeclaredKey, ScanInputs};
 
@@ -105,7 +105,11 @@ impl QueryCatalog {
         if loads.loaded(key).is_some() {
             refuse_snapshot_options(key.name(), options)?;
         }
-        if !target && loads.opened(key).is_some() {
+        let pinned = !target && key.reads_current();
+        if !target && let Some(provider) = loads.opened(key) {
+            if pinned {
+                declared_pins::check(provider.identity().as_ref(), key.name())?;
+            }
             return Ok(());
         }
         let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
@@ -128,6 +132,9 @@ impl QueryCatalog {
             table.open(inputs)
         };
         let provider = run_on(&self.scans.runtime, opened).await?;
+        if pinned {
+            declared_pins::check(provider.identity().as_ref(), key.name())?;
+        }
         loads.put_opened(key.clone(), provider);
         Ok(())
     }

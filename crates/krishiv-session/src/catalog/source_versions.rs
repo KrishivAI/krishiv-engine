@@ -19,7 +19,7 @@ type Recorded = (String, String);
 impl QueryCatalog {
     /// The version this query reads of every table `plan` scans, by where the table is; `None` when one of
     /// them has no version that says whether it changed: another kind of source, time travel, or an Iceberg
-    /// table without a snapshot. Call it once the tables are open.
+    /// table without a snapshot. Opens the declared tables that are not open yet.
     ///
     /// # Errors
     /// As opening the tables.
@@ -27,6 +27,7 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
     ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        Box::pin(self.open_declared(plan)).await?;
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         let mut versions = BTreeMap::new();
@@ -68,6 +69,7 @@ impl QueryCatalog {
         &self,
         plan: &LogicalPlan,
     ) -> Result<Vec<(String, Option<i64>)>, KrishivError> {
+        Box::pin(self.open_declared(plan)).await?;
         let mut scans = Vec::new();
         collect_scans(plan, &mut scans);
         let mut sources = Vec::new();

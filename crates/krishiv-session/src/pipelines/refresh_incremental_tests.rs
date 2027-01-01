@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the entry and the state folder of a pipeline's materialized view.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;

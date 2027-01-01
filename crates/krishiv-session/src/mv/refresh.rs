@@ -302,8 +302,6 @@ impl Session {
             before,
             pins,
         } = query;
-        #[cfg(not(feature = "streaming-state"))]
-        let _ = pins;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
         self.settle_pending(&mut entry, &mut revision, mode, &inputs, home)
@@ -391,7 +389,9 @@ impl Session {
         // The rows are recorded as the sources' versions, so no cached relation may stand in:
         // `refreshing` above keeps the frame off the relation cache and the result cache. They go to
         // the view and not to the client, so no result cap applies.
-        let (schema, rows, reservation) = mv_rows(df.internal(), &self.state.memory).await?;
+        let rows = mv_rows(df.internal(), &self.state.memory);
+        let (schema, rows, reservation) =
+            crate::catalog::declared_pins::scope(Arc::new(pins.clone()), rows).await?;
         let count = rows.iter().map(|b| b.num_rows() as u64).sum();
 
         revision = home.writable(&mut entry, revision, &schema).await?;

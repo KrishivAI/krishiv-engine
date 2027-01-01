@@ -90,6 +90,8 @@ not have `streaming-state` and compute every view again in full. Some cases to k
   reason `expired_source_snapshot`. Keep the snapshots of a source at least as long as the time between two runs.
 - A view that reads another view of the same pipeline reads what this run wrote. A view of another pipeline is read
   at its newest version.
+- When another writer changes the table of a view between its refresh and that of a view that reads it, the run may
+  fail and ask to be run again: the second view never mixes both versions.
 - A change of an Iceberg source's columns alone makes no snapshot, so the next run that finds changed rows sees it.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.

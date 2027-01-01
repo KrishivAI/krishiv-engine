@@ -40,6 +40,14 @@ pub(in crate::mv) struct View<'a> {
     pub(in crate::mv) sources: &'a [(String, Option<i64>)],
 }
 
+/// Whether the table may have the commit that `error` stopped the refresh at.
+fn outcome_unknown(error: &KrishivError) -> bool {
+    matches!(
+        error.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown | ErrorClass::KrishivDeltaCommitStateUnknown
+    )
+}
+
 impl Session {
     /// Settles what a refresh that did not end left in `entry`: records its commit when it is in the table, and
     /// gives its root up when nothing may go on with it. A root that is still pending after this is to be used
@@ -136,7 +144,9 @@ impl Session {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
-            let again = if stopped.cancelled {
+            // The next refresh finds out whether the table has the commit, and needs the state for it.
+            let unknown = outcome_unknown(&stopped.error);
+            let again = if stopped.cancelled || unknown {
                 None
             } else if self.lost_its_state(&entry.state, &stopped.error).await {
                 Some(RefreshReason::MissingOperatorState)
@@ -146,7 +156,7 @@ impl Session {
             let Some(reason) = again else {
                 // The state holds the changes that failed, and every later refresh would meet them first, even
                 // when the sources have been corrected since. A recompute meets the sources as they are.
-                if !stopped.cancelled && mode == IncrementalMode::Auto {
+                if !stopped.cancelled && !unknown && mode == IncrementalMode::Auto {
                     entry.state.abandon_roots(now_us());
                     save_after_failure(view.home, entry, revision);
                 }
@@ -190,8 +200,11 @@ impl Session {
         match self.rounds(view, &mut entry, &mut revision).await {
             Ok(done) => Ok(done),
             Err(stopped) => {
-                // As above: the next refresh reads the sources anew.
-                if !stopped.cancelled && entry.state.pending_root.is_some() {
+                // As above: the next refresh reads the sources anew, unless it has a commit to look for.
+                if !stopped.cancelled
+                    && !outcome_unknown(&stopped.error)
+                    && entry.state.pending_root.is_some()
+                {
                     entry.state.abandon_pending(now_us());
                     save_after_failure(view.home, entry, revision);
                 }

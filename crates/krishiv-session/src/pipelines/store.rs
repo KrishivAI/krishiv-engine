@@ -153,6 +153,9 @@ pub(crate) struct PipelineCatalog {
     removed_at: BTreeMap<String, BTreeMap<DatasetName, u64>>,
     /// What the incremental refreshes of each member recorded, by pipeline.
     member_states: BTreeMap<String, BTreeMap<DatasetName, member_states::StoredMemberState>>,
+    /// The saved state of removed members that is still in the pipeline's storage, by pipeline: each the member and
+    /// the id of the query that wrote it.
+    removed_roots: BTreeMap<String, Vec<(DatasetName, String)>>,
     /// The last revision given to an entry of `member_states`.
     #[cfg_attr(
         not(any(test, all(feature = "delta", feature = "streaming-state"))),
@@ -463,7 +466,15 @@ impl PipelineCatalog {
             members.retain(|member| kept.contains(member));
         }
         if let Some(states) = self.member_states.get_mut(id) {
-            states.retain(|member, _| kept.contains(member));
+            let roots = self.removed_roots.entry(id.to_owned()).or_default();
+            states.retain(|member, stored| {
+                let stays = kept.contains(member);
+                if !stays {
+                    let ids = stored.member.root_ids();
+                    roots.extend(ids.map(|root| (member.clone(), root.to_owned())));
+                }
+                stays
+            });
         }
         let at = self.removed_at.entry(id.to_owned()).or_default();
         for member in removed {
