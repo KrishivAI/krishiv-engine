@@ -30,7 +30,7 @@ use super::maintenance::refs::{
 use super::procedure_golden_tests::serve;
 use super::scan::snapshot_refs;
 use super::table::IcebergMetadata;
-use crate::plan::VersionSpec;
+use crate::plan::{TableSnapshot, VersionSpec};
 
 const UUID: &str = "9c12d441-03fe-4693-9a96-a0705ddf69c1";
 
