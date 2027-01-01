@@ -130,7 +130,8 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   (`orders.id`).
 - On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
   version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
-- `MERGE INTO` a branch, and any write to a tag or a snapshot, is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+- `MERGE INTO` a branch, [push ingest](push-ingest.md) into a branch, and any write to a tag or a snapshot, is refused
+  with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 ### Overwriting part of an Iceberg table
 

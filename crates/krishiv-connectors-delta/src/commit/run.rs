@@ -17,7 +17,7 @@ use delta_kernel::transaction::{CommitResult, Transaction};
 use delta_kernel::{FilteredEngineData, Snapshot, SnapshotRef};
 use krishiv_common::error::{
     DeltaLogFileNotFound, DeltaMaxCommitRetriesExceeded, ErrorClass, InternalError,
-    KrishivDeltaCommitStateUnknown, KrishivError, OperationCanceled,
+    KrishivDeltaCommitStateUnknown, KrishivError, KrishivIngestMarkExpires, OperationCanceled,
 };
 
 use super::actions;
@@ -35,6 +35,7 @@ use crate::engine::eval::create_many;
 use crate::engine::{DeltaEngine, KrishivEngineData};
 use crate::error::from_kernel;
 use crate::features::{WriteProtocol, check_write, table_operation};
+use crate::mv::RETENTION as TXN_RETENTION;
 use crate::write::write_checksum;
 
 /// Winners read per log-pool call; more are read on the next round (small under test, so the
@@ -229,6 +230,7 @@ async fn run(
     if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
         return Ok(deduplicated(version));
     }
+    check_ingest_mark(engine, &snapshot, &prepared).await?;
     let mut snapshot = snapshot;
     let mut attempts: u64 = 0;
     let mut conflicts: u32 = 0;
@@ -316,6 +318,8 @@ async fn run(
                 if let Some(version) = keyed_version(engine, &snapshot, &prepared).await? {
                     return Ok(deduplicated(version));
                 }
+                // This write's own late commit was found above, by its write id.
+                check_ingest_mark(engine, &snapshot, &prepared).await?;
                 conflicts = conflicts.saturating_add(1);
                 backoff(engine, &limits, &prepared.staged.write_id, conflicts).await?;
             }
@@ -462,6 +466,57 @@ async fn keyed_version(
         })
         .await??;
     Ok(found)
+}
+
+/// Passes when the write has no push-ingest marks or `snapshot` holds the offset each expects.
+/// Every attempt runs on a snapshot this passed for, and a commit that lands on it is the next
+/// version, so no other commit can move a mark in between.
+///
+/// # Errors
+/// `KRISHIV_INGEST_FENCED`; a store failure.
+async fn check_ingest_mark(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    p: &Arc<Prepared>,
+) -> Result<(), KrishivError> {
+    for mark in &p.staged.ingest_marks {
+        let held = held_ingest_mark(engine, snapshot, mark.stream(), &p.staged.table).await?;
+        mark.check(held, &p.staged.table)?;
+    }
+    Ok(())
+}
+
+/// The offset `snapshot` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `KRISHIV_INGEST_MARK_EXPIRES` when the table's transactions expire. A checkpoint of any engine
+/// may then have dropped the mark and kept its rows, so `None` would not mean that the stream has
+/// written nothing. Both an open and every commit attempt read the mark here.
+pub(crate) async fn held_ingest_mark(
+    engine: &DeltaEngine,
+    snapshot: &SnapshotRef,
+    stream: &str,
+    table: &str,
+) -> Result<Option<i64>, KrishivError> {
+    let metadata = snapshot.table_configuration().metadata();
+    if metadata.configuration().contains_key(TXN_RETENTION) {
+        return Err(KrishivIngestMarkExpires {
+            table_name: table.to_owned(),
+            property: TXN_RETENTION.to_owned(),
+        }
+        .into());
+    }
+    let (s, app, table) = (
+        Arc::clone(snapshot),
+        super::ingest_app_id(stream),
+        table.to_owned(),
+    );
+    engine
+        .delta_blocking(move |e| {
+            s.get_app_id_version(&app, e)
+                .map_err(|err| from_kernel(&err, &table))
+        })
+        .await?
 }
 
 impl Prepared {
@@ -758,6 +813,9 @@ pub(super) fn transaction(
     let mut txn = builder.build(e, committer).map_err(|err| kernel(&err))?;
     if let Some(key) = &p.staged.idempotency_key {
         txn = txn.with_transaction_id(super::idempotency_app_id(key), 1);
+    }
+    for mark in &p.staged.ingest_marks {
+        txn = txn.with_transaction_id(super::ingest_app_id(mark.stream()), mark.offset());
     }
     if let Some(sink) = &p.staged.sink {
         txn = txn.with_transaction_id(sink.app_id.clone(), sink.version);
