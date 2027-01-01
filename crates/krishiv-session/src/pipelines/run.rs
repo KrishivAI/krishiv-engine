@@ -7,6 +7,10 @@
 //! or before the next member once `stop` recorded a cancel. Members already refreshed keep their
 //! data; only a run whose members all succeeded records an epoch.
 //!
+//! A continuous run starts the flows of its streaming tables and sinks and goes on until it is stopped, a flow fails
+//! for good, or a run with a newer writer token waits for the pipeline. It ends cancelled or failed, never with an
+//! epoch.
+//!
 //! One [`EngineRuntime`](crate::EngineRuntime) holds one [`RunLocks`], shared by its sessions: a pipeline has at most one run at work and one waiting, and
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
 //! future of the caller that drives it, or of the last one waiting for it, cancels it.
@@ -18,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use futures::future::{BoxFuture, Either, select};
+use futures::future::{BoxFuture, Either, join_all, select, try_join_all};
 use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::error::{
@@ -156,8 +160,23 @@ pub(super) struct RefreshJob<'a> {
     pub(super) member: &'a Member,
     /// The version the run fixed, which holds the member.
     pub(super) deployment: &'a PipelineDeployment,
-    /// What the member needs. [`refresh::FullRefresher`] computes it all again for every kind.
+    /// What the member needs. [`refresh::FullRefresher`] computes a materialized view all again for every kind.
     pub(super) kind: RefreshKind,
+    /// The pipeline's storage location.
+    pub(super) storage: Option<&'a str>,
+}
+
+/// The running flows of one member of a continuous run. Dropping it stops them too, without waiting for their end.
+pub(super) trait Streams: Send + Sync {
+    /// Keeps the flows running until the run may not go on. Fails when one cannot be kept.
+    fn keep<'a>(
+        &'a mut self,
+        session: &'a Session,
+        run: &'a RunRecord,
+    ) -> BoxFuture<'a, Result<(), KrishivError>>;
+
+    /// Stops the flows and waits for their end.
+    fn stop(&self) -> BoxFuture<'_, ()>;
 }
 
 /// What refreshes a member and commits the result. Returns the refresh id.
@@ -173,6 +192,14 @@ pub(super) trait Refresher: Send + Sync {
     }
 
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
+
+    /// Starts the flows of a streaming table or a sink for a continuous run.
+    fn start_streams<'a>(
+        &'a self,
+        _job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<Box<dyn Streams>, KrishivError>> {
+        Box::pin(async { Err(super::unsupported("continuous pipeline runs")) })
+    }
 }
 
 pub(super) async fn run(
@@ -423,6 +450,12 @@ async fn execute(
     let target = lifecycle::resolve(session, &request.key).await?;
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
+    if request.continuous && store.pipeline_catalog_id().is_none() {
+        // After a restart nothing would know of the run or of its flows' checkpoints.
+        return Err(super::unsupported(
+            "a continuous pipeline run without krishiv.pipeline.catalogLocation",
+        ));
+    }
     let refused = |why| lifecycle::refusal(why, &target.shown);
     if let Some(writer) = &request.writer {
         writer.check_scope(&target.id, &target.shown)?;
@@ -473,6 +506,7 @@ async fn execute(
         members: Vec::new(),
         instance: locks.instance.clone(),
         writer: request.writer.clone(),
+        continuous: request.continuous,
         flows: Vec::new(),
         ended_by: None,
     };
@@ -809,7 +843,8 @@ async fn drive(
     }
 }
 
-/// Refreshes the run's members in order. What the catalog did not take of their ends is left in `unwritten`.
+/// Refreshes the run's members in order; a continuous run then keeps their flows running until it may not go on. What
+/// the catalog did not take of the members' ends is left in `unwritten`.
 async fn refresh_members(
     session: &Session,
     snapshot: &Snapshot,
@@ -826,6 +861,53 @@ async fn refresh_members(
     );
     claim_storage(&owner, snapshot).await?;
     let steps = plan(&owner, snapshot, events).await?;
+    if run.continuous {
+        let members = &snapshot.deployment.members;
+        let view = steps
+            .iter()
+            .filter_map(|step| members.get(step.index))
+            .find(|member| member.kind == StoredKind::MaterializedView);
+        if view.is_some() {
+            return Err(super::unsupported(
+                "a continuous run of a pipeline with materialized views",
+            ));
+        }
+    }
+    let mut streams = Vec::new();
+    let went = refresh_steps(
+        &owner,
+        snapshot,
+        steps,
+        events,
+        refresher,
+        unwritten,
+        &mut streams,
+    )
+    .await;
+    let went = match went {
+        Ok(Driven::Finished) if !streams.is_empty() => {
+            let kept = streams.iter_mut().map(|one| one.keep(&owner, run));
+            try_join_all(kept).await.map(|_| Driven::Stopped)
+        }
+        went => went,
+    };
+    join_all(streams.iter().map(|one| one.stop())).await;
+    went
+}
+
+/// Brings the member of each step up to date, or starts its flows into `streams` in a continuous run.
+async fn refresh_steps(
+    owner: &Session,
+    snapshot: &Snapshot,
+    steps: Vec<Step>,
+    events: &Events,
+    refresher: &dyn Refresher,
+    unwritten: &mut Vec<Unwritten>,
+    streams: &mut Vec<Box<dyn Streams>>,
+) -> Result<Driven, KrishivError> {
+    let run = &snapshot.run;
+    let store = &owner.state.runtime.catalog_store;
+    let may_continue = || store.pipelines(|catalog| catalog.run_may_continue(run));
     for Step {
         index,
         kind,
@@ -839,7 +921,6 @@ async fn refresh_members(
         let (kind, forced) = refresher.effective(member, kind);
         let mut reasons = reasons;
         reasons.extend(forced.map(str::to_owned));
-        let store = &state.runtime.catalog_store;
         let name = quoted(&member.ident);
         let how = match kind {
             RefreshKind::Initial => "first refresh",
@@ -848,7 +929,7 @@ async fn refresh_members(
         };
         // Wait for a slow caller first: a `stop` recorded during the wait keeps the member from starting.
         let slot = events.reserve().await;
-        if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
+        if !may_continue() {
             return Ok(Driven::Stopped);
         }
         let why = if reasons.is_empty() {
@@ -862,24 +943,35 @@ async fn refresh_members(
             &reasons,
             format!("{how} of {name} started{why}"),
         );
-        let refreshed = refresher
-            .refresh(RefreshJob {
-                session: &owner,
-                run,
-                member,
-                deployment: &snapshot.deployment,
-                kind,
+        let job = RefreshJob {
+            session: owner,
+            run,
+            member,
+            deployment: &snapshot.deployment,
+            kind,
+            storage: snapshot.storage.as_deref(),
+        };
+        let refreshed = if run.continuous {
+            // Recorded as refreshed once its flows run: the next run goes on from their checkpoints.
+            refresher.start_streams(job).await.map(|started| {
+                streams.push(started);
+                crate::session::job_uuid()
             })
-            .await;
+        } else {
+            refresher.refresh(job).await
+        };
+        // Flows end with an error when the run is stopped under them.
+        let stopped =
+            refreshed.is_err() && member.kind != StoredKind::MaterializedView && !may_continue();
         let done = MemberOutcome {
             member: member.ident.clone(),
-            status: if refreshed.is_ok() {
-                RunStatus::Succeeded
-            } else {
-                RunStatus::Failed
+            status: match &refreshed {
+                Ok(_) => RunStatus::Succeeded,
+                Err(_) if stopped => RunStatus::Cancelled,
+                Err(_) => RunStatus::Failed,
             },
             refresh_id: refreshed.as_ref().ok().cloned(),
-            error: refreshed.as_ref().err().map(run_error),
+            error: refreshed.as_ref().err().filter(|_| !stopped).map(run_error),
             kind: Some(kind),
             reasons: reasons.clone(),
         };
@@ -889,10 +981,11 @@ async fn refresh_members(
             let class = class.name();
             tracing::warn!("the end of a pipeline member's refresh is not recorded yet: {class}");
         }
-        let ending = if refreshed.is_ok() {
-            "finished"
-        } else {
-            "failed"
+        let ending = match &refreshed {
+            Ok(_) if run.continuous => "is done, its flows run",
+            Ok(_) => "finished",
+            Err(_) if stopped => "stopped",
+            Err(_) => "failed",
         };
         events.reserve().await.send_refresh(
             &member.ident,
@@ -900,6 +993,9 @@ async fn refresh_members(
             &reasons,
             format!("{how} of {name} {ending}"),
         );
+        if stopped {
+            return Ok(Driven::Stopped);
+        }
         refreshed?;
     }
     Ok(Driven::Finished)

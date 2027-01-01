@@ -40,6 +40,75 @@ impl AddedMembers {
     }
 }
 
+/// `inner`, with every path below one folder allowed: a pipeline's flows keep their checkpoints in the storage the
+/// engine manages, which no grant names.
+#[cfg(feature = "streaming")]
+pub(super) struct OwnFolder {
+    inner: Arc<dyn AccessPolicy>,
+    /// As the policy is asked about paths, without a `/` at the end.
+    folder: String,
+}
+
+#[cfg(feature = "streaming")]
+impl OwnFolder {
+    pub(super) fn new(inner: Arc<dyn AccessPolicy>, folder: String) -> Self {
+        Self { inner, folder }
+    }
+
+    fn holds(&self, securable: &Securable) -> bool {
+        let Securable::Path(path) = securable else {
+            return false;
+        };
+        path.as_plain()
+            .and_then(|path| path.strip_prefix(&self.folder))
+            .and_then(|below| below.strip_prefix('/'))
+            .is_some_and(|below| !below.split('/').any(|part| part == ".."))
+    }
+}
+
+#[cfg(feature = "streaming")]
+impl AccessPolicy for OwnFolder {
+    fn version(&self) -> PolicyVersion {
+        self.inner.version()
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if self.holds(securable) {
+            return Box::pin(std::future::ready(Ok(AccessDecision::Allow)));
+        }
+        self.inner.check(principal, securable, privilege)
+    }
+
+    fn column_level(&self) -> bool {
+        self.inner.column_level()
+    }
+
+    fn denied(&self, principal: &Principal, securable: &Securable, privilege: Privilege) {
+        self.inner.denied(principal, securable, privilege);
+    }
+
+    fn prefetch<'a>(
+        &'a self,
+        principal: &'a Principal,
+        wanted: &'a [(Securable, Privilege)],
+    ) -> BoxFuture<'a, ()> {
+        self.inner.prefetch(principal, wanted)
+    }
+
+    fn decides(&self, securable: &Securable) -> bool {
+        self.inner.decides(securable)
+    }
+
+    fn refusal_label(&self) -> Option<&'static str> {
+        self.inner.refusal_label()
+    }
+}
+
 impl AccessPolicy for AddedMembers {
     fn version(&self) -> PolicyVersion {
         self.inner.version()

@@ -113,6 +113,8 @@ pub struct RunRecord {
     pub ended_at: Option<i64>,
     /// Where it stands.
     pub status: RunStatus,
+    /// Whether it keeps its flows running until it is stopped.
+    pub continuous: bool,
     /// The error class of a failed run.
     pub error_class: Option<String>,
     /// The SQLSTATE of a failed run.
@@ -159,6 +161,7 @@ impl From<&StoredRun> for RunRecord {
             started_at: run.started_at,
             ended_at: run.ended_at,
             status: run.status,
+            continuous: run.continuous,
             error_class: run.error.as_ref().map(|e| e.class.clone()),
             sqlstate: run.error.as_ref().and_then(|e| e.sqlstate.clone()),
             epoch: run.epoch,

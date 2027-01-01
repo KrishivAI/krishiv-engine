@@ -89,6 +89,7 @@ impl RunRecord {
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "status": self.status.as_str(),
+            "continuous": self.continuous,
             "error_class": self.error_class,
             "sqlstate": self.sqlstate,
             "epoch": self.epoch,

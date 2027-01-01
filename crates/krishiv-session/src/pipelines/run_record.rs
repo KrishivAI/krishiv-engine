@@ -118,6 +118,9 @@ pub(crate) struct RunRecord {
     pub(crate) instance: String,
     /// The writer the run was started for; none for a start that names no writer.
     pub(crate) writer: Option<RunWriter>,
+    /// Whether the run keeps its flows running until it is stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) continuous: bool,
     /// What each streaming flow of the run recorded at its start, before its first epoch. A flow the run has not come to
     /// is absent.
     #[serde(default)]
@@ -178,13 +181,18 @@ impl FlowRun {
 }
 
 impl RunRecord {
-    /// Whether the writer token holds for the whole run: it has streaming flows, and each one is enforced.
+    /// Whether the writer token holds for the whole run: it has streaming flows, and each one is enforced. `flows` names
+    /// those of the run's version: while the run is open, one it has not come to counts as not enforced, also when the
+    /// run was not asked for it. A run that ended is judged by the flows it came to.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "read once a run's flows are filled and served")
+        expect(dead_code, reason = "read once a run's flows are served")
     )]
-    pub(crate) fn is_enforced(&self) -> bool {
-        !self.flows.is_empty() && self.flows.iter().all(FlowRun::is_enforced)
+    pub(crate) fn is_enforced<'a>(&self, flows: impl IntoIterator<Item = &'a str>) -> bool {
+        let started = |name: &str| self.flows.iter().any(|flow| flow.flow == name);
+        !self.flows.is_empty()
+            && self.flows.iter().all(FlowRun::is_enforced)
+            && (!self.is_open() || flows.into_iter().all(started))
     }
 
     /// Whether the run has not ended yet.

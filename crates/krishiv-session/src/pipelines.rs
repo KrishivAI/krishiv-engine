@@ -44,6 +44,8 @@ pub(crate) mod durable;
 mod flow_plan;
 #[cfg(feature = "streaming")]
 pub(crate) mod flow_start;
+#[cfg(feature = "streaming")]
+mod flows;
 mod json;
 mod lifecycle;
 mod marker;
@@ -528,6 +530,12 @@ pub struct RunRequest {
     pub trigger: RunTrigger,
     /// The writer the run is started for, or `None` for a start that names none.
     pub writer: Option<RunWriter>,
+    /// Keep the flows of the streaming tables and sinks running until the run is stopped, instead of ending once they
+    /// have read what their sources have now.
+    ///
+    /// Such a run needs `krishiv.pipeline.catalogLocation` and refuses materialized views. It holds the pipeline: other
+    /// runs wait until it is stopped, except one with a higher writer token, for which it stops by itself.
+    pub continuous: bool,
 }
 
 impl RunRequest {
@@ -541,6 +549,7 @@ impl RunRequest {
             full_refresh_all: false,
             trigger,
             writer: None,
+            continuous: false,
         }
     }
 }

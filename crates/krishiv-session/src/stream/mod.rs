@@ -309,6 +309,14 @@ fn cause_text(e: &KrishivError) -> String {
     }
 }
 
+/// Whether `e` says that a newer writer took over.
+pub(crate) fn is_fenced(e: &KrishivError) -> bool {
+    let class = e.error_class();
+    ["KRISHIV_STREAM_WRITER_FENCED", "KRISHIV_SINK_WRITER_FENCED"]
+        .iter()
+        .any(|fenced| class.name().starts_with(fenced))
+}
+
 impl StreamingQueryProgress {
     /// The rows read from all sources.
     #[must_use]
@@ -442,6 +450,11 @@ impl StreamingQuery {
     #[must_use]
     pub fn exception(&self) -> Option<KrishivError> {
         self.0.failure().err()
+    }
+
+    /// Whether a newer writer of the query's checkpoint or of its table ended it: it must not start again by itself.
+    pub(crate) fn is_fenced(&self) -> bool {
+        self.0.error().is_some_and(is_fenced)
     }
 
     /// Stops the query and waits until it has ended, for at most

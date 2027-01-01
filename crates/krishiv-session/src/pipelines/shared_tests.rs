@@ -474,6 +474,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
     let run = runs.first().expect("the run was recorded").to_json();
     let fields = [
+        "continuous",
         "ended_at",
         "epoch",
         "error_class",

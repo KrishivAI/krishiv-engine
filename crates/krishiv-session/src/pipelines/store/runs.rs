@@ -93,6 +93,7 @@ impl PipelineCatalog {
             other.status == RunStatus::Queued
                 && other.instance == run.instance
                 && other.writer == run.writer
+                && other.continuous == run.continuous
         }) {
             waiting.selections = joined(&waiting.selections, &run.selections, &members);
             return Ok(waiting.run_id.clone());
@@ -154,7 +155,8 @@ impl PipelineCatalog {
     }
 
     /// Whether a running run may go on to its next member: it still runs as the owner of an unstopped pipeline,
-    /// no stop asked it to end (a later resume does not take that back), and nobody closed its record.
+    /// no stop asked it to end (a later resume does not take that back), and nobody closed its record. A continuous run,
+    /// which has no end of its own, also makes way for a waiting run with a newer writer.
     pub(crate) fn run_may_continue(&self, run: &RunRecord) -> bool {
         self.row(&run.pipeline_id).is_some_and(|row| {
             row.owner == run.run_as
@@ -162,6 +164,14 @@ impl PipelineCatalog {
                 && row.state != PipelineState::Stopped
         }) && !self.stopping.contains(&run.run_id)
             && self.is_running(&run.pipeline_id, &run.run_id)
+            && !(run.continuous && self.newer_writer_waits(run))
+    }
+
+    fn newer_writer_waits(&self, run: &RunRecord) -> bool {
+        let token = |run: &RunRecord| run.writer.as_ref().map(|writer| writer.token);
+        self.runs_of(&run.pipeline_id)
+            .iter()
+            .any(|other| other.status == RunStatus::Queued && token(other) > token(run))
     }
 
     /// Whether the run began and has not ended.
@@ -182,6 +192,15 @@ impl PipelineCatalog {
             None => run.flows.push(flow),
         }
         run.status == RunStatus::Running
+    }
+
+    /// What the newest run that came to a flow says of it.
+    #[cfg(any(test, feature = "streaming"))]
+    pub(crate) fn newest_flow(&self, pipeline_id: &str, flow: &str) -> Option<&FlowRun> {
+        let runs = &self.pipelines.get(pipeline_id)?.runs;
+        runs.iter()
+            .rev()
+            .find_map(|run| run.flows.iter().find(|found| found.flow == flow))
     }
 
     /// Says of a run that ended by itself whether its work is over too. A run another process closed stays so.
