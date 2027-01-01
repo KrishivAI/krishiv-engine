@@ -852,6 +852,51 @@ async fn rows_staged_in_the_older_format_are_applied_only_when_the_user_says_so(
     }
 }
 
+/// A group of rows in the older format and newer ones: a mark at the older rows has them stored, and
+/// the newer ones are written, whatever the option for a lost mark says.
+#[tokio::test]
+async fn newer_rows_are_written_beside_older_ones_that_the_mark_holds() {
+    for (choice, stored, written) in [
+        ("fail", "2", Some(1)),
+        ("skip", "2", Some(1)),
+        ("commit", "2", Some(1)),
+        ("fail", "1", None),
+        ("skip", "1", Some(0)),
+    ] {
+        let server = Server::new();
+        let choice_of = [("onLostCommitMark", choice)];
+        let mut asked = start(&server, &[&KEYED[..], &choice_of[..]].concat());
+        asked.lineage = Arc::new(Restarts);
+        let sink = PostgresSink::start(asked).await.unwrap();
+        let old = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
+        let new = stage(&sink, 3, Some(rows(&[(2, None, None)]))).await;
+        server.with(|database| {
+            database.mark = Some(Row {
+                query: QUERY.to_string(),
+                oid: "100".into(),
+                epoch: Some(stored.into()),
+                writer: Some("first".into()),
+            });
+        });
+        let mut key = group(3, None);
+        key.recovered = true;
+        key.recovered_set_has_files = true;
+        let done = sink.commit(key, vec![old, new]).await;
+        let (applied, mark) =
+            server.with(|database| (database.applied.len(), database.mark.clone()));
+        let epoch = mark.unwrap().epoch;
+        let Some(written) = written else {
+            let text = told(&done.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert_eq!((applied, epoch.as_deref()), (0, Some(stored)));
+            continue;
+        };
+        assert_eq!(done.unwrap(), StreamCommitOutcome::Committed, "{choice}");
+        assert_eq!(applied, written, "{choice} {stored}");
+        assert_eq!(epoch.as_deref(), Some("3"), "{choice} {stored}");
+    }
+}
+
 /// A mark table that was made again while the query runs holds no mark for what waits.
 #[tokio::test]
 async fn a_mark_table_made_again_under_a_running_query_stops_it() {

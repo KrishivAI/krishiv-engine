@@ -21,7 +21,7 @@ use krishiv_plan::{LogicalPlan, ReadSource, Scan, TableVersionSpec, TimeTravelOp
 use super::scans::collect_scans;
 use super::{CATALOG, QueryCatalog, run_on, unsupported};
 use crate::access::PathPrefixPolicy;
-use crate::catalog_registry::{DeclaredKey, QueryInputs, ScanInputs};
+use crate::catalog_registry::{DeclaredKey, ScanInputs};
 
 /// The rule a confined location breaks, as the error names it.
 const OUTSIDE: &str = "outside the allowed roots and prefixes";
@@ -111,7 +111,7 @@ impl QueryCatalog {
         let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
             return Ok(());
         };
-        let inputs = scan_inputs(query, key.name())?;
+        let inputs = query.scan_inputs(key.name())?;
         let opened = if target || query.write {
             table.open_for_write(inputs)
         } else {
@@ -136,25 +136,9 @@ impl QueryCatalog {
         let (Some(table), Some(query)) = (loads.loaded(key), loads.inputs()) else {
             return Ok(None);
         };
-        let opened = table.open_stream_target(scan_inputs(query, key.name())?);
+        let opened = table.open_stream_target(query.scan_inputs(key.name())?);
         run_on(&self.scans.runtime, opened).await
     }
-}
-
-/// What the declared table `name` is opened with: `query`'s inputs, confined in server mode.
-fn scan_inputs(query: &QueryInputs, name: &[String]) -> Result<ScanInputs, KrishivError> {
-    let mut inputs = query.inputs.clone();
-    if query.confine {
-        inputs.paths = Arc::new(ConfinedPaths::new(
-            Arc::clone(&inputs.paths),
-            PathPrefixPolicy::from_config(
-                &inputs.config,
-                Arc::new(krishiv_plan::analyzer::AllowAll),
-            )?,
-            name,
-        ));
-    }
-    Ok(inputs)
 }
 
 /// Iceberg's read options that choose an incremental range of snapshots, or an internal task set that chooses the

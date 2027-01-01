@@ -18,7 +18,7 @@ use krishiv_plan::analyzer::{
 };
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session};
 
 use super::IcebergRestFactory;
 use super::dml_tests::{operations, read_back, run, writable};
@@ -452,6 +452,46 @@ fn a_write_to_a_branch_is_authorized_as_its_base_table() {
                 ErrorClass::KrishivInsufficientPermissions,
                 "{sql}: {e}"
             );
+        }
+    }
+}
+
+/// A push stream's mark belongs to the table, not to a branch: where `spark.wap.branch` would send
+/// its rows to one, the open is refused, and so is the next group of a stream opened before.
+#[test]
+fn push_ingest_into_a_wap_branch_is_refused() {
+    let ids: arrow_array::ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![9]));
+    let names: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec!["n"]));
+    let batch = arrow_array::RecordBatch::try_from_iter([("id", ids), ("name", names)]).unwrap();
+    let open = |s: &Session, stream: &str| {
+        let target = PushTarget {
+            catalog: Some("lake".to_owned()),
+            schema: Some("db".to_owned()),
+            table: "t".to_owned(),
+            stream: stream.to_owned(),
+        };
+        block_on(s.open_push(target, batch.schema(), PushStart::New))
+    };
+    for wap in [true, false] {
+        let t = Table::new(wap);
+        let s = writable(&t.server);
+        let before = t.refs();
+        let mut push = open(&s, "a").unwrap();
+        run(&s, "SET spark.wap.branch=audit").unwrap();
+        let group = futures::stream::iter([Ok((batch.clone(), 1))]);
+        let pushed = block_on(push.append(group));
+        drop(push);
+        let opened = open(&s, "b");
+        if wap {
+            for e in [pushed.unwrap_err(), opened.unwrap_err()] {
+                assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+                assert!(e.to_string().contains("spark.wap.branch"), "{e}");
+            }
+            assert_eq!(t.refs(), before);
+        } else {
+            assert_eq!(pushed.unwrap(), 1);
+            opened.unwrap();
+            assert_eq!(t.head("audit"), None);
         }
     }
 }

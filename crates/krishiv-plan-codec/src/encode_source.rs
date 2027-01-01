@@ -46,8 +46,7 @@ pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
     }
 }
 
-/// A read source; for an `identity` it is written only to be compared, so a credential is left
-/// out and a connector's source is taken by its name and options.
+/// `source` on the wire; with `identity`, as [`crate::identity`] counts it (never decoded).
 pub(crate) fn read_source(
     source: &ReadSource,
     nested: &Cell<bool>,

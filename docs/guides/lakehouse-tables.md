@@ -52,6 +52,7 @@ of the old ones. A read without such an option returns the latest version. To ke
 
 A table of a declared Iceberg catalog can be read at a snapshot, a time, a branch or a tag:
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 SELECT * FROM lake.sales.orders VERSION AS OF 5937117119577207079;   -- a snapshot id
 SELECT * FROM lake.sales.orders VERSION AS OF 'audit';               -- a branch or a tag
@@ -59,6 +60,7 @@ SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
 SELECT * FROM lake.sales.orders.branch_audit;                        -- also tag_x, snapshot_id_1, at_timestamp_1000
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 spark.read.option("versionAsOf", "audit").table("lake.sales.orders")
 spark.read.option("timestampAsOf", "2026-12-01 00:00:00").table("lake.sales.orders")
@@ -110,12 +112,14 @@ schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
 ### Writing to a branch of an Iceberg table
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
 UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
 DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 df.writeTo("lake.sales.orders").option("branch", "audit").append()
 ```
@@ -126,7 +130,8 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   (`orders.id`).
 - On a table with `write.wap.enabled`, `SET spark.wap.branch=audit` sends `INSERT` to that branch, and reads that name no
   version follow it once it exists. `DELETE` and `UPDATE` without a branch in the name are refused while it is set.
-- `MERGE INTO` a branch, and any write to a tag or a snapshot, is refused with `KRISHIV_UNSUPPORTED_FEATURE`.
+- `MERGE INTO` a branch, [push ingest](push-ingest.md) into a branch, and any write to a tag or a snapshot, is refused
+  with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 ### Overwriting part of an Iceberg table
 

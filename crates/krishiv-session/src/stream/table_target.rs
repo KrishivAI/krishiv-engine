@@ -44,6 +44,13 @@ pub(super) struct TableOptions {
 
 impl TableOptions {
     fn parse(options: &BTreeMap<String, OptionValue>) -> Result<Self, KrishivError> {
+        // Iceberg's write option: ignored, the rows would go to `main`.
+        if options.keys().any(|k| k.eq_ignore_ascii_case("branch")) {
+            return Err(unsupported(
+                "the option `branch` of a streaming write (it writes the table's main branch)"
+                    .to_owned(),
+            ));
+        }
         let on_lost_mark = match choice(options, "onLostCommitMark", &["fail", "commit", "skip"])? {
             Some("commit") => OnLostMark::Commit,
             Some("skip") => OnLostMark::Skip,
@@ -101,10 +108,11 @@ pub(super) async fn open(
             "running a streaming query into the table `{name}`, which is in no declared catalog"
         )));
     };
-    let uses = session.authorize_stream_insert(&parts, &env).await?;
+    let mut uses = session.authorize_stream_insert(&parts, &env).await?;
     let analysis = df.analysis().await?;
     crate::access::refuse_guarded_write(session, &analysis.analyzed)?;
     let (table, target) = session.declared_stream_target(&parts, &env).await?;
+    Session::add_resolved_stream_use(&mut uses, &table, &env);
     let output: Vec<TableColumn> = analysis
         .analyzed
         .output

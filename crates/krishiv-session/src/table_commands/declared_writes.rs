@@ -136,7 +136,10 @@ pub(crate) fn wap_branch(conf: &Config) -> Option<Arc<str>> {
 /// The branch settings of a write: the option [`BRANCH_OPTION`] (any letter case), taken out of
 /// `options`, and the session's write-audit-publish settings, which only a table with
 /// `write.wap.enabled` follows.
-fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteBranchRequest {
+pub(super) fn write_branch(
+    options: &mut BTreeMap<String, String>,
+    conf: &Config,
+) -> WriteBranchRequest {
     let key = options
         .keys()
         .find(|k| k.eq_ignore_ascii_case(BRANCH_OPTION))
@@ -702,7 +705,8 @@ impl Session {
     }
 
     /// Asks for the right to append to the declared table `parts`, as an `INSERT INTO` it does, and
-    /// returns what was asked, for a streaming query to ask again while it runs.
+    /// returns what was asked, for a streaming query to ask again while it runs. Each name asked
+    /// about, as written and folded, is the table or the base table it stood for then.
     ///
     /// # Errors
     /// `42501` without `MODIFY`; the refusal of a read-only session.
@@ -718,18 +722,43 @@ impl Session {
         );
         let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
         let class = krishiv_sql::classify(&statement);
-        self.authorize_statement(&statement, class, env).await?;
-        let mut uses = Vec::new();
-        for target in krishiv_sql::statement_targets(&statement) {
-            for securable in self.securables_of(target.object, env)? {
-                uses.push(krishiv_plan::analyzer::SecurableUse {
+        let asked = self
+            .authorize_statement_targets(&statement, class, env)
+            .await?;
+        Ok(asked
+            .into_iter()
+            .map(
+                |(securable, privilege)| krishiv_plan::analyzer::SecurableUse {
                     securable,
-                    privilege: target.privilege,
+                    privilege,
                     columns: std::collections::BTreeSet::new(),
-                });
-            }
+                },
+            )
+            .collect())
+    }
+
+    /// Adds to `uses`, which [`Self::authorize_stream_insert`] gave, what [`Self::find_declared_target`]
+    /// asked for besides: the table as the catalog names it, when the written name could also be
+    /// read as a branch of another table.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn add_resolved_stream_use(
+        uses: &mut Vec<krishiv_plan::analyzer::SecurableUse>,
+        target: &DeclaredTarget,
+        env: &QueryEnv,
+    ) {
+        let selects_branch = ident(&target.written).is_some_and(|id| {
+            env.catalog
+                .declared_catalog(&id.catalog)
+                .is_some_and(|catalog| catalog.base_table(&id).is_some())
+        });
+        let found = krishiv_plan::analyzer::SecurableUse {
+            securable: Securable::Table(target.meta.ident.clone()),
+            privilege: Privilege::Modify,
+            columns: std::collections::BTreeSet::new(),
+        };
+        if selects_branch && !uses.contains(&found) {
+            uses.push(found);
         }
-        Ok(uses)
     }
 
     /// The declared table `parts` opened as the target of a streaming query that appends to it.
@@ -738,7 +767,8 @@ impl Session {
     /// # Errors
     /// As [`Self::load_declared_target`]; the table's open errors;
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that takes no append;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for one no streaming query can write.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for one no streaming query can write, and for a branch, which
+    /// the name or the session's write-audit-publish settings give.
     #[cfg(feature = "streaming")]
     pub(crate) async fn declared_stream_target(
         &self,
@@ -746,6 +776,27 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(DeclaredTarget, Arc<dyn crate::stream_target::StreamTarget>), KrishivError> {
         let loaded = self.load_declared_target(parts, env).await?;
+        // The sink commits to `main` only. Refused here, before the start touches its checkpoint or
+        // a query that runs from it.
+        if let Canonical::Branch(name) = &loaded.meta.canonical
+            && name != "main"
+        {
+            return Err(unsupported(&format!(
+                "a streaming write into the branch {name} of {}",
+                loaded.quoted()
+            )));
+        }
+        // Nor does a start the settings send to a branch write there.
+        let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
+        if settings != TableRead::Current {
+            let audited = self.load_declared_as(parts, &settings, env).await?;
+            if audited.meta.canonical != loaded.meta.canonical {
+                return Err(unsupported(&format!(
+                    "a streaming write into {} with {WAP_BRANCH_CONF} set",
+                    loaded.quoted()
+                )));
+            }
+        }
         let key = DeclaredKey::of(&loaded.meta);
         env.catalog.open_write_target(&key).await?;
         let provider = env

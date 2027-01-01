@@ -114,8 +114,8 @@ use krishiv_common::error::{
 };
 
 use super::append::{
-    Attempt, IDEMPOTENCY_KEY_PROP, NewManifests, WRITE_ID_PROP, WriteIds, carries_key,
-    check_ingest_streams, held_ingest_mark, prepare,
+    Attempt, NewManifests, WRITE_ID_PROP, WriteIds, carries_key, check_ingest_streams,
+    held_ingest_mark, prepare,
 };
 use super::filter::FilterError;
 use super::scan::{read_manifest_files, snapshot_refs};

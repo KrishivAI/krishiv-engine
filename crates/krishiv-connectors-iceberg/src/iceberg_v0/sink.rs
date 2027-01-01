@@ -301,7 +301,7 @@ impl IcebergWriteSink {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
-    /// refusals under `mergeSchema`; the table schema's
+    /// refusals under `mergeSchema`, and for push-ingest marks on a branch; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
@@ -309,6 +309,16 @@ impl IcebergWriteSink {
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
         let ingest_marks = request.ingest_marks()?;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
+        if !ingest_marks.is_empty() && target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "push ingest into branch {} of {}",
+                    target.branch, request.table_name
+                ),
+            }
+            .into());
+        }
         let name = &request.table_name;
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
