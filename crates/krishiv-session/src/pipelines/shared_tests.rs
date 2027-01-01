@@ -9,7 +9,8 @@ use krishiv_plan::analyzer::Privilege;
 use super::deploy::Point;
 use super::deploy::tests::{Fixture, overtaken};
 use super::{
-    DeployPlan, Effect, FirstSent, PipelineKey, PipelineRun, RunRequest, RunTrigger, RunWriter,
+    DeployPlan, Effect, FirstSent, PipelineKey, PipelineRun, RunRequest, RunStatus, RunTrigger,
+    RunWriter,
 };
 use crate::pipeline_graph::{
     NameScope, PipelineGraphBuilder, PipelineSpec, PipelineStart, RunSelection, register_sql,
@@ -466,6 +467,16 @@ fn run_by_writer(f: &Fixture, token: u64, request_id: &str) -> RunRequest {
     run
 }
 
+/// The id of the run `run` asked for, once it ended: as failed, because a run here refreshes no Iceberg table.
+async fn ran(f: &Fixture, run: RunRequest) -> String {
+    let (pipelines, key) = (f.session.pipelines(), run.key.clone());
+    let failed = Box::pin(pipelines.run(run, &mut |_| {})).await.unwrap_err();
+    assert_eq!(failed.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    let newest = pipelines.runs(&key, 1).await.unwrap().remove(0);
+    assert_eq!(newest.status, RunStatus::Failed);
+    newest.run_id
+}
+
 async fn version(f: &Fixture) -> u64 {
     let key = PipelineKey::Storage(f.storage("a"));
     f.session.pipelines().status(&key).await.unwrap().version
@@ -640,15 +651,8 @@ async fn a_start_without_a_run_holds_its_request_for_its_token() {
     assert_eq!((plan.version, run_count(&f).await), (Some(2), 2));
 }
 
-#[tokio::test]
-async fn a_start_sent_again_after_its_request_is_forgotten_is_refused() {
-    let f = Fixture::new().await;
-    f.sql("SET krishiv.pipeline.historyRetention=1").await;
-    let held = FirstSent::default();
-    let first = || by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q1")).sent_again(&held);
-    started(&f, first()).await;
-    started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q2"))).await;
-    // As many later requests as the catalog remembers.
+/// Drops as many later requests as the catalog remembers, so that it forgets the ones dropped before.
+fn forget_dropped(f: &Fixture) {
     let later = (0..1_000).map(|index| {
         let writer = RunWriter::from_parts(
             Some(1),
@@ -659,6 +663,117 @@ async fn a_start_sent_again_after_its_request_is_forgotten_is_refused() {
     });
     let store = &f.session.state.runtime.catalog_store;
     store.change_pipelines(|catalog| catalog.drop_starts(CHOSEN, later));
+}
+
+#[tokio::test]
+async fn a_start_whose_first_send_joined_a_run_is_refused_once_forgotten() {
+    let f = Fixture::new().await;
+    f.sql("SET krishiv.pipeline.historyRetention=1").await;
+    started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q0"))).await;
+    let run_id = ran(&f, run_by_writer(&f, 1, "q1")).await;
+    let held = FirstSent::default();
+    let start = || by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q1")).sent_again(&held);
+    assert_eq!(started(&f, start()).await.1.run_id, run_id);
+
+    started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q2"))).await;
+    forget_dropped(&f);
+    let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
+    refused(&f, start(), class).await;
+}
+
+/// The look-up of a request, its deploy and its run are separate steps: each asks again.
+#[tokio::test]
+async fn a_start_forgotten_while_it_is_deployed_or_queued_is_refused() {
+    let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
+    for at in [Point::AfterSnapshot, Point::BeforeWrite] {
+        for query in [GRAPH_1, GRAPH_2] {
+            let f = Fixture::new().await;
+            f.sql("SET krishiv.pipeline.historyRetention=1").await;
+            started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q0"))).await;
+            let first = FirstSent::default();
+            let held = by_writer_of(&f, "a", query, (1, CHOSEN, "q1")).sent_again(&first);
+            // Its other send runs and is forgotten.
+            let other = async {
+                for request in ["q1", "q2"] {
+                    ran(&f, run_by_writer(&f, 1, request)).await;
+                }
+                forget_dropped(&f);
+            };
+            overtaken(at, Box::pin(refused(&f, held, class)), Box::pin(other)).await;
+            assert_eq!((version(&f).await, run_count(&f).await), (1, 1), "{query}");
+
+            let mut run = run_by_writer(&f, 1, "q1");
+            run.first_sent = Some(first);
+            let queued = f.session.pipelines().start(run).await;
+            assert_eq!(queued.unwrap_err().error_class().name(), class);
+            assert_eq!(run_count(&f).await, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_queued_run_does_not_execute_the_graph_that_replaced_its_own() {
+    let f = Fixture::new().await;
+    started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q0"))).await;
+    let first = || by_writer_of(&f, "a", GRAPH_2, (1, CHOSEN, "q1"));
+    // Another run is at work.
+    let lock = f.session.state.runtime.pipeline_runs.of(CHOSEN);
+    let at_work = lock.lock_owned().await;
+    let queued = async |runs| {
+        while run_count(&f).await < runs {
+            tokio::task::yield_now().await;
+        }
+    };
+    let class = "KRISHIV_PIPELINE_CONCURRENT_DEPLOY";
+    let waiting = Box::pin(refused(&f, first(), class));
+    let newer = Box::pin(async {
+        queued(2).await;
+        started(&f, by_writer_of(&f, "a", GRAPH_3, (1, CHOSEN, "q2"))).await
+    });
+    let release = async {
+        queued(3).await;
+        drop(at_work);
+    };
+    let ((), (plan, run), ()) = tokio::join!(waiting, newer, release);
+    // It reached its dataset, which these tests cannot refresh.
+    assert_eq!((plan.version, run.status), (Some(3), RunStatus::Failed));
+
+    // Sent again, it gets the run that did nothing.
+    let (plan, run) = started(&f, first()).await;
+    assert_eq!((plan.version, run.status), (Some(2), RunStatus::Cancelled));
+    assert_eq!((version(&f).await, run_count(&f).await), (3, 3));
+}
+
+#[tokio::test]
+async fn a_deploy_id_is_forgotten_with_its_version_after_a_start_found_by_it() {
+    let f = Fixture::new().await;
+    f.sql("SET krishiv.pipeline.deploymentRetention=1").await;
+    let start = |query, request: &str, deploy_id: &str| {
+        let conf = (
+            "krishiv.pipelines.deployId".to_owned(),
+            deploy_id.to_owned(),
+        );
+        by_writer_with(&f, "a", query, (1, CHOSEN, request), [conf].into())
+    };
+    started(&f, start(GRAPH_1, "q1", "d1")).await;
+    // Found by its deploy id: nothing is deployed.
+    started(&f, start(GRAPH_2, "q2", "d1")).await;
+    assert_eq!(version(&f).await, 1);
+    started(&f, start(GRAPH_3, "q3", "d3")).await;
+    assert_eq!(version(&f).await, 2);
+    let (plan, _) = started(&f, start(GRAPH_2, "q4", "d1")).await;
+    assert_eq!(plan.version, Some(3), "version 1 and its id are gone");
+}
+
+#[tokio::test]
+async fn a_start_sent_again_after_its_request_is_forgotten_is_refused() {
+    let f = Fixture::new().await;
+    f.sql("SET krishiv.pipeline.historyRetention=1").await;
+    let held = FirstSent::default();
+    let first = || by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q1")).sent_again(&held);
+    started(&f, first()).await;
+    started(&f, by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q2"))).await;
+    forget_dropped(&f);
 
     let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
     refused(&f, first(), class).await;

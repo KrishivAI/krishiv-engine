@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
 use super::super::super::run_record::tests::finished;
-use super::super::{DeployWrite, Retention};
+use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
 fn bob() -> OwnerIdentity {
@@ -41,6 +41,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
                 keep: 1,
                 ..Retention::default()
             },
+            first_sent: None,
         })
         .unwrap();
 }
@@ -440,4 +441,37 @@ fn runs_of_different_writers_do_not_join() {
     assert_eq!(queue(written("r3", 2, "q3")), "r3");
     assert_eq!(queue(request("r4", &[])), "r4");
     assert_eq!(queue(request("r5", &[])), "r4", "neither names a writer");
+}
+
+#[test]
+fn a_queued_run_keeps_the_graph_its_request_deployed() {
+    let mut catalog = deployed();
+    let start = written("r1", 1, "q1");
+    let names = |writer| DeployNames {
+        deploy_id: None,
+        writer,
+    };
+    catalog.record_unchanged_deploy("p", &names(start.writer.clone()), 1);
+    catalog.queue_run(start, 100, |_| false).unwrap();
+    catalog
+        .queue_run(written("r2", 1, "q2"), 100, |_| false)
+        .unwrap();
+    // As many later deploys as the catalog remembers: the one of the waiting run stays.
+    for index in 0..=MAX_UNCHANGED_DEPLOY_IDS {
+        let later = written("none", 1, &format!("later{index}")).writer;
+        catalog.record_unchanged_deploy("p", &names(later), 1);
+    }
+    assert_eq!(
+        catalog.unchanged_deploys["p"].len(),
+        MAX_UNCHANGED_DEPLOY_IDS
+    );
+    deploy(&mut catalog, 2);
+    assert_eq!(
+        catalog.start_run("p", "r1", 5),
+        Err(LifecycleRefused::Redeployed(2))
+    );
+    assert_eq!(status(&catalog, "r1"), RunStatus::Cancelled);
+    assert_eq!(catalog.start_run("p", "r1", 6), Ok(None));
+    // A start that deployed no graph runs the current one.
+    assert_eq!(catalog.start_run("p", "r2", 7).unwrap().unwrap().version, 2);
 }

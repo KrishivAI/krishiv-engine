@@ -398,7 +398,8 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
 
 /// The version an earlier send of this deploy got: by the run its writer's request started, else by its names.
 ///
-/// A start found by its deploy id alone has its request recorded: later sends are found by either.
+/// A start found by its deploy id alone has its request recorded: later sends are found by either. Not the deploy id: it
+/// is forgotten with the version that has it.
 ///
 /// `KRISHIV_PIPELINE_WRITER_INVALID` when the request was used with another token or left the history.
 /// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
@@ -415,7 +416,8 @@ fn made_before(
         let Some(writer) = prepared.writer() else {
             return Ok(catalog.version_of_deploy(id, &prepared.names));
         };
-        if let Some(run) = catalog.run_of_request(id, writer).map_err(refused)? {
+        let first = request.first_sent.as_ref();
+        if let Some(run) = catalog.run_of_start(id, writer, first).map_err(refused)? {
             return Ok(Some(run.version));
         }
         let known = catalog.version_of_request(id, writer).map_err(refused)?;
@@ -427,7 +429,11 @@ fn made_before(
             return Err(concurrent(request, current));
         }
         if known.is_none() {
-            catalog.record_unchanged_deploy(id, &prepared.names, version);
+            let start = DeployNames {
+                deploy_id: None,
+                writer: Some(writer.clone()),
+            };
+            catalog.record_unchanged_deploy(id, &start, version);
         }
         Ok(Some(version))
     })
@@ -648,7 +654,7 @@ async fn attempt(
                 let current = catalog.row(id).map(|row| row.current_version);
                 // A start runs what is current, so its graph must still be that.
                 let moved = prepared.writer().is_some() && current != Some(version);
-                if moved || catalog.sent_before(id, &prepared.names) {
+                if moved || catalog.sent_before(id, &prepared.names, request.first_sent.as_ref()) {
                     return Err(current);
                 }
                 // A new display name of an unchanged pipeline is still registered.
@@ -699,6 +705,7 @@ async fn attempt(
             held: BTreeSet::new(),
             refreshed,
         },
+        first_sent: request.first_sent.clone(),
     };
     match store.deploy_pipeline(write) {
         Ok(()) => Ok(Some(plan(

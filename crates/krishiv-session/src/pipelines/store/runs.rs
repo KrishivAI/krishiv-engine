@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
-use super::super::{DatasetName, RunStatus, RunWriter};
+use super::super::{DatasetName, FirstSent, RunStatus, RunWriter};
 use super::{MAX_DROPPED_REQUESTS, PipelineCatalog, PipelineRow, PipelineState};
 
 /// Why the catalog refused to start a run or change a pipeline's state.
@@ -173,7 +173,8 @@ impl PipelineCatalog {
     }
 
     /// Turns a queued run into the running one, at the version and owner of this moment. `Ok(None)` when the run no
-    /// longer waits: another trigger ran it, or a stop cancelled it.
+    /// longer waits: another trigger ran it, or a stop cancelled it. A run whose request deployed a graph is cancelled
+    /// and refused when another graph replaced that one while it waited.
     pub(crate) fn start_run(
         &mut self,
         pipeline_id: &str,
@@ -184,8 +185,17 @@ impl PipelineCatalog {
             .rows
             .get(pipeline_id)
             .ok_or(LifecycleRefused::NotFound)?;
-        let admitted = row.admits_run();
         let (version, owner) = (row.current_version, row.owner.clone());
+        let admitted = row.admits_run().and_then(|()| {
+            let run = self.run(pipeline_id, run_id);
+            let Some(writer) = run.and_then(|run| run.writer.as_ref()) else {
+                return Ok(());
+            };
+            match self.version_of_request(pipeline_id, writer)? {
+                Some(deployed) if deployed != version => Err(LifecycleRefused::Redeployed(version)),
+                _ => Ok(()),
+            }
+        });
         let Some(run) = self
             .run_mut(pipeline_id, run_id)
             .filter(|run| run.status == RunStatus::Queued)
@@ -425,6 +435,24 @@ impl PipelineCatalog {
                 Ok(None)
             }
         }
+    }
+
+    /// [`run_of_request`](Self::run_of_request) for a start first sent at `first`: also refused when it has no run and
+    /// its request id may be forgotten since. To be asked in the write that deploys or queues the start.
+    pub(crate) fn run_of_start(
+        &self,
+        pipeline_id: &str,
+        writer: &RunWriter,
+        first: Option<&FirstSent>,
+    ) -> Result<Option<&RunRecord>, LifecycleRefused> {
+        let (dropped, forgotten) = self.requests_dropped(pipeline_id);
+        // Before the run is looked up: the first send may find one, and a later send counts from here too.
+        let late = first.is_some_and(|first| forgotten > first.at(dropped));
+        let run = self.run_of_request(pipeline_id, writer)?;
+        if run.is_none() && late {
+            return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
+        }
+        Ok(run)
     }
 
     /// The version that `writer`'s request deployed or found unchanged, the newest: a transfer copies a version with its
