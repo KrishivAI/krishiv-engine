@@ -15,6 +15,8 @@
 # limitations under the License.
 #
 
+"""The processor of ``transformWithState`` and the state and timers its handle gives."""
+
 from abc import ABC, abstractmethod
 from typing import Any, List, TYPE_CHECKING, Iterator, Optional, Union, Tuple
 

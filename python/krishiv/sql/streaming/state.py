@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+"""The state of a group and its timeouts in ``applyInPandasWithState``."""
+
 import datetime
 import json
 from typing import Tuple, Optional

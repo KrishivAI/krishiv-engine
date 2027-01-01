@@ -547,6 +547,9 @@ copied for each batch, so an attribute set on `self` is gone in the next one, as
 variables a function closes over are not copied: a change to them stays, and your program sees it. Keep what must
 outlive a batch in state. A server runs the function in a worker process, as Spark does.
 
+In both, a batch query reads all rows of a stateful function before the next operator reads any, so a `LIMIT` above
+it does not stop it early.
+
 ## Python UDF workers per session (server mode)
 
 In server mode each running Python relation UDF (`mapInPandas`, `applyInPandas`, a `pandas_udf` aggregate, ...)
