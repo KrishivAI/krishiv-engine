@@ -822,6 +822,43 @@ fn pruned_files_read_no_delete_files() {
     );
 }
 
+/// A scan reports the delete files it read, of every kind, each once: `pc.parquet` applies to two
+/// data files. Files that pruning drops have theirs left out, and a scan that read none has no such
+/// metric.
+#[test]
+fn a_scan_counts_the_delete_files_it_read() {
+    let t = build(
+        &[
+            data("a.parquet", 0, 1, 0, 3),
+            data("c.parquet", 0, 1, 10, 3),
+            data("d.parquet", 0, 1, 30, 3),
+            data("b.parquet", 1, 1, 20, 3),
+            dv("a.puffin", 0, 2, "a.parquet", &[0]),
+            positions(
+                "pc.parquet",
+                0,
+                2,
+                &[("c.parquet", 1), ("d.parquet", 1)],
+                None,
+            ),
+            equality("e.parquet", 0, 2, &[Some(12)]),
+        ],
+        true,
+    );
+    let read = |sql: &str| {
+        let p = t.env.provider(&t.table, &VersionSpec::Current).unwrap();
+        let (_, metrics) = provider_session(p).run_metrics(sql).unwrap();
+        let counts: Vec<u64> = metrics
+            .operators
+            .values()
+            .filter_map(|o| o.extra(super::lazy::DELETE_FILES_METRIC)?.value())
+            .collect();
+        counts
+    };
+    assert_eq!(read("SELECT id FROM t"), [3]);
+    assert_eq!(read("SELECT id FROM t WHERE p = 1"), [0_u64; 0]);
+}
+
 /// The delete state is charged to the query's pool (PR-25d; reviews 25b
 /// N2, 25c N7): it holds bytes for its keys while loaded and none once
 /// dropped; a pool too small fails with the memory class; a load dropped

@@ -786,6 +786,10 @@ pub struct AnalysisContext {
     /// `spark.wap.branch`: the branch a read that selects no version uses in the tables that publish
     /// audited writes and have it ([`crate::TableRead::SessionBranch`]).
     pub wap_branch: Option<Arc<str>>,
+    /// The target of the row-level statement this query reads for: its reads that select no version
+    /// ask for the state the write starts from ([`crate::TableRead::WriteBranch`]), which wins over
+    /// [`Self::wap_branch`].
+    pub row_level_target: Option<Arc<crate::RowLevelTarget>>,
     /// What the analysis is for: the privilege its reads ask.
     pub mode: AnalysisMode,
     /// The inlined queries of the `SQL SECURITY DEFINER` views of the plan whose reads were
@@ -852,6 +856,8 @@ pub struct ContextFingerprint {
     pub variables: u64,
     /// [`AnalysisContext::wap_branch`]: it changes which version a table resolves to.
     pub wap_branch: Option<Arc<str>>,
+    /// [`AnalysisContext::row_level_target`]: as [`Self::wap_branch`].
+    pub row_level_target: Option<Arc<crate::RowLevelTarget>>,
     /// [`AnalysisContext::mode`]: a resolution authorized for metadata never serves a run.
     pub mode: AnalysisMode,
 }
@@ -963,6 +969,23 @@ impl ContextFingerprint {
             Some(branch) => {
                 num(&mut b, 1);
                 text(&mut b, branch);
+            }
+        }
+        match self.row_level_target.as_deref() {
+            None => num(&mut b, 0),
+            Some(target) => {
+                num(&mut b, 1);
+                text(&mut b, &target.name);
+                let r = &target.request;
+                for setting in [&r.option, &r.wap_branch, &r.wap_id] {
+                    match setting {
+                        None => num(&mut b, 0),
+                        Some(v) => {
+                            num(&mut b, 1);
+                            text(&mut b, v);
+                        }
+                    }
+                }
             }
         }
         num(
@@ -1184,6 +1207,7 @@ pub(crate) fn fingerprint(
         files: ctx.files.is_some(),
         variables: ctx.variables.version,
         wap_branch: ctx.wap_branch.clone(),
+        row_level_target: ctx.row_level_target.clone(),
         mode: ctx.mode,
     }
 }

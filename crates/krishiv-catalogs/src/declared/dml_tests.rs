@@ -38,6 +38,27 @@ fn writable_under(
     )
 }
 
+/// [`writable`] under `profile`'s Spark version.
+pub(super) fn writable_as(
+    server: &Server,
+    profile: krishiv_plan::analyzer::SparkProfile,
+) -> Session {
+    let setup = krishiv_session::catalog_registry::CatalogSetup::new(
+        krishiv_session::catalog_decl::DeclMode::Embedded,
+    )
+    .factory(std::sync::Arc::new(super::IcebergRestFactory))
+    .setting("krishiv.catalog.lake.type", "iceberg-rest")
+    .setting("krishiv.catalog.lake.uri", server.base.as_str())
+    .setting("krishiv.catalog.lake.storage", "allowed-prefixes")
+    .setting("krishiv.catalog.lake.option.write", "true");
+    let runtime = krishiv_session::EngineRuntime::builder().catalogs(setup);
+    Session::builder()
+        .profile(profile)
+        .runtime(runtime.build().unwrap())
+        .build()
+        .unwrap()
+}
+
 pub(super) fn run(s: &Session, sql: &str) -> Result<(), KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await }).map(|_| ())
 }

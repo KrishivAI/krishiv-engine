@@ -17,7 +17,7 @@ mod keep;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod pin;
-pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
+pub use pin::{Canonical, Pin, RowLevelTarget, TableRead, WriteBranchRequest};
 mod source;
 
 use keep::KeepAlive;

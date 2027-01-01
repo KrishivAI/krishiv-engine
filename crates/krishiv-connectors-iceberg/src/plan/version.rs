@@ -247,21 +247,37 @@ fn choose_legacy(
     }
 }
 
-/// The branch a write commits to: `named` is the branch in the table's name, `wap_enabled` the table's
-/// `write.wap.enabled`. `None` is the table itself. The rules are `SparkTableUtil.determineWriteBranch`
+/// Where a write commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteDestination {
+    /// The table itself: no branch is named.
+    Table,
+    /// The named branch.
+    Branch(String),
+    /// A snapshot without a reference that carries this id as `wap.id` (`spark.wap.id`).
+    Staged(String),
+}
+
+/// Where a write commits: `named` is the branch in the table's name, `wap_enabled` the table's
+/// `write.wap.enabled`. The rules are `SparkTableUtil.determineWriteBranch`
 /// (4.1) and `SparkWriteConf.branch` (3.5, 4.0). The older modules know no write option `branch` outside
 /// `DataFrameWriter`'s format path, where it stands for a branch in the name; it does so here on every path,
 /// so that no such write lands in `main`.
 ///
 /// # Errors
 /// Iceberg's message for places that contradict each other; `KRISHIV_UNSUPPORTED_FEATURE` for a
-/// staged write (`spark.wap.id`), which must not be committed.
+/// staged write (`spark.wap.id`) that also names a branch, which must not be committed.
 pub(crate) fn choose_write_branch(
     dialect: ReadDialect,
     named: Option<&str>,
     request: &WriteBranchRequest,
     wap_enabled: bool,
-) -> Result<Option<String>, KrishivError> {
+) -> Result<WriteDestination, KrishivError> {
+    let to = |branch: Option<&str>| {
+        branch.map_or(WriteDestination::Table, |b| {
+            WriteDestination::Branch(b.to_owned())
+        })
+    };
     let option = request.option.as_deref();
     if let (Some(n), Some(o)) = (named, option)
         && n != o
@@ -272,7 +288,7 @@ pub(crate) fn choose_write_branch(
     }
     let explicit = option.or(named);
     if !wap_enabled {
-        return Ok(explicit.map(str::to_owned));
+        return Ok(to(explicit));
     }
     let wap = request.wap_branch.as_deref();
     let wap_applies = explicit.is_none() || dialect == ReadDialect::Legacy;
@@ -281,16 +297,20 @@ pub(crate) fn choose_write_branch(
             "Cannot set both WAP ID and branch, but got ID [{id}] and branch [{branch}]"
         )));
     }
-    if request.wap_id.is_some() {
-        return Err(unsupported(
-            "a staged write (`spark.wap.id`) to an Iceberg table with `write.wap.enabled`",
-        ));
+    if let Some(id) = request.wap_id.as_deref() {
+        return match explicit {
+            None => Ok(WriteDestination::Staged(id.to_owned())),
+            Some(_) => Err(unsupported(
+                "a staged write (`spark.wap.id`) to a branch of an Iceberg table with \
+                 `write.wap.enabled`",
+            )),
+        };
     }
     match (explicit, wap) {
         (Some(e), Some(w)) if dialect == ReadDialect::Legacy => Err(time_travel_error(format!(
             "Cannot write to both branch and WAP branch, but got branch [{e}] and WAP branch [{w}]"
         ))),
-        (explicit, wap) => Ok(explicit.or(wap).map(str::to_owned)),
+        (explicit, wap) => Ok(to(explicit.or(wap))),
     }
 }
 

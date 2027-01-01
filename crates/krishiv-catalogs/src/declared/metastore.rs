@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use krishiv_common::error::{
     ErrorClass, KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError,
 };
-use krishiv_connectors_iceberg::plan::{ReadDialect, VersionSpec};
+use krishiv_connectors_iceberg::plan::{ReadDialect, VersionSpec, WriteDestination};
 use krishiv_connectors_iceberg::{
     IcebergTable, IcebergTableProvider, PointerStore, StorageRegistration,
 };
@@ -449,7 +449,7 @@ enum Redirect {
     Read(Arc<str>),
 }
 
-/// Refuses a write that `spark.wap.branch` sends to a branch: these catalogs commit to the table itself only, so the
+/// Refuses a write that `spark.wap.branch` sends to a branch, or `spark.wap.id` stages: these catalogs commit to the table itself only, so the
 /// rows would be published on `main`. A read that it sends to a branch is refused too: it would answer from `main`.
 fn refuse_wap_branch<M: Metastore>(
     relation: &str,
@@ -459,7 +459,17 @@ fn refuse_wap_branch<M: Metastore>(
     let (doing, branch) = match wap {
         None => return Ok(()),
         Some(Redirect::Write(dialect, request)) => {
-            ("writing to", table.write_branch(*dialect, request)?)
+            let branch = match table.write_branch(*dialect, request)? {
+                WriteDestination::Table => None,
+                WriteDestination::Branch(name) => Some(name),
+                WriteDestination::Staged(_) => {
+                    return Err(unsupported(&format!(
+                        "a staged write (spark.wap.id) to {relation}, a table of the {} catalog",
+                        M::SOURCE
+                    )));
+                }
+            };
+            ("writing to", branch)
         }
         // `main` is what the read gets anyway.
         Some(Redirect::Read(name)) if &**name == "main" => return Ok(()),

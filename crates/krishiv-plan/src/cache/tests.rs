@@ -855,6 +855,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         files: false,
         variables: 0,
         wap_branch: None,
+        row_level_target: None,
         mode: crate::analyzer::AnalysisMode::Execute,
     };
     let analyzed = |principal: &str, policy: u64| crate::analyzer::AnalyzedPlan {

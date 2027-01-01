@@ -968,6 +968,7 @@ impl Maintenance {
             statistics: false,
             max_intervening: DEFAULT_MAX_INTERVENING,
             branch: super::append::MAIN_BRANCH.to_owned(),
+            staged: None,
         };
         let done = rewrite_deletes::rewrite_position_delete_files(
             &target,
@@ -996,6 +997,7 @@ impl Maintenance {
         let target = WriteTarget {
             committer,
             branch: super::append::MAIN_BRANCH.to_owned(),
+            staged: None,
             base: t.table.metadata().clone(),
             registered: t.registered.clone(),
             file_io,

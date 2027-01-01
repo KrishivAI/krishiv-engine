@@ -20,7 +20,8 @@
 //! `get_data`, after [`DeleteState::ensure`] returned: the wrapper is the only
 //! way to that inner source.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -58,6 +59,10 @@ pub(super) fn locate_in(registered: &Registered) -> Locate {
         })
     })
 }
+
+/// The scan's metric for the delete files it read: position and equality delete files and the Puffin
+/// files of deletion vectors. Absent from a scan that read none.
+pub(super) const DELETE_FILES_METRIC: &str = "delete_files_read";
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -195,6 +200,27 @@ impl DeleteState {
     /// The loaded deletes, if [`Self::ensure`] finished.
     pub(super) fn loaded(&self) -> Option<&Loaded> {
         self.loaded.get().and_then(|r| r.as_ref().ok())
+    }
+
+    /// How many delete files the scan read, each path once however many data files it applies to and
+    /// however many deletion vectors it holds. 0 before the load, and when it failed.
+    pub(super) fn files_read(&self) -> u64 {
+        if self.loaded().is_none() {
+            return 0;
+        }
+        let paths: HashSet<&str> = self
+            .tasks
+            .iter()
+            .flat_map(|t| {
+                let d = &t.deletes;
+                d.deletion_vector
+                    .iter()
+                    .chain(&d.position_deletes)
+                    .chain(&d.equality_deletes)
+            })
+            .map(|d| d.entry.file.path.as_str())
+            .collect();
+        u64::try_from(paths.len()).unwrap_or(u64::MAX)
     }
 
     async fn load(&self) -> Result<Loaded, KrishivError> {
@@ -371,7 +397,15 @@ impl Source for DeleteSource {
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
-        self.inner.extra_metrics()
+        let mut metrics = self.inner.extra_metrics();
+        let files = self.state.files_read();
+        if files > 0 {
+            metrics.push((
+                Cow::Borrowed(DELETE_FILES_METRIC),
+                krishiv_exec::Metric::Count(files),
+            ));
+        }
+        metrics
     }
 }
 

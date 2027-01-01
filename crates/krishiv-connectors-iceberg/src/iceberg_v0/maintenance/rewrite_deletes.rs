@@ -676,6 +676,7 @@ pub(super) async fn commit_deletes(
             write_id: &random_uuid(),
             query_id: None,
             idempotency_key: None,
+            staged: None,
             extra: &[],
         },
     )

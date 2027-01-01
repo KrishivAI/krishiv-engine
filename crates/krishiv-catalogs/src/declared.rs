@@ -576,4 +576,6 @@ mod view_write_session_tests;
 #[cfg(unix)]
 mod view_write_tests;
 #[cfg(test)]
+mod wap_write_tests;
+#[cfg(test)]
 mod write_tests;

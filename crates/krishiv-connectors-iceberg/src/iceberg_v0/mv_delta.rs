@@ -153,6 +153,7 @@ impl IcebergMvTable {
         let target = Arc::new(WriteTarget {
             committer: Arc::clone(&self.committer),
             branch: self.ref_name.clone(),
+            staged: None,
             base: base.clone(),
             registered: w.registered.clone(),
             file_io: w.file_io.clone(),

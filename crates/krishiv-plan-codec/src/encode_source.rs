@@ -36,6 +36,10 @@ pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
                 "a write to a branch without a name".to_owned(),
             )),
             Canonical::Branch(name) => Ok(Some(name.clone())),
+            // The commit would land on main instead of being staged.
+            Canonical::Staged(_) => Err(CodecError::Unsupported(
+                "a staged write (`spark.wap.id`)".to_owned(),
+            )),
             // A fixed version, or a target this encoder does not know:
             // dropping it here would commit to main.
             _ => Err(CodecError::Unsupported(

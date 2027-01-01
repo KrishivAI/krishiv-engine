@@ -930,6 +930,9 @@ impl Loop<'_> {
     /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
     /// write as unknown, an append too, and before any conflict check (a conflict would tell the
     /// client to run the write again). A replaced table is left to [`Self::check_rebase`].
+    ///
+    /// A limit of a staged write (`WriteIds::staged`): no ref reaches its snapshot, so an expiry
+    /// that removed it leaves no gap to see, and the write is staged a second time.
     fn check_history(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(());

@@ -62,6 +62,7 @@ pub(in crate::iceberg_v0) fn convert(
     let target = WriteTarget {
         committer: Arc::clone(catalog) as Arc<dyn CommitTable>,
         branch: "main".to_owned(),
+        staged: None,
         base,
         registered: env.reg.registered().unwrap(),
         file_io: env.reg.file_io(),

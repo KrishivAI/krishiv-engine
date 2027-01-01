@@ -413,7 +413,7 @@ impl Session {
                 krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
             let class = krishiv_sql::classify(&statement);
             self.authorize_statement(&statement, class, &env).await?;
-            // Where the append would go: by the name, or by `spark.wap.branch`.
+            // Where the append would go: by the name, `spark.wap.branch` or `spark.wap.id`.
             let read = write_branch(&mut BTreeMap::new(), &env.config).into_read();
             let loaded = self.load_declared_as(&parts, &read, &env).await?;
             // The table keeps one mark per stream, not one per branch: a mark moved by rows on a
@@ -421,8 +421,8 @@ impl Session {
             if loaded.meta.canonical != Canonical::Current {
                 return Err(KrishivUnsupportedFeature {
                     feature: format!(
-                        "push ingest into a branch of {quoted} (named in the table's name or by \
-                         spark.wap.branch)"
+                        "push ingest into a branch of {quoted} or as a staged write (named in the \
+                         table's name, by spark.wap.branch or by spark.wap.id)"
                     ),
                 }
                 .into());

@@ -39,7 +39,8 @@ use krishiv_plan::analyzer::{
     NameForm, Privilege, Securable, TableColumn, TableIdent, TableMeta, authorize,
 };
 use krishiv_plan::{
-    BoundColumn, Canonical, ReadSource, Scan, TableRead, TimeTravel, WriteBranchRequest,
+    BoundColumn, Canonical, ReadSource, RowLevelTarget, Scan, TableRead, TimeTravel,
+    WriteBranchRequest,
 };
 use krishiv_sql::ast::DdlName;
 use krishiv_types::{DataType, StructField};
@@ -149,6 +150,18 @@ pub(super) fn write_branch(
         wap_branch: crate::conf::get(conf, WAP_BRANCH_CONF),
         wap_id: crate::conf::get(conf, WAP_ID_CONF),
     }
+}
+
+/// What the read of `name` as a row-level statement's target asks for: `None` when no setting can
+/// send the statement anywhere else than its name says.
+pub(crate) fn row_level_read(name: &str, conf: &Config) -> Option<Arc<RowLevelTarget>> {
+    let request = write_branch(&mut BTreeMap::new(), conf);
+    (request != WriteBranchRequest::default()).then(|| {
+        Arc::new(RowLevelTarget {
+            name: name.to_owned(),
+            request,
+        })
+    })
 }
 
 /// Refuses a write whose name selects a fixed version (`t.tag_x`, `t.snapshot_id_1`): only the
@@ -638,27 +651,14 @@ impl Session {
     /// [`DeclaredTarget::written`], so that `t.branch_b` changes the branch and never `main`.
     ///
     /// # Errors
-    /// As [`Self::load_declared_as`]; `KRISHIV_UNSUPPORTED_FEATURE` when the session's
-    /// write-audit-publish settings send the statement to a branch its name does not give: a
-    /// row-level statement reads and writes its target by name only, so it would change `main`.
+    /// As [`Self::load_declared_as`].
     pub(super) async fn declared_row_level_target(
         &self,
         parts: &[String],
         env: &QueryEnv,
     ) -> Result<DeclaredTarget, KrishivError> {
-        let target = self.load_declared_target(parts, env).await?;
         let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
-        if settings != TableRead::Current {
-            let audited = self.load_declared_as(parts, &settings, env).await?;
-            if audited.meta.canonical != target.meta.canonical {
-                return Err(unsupported(&format!(
-                    "DELETE, UPDATE or MERGE on {} with {WAP_BRANCH_CONF} set (name the branch \
-                     in the statement instead, as in t.branch_<name>)",
-                    target.quoted()
-                )));
-            }
-        }
-        Ok(target)
+        self.load_declared_as(parts, &settings, env).await
     }
 
     /// The declared table an `INSERT` writes, for its column matching.

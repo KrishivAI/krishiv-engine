@@ -97,6 +97,8 @@ pub(crate) const IDEMPOTENCY_KEY_PROP: &str = "krishiv.idempotency-key";
 /// before the key existed. A fast-forward moves the ref only, so the snapshot keeps naming the
 /// branch it was written to.
 pub(crate) const BRANCH_PROP: &str = "krishiv.branch";
+/// The summary key of a staged write's id (`spark.wap.id`), Iceberg's own name.
+pub(crate) const WAP_ID_PROP: &str = "wap.id";
 
 /// The branch a write commits to when it names none.
 pub(crate) const MAIN_BRANCH: &str = "main";
@@ -551,6 +553,11 @@ pub(crate) struct WriteIds<'a> {
     /// ([`carries_key`]): a retried statement has a new write id, so the commit loop's own-key
     /// search matches the key too. The same key on another branch is another write.
     pub(crate) idempotency_key: Option<&'a str>,
+    /// The id of a staged write (`spark.wap.id`), its summary's `wap.id`: the snapshot is added and
+    /// `branch` stays where it is, as Java's `stageOnly()`. The request still requires the
+    /// branch's head, which Java does not: an attempt with a lost answer is settled by that
+    /// head, as every other write's is.
+    pub(crate) staged: Option<&'a str>,
     /// More `krishiv.*` summary entries, written after the ids (an MV sink's mark, epoch and
     /// source versions: krishiv-exec `mv_table`, design `0.4-M3-lake-mvs.md` §2.4). Empty for
     /// every other write.
@@ -851,6 +858,9 @@ pub(crate) async fn prepare(
     if let Some(q) = ids.query_id {
         props.insert(QUERY_ID_PROP.to_owned(), q.to_owned());
     }
+    if let Some(id) = ids.staged {
+        props.insert(WAP_ID_PROP.to_owned(), id.to_owned());
+    }
     for (key, value) in ids.extra {
         props.insert((*key).to_owned(), value.clone());
     }
@@ -876,15 +886,15 @@ pub(crate) async fn prepare(
         .as_ref()
         .map_or_else(main_retention, |r| r.retention.clone());
     let mut updates = schema_updates;
-    updates.extend([
-        TableUpdate::AddSnapshot {
-            snapshot: snapshot.clone(),
-        },
-        TableUpdate::SetSnapshotRef {
+    updates.push(TableUpdate::AddSnapshot {
+        snapshot: snapshot.clone(),
+    });
+    if ids.staged.is_none() {
+        updates.push(TableUpdate::SetSnapshotRef {
             ref_name: branch.to_owned(),
             reference: SnapshotReference::new(snapshot_id, retention),
-        },
-    ]);
+        });
+    }
     if let Some(update) = put_back_properties(&new.properties) {
         updates.push(update);
     }
