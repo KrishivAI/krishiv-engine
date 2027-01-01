@@ -19,6 +19,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/session.rs` `Session` and the query pipeline entry
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, the `deploy` / `run` requests and plans
 - `tests/it.rs` the one integration-test binary
+- `src/ai/gateway.rs` `AiGateway` (`EngineRuntimeBuilder::ai_gateway`): the server's token exchange and transport, shared by its sessions; each session has its own grant slot, empty until a platform login fills it
 - `src/runtime.rs` `EngineRuntime`: what one process shares — executor, memory root, spill directory
 - `src/cancel.rs` `CancelReason` and its error, applied through `QueryContext::cancel_with`, and `Deadlines`, the runtime's one timer task
 - Per-query limits a session cannot raise: `admission.rs` `QueryLimits` on the `Permit`

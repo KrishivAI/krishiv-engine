@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! krishiv.ai.model.default            = <name>
-//! krishiv.ai.models.<name>.provider   = local | openai-compatible   (default local, when its url is set)
+//! krishiv.ai.models.<name>.provider   = local | openai-compatible | gateway   (default local, when its url is set)
 //! krishiv.ai.models.<name>.model      = the provider's own name     (default <name>)
 //! krishiv.ai.models.<name>.version    = a pinned version
 //! krishiv.ai.models.<name>.dimension  = 768                         (embedding models)
@@ -11,6 +11,8 @@
 //! krishiv.ai.models.<name>.price.output = 0.60                      (for a million output tokens)
 //! krishiv.ai.provider.<id>.url        = http://localhost:11434/v1
 //! krishiv.ai.provider.<id>.credential = env:NAME | file:/path
+//! krishiv.ai.provider.gateway.url          = https://gateway.example/v1
+//! krishiv.ai.provider.gateway.exchange_url = https://platform.example   (default the access check's host)
 //! ```
 //!
 //! A model's name may hold dots (`gpt-4.1`): the field is the end of the key that matches one of the
@@ -39,9 +41,14 @@ pub const LOCAL: &str = "local";
 /// The provider of any other service with the OpenAI HTTP interface.
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
-const PROVIDERS: [&str; 2] = [LOCAL, OPENAI_COMPATIBLE];
+/// The provider that reaches models through the platform's AI gateway, as the person who opened the session. It has
+/// no credential setting: each query exchanges the session's grant for a short-lived token.
+pub const GATEWAY: &str = "gateway";
+
+const PROVIDERS: [&str; 3] = [LOCAL, OPENAI_COMPATIBLE, GATEWAY];
 const MODEL_FIELDS: &str = "provider, model, version, dimension, price.input, price.output";
 const PROVIDER_FIELDS: &str = "url, credential";
+const GATEWAY_FIELDS: &str = "url, exchange_url";
 /// The largest dimension a model can declare. The largest models in use have a few thousand.
 const MAX_DIMENSION: usize = 65_536;
 
@@ -76,7 +83,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
     } else if let Some(rest) = strip_prefix_ci(key, MODELS_PREFIX) {
         split(key, rest, MODEL_FIELDS)?.1
     } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
-        let (id, field) = split(key, rest, PROVIDER_FIELDS)?;
+        let (id, field) = split(key, rest, provider_fields(rest))?;
         if !PROVIDERS.contains(&id) {
             return Err(unknown_provider(key, id));
         }
@@ -89,7 +96,7 @@ pub fn check_setting(key: &str, value: &str) -> Result<(), KrishivError> {
         "provider" if !PROVIDERS.contains(&value) => Err(unknown_provider(key, value)),
         "dimension" => dimension(key, value).map(drop),
         "price.input" | "price.output" => amount(key, value).map(drop),
-        "url" => address(key, value).map(drop),
+        "url" | "exchange_url" => address(key, value).map(drop),
         "credential" => SecretRef::parse(key, value, false).map(drop),
         _ => Ok(()),
     }
@@ -115,6 +122,9 @@ pub struct ProviderDecl {
     pub url: Url,
     /// Where the credential comes from. It is read when a request is sent.
     pub credential: Option<SecretRef>,
+    /// Where [`GATEWAY`] exchanges a session's grant for a token. `None` leaves the choice to the server, which
+    /// uses the host of its access check.
+    pub exchange_url: Option<Url>,
 }
 
 /// The models and providers a configuration declares.
@@ -146,7 +156,7 @@ impl AiDeclarations {
                 let (name, field) = split(key, rest, MODEL_FIELDS)?;
                 models.entry(name).or_default().set(field, key, value)?;
             } else if let Some(rest) = strip_prefix_ci(key, PROVIDER_PREFIX) {
-                let (id, field) = split(key, rest, PROVIDER_FIELDS)?;
+                let (id, field) = split(key, rest, provider_fields(rest))?;
                 if !PROVIDERS.contains(&id) {
                     return Err(unknown_provider(key, id));
                 }
@@ -330,6 +340,14 @@ fn dimension(key: &str, value: &str) -> Result<usize, KrishivError> {
         })
 }
 
+/// The fields of the provider that `rest`, a key without its prefix, belongs to.
+fn provider_fields(rest: &str) -> &'static str {
+    match rest.split_once('.') {
+        Some((GATEWAY, _)) => GATEWAY_FIELDS,
+        _ => PROVIDER_FIELDS,
+    }
+}
+
 fn provider(id: &str, fields: &Fields<'_>) -> Result<ProviderDecl, KrishivError> {
     let credential = fields
         .get("credential")
@@ -350,7 +368,30 @@ fn provider(id: &str, fields: &Fields<'_>) -> Result<ProviderDecl, KrishivError>
             "a credential is sent only over https, or to this machine",
         ));
     }
-    Ok(ProviderDecl { url, credential })
+    let exchange = fields
+        .get("exchange_url")
+        .map(|(key, text)| Ok::<_, KrishivError>((key, address(key, text)?)))
+        .transpose()?;
+    if id == GATEWAY {
+        // Both addresses get a token on every request.
+        for (key, url) in [Some((key, &url)), exchange.as_ref().map(|(k, u)| (*k, u))]
+            .into_iter()
+            .flatten()
+        {
+            if url.scheme() == "http" && !is_loopback(url) {
+                return Err(invalid(
+                    key,
+                    REDACTED,
+                    "the gateway is reached only over https, or on this machine",
+                ));
+            }
+        }
+    }
+    Ok(ProviderDecl {
+        url,
+        credential,
+        exchange_url: exchange.map(|(_, url)| url),
+    })
 }
 
 /// `text` as an HTTP address. A refused address is never shown: it may hold a password or a token.
@@ -415,6 +456,11 @@ mod tests {
             ("krishiv.ai.models.gpt-4.1.price.output", "0.60"),
             LOCAL_URL,
             ("krishiv.ai.provider.local.credential", "env:NAME"),
+            ("krishiv.ai.provider.gateway.url", "https://gw.example/v1"),
+            (
+                "krishiv.ai.provider.gateway.exchange_url",
+                "https://p.example",
+            ),
             ("spark.sql.ansi.enabled", "anything"),
         ] {
             check_setting(key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
@@ -433,6 +479,15 @@ mod tests {
                 "http://u:hunter2@localhost",
             ),
             ("krishiv.ai.provider.local.credential", "hunter2"),
+            (
+                "krishiv.ai.provider.local.exchange_url",
+                "https://p.example",
+            ),
+            (
+                "krishiv.ai.provider.gateway.exchange_url",
+                "https://u:hunter2@p.example",
+            ),
+            ("krishiv.ai.provider.gateway.credential", "env:KEY"),
         ] {
             let e = check_setting(key, value).unwrap_err();
             assert_eq!(
@@ -472,6 +527,56 @@ mod tests {
         assert_eq!(price("free"), None);
         let text = error(&[LOCAL_URL, ("krishiv.ai.models.m.price.output", "1")]);
         assert!(text.contains("price.input"), "{text}");
+    }
+
+    #[test]
+    fn the_gateway_has_two_addresses_and_no_credential() {
+        let url = ("krishiv.ai.provider.gateway.url", "https://gw.example/v1");
+        let d = AiDeclarations::parse([
+            url,
+            (
+                "krishiv.ai.provider.gateway.exchange_url",
+                "https://p.example",
+            ),
+            ("krishiv.ai.models.fast.provider", GATEWAY),
+        ])
+        .unwrap();
+        assert_eq!(d.model("fast").unwrap().provider, GATEWAY);
+        let gateway = d.provider(GATEWAY).unwrap();
+        assert_eq!(gateway.credential, None);
+        assert_eq!(
+            gateway.exchange_url.as_ref().unwrap().as_str(),
+            "https://p.example/"
+        );
+        let e = error(&[url, ("krishiv.ai.provider.gateway.credential", "env:KEY")]);
+        assert!(e.contains(GATEWAY_FIELDS), "{e}");
+        let e = error(&[
+            LOCAL_URL,
+            (
+                "krishiv.ai.provider.local.exchange_url",
+                "https://p.example",
+            ),
+        ]);
+        assert!(e.contains(PROVIDER_FIELDS), "{e}");
+        for settings in [
+            vec![("krishiv.ai.provider.gateway.url", "http://gw.example/v1")],
+            vec![
+                url,
+                (
+                    "krishiv.ai.provider.gateway.exchange_url",
+                    "http://p.example",
+                ),
+            ],
+        ] {
+            let e = error(&settings);
+            assert!(e.contains("only over https"), "{e}");
+            assert!(!e.contains(".example"), "{e}");
+        }
+        AiDeclarations::parse([("krishiv.ai.provider.gateway.url", "http://127.0.0.1:9/v1")])
+            .unwrap();
+        assert!(is_server_only_key(
+            "krishiv.ai.provider.gateway.exchange_url"
+        ));
     }
 
     #[test]

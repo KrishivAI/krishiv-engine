@@ -15,13 +15,16 @@ publish = true
 async-trait = { workspace = true }
 krishiv-ai-sdk = { path = "../krishiv-ai-sdk", version = "=0.3.0" }
 krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+reqwest = { workspace = true, features = ["rustls"] }
 sarathi-provider = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 url = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 
 [features]
 # The fake model server (`testing::FakeModelServer`) for other crates' tests.

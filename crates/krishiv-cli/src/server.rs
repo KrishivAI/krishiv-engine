@@ -48,6 +48,7 @@ use krishiv_connect_server::{
     ProfileChoice, SessionFactory, SessionLimits, SessionManager, StatementApi, StatementConfig,
     host, provider_sessions,
 };
+use krishiv_server::gateway_token::HttpTokenExchange;
 use krishiv_server::guard::{Guard, TokenGuard};
 use krishiv_server::session_guard::SessionGuard;
 use krishiv_server::udf_workers::UdfWorkersProvider;
@@ -56,7 +57,7 @@ use krishiv_session::auth::{
 };
 use krishiv_session::catalog_decl::{DeclMode, is_declaration_key};
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, Session, Transport};
+use krishiv_session::{AiGateway, EngineRuntime, Session, Transport};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -286,6 +287,8 @@ pub(crate) struct Settings {
     /// The settings the engine runtime receives: everything but the listener's own and the
     /// catalog declarations, the default-catalog key under its one spelling.
     pub(crate) engine: Vec<(String, String)>,
+    /// The AI provider `gateway` of every session, when it is declared.
+    pub(crate) ai_gateway: Option<AiGateway>,
 }
 
 /// Parses every `--conf` setting: the listener's own (authentication, TLS) into their typed
@@ -344,7 +347,9 @@ pub(crate) fn load_settings(conf: &[(String, String)]) -> Result<Settings, Strin
         engine.push((k.to_owned(), v.clone()));
     }
     check_confirmed_programs(&auth, &config)?;
+    let ai_gateway = check_ai_gateway(conf, &config)?;
     Ok(Settings {
+        ai_gateway,
         config,
         auth,
         tls,
@@ -395,11 +400,15 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         tls: tls_config,
         catalogs,
         engine,
+        ai_gateway,
     } = settings;
     for (k, v) in &engine {
         builder = builder.config(k, v);
     }
     builder = builder.catalogs(catalogs);
+    if let Some(gateway) = ai_gateway {
+        builder = builder.ai_gateway(gateway);
+    }
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.
     if !args
@@ -461,6 +470,45 @@ fn with_open_gate(manager: SessionManager, config: &Config) -> Result<SessionMan
         Some(gate) => manager.with_open_gate(gate),
         None => manager,
     })
+}
+
+/// Checks the declaration of the AI provider `gateway` before any listener opens: this server must be able to
+/// keep the gateway's tokens from user code, and to exchange a session's grant for them. Returns how its sessions
+/// reach the gateway, `None` when it is not declared.
+///
+/// # Errors
+/// An invalid `krishiv.ai.*` declaration; provider `gateway` on a server that runs Python UDFs without the sandbox,
+/// or without the settings of the platform's access check.
+fn check_ai_gateway(
+    conf: &[(String, String)],
+    config: &Config,
+) -> Result<Option<AiGateway>, String> {
+    let declared =
+        krishiv_ai::AiDeclarations::parse(conf.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .map_err(|e| e.to_string())?;
+    let sandbox = config
+        .get(&krishiv_common::config::UDF_SANDBOX)
+        .and_then(ConfigValue::as_str)
+        .is_none_or(|v| !v.eq_ignore_ascii_case("off"));
+    krishiv_ai::gateway::GatewayHost {
+        // This process is the server, never a Python interpreter, and it runs alone (`krishiv.server.role`).
+        python_process: false,
+        cluster: false,
+        python_udfs: cfg!(target_os = "linux"),
+        udf_sandbox: sandbox,
+    }
+    .check(&declared)
+    .map_err(|e| e.to_string())?;
+    let Some(gateway) = declared.provider(krishiv_ai::GATEWAY) else {
+        return Ok(None);
+    };
+    let exchange = HttpTokenExchange::from_config(gateway, config).map_err(|e| e.to_string())?;
+    let transport =
+        krishiv_ai::gateway::HttpTransport::new(&gateway.url).map_err(|e| e.to_string())?;
+    Ok(Some(AiGateway::new(
+        Arc::new(exchange),
+        Arc::new(transport),
+    )))
 }
 
 /// A program of `krishiv.auth.program.confirmedRoles` may open a session only on the platform's word
@@ -1575,6 +1623,49 @@ mod tests {
         ] {
             assert!(list.iter().any(|f| f == name), "{name} in {list:?}");
         }
+    }
+
+    /// Provider `gateway` needs the sandbox of the Python UDFs and the platform's access check, both at startup.
+    #[test]
+    fn the_ai_gateway_is_checked_before_the_server_starts() {
+        let conf = |more: &[(&str, &str)]| {
+            let mut all = vec![(
+                "krishiv.ai.provider.gateway.url".to_owned(),
+                "https://gateway.example/v1".to_owned(),
+            )];
+            all.extend(more.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+            all
+        };
+        let check = |more: &[(&str, &str)]| {
+            let mut config = Config::new();
+            for (k, v) in more {
+                config.set(k, v).expect("valid");
+            }
+            super::check_ai_gateway(&conf(more), &config)
+        };
+        let platform = [
+            (
+                "krishiv.platform.accessCheck.url",
+                "https://platform.example/internal/compute/v1/access:check",
+            ),
+            (
+                "krishiv.platform.accessCheck.tokenFile",
+                "/run/member/token",
+            ),
+            ("krishiv.compute.id", "cmp-1"),
+        ];
+        let gateway = check(&platform).expect("a server of the platform");
+        assert!(gateway.is_some(), "its sessions get the provider");
+        let e = check(&[]).expect_err("no access check");
+        assert!(e.contains("krishiv.platform.accessCheck.url"), "{e}");
+        if cfg!(target_os = "linux") {
+            let mut open = platform.to_vec();
+            open.push(("krishiv.udf.sandbox", "off"));
+            let e = check(&open).expect_err("user code beside the token");
+            assert!(e.contains("krishiv.udf.sandbox"), "{e}");
+        }
+        let none = super::check_ai_gateway(&[], &Config::new()).expect("no AI provider");
+        assert!(none.is_none());
     }
 
     /// `krishiv.compute.id` derives the compute audience and still reaches the engine (HQ-E11).

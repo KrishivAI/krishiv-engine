@@ -109,6 +109,7 @@ fn build_session(config: Vec<(String, String)>) -> Result<Session, KrishivError>
     use krishiv_session::catalog_decl::DeclMode;
     use krishiv_session::catalog_registry::CatalogSetup;
 
+    krishiv_session::check_python_process_ai(&config)?;
     let builder = Session::builder().source("krishiv-python");
     if !config.iter().any(|(k, _)| declares(k)) {
         return config

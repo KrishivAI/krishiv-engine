@@ -19,7 +19,8 @@ use krishiv_ai_sdk::{
 use krishiv_common::secret::SecretString;
 use sarathi_provider::types::{ChatResponse, FinishReason, Usage};
 use sarathi_provider::{
-    ChatRequest, Client, EmbeddingsRequest, Error, ErrorKind, ResponseFormat, Target,
+    ChatRequest, Client, EmbeddingsRequest, EmbeddingsResponse, Error, ErrorKind, ResponseFormat,
+    Target,
 };
 
 use crate::config::{PROVIDER_PREFIX, ProviderDecl};
@@ -166,12 +167,7 @@ impl ModelProvider for HttpProvider {
     }
 
     fn capabilities(&self, _model: &ModelRef) -> Capabilities {
-        let mut can = Capabilities::default();
-        can.complete = true;
-        can.embed = true;
-        can.json_schema = true;
-        can.max_rows = Some(MAX_INPUTS);
-        can
+        openai_capabilities()
     }
 
     async fn complete(
@@ -203,22 +199,7 @@ impl ModelProvider for HttpProvider {
         let request = EmbeddingsRequest::new(batch.model.model.as_str(), batch.texts);
         let answer = call.client(cx)?.embed(request).await;
         let answer = answer.map_err(|e| call.error(&e))?;
-        let mut input = answer.prompt_tokens.map(u64::from);
-        let answers = answer
-            .vectors
-            .into_iter()
-            .map(|values| {
-                let usage = TokenUsage {
-                    input: input.take(),
-                    output: None,
-                };
-                Ok(Embedding::new(values, usage))
-            })
-            .collect();
-        match batch.model.dimension {
-            Some(dimension) => check_embeddings(rows, dimension, answers),
-            None => check_rows(rows, answers),
-        }
+        embedding_rows(answer, rows, batch.model.dimension)
     }
 
     async fn count_tokens(
@@ -234,7 +215,43 @@ impl ModelProvider for HttpProvider {
     }
 }
 
-fn response_format(params: &CompleteParams) -> Result<Option<ResponseFormat>, ProviderError> {
+/// What a server with the OpenAI HTTP API can do.
+pub(crate) fn openai_capabilities() -> Capabilities {
+    let mut can = Capabilities::default();
+    can.complete = true;
+    can.embed = true;
+    can.json_schema = true;
+    can.max_rows = Some(MAX_INPUTS);
+    can
+}
+
+/// The vectors of an answer to `rows` texts. The first one carries the tokens of the whole request.
+pub(crate) fn embedding_rows(
+    answer: EmbeddingsResponse,
+    rows: usize,
+    dimension: Option<usize>,
+) -> Result<Vec<Outcome<Embedding>>, ProviderError> {
+    let mut input = answer.prompt_tokens.map(u64::from);
+    let answers = answer
+        .vectors
+        .into_iter()
+        .map(|values| {
+            let usage = TokenUsage {
+                input: input.take(),
+                output: None,
+            };
+            Ok(Embedding::new(values, usage))
+        })
+        .collect();
+    match dimension {
+        Some(dimension) => check_embeddings(rows, dimension, answers),
+        None => check_rows(rows, answers),
+    }
+}
+
+pub(crate) fn response_format(
+    params: &CompleteParams,
+) -> Result<Option<ResponseFormat>, ProviderError> {
     let Some(text) = &params.json_schema else {
         return Ok(None);
     };
@@ -255,7 +272,7 @@ fn response_format(params: &CompleteParams) -> Result<Option<ResponseFormat>, Pr
     }))
 }
 
-fn chat_request(
+pub(crate) fn chat_request(
     model: &ModelRef,
     params: &CompleteParams,
     schema: Option<&ResponseFormat>,
@@ -283,7 +300,7 @@ fn chat_request(
     request
 }
 
-fn completion(answer: ChatResponse) -> Result<Completion, ProviderError> {
+pub(crate) fn completion(answer: ChatResponse) -> Result<Completion, ProviderError> {
     if answer.finish_reason == Some(FinishReason::ContentFilter) {
         return Err(ProviderError::new(
             ProviderErrorKind::InvalidResponse,

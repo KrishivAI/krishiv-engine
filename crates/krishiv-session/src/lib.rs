@@ -158,6 +158,7 @@ pub use system::{capabilities, register_build_features, register_surface};
 
 pub mod agent;
 
+pub use ai::gateway::{AiGateway, check_python_process_ai};
 pub use cancel::CancelReason;
 pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};

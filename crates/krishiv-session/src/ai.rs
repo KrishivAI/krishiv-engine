@@ -22,6 +22,10 @@ use krishiv_exec::ai_eval::{
 };
 use tokio::sync::Semaphore;
 
+pub(crate) mod gateway;
+
+use gateway::{AiGateway, SessionGrantSlot};
+
 /// The settings that say where a provider is and how to reach it.
 const PROVIDER_PREFIX: &str = "krishiv.ai.provider.";
 
@@ -31,6 +35,8 @@ pub(crate) struct SessionAi {
     /// The providers added by [`insert_provider`](Self::insert_provider).
     providers: Mutex<Providers>,
     http: Arc<HttpProviders>,
+    /// What the provider `gateway` calls models with.
+    grant: Arc<SessionGrantSlot>,
     /// Requests in flight, for every query of the session together.
     permits: OnceLock<Arc<Semaphore>>,
     log: Mutex<SessionLog>,
@@ -70,12 +76,19 @@ impl fmt::Debug for SessionAi {
 }
 
 impl SessionAi {
+    /// The AI state of a new session. With `gateway` it has the provider of that id, whose first call fails until
+    /// the session has a grant.
+    pub(crate) fn new(gateway: Option<&AiGateway>) -> Self {
+        let session = Self::default();
+        if let Some(gateway) = gateway {
+            let provider = gateway.provider(Arc::clone(&session.grant));
+            session.insert_provider(Arc::new(provider));
+        }
+        session
+    }
+
     /// Makes a provider available to the queries that start after this call. It takes the place of the HTTP
     /// provider that a declaration of the same id would give.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the providers written in Python will call it")
-    )]
     pub(crate) fn insert_provider(&self, provider: Arc<dyn ModelProvider>) {
         lock(&self.providers).insert(provider);
     }

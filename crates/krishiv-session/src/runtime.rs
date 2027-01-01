@@ -123,6 +123,8 @@ pub struct EngineRuntime {
     /// The Delta snapshot cache of every session of the runtime (ADR 0037; keyed by the
     /// principal too, so a session never reads a snapshot read under another's credentials).
     pub(crate) delta: Arc<crate::delta::DeltaCache>,
+    /// The AI provider `gateway`, of which every session gets one with a grant of its own.
+    pub(crate) ai_gateway: Option<crate::AiGateway>,
 }
 
 /// The running queries by worker-local index, and the sessions closed
@@ -175,6 +177,7 @@ pub struct EngineRuntimeBuilder {
     executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
+    ai_gateway: Option<crate::AiGateway>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -221,6 +224,13 @@ impl EngineRuntimeBuilder {
         self
     }
 
+    /// Gives every session of the runtime the AI provider `gateway`, which calls models as the person who opened
+    /// the session. Without it a runtime has none, whatever its configuration declares.
+    pub fn ai_gateway(mut self, gateway: crate::AiGateway) -> Self {
+        self.ai_gateway = Some(gateway);
+        self
+    }
+
     /// The runtime.
     ///
     /// # Errors
@@ -228,7 +238,14 @@ impl EngineRuntimeBuilder {
     /// cannot start; every startup refusal of a catalog declaration
     /// ([`Self::catalogs`]).
     pub fn build(self) -> Result<Arc<EngineRuntime>, KrishivError> {
-        EngineRuntime::new(self.pairs, self.executor, false, self.catalogs, self.sinks)
+        EngineRuntime::new(
+            self.pairs,
+            self.executor,
+            false,
+            self.catalogs,
+            self.sinks,
+            self.ai_gateway,
+        )
     }
 
     /// Registers a consumer of the runtime's query events (P3 E9, [`crate::events`]): it gets every
@@ -296,6 +313,7 @@ impl EngineRuntime {
             executor: None,
             catalogs: None,
             sinks: Vec::new(),
+            ai_gateway: None,
         }
     }
 
@@ -345,7 +363,7 @@ impl EngineRuntime {
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
     ) -> Result<Arc<Self>, KrishivError> {
-        Self::new(pairs, executor, true, None, Vec::new())
+        Self::new(pairs, executor, true, None, Vec::new(), None)
     }
 
     fn new(
@@ -354,6 +372,7 @@ impl EngineRuntime {
         private: bool,
         catalogs: Option<crate::catalog_registry::CatalogSetup>,
         sinks: Vec<Arc<dyn crate::events::EventSink>>,
+        ai_gateway: Option<crate::AiGateway>,
     ) -> Result<Arc<Self>, KrishivError> {
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -515,6 +534,7 @@ impl EngineRuntime {
             catalogs,
             private,
             delta,
+            ai_gateway,
         };
         runtime.register_gauges()?;
         Ok(Arc::new(runtime))

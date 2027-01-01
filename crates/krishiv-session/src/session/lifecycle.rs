@@ -200,7 +200,7 @@ impl Session {
                 udfs,
                 python_udfs,
                 python_runtime: Mutex::new(seed.python_runtime),
-                ai: crate::ai::SessionAi::default(),
+                ai: crate::ai::SessionAi::new(runtime.ai_gateway.as_ref()),
                 persisted_functions: Mutex::new(None),
                 connectors: Arc::new(seed.connectors),
                 sql_functions: seed.sql_functions,
