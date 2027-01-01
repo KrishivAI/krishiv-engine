@@ -107,6 +107,37 @@ struct Item {
     failed: bool,
 }
 
+/// The rescued texts of one element, by name. An attribute, the element's own
+/// text and a child can have one name: then all of them stay, as an array.
+#[derive(Default)]
+struct Members(Vec<(String, Vec<Option<String>>)>);
+
+impl Members {
+    fn add(&mut self, name: &str, texts: impl IntoIterator<Item = Option<String>>) {
+        match self.0.iter_mut().find(|(n, _)| n == name) {
+            Some((_, all)) => all.extend(texts),
+            None => self.0.push((name.to_owned(), texts.into_iter().collect())),
+        }
+    }
+
+    /// The object of the members; `null` stands for one that has only null
+    /// texts, which is left out without it.
+    fn object(self, null: Option<&str>) -> RescuedObject {
+        let mut object = RescuedObject::default();
+        for (name, mut texts) in self.0 {
+            let text = if texts.len() == 1 {
+                texts.pop().flatten()
+            } else {
+                array(texts)
+            };
+            if let Some(text) = text.or_else(|| null.map(str::to_owned)) {
+                object.add(&name, text);
+            }
+        }
+        object
+    }
+}
+
 /// Whether a field takes attributes and the value tag's text.
 fn is_scalar(field: &Field) -> bool {
     !matches!(
@@ -216,7 +247,7 @@ impl Rescue {
         let mut values = vec![V::Null; fields.len()];
         // Per field, so that the last of a repeated element decides.
         let mut lost: Vec<Option<String>> = vec![None; fields.len()];
-        let mut object = RescuedObject::default();
+        let mut members = Members::default();
 
         let tag_text = (!e.text.trim().is_empty()).then_some((o.value_tag.clone(), &e.text));
         let texts = (reading.attributes(e).iter())
@@ -236,7 +267,7 @@ impl Rescue {
                 }
                 Place::Field(_) | Place::Unknown => {
                     if let Some(text) = text(o, raw) {
-                        object.add(&name, text);
+                        members.add(&name, [Some(text)]);
                     }
                 }
             }
@@ -312,15 +343,16 @@ impl Rescue {
 
         for (field, text) in fields.iter().zip(lost) {
             if let Some(text) = text {
-                object.add(field.name(), text);
+                members.add(field.name(), [Some(text)]);
             }
         }
         for (name, elements) in unknown {
-            if let Some(text) = self.group(o, &elements, None) {
-                object.add(name, text);
+            let texts = self.texts(o, &elements, None);
+            if texts.iter().any(Option::is_some) {
+                members.add(name, texts);
             }
         }
-        Ok((values, object))
+        Ok((values, members.object(None)))
     }
 
     /// An element as a value of `field`, which is not a list.
@@ -350,32 +382,29 @@ impl Rescue {
             });
         }
         // A scalar has no place for the attributes of its element; a map has.
-        let mut attributes = RescuedObject::default();
+        let mut attributes = Members::default();
         if is_scalar(field) {
             for (k, v) in reading.attributes(e) {
                 if let Some(text) = text(reading.o, v) {
-                    attributes.add(&attribute(reading.o, k), text);
+                    attributes.add(&attribute(reading.o, k), [Some(text)]);
                 }
             }
         }
         Ok(Item {
             value,
-            lost: attributes.finish(),
+            lost: attributes.object(None).finish(),
             failed,
         })
     }
 
-    /// The elements of one name: a repeated one is an array. `dt` is the type
-    /// they are read as, if any.
-    fn group(&self, o: &Opts, elements: &[&Elem], dt: Option<&DataType>) -> Option<String> {
+    /// The texts of the elements of one name. `dt` is the type they are read
+    /// as, if any.
+    fn texts(&self, o: &Opts, elements: &[&Elem], dt: Option<&DataType>) -> Vec<Option<String>> {
         let dt = match dt {
             Some(DataType::List(f) | DataType::LargeList(f)) => Some(f.data_type()),
             other => other,
         };
-        match elements {
-            [one] => self.whole(o, one, dt),
-            many => array(many.iter().map(|e| self.whole(o, e, dt)).collect()),
-        }
+        elements.iter().map(|e| self.whole(o, e, dt)).collect()
     }
 
     /// An element with everything the reader looks at in it: its text, or an
@@ -391,13 +420,12 @@ impl Rescue {
         if attrs.is_empty() && e.children.is_empty() {
             return text(o, &e.text);
         }
-        let null = || "null".to_owned();
-        let mut object = RescuedObject::default();
+        let mut found = Members::default();
         for (k, v) in attrs {
-            object.add(&attribute(o, k), text(o, v).unwrap_or_else(null));
+            found.add(&attribute(o, k), [text(o, v)]);
         }
         if !e.text.trim().is_empty() {
-            object.add(&o.value_tag, text(o, &e.text).unwrap_or_else(null));
+            found.add(&o.value_tag, [text(o, &e.text)]);
         }
         let mut groups: Vec<(&str, Vec<&Elem>)> = Vec::new();
         let mut at: HashMap<&str, usize> = HashMap::new();
@@ -425,9 +453,9 @@ impl Rescue {
                 };
                 fields.get(i).map(|f| f.data_type())
             });
-            object.add(name, self.group(o, &elements, dt).unwrap_or_else(null));
+            found.add(name, self.texts(o, &elements, dt));
         }
-        object.finish()
+        found.object(Some("null")).finish()
     }
 }
 

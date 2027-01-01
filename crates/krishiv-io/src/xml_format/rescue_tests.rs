@@ -409,13 +409,39 @@ fn excluded_attributes_of_a_map_are_read_and_rescued() {
     };
     let bad = r#"<r><c k="bad"/></r>"#;
     check(bad, map.clone(), r#"{"c":{"_k":"bad"}}"#);
-    check(bad, list(map), r#"{"c":[{"_k":"bad"}]}"#);
+    check(bad, list(map.clone()), r#"{"c":[{"_k":"bad"}]}"#);
+    // A map does not read the text of its element, which can have the same name.
+    let data = r#"<r><c VALUE="bad">7</c></r>"#;
+    check(data, map.clone(), r#"{"c":{"_VALUE":["bad","7"]}}"#);
+    let data = r#"<r><c k="bad"><_k>5</_k></c></r>"#;
+    check(data, map, r#"{"c":{"_k":["bad","5"]}}"#);
     // The struct converts, its map does not: only the map is NULL.
     let data = r#"<r><c z="1"><m k="bad"/><b y="2">3</b></c></r>"#;
     let got = batches(data, &o, &typed("c", list(row))).expect("read");
     assert_eq!(
         rows_of(&[got[0].project(&[1]).unwrap()]),
         rows(&[&[r#"{"c":[{"m":{"_k":"bad"},"b":"3"}]}"#]])
+    );
+}
+
+/// An attribute, the text and a child of one name are all kept, in the record
+/// and in an element of it.
+#[test]
+fn rescued_values_of_one_name_are_all_kept() {
+    let data = r#"<R><r VALUE="a"><n>1</n>7</r>
+        <r k="a"><n>2</n><_k>b</_k><_k>c</_k></r>
+        <r><n>3</n><u VALUE="a">7</u></r>
+        <r><n VALUE="a" k="b">4</n></r>
+        <r k="a"><n>5</n><_k/></r></R>"#;
+    assert_eq!(
+        read(data, &on(&[]), &all("n bigint")).expect("read"),
+        rows(&[
+            &["1", r#"{"_VALUE":["a","7"]}"#],
+            &["2", r#"{"_k":["a","b","c"]}"#],
+            &["3", r#"{"u":{"_VALUE":["a","7"]}}"#],
+            &["4", r#"{"n":{"_VALUE":"a","_k":"b"}}"#],
+            &["5", r#"{"_k":"a"}"#],
+        ])
     );
 }
 
