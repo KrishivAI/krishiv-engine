@@ -826,6 +826,44 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
 }
 
 #[test]
+fn cuts_in_files_with_rows_are_applied_too() {
+    let store = Store::new();
+    let old = store.file(at(1, 0), &[("a", Some("1")), ("b", Some("1"))], vec![]);
+    let of = |n: u64, bytes| {
+        let cuts = vec![cut("b", Some("c"), CutStamp::OfFile { part: 0 })];
+        let user = format!("x{n}");
+        charged(&store.file(at(n, 0), &[(&user, Some("2"))], cuts), bytes)
+    };
+    let with = |files: u64, bytes| {
+        let newer = (2..2 + files).map(|n| of(n, bytes));
+        version(newer.chain([Arc::clone(&old)]).collect(), vec![])
+    };
+    // Too few places for a merge of a level, and too few cuts.
+    assert!(
+        pick(
+            &with(4, CUT_ROOM / 2),
+            &HashSet::new(),
+            &WindowSlots::default()
+        )
+        .is_none()
+    );
+    let late = with(5, CUT_ROOM * APPLIED_LATE);
+    assert!(behind(&late, &WindowSlots::default()));
+
+    let mut all = with(5, CUT_ROOM);
+    let before = store.scan(&all);
+    assert!(!behind(&all, &WindowSlots::default()));
+    let job = pick(&all, &HashSet::new(), &WindowSlots::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.inputs[0].at), (1, at(1, 0)));
+    all = store.run(&all, job);
+    let file = all.files.iter().find(|f| f.at == at(1, 0)).unwrap();
+    assert_eq!((file.rows, file.cuts_applied), (1, Some(all.epoch)));
+    assert_eq!(store.scan(&all), before);
+    // The oldest of the others needs the cuts of the four after it, which take less than the limit.
+    assert!(pick(&all, &HashSet::new(), &WindowSlots::default()).is_none());
+}
+
+#[test]
 fn tied_runs_are_told_apart_by_what_counts() {
     let store = Store::new();
     let place = |epoch, groups: &[(u32, u32)], level| {
