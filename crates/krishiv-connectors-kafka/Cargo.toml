@@ -12,9 +12,11 @@ categories.workspace = true
 publish = true
 
 [features]
-# `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
-# The engine crates are for the factory alone; the source itself is built on the connector SDK.
+# `KafkaSourceFactory` and `KafkaSinkFactory`: `format("kafka")` of `readStream` and `writeStream` on the
+# session's registries (design 0.4-S9). The source itself is built on the connector SDK alone; the sink is an engine
+# sink, because the SDK has no sink with exactly-once progress marks.
 session = [
+    "dep:arrow-cast",
     "dep:krishiv-common",
     "dep:krishiv-exec",
     "dep:krishiv-session",
@@ -25,6 +27,7 @@ session = [
 [dependencies]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
+arrow-cast = { workspace = true, optional = true }
 arrow-schema.workspace = true
 futures = { workspace = true, features = ["alloc"] }
 getrandom.workspace = true
@@ -47,10 +50,15 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-stream = { path = "../krishiv-stream" }
 krishiv-types = { path = "../krishiv-types" }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [[test]]
 name = "session"
+required-features = ["session"]
+
+[[test]]
+name = "sink"
 required-features = ["session"]
 
 [lints]

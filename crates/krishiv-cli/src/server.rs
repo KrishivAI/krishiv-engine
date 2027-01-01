@@ -443,10 +443,12 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         builder = builder.config(k, v);
     }
     builder = with_mv_store(builder, &config)?;
-    // Its brokers are dialled under the egress policy below, and it reads no file of the host here.
+    // Source and sink dial their brokers under the egress policy below, and read no file of the host.
     #[cfg(feature = "kafka")]
     {
-        builder = builder.stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory));
+        builder = builder
+            .stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory))
+            .stream_sink(std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory));
     }
     // The egress policy (design P3-T067 §5.1): a server allows only globally routable
     // destinations unless the admin chose otherwise.

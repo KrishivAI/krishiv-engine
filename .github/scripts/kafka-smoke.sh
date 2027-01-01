@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Release check: a released package reads a topic of a real Kafka broker with `readStream.format("kafka")`.
+# Release check: a released package reads and writes topics of a real Kafka broker with `format("kafka")`.
 #
 #   kafka-smoke.sh server BINARY        a pyspark client (bench/'s pinned pyspark) of `BINARY server`
 #   kafka-smoke.sh wheel PYTHON DIST    the embedded session of the wheel in DIST, in a fresh venv of PYTHON
@@ -48,6 +48,7 @@ for _ in $(seq 1 60); do
 done
 [ -n "$ready" ] || { echo "::error::the Kafka broker did not start"; docker logs "$broker" 2>&1 | tail -n 40; exit 1; }
 seq 1 100 | tool kafka-console-producer.sh --topic smoke
+tool kafka-topics.sh --create --if-not-exists --topic smoke-copy --partitions 2 >/dev/null
 
 export SMOKE_BROKER="127.0.0.1:$port"
 case "$kind" in
@@ -88,4 +89,4 @@ case "$kind" in
     ;;
   *) echo "::error::$kind is neither server nor wheel"; exit 1 ;;
 esac
-echo "kafka-smoke: $kind reads a topic of $image"
+echo "kafka-smoke: $kind reads and writes topics of $image"

@@ -40,6 +40,7 @@ const FRESH: Group = Group {
     committed_through: Some(4),
     recovered: false,
     recovered_has_rows: false,
+    staged_for: StagedFor::Here,
 };
 const RECOVERED: Group = Group {
     recovered: true,
@@ -95,6 +96,26 @@ fn a_lost_mark_stops_a_recovered_group_unless_the_user_chose() {
         assert_eq!(skip, Ok(Step::MarkOnly));
         let commit = step(&lost, RECOVERED, OnLostMark::Commit);
         assert_eq!(commit, Ok(Step::Apply { above: stored }));
+    }
+}
+
+#[test]
+fn rows_of_another_mark_are_never_judged_by_this_one() {
+    for through in [None, Some(3), Some(4)] {
+        let group = Group {
+            staged_for: StagedFor::Elsewhere,
+            committed_through: through,
+            ..RECOVERED
+        };
+        for stored in [None, Some(4)] {
+            let step = |on_lost| step(&mark(stored), group, on_lost);
+            assert_eq!(step(OnLostMark::Skip), Ok(Step::MarkOnly));
+            assert_eq!(step(OnLostMark::Fail), Err(Refusal::Unproven));
+            let apply = Step::Apply { above: stored };
+            assert_eq!(step(OnLostMark::Commit), Ok(apply));
+        }
+        let done = step(&mark(Some(5)), group, OnLostMark::Skip);
+        assert_eq!(done, Ok(Step::Done));
     }
 }
 

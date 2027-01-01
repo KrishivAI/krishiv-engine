@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Unit tests of the factory: the schema `load()` shows, the order of its refusals, what a runtime's
+//! Unit tests of the factories: the schema `load()` shows, the order of its refusals, what a runtime's
 //! egress policy and a server refuse, and the text of the progress. Nothing here connects.
 
 use krishiv_common::error::ErrorClass;
@@ -243,4 +243,48 @@ fn the_progress_shows_sparks_text_and_the_read_limit() {
     pattern.remove("subscribe");
     let built = build(&pattern, DeclMode::Embedded).unwrap();
     assert_eq!(built.description, "KafkaV2[SubscribePattern[t[0-9]+]]");
+}
+
+fn build_sink(
+    extra: &[(&str, &str)],
+    deps: &StreamSourceDeps,
+) -> Result<Arc<dyn StreamSink>, KrishivError> {
+    let options = [("kafka.bootstrap.servers", "h:9092"), ("topic", "t")]
+        .iter()
+        .chain(extra)
+        .map(|(k, v)| ((*k).to_owned(), OptionValue::from_user(k, *v)))
+        .collect();
+    let schema = StructType::new([StructField::new("value", DataType::String, true)]);
+    KafkaSinkFactory.check(&options, &schema)?;
+    KafkaSinkFactory.build(SinkId::default_single(), &options, &schema, false, deps)
+}
+
+#[test]
+fn a_sink_is_built_under_an_enforced_egress_policy() {
+    for egress in ["allow", "deny"] {
+        build_sink(&[], &deps(DeclMode::Server, egress)).unwrap();
+    }
+}
+
+#[test]
+fn a_server_refuses_a_sink_that_uses_its_own_files_or_aws_credentials() {
+    for (option, value, why) in [
+        (
+            "kafka.ssl.truststore.location",
+            "/etc/trust.pem",
+            "names a file on the server",
+        ),
+        (
+            "kafka.sasl.mechanism",
+            "AWS_MSK_IAM",
+            "the server's own AWS credentials",
+        ),
+    ] {
+        let e = build_sink(&[(option, value)], &deps(DeclMode::Server, "allow"))
+            .err()
+            .unwrap();
+        assert_eq!(e.error_class(), ErrorClass::KrishivConnectorUnavailable);
+        let reason = parameter(&e, "reason");
+        assert!(reason.contains(why) && reason.contains(option), "{reason}");
+    }
 }

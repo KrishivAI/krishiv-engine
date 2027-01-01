@@ -168,7 +168,7 @@ What each feature adds to `cargo install krishiv-cli` (features add up; `ui` imp
 | `cloud` | cloud object stores |
 | `delta`, `iceberg`, `catalog-iceberg-rest` | Delta tables, Iceberg tables, and Iceberg REST catalogs |
 | `streaming` | structured streaming (`readStream`, `writeStream`) |
-| `kafka` | the [Kafka source](../connectors/kafka.md); implies `streaming` |
+| `kafka` | the [Kafka source and sink](../connectors/kafka.md); implies `streaming` |
 
 The default `cargo install krishiv-cli` build has no `krishiv server` and no web console; the prebuilt binaries and the Docker image carry them. [Packaging matrix](../reference/packaging.md) lists each artifact's features. Building needs Rust 1.97 or newer. Features are additive; the [Rust reference](../reference/rust/index.md) lists them.
 

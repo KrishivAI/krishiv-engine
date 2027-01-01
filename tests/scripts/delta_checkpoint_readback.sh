@@ -3,13 +3,17 @@
 # delta-spark reads the classic checkpoints Krishiv writes itself (design 0.4-delta-own-commit, test Q6): Spark 4.2.0 +
 # delta-spark 4.4.1 makes tables of writer versions 3 to 7, Krishiv writes a checkpoint of each, and both engines read
 # the table from the checkpoint with the commits before it gone. Needs Docker and network (delta-spark is fetched by
-# Spark's --packages). Run from the repository root; OUT defaults to a fresh temporary directory.
+# Spark's --packages). Run from the repository root; OUT, an empty directory, defaults to a fresh
+# temporary one.
 set -euo pipefail
 OUT="${OUT:-$(mktemp -d)}"
 OUT="$(cd "$OUT" && pwd -P)"
 IMAGE="${SPARK_IMAGE:-apache/spark:4.2.0}"
 export KRISHIV_DELTA_CP_OUT="$OUT"
-rm -rf "$OUT/delta" "$OUT/own" "$OUT/spark" "$OUT/work" "$OUT/SPARK-CREATE.json"
+if [ -n "$(ls -A "$OUT")" ]; then
+    echo "$OUT is not empty" >&2
+    exit 1
+fi
 spark() {
     # <out> is mounted at the same path, so both engines name the tables alike.
     docker run --rm --user "$(id -u)" -e HOME=/tmp -e TZ=UTC -v "$OUT:$OUT" -v /etc/passwd:/etc/passwd:ro \

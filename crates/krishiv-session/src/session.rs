@@ -251,6 +251,8 @@ pub struct SessionBuilder {
     source: Option<String>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
+    #[cfg(feature = "streaming")]
+    stream_sinks: Vec<Arc<dyn crate::stream_sinks::StreamSinkFactory>>,
 }
 
 impl SessionBuilder {
@@ -419,11 +421,21 @@ impl SessionBuilder {
         self
     }
 
+    /// Registers a connector's streaming sink on the session's own runtime, as
+    /// [`crate::EngineRuntimeBuilder::stream_sink`] does on a shared one. With [`Self::runtime`] the
+    /// sinks are the ones of that runtime, and [`Self::build`] refuses this one.
+    #[cfg(feature = "streaming")]
+    pub fn stream_sink(mut self, factory: Arc<dyn crate::stream_sinks::StreamSinkFactory>) -> Self {
+        self.stream_sinks.push(factory);
+        self
+    }
+
     /// The session.
     ///
     /// # Errors
     /// Configuration errors; `INTERNAL_ERROR` if the executor's runtimes
-    /// cannot start; `CANNOT_MODIFY_STATIC_CONFIG` for an executor or a stream source next to a runtime.
+    /// cannot start; `CANNOT_MODIFY_STATIC_CONFIG` for an executor, a stream source
+    /// or a stream sink next to a runtime.
     pub fn build(mut self) -> Result<Session, KrishivError> {
         for (key, value) in &self.pairs {
             crate::conf::check_message_format(key, value, self.profile)?;
@@ -448,6 +460,13 @@ impl SessionBuilder {
                     }
                     .into());
                 }
+                #[cfg(feature = "streaming")]
+                if !self.stream_sinks.is_empty() {
+                    return Err(krishiv_common::error::CannotModifyStaticConfig {
+                        key: "\"stream_sink\"".to_owned(),
+                    }
+                    .into());
+                }
                 let config = runtime.session_config(self.pairs)?;
                 (runtime, config)
             }
@@ -458,6 +477,7 @@ impl SessionBuilder {
                 #[cfg(feature = "streaming")]
                 {
                     builder.stream_sources = self.stream_sources;
+                    builder.stream_sinks = self.stream_sinks;
                 }
                 let runtime = EngineRuntime::private(builder)?;
                 let config = runtime.session_config(Vec::new())?;
@@ -543,6 +563,8 @@ impl Session {
             source: None,
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
+            #[cfg(feature = "streaming")]
+            stream_sinks: Vec::new(),
         }
     }
 

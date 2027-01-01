@@ -650,6 +650,28 @@ impl IcebergTableProvider {
     }
 }
 
+impl IcebergTableProvider {
+    /// The sink that appends a streaming query's rows to this table.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a table opened read-only.
+    pub fn stream_sink(
+        &self,
+        options: super::stream_sink::StreamSinkOptions,
+    ) -> std::result::Result<
+        super::stream_sink::IcebergStreamSink,
+        krishiv_common::error::KrishivError,
+    > {
+        let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
+            return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "a streaming write into an Iceberg table opened read-only".to_owned(),
+            }
+            .into());
+        };
+        source.table.stream_sink(options)
+    }
+}
+
 impl TableProvider for IcebergTableProvider {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)

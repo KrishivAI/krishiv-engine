@@ -4937,6 +4937,7 @@ version = "0.3.0"
 dependencies = [
  "arrow-array 60.2.0",
  "arrow-buffer 60.2.0",
+ "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "futures",
  "getrandom 0.4.3",
@@ -4950,6 +4951,7 @@ dependencies = [
  "krishiv-types",
  "krishiv-workspace-hack",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

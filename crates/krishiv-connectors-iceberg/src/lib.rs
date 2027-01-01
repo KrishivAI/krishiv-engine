@@ -21,6 +21,7 @@ pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::IcebergTableProvider;
 pub use iceberg_v0::storage::StorageRegistration;
+pub use iceberg_v0::stream_sink::{IcebergStreamSink, StreamSinkOptions};
 pub use iceberg_v0::stream_source::{
     IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
 };

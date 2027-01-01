@@ -61,6 +61,7 @@ use serde_json::Value;
 
 use super::delta_apply::FileGuard;
 use super::{DeltaMvTable, LogState, delta, internal};
+use crate::commit::fence::FenceTxn;
 use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
 use crate::engine::DeltaEngine;
@@ -118,7 +119,7 @@ impl DeltaMvTable {
         })
     }
 
-    async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn snapshot(&self, version: u64) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -141,7 +142,7 @@ impl DeltaMvTable {
     }
 
     /// The head snapshot, as a new read of the log.
-    async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
+    pub(super) async fn latest(&self) -> Result<SnapshotRef, KrishivError> {
         let root = self.label();
         self.engine
             .delta_blocking(move |e| -> Result<SnapshotRef, KrishivError> {
@@ -497,19 +498,38 @@ impl DeltaMvTable {
         }
     }
 
+    /// The fence's check of a commit, on the table's newest version.
+    async fn run_admit_fence(&self, commit: &MvCommit, table_id: &str) -> Result<(), KrishivError> {
+        let Some(fence) = FenceTxn::of(commit)? else {
+            return Ok(());
+        };
+        let snapshot = self.latest().await?;
+        if LogState::of(&snapshot)?.id != table_id {
+            return Ok(());
+        }
+        let name = self.label();
+        self.engine
+            .delta_blocking(move |e| fence.check_snapshot(e, &snapshot, &name))
+            .await?
+    }
+
     /// Whether `snapshot` already holds this sink's mark at its epoch or above (a duplicate).
     /// Another run's newest commit is refused first.
-    async fn holds_mark(
+    pub(super) async fn holds_mark(
         &self,
         snapshot: &SnapshotRef,
         txn: &SinkTxn,
     ) -> Result<bool, KrishivError> {
         let (s, app, name) = (Arc::clone(snapshot), txn.app_id.clone(), self.label());
         let (epoch, writer) = (txn.version, txn.writer.clone());
+        let fence = txn.fence.clone();
         self.engine
             .delta_blocking(move |e| {
                 if let Some(writer) = &writer {
                     writer.check_snapshot(e, &s, &name)?;
+                }
+                if let Some(fence) = &fence {
+                    fence.check_snapshot(e, &s, &name)?;
                 }
                 s.get_app_id_version(&app, e)
                     .map(|v| v.is_some_and(|v| v >= epoch))
@@ -532,7 +552,7 @@ fn properties_hold(
 
 /// A revert that found a commit at `version` already: Delta's concurrent-modification error
 /// for the next attempt (or for the caller, past the bounds).
-fn lost_race(version: u64) -> KrishivError {
+pub(super) fn lost_race(version: u64) -> KrishivError {
     krishiv_common::error::DeltaConcurrentTransaction {
         conflicting_commit: format!("{{\"version\":{version}}}"),
         doc_link: crate::commit::conflict::DOC_LINK.to_owned(),
@@ -577,16 +597,19 @@ pub(super) fn sink_txn(commit_of: &MvCommit) -> Result<SinkTxn, KrishivError> {
         ))
     })?;
     let writer = WriterTxn::of(commit_of);
+    let fence = FenceTxn::of(commit_of)?;
     let mut tags = vec![(
         DELTA_MV_SOURCE_VERSIONS.to_owned(),
         commit_of.source_versions_json(),
     )];
     tags.extend(writer.as_ref().map(WriterTxn::tag));
+    tags.extend(fence.as_ref().map(FenceTxn::tag));
     Ok(SinkTxn {
         app_id: commit_of.mark().delta_app_id(),
         version,
         tags,
         writer,
+        fence,
     })
 }
 
@@ -730,6 +753,23 @@ impl MvSink for DeltaMvTable {
         delta: &'a MvDelta,
     ) -> BoxFuture<'a, krishiv_exec::Result<DeltaAttempt>> {
         self.apply_boxed(commit, table_id, head, delta)
+    }
+
+    fn admit_fence<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+    ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
+        self.run_admit_fence(commit, table_id).boxed()
+    }
+
+    fn restore<'a>(
+        &'a self,
+        commit: &'a MvCommit,
+        table_id: &'a str,
+        to: &'a TableVersion,
+    ) -> BoxFuture<'a, krishiv_exec::Result<SinkCommit>> {
+        self.run_restore(commit, table_id, to).boxed()
     }
 }
 

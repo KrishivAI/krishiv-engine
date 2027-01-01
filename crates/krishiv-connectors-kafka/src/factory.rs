@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `readStream.format("kafka")`: the [`StreamSourceFactory`] a binary registers on its engine runtime
-//! (feature `session`).
+//! `readStream.format("kafka")` and `writeStream.format("kafka")`: the [`StreamSourceFactory`] and
+//! [`StreamSinkFactory`] a binary registers on its engine runtime (feature `session`).
 //!
-//! It keeps to what the runtime's operator allows. Under an enforced egress policy every connection
+//! They keep to what the runtime's operator allows. Under an enforced egress policy every connection
 //! goes through the policy's address rule ([`AddressRule`]), for the brokers in the options and for the
-//! ones the cluster advertises; the HTTP proxy of `krishiv.io.egress.proxy` carries no Kafka, so a
-//! source is refused when one is set. A server refuses the client options that name files on its own
+//! ones the cluster advertises; the HTTP proxy of `krishiv.io.egress.proxy` carries no Kafka, so both
+//! are refused when one is set. A server refuses the client options that name files on its own
 //! disk, and the sign-in that would take its own AWS credentials.
 
 use std::collections::BTreeMap;
@@ -18,15 +18,17 @@ use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_connector_sdk as sdk;
 use krishiv_connector_sdk::{BoxFuture, ConnectorError, ContextHost, Lease, StreamContext};
 use krishiv_session::catalog_decl::DeclMode;
+use krishiv_session::stream_sinks::StreamSinkFactory;
 use krishiv_session::stream_sources::{
     BuiltStreamSource, StreamSourceDeps, StreamSourceFactory, exposed_options,
 };
+use krishiv_stream::StreamSink;
 use krishiv_stream::connector::{ConnectorSource, stream_context};
-use krishiv_types::stream::SourceId;
+use krishiv_types::stream::{SinkId, SourceId};
 use krishiv_types::{ArrayType, DataType, StructField, StructType};
 
 use crate::options::{FORMAT, KafkaOptions, Strategy, client_option};
-use crate::{AddressRule, KafkaSource};
+use crate::{AddressRule, KafkaSink, KafkaSource};
 
 /// Spark's `require` in `KafkaSourceProvider.sourceSchema`, with the prefix Scala puts before it.
 const FIXED_SCHEMA: &str =
@@ -87,6 +89,45 @@ impl StreamSourceFactory for KafkaSourceFactory {
     }
 }
 
+/// Builds the sinks of `writeStream.format("kafka")`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KafkaSinkFactory;
+
+impl StreamSinkFactory for KafkaSinkFactory {
+    fn name(&self) -> &str {
+        FORMAT
+    }
+
+    fn description(&self) -> &str {
+        "KafkaTable"
+    }
+
+    fn check(
+        &self,
+        options: &BTreeMap<String, OptionValue>,
+        schema: &StructType,
+    ) -> Result<(), KrishivError> {
+        let options = checkable_options(options)?;
+        KafkaSink::try_new(SinkId::default_single(), &options, schema, false)?;
+        Ok(())
+    }
+
+    fn build(
+        &self,
+        id: SinkId,
+        options: &BTreeMap<String, OptionValue>,
+        schema: &StructType,
+        exactly_once: bool,
+        deps: &StreamSourceDeps,
+    ) -> Result<Arc<dyn StreamSink>, KrishivError> {
+        allowed(options, deps)?;
+        let options = exposed_options(FORMAT, options)?;
+        let addresses = address_rule(deps);
+        let sink = KafkaSink::with_addresses(id, &options, schema, exactly_once, addresses)?;
+        Ok(Arc::new(sink))
+    }
+}
+
 /// Refuses options this process must not act on.
 fn allowed(
     options: &BTreeMap<String, OptionValue>,
@@ -135,11 +176,6 @@ fn address_rule(deps: &StreamSourceDeps) -> Option<AddressRule> {
 
 /// The columns `load()` shows: the engine's types of the source's own Arrow schema.
 fn kafka_columns(include_headers: bool) -> StructType {
-    let header = StructType::new([
-        StructField::new("key", DataType::String, true),
-        StructField::new("value", DataType::Binary, true),
-    ]);
-    let headers = DataType::Array(Arc::new(ArrayType::new(DataType::Struct(header), true)));
     let columns = [
         ("key", DataType::Binary),
         ("value", DataType::Binary),
@@ -149,13 +185,22 @@ fn kafka_columns(include_headers: bool) -> StructType {
         ("timestamp", DataType::Timestamp),
         ("timestampType", DataType::Integer),
     ];
-    let headers = include_headers.then_some(("headers", headers));
+    let headers = include_headers.then(|| ("headers", headers_type()));
     StructType::new(
         columns
             .into_iter()
             .chain(headers)
             .map(|(name, data_type)| StructField::new(name, data_type, true)),
     )
+}
+
+/// The type of the `headers` column, of the source and of the sink.
+pub(crate) fn headers_type() -> DataType {
+    let header = StructType::new([
+        StructField::new("key", DataType::String, true),
+        StructField::new("value", DataType::Binary, true),
+    ]);
+    DataType::Array(Arc::new(ArrayType::new(DataType::Struct(header), true)))
 }
 
 /// The checked options, with the engine's own error for a bad one.
@@ -190,13 +235,13 @@ fn as_secrets(
     all
 }
 
-/// The engine's services for a source built outside a task: Java patterns, time strings and
-/// redaction, which are all the Kafka source uses.
-fn context() -> StreamContext {
+/// The engine's services for a source or sink built outside a task: Java patterns, time strings and
+/// redaction, which are all they use.
+pub(crate) fn context() -> StreamContext {
     stream_context(Arc::new(NoTask))
 }
 
-/// The host of a source that no task runs yet.
+/// The host of a source or sink that no task runs yet.
 struct NoTask;
 
 impl ContextHost for NoTask {

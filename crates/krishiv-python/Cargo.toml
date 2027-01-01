@@ -58,8 +58,9 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`), embedded and for a PySpark client of
 # the local Connect server. In every wheel.
-streaming = ["krishiv-session/streaming", "krishiv-connect-server/streaming"]
-# The Kafka source of `readStream` (`format("kafka")`), registered on every session the module builds. In every wheel.
+streaming = ["krishiv-session/streaming", "krishiv-catalogs?/streaming", "krishiv-connect-server/streaming"]
+# Kafka as a source of `readStream` and a sink of `writeStream` (`format("kafka")`), registered on every session the
+# module builds. In every wheel.
 kafka = ["streaming", "dep:krishiv-connectors-kafka", "krishiv-connectors-kafka/session"]
 # Vortex files (`format("vortex")`, `USING vortex`). In no published wheel yet: on Linux it needs a C++17 compiler and
 # libclang at build time.

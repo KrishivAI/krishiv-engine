@@ -121,9 +121,13 @@ pub(crate) fn build_session(
 
     if !config.iter().any(|(k, _)| declares(k)) {
         #[cfg(feature = "kafka")]
-        let builder = builder.stream_source(std::sync::Arc::new(
-            krishiv_connectors_kafka::KafkaSourceFactory,
-        ));
+        let builder = builder
+            .stream_source(std::sync::Arc::new(
+                krishiv_connectors_kafka::KafkaSourceFactory,
+            ))
+            .stream_sink(std::sync::Arc::new(
+                krishiv_connectors_kafka::KafkaSinkFactory,
+            ));
         return config
             .into_iter()
             .fold(builder, |b, (k, v)| b.config(k, v))
@@ -151,9 +155,13 @@ pub(crate) fn build_session(
     let mut runtime = krishiv_session::EngineRuntime::builder();
     #[cfg(feature = "kafka")]
     {
-        runtime = runtime.stream_source(std::sync::Arc::new(
-            krishiv_connectors_kafka::KafkaSourceFactory,
-        ));
+        runtime = runtime
+            .stream_source(std::sync::Arc::new(
+                krishiv_connectors_kafka::KafkaSourceFactory,
+            ))
+            .stream_sink(std::sync::Arc::new(
+                krishiv_connectors_kafka::KafkaSinkFactory,
+            ));
     }
     for (key, value) in config {
         if declares(&key) {

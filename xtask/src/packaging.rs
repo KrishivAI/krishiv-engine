@@ -277,7 +277,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         key: "kafka",
-        name: "Kafka source for `readStream` (preview)",
+        name: "Kafka source and sink for `readStream` and `writeStream` (preview)",
         source: Source::Crate("krishiv-connectors-kafka"),
         everywhere: None,
         reasons: &[

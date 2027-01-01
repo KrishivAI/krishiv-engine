@@ -53,6 +53,7 @@ pub struct SinkLedger {
 
 #[derive(Debug)]
 struct Cleanup {
+    writer: WriterId,
     writers: BTreeSet<WriterId>,
     floor: Option<(u32, EpochId)>,
     /// Per sink, step 4's `committed_through` and the restored manifest's transactions.
@@ -152,6 +153,7 @@ impl SinkLedger {
             log.start_writers().await?
         };
         let cleanup = Cleanup {
+            writer: log.writer(),
             writers,
             floor,
             sinks: sinks
@@ -286,6 +288,7 @@ impl SinkLedger {
         let cleanup = lock(&self.cleanup).take();
         let after_fall_back = self.b_max.is_some() && cleanup.is_some();
         if let Some(Cleanup {
+            writer,
             writers,
             floor,
             sinks,
@@ -295,6 +298,7 @@ impl SinkLedger {
                 if let Some(sink) = self.sinks.get(id) {
                     let cleanup = StagedCleanup {
                         generation: self.generation,
+                        writer,
                         committed_through: *through,
                         floor,
                         keep,

@@ -49,7 +49,9 @@ pub(crate) fn build_session(
     }
     #[cfg(feature = "kafka")]
     {
-        builder = builder.stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory));
+        builder = builder
+            .stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory))
+            .stream_sink(std::sync::Arc::new(krishiv::kafka::KafkaSinkFactory));
     }
     let session = builder.build().map_err(|e| e.to_string())?;
     for (name, path) in tables {
