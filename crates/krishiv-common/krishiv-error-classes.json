@@ -434,6 +434,24 @@
     ],
     "sqlState" : "40003"
   },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_FAILED" : {
+    "message" : [
+      "The change of the Iceberg view <view> was not applied in any of <attempts> requests: other commits changed the view each time. Nothing was changed. Run the statement again."
+    ],
+    "sqlState" : "40001"
+  },
+  "KRISHIV_ICEBERG_VIEW_COMMIT_STATE_UNKNOWN" : {
+    "message" : [
+      "The change of the Iceberg view <view> may or may not have been applied: <reason>. Look at the view before running the statement again."
+    ],
+    "sqlState" : "40003"
+  },
+  "KRISHIV_ICEBERG_VIEW_UNSUPPORTED" : {
+    "message" : [
+      "Unsupported change of the Iceberg view <view>: <message>"
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_IDEMPOTENCY_KEY_REUSED" : {
     "message" : [
       "The request id <requestId> was already used for another request. Send a new request id for a different request."
@@ -758,6 +776,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_MQTT_CLIENT_ERROR" : {
+    "message" : [
+      "The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_MV_CATALOG_UNREADABLE" : {
     "message" : [
       "The stored record of a materialized view cannot be read: <reason>. If a newer Krishiv version wrote the record, use that version or a later one; otherwise restore the record from a backup."
@@ -1047,6 +1071,12 @@
     "sqlState" : "58030",
     "audience" : "operator"
   },
+  "KRISHIV_PUBSUB_CLIENT_ERROR" : {
+    "message" : [
+      "The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_PULSAR_CLIENT_ERROR" : {
     "message" : [
       "The Pulsar client could not <operation>: <reason>. Check the options of the topic and that the service can be reached; the log has the details."
@@ -1135,6 +1165,12 @@
   "KRISHIV_NATS_CLIENT_ERROR" : {
     "message" : [
       "The NATS client could not <operation>: <reason>. Check the options of the stream and that the server can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
+  "KRISHIV_RABBITMQ_CLIENT_ERROR" : {
+    "message" : [
+      "The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details."
     ],
     "sqlState" : "08000"
   },
@@ -1493,6 +1529,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_INBOX_DATA_LOSS" : {
+    "message" : [
+      "The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them."
+    ],
+    "sqlState" : "22000"
+  },
   "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location."
@@ -1756,6 +1798,18 @@
       "requirement failed: delay threshold (<delay>) should not be negative."
     ],
     "sqlState" : "22023"
+  },
+  "KRISHIV_WEBHOOK_ADDRESS_REFUSED" : {
+    "message" : [
+      "A webhook cannot be sent to <host>: <reason>"
+    ],
+    "sqlState" : "42501"
+  },
+  "KRISHIV_WEBHOOK_SIGNATURE_INVALID" : {
+    "message" : [
+      "The webhook signature is not valid: <reason>"
+    ],
+    "sqlState" : "28000"
   },
   "KRISHIV_WRITE_COMMIT_STATE_UNKNOWN" : {
     "message" : [

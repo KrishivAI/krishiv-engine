@@ -13,7 +13,7 @@ use krishiv_exec::{
 use krishiv_memory::{MemoryConfig, SystemClock, TreePool};
 use krishiv_state::StateNamespace;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::SourceEntry;
+use krishiv_types::stream::{SourceEntry, WatermarkId};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
