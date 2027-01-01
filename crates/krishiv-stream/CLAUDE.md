@@ -55,7 +55,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `plan_check.rs` operator matching between a checkpoint and a plan
 - `state_layout.rs` the slots of an operator's states in its one handle; `open_state`
 - `manifest.rs` the checkpoint manifest
-- `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start
+- `ttl.rs` state TTL: expiry stamps, index, filter and sweep; `ttl/check.rs` the confs and refusals at a start;
+  `ttl/buffered.rs` the TTL of the SQL operators, over their write buffer
 - `record.rs` the epoch record and the continuous cut file
 - `marker.rs` the commit marker
 - `coordinator/data_time.rs` a stream's data time; `coordinator/facts.rs` what each epoch hands to `CoordinatorIo`

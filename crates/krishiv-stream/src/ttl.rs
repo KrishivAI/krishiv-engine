@@ -13,6 +13,7 @@
 //! passes (the epoch's recorded batch timestamp or its eviction watermark), so a replayed epoch
 //! expires the same entries.
 
+pub(crate) mod buffered;
 mod check;
 
 use std::ops::Range;
@@ -28,6 +29,7 @@ use krishiv_state::{
 };
 use krishiv_types::stream::{EpochContext, EpochId};
 
+pub use buffered::TtlStart;
 pub use check::TtlQuery;
 
 use crate::state_layout::StatePlace;

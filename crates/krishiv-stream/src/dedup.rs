@@ -10,6 +10,10 @@
 //!   watermark delay (later duplicates do not extend it), and an index of the entries by that time.
 //!
 //! Rows are compared before the watermark of their own epoch evicts anything, as Spark does: the barrier evicts.
+//! With a state TTL ([`StreamDedupSpec::ttl`]) an entry that no watermark removes leaves when it expires, and a later
+//! duplicate of its key passes again. Its age counts from the row that was stored: dropped duplicates write nothing and
+//! do not extend it. A row whose entry would have expired already passes and is not remembered.
+//!
 //! Entries and index are states of the task's one instance, each in its own slot; an entry's value starts with the
 //! no-TTL flag and the schema id, and an index entry has no value. Writes stay in the [`Overlay`] until a checkpoint
 //! barrier commits them, so between checkpoints an evicted entry may still be in the committed state; `evicted_us`
@@ -40,7 +44,7 @@ use krishiv_state::key::{encode_key, encode_window_key};
 use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, StateSlot};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{EpochId, WatermarkView};
+use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
@@ -49,6 +53,8 @@ use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
+use crate::ttl::buffered::{BufferedTtl, INDEX_KEY_BYTES, Keep, Write};
+use crate::ttl::{TtlClock, TtlStart};
 
 pub mod lower;
 #[cfg(test)]
@@ -116,6 +122,8 @@ pub struct StreamDedupSpec {
     pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
     pub restore: Option<RestoreFrom>,
+    /// The state TTL. Entries that a watermark removes do not use it.
+    pub ttl: TtlStart,
 }
 
 /// The streaming deduplication operator.
@@ -144,8 +152,10 @@ pub struct DedupCounters {
     pub late_rows: u64,
     /// Rows whose key was already there.
     pub duplicate_rows: u64,
-    /// Rows that passed and were stored.
+    /// Rows that passed and were stored. With a TTL a row can pass and not be stored.
     pub stored_rows: u64,
+    /// Entries removed because their TTL ran out, counted at the checkpoint that removes them.
+    pub expired_entries: u64,
 }
 
 /// One task's state.
@@ -157,6 +167,10 @@ struct DedupTask {
     memory: Reservation,
     epoch: Option<EpochId>,
     watermark: WatermarkView,
+    /// The TTL of the entries, where no watermark removes them.
+    ttl: Option<BufferedTtl>,
+    /// The TTL clock's time in this epoch, as the epoch's record has it.
+    now_us: i64,
     /// Entries up to this time are evicted, even where a delete is still to be committed.
     evicted_us: i64,
     /// `evicted_us` at the last checkpoint: the committed state holds nothing up to it.
@@ -187,6 +201,30 @@ struct KeyedRow {
     event_us: Option<i64>,
     /// Whether a live entry holds the key.
     present: bool,
+    /// When the entry there expires, live or not.
+    expires_at_us: Option<i64>,
+}
+
+/// What a row that passed adds to the state.
+enum RowWrite {
+    /// An entry, and its place in the expiry index.
+    Entry(Bytes, Bytes, Option<Bytes>),
+    /// An entry under the TTL.
+    Ttl(Write),
+}
+
+impl RowWrite {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Entry(key, value, index) => {
+                let index = index
+                    .as_ref()
+                    .map_or(0, |key| Overlay::entry_bytes(key, &Bytes::new()));
+                Overlay::entry_bytes(key, value) + index
+            }
+            Self::Ttl(write) => write.bytes(),
+        }
+    }
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {
@@ -393,10 +431,16 @@ impl StreamDedup {
         self.time_keyed || self.spec.kind != DedupKind::Keys
     }
 
+    /// The clock of the TTL that applies to the entries.
+    fn ttl_clock(&self) -> Option<TtlClock> {
+        let ttl = self.spec.ttl.ttl.filter(|_| !self.evicts());
+        ttl.map(|ttl| ttl.clock)
+    }
+
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DedupTask> {
         let spec = &self.spec;
         let backend = spec.backend.as_ref();
-        let handle = open_state(
+        let mut handle = open_state(
             backend,
             ctx,
             spec.operator,
@@ -404,6 +448,12 @@ impl StreamDedup {
             spec.restore.as_ref(),
         )
         .await?;
+        let ttl = if self.evicts() {
+            None
+        } else {
+            let (groups, place) = (&ctx.key_groups, self.entries);
+            Some(BufferedTtl::open(handle.as_mut(), place, groups, spec.ttl).await?)
+        };
         let table = |place| Table {
             place,
             overlay: Overlay::default(),
@@ -418,6 +468,8 @@ impl StreamDedup {
                 for_late_events_us: i64::MIN,
                 for_eviction_us: i64::MIN,
             },
+            ttl,
+            now_us: i64::MIN,
             evicted_us: i64::MIN,
             deleted_us: i64::MIN,
             entries: table(self.entries),
@@ -444,6 +496,7 @@ impl StreamDedup {
             None => vec![None; num_rows],
         };
         let name = entries_name(&self.encoder, self.spec.kind);
+        let ttl_bytes = self.ttl_clock().map_or(0, |_| INDEX_KEY_BYTES);
         let mut late = 0;
         let mut rows = Vec::with_capacity(num_rows);
         for (row, ((norm_key, group), event_us)) in
@@ -468,7 +521,8 @@ impl StreamDedup {
                 }
             };
             // The index key is the longest one.
-            check_state_key_len(ROW_PREFIX_LEN + norm_key.len(), self.spec.operator.0, &name)?;
+            let longest = ROW_PREFIX_LEN + norm_key.len() + ttl_bytes;
+            check_state_key_len(longest, self.spec.operator.0, &name)?;
             rows.push(KeyedRow {
                 row,
                 group,
@@ -476,6 +530,7 @@ impl StreamDedup {
                 norm_key,
                 event_us,
                 present: false,
+                expires_at_us: None,
             });
         }
         Ok((rows, late))
@@ -519,10 +574,18 @@ impl StreamDedup {
         let (mut rows, late) = self.keyed_rows(data, task)?;
         let mut wanted: Vec<Bytes> = Vec::new();
         for row in &mut rows {
-            // A barrier forgets every expired write, so a waiting entry is a live one.
-            row.present = matches!(task.entries.overlay.get(&row.key), Some(Some(_)));
-            if !row.present {
-                wanted.push(row.key.clone());
+            match task.entries.overlay.get(&row.key) {
+                None => wanted.push(row.key.clone()),
+                Some(None) => {}
+                Some(Some(value)) => match &task.ttl {
+                    Some(ttl) => {
+                        let entry = ttl.waiting(value)?;
+                        row.present = ttl.live(&entry, task.now_us);
+                        row.expires_at_us = entry.expires_at_us;
+                    }
+                    // A barrier forgets every evicted write, so a waiting entry is a live one.
+                    None => row.present = true,
+                },
             }
         }
         wanted.sort_unstable();
@@ -538,12 +601,24 @@ impl StreamDedup {
                     wanted.len()
                 )));
             }
-            for row in rows.iter_mut().filter(|row| !row.present) {
+            for row in &mut rows {
+                // Only the keys without a waiting write are in `wanted`.
                 let value = wanted
                     .binary_search(&row.key)
                     .ok()
                     .and_then(|at| found.get(at)?.as_ref());
-                if let Some(value) = value {
+                let Some(value) = value else { continue };
+                if let Some(ttl) = &task.ttl {
+                    let entry = ttl.stored(value)?;
+                    if !entry.payload.is_empty() {
+                        return Err(corrupt(format!(
+                            "a deduplication key with a value of {} bytes",
+                            value.len()
+                        )));
+                    }
+                    row.present = ttl.live(&entry, task.now_us);
+                    row.expires_at_us = entry.expires_at_us;
+                } else {
                     row.present = self.live(row, value, task.evicted_us)?;
                 }
             }
@@ -583,28 +658,34 @@ impl StreamDedup {
             .as_ref()
             .filter(|cursor| cursor.num_rows == batch.num_rows())
             .ok_or_else(|| internal("a batch of a stream deduplication was not prefetched"))?;
-        let mut seen: HashSet<&Bytes> = HashSet::new();
-        let kept: Vec<&KeyedRow> = cursor
-            .rows
-            .iter()
-            .filter(|row| !row.present && seen.insert(&row.key))
-            .collect();
-        let writes: Vec<_> = kept
-            .iter()
-            .map(|row| {
+        // The keys stored by this batch: a row that expired as it came does not hide the next one of its key.
+        let mut stored: HashSet<&Bytes> = HashSet::new();
+        let mut kept: Vec<&KeyedRow> = Vec::new();
+        let mut writes: Vec<(KeyGroup, RowWrite)> = Vec::new();
+        for row in &cursor.rows {
+            if row.present || stored.contains(&row.key) {
+                continue;
+            }
+            kept.push(row);
+            let Some(ttl) = &task.ttl else {
+                stored.insert(&row.key);
                 let (value, index) = self.writes(row);
-                (row.group, row.key.clone(), value, index)
-            })
-            .collect();
-        let bytes: usize = writes
-            .iter()
-            .map(|(_, key, value, index)| {
-                let index = index
-                    .as_ref()
-                    .map_or(0, |key| Overlay::entry_bytes(key, &Bytes::new()));
-                Overlay::entry_bytes(key, value) + index
-            })
-            .sum();
+                writes.push((row.group, RowWrite::Entry(row.key.clone(), value, index)));
+                continue;
+            };
+            let base_us = ttl.base_us(row.event_us, task.now_us);
+            let keep = ttl.keep(base_us, row.expires_at_us, task.now_us);
+            if keep != Keep::Not {
+                stored.insert(&row.key);
+            } else if row.expires_at_us.is_none() {
+                // Nothing is there to delete.
+                continue;
+            }
+            let value = ttl.start_value(keep, 0).freeze();
+            let write = ttl.write(row.key.clone(), value, keep, row.expires_at_us);
+            writes.push((row.group, RowWrite::Ttl(write)));
+        }
+        let bytes: usize = writes.iter().map(|(_, write)| write.bytes()).sum();
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
@@ -628,12 +709,21 @@ impl StreamDedup {
         };
         task.counters.late_rows += cursor.late;
         task.counters.duplicate_rows += (cursor.rows.len() - kept.len()) as u64;
-        task.counters.stored_rows += kept.len() as u64;
+        task.counters.stored_rows += stored.len() as u64;
         task.cursor = None;
-        for (group, key, value, index_key) in writes {
-            task.entries.overlay.put(key, value);
-            if let (Some(index), Some(key)) = (&mut task.index, index_key) {
-                index.overlay.put(key, Bytes::new());
+        for (group, write) in writes {
+            match write {
+                RowWrite::Entry(key, value, index_key) => {
+                    task.entries.overlay.put(key, value);
+                    if let (Some(index), Some(key)) = (&mut task.index, index_key) {
+                        index.overlay.put(key, Bytes::new());
+                    }
+                }
+                RowWrite::Ttl(write) => {
+                    if let Some(ttl) = &mut task.ttl {
+                        ttl.apply(write, &mut task.entries.overlay)?;
+                    }
+                }
             }
             task.held.insert(group);
         }
@@ -665,12 +755,20 @@ impl StreamDedup {
             task.delete_expired().await?;
             task.deleted_us = task.evicted_us;
         }
+        if let Some(ttl) = &mut task.ttl {
+            let overlay = &mut task.entries.overlay;
+            let sweep = ttl.sweep(task.handle.as_mut(), overlay, &task.groups, task.now_us);
+            task.counters.expired_entries += sweep.await?;
+        }
         // After the deletes: a key that came back after its entry expired is stored again.
         for table in std::iter::once(&mut task.entries).chain(&mut task.index) {
             table.overlay.drain_into(task.handle.as_mut());
         }
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshots = vec![commit.await?];
+        if let Some(ttl) = &mut task.ttl {
+            ttl.committed();
+        }
         task.held.clear();
         task.settle_memory();
         Ok(EmitStep::Done(Some(snapshots)))
@@ -719,6 +817,9 @@ impl StreamStateOp for StreamDedup {
                 EmitTrigger::EpochStart(epoch) => {
                     task.epoch = Some(epoch.epoch);
                     task.watermark = epoch.watermark;
+                    if let Some(ttl) = &task.ttl {
+                        task.now_us = ttl.now_us(epoch);
+                    }
                 }
                 EmitTrigger::Watermark(view) => task.watermark = *view,
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
@@ -726,6 +827,11 @@ impl StreamStateOp for StreamDedup {
             }
             Ok(EmitStep::Done(None))
         })
+    }
+
+    /// Entries must expire in a stream without new rows too.
+    fn no_data_epoch(&self) -> NoDataEpoch {
+        BufferedTtl::no_data_epoch(self.ttl_clock())
     }
 
     /// Nothing: the writes since the last checkpoint must stay readable, and are written out by the next one.

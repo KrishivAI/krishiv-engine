@@ -18,6 +18,7 @@ use super::*;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
+mod ttl;
 
 const SECOND: i64 = 1_000_000;
 
@@ -81,6 +82,7 @@ fn keys_spec(backend: &Arc<MemoryBackend>, time_in_key: bool) -> StreamDedupSpec
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout,
         restore: None,
+        ttl: crate::ttl::TtlStart::default(),
     }
 }
 
@@ -312,7 +314,8 @@ async fn the_first_row_of_a_key_passes_over_batches_barriers_and_checkpoints() {
         DedupCounters {
             late_rows: 0,
             duplicate_rows: 6,
-            stored_rows: 3
+            stored_rows: 3,
+            expired_entries: 0
         }
     );
 }
