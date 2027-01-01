@@ -657,6 +657,95 @@ fn a_rollback_over_expired_snapshots_that_the_sink_saw_is_a_lost_mark() {
     }
 }
 
+/// The mark was made on one of two snapshots with the same parent, and the branch goes on from the
+/// other: nothing that the table keeps names the parent of both.
+#[test]
+fn a_rollback_to_a_sibling_whose_parent_expired_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for mark_expires in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            append_as_another(&f, 0, (0, 10));
+            let root = head();
+            append_as_another(&f, 1, (10, 20));
+            let sibling = head();
+            change(&|m| put_back(m, root));
+            append_as_another(&f, 2, (20, 30));
+            let below = head();
+            let sink = f.restarted();
+            let txn = f.prepare(&sink, 1, 0, (30, 40));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            change(&|m| put_back(m, sibling));
+            append_as_another(&f, 3, (40, 50));
+            let back = head();
+            change(&|m| {
+                let m = without(without(without(m, root), below), sibling);
+                if mark_expires { without(m, marked) } else { m }
+            });
+            let next = f.prepare(&sink, 1, 1, (50, 60));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// The history between the snapshot that the branch is put back to and the mark expired before the
+/// sink started, and the mark expires after the rollback. The sink started before the mark was
+/// made, or (from its sequence number) after it. Also when the branch goes on from there and that
+/// snapshot expires.
+#[test]
+fn a_rollback_past_a_gap_from_before_the_start_is_a_lost_mark() {
+    for (v1, after_mark) in [(true, false), (false, false), (false, true)] {
+        for goes_on in [false, true] {
+            let f = if v1 {
+                Fixture::v1()
+            } else {
+                Fixture::new(false)
+            };
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            let change = |to: &dyn Fn(TableMetadata) -> TableMetadata| {
+                let (metadata, location) = f.catalog.state();
+                f.catalog.restore((to(metadata), location));
+            };
+            let mut made = Vec::new();
+            for epoch in 0..4 {
+                let from = i64::try_from(epoch).unwrap() * 10;
+                append_as_another(&f, epoch, (from, from + 10));
+                made.push(head());
+            }
+            change(&|m| without(without(m, made[0]), made[2]));
+            let mut sink = f.restarted();
+            let txn = f.prepare(&sink, 1, 0, (40, 50));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            if after_mark {
+                sink = f.restarted();
+            }
+            change(&|m| put_back(m, made[1]));
+            if goes_on {
+                append_as_another(&f, 4, (50, 60));
+                change(&|m| without(m, made[1]));
+            }
+            change(&|m| without(m, marked));
+            let back = head();
+            let next = f.prepare(&sink, 1, 1, (60, 70));
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
 /// A sink that saw the history goes on when its mark and what came after it expire on the branch,
 /// and what it remembers does not grow with the snapshots that expired.
 #[test]
@@ -687,7 +776,7 @@ fn a_mark_that_expires_below_the_branch_is_not_lost_for_the_sink_that_saw_it() {
         }
         assert_eq!(f.rows(), expected(0..180));
         let held = sink.committer.seen().len();
-        assert!(held <= 6, "{held} links");
+        assert!(held <= 6, "{held} snapshots");
     }
 }
 
