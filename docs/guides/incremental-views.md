@@ -175,6 +175,7 @@ When several hold at once, the one listed first is reported first.
 | `mv_table_modified_externally` | someone else wrote to the view's table | full refresh | refresh fails | does not arise |
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
+| `source_changes_unavailable` | a source cannot say what changed since the last refresh | full refresh | refresh fails | does not arise |
 | `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is full_refresh | full refresh | full refresh | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the pipeline catalog's one deploy write.
 
+use super::member_states::MemberState;
 use super::*;
+use crate::mv::store::MvState;
 use crate::pipelines::record::tests::{ann, name, sample, view};
 
 /// A write of `version` of pipeline `id` with the given materialized views.
@@ -364,4 +366,56 @@ fn a_carried_full_refresh_is_pending_too() {
     };
     assert!(at(4));
     assert!(!at(5));
+}
+
+#[test]
+fn a_member_state_is_replaced_only_at_the_revision_that_was_read() {
+    let mut catalog = PipelineCatalog::default();
+    catalog.deploy(write("p", 1, &[("c.s.a", None)])).unwrap();
+    let a = name("c.s.a");
+    let at = |epoch| MemberState {
+        table_id: Some("t".to_owned()),
+        state: MvState {
+            epoch,
+            ..MvState::default()
+        },
+    };
+    assert_eq!(
+        catalog.replace_member_state("p", &a, 1, Some(1), at(1)),
+        None
+    );
+    let first = catalog.replace_member_state("p", &a, 1, None, at(1));
+    assert!(first.is_some());
+    // The second of two refreshes that read no state, and of two that read the first one.
+    assert_eq!(catalog.replace_member_state("p", &a, 1, None, at(9)), None);
+    let second = catalog.replace_member_state("p", &a, 1, first, at(2));
+    assert!(second > first);
+    assert_eq!(catalog.replace_member_state("p", &a, 1, first, at(9)), None);
+    assert_eq!(catalog.member_state("p", &a).unwrap().member, at(2));
+    assert!(catalog.member_state("q", &a).is_none());
+}
+
+#[test]
+fn a_member_state_goes_with_the_member_and_stays_over_a_changed_definition() {
+    let mut catalog = PipelineCatalog::default();
+    let (a, b) = (name("c.s.a"), name("c.s.b"));
+    let both = [("c.s.a", None), ("c.s.b", None)];
+    catalog.deploy(write("p", 1, &both)).unwrap();
+    let state = MemberState::default;
+    let old = catalog.replace_member_state("p", &a, 1, None, state());
+    catalog
+        .replace_member_state("p", &b, 1, None, state())
+        .unwrap();
+    catalog.deploy(write("p", 2, &[("c.s.b", FULL)])).unwrap();
+    assert!(catalog.member_state("p", &a).is_none());
+    assert!(catalog.member_state("p", &b).is_some());
+    // The run of version 1 is still open: it brings nothing back, also once the member is there again.
+    assert_eq!(catalog.replace_member_state("p", &a, 1, old, state()), None);
+    catalog.deploy(write("p", 3, &both)).unwrap();
+    assert_eq!(
+        catalog.replace_member_state("p", &a, 1, None, state()),
+        None
+    );
+    let new = catalog.replace_member_state("p", &a, 3, None, state());
+    assert!(new > old, "a revision is never given twice");
 }

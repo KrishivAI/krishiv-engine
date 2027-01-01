@@ -44,6 +44,15 @@ mod plans;
 mod policy;
 mod record;
 mod refresh;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used once the refresh of a view works on entries outside the view store"
+    )
+)]
+mod refresh_incremental;
 pub(crate) mod run;
 mod run_record;
 mod storage;

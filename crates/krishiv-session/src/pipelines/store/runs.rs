@@ -358,11 +358,7 @@ impl PipelineCatalog {
         version: u64,
         def: DefFp,
     ) {
-        let removed = self.removed_at.get(pipeline_id);
-        if removed
-            .and_then(|all| all.get(member))
-            .is_some_and(|at| *at > version)
-        {
+        if self.removed_after(pipeline_id, member, version) {
             return;
         }
         self.refreshed_defs

@@ -10,7 +10,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::Privilege;
 use tokio::sync::Semaphore;
 
-use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
+use super::{Events, MemberRefresh, RefreshJob, RefreshKind, Refresher, execute, run_with};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::record::Member;
@@ -82,7 +82,10 @@ impl Refresher for Recorder {
         }
     }
 
-    fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
+    fn refresh<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<MemberRefresh, KrishivError>> {
         Box::pin(async move {
             let name = job.member.ident.last().unwrap().clone();
             let user = job.session.state.principal.name.clone();
@@ -102,7 +105,12 @@ impl Refresher for Recorder {
             if self.fails.lock().unwrap().contains(&name.as_str()) {
                 return Err(crate::pipelines::unsupported("this refresh"));
             }
-            Ok(format!("refresh-{name}"))
+            Ok(MemberRefresh {
+                refresh_id: format!("refresh-{name}"),
+                kind: job.kind,
+                reasons: Vec::new(),
+                version: None,
+            })
         })
     }
 }

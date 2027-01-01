@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivTimeTravelNotFound};
 use krishiv_exec::physical::{PhysicalPlan, WorkerContext};
 use krishiv_exec::{Executor, QueryContext, Result};
 use krishiv_memory::{Clock, MemoryPool};
@@ -261,7 +261,11 @@ impl Work {
 }
 
 /// The versions each scan reads: from where the checkpoint is, to `ends`, or to the asked version when `None`.
-fn ranges(
+///
+/// # Errors
+/// A version the checkpoint has read that is not in the history of the one to read: the changes between them do not
+/// exist, and a checkpoint ahead of the asked version must not be taken back.
+async fn ranges(
     sources: &[(SourceId, RefreshSource)],
     restored: Option<&Offsets>,
     ends: Option<&Offsets>,
@@ -270,23 +274,29 @@ fn ranges(
         let offset = offsets.and_then(|o| o.iter().find(|(split, _)| split.source == id));
         offset.map_or(Ok(None), |(_, offset)| version_of(offset))
     };
-    let range = |(id, source): &(SourceId, RefreshSource)| {
+    let mut ranges = Vec::with_capacity(sources.len());
+    for (id, source) in sources {
         let from = at(restored, *id)?.or(source.range.from);
         let to = match ends {
             Some(_) => at(ends, *id)?
                 .ok_or_else(|| internal("an epoch of a refresh does not name all its tables"))?,
             None => source.range.to,
         };
-        if from.is_some_and(|from| from.0 > to.0) {
-            return Err(internal(format!(
-                "a refresh was asked for version {} of a table the view already read up to version {}",
-                to.0,
-                from.map_or(0, |from| from.0),
-            )));
+        if let Some(from) = from
+            && !source.source.reaches(from, to).await?
+        {
+            return Err(KrishivTimeTravelNotFound {
+                message: format!(
+                    "a refresh was asked for version {} of a table whose history does not hold version {}, which \
+                     the view already read",
+                    to.0, from.0,
+                ),
+            }
+            .into());
         }
-        Ok(SourceRange { from, to })
-    };
-    sources.iter().map(range).collect()
+        ranges.push(SourceRange { from, to });
+    }
+    Ok(ranges)
 }
 
 /// The warnings of a start.
@@ -373,7 +383,7 @@ async fn run_generation(
     let sources: Vec<(SourceId, RefreshSource)> = (started.sources.iter().map(|s| s.id))
         .zip(run.sources)
         .collect();
-    let ranges = ranges(&sources, offsets, ends)?;
+    let ranges = ranges(&sources, offsets, ends).await?;
     let work = match work {
         // Decided here and not by the epoch's cut, which takes every table for a new one once the records it goes on
         // from no longer hold the one that named their starts.

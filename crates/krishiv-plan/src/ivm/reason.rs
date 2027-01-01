@@ -186,6 +186,8 @@ pub enum RefreshReason {
     CostModelFull,
     /// A recorded source version can no longer be read (P4-T048).
     ExpiredSourceSnapshot,
+    /// A source's versions can be read, but what changed between them cannot be told.
+    SourceChangesUnavailable,
     /// A source column the MV reads was retyped and the definition still analyses.
     SourceSchemaChanged,
     /// `krishiv.ivm.lateRetraction = full_refresh` fired (ADR 0017 contract-split item 1).
@@ -219,7 +221,7 @@ impl UnknownReason {
 }
 
 /// The precedence order of ADR 0018 update item 3, highest first.
-const PRECEDENCE: [&str; 14] = [
+const PRECEDENCE: [&str; 15] = [
     "initial_refresh",
     "full_requested",
     "incremental_never",
@@ -232,6 +234,7 @@ const PRECEDENCE: [&str; 14] = [
     "mv_table_modified_externally",
     "source_schema_changed",
     "expired_source_snapshot",
+    "source_changes_unavailable",
     "late_retraction_full_refresh",
     "cost_model_full",
 ];
@@ -249,6 +252,7 @@ impl RefreshReason {
             Self::TimeDependentProjection => "time_dependent_projection",
             Self::CostModelFull => "cost_model_full",
             Self::ExpiredSourceSnapshot => "expired_source_snapshot",
+            Self::SourceChangesUnavailable => "source_changes_unavailable",
             Self::SourceSchemaChanged => "source_schema_changed",
             Self::LateRetractionFullRefresh => "late_retraction_full_refresh",
             Self::MissingOperatorState => "missing_operator_state",
@@ -289,6 +293,7 @@ impl RefreshReason {
             "time_dependent_projection" => Self::TimeDependentProjection,
             "cost_model_full" => Self::CostModelFull,
             "expired_source_snapshot" => Self::ExpiredSourceSnapshot,
+            "source_changes_unavailable" => Self::SourceChangesUnavailable,
             "source_schema_changed" => Self::SourceSchemaChanged,
             "late_retraction_full_refresh" => Self::LateRetractionFullRefresh,
             "missing_operator_state" => Self::MissingOperatorState,
@@ -319,6 +324,7 @@ impl RefreshReason {
             | (
                 Self::CostModelFull
                 | Self::ExpiredSourceSnapshot
+                | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
                 | Self::MissingOperatorState
                 | Self::MvTableModifiedExternally
@@ -334,6 +340,7 @@ impl RefreshReason {
             ) => ErrorAtCreate,
             (
                 Self::ExpiredSourceSnapshot
+                | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
                 | Self::MissingOperatorState
                 | Self::MvTableModifiedExternally
@@ -344,6 +351,7 @@ impl RefreshReason {
             | (Self::CostModelFull, Always | Never)
             | (
                 Self::ExpiredSourceSnapshot
+                | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
                 | Self::LateRetractionFullRefresh
                 | Self::MissingOperatorState

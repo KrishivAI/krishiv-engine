@@ -17,6 +17,7 @@ fn every_initial_value() -> Vec<RefreshReason> {
         RefreshReason::TimeDependentProjection,
         RefreshReason::CostModelFull,
         RefreshReason::ExpiredSourceSnapshot,
+        RefreshReason::SourceChangesUnavailable,
         RefreshReason::SourceSchemaChanged,
         RefreshReason::LateRetractionFullRefresh,
         RefreshReason::MissingOperatorState,
@@ -29,7 +30,7 @@ fn every_initial_value() -> Vec<RefreshReason> {
 /// ADR 0018 update 2026-12-07 item 3, one row per value: (AUTO, ALWAYS, NEVER).
 #[test]
 fn action_is_the_adr_table() {
-    let table: [(RefreshReason, [ModeAction; 3]); 14] = [
+    let table: [(RefreshReason, [ModeAction; 3]); 15] = [
         (RefreshReason::InitialRefresh, [Full, Full, Full]),
         (RefreshReason::FullRequested, [Full, Full, Full]),
         (
@@ -54,6 +55,10 @@ fn action_is_the_adr_table() {
         ),
         (
             RefreshReason::ExpiredSourceSnapshot,
+            [Full, ErrorAtRefresh, NotApplicable],
+        ),
+        (
+            RefreshReason::SourceChangesUnavailable,
             [Full, ErrorAtRefresh, NotApplicable],
         ),
         (
@@ -122,6 +127,7 @@ fn precedence_is_the_adr_order() {
         RefreshReason::MvTableModifiedExternally,
         RefreshReason::SourceSchemaChanged,
         RefreshReason::ExpiredSourceSnapshot,
+        RefreshReason::SourceChangesUnavailable,
         RefreshReason::LateRetractionFullRefresh,
         RefreshReason::CostModelFull,
     ];

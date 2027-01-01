@@ -171,6 +171,9 @@ impl RefreshReason {
             Self::ExpiredSourceSnapshot => {
                 "a source version the last refresh read is no longer available"
             }
+            Self::SourceChangesUnavailable => {
+                "a source cannot say what changed since the last refresh"
+            }
             Self::LateRetractionFullRefresh => {
                 "a source change retracted a row the view's state does not hold and \
                  krishiv.ivm.lateRetraction is full_refresh"

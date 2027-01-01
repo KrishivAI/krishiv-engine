@@ -371,7 +371,7 @@ impl QueryCatalog {
     /// a back-quoted view name holding a `.` included. Decided by the entry's kind, never by
     /// the spelling of the key.
     #[cfg(feature = "delta")]
-    fn delta_name(&self, key: &FilesKey) -> Option<String> {
+    pub(super) fn delta_name(&self, key: &FilesKey) -> Option<String> {
         let (FilesKey::View(k) | FilesKey::Table(k) | FilesKey::Reference { key: k, .. }) = key
         else {
             return None;
@@ -488,7 +488,7 @@ impl QueryCatalog {
             .collect()
     }
 
-    fn file_scan(&self, scan: &Scan) -> Option<FileScanOf> {
+    pub(super) fn file_scan(&self, scan: &Scan) -> Option<FileScanOf> {
         let (key, source, partitions) = match &scan.source {
             ReadSource::Table {
                 time_travel: _,
@@ -532,7 +532,7 @@ impl QueryCatalog {
 
 /// Whether `scan` reads a version named by time travel.
 #[cfg(feature = "delta")]
-fn is_pinned(scan: &Scan) -> bool {
+pub(super) fn is_pinned(scan: &Scan) -> bool {
     matches!(
         &scan.source,
         ReadSource::Table {

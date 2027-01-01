@@ -63,6 +63,8 @@ pub(crate) use self::pinning::pin_temp_tables;
 mod scans;
 mod script_results;
 mod session_catalog;
+#[cfg(feature = "delta")]
+mod source_versions;
 mod sources;
 pub(crate) use session_catalog::key_of;
 pub(crate) use sources::{file_metadata, table_source};

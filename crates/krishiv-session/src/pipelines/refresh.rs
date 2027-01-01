@@ -30,9 +30,13 @@ use sha2::{Digest as _, Sha256};
 use super::analysis;
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
-use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
-use crate::DataFrame;
+use super::run::{
+    MemberRefresh, RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request,
+};
+use crate::dataframe::{Analysis, DataFrame};
+use crate::partitions::quote_identifier;
 use crate::rows_reservation::RowsReservation;
+use crate::session::Session;
 
 /// Computes a member again in full, whatever kind of refresh it needs.
 pub(super) struct FullRefresher;
@@ -49,19 +53,53 @@ impl Refresher for FullRefresher {
         }
     }
 
-    fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
-        Box::pin(refresh(job))
+    fn refresh<'a>(
+        &'a self,
+        job: RefreshJob<'a>,
+    ) -> BoxFuture<'a, Result<MemberRefresh, KrishivError>> {
+        Box::pin(async move { refresh(&job, &Prepared::new(&job).await?).await })
     }
 }
 
-async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
-    let RefreshJob {
-        session: owner,
-        run,
-        member,
-        deployment,
-        kind,
-    } = job;
+/// A member's query, ready to run in a session of its own as the pipeline's owner.
+pub(super) struct Prepared {
+    pub(super) session: Session,
+    pub(super) df: DataFrame,
+    pub(super) analysis: Arc<Analysis>,
+    /// The columns the member declares.
+    pub(super) declared: Option<StructType>,
+    pub(super) case_sensitive: bool,
+}
+
+impl Prepared {
+    /// # Errors
+    /// A member this engine does not compute, a right the owner lost, and the errors of the query's analysis.
+    pub(super) async fn new(job: &RefreshJob<'_>) -> Result<Self, KrishivError> {
+        prepare(job).await
+    }
+
+    /// The query with the declared columns in their order and under their declared names, as [`rows`] gives
+    /// them: what a refresh from changes computes, since its saved state holds the table's own columns.
+    pub(super) async fn declared_frame(&self) -> Result<DataFrame, KrishivError> {
+        let found = self.df.schema().await?;
+        let columns = table_columns(&found, self.declared.as_ref(), self.case_sensitive)?;
+        let same = columns.len() == found.fields().len()
+            && columns.iter().enumerate().all(|(at, (column, field))| {
+                at == *column && found.field(at).name() == field.name()
+            });
+        if same {
+            return Ok(self.df.clone());
+        }
+        Ok(self.df.select(columns.iter().map(|(column, field)| {
+            self.df
+                .col(&quote_identifier(found.field(*column).name()))
+                .alias(field.name())
+        })))
+    }
+}
+
+async fn prepare(job: &RefreshJob<'_>) -> Result<Prepared, KrishivError> {
+    let (owner, member, deployment) = (job.session, job.member, job.deployment);
     check(member)?;
     may_modify(owner, member).await?;
     let sensitive = case_sensitive(owner, deployment);
@@ -92,6 +130,22 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     let df = df.refreshing().internal();
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
+    Ok(Prepared {
+        declared: spec.schema.clone(),
+        case_sensitive: sensitive,
+        session,
+        df,
+        analysis,
+    })
+}
+
+/// Computes the member again and replaces its table.
+pub(super) async fn refresh(
+    job: &RefreshJob<'_>,
+    prepared: &Prepared,
+) -> Result<MemberRefresh, KrishivError> {
+    let (run, member, deployment) = (job.run, job.member, job.deployment);
+    let Prepared { session, df, .. } = prepared;
     // Opened before the query runs, so a table that takes no writes fails at once.
     let target = session.declared_mv_sink(&member.ident).await?;
     let mark = SinkMark::new(
@@ -106,8 +160,13 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         .checked_add(1)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
     // Held until the commit: the rows stay charged while they are written.
-    let (schema, rows, _reservation) =
-        rows(&df, spec.schema.as_ref(), sensitive, &session.state.memory).await?;
+    let (schema, rows, _reservation) = rows(
+        df,
+        prepared.declared.as_ref(),
+        prepared.case_sensitive,
+        &session.state.memory,
+    )
+    .await?;
     let commit = MvCommit::new(mark, epoch, BTreeMap::new());
     let sink = target.sink.as_ref();
     let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
@@ -139,11 +198,19 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         dataset = %quoted(&member.ident),
         refresh = %refresh,
         epoch,
-        ?kind,
+        kind = ?job.kind,
         ?version,
         "refreshed a pipeline dataset in full"
     );
-    Ok(refresh)
+    Ok(MemberRefresh {
+        refresh_id: refresh,
+        kind: match job.kind {
+            RefreshKind::Incremental => RefreshKind::Full,
+            other => other,
+        },
+        reasons: Vec::new(),
+        version: Some(version),
+    })
 }
 
 /// Asks again what the deploy asked: the right may be revoked since, or the owner another.
@@ -188,7 +255,7 @@ fn check(member: &Member) -> Result<(), KrishivError> {
 
 /// The query id of a member's commits: the same in every run and version of its pipeline, and
 /// another one for each member. A UUID in form, as the mark needs.
-fn mark_id(pipeline: &str, member: &[String]) -> String {
+pub(super) fn mark_id(pipeline: &str, member: &[String]) -> String {
     let mut hash = Sha256::new();
     for part in std::iter::once(pipeline).chain(member.iter().map(String::as_str)) {
         hash.update(part.len().to_le_bytes());
@@ -210,14 +277,13 @@ fn mark_id(pipeline: &str, member: &[String]) -> String {
     id
 }
 
-/// The rows of `df` with the `declared` columns in their order, else its own, every column nullable.
-async fn rows(
-    df: &DataFrame,
+/// The columns of a member's table: where each stands in the query's schema `found`, and its field there. The
+/// `declared` columns in their order, else the query's own, every one nullable.
+fn table_columns(
+    found: &Schema,
     declared: Option<&StructType>,
     case_sensitive: bool,
-    memory: &Arc<dyn MemoryPool>,
-) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
-    let found = df.schema().await?;
+) -> Result<Vec<(usize, FieldRef)>, KrishivError> {
     let names: Vec<&str> = match declared {
         Some(schema) => schema
             .fields()
@@ -226,21 +292,35 @@ async fn rows(
             .collect(),
         None => found.fields().iter().map(|f| f.name().as_str()).collect(),
     };
-    let mut columns = Vec::with_capacity(names.len());
-    let mut fields: Vec<FieldRef> = Vec::with_capacity(names.len());
-    for name in names {
-        let column = found
-            .fields()
-            .iter()
-            .position(|f| analysis::same_name(f.name(), name, case_sensitive));
-        let Some((column, field)) = column.and_then(|i| Some((i, found.fields().get(i)?))) else {
-            return Err(super::unsupported(
-                "a declared dataset column that its query does not give",
-            ));
-        };
-        columns.push(column);
-        fields.push(nullable(&Arc::new(field.as_ref().clone().with_name(name))));
-    }
+    names
+        .into_iter()
+        .map(|name| {
+            let (column, field) = found
+                .fields()
+                .iter()
+                .enumerate()
+                .find(|(_, f)| analysis::same_name(f.name(), name, case_sensitive))
+                .ok_or_else(|| {
+                    super::unsupported("a declared dataset column that its query does not give")
+                })?;
+            let field = Arc::new(field.as_ref().clone().with_name(name));
+            Ok((column, nullable(&field)))
+        })
+        .collect()
+}
+
+/// The rows of `df` with the `declared` columns in their order, else its own, every column nullable.
+async fn rows(
+    df: &DataFrame,
+    declared: Option<&StructType>,
+    case_sensitive: bool,
+    memory: &Arc<dyn MemoryPool>,
+) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
+    let found = df.schema().await?;
+    let (columns, fields): (Vec<usize>, Vec<FieldRef>) =
+        table_columns(&found, declared, case_sensitive)?
+            .into_iter()
+            .unzip();
     let schema = Arc::new(Schema::new_with_metadata(fields, found.metadata().clone()));
     let mut reservation = RowsReservation::new(memory);
     let mut rows = Vec::new();
@@ -306,6 +386,40 @@ mod tests {
 
     use super::*;
     use crate::Session;
+
+    #[test]
+    fn a_declared_frame_has_the_tables_columns_in_their_order() {
+        let session = Session::new().unwrap();
+        let df = block_on(session.sql("SELECT 1 AS a, 'x' AS `B.c`")).unwrap();
+        let analysis = block_on(df.action_analysis()).unwrap();
+        let declared = StructType::new(vec![
+            krishiv_types::StructField::new("b.C", krishiv_types::DataType::String, true),
+            krishiv_types::StructField::new("a", krishiv_types::DataType::Integer, true),
+        ]);
+        let mut prepared = Prepared {
+            session,
+            df,
+            analysis,
+            declared: Some(declared),
+            case_sensitive: false,
+        };
+        let names = |prepared: &Prepared| {
+            let frame = block_on(prepared.declared_frame()).unwrap();
+            let schema = block_on(frame.schema()).unwrap();
+            let rows = block_on(frame.collect()).unwrap();
+            assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+            schema
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&prepared), ["b.C", "a"]);
+        prepared.case_sensitive = true;
+        assert!(block_on(prepared.declared_frame()).is_err());
+        prepared.declared = None;
+        assert_eq!(names(&prepared), ["a", "B.c"]);
+    }
 
     #[test]
     fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {

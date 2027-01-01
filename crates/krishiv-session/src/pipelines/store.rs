@@ -15,6 +15,7 @@ use super::diff::Progress;
 use super::record::{DefFp, OwnerIdentity, PipelineDeployment, StoredDecision, StoredKind};
 use super::run_record::RunRecord;
 
+pub(crate) mod member_states;
 pub(crate) mod runs;
 
 /// How many versions stay only because a member was last refreshed with them or before them: the
@@ -150,6 +151,10 @@ pub(crate) struct PipelineCatalog {
     /// The last version that removed each member a deploy took out: a run of an older version that
     /// is still open records no refresh of it.
     removed_at: BTreeMap<String, BTreeMap<DatasetName, u64>>,
+    /// What the incremental refreshes of each member recorded, by pipeline.
+    member_states: BTreeMap<String, BTreeMap<DatasetName, member_states::StoredMemberState>>,
+    /// The last revision given to an entry of `member_states`.
+    member_state_revision: u64,
     /// The running runs a stop asked to end. A later resume does not take the stop back.
     stopping: BTreeSet<String>,
     /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
@@ -435,6 +440,9 @@ impl PipelineCatalog {
         }
         if let Some(members) = self.out_of_step.get_mut(id) {
             members.retain(|member| kept.contains(member));
+        }
+        if let Some(states) = self.member_states.get_mut(id) {
+            states.retain(|member, _| kept.contains(member));
         }
         let at = self.removed_at.entry(id.to_owned()).or_default();
         for member in removed {

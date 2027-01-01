@@ -33,7 +33,7 @@ use crate::generation::OnCorruptCheckpoint;
 use crate::local::tests::{runtime, sink_id};
 use crate::recovery::WriterClaim;
 use crate::refresh::lower::tests::{Rows, distinct, joined, physical, rows, scan};
-use crate::refresh::start::state_does_not_fit;
+use crate::refresh::start::{history_is_gone, state_does_not_fit};
 use crate::sinks::mv::MvWrite;
 use crate::source_ids::PlanSources;
 use krishiv_exec::change_source::{ChangeReader, ChangeUnit};
@@ -45,6 +45,15 @@ const TABLE: &str = "table-1";
 struct Changes {
     inner: MemoryChanges,
     broken: AtomicBool,
+    /// The version numbers in the order of the history: an Iceberg table's are in no order.
+    ids: [i64; 3],
+}
+
+impl Changes {
+    fn position(&self, version: TableVersion) -> Option<i64> {
+        let at = self.ids.iter().position(|id| *id == version.0)?;
+        i64::try_from(at).ok()
+    }
 }
 
 impl ChangeSource for Changes {
@@ -56,12 +65,18 @@ impl ChangeSource for Changes {
         self.inner.filters_exactly()
     }
 
+    fn reaches(&self, from: TableVersion, to: TableVersion) -> BoxFuture<'_, Result<bool>> {
+        let (from, to) = (self.position(from), self.position(to));
+        ready(Ok(from.is_some() && from <= to)).boxed()
+    }
+
     fn units(
         &self,
         from: Option<TableVersion>,
         to: TableVersion,
     ) -> BoxFuture<'_, Result<Vec<ChangeUnit>>> {
-        self.inner.units(from, to)
+        let position = |version| TableVersion(self.position(version).expect("a known version"));
+        self.inner.units(from.map(position), position(to))
     }
 
     fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>> {
@@ -234,6 +249,11 @@ enum Ask {
 impl Mv {
     /// A view of `plan` over as many tables as it has scans, with the versions 0, 1 and 2.
     fn new(plan: fn() -> PhysNode, tables: usize) -> Self {
+        Self::numbered(plan, tables, [0, 1, 2])
+    }
+
+    /// The same with the versions numbered `ids`.
+    fn numbered(plan: fn() -> PhysNode, tables: usize, ids: [i64; 3]) -> Self {
         let table = || {
             Arc::new(Changes {
                 inner: MemoryChanges::new(&[
@@ -242,6 +262,7 @@ impl Mv {
                     &[(5, 1)],
                 ]),
                 broken: AtomicBool::new(false),
+                ids,
             })
         };
         Self {
@@ -401,6 +422,23 @@ async fn a_refresh_reads_what_changed_since_the_one_before() {
     }
     let warns = mv.env.warns.lock().unwrap().clone();
     assert!(warns.is_empty(), "{warns:?}");
+}
+
+#[tokio::test]
+async fn the_history_and_not_the_number_says_which_version_is_newer() {
+    let mv = Mv::numbered(distinct_values, 1, [900, 20, 500]);
+    mv.refresh(Ask::Overwrite, 900).await;
+    let second = mv.refresh(Ask::Delta, 20).await;
+    assert_eq!(second.rows_read, [2], "the changes only");
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+
+    // 900 is the larger number and the older version.
+    let error = mv.try_refresh(Ask::Delta, 900).await.unwrap_err();
+    assert!(error.to_string().contains("version 900"), "{error}");
+    assert!(history_is_gone(&error), "{error}");
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4]));
+    assert_eq!(mv.refresh(Ask::Delta, 500).await.rows_read, [1]);
+    assert_eq!(mv.view.rows(), values(&[1, 3, 4, 5]));
 }
 
 #[tokio::test]
