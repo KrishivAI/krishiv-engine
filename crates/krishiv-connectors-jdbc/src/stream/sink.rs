@@ -395,8 +395,8 @@ impl Shared {
     /// which mark the rows were staged for.
     ///
     /// The options for a lost mark answer that question too: `skip` leaves the rows out and `commit`
-    /// writes them (`mark::decide`). Rows of a format that names no destination are judged by the mark
-    /// row, under its lock.
+    /// writes them (`mark::decide`). Rows of a format that names no destination are judged only under
+    /// the lock of the mark row, which may hold their epoch.
     fn check_destination(
         &self,
         epoch: EpochId,
@@ -408,7 +408,7 @@ impl Shared {
             return Ok(StagedFor::Here);
         }
         let Some(staged) = staged else {
-            return Ok(StagedFor::Unsaid);
+            return Ok(StagedFor::Unsaid(number(epoch)?));
         };
         if staged.same_mark(&self.destination) {
             return Ok(StagedFor::Here);
@@ -430,7 +430,7 @@ impl Shared {
 
     fn unproven(&self, epoch: String) -> KrishivError {
         let staged = "a table that they do not name, because an older version of Krishiv staged them \
-                      (the mark table has no row of this query for the table it writes to now)";
+                      (the mark table does not show that they are stored)";
         self.changed(epoch, staged.to_owned())
     }
 
@@ -514,11 +514,7 @@ impl Shared {
                 let found =
                     self.check_destination(txn.epoch, destination.as_ref(), key.committed_through)?;
                 // One transaction is one answer, so the rows that prove the least decide.
-                staged_for = match (staged_for, found) {
-                    (StagedFor::Elsewhere, _) | (_, StagedFor::Elsewhere) => StagedFor::Elsewhere,
-                    (StagedFor::Unsaid, _) | (_, StagedFor::Unsaid) => StagedFor::Unsaid,
-                    _ => StagedFor::Here,
-                };
+                staged_for = staged_for.max(found);
                 rows.push((txn.epoch.0, staged));
             }
         }
@@ -588,9 +584,9 @@ impl Shared {
 
     /// Makes the mark row this run's, so an older run can commit no more.
     ///
-    /// `unsaid`: the first epoch whose waiting rows do not say where they were to go and that only a
-    /// row which is there already can answer for.
-    async fn claim(&self, unsaid: Option<EpochId>) -> Result<()> {
+    /// `unsaid`: the newest epoch whose waiting rows do not say where they were to go, and that only
+    /// a row which holds it can answer for.
+    async fn claim(&self, unsaid: Option<i64>) -> Result<()> {
         let mut wait = self.options.retry_backoff;
         let mut left = self.options.max_retries;
         loop {
@@ -606,11 +602,7 @@ impl Shared {
                     error,
                     mark_read: false,
                 },
-                Ok(session) => match self
-                    .mark()
-                    .claim(session, &self.limits, unsaid.is_some())
-                    .await
-                {
+                Ok(session) => match self.mark().claim(session, &self.limits, unsaid).await {
                     Ok((session, _)) => {
                         self.keep(session).await;
                         return Ok(());
@@ -625,7 +617,7 @@ impl Shared {
                 _ => false,
             };
             if let (Failure::Refused(Refusal::Unproven), Some(epoch)) = (&error, unsaid) {
-                return Err(self.unproven(epoch.0.to_string()));
+                return Err(self.unproven(epoch.to_string()));
             }
             if !again || left == 0 {
                 return Err(self.failure(None, &error));
@@ -696,11 +688,10 @@ impl StreamSink for PostgresSink {
                         destination.as_ref(),
                         cleanup.committed_through,
                     )?;
-                    if staged_for == StagedFor::Unsaid
-                        && cleanup.committed_through.is_none()
-                        && shared.options.on_lost_mark != OnLostMark::Commit
+                    if let StagedFor::Unsaid(epoch) = staged_for
+                        && shared.options.on_lost_mark == OnLostMark::Fail
                     {
-                        unsaid.get_or_insert(txn.epoch);
+                        unsaid = unsaid.max(Some(epoch));
                     }
                 }
                 keep.push(staged);

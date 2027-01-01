@@ -220,9 +220,10 @@ impl HeldMark {
     /// A mark below `committed_through` is a loss when the history is complete down to it, or to
     /// its first snapshot when there is none. A history that ends at an expired snapshot says
     /// nothing by itself: the mark may have been below. It is a loss all the same when a snapshot
-    /// with a mark is still in the table off that history and is newer than the history's oldest
-    /// one, because nothing below can be newer. One that is older may be below the gap, kept by a
-    /// tag.
+    /// with a mark is still in the table off that history and cannot be below the gap: it is
+    /// newer than the history's oldest one, no expired snapshot fits between the two, or it was
+    /// made on top of a snapshot of that history, the expired one at its end included. Any other
+    /// may be below the gap, kept by a tag.
     pub(crate) fn on(
         m: &TableMetadata,
         branch: &str,
@@ -239,8 +240,18 @@ impl HeldMark {
             .filter_map(|id| m.snapshot_by_id(*id).map(AsRef::as_ref))
             .collect();
         let epoch = known.iter().find_map(|s| epoch_of(s));
-        // Format version 1 has no sequence numbers: all are 0, and the time decides.
-        let age = |s: &Snapshot| (s.sequence_number(), s.timestamp_ms());
+        // Whether `s` is not below the expired parent of `oldest`, by its age alone. That parent's
+        // sequence number is between theirs if it is, and no snapshot of the table has it.
+        let above_gap = |s: &Snapshot, oldest: &Snapshot| {
+            let (own, end) = (s.sequence_number(), oldest.sequence_number());
+            if own == 0 && end == 0 {
+                // Format version 1 has no sequence numbers, and the time decides.
+                return s.timestamp_ms() > oldest.timestamp_ms();
+            }
+            let taken: HashSet<i64> = m.snapshots().map(|s| s.sequence_number()).collect();
+            // Number 0 may be of several snapshots, from before an upgrade to version 2.
+            own > end || (own > 0 && (own + 1..end).all(|number| taken.contains(&number)))
+        };
         let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
             && (epoch.is_some()
                 || known.len() == history.len()
@@ -248,7 +259,10 @@ impl HeldMark {
                     m.snapshots().any(|s| {
                         !history.contains(&s.snapshot_id())
                             && epoch_of(s).is_some()
-                            && age(s) > age(oldest)
+                            && (above_gap(s, oldest)
+                                || ancestry(m, s.parent_snapshot_id())
+                                    .iter()
+                                    .any(|id| history.contains(id)))
                     })
                 }));
         Self {
@@ -1308,9 +1322,14 @@ pub(crate) fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
             None if branch == "main" => m.current_snapshot_id(),
             None => None,
         });
+    ancestry(m, head)
+}
+
+/// The snapshot `next` and its ancestors, newest first. An expired one is the last: its own parent
+/// is not known any more.
+fn ancestry(m: &TableMetadata, mut next: Option<i64>) -> Vec<i64> {
     let mut seen = HashSet::new();
     let mut history = Vec::new();
-    let mut next = head;
     while let Some(id) = next {
         if !seen.insert(id) {
             break;

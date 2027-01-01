@@ -12,7 +12,7 @@ use futures::future::BoxFuture;
 use tokio_postgres::types::Type;
 
 use super::mark::{
-    FORMAT, Group, Lineage, Mark, OnLostMark, Owner, Refusal, Step, admit, decide, epoch_of, known,
+    FORMAT, Group, Lineage, Mark, OnLostMark, Owner, Refusal, Step, admit, decide, epoch_of,
 };
 use crate::write::encode::Parameter;
 use crate::write::session::{CommitError, ServerError};
@@ -187,11 +187,7 @@ impl MarkRow<'_> {
             Some(owner.writer.as_str()),
             token.as_deref(),
         ];
-        let made = !session
-            .ask(&insert, &values)
-            .await
-            .map_err(before)?
-            .is_empty();
+        session.ask(&insert, &values).await.map_err(before)?;
         // The insert holds its lock on the table, so the name means this table until the end.
         let select = format!(
             "SELECT format::text, query_id::text, target_oid::text, epoch::text, writer, token::text, \
@@ -232,7 +228,6 @@ impl MarkRow<'_> {
             epoch: optional(epoch, "epoch")?,
             writer: writer.clone(),
             token: optional(token, "token")?,
-            made,
         })
     }
 
@@ -263,22 +258,22 @@ impl MarkRow<'_> {
     /// Makes this run the owner of the row, and gives the epoch it finds: after this no earlier run
     /// can commit, so the epoch is final.
     ///
-    /// `prove`: rows wait that do not say which mark they were staged for, so the row must be there
-    /// already. Once it is made here, nothing tells it from the row of an earlier run.
+    /// `prove`: the newest epoch with rows that wait and do not say which mark they were staged for.
+    /// Only a row that holds the epoch shows that they are stored.
     ///
     /// # Errors
-    /// When the row belongs to a run this one did not take over from, it is missing and `prove` is
-    /// set, or the server fails.
+    /// When the row belongs to a run this one did not take over from, it does not hold `prove`,
+    /// or the server fails.
     pub async fn claim(
         &self,
         mut session: Session,
         limits: &Limits,
-        prove: bool,
+        prove: Option<i64>,
     ) -> Result<(Session, Option<i64>), Failure> {
         session.begin(limits).await.map_err(before)?;
         let mark = self.lock(&mut *session).await?;
         admit(&mark, self.owner, self.lineage)?;
-        if prove && !known(&mark, self.owner) {
+        if prove.is_some() && epoch_of(&mark, self.owner) < prove {
             return Err(Refusal::Unproven.into());
         }
         let owner = self.owner;

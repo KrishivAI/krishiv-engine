@@ -32,7 +32,6 @@ fn mark(epoch: Option<i64>) -> Mark {
         epoch,
         writer: Some("run-1".into()),
         token: None,
-        made: false,
     }
 }
 
@@ -120,30 +119,28 @@ fn rows_of_another_mark_are_never_judged_by_this_one() {
     }
 }
 
+/// A group of rows in the older format, up to epoch 3, and newer ones that name this mark.
 #[test]
-fn rows_that_name_no_mark_need_one_that_was_there_before() {
-    let group = |committed_through| Group {
-        staged_for: StagedFor::Unsaid,
-        committed_through,
+fn a_mark_at_the_older_rows_lets_the_newer_ones_of_the_group_in() {
+    let group = Group {
+        staged_for: StagedFor::Unsaid(3),
+        committed_through: None,
         ..RECOVERED
     };
-    let made = Mark {
-        made: true,
-        ..mark(None)
-    };
-    let mut other = mark(None);
-    other.target_oid = 8;
-    let all = Step::Apply { above: None };
-    for on_lost in [OnLostMark::Fail, OnLostMark::Skip] {
-        assert_eq!(step(&mark(None), group(None), on_lost), Ok(all));
-        for unproven in [&made, &other] {
-            let step = step(unproven, group(None), on_lost);
-            assert_eq!(step, Err(Refusal::Unproven));
+    for on_lost in [OnLostMark::Fail, OnLostMark::Skip, OnLostMark::Commit] {
+        for stored in [3, 4] {
+            let above = Some(stored);
+            let step = step(&mark(above), group, on_lost);
+            assert_eq!(step, Ok(Step::Apply { above }));
         }
     }
-    assert_eq!(step(&made, group(None), OnLostMark::Commit), Ok(all));
-    let lost = step(&made, group(Some(4)), OnLostMark::Skip);
-    assert_eq!(lost, Ok(Step::MarkOnly));
+    for stored in [None, Some(2)] {
+        let step = |on_lost| step(&mark(stored), group, on_lost);
+        assert_eq!(step(OnLostMark::Skip), Ok(Step::MarkOnly));
+        assert_eq!(step(OnLostMark::Fail), Err(Refusal::Unproven));
+    }
+    assert!(StagedFor::Here < StagedFor::Unsaid(0));
+    assert!(StagedFor::Unsaid(i64::MAX) < StagedFor::Elsewhere);
 }
 
 #[test]

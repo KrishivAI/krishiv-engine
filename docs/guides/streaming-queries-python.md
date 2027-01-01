@@ -98,6 +98,7 @@ every start. The [Rust guide](streaming-queries-rust.md#go-on-after-a-restart) h
 
 `toTable` appends to an existing table of a declared Iceberg catalog, each row once:
 
+<!-- no-run: needs a declared Iceberg catalog with the table -->
 ```python
 query = (
     events.select("id", "name")

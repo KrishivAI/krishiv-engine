@@ -42,6 +42,13 @@ pub(super) struct TableOptions {
 
 impl TableOptions {
     fn parse(options: &BTreeMap<String, OptionValue>) -> Result<Self, KrishivError> {
+        // Iceberg's write option: ignored, the rows would go to `main`.
+        if options.keys().any(|k| k.eq_ignore_ascii_case("branch")) {
+            return Err(unsupported(
+                "the option `branch` of a streaming write (it writes the table's main branch)"
+                    .to_owned(),
+            ));
+        }
         let on_lost_mark = match choice(options, "onLostCommitMark", &["fail", "commit", "skip"])? {
             Some("commit") => OnLostMark::Commit,
             Some("skip") => OnLostMark::Skip,

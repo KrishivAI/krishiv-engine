@@ -759,7 +759,8 @@ impl Session {
     /// # Errors
     /// As [`Self::load_declared_target`]; the table's open errors;
     /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a table that takes no append;
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for one no streaming query can write.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for one no streaming query can write, and for a branch, which
+    /// the name or the session's write-audit-publish settings give.
     #[cfg(feature = "streaming")]
     pub(crate) async fn declared_stream_target(
         &self,
@@ -767,6 +768,17 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<(DeclaredTarget, Arc<dyn crate::stream_target::StreamTarget>), KrishivError> {
         let loaded = self.load_declared_target(parts, env).await?;
+        // The sink commits to `main` only: a start the settings send to a branch never writes there.
+        let settings = write_branch(&mut BTreeMap::new(), &env.config).into_read();
+        if settings != TableRead::Current {
+            let audited = self.load_declared_as(parts, &settings, env).await?;
+            if audited.meta.canonical != loaded.meta.canonical {
+                return Err(unsupported(&format!(
+                    "a streaming write into {} with {WAP_BRANCH_CONF} set",
+                    loaded.quoted()
+                )));
+            }
+        }
         let key = DeclaredKey::of(&loaded.meta);
         env.catalog.open_write_target(&key).await?;
         let provider = env
