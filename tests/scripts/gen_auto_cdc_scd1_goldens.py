@@ -16,7 +16,7 @@ import json
 import random
 import sys
 
-from py4j.protocol import Py4JJavaError
+from py4j.protocol import Py4JJavaError  # ty: ignore[unresolved-import]  # comes with pyspark
 from pyspark.errors import PySparkException
 from pyspark.errors.exceptions.captured import convert_exception
 from pyspark.sql import SparkSession
