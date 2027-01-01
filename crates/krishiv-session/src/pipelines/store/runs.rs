@@ -135,11 +135,34 @@ impl PipelineCatalog {
             }
         }
         let excess = requests.len().saturating_sub(MAX_DROPPED_REQUESTS);
-        requests.drain(..excess);
+        if excess == 0 {
+            return;
+        }
+        let forgotten: Vec<String> = requests.drain(..excess).collect();
         *self
             .forgotten_requests
             .entry(pipeline_id.to_owned())
             .or_default() += excess as u64;
+        let named = self.named_requests(pipeline_id);
+        let still_named: Vec<String> = forgotten
+            .into_iter()
+            .filter(|request| named.contains(request.as_str()))
+            .collect();
+        self.forgotten_but_named
+            .entry(pipeline_id.to_owned())
+            .or_default()
+            .extend(still_named);
+    }
+
+    /// The request ids that a kept version or a remembered unchanged deploy of the pipeline names.
+    fn named_requests(&self, pipeline_id: &str) -> BTreeSet<&str> {
+        let made = self.deployments.get(pipeline_id).into_iter().flatten();
+        let made = made.map(|(_, deployment)| &deployment.writer);
+        let unchanged = self.unchanged_deploys.get(pipeline_id);
+        let unchanged = unchanged.into_iter().flatten();
+        made.chain(unchanged.map(|(names, _)| &names.writer))
+            .filter_map(|writer| Some(writer.as_ref()?.request_id.as_str()))
+            .collect()
     }
 
     /// Keeps the requests of `writers`, whose deploys the catalog just gave up, as used: their graphs must not replace
@@ -157,6 +180,12 @@ impl PipelineCatalog {
             })
             .map(|writer| writer.request_id)
             .collect();
+        // Before the ids just lost are added: one that was forgotten already is not among them.
+        if let Some(mut ids) = self.forgotten_but_named.remove(pipeline_id) {
+            let named = self.named_requests(pipeline_id);
+            ids.retain(|id| named.contains(id.as_str()));
+            self.forgotten_but_named.insert(pipeline_id.to_owned(), ids);
+        }
         self.drop_requests(pipeline_id, lost);
     }
 
@@ -427,7 +456,10 @@ impl PipelineCatalog {
             Some((run, _)) => Ok(Some(run)),
             None => {
                 let dropped = self.dropped_requests.get(pipeline_id);
-                if dropped.is_some_and(|ids| ids.contains(&writer.request_id)) {
+                let forgotten = self.forgotten_but_named.get(pipeline_id);
+                if dropped.is_some_and(|ids| ids.contains(&writer.request_id))
+                    || forgotten.is_some_and(|ids| ids.contains(&writer.request_id))
+                {
                     return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
                 }
                 // A deploy that got no run holds the request id for its token too.
