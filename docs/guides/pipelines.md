@@ -81,7 +81,8 @@ leaves them out. A refresh that recomputed a dataset the run planned as incremen
 
 A run refreshes a materialized view from what changed in its sources since the last run, when its query allows it, and
 computes it again otherwise. [Incremental views](incremental-views.md) lists the queries and the reasons. The sources may
-be Iceberg or Delta tables. Some cases to know:
+be Iceberg or Delta tables. This needs a build with the `delta` and `streaming-state` features; the released packages do
+not have `streaming-state` and compute every view again in full. Some cases to know:
 
 - The saved state lives in the folder `_krishiv_state` under the pipeline's `storage`. A pipeline without a storage
   folder computes its views again in every run.
