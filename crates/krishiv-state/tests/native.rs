@@ -13,12 +13,12 @@ use bytes::Bytes;
 use futures::TryStreamExt as _;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
-use krishiv_state::key::{encode_key, slot_end, slot_start};
+use krishiv_state::key::{KEY_HEAD_BYTES, encode_key, slot_end, slot_start};
 use krishiv_state::native::plain::PlainFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
-    KeyGroup, KeyRef, Restore, StateBackend, StateHandle, StateNamespace, StateOperatorId,
-    StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
+    KeyGroup, KeyRef, MAX_KEY_BYTES, MemoryBackend, Restore, StateBackend, StateHandle,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -325,6 +325,116 @@ async fn the_cuts_of_an_ended_task_outlive_it_and_a_restart() {
     assert!(found == expected, "the rows differ");
 }
 
+/// The same for a task that ended in an epoch without a checkpoint: the next one takes what it committed, and the restart
+/// comes after a release and a sweep.
+#[tokio::test]
+async fn the_cuts_of_a_task_that_ended_between_checkpoints_outlive_it() {
+    const KEYS: u64 = 5_000;
+    let store = Arc::default();
+    let backend = process(&store, 256 << 10);
+    let mut stays = (try_open(&backend, 1, 0, 0..1, &live(&[A]), None).await).unwrap();
+    let mut ends = (try_open(&backend, 1, 1, 0..1, &live(&[B]), None).await).unwrap();
+    let user = |i: u64, part: &str| key(0, B, &format!("{i:05}{part}"));
+    for i in 0..KEYS {
+        ends.put(user(i, "a"), value(i));
+        ends.put(user(i, "z"), value(i));
+    }
+    checkpoint(&backend, 1, &mut [&mut stays, &mut ends]).await;
+    for i in 0..KEYS {
+        ends.delete_range(KeyRef(&user(i, "a")), KeyRef(&user(i, "b")));
+        if i % 1_000 == 999 {
+            ends.put(user(i, "zz"), value("late"));
+            ends.flush().await.unwrap();
+        }
+    }
+    // Nobody seals epoch 2.
+    let mut ended = ends.commit_epoch(EpochId(2)).await.unwrap();
+    ends.close().await;
+    let mut sealed = Vec::new();
+    for epoch in 3..=5 {
+        stays.put(key(0, A, "on"), value(epoch));
+        let own = stays.commit_epoch(EpochId(epoch)).await.unwrap();
+        sealed = (backend.seal(EpochId(epoch), vec![own, ended]).await).unwrap();
+        ended = sealed[1].clone();
+    }
+    stays.release(EpochId(4)).await;
+    stays.close().await;
+
+    let again = process(&store, ROOMY);
+    let from = Some((5, &sealed[1..]));
+    let h = (try_open(&again, 2, 1, 0..1, &live(&[B]), from).await).unwrap();
+    let other = try_open(&again, 2, 0, 0..1, &live(&[A]), Some((5, &sealed[..1]))).await;
+    again.sweep(2, &sealed).await.unwrap();
+    let on = rows(&*other.unwrap(), 0..1, A, 5).await;
+    assert_eq!(on, Rows::from([(key(0, A, "on"), value(5))]));
+    let mut expected: Rows = (0..KEYS).map(|i| (user(i, "z"), value(i))).collect();
+    expected.extend(
+        (999..KEYS)
+            .step_by(1_000)
+            .map(|i| (user(i, "zz"), value("late"))),
+    );
+    let found = rows(&*h, 0..1, B, 5).await;
+    assert_eq!(found.len(), expected.len());
+    assert!(found == expected, "the rows differ");
+}
+
+/// While the seal of epoch 1 is held back, one task ends and another gets late rows, both with spills. Each of the two
+/// checkpoints then has its own rows.
+#[tokio::test]
+async fn late_rows_and_an_ended_task_during_a_seal_are_in_the_next_checkpoint() {
+    let store: Arc<InMemory> = Arc::default();
+    let backend = process(&store, 1);
+    let mut stays = (try_open(&backend, 1, 0, 0..2, &live(&[A]), None).await).unwrap();
+    let mut ends = (try_open(&backend, 1, 1, 0..2, &live(&[B]), None).await).unwrap();
+    for (h, slot) in [(&mut stays, A), (&mut ends, B)] {
+        for g in 0..2 {
+            h.put(key(g, slot, "early"), value(1));
+            h.put(key(g, slot, "goes"), value(1));
+        }
+        h.flush().await.unwrap();
+    }
+    let first = vec![
+        stays.commit_epoch(EpochId(1)).await.unwrap(),
+        ends.commit_epoch(EpochId(1)).await.unwrap(),
+    ];
+    let mut second = Vec::new();
+    for (h, slot) in [(&mut stays, A), (&mut ends, B)] {
+        for g in 0..2 {
+            h.put(key(g, slot, "late"), value(2));
+            h.delete(key(g, slot, "goes"));
+            h.flush().await.unwrap();
+        }
+        second.push(h.commit_epoch(EpochId(2)).await.unwrap());
+    }
+    ends.close().await;
+    let first = backend.seal(EpochId(1), first).await.unwrap();
+    let second = backend.seal(EpochId(2), second).await.unwrap();
+
+    for (epoch, sealed, users) in [
+        (1, &first, ["early", "goes"]),
+        (2, &second, ["early", "late"]),
+    ] {
+        let again = process(&store, ROOMY);
+        for (operator, slot) in [(0, A), (1, B)] {
+            let from = std::slice::from_ref(&sealed[operator as usize]);
+            let h = try_open(
+                &again,
+                2,
+                operator,
+                0..2,
+                &live(&[slot]),
+                Some((epoch, from)),
+            )
+            .await;
+            let found = rows(&*h.unwrap(), 0..2, slot, epoch).await;
+            let expected: Vec<_> = (0..2)
+                .flat_map(|g| users.map(|user| key(g, slot, user)))
+                .collect();
+            assert_eq!(found.into_keys().collect::<Vec<_>>(), expected);
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_epoch_of_200_spills_and_ten_small_ones_after_it_all_end() {
     let store = Arc::default();
@@ -483,6 +593,97 @@ async fn long_keys_of_many_slots_stay_out_of_the_manifest() {
         }
         assert!(found == expected, "{} of {}", found.len(), expected.len());
     }
+}
+
+/// Range deletes whose bounds are longer than a key can be, empty ones and reversed ones, while other users hold the rest
+/// of the pool: the same rows go as in the memory backend. Each range has a key group of its own.
+#[tokio::test]
+async fn bounds_of_any_length_delete_what_they_delete_in_memory() {
+    const USER: usize = MAX_KEY_BYTES - KEY_HEAD_BYTES;
+    const HUGE: usize = 20 << 20;
+    let filled = |first: u8, fill: u8, len: usize| {
+        let mut user = vec![fill; len];
+        user[0] = first;
+        user
+    };
+    let a = vec![b'a'];
+    let ranges = [
+        (a.clone(), filled(b'x', 0xFF, HUGE)),
+        (a.clone(), filled(0xFF, 0xFF, USER + 1)),
+        (a.clone(), filled(0xFF, 0xFF, HUGE)),
+        (a.clone(), filled(b'x', 0, USER + 1)),
+        (filled(b'm', 0xFF, HUGE), vec![b'y']),
+        (filled(b'm', 0, USER + 1), vec![b'y']),
+        (a.clone(), a.clone()),
+        (vec![b'y'], a),
+    ];
+    let count = u32::try_from(ranges.len()).unwrap();
+    let slots = live(&[A, B, LAST]);
+    let store = Arc::default();
+    let (pool, fill) = small_pool();
+    let backend = process_in(&store, 1, pool);
+    let mut ours = (try_open(&backend, 1, 0, 0..count + 1, &slots, None).await).unwrap();
+    let memory = MemoryBackend::new();
+    let mut model = (memory.open(&ns(0), 1, 0..count + 1, &slots, None).await).unwrap();
+    let others = fill();
+
+    for g in 0..=count {
+        for slot in [A, B, LAST] {
+            for first in [b'a', b'm', b'x', b'y', 0xFF] {
+                for user in [
+                    vec![first],
+                    filled(first, 0, USER),
+                    filled(first, 0xFF, USER),
+                ] {
+                    let k = encode_key(group(g), slot, &user);
+                    for h in [&mut ours, &mut model] {
+                        h.put(k.clone(), value(g));
+                    }
+                }
+            }
+        }
+        ours.flush().await.unwrap();
+    }
+    let sealed = async {
+        checkpoint(&backend, 1, &mut [&mut ours]).await;
+        for h in [&mut ours, &mut model] {
+            for (g, (from, to)) in (0..).zip(&ranges) {
+                for slot in [A, LAST] {
+                    let [from, to] = [from, to].map(|user| encode_key(group(g), slot, user));
+                    h.delete_range(KeyRef(&from), KeyRef(&to));
+                }
+            }
+            let (from, to) = (slot_start(group(count), B), slot_start(group(count), A));
+            h.delete_range(KeyRef(&from), KeyRef(&to));
+        }
+        checkpoint(&backend, 2, &mut [&mut ours]).await
+    };
+    let sealed = tokio::time::timeout(Duration::from_secs(120), sealed)
+        .await
+        .unwrap();
+    for epoch in [1, 2] {
+        model.commit_epoch(EpochId(epoch)).await.unwrap();
+    }
+    drop(others);
+
+    let again = process(&store, ROOMY);
+    let restored = try_open(&again, 2, 0, 0..count + 1, &slots, Some((2, &sealed))).await;
+    let restored = restored.unwrap();
+    let mut left = Vec::new();
+    for g in 0..=count {
+        for slot in [A, B, LAST] {
+            let expected = rows(&*model, g..g + 1, slot, 2).await;
+            for h in [&ours, &restored] {
+                let found = rows(&**h, g..g + 1, slot, 2).await;
+                assert!(found == expected, "{slot:?} in group {g}");
+            }
+            if slot == A {
+                left.push(expected.len());
+            }
+        }
+    }
+    // Of 15 rows a slot: what each range leaves, so that the model is not wrong in the same way.
+    assert_eq!(left, [6, 0, 0, 7, 12, 11, 15, 15, 15]);
 }
 
 /// Two stores, one with merged files and one with a single old file, joined by a rescale, then 70 newer files over both.
