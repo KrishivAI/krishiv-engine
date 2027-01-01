@@ -88,6 +88,29 @@ macro_rules! to_workspace {
     ) => {
         $(#[$schema_doc])*
         pub fn $schema_fn(schema: &$schema::Schema) -> Result<Schema> {
+            fn empty_zone(data_type: &$schema::DataType) -> bool {
+                use $schema::DataType as T;
+                match data_type {
+                    T::Timestamp(_, Some(zone)) => zone.is_empty(),
+                    T::List(f) | T::LargeList(f) | T::ListView(f) | T::LargeListView(f) => {
+                        empty_zone(f.data_type())
+                    }
+                    T::FixedSizeList(f, _) | T::Map(f, _) => empty_zone(f.data_type()),
+                    T::Struct(fields) => fields.iter().any(|f| empty_zone(f.data_type())),
+                    T::Union(fields, _) => fields.iter().any(|(_, f)| empty_zone(f.data_type())),
+                    T::Dictionary(key, value) => empty_zone(key) || empty_zone(value),
+                    T::RunEndEncoded(_, values) => empty_zone(values.data_type()),
+                    _ => false,
+                }
+            }
+            // The C Data Interface writes an empty time zone as no time zone.
+            if schema.fields().iter().any(|f| empty_zone(f.data_type())) {
+                return Err(arrow_error(
+                    $label,
+                    "export schema",
+                    "a timestamp with an empty time zone",
+                ));
+            }
             let exported = $schema::ffi::FFI_ArrowSchema::try_from(schema)
                 .map_err(|e| arrow_error($label, "export schema", e))?;
             let moved = unsafe_move::$pair::schema(exported);
@@ -248,7 +271,12 @@ pub fn record_batch_60_to_59(batch: &RecordBatch) -> Result<arrow_array_59::Reco
     let columns = batch
         .columns()
         .iter()
-        .map(|column| unsafe_move::to_59::array(column))
+        .map(|column| {
+            let column = arrow_array::make_array(fresh_empties(column.to_data())?);
+            let moved = unsafe_move::to_59::array(&column)?;
+            let owned = own_validity(&arrow_array_59::Array::to_data(&moved))?;
+            Ok(owned.map_or(moved, arrow_array_59::make_array))
+        })
         .collect::<Result<Vec<_>>>()?;
     arrow_array_59::RecordBatch::try_new_with_options(
         schema,
@@ -256,6 +284,60 @@ pub fn record_batch_60_to_59(batch: &RecordBatch) -> Result<arrow_array_59::Reco
         &arrow_array_59::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )
     .map_err(|e| arrow_error(LABEL, "rebuild batch", e))
+}
+
+/// `data` with every empty child made anew: a slice of no rows keeps an offset
+/// into a values buffer it exports as empty, which Arrow 59 refuses.
+#[cfg(feature = "arrow-59")]
+fn fresh_empties(data: arrow_data::ArrayData) -> Result<arrow_data::ArrayData> {
+    if data.is_empty() {
+        return Ok(arrow_array::new_empty_array(data.data_type()).to_data());
+    }
+    if data.child_data().is_empty() {
+        return Ok(data);
+    }
+    let children = data.child_data().iter().cloned().map(fresh_empties);
+    let children = children.collect::<Result<Vec<_>>>()?;
+    let mut pairs = children.iter().zip(data.child_data());
+    if pairs.all(|(new, old)| !old.is_empty() && new.ptr_eq(old)) {
+        return Ok(data);
+    }
+    data.into_builder()
+        .child_data(children)
+        .build()
+        .map_err(|e| arrow_error("60 to 59", "rebuild empty child", e))
+}
+
+/// `data` with the validity of its structs in buffers of their own, or `None`
+/// if it has no such validity. An imported buffer keeps the whole export of its
+/// column alive, and Vortex holds a struct's validity until the file ends.
+#[cfg(feature = "arrow-59")]
+fn own_validity(data: &arrow_data_59::ArrayData) -> Result<Option<arrow_data_59::ArrayData>> {
+    let mut changed = false;
+    let mut children = Vec::with_capacity(data.child_data().len());
+    for child in data.child_data() {
+        let owned = own_validity(child)?;
+        changed |= owned.is_some();
+        children.push(owned.unwrap_or_else(|| child.clone()));
+    }
+    let nulls = data
+        .nulls()
+        .filter(|_| matches!(data.data_type(), arrow_schema_59::DataType::Struct(_)));
+    if !changed && nulls.is_none() {
+        return Ok(None);
+    }
+    let mut builder = data.clone().into_builder().child_data(children);
+    if let Some(nulls) = nulls {
+        let mut own = arrow_array_59::builder::NullBufferBuilder::new(nulls.len());
+        for valid in nulls.iter() {
+            own.append(valid);
+        }
+        builder = builder.nulls(own.finish());
+    }
+    builder
+        .build()
+        .map(Some)
+        .map_err(|e| arrow_error("60 to 59", "copy struct validity", e))
 }
 
 #[cfg(test)]

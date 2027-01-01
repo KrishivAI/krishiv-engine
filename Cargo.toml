@@ -105,6 +105,7 @@ arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features
 # through krishiv-arrow-bridge's `arrow-59` feature (ADR 0029 update 2026-12-22).
 arrow-array-59 = { package = "arrow-array", version = "59.3", default-features = false }
 arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features = false }
+arrow-data-59 = { package = "arrow-data", version = "59.3", default-features = false }
 # object_store is pinned to the version delta_kernel 0.30 builds against (ADR 0028
 # update 2026-10-17); never enable parquet's `object_store` feature (deny.toml).
 # Cloud TLS (the `aws`, `gcp` and `azure` features) is opt-in through

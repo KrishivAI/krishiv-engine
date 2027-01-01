@@ -490,3 +490,56 @@ fn an_empty_slice_crosses_and_an_empty_time_zone_is_refused() {
     let e = schema_60_to_59(&schema).unwrap_err().to_string();
     assert!(e.contains("empty time zone"), "{e}");
 }
+
+#[test]
+fn an_empty_child_slice_crosses_and_an_empty_time_zone_is_refused_from_59() {
+    use arrow_array::{ListArray, RecordBatch, StringArray};
+    use arrow_buffer::OffsetBuffer;
+
+    let text = Arc::new(StringArray::from(vec!["abc"]).slice(1, 0));
+    let item = Arc::new(arrow_schema::Field::new(
+        "item",
+        arrow_schema::DataType::Utf8,
+        true,
+    ));
+    let list = ListArray::new(item, OffsetBuffer::from_lengths([0]), text, None);
+    let batch = RecordBatch::try_from_iter([("l", Arc::new(list) as _)]).unwrap();
+    assert_eq!(record_batch_60_to_59(&batch).unwrap().num_rows(), 1);
+
+    let zoned = arrow_schema_59::DataType::Timestamp(
+        arrow_schema_59::TimeUnit::Microsecond,
+        Some("".into()),
+    );
+    let field = arrow_schema_59::Field::new("t", zoned, true);
+    let e = schema_59_to_60(&arrow_schema_59::Schema::new(vec![field]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("empty time zone"), "{e}");
+}
+
+/// Vortex keeps a struct's validity to the end of the file, so it must not
+/// hold the column it came with.
+#[test]
+fn a_struct_validity_is_copied() {
+    use arrow_array::{Array, Int32Array, RecordBatch, StructArray};
+    use arrow_array_59::Array as _;
+
+    let child = Arc::new(Int32Array::from(vec![1, 2]));
+    let field = Arc::new(arrow_schema::Field::new(
+        "i",
+        arrow_schema::DataType::Int32,
+        true,
+    ));
+    let inner = StructArray::new(
+        vec![field].into(),
+        vec![child],
+        Some(vec![true, false].into()),
+    );
+    let source = inner.nulls().unwrap().buffer().as_ptr();
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(inner) as _)]).unwrap();
+    let moved = record_batch_60_to_59(&batch).unwrap();
+    let data = moved.column(0).to_data();
+    let copied = data.nulls().unwrap();
+    assert_ne!(copied.buffer().as_ptr(), source);
+    assert_eq!(copied.iter().collect::<Vec<_>>(), [true, false]);
+}

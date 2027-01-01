@@ -11,6 +11,7 @@
 //! `buffered_bytes` counts all it holds, and the framework ends the file when
 //! that memory cannot be had.
 
+use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -142,15 +143,43 @@ impl LayoutStrategy for CountedLeaf {
     }
 }
 
-/// An upper bound on the bytes of input the repartition layouts hold, which
-/// Vortex 0.93 does not count: two of them in each column, each up to a row
-/// block (8192 rows) or a data block (1 MiB).
-pub(crate) fn repartitioned(leaves: u64, rows: u64, bytes: u64) -> u64 {
-    let row_blocks = bytes
-        .checked_div(rows)
-        .unwrap_or(0)
-        .saturating_mul(2 * 8192);
-    bytes.min(row_blocks.saturating_add(leaves.saturating_mul(2 << 20)))
+/// The rows two repartition layouts hold before a row block (8192 rows) leaves.
+const HELD_ROWS: u64 = 2 * 8192;
+
+/// The newest batches, enough of them to cover [`HELD_ROWS`], and the bytes of
+/// all input. An average over the file would not bound what is held: wide
+/// values can follow many narrow ones.
+#[derive(Default)]
+pub(crate) struct Recent {
+    batches: VecDeque<(u64, u64)>,
+    rows: u64,
+    bytes: u64,
+    total: u64,
+}
+
+impl Recent {
+    pub(crate) fn push(&mut self, rows: u64, bytes: u64) {
+        self.batches.push_back((rows, bytes));
+        self.rows = self.rows.saturating_add(rows);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.total = self.total.saturating_add(bytes);
+        while let Some(&(rows, bytes)) = self.batches.front() {
+            if self.rows.saturating_sub(rows) < HELD_ROWS {
+                break;
+            }
+            self.rows = self.rows.saturating_sub(rows);
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.batches.pop_front();
+        }
+    }
+
+    /// An upper bound on the bytes of input the repartition layouts hold, which
+    /// Vortex 0.93 does not count: in each column the newest rows up to a row
+    /// block, which the newest batches cover, and a data block (1 MiB) twice.
+    pub(crate) fn repartitioned(&self, leaves: u64) -> u64 {
+        let data_blocks = leaves.saturating_mul(2 << 20);
+        self.total.min(self.bytes.saturating_add(data_blocks))
+    }
 }
 
 fn leaf_columns(dtype: &DType) -> u64 {
@@ -205,8 +234,9 @@ pub(crate) struct VortexEncoder {
     sink: Sink,
     /// Vortex's count of the bytes its layouts hold.
     counted: BufferedBytesTracker,
-    /// Leaf columns, rows and bytes of the input, for [`repartitioned`].
-    input_size: (u64, u64, u64),
+    /// Leaf columns of the file.
+    leaves: u64,
+    recent: Recent,
     /// Vortex's writer, until it ends or fails.
     writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
     runner: Runner,
@@ -239,7 +269,8 @@ impl VortexEncoder {
             input,
             sink,
             counted,
-            input_size: (leaves, 0, 0),
+            leaves,
+            recent: Recent::default(),
             writer: Some(writer),
             runner: Runner::new(tasks),
             dead: None,
@@ -329,11 +360,8 @@ impl Encoder for VortexEncoder {
             let slice = c.to_data().get_slice_memory_size();
             slice.unwrap_or_else(|_| c.get_array_memory_size())
         });
-        self.input_size.1 = self.input_size.1.saturating_add(batch.num_rows() as u64);
-        self.input_size.2 = self
-            .input_size
-            .2
-            .saturating_add(bytes.sum::<usize>() as u64);
+        self.recent
+            .push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
         let pushed = self.push(batch);
         self.or_dead(pushed)
     }
@@ -353,11 +381,10 @@ impl Encoder for VortexEncoder {
     }
 
     fn buffered_bytes(&self) -> usize {
-        let (leaves, rows, bytes) = self.input_size;
         let held = self
             .counted
             .buffered_bytes()
-            .saturating_add(repartitioned(leaves, rows, bytes));
+            .saturating_add(self.recent.repartitioned(self.leaves));
         usize::try_from(held)
             .unwrap_or(usize::MAX)
             .saturating_add(locked(&self.sink.0).capacity())
