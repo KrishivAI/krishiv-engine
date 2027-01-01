@@ -1088,7 +1088,13 @@ mod durable {
             store: krishiv_io::BeneathStore::anchor(&at).unwrap(),
             root: krishiv_io::local_object_path(&names).unwrap(),
         };
-        let state = QueryState::choose(Some(&place), true, &Config::default()).unwrap();
+        let state = QueryState::choose(
+            Some(&place),
+            true,
+            &Config::default(),
+            &StateCache::new(1 << 20, None),
+        )
+        .unwrap();
         let (budget, pool) = (InstanceBudget::new(4), pool(4096 * MIB));
         let log = log().await;
         let checks = starting(&state, plan(2), &budget, &pool);
