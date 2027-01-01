@@ -268,7 +268,8 @@ fn nine_restarts_in_a_row_are_right_and_ready_in_time() {
             println!("restart {n}: killed early, after batch {last:?}");
             continue;
         }
-        let first = process.next(READY);
+        // A start over the limit is measured too; the limit is judged at the end.
+        let first = process.next(PATIENCE);
         let ready = process.started.elapsed();
         let before = last.unwrap();
         assert!(
