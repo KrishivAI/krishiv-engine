@@ -7,6 +7,7 @@ use krishiv_sql::ast::{ExprKind, Literal, NumKind, TableOption};
 
 use crate::StorageLevel;
 use crate::session::Session;
+use crate::store::CatalogStore;
 
 /// `parts` as a multi-part table name, every part quoted.
 pub(super) fn quoted_name(parts: &[String]) -> String {
