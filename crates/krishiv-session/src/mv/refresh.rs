@@ -35,7 +35,7 @@ use crate::mv::data_time::{Before, now_us};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    RefreshTrigger, SourceMark, StoredMv,
+    PlanError, RefreshCost, RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
@@ -104,6 +104,7 @@ pub(super) fn unsupported(feature: impl Into<String>) -> KrishivError {
 /// parameters of an operator-only class redacted. The full error goes to the log.
 pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (String, String) {
     let client = e.for_client();
+    let text = PlanError::of_client(&client);
     tracing::warn!(
         target: "krishiv::mv",
         view = %quoted(name),
@@ -111,10 +112,7 @@ pub(super) fn recorded_error(name: &MvName, what: &str, e: &KrishivError) -> (St
         error = %e,
         "the {what} of a materialized view failed"
     );
-    (
-        client.error().error_class().name().to_owned(),
-        client.error().message().to_string(),
-    )
+    (text.class, text.message)
 }
 
 impl Session {
@@ -257,13 +255,17 @@ impl Session {
 
     /// Refreshes the view when there is something to do: recomputes it and overwrites its table, creating the
     /// table the first time. `reasons` gets those of a full refresh once they are known, so a refresh that
-    /// fails after that is recorded with them.
+    /// fails after that is recorded with them, and `cost` what the cost rule found when it was asked.
     pub(super) async fn refresh_once(
         &self,
         stored: StoredMv,
         mode: RefreshMode,
         reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
+        cost: &mut Option<RefreshCost>,
     ) -> Result<Refreshed, KrishivError> {
+        #[cfg(not(feature = "streaming-state"))]
+        let _ = cost;
         let StoredMv {
             mut entry,
             mut revision,
@@ -271,7 +273,9 @@ impl Session {
         let location = self.check_refresh(&entry).await?;
         // Before the query resolves any source, so the data time is never newer than the rows.
         let before = Before::new(now_us(), &self.runtime().mvs.store.list()?);
-        let (df, analysis) = self.view_query(&entry.definition.query).await?;
+        let (df, analysis) = self
+            .view_query(&entry.definition.query, Some(&quoted(&entry.name)))
+            .await?;
         let inputs = inputs_of(&analysis).await?;
         #[cfg(feature = "streaming-state")]
         self.settle_pending(&mut entry, &mut revision, mode, &inputs, &location)
@@ -293,7 +297,9 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         let mut delta = None;
         let choice = choose(&found, || {
-            let plan = self.plan_reasons(&analysis, &entry.definition.primary_key)?;
+            let plan = self
+                .plan_reasons(&analysis, &entry.definition.primary_key)
+                .inspect_err(|e| *plan_error = Some(PlanError::of(e)))?;
             #[cfg(feature = "streaming-state")]
             {
                 delta = plan.delta;
@@ -319,12 +325,22 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         if mode_of(&entry.definition) != IncrementalMode::Never
             && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
-            && let Some(maintained) = self.maintained(&analysis, delta, versions).await?
+            && let Some(prepared) = {
+                let asked = crate::mv::cost::Asked {
+                    analysis: &analysis,
+                    delta,
+                    versions,
+                    entry: &entry,
+                    mode,
+                };
+                Box::pin(self.prepared(&asked, reasons, plan_error, cost)).await?
+            }
         {
             let schema = df.schema().await?;
             let view = crate::mv::maintain::View {
                 analysis: &analysis,
-                maintained: &maintained,
+                maintained: &prepared.maintained,
+                source_rows: &prepared.source_rows,
                 location: &location,
                 schema: nullable_schema(&schema),
                 plan_fp: &inputs.plan_fp,
@@ -477,12 +493,13 @@ impl Session {
     }
 
     /// The view's query as a frame that reads its sources and no cached rows, and its analysis,
-    /// for a principal that may read everything it shows and write what it reads.
+    /// for a principal that may read everything it shows and write what it reads. `view` as for [`Self::mv_frame`].
     pub(super) async fn view_query(
         &self,
         query: &str,
+        view: Option<&str>,
     ) -> Result<(DataFrame, Arc<Analysis>), KrishivError> {
-        let df = self.mv_frame(query).await?.refreshing();
+        let df = self.mv_frame(query, view).await?.refreshing();
         let analysis = df.analysis().await?;
         self.authorize_shown_definer_reads(&analysis.analyzed)
             .await?;
@@ -490,13 +507,18 @@ impl Session {
         Ok((df, analysis))
     }
 
-    /// The view's query as a frame of this session.
-    async fn mv_frame(&self, query: &str) -> Result<DataFrame, KrishivError> {
+    /// The view's query as a frame of this session. With the quoted name of the recorded `view`, a query that now
+    /// reads something only this session knows is refused.
+    async fn mv_frame(&self, query: &str, view: Option<&str>) -> Result<DataFrame, KrishivError> {
         // A definition that is not a query would run as a command.
         let statement = krishiv_sql::parse_statement(query, &self.parser_options())
             .map_err(|e| internal(format!("the view's definition does not parse: {e}")))?;
-        if !matches!(statement, Statement::Query(_)) {
+        let Statement::Query(parsed) = statement else {
             return Err(unsupported("a materialized view that is not a query"));
+        };
+        if let Some(view) = view {
+            let env = self.query_env();
+            Box::pin(self.refuse_session_reads(view, &parsed, &env)).await?;
         }
         // Boxed: a refresh is itself a statement, so the future would contain itself.
         Box::pin(self.sql_here_spanned(query, Vec::new())).await
@@ -512,14 +534,25 @@ impl Session {
     }
 }
 
-/// `path` with the links of its existing part resolved: a view's directory is made by its first
-/// refresh, so it may not exist yet.
-fn resolved(path: &Path) -> std::path::PathBuf {
+/// The directory that reads and writes of `path` really use, as [`MvStorage`] records it: `.` and `..` folded in the
+/// text, then the links of its existing part resolved. A view's directory is made by its first refresh, so it may not
+/// exist yet. The file system alone would say that `missing/../wh` is not there, although `wh` is.
+pub(super) fn resolved(path: &Path) -> std::path::PathBuf {
+    let folded = crate::access::lexical_dir(path).ok();
+    let folded = folded.and_then(|at| {
+        let local = at.display.strip_prefix("file:")?;
+        Some(krishiv_exec::files::native_path(local))
+    });
+    links_resolved(folded.as_deref().unwrap_or(path))
+}
+
+/// `path` with the links of its existing part resolved.
+fn links_resolved(path: &Path) -> std::path::PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolved(parent).join(name),
+        (Some(parent), Some(name)) => links_resolved(parent).join(name),
         _ => path.to_owned(),
     }
 }

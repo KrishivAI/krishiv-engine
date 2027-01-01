@@ -1037,12 +1037,20 @@ impl Session {
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
-            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+            let forgotten = self.with_view_names(|| {
+                // Read before the entry goes: a store that cannot be read leaves the table as it was.
+                let views = self.views_of(&table)?;
+                let store = &self.state.catalog.store;
+                let dropped = store.drop_table_entry(&table);
+                Ok::<_, KrishivError>(dropped.map(|_| self.forget_views(&views)))
+            })?;
+            let Some(forgotten) = forgotten else {
                 return Ok(false);
-            }
+            };
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
+            forgotten?;
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }

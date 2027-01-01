@@ -424,6 +424,25 @@ async fn a_table_cannot_use_a_registered_source() {
     );
 }
 
+/// `spark.read.format(format).load().createOrReplaceTempView(view)`.
+fn view_over(format: &str, view: &str) -> pb::Plan {
+    let Some(OpType::Root(input)) = load(format).op_type else {
+        panic!("a root");
+    };
+    pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(CommandType::CreateDataframeView(Box::new(
+                pb::CreateDataFrameViewCommand {
+                    input: Some(*input),
+                    name: view.to_owned(),
+                    is_global: false,
+                    replace: true,
+                },
+            ))),
+        }))),
+    }
+}
+
 /// `df.createOrReplaceTempView(..)`: the view reads its source after the frame that made it is gone, and
 /// after another registration took the source's name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -431,21 +450,7 @@ async fn a_temp_view_over_a_source_outlives_its_frame() {
     let Some(py) = python() else { return };
     let run = start(Some(&py)).await;
     register_ok(&run, &py, "reg_view", &plain("v1")).await;
-    let Some(OpType::Root(input)) = load("reg_view").op_type else {
-        panic!("a root");
-    };
-    let view = pb::Plan {
-        op_type: Some(OpType::Command(Box::new(pb::Command {
-            command_type: Some(CommandType::CreateDataframeView(Box::new(
-                pb::CreateDataFrameViewCommand {
-                    input: Some(*input),
-                    name: "source_view".to_owned(),
-                    is_global: false,
-                    replace: true,
-                },
-            ))),
-        }))),
-    };
+    let view = view_over("reg_view", "source_view");
     execute(&run.channel, view, ADMIN).await.expect("the view");
     register_ok(&run, &py, "reg_view", &plain("v2")).await;
     for _ in 0..2 {
@@ -456,20 +461,57 @@ async fn a_temp_view_over_a_source_outlives_its_frame() {
     }
 }
 
-/// An interrupted query lets go of its source: the read, which would never end, stops and its worker
-/// serves the session again.
+/// A view made while the caller might run client code is asked again at each read: once the right is
+/// revoked, no read through it reaches a worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_interrupted_read_frees_its_worker() {
+async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
+    let Some(py) = python() else { return };
+    let policy = Arc::new(Revocable::default());
+    let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
+    // Each read gives how many its worker ran so far: the sandbox lets a worker write no file the test sees.
+    let marking = format!(
+        "{}\ndef counted(self, partition):\n\
+         \x20   import sys\n\
+         \x20   sys.reads = getattr(sys, 'reads', 0) + 1\n\
+         \x20   yield (str(sys.reads), '', None)[:len(self.schema.fields)]\nR.read = counted",
+        plain("v1")
+    );
+    register_ok(&run, &py, "revoked", &marking).await;
+    let view = view_over("revoked", "revoked_view");
+    execute(&run.channel, view, ADMIN).await.expect("the view");
+    let query = || sql("SELECT tag FROM revoked_view");
+    let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
+    assert_eq!(json_rows(&rows).1, [r#"["1"]"#]);
+
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    for plan in [
+        query(),
+        sql("SELECT 1 WHERE EXISTS (SELECT * FROM revoked_view)"),
+    ] {
+        let refused = execute(&run.channel, plan, ADMIN)
+            .await
+            .expect_err("client code");
+        assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
+        assert_eq!(error_class(&refused), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    }
+    policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
+    // The pool kept the one worker of the first read, so its count holds every read that ran: a refused
+    // read on it gives 3, and one that lost it or started another gives another count or a second worker.
+    assert_eq!(
+        json_rows(&rows).1,
+        [r#"["2"]"#],
+        "a refused read ran the source"
+    );
+    assert_eq!(run.pool.live_workers(), 1);
+}
+
+/// Interrupts a read whose reader is `read`, a Python function `endless`, once its first batch arrived: the call ends
+/// as cancelled, the worker is given back and the session reads on.
+async fn interrupt_a_read(read: &str) {
     let Some(py) = python() else { return };
     let run = start(Some(&py)).await;
-    let endless = format!(
-        "{}\n\
-         def endless(self, partition):\n\
-         \x20   while True:\n\
-         \x20       yield ('x', '{{}}')\n\
-         R.read = endless",
-        plain("x")
-    );
+    let endless = format!("{}\n{read}\nR.read = endless", plain("x"));
     register_ok(&run, &py, "endless", &endless).await;
     register_ok(&run, &py, "mine", &plain("a")).await;
     let request = pb::ExecutePlanRequest {
@@ -543,4 +585,78 @@ async fn an_interrupted_read_frees_its_worker() {
         .await
         .expect("the session reads on");
     assert_eq!(json_rows(&rows).1.len(), 1);
+}
+
+/// An interrupted query lets go of its source: the read, which would never end, stops and its worker
+/// serves the session again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_read_frees_its_worker() {
+    interrupt_a_read(
+        "def endless(self, partition):\n\
+         \x20   while True:\n\
+         \x20       yield ('x', '{}')",
+    )
+    .await;
+}
+
+/// The reader sends one batch and then nothing, so no later batch notices the interrupt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupt_ends_a_read_that_waits_for_its_reader() {
+    interrupt_a_read(
+        "def endless(self, partition):\n\
+         \x20   import time\n\
+         \x20   for _ in range(10001):\n\
+         \x20       yield ('x', '{}')\n\
+         \x20   time.sleep(600)",
+    )
+    .await;
+}
+
+/// `load(format)` as the relation `plan_id` of the client.
+fn load_as(format: &str, plan_id: i64) -> pb::Plan {
+    let mut plan = load(format);
+    if let Some(OpType::Root(relation)) = &mut plan.op_type {
+        relation.common = Some(pb::RelationCommon {
+            plan_id: Some(plan_id),
+            ..Default::default()
+        });
+    }
+    plan
+}
+
+/// Spark runs `partitions()` once per DataFrame (`tests/fixtures/spark-4.2.0/python-datasource-partitions`, case
+/// `state`); a client sends the same plan id for the same DataFrame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_data_frame_is_planned_once_and_another_one_again() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let body = format!(
+        "{}\n\
+         from pyspark.sql.datasource import InputPartition\n\
+         def partitions(self):\n\
+         \x20   import uuid\n\
+         \x20   return [InputPartition(str(uuid.uuid4()))]\n\
+         def read(self, partition):\n\
+         \x20   yield (partition.value, '')\n\
+         R.partitions, R.read = partitions, read",
+        plain("x")
+    );
+    register_ok(&run, &py, "planned", &body).await;
+    let rows = async |plan| {
+        let rows = execute(&run.channel, plan, ADMIN).await.expect("read");
+        let rows = json_rows(&rows).1;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows
+    };
+    let first = rows(load_as("planned", 1)).await;
+    assert_eq!(rows(load_as("planned", 1)).await, first, "the same frame");
+    assert_ne!(rows(load_as("planned", 2)).await, first, "another frame");
+    assert_eq!(rows(load_as("planned", 1)).await, first, "still kept");
+    // Without a plan id nothing says that two reads are one frame.
+    assert_ne!(rows(load("planned")).await, rows(load("planned")).await);
+    // Only the last few loads are kept.
+    for id in 3..9 {
+        rows(load_as("planned", id)).await;
+    }
+    assert_ne!(rows(load_as("planned", 1)).await, first, "planned again");
 }

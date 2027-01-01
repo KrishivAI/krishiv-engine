@@ -23,7 +23,7 @@ use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{Clock as _, ConsumerHandle, SystemClock};
 use krishiv_optimizer::ivm::IncrementalPlan;
-use krishiv_plan::ivm::reason::RefreshReason;
+use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan_codec::ReaderFeatures;
 use krishiv_stream::aggregate::lower::StreamAggregateEval;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -34,7 +34,7 @@ use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::recovery::{
     CheckpointLocation, QueryState, StartConfig, WriterClaim, instance_budget,
 };
-use krishiv_stream::refresh::lost::has_checkpoint;
+use krishiv_stream::refresh::lost::{has_checkpoint_of, lost_operators};
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
 use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
@@ -43,9 +43,12 @@ use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
 
+use super::STATE_DIR;
+use super::choose::mode_of;
 use super::pending::REMEMBER_US;
-use super::refresh::internal;
-use super::store::{MvState, SourceMark};
+use super::refresh::{internal, quoted};
+use super::store::{MvEntry, MvState, PlanError, SourceMark};
+use super::upkeep::planning_failed;
 use crate::dataframe::Analysis;
 use crate::session::Session;
 
@@ -53,24 +56,20 @@ mod view;
 
 pub(super) use view::View;
 
-/// The folder of a view's table that holds its checkpoints, one folder for each. Its name starts with `_`, so
-/// neither a reader nor `VACUUM` of the table takes the files for the table's.
-const STATE_DIR: &str = "_krishiv_state";
-
 /// A source table as this refresh reads it.
-struct Source {
+pub(super) struct Source {
     /// Its name in the entry's source versions.
-    root: String,
+    pub(super) root: String,
     table_id: String,
-    version: i64,
-    changes: Arc<dyn ChangeSource>,
+    pub(super) version: i64,
+    pub(super) changes: Arc<dyn ChangeSource>,
 }
 
 /// A view that this build can keep up to date from its sources' changes.
 pub(super) struct Maintained {
     plan: PhysicalPlan,
     /// One for each change scan of `plan`, left to right.
-    sources: Vec<Source>,
+    pub(super) sources: Vec<Source>,
     /// The output columns that identify a row of the view.
     key: Option<Vec<usize>>,
 }
@@ -163,6 +162,19 @@ pub(super) fn delete_old_roots(location: &str, state: &MvState, now_us: i64) {
     }
 }
 
+/// The root of the table `table_id` at `version` in the sources' versions by root. Two roots at one id and
+/// version are copies of a table, which nothing here tells apart: `None`.
+pub(super) fn root_at<'v>(
+    versions: &'v BTreeMap<String, String>,
+    table_id: &str,
+    version: &str,
+) -> Option<&'v str> {
+    let at = format!("{table_id}@{version}");
+    let mut roots = versions.iter().filter(|(_, v)| **v == at);
+    let (root, _) = roots.next()?;
+    roots.next().is_none().then_some(root.as_str())
+}
+
 /// Why the saved state cannot go on from what it has read, if it cannot: a source is another table now, or was
 /// taken back to an older version.
 pub(super) fn lost_source(state: &MvState, maintained: &Maintained) -> Option<RefreshReason> {
@@ -190,33 +202,60 @@ pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
 }
 
 impl Session {
-    /// The view's delta plan and its sources, or `None` when this build cannot run it: then it is recomputed.
-    /// `versions` are the sources' versions by root (`Inputs::source_versions`).
+    /// The physical plan of `delta`, which the view's incremental refresh runs. The files of the view's query
+    /// must be open.
     ///
     /// # Errors
-    /// A source that cannot be opened.
-    pub(super) async fn maintained(
+    /// A plan that cannot be built.
+    pub(super) fn delta_plan(
         &self,
         analysis: &Analysis,
         delta: &IncrementalPlan,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        let env = &analysis.env;
+        plan_incremental(delta.delta(), &self.incremental_context(env))
+    }
+
+    /// [`Self::delta_plan`] for a refresh of `entry`. `None` when it cannot be built and the view is recomputed for
+    /// that: `reasons` then say so, and `plan_error` why.
+    ///
+    /// # Errors
+    /// Those of [`planning_failed`].
+    pub(super) fn delta_plan_or_reason(
+        &self,
+        analysis: &Analysis,
+        delta: &IncrementalPlan,
+        entry: &MvEntry,
+        reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
+    ) -> Result<Option<PhysicalPlan>, KrishivError> {
+        let error = match self.delta_plan(analysis, delta) {
+            Ok(plan) => return Ok(Some(plan)),
+            Err(e) => e,
+        };
+        let recorded = PlanError::of(&error);
+        let failed = planning_failed(mode_of(&entry.definition), &quoted(&entry.name), error)?;
+        *plan_error = Some(recorded);
+        *reasons = RefreshReasons::new(reasons.as_slice().iter().cloned().chain([failed]));
+        Ok(None)
+    }
+
+    /// `plan`, the delta plan of `delta`, with its sources, or `None` when a refresh cannot follow one of them: then
+    /// the view is recomputed. `versions` are the sources' versions by root (`Inputs::source_versions`).
+    ///
+    /// # Errors
+    /// A source that cannot be opened.
+    pub(super) fn maintained(
+        analysis: &Analysis,
+        delta: &IncrementalPlan,
+        plan: PhysicalPlan,
         versions: &BTreeMap<String, String>,
     ) -> Result<Option<Maintained>, KrishivError> {
         let env = &analysis.env;
-        (env.catalog)
-            .open_files_unsampled(analysis.analyzed.plan.root())
-            .await?;
-        let cx = self.incremental_context(env);
-        let planned = plan_incremental(delta.delta(), &cx).and_then(|plan| {
-            source_names(&plan)?;
-            Ok(plan)
-        });
-        let plan = match planned {
-            Ok(plan) => plan,
-            Err(e) => {
-                tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
-                return Ok(None);
-            }
-        };
+        if let Err(e) = source_names(&plan) {
+            tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
+            return Ok(None);
+        }
         let mut scans = Vec::new();
         change_scans(plan.root(), &mut scans);
         let mut sources = Vec::with_capacity(scans.len());
@@ -231,17 +270,14 @@ impl Session {
             else {
                 return Ok(None);
             };
-            let at = format!("{table_id}@{version}");
-            let mut roots = versions.iter().filter(|(_, v)| **v == at);
-            // Two roots at one id and version are copies of a table, which nothing here tells apart.
-            let (Some((root, _)), None) = (roots.next(), roots.next()) else {
+            let Some(root) = root_at(versions, &table_id, &version) else {
                 return Ok(None);
             };
             let Ok(version) = version.parse() else {
                 return Ok(None);
             };
             sources.push(Source {
-                root: root.clone(),
+                root: root.to_owned(),
                 table_id,
                 version,
                 changes,
@@ -298,7 +334,12 @@ impl Session {
 
         let config = state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
-        let query_state = QueryState::choose(Some(&location), true, &config)?;
+        let query_state = QueryState::choose(
+            Some(&location),
+            true,
+            &config,
+            &self.state.runtime.state_cache,
+        )?;
         let now_ms = crate::system::now_ms();
         let mut start = start_config(&config, now_ms);
         start.state_backends = query_state.names();
@@ -391,15 +432,44 @@ impl Session {
         })
     }
 
-    /// Whether the folder of a view's saved state is gone, or the checkpoints in it.
+    /// Whether the checkpoint in `folder` names state files that are gone, and no damaged ones: only then may the view
+    /// be recomputed without hiding a fault.
+    ///
+    /// # Errors
+    /// The checkpoint cannot be read.
+    pub(super) async fn state_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+        let folder = Path::new(folder);
+        let config = self.state.conf.snapshot();
+        let location = CheckpointLocation::Directory(folder.to_path_buf());
+        let state = QueryState::choose(
+            Some(&location),
+            true,
+            &config,
+            &self.state.runtime.state_cache,
+        )?;
+        let depth = start_config(&config, 0).verify_state;
+        let lost = lost_operators(&checkpoint_root(folder)?, &state, depth).await?;
+        if !lost.is_empty() {
+            let operators: Vec<u32> = lost.iter().map(|id| id.0).collect();
+            tracing::warn!(target: "krishiv::mv", ?operators, folder = %folder.display(),
+                "files of a materialized view's saved state are gone");
+        }
+        Ok(!lost.is_empty())
+    }
+
+    /// Whether the folder of a view's saved state is gone, or its checkpoint of `epoch` and every later one.
     ///
     /// # Errors
     /// The folder cannot be read.
-    pub(super) async fn checkpoint_is_gone(&self, folder: &str) -> Result<bool, KrishivError> {
+    pub(super) async fn checkpoint_is_gone(
+        &self,
+        folder: &str,
+        epoch: u64,
+    ) -> Result<bool, KrishivError> {
         let folder = Path::new(folder);
         let exists = (folder.try_exists())
             .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
-        Ok(!exists || !has_checkpoint(&checkpoint_root(folder)?).await?)
+        Ok(!exists || !has_checkpoint_of(&checkpoint_root(folder)?, epoch).await?)
     }
 
     fn incremental_context(&self, env: &crate::session::QueryEnv) -> PlanningContext {
@@ -587,4 +657,4 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

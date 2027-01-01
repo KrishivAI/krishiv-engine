@@ -12,13 +12,15 @@ use krishiv_exec::rows::norm_key::MAX_STATE_KEY_BYTES;
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::parse_data_type;
 use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
-use super::lower::inc_aggregate_spec;
+use super::lower::{inc_aggregate_spec, inc_aggregate_state_names};
 use super::*;
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<i64>, i64);
@@ -77,7 +79,7 @@ fn count() -> AggregateExpr {
     AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "count")
 }
 
-/// `sum(v), avg(dec), count(v), count(*), count(v) FILTER (WHERE big)`.
+/// `sum(v), avg(dec), count(v), count(*), count(v) FILTER (WHERE big), sum(half), avg(half)`.
 fn every_aggregate() -> Vec<AggregateExpr> {
     let mut filtered = count();
     filtered.mask = Some(3);
@@ -87,6 +89,8 @@ fn every_aggregate() -> Vec<AggregateExpr> {
         count(),
         AggregateExpr::count_star("c"),
         filtered,
+        AggregateExpr::new(AggregateFunction::Sum, 2, ArrowType::Float64, "halves"),
+        AggregateExpr::new(AggregateFunction::Avg, 2, ArrowType::Float64, "half"),
     ]
 }
 
@@ -96,6 +100,12 @@ fn spec(
     keyed: bool,
     aggregates: Vec<AggregateExpr>,
 ) -> StreamIncAggregateSpec {
+    let key_types = if keyed {
+        vec![DataType::String]
+    } else {
+        Vec::new()
+    };
+    let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types).expect("the names");
     StreamIncAggregateSpec {
         operator: StateOperatorId(6),
         aggregate: AggregateSpec {
@@ -110,14 +120,11 @@ fn spec(
             unsorted_map_keys_from: usize::MAX,
             udafs: None,
         },
-        key_types: if keyed {
-            vec![DataType::String]
-        } else {
-            Vec::new()
-        },
+        key_types,
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names),
+        restore: None,
     }
 }
 
@@ -184,7 +191,11 @@ impl Run {
         Self {
             epoch: self.epoch,
             sink: self.sink,
-            ..Self::new(StreamIncAggregateSpec { restore, ..spec }).await
+            ..Self::new(StreamIncAggregateSpec {
+                restore: RestoreFrom::for_tests(&restore),
+                ..spec
+            })
+            .await
         }
     }
 
@@ -248,8 +259,7 @@ impl Run {
             .epoch(batches, BarrierKind::Checkpoint)
             .await
             .expect("a checkpoint");
-        let tables = if self.op.encoder.collated() { 2 } else { 1 };
-        assert_eq!(snapshots.len(), tables, "the groups, and a collated key's");
+        assert_eq!(snapshots.len(), 1, "one state instance");
         snapshots
     }
 
@@ -286,6 +296,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("1"),
         Some("1"),
         Some("0"),
+        Some("2.0"),
+        Some("2.0"),
     ];
     let a = [
         A,
@@ -294,6 +306,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("3"),
         Some("4"),
         Some("1"),
+        Some("13.0"),
+        Some("4.333333333333333"),
     ];
     assert_eq!(run.sink, sink(&[&a, &b]));
     let emitted = run.step(&[&[(A, Some(1), -1)], &[(A, Some(20), -1)]]).await;
@@ -308,6 +322,8 @@ async fn a_retracted_row_is_subtracted() {
         Some("1"),
         Some("2"),
         Some("0"),
+        Some("2.5"),
+        Some("2.5"),
     ];
     assert_eq!(run.sink, sink(&[&a, &b]));
 }
@@ -348,7 +364,7 @@ async fn an_emptied_group_is_retracted_and_may_come_back() {
 async fn a_global_aggregate_always_has_one_row() {
     let backend = Arc::new(MemoryBackend::default());
     let all = || spec(&backend, false, every_aggregate());
-    let empty = sink(&[&[None, None, Some("0"), Some("0"), Some("0")]]);
+    let empty = sink(&[&[None, None, Some("0"), Some("0"), Some("0"), None, None]]);
     let mut run = Run::new(all()).await;
     assert_eq!(run.step(&[]).await, 1);
     assert_eq!(run.sink, empty, "before any input");
@@ -356,7 +372,15 @@ async fn a_global_aggregate_always_has_one_row() {
     run.step(&[&[(A, Some(12), 1), (B, Some(2), 1)]]).await;
     assert_eq!(
         run.sink,
-        sink(&[&[Some("14"), Some("3.50000"), Some("2"), Some("2"), Some("1")]])
+        sink(&[&[
+            Some("14"),
+            Some("3.50000"),
+            Some("2"),
+            Some("2"),
+            Some("1"),
+            Some("7.0"),
+            Some("3.5")
+        ]])
     );
     let snapshots = run
         .checkpoint(&[&[(A, Some(12), -1), (B, Some(2), -1)]])
@@ -385,6 +409,52 @@ async fn a_sum_that_an_order_of_the_rows_would_overflow_is_counted() {
     run.epoch(&[&[(A, Some(-1), -1)]], BarrierKind::EpochOnly)
         .await
         .expect_err("the total is beyond a bigint");
+}
+
+/// The mean of integers is their exact sum over the count, also after a restore. Past 2^53 Spark's own answer depends on
+/// the order of the rows, so the group is counted until the rows that took it there are gone.
+#[tokio::test]
+async fn the_mean_of_integers_is_exact_and_counted_past_2_53() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mean = AggregateExpr::new(AggregateFunction::Avg, 1, ArrowType::Int64, "mean");
+    let spec = spec(&backend, true, vec![mean]);
+    let mut run = Run::new(spec.clone()).await;
+    let guarded = |run: &mut Run| run.op.range_guard_groups(&mut run.local).expect("the task");
+    let snapshots = run
+        .checkpoint(&[&[
+            (A, Some(1), 1),
+            (A, Some(20), 1),
+            (A, Some(5), 1),
+            (B, None, 1),
+        ]])
+        .await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[A, Some("8.666666666666666")], &[B, None]])
+    );
+    let mut run = run.restart(spec, snapshots).await;
+    run.step(&[&[(A, Some(20), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("3.0")], &[B, None]]));
+    assert_eq!(guarded(&mut run), 0);
+    let big = 1_i64 << 53;
+    run.step(&[&[(A, Some(big), 1)]]).await;
+    assert_eq!(guarded(&mut run), 1);
+    run.step(&[&[(A, Some(big), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("3.0")], &[B, None]]));
+}
+
+/// Spark converts each integer to `double` before it adds it, so 2^53 + 1 and -2^53 have the mean 0.
+#[tokio::test]
+async fn the_mean_of_integers_adds_doubles() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mean = AggregateExpr::new(AggregateFunction::Avg, 1, ArrowType::Int64, "mean");
+    let mut run = Run::new(spec(&backend, true, vec![mean])).await;
+    let big = 1_i64 << 53;
+    run.step(&[&[(A, Some(big + 1), 1), (A, Some(-big), 1), (A, Some(3), 1)]])
+        .await;
+    assert_eq!(run.sink, sink(&[&[A, Some("1.0")]]));
+    run.step(&[&[(A, Some(3), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("0.0")]]));
 }
 
 /// Without ANSI the sum wraps, and is right again once the rows that took it out of range are gone.
@@ -416,8 +486,12 @@ async fn an_aggregate_without_arguments_counts_rows() {
 #[tokio::test]
 async fn equal_keys_that_are_not_identical_are_one_group() {
     let backend = Arc::new(MemoryBackend::default());
+    let lcase = vec![parse_data_type("string collate utf8_lcase").expect("a type")];
+    let names = StreamIncAggregate::state_names(StateOperatorId(6), &lcase).expect("the names");
+    assert_eq!(names.len(), 2, "the groups, and the keys sent");
     let collated = || StreamIncAggregateSpec {
-        key_types: vec![parse_data_type("string collate utf8_lcase").expect("a type")],
+        key_types: lcase.clone(),
+        layout: test_layout(&names),
         ..spec(&backend, true, vec![sum()])
     };
     let mut run = Run::new(collated()).await;
@@ -624,11 +698,7 @@ fn a_spec_that_does_not_fit_together_is_refused() {
         "a filter that is not there",
     );
     let half = |function| AggregateExpr::new(function, 2, ArrowType::Float64, "half");
-    for function in [
-        AggregateFunction::Min,
-        AggregateFunction::Max,
-        AggregateFunction::Sum,
-    ] {
+    for function in [AggregateFunction::Min, AggregateFunction::Max] {
         refused(
             &|s| s.aggregate.aggregates = vec![half(function.clone())],
             "an aggregate that cannot take a row out",
@@ -663,13 +733,15 @@ fn lower(plan: &StreamAggregatePlan) -> Result<StreamIncAggregateSpec> {
         ansi: true,
         ..StreamAggregateEval::default()
     };
+    let layout = test_layout(&inc_aggregate_state_names(plan, &schema())?);
     inc_aggregate_spec(
         plan,
         schema(),
         LateRetraction::WarnDrop,
         eval,
         Arc::new(MemoryBackend::default()),
-        Vec::new(),
+        layout,
+        None,
     )
 }
 
@@ -680,7 +752,7 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
     assert_eq!(spec.key_types, [DataType::Long, DataType::String]);
     assert_eq!(spec.aggregate.group_by, [1, 0]);
     assert_eq!(spec.late, LateRetraction::WarnDrop);
-    assert!(spec.aggregate.ansi && spec.restore.is_empty());
+    assert!(spec.aggregate.ansi && spec.restore.is_none());
     StreamIncAggregate::new(spec).expect("an operator");
 }
 
@@ -727,6 +799,11 @@ fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
             Some(present.to_string()),
             Some(rows.len().to_string()),
             Some(values.iter().filter(|&&v| v > 10).count().to_string()),
+            (present > 0).then(|| format!("{:?}", half(sum))),
+            (present > 0).then(|| {
+                let count = f64::from(i32::try_from(present).expect("a small count"));
+                format!("{:?}", half(sum) / count)
+            }),
         ]);
         (row, 1)
     };

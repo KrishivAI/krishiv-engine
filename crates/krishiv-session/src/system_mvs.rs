@@ -156,6 +156,7 @@ mod data {
     use krishiv_plan::ivm::reason::RefreshReason;
 
     use super::{RefreshRow, Sources, ViewRow};
+    use crate::mv::choose::next_is_full;
     use crate::mv::store::{MvEntry, MvOwner, RefreshOutcome, RefreshRecord};
 
     /// The views the caller may see: its own, all with MANAGE, none inside a definer's statement.
@@ -193,8 +194,16 @@ mod data {
         }
     }
 
-    /// Every refresh recomputes the query today.
-    const FULL: &str = "full";
+    /// `full` or `incremental`.
+    fn kind_text(full: bool) -> String {
+        if full { "full" } else { "incremental" }.to_owned()
+    }
+
+    /// Whether a refresh recomputed the view. A recompute always has its reasons in the history; a refresh
+    /// that found nothing new recomputed nothing.
+    fn recomputed(record: &RefreshRecord) -> bool {
+        record.outcome != RefreshOutcome::Skipped && !record.reasons.is_empty()
+    }
 
     fn failure(outcome: &RefreshOutcome) -> Option<String> {
         match outcome {
@@ -231,9 +240,9 @@ mod data {
                 ViewRow {
                     name: crate::pipelines::quoted(&entry.name),
                     state: state.to_owned(),
-                    refresh_mode: FULL.to_owned(),
+                    refresh_mode: kind_text(next_is_full(&entry)),
                     last_refresh_at: last.and_then(end_us),
-                    last_refresh_kind: last.map(|_| FULL.to_owned()),
+                    last_refresh_kind: last.map(|r| kind_text(recomputed(r))),
                     last_refresh_reason: reason.cloned(),
                     last_refresh_reason_text: reason.map(|id| reason_text(id)),
                     sources: entry.state.source_versions.keys().cloned().collect(),
@@ -258,7 +267,7 @@ mod data {
                     refresh_id: format!("{}-{}", entry.id, record.started_us),
                     started_at: record.started_us,
                     finished_at: end_us(record),
-                    kind: FULL.to_owned(),
+                    kind: kind_text(recomputed(record)),
                     reason_text: reason_text(&reason),
                     reason,
                     duration_ms: i64::try_from(record.duration_us / 1000).ok(),

@@ -1695,6 +1695,11 @@ Krishiv raises.
 | [`DELTA_ALTER_TABLE_CLUSTER_BY_ON_PARTITIONED_TABLE_NOT_ALLOWED`](delta.md#delta_alter_table_cluster_by_on_partitioned_table_not_allowed) | `42000` |
 | [`DELTA_CANNOT_MODIFY_APPEND_ONLY`](delta.md#delta_cannot_modify_append_only) | `42809` |
 | [`DELTA_CANNOT_VACUUM_LITE`](delta.md#delta_cannot_vacuum_lite) | `55000` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA`](delta.md#delta_cannot_write_empty_schema) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_ALL_VOID_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_all_void_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.STRUCT_NO_FIELDS`](delta.md#delta_cannot_write_empty_schemastruct_no_fields) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_ALL_VOID_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_all_void_columns) | `428GU` |
+| [`DELTA_CANNOT_WRITE_EMPTY_SCHEMA.TABLE_NO_COLUMNS`](delta.md#delta_cannot_write_empty_schematable_no_columns) | `428GU` |
 | [`DELTA_CANNOT_WRITE_INTO_VIEW`](delta.md#delta_cannot_write_into_view) | `0A000` |
 | [`DELTA_CAST_OVERFLOW_IN_TABLE_WRITE`](delta.md#delta_cast_overflow_in_table_write) | `22003` |
 | [`DELTA_CDC_READ_NULL_RANGE_BOUNDARY`](delta.md#delta_cdc_read_null_range_boundary) | `22004` |
@@ -1810,6 +1815,9 @@ Krishiv raises.
 | [`KRISHIV_ADMIN_UNAUTHENTICATED`](krishiv.md#krishiv_admin_unauthenticated) | `28000` |
 | [`KRISHIV_ADMIN_UNAVAILABLE`](krishiv.md#krishiv_admin_unavailable) | `08004` |
 | [`KRISHIV_ARTIFACT_LIMIT`](krishiv.md#krishiv_artifact_limit) | `53400` |
+| [`KRISHIV_ASSISTANT_FAILED`](krishiv.md#krishiv_assistant_failed) | `58000` |
+| [`KRISHIV_ASSISTANT_SESSION_STORE`](krishiv.md#krishiv_assistant_session_store) | `58030` |
+| [`KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED`](krishiv.md#krishiv_assistant_table_not_allowed) | `42501` |
 | [`KRISHIV_AUTH_IMPERSONATION_DENIED`](krishiv.md#krishiv_auth_impersonation_denied) | `42501` |
 | [`KRISHIV_BAD_RECORDS_LIMIT`](krishiv.md#krishiv_bad_records_limit) | `54000` |
 | [`KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`](krishiv.md#krishiv_catalog_delegation_unavailable) | `42501` |
@@ -1848,6 +1856,7 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED`](krishiv.md#krishiv_flight_sql_schema_changed) | `55000` |
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`](krishiv.md#krishiv_flight_sql_schema_tables_limit) | `54000` |
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
+| [`KRISHIV_FLUSS_CLIENT_ERROR`](krishiv.md#krishiv_fluss_client_error) | `08000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_alter_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_alter_commit_state_unknown) | `40003` |
@@ -1872,8 +1881,19 @@ Krishiv raises.
 | [`KRISHIV_ICEBERG_REFS_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_refs_commit_state_unknown) | `40003` |
 | [`KRISHIV_IDEMPOTENCY_KEY_REUSED`](krishiv.md#krishiv_idempotency_key_reused) | `22023` |
 | [`KRISHIV_IMPERSONATION_DATA_ONLY`](krishiv.md#krishiv_impersonation_data_only) | `42501` |
+| [`KRISHIV_INGEST_CONNECTION_LOST`](krishiv.md#krishiv_ingest_connection_lost) | `08006` |
+| [`KRISHIV_INGEST_FENCED`](krishiv.md#krishiv_ingest_fenced) | `55000` |
 | [`KRISHIV_INGEST_HISTORY_GAP`](krishiv.md#krishiv_ingest_history_gap) | `55000` |
+| [`KRISHIV_INGEST_IDLE`](krishiv.md#krishiv_ingest_idle) | `HY008` |
+| [`KRISHIV_INGEST_INVALID_MESSAGE`](krishiv.md#krishiv_ingest_invalid_message) | `22023` |
+| [`KRISHIV_INGEST_LIMIT`](krishiv.md#krishiv_ingest_limit) | `53400` |
+| [`KRISHIV_INGEST_MARK_EXPIRES`](krishiv.md#krishiv_ingest_mark_expires) | `0A000` |
+| [`KRISHIV_INGEST_MARK_LOST`](krishiv.md#krishiv_ingest_mark_lost) | `55000` |
+| [`KRISHIV_INGEST_OFFSET`](krishiv.md#krishiv_ingest_offset) | `22023` |
+| [`KRISHIV_INGEST_STREAM_ID`](krishiv.md#krishiv_ingest_stream_id) | `22023` |
+| [`KRISHIV_INGEST_TABLE_CHANGED`](krishiv.md#krishiv_ingest_table_changed) | `55000` |
 | [`KRISHIV_INGEST_TARGET_NOT_EMPTY`](krishiv.md#krishiv_ingest_target_not_empty) | `55000` |
+| [`KRISHIV_INGEST_UNSUPPORTED_TABLE`](krishiv.md#krishiv_ingest_unsupported_table) | `0A000` |
 | [`KRISHIV_INSUFFICIENT_PERMISSIONS`](krishiv.md#krishiv_insufficient_permissions) | `42501` |
 | [`KRISHIV_INVALID_ARROW_DATA`](krishiv.md#krishiv_invalid_arrow_data) | `22000` |
 | [`KRISHIV_INVALID_ARTIFACT_TRANSFER`](krishiv.md#krishiv_invalid_artifact_transfer) | `22023` |
@@ -2015,6 +2035,7 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
 | [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
+| [`KRISHIV_STATE_SLOTS_EXHAUSTED`](krishiv.md#krishiv_state_slots_exhausted) | `54000` |
 | [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |
 | [`KRISHIV_STATE_TTL_CLOCK_CHANGED`](krishiv.md#krishiv_state_ttl_clock_changed) | `22023` |
 | [`KRISHIV_STATE_TTL_COMPLETE_MODE`](krishiv.md#krishiv_state_ttl_complete_mode) | `0A000` |

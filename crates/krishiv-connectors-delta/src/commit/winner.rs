@@ -38,6 +38,36 @@ pub struct FileAction {
     pub data_change: bool,
 }
 
+/// The rows of an add or remove action's file, as far as the log says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FileRows {
+    /// The rows in the file (`numRecords` of its statistics), deleted ones included.
+    pub(crate) records: Option<u64>,
+    /// The rows its deletion vector removes.
+    pub(crate) deleted: u64,
+}
+
+impl FileRows {
+    fn of(body: &Value) -> Self {
+        let records = body
+            .get("stats")
+            .and_then(Value::as_str)
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| s.get("numRecords").and_then(Value::as_u64));
+        let deleted = body
+            .get("deletionVector")
+            .and_then(|d| d.get("cardinality"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Self { records, deleted }
+    }
+
+    /// The rows a reader sees.
+    pub(crate) fn live(self) -> Option<u64> {
+        Some(self.records?.saturating_sub(self.deleted))
+    }
+}
+
 /// A protocol action.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProtocolAction {
@@ -73,6 +103,10 @@ pub struct WinningCommit {
     pub adds: Vec<FileAction>,
     /// Its remove actions.
     pub removes: Vec<FileAction>,
+    /// The rows of each file of `adds`.
+    pub(crate) add_rows: Vec<FileRows>,
+    /// The rows of each file of `removes`.
+    pub(crate) remove_rows: Vec<FileRows>,
     /// Its protocol action.
     pub protocol: Option<ProtocolAction>,
     /// Whether it has a `metaData` action.
@@ -270,11 +304,24 @@ pub(crate) fn exists(
     version: u64,
     table: &str,
 ) -> Result<bool, KrishivError> {
+    Ok(modified_ms(engine, version, table)?.is_some())
+}
+
+/// The modification time of `version`'s commit file in milliseconds since the epoch, or `None`
+/// when it has no commit file (one HEAD). Runs on the log pool.
+///
+/// # Errors
+/// A store failure.
+pub(crate) fn modified_ms(
+    engine: &DeltaEngine,
+    version: u64,
+    table: &str,
+) -> Result<Option<i64>, KrishivError> {
     use delta_kernel::StorageHandler as _;
     let url = commit_url(engine.table_root(), version)?;
     match engine.storage().head(&url) {
-        Ok(_) => Ok(true),
-        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => Ok(false),
+        Ok(file) => Ok(Some(file.last_modified)),
+        Err(e) if matches!(e.without_backtrace(), KernelError::FileNotFound(_)) => Ok(None),
         Err(e) => Err(from_kernel(&e, table)),
     }
 }
@@ -352,7 +399,7 @@ pub(crate) fn files_of(
 }
 
 /// The URL and bytes of the commit file of `version`; none when there is no such file.
-fn read_bytes(
+pub(super) fn read_bytes(
     engine: &DeltaEngine,
     version: u64,
     table: &str,
@@ -408,10 +455,12 @@ pub fn parse(
                 "add" => {
                     commit.data_change |= changes_data(&body);
                     commit.adds.push(file_action(&body, source)?);
+                    commit.add_rows.push(FileRows::of(&body));
                 }
                 "remove" => {
                     commit.data_change |= changes_data(&body);
                     commit.removes.push(file_action(&body, source)?);
+                    commit.remove_rows.push(FileRows::of(&body));
                 }
                 "cdc" => commit.data_change = true,
                 "protocol" => {

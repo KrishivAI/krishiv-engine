@@ -19,8 +19,8 @@ workspace = true
 default = []
 # Durable state for checkpointed stateful queries (ADR 0019).
 slatedb = ["krishiv-state/slatedb"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -75,4 +75,5 @@ async-trait.workspace = true
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }
 futures = { workspace = true, features = ["executor"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

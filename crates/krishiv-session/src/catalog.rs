@@ -74,6 +74,8 @@ mod view_checks;
 pub(crate) use self::view_checks::{check_view_cycle, session_view_name};
 
 use self::file_tables::{FileScanOf, reference_key};
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+pub(crate) use self::scans::collect_scans;
 pub(crate) use self::scans::reads_source;
 pub(crate) use self::scans::reads_stored_table;
 pub(crate) use self::scans::scan_sources;
@@ -117,6 +119,19 @@ pub(crate) fn taken_global_name(name: &str, case_sensitive: bool) -> String {
     }
 }
 
+/// Whose code a scan of a [`TempTable::Provider`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceCode {
+    /// The engine's own: a script's result, a memory sink's rows.
+    Engine,
+    /// The program's that embeds the engine ([`crate::Session::register_batch_source`]), like a function in its
+    /// registry: reading it needs no right.
+    Embedder,
+    /// A client's (a Python data source, [`crate::Session::put_source_provider`]): each read needs the right to
+    /// run client code.
+    Client,
+}
+
 /// A temporary table or view.
 #[derive(Debug)]
 pub(crate) enum TempTable {
@@ -130,9 +145,9 @@ pub(crate) enum TempTable {
     Provider {
         columns: Vec<TableColumn>,
         table: Arc<dyn TableProvider>,
-        /// A scan runs code a user registered (a Python data source): refused in a session that
-        /// runs built-in functions only.
-        user_code: bool,
+        /// Whose code a scan runs: any but the engine's is refused in a session that runs built-in
+        /// functions only.
+        code: SourceCode,
     },
     /// A read by path, with the columns inferred when the view was created.
     Files {
@@ -616,21 +631,40 @@ impl QueryCatalog {
             .any(|t| matches!(&**t, TempTable::Files { .. }))
     }
 
-    /// Whether this query loaded a table whose scan runs code a user registered.
-    pub(crate) fn loaded_user_code(&self) -> bool {
+    /// The reads by path of the temporary views this query loaded: a plan names such a view as a
+    /// table, not the files it reads.
+    pub(crate) fn loaded_view_files(&self) -> Vec<ReadSource> {
         self.loaded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|t| {
-                matches!(
-                    &**t,
-                    TempTable::Provider {
-                        user_code: true,
-                        ..
-                    }
-                )
+            .filter_map(|t| match &**t {
+                TempTable::Files {
+                    source,
+                    permanent: false,
+                    ..
+                } => Some(source.clone()),
+                _ => None,
             })
+            .collect()
+    }
+
+    /// Whether this query loaded a table whose scan runs code that is not the engine's.
+    pub(crate) fn loaded_user_code(&self) -> bool {
+        self.loaded_code(|code| code != SourceCode::Engine)
+    }
+
+    /// Whether this query loaded a table whose scan runs a client's code.
+    pub(crate) fn loaded_client_code(&self) -> bool {
+        self.loaded_code(|code| code == SourceCode::Client)
+    }
+
+    fn loaded_code(&self, which: impl Fn(SourceCode) -> bool) -> bool {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|t| matches!(&**t, TempTable::Provider { code, .. } if which(*code)))
     }
 
     /// Whether a physical plan decided a scan against this catalog. Each
@@ -1748,6 +1782,8 @@ pub(crate) struct Expansion {
     pub(crate) stored_reads: Vec<crate::view_schema::StoredRead>,
     /// The views inlined, for the lineage side table (`AnalyzedPlan::views`, located once analyzed).
     pub(crate) views: Vec<krishiv_plan::analyzer::views::ViewExpansion>,
+    /// The metric views inlined, which have no entry in [`Self::views`] (for `AnalyzedPlan::view_reads`).
+    pub(crate) metrics: Vec<krishiv_plan::analyzer::views::MetricSource>,
     /// The `SQL SECURITY DEFINER` views inlined, outer views first.
     pub(crate) definers: Vec<DefinerRead>,
     /// What the temporary views inlined kept ([`TempTable::View::keeps`]), from the entries expanded.

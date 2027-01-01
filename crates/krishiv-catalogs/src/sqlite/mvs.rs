@@ -87,6 +87,17 @@ impl MvStore for SqliteCatalog {
             let name = key(&entry.name)?;
             let bytes = entry.encode()?;
             let next = next_revision(c)?;
+            let id: Option<String> = c
+                .query_row(
+                    "SELECT id FROM mv_entries WHERE name = ?1 AND revision = ?2",
+                    params![name, old],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if id.is_some_and(|id| id != entry.id) {
+                c.execute("DELETE FROM mv_history WHERE name = ?1", [&name])?;
+                c.execute("DELETE FROM mv_checks WHERE name = ?1", [&name])?;
+            }
             let changed = c.execute(
                 "UPDATE mv_entries SET id = ?1, revision = ?2, entry = ?3 WHERE name = ?4 AND revision = ?5",
                 params![entry.id, next, bytes, name, old],

@@ -417,7 +417,7 @@ fn a_refresh_and_explain_give_the_same_reasons_of_a_query() {
             .into_iter()
             .collect();
         let reasons = block_on(async {
-            let analysis = session.mv_frame(&query).await?.analysis().await?;
+            let analysis = session.mv_frame(&query, None).await?.analysis().await?;
             session.plan_reasons(&analysis, &key)
         })
         .unwrap();
@@ -469,6 +469,7 @@ fn a_recompute_gives_up_the_saved_state_and_marks_its_sources() {
             location: "file:///state".to_owned(),
             query_id: OLD.to_owned(),
             epoch: 0,
+            source_rows: std::collections::BTreeMap::new(),
         });
     });
     edit_definition(&session, |d| d.incremental = "NEVER".to_owned());

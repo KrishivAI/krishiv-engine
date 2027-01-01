@@ -45,7 +45,10 @@ REFRESH MATERIALIZED VIEW daily_sales;
   (`delta.enableChangeDataFeed`). Without it such a change recomputes the view, or fails with `INCREMENTAL ALWAYS`.
 - The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
   column mask.
+- The same holds at each refresh: if a temporary view has taken the name of a table the query reads, the refresh fails.
 - Rows are not checked to be unique on the `PRIMARY KEY`.
+- A materialized view cannot be renamed. `DROP TABLE` on it, or `DROP SCHEMA .. CASCADE` on its schema, also deletes
+  its definition and refresh history.
 - Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
 
 `CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
@@ -84,12 +87,12 @@ Krishiv version is refused.
   table, so keep one side small.
 - Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
   the subquery's value changes, every row of the outer query is compared again.
-- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
-  several `DISTINCT` argument sets.
+- `count`, `count_if`, `regr_count`, and `sum`, `try_sum`, `avg` and `try_avg`, also with one or several
+  `DISTINCT` argument sets. A sum of FLOAT or DOUBLE is kept exactly and rounded once, so its last digits can differ
+  from the query's own, which rounds at every row.
 
 Other aggregates stay incremental but recompute the groups a change touches:
 
-- a floating-point `sum` or `try_sum`, and `avg` of any type other than DECIMAL (integers included);
 - `min`, `max`, `min_by`, `max_by`, `mode`, `median` and the percentile functions;
 - the `approx_*` functions and `histogram_numeric`;
 - the `bit_*` and `bool_*` folds, `every`, `some` and `any`;
@@ -173,13 +176,30 @@ When several hold at once, the one listed first is reported first.
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
 | `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is full_refresh | full refresh | full refresh | does not arise |
+| `incremental_plan_failed` | building the plan of the incremental refresh failed | full refresh | refresh fails | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 
 <!-- end generated: reasons -->
 
+An `INCREMENTAL AUTO` view is recomputed for `cost_model_full` when the changed rows would reach a large part of it:
+by default 30 percent of the view, or 80 percent when its largest source did not change. The settings
+`krishiv.ivm.recomputeThreshold.mixedPercent` and `krishiv.ivm.recomputeThreshold.dimensionPercent` move these
+limits; at 100 the changes are always applied. When a source does not record how many rows it changed, the refresh
+applies the changes. `INCREMENTAL ALWAYS` views are never recomputed for their cost.
+
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,
 when the values must differ.
+
+## Views and `VACUUM`
+
+A refresh reads what changed in a source table since the view's last refresh, so it needs the files of those versions.
+`VACUUM` of a source table keeps them, also with `RETAIN 0 HOURS`, and deletes them in the first run after the view is
+refreshed. A view that is never refreshed therefore keeps its sources' old files: refresh it or drop it.
+
+`VACUUM` fails before it deletes anything when it cannot read the views. It sees only the views the session loads: a
+`VACUUM` from another engine, or from a session without the view's catalog, does not keep these files. The next
+refresh then has the reason `expired_source_snapshot`: a full refresh under `AUTO`, an error under `ALWAYS`.
 
 ## Checking a view for drift
 

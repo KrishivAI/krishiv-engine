@@ -14,6 +14,7 @@ workspace = true
 
 ### BEGIN HAKARI SECTION
 [dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 ahash = { version = "0.8" }
 allocator-api2 = { version = "0.2" }
 anstyle = { version = "1" }
@@ -21,7 +22,8 @@ arrow-array = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7
 arrow-data = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["ffi"] }
 arrow-flight = { version = "60", default-features = false, features = ["flight-sql"] }
 arrow-ipc = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", features = ["lz4", "zstd"] }
-arrow-schema = { git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["canonical_extension_types", "ffi"] }
+arrow-schema-7670a57029d8df66 = { package = "arrow-schema", git = "https://github.com/KrishivAI/arrow-rs", rev = "db75bd43e7977ffbf8e6a610297d5c3c8116941f", default-features = false, features = ["ffi"] }
+arrow-schema-cc347c76f95bd369 = { package = "arrow-schema", version = "59", default-features = false, features = ["canonical_extension_types", "ffi"] }
 aws-lc-rs = { version = "1", features = ["prebuilt-nasm"] }
 aws-lc-sys = { version = "0.46", default-features = false, features = ["prebuilt-nasm"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
@@ -29,8 +31,11 @@ base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde"] }
 block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
 bumpalo = { version = "3", features = ["allocator-api2"] }
+bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"] }
 bytes = { version = "1", features = ["serde"] }
+cbc = { version = "0.2", features = ["alloc", "zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper", "zeroize"] }
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 clap_builder = { version = "4", default-features = false, features = ["error-context", "help", "std", "usage"] }
 concurrent-queue = { version = "2" }
@@ -56,6 +61,7 @@ futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
 futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
+getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 half = { version = "2", features = ["num-traits"] }
@@ -70,8 +76,6 @@ icu_locale_core = { version = "2", default-features = false, features = ["alloc"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data", "utf16_iter", "utf8_iter"] }
 icu_provider = { version = "2", default-features = false, features = ["alloc", "baked"] }
 indexmap = { version = "2", features = ["serde"] }
-jiff = { version = "1", features = ["tzdb-bundle-always"] }
-jiff-core = { version = "1", default-features = false, features = ["std", "tz-fat"] }
 krafka = { version = "0.41", default-features = false, features = ["rustls-aws-lc-rs", "test-broker"] }
 libc = { version = "0.2", features = ["extra_traits"] }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended", "local_dynamic_tls"] }
@@ -82,7 +86,6 @@ lz4_flex = { version = "0.14", default-features = false, features = ["frame", "s
 md-5 = { version = "0.11" }
 memchr = { version = "2" }
 mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }
-miniz_oxide = { version = "0.9", features = ["simd"] }
 moka = { version = "0.12", features = ["future", "sync"] }
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 num-bigint = { version = "0.4", features = ["serde"] }
@@ -99,7 +102,8 @@ prost-reflect = { version = "0.16", default-features = false, features = ["serde
 prost-types = { version = "0.14" }
 pulley-interpreter = { version = "48", default-features = false, features = ["disas", "interp", "std"] }
 quick-xml = { version = "0.41", features = ["overlapped-lists", "serialize"] }
-rand = { version = "0.10" }
+rand-274715c4dabd11b0 = { package = "rand", version = "0.9" }
+rand-93f6ce9d446188ac = { package = "rand", version = "0.10" }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex = { version = "1" }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf-inline", "perf-literal", "std", "unicode"] }
@@ -116,10 +120,10 @@ semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_bytes = { version = "0.11" }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 sha2-93f6ce9d446188ac = { package = "sha2", version = "0.10" }
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11" }
-simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+simd-adler32 = { version = "0.3" }
 simdutf8 = { version = "0.1" }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde", "union"] }
@@ -153,7 +157,6 @@ zerofrom = { version = "0.1", default-features = false, features = ["alloc", "de
 zeroize = { version = "1", features = ["derive"] }
 zerotrie = { version = "0.2", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
 zerovec = { version = "0.11", default-features = false, features = ["alloc", "derive", "yoke"] }
-zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 zstd-582f2526e08bb6a0 = { package = "zstd", version = "0.14", default-features = false, features = ["zdict_builder"] }
 zstd-594e8ee84c453af0 = { package = "zstd", version = "0.13" }
 zstd-safe-15128469a54ed75a = { package = "zstd-safe", version = "7", default-features = false, features = ["arrays", "legacy", "std", "zdict_builder"] }
@@ -179,7 +182,7 @@ rust-embed-utils = { version = "8", default-features = false, features = ["debug
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
 sha2-a6292c17cd707f01 = { package = "sha2", version = "0.11" }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
@@ -250,6 +253,7 @@ crc32fast = { version = "1" }
 errno = { version = "0.3" }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "logging", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-proxy"] }
+itertools = { version = "0.13" }
 mio = { version = "1", features = ["net", "os-ext"] }
 nix = { version = "0.31", features = ["fs", "time"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFArray", "CFBase", "CFData", "CFDictionary", "CFError", "CFNumber", "CFPlugInCOM", "CFRunLoop", "CFString", "CFURL", "CFUUID", "std"] }
@@ -263,10 +267,16 @@ zstd-safe-181b0d20215bb231 = { package = "zstd-safe", version = "8", default-fea
 zstd-sys = { version = "2", default-features = false, features = ["zstdmt"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
+bitflags = { version = "2", default-features = false, features = ["serde", "std"] }
 crc32fast = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
+itertools = { version = "0.13" }
 libc = { version = "0.2", features = ["extra_traits"] }
 object = { version = "0.39", default-features = false, features = ["read", "unaligned", "write"] }
+regex = { version = "1" }
+regex-automata = { version = "0.4", default-features = false, features = ["dfa-onepass", "dfa-search", "hybrid", "meta", "nfa", "perf-inline", "perf-literal", "std", "unicode"] }
+regex-syntax = { version = "0.8" }
+rustc-hash = { version = "2" }
 
 [target.x86_64-pc-windows-msvc.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
@@ -277,6 +287,7 @@ object = { version = "0.39", default-features = false, features = ["read", "unal
 simdutf8 = { version = "0.1", default-features = false, features = ["aarch64_neon", "public_imp"] }
 tower = { version = "0.5", default-features = false, features = ["timeout"] }
 winapi = { version = "0.3", default-features = false, features = ["cfg", "consoleapi", "evntrace", "handleapi", "impl-default", "in6addr", "inaddr", "minwinbase", "ntsecapi", "processenv", "synchapi", "winbase", "windef", "winerror", "winioctl", "winuser"] }
+windows-core = { version = "0.61" }
 windows-sys-26f2e2773eea2a46 = { package = "windows-sys", version = "0.101", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Networking_WinSock", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 zstd-582f2526e08bb6a0 = { package = "zstd", version = "0.14", features = ["zstdmt"] }
