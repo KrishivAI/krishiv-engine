@@ -367,6 +367,25 @@ impl DataStreamWriter {
             }
             .into());
         }
+        let dynamic = self.function.is_none()
+            && sink == "iceberg"
+            && option(&self.options, "dynamicTableColumn").is_some();
+        if dynamic {
+            if mode != OutputMode::Append {
+                return Err(StreamingOutputModeUnsupportedDatasource {
+                    class_name: sink,
+                    output_mode: mode.name().to_owned(),
+                }
+                .into());
+            }
+            if option(&self.options, "path").is_some() {
+                return Err(super::unsupported(
+                    "a path together with `dynamicTableColumn`, whose tables are in the catalog \
+                     that `dynamicNamespace` names"
+                        .to_owned(),
+                ));
+            }
+        }
         // These sinks take a temporary checkpoint folder.
         let temporary = match &self.function {
             Some(function) => !matches!(function, Target::Table(_)),
@@ -405,6 +424,7 @@ impl DataStreamWriter {
             (None, "memory") => Target::Memory,
             (None, "console") => Target::Console,
             (None, "noop") => Target::Noop,
+            (None, _) if dynamic => Target::DynamicTables,
             #[cfg(feature = "jdbc")]
             (None, POSTGRESQL) => Target::Postgres,
             #[cfg(not(feature = "jdbc"))]

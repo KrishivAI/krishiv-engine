@@ -1068,6 +1068,38 @@ impl Session {
         Ok((root, checked.at.display))
     }
 
+    /// The folder of `sink` in the checkpoint `root`, which [`Self::checkpoint_root`] gave with
+    /// `location`, as a place that the session's I/O reaches: its store is registered under a
+    /// private id until the returned guard is dropped.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn sink_folder(
+        &self,
+        root: &krishiv_stream::checkpoint_root::CheckpointRoot,
+        location: &str,
+        sink: &krishiv_types::stream::SinkId,
+    ) -> (
+        krishiv_exec::files::LocatedPath,
+        Arc<dyn std::any::Any + Send + Sync>,
+    ) {
+        let store = parse_object_url(location)
+            .map_or_else(|_| StoreId::new(LOCAL_STORE), |url| url.store_id);
+        let id = store.private_to(&uuid::Uuid::new_v4().to_string());
+        self.state
+            .io
+            .register_store(id.clone(), Arc::clone(root.store()));
+        let held = StoreRegistration {
+            io: Arc::clone(&self.state.io),
+            id: id.clone(),
+        };
+        let name = sink.to_string();
+        let folder = krishiv_exec::files::LocatedPath {
+            store: id,
+            path: root.root().clone().join("sinks").join(name.as_str()),
+            display: format!("{}/sinks/{name}", location.trim_end_matches('/')),
+        };
+        (folder, Arc::new(held))
+    }
+
     /// `path` in the qualified form reads and writes use (`file:/a/b`),
     /// which the access policy is asked about.
     pub(crate) fn qualify_path(&self, path: &str) -> Result<String, KrishivError> {

@@ -149,8 +149,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   catalog for the caller that started the query; refused unless `option.write = true`. `open` asks the catalog every
   time and never reads the metadata cache; a missing table is asked for as a view only when the catalog advertises
   `loadView`. `iceberg_rest/client_sink.rs` sends the creations, again only once after a 401: a lost answer, a 5xx and a
-  200 that does not validate are `CreateOutcome::Unknown`; a request that was never sent is an error. Nothing in the
-  session builds it yet. Tests: `sink_tables/tests.rs` (loopback HTTP).
+  200 that does not validate are `CreateOutcome::Unknown`; a request that was never sent is an error. Tests:
+  `sink_tables/tests.rs` (loopback HTTP).
+- `src/declared/dynamic_target.rs` (feature `streaming`) `open`: the `DynamicTarget` that `RestCatalog::open_dynamic_target` gives a
+  streaming query with `dynamicTableColumn`: the checked options and a `RestSinkTables`. Its sink reaches the tables through
+  `Allowed`, which asks the principal's rights before the catalog, on every open and creation.
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens

@@ -2,8 +2,10 @@
 //! What the streaming driver asks of its surroundings, for a query of a session: the clock, the
 //! progress reports of the query's handles and the log.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use krishiv_stream::StreamSink;
 use krishiv_stream::coordinator::run::EpochRows;
 
 use super::{SinkProgress, SourceProgress};
@@ -22,6 +24,8 @@ pub(super) struct Env {
     pub(super) launch: Launch,
     pub(super) rights: Rights,
     pub(super) reported: Reported,
+    /// Asked for its metrics at each report.
+    pub(super) sink: Arc<dyn StreamSink>,
 }
 
 /// What progress reports say about the query's source and sink.
@@ -65,6 +69,7 @@ impl Env {
             SinkProgress {
                 description: reported.sink.clone(),
                 num_output_rows: written,
+                metrics: self.sink.metrics(),
             },
         );
     }
