@@ -430,3 +430,101 @@ proptest! {
         }
     }
 }
+
+/// Stamps, sweeps and restarts over SlateDB, in an object store in memory.
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
+mod durable {
+    use std::sync::Arc;
+
+    use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+
+    use super::*;
+
+    /// A checkpoint: its snapshot and the TTL it was made with.
+    type Saved = Option<(StateSnapshot, Option<StateTtl>)>;
+
+    /// One start: writes `keys` at `now`, checkpoints at `now`, then at `later`. Returns the checkpoint, and how many
+    /// entries each of the two sweeps removed and how many are left.
+    async fn start(
+        backend: &SlateDbBackend,
+        generation: u64,
+        saved: &Saved,
+        ttl: Option<StateTtl>,
+        keys: &[&str],
+        (now, later): (i64, i64),
+    ) -> (Saved, [u64; 2], usize) {
+        let ns = StateNamespace {
+            query: QueryId(1),
+            operator: StateOperatorId(3),
+        };
+        let restore = saved.as_ref().map(|(s, _)| Restore {
+            epoch: s.epoch,
+            snapshots: std::slice::from_ref(s),
+        });
+        let slots = StateSlots::new([PLACE.slot], []);
+        let opened = backend.open(&ns, generation, GROUPS, &slots, restore).await;
+        let mut handle = opened.expect("a handle");
+        let start = TtlStart {
+            ttl,
+            previous: saved.as_ref().and_then(|(_, ttl)| *ttl),
+        };
+        let state = BufferedTtl::open(handle.as_mut(), PLACE, &GROUPS, start).await;
+        let (mut state, mut overlay) = (state.expect("a start"), Overlay::default());
+        for key in keys {
+            let keep = state.keep(now * MS, None, now * MS);
+            let mut value = state.start_value(keep, 1);
+            value.put_slice(b"1");
+            let write = state.write(entry(key), value.freeze(), keep, None);
+            state.apply(write, &mut overlay).expect("a write");
+        }
+        let mut last = saved.as_ref().map_or(0, |(s, _)| s.epoch.0);
+        let (mut removed, mut snapshot) = ([0; 2], None);
+        for (removed, at) in removed.iter_mut().zip([now, later]) {
+            let sweep = state.sweep(handle.as_mut(), &mut overlay, &GROUPS, at * MS);
+            *removed = sweep.await.expect("a sweep");
+            overlay.drain_into(handle.as_mut());
+            last += 1;
+            snapshot = Some(handle.commit_epoch(EpochId(last)).await.expect("a commit"));
+            state.committed();
+        }
+        let mut left = 0;
+        for group in key_groups(&GROUPS) {
+            let group = group.expect("a group");
+            let (from, to) = (slot_start(group, PLACE.slot), slot_end(group, PLACE.slot));
+            let scan = handle.scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
+            let found = scan.try_collect::<Vec<_>>().await.expect("a scan");
+            left += found.iter().filter(|(key, _)| !is_ttl_key(key)).count();
+        }
+        handle.close().await;
+        (snapshot.map(|s| (s, ttl)), removed, left)
+    }
+
+    #[tokio::test]
+    async fn entries_expire_over_restarts() {
+        let backend = SlateDbBackend::new(
+            StateStore::for_tests(Arc::new(InMemory::new())),
+            Path::from("q"),
+            &SlateDbOptions {
+                block_cache_bytes: 1 << 20,
+                ..SlateDbOptions::default()
+            },
+        );
+        let on = ttl(10, TtlClock::Processing);
+        let (saved, removed, left) = start(&backend, 1, &None, on, &["a", "b"], (0, 9)).await;
+        assert_eq!((removed, left), ([0, 0], 2));
+        // A longer TTL holds for new entries only.
+        let longer = ttl(50, TtlClock::Processing);
+        let (longer, removed, left) = start(&backend, 2, &saved, longer, &["c"], (9, 10)).await;
+        assert_eq!((removed, left), ([0, 2], 1));
+        // Off keeps everything, and on again finds the stamp of "c" but none on "d".
+        let (off, removed, left) = start(&backend, 3, &longer, None, &["d"], (100, 200)).await;
+        assert_eq!((removed, left), ([0, 0], 2));
+        let (_, removed, left) = start(&backend, 4, &off, on, &[], (58, 59)).await;
+        assert_eq!((removed, left), ([0, 1], 1));
+        // The first checkpoint still gives what it held.
+        let (_, removed, left) = start(&backend, 5, &saved, on, &[], (9, 10)).await;
+        assert_eq!((removed, left), ([0, 2], 0));
+    }
+}

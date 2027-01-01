@@ -430,6 +430,14 @@ pub enum Retention {
     },
     /// Bounded by a temporal filter, printed as written.
     TemporalFilter(String),
+    /// Forgotten a fixed time after the last write (`krishiv.stream.stateTtl`), so a result can differ from the batch
+    /// query's (ADR 0017, update of 2026-12-22).
+    Ttl {
+        /// The time to live in microseconds.
+        duration_us: i64,
+        /// The clock's name in `krishiv.stream.stateTtl.clock`: `event` or `processing`.
+        clock: &'static str,
+    },
 }
 
 impl fmt::Display for Retention {
@@ -441,6 +449,7 @@ impl fmt::Display for Retention {
                 lateness_us,
             } => write!(f, "watermark({column}, {lateness_us}us)"),
             Self::TemporalFilter(filter) => write!(f, "temporal_filter({filter})"),
+            Self::Ttl { duration_us, clock } => write!(f, "ttl({duration_us}us, {clock})"),
         }
     }
 }
