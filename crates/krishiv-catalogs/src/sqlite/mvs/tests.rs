@@ -136,6 +136,28 @@ fn a_replace_needs_the_revision_it_read() {
 }
 
 #[test]
+fn an_entry_replaced_under_another_id_starts_without_records() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = open(&dir.path().join("catalog.db"));
+    let mut v = entry("mv-1", &["c", "d", "v"]);
+    let first = store.create(v.clone()).expect("create").expect("free name");
+    store.record(&v.name, "mv-1", record(1), 3).expect("record");
+    store
+        .record_check(&v.name, "mv-1", check(1), 3)
+        .expect("check");
+    let next = store.replace(v.clone(), first).expect("replace");
+    v.id = "mv-2".to_owned();
+    // A replace that loses the race removes nothing.
+    assert_eq!(store.replace(v.clone(), first).expect("replace"), None);
+    assert_eq!(starts(&store, &v.name), [1]);
+    assert_eq!(checked(&store, &v.name), [1]);
+    let replaced = store.replace(v.clone(), next.expect("current"));
+    assert!(replaced.expect("replace").is_some());
+    assert_eq!(starts(&store, &v.name), Vec::<i64>::new());
+    assert_eq!(checked(&store, &v.name), Vec::<i64>::new());
+}
+
+#[test]
 fn the_list_is_ordered_by_the_parts_of_the_name() {
     let dir = tempfile::tempdir().expect("dir");
     let store = open(&dir.path().join("catalog.db"));

@@ -15,6 +15,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &BUCKETING_MAX_BUCKETS,
     &LEAF_NODE_DEFAULT_PARALLELISM,
     &AVRO_COMPRESSION_CODEC,
+    &ORC_COMPRESSION_CODEC,
     &AVRO_DATETIME_REBASE_MODE_IN_READ,
     &PARTITION_OVERWRITE_MODE,
     &FILES_COMMIT_PROTOCOL,
@@ -138,6 +139,30 @@ pub static AVRO_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.avro.compression.codec"),
+};
+
+/// `spark.sql.orc.compression.codec`.
+pub static ORC_COMPRESSION_CODEC: ConfigEntry = ConfigEntry {
+    key: "krishiv.sql.orc.compression.codec",
+    // The order Spark prints (a Scala `Set`, so hash order), which the error text shows.
+    value_type: ValueType::Enum(&[
+        "brotli",
+        "uncompressed",
+        "lz4",
+        "lzo",
+        "snappy",
+        "zlib",
+        "none",
+        "zstd",
+    ]),
+    default: Some(ConfigValue::String(Cow::Borrowed("zstd"))),
+    doc: "The codec of ORC files written without a `compression` or `orc.compress` option. \
+          Writing with `lzo` or `brotli` is refused.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    group: ConfigGroup::General,
+    spark_alias: Some("spark.sql.orc.compression.codec"),
 };
 
 /// `spark.sql.avro.datetimeRebaseModeInRead`.

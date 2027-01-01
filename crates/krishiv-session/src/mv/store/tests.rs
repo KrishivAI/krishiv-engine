@@ -220,6 +220,24 @@ fn replace_needs_the_revision_it_read() {
 }
 
 #[test]
+fn an_entry_replaced_under_another_id_starts_without_a_history() {
+    let store = MemoryMvStore::new();
+    let mut e = entry();
+    let first = store.create(e.clone()).expect("create").expect("free");
+    store.record(&e.name, &e.id, record(1), 2).expect("record");
+    let next = store.replace(e.clone(), first).expect("replace");
+    assert_eq!(store.history(&e.name).expect("history").len(), 1);
+    e.id = "another".to_owned();
+    assert!(
+        store
+            .replace(e.clone(), next.expect("same"))
+            .expect("replace")
+            .is_some()
+    );
+    assert!(store.history(&e.name).expect("history").is_empty());
+}
+
+#[test]
 fn history_keeps_the_newest_records_of_the_view_it_was_taken_from() {
     let store = MemoryMvStore::new();
     let name = entry().name;

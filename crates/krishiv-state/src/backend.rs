@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The state backend interface (S0 §4): a backend opens one handle per (namespace, key-group
-//! range); a handle buffers the writes of the epoch being committed and makes them visible at
-//! `commit_epoch`, which returns the [`StateSnapshot`] the checkpoint manifest stores. Internal
-//! interfaces (ADR 0026: no stability promise).
+//! The state backend interface (S0 §4): a backend opens one handle per (operator, key-group
+//! range), which holds every state of the operator, each in its own slot; a handle buffers the writes
+//! of the epoch being committed and makes them visible at `commit_epoch`, which returns the
+//! [`StateSnapshot`] the checkpoint manifest stores. Internal interfaces (ADR 0026: no stability
+//! promise).
 
 use std::fmt;
 use std::ops::Range;
@@ -13,21 +14,81 @@ use futures::stream::BoxStream;
 use krishiv_common::error::{InternalError, KrishivError, KrishivStateKeyTooLarge};
 use krishiv_types::stream::EpochId;
 
-use crate::key::{KeyRef, MAX_KEY_BYTES, in_groups};
-use crate::snapshot::{StateNamespace, StateSnapshot};
+use crate::key::{
+    KeyRef, MAX_KEY_BYTES, StateSlot, in_groups, key_group_of, slot_end, slot_of, slot_start,
+};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot};
 use crate::verify::{VerifyDepth, VerifyError};
 
 /// Result alias for this crate.
 pub type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
+/// The slots a handle opens: those of the operator's states, and those of states the plan no longer
+/// has, whose rows the open deletes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StateSlots {
+    live: Vec<StateSlot>,
+    retired: Vec<StateSlot>,
+}
+
+impl StateSlots {
+    /// The slots `live`, and `retired` of the states that left the plan.
+    #[must_use]
+    pub fn new(
+        live: impl IntoIterator<Item = StateSlot>,
+        retired: impl IntoIterator<Item = StateSlot>,
+    ) -> Self {
+        Self {
+            live: live.into_iter().collect(),
+            retired: retired.into_iter().collect(),
+        }
+    }
+
+    /// The slots a handle may write.
+    #[must_use]
+    pub fn live(&self) -> &[StateSlot] {
+        &self.live
+    }
+
+    /// The slots whose rows the open deletes.
+    #[must_use]
+    pub fn retired(&self) -> &[StateSlot] {
+        &self.retired
+    }
+
+    /// Refuses a slot named twice: two states would share their keys, or an open would delete a
+    /// live state's rows.
+    pub(crate) fn check(&self, ns: &StateNamespace) -> Result<()> {
+        let mut all: Vec<StateSlot> = self.live.iter().chain(&self.retired).copied().collect();
+        all.sort_unstable();
+        match all.windows(2).find(|w| w.first() == w.last()) {
+            Some(w) => Err(internal(format!("state slot {w:?} of {ns:?} opened twice"))),
+            None => Ok(()),
+        }
+    }
+
+    /// The ranges that hold every row of a retired slot in `groups`, one per key group and slot.
+    pub(crate) fn retired_ranges(
+        &self,
+        groups: Range<u32>,
+    ) -> impl Iterator<Item = (Bytes, Bytes)> {
+        groups
+            .filter_map(KeyGroup::new)
+            .flat_map(|g| self.retired.iter().map(move |s| (g, *s)))
+            .map(|(g, s)| (slot_start(g, s), slot_end(g, s)))
+    }
+}
+
 /// A state backend (`Memory` now, `SlateDb` in S6).
 pub trait StateBackend: Send + Sync + fmt::Debug {
-    /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when
-    /// `from` is empty, else as the snapshots `from` left it. This is the only restore path.
+    /// Opens the state of `ns` for the key groups `groups` (`end <= KEY_GROUPS`): empty when `from`
+    /// has no snapshot, else as its snapshots left it, entered at the checkpoint's epoch. This is the only restore path.
     /// `generation` is the query generation of the task that opens it: [`sweep`](Self::sweep) goes
-    /// by it.
+    /// by it. The handle writes only keys of the live `slots`; the rows of the retired ones are
+    /// deleted by the first commit.
     ///
-    /// A rescale passes several snapshots. They must be of one epoch, own disjoint key groups and
+    /// A rescale passes several snapshots. They may be of different epochs, none above the
+    /// checkpoint's (a handle without changes reports an older one again). They own disjoint key groups and
     /// together cover `groups`; each gives its part of `groups`, and one that owns none of them
     /// is checked but not read. Anything else is an error, never a partly empty state.
     fn open<'a>(
@@ -35,7 +96,8 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: &'a [StateSnapshot],
+        slots: &'a StateSlots,
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>>;
 
     /// Checks that `snapshot` can be restored, reading as much as `depth` says. It opens no
@@ -55,6 +117,12 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         generation: u32,
         retained: &'a [StateSnapshot],
     ) -> BoxFuture<'a, Result<SweepReport>>;
+
+    /// Waits until the handles dropped so far have stopped their background work, so that nothing of theirs still
+    /// writes to the state's folder. A handle that is still open is not waited for.
+    fn settled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// What one [`StateBackend::sweep`] did.
@@ -73,7 +141,7 @@ pub struct SweepReport {
 }
 
 /// One open state: reads see committed epochs only; writes are buffered until `commit_epoch`.
-pub trait StateHandle: Send {
+pub trait StateHandle: Send + Sync {
     /// The values of `keys` (sorted) committed at or before `at` (never uncommitted writes).
     fn multi_get<'a>(
         &'a self,
@@ -96,7 +164,8 @@ pub trait StateHandle: Send {
     fn delete(&mut self, key: Bytes);
 
     /// Deletes every key in `[from, to)` (eviction below a watermark): a buffered write of the
-    /// epoch, visible at `commit_epoch`.
+    /// epoch, visible at `commit_epoch`. The range stays in one slot of one key group: `to` is at
+    /// most [`slot_end`].
     fn delete_range(&mut self, from: KeyRef<'_>, to: KeyRef<'_>);
 
     /// Bytes of buffered writes not yet flushed.
@@ -106,19 +175,22 @@ pub trait StateHandle: Send {
     /// visibility still comes only with `commit_epoch`.
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
-    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable.
+    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable. `epoch` is
+    /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
+    ///
+    /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
+    /// and returns the last snapshot again. The first commit after the open always stores one: the state
+    /// must not stay in the instance of an older generation, which a sweep could then never remove.
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>>;
 
-    /// Lets go of this handle's own snapshots of epochs up to `through`: no checkpoint names them any
-    /// more. It cannot fail: what could not be removed is tried again at the next call, and the
+    /// Lets go of this handle's own snapshots that only checkpoints of epochs up to `through` name: those
+    /// checkpoints are gone. The newest snapshot at or before `through + 1` stays, because the checkpoint
+    /// of a later epoch names it when nothing changed in between. It cannot fail: what could not be removed is tried again at the next call, and the
     /// [`sweep`](StateBackend::sweep) of a later generation removes the rest.
-    ///
-    /// The epochs are the snapshots' own, so the checkpoint of epoch `e` must name the snapshot committed at
-    /// `e`: a handle commits in every epoch, also without changes, and never reports an older snapshot again.
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()>;
 
     /// Closes the handle and waits until its background work has stopped. Uncommitted writes are
-    /// lost. Dropping a handle closes it too, without waiting.
+    /// lost. Dropping a handle closes it too, without waiting; [`StateBackend::settled`] waits for it.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
         drop(self);
         Box::pin(std::future::ready(()))
@@ -134,32 +206,84 @@ pub(crate) fn internal(message: String) -> KrishivError {
 /// and returned by every later `flush` and `commit_epoch`.
 #[derive(Debug, Clone)]
 pub(crate) enum InvalidWrite {
-    /// A key outside the handle's key groups: an engine bug.
-    OutsideGroups(String),
+    /// A key outside the handle's key groups or live slots: an engine bug.
+    Misplaced(String),
     /// A key longer than [`MAX_KEY_BYTES`]: the query's key values are too long.
     KeyTooLarge { key_bytes: usize, namespace: String },
 }
 
 impl InvalidWrite {
-    /// Why `key` cannot be written by the handle of `ns` owning `groups`, if it cannot.
-    pub(crate) fn check(key: &[u8], groups: &Range<u32>, ns: &StateNamespace) -> Option<Self> {
+    /// Why `key` cannot be written by the handle of `ns` owning `groups` and `slots`, if it cannot.
+    pub(crate) fn check(
+        key: &[u8],
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        ns: &StateNamespace,
+    ) -> Option<Self> {
         if key.len() > MAX_KEY_BYTES {
             Some(Self::KeyTooLarge {
                 key_bytes: key.len(),
                 namespace: format!("{ns:?}"),
             })
-        } else if !in_groups(key, groups) {
-            Some(Self::OutsideGroups(format!(
+        } else {
+            Self::check_place(key, groups, slots, ns)
+        }
+    }
+
+    /// Why `key` does not lie in one of `groups` and one of the live `slots`, if it does not.
+    fn check_place(
+        key: &[u8],
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        ns: &StateNamespace,
+    ) -> Option<Self> {
+        if !in_groups(key, groups) {
+            Some(Self::Misplaced(format!(
                 "state write of a key outside key groups {groups:?} of {ns:?}"
+            )))
+        } else if !slot_of(key).is_some_and(|s| slots.live.contains(&s)) {
+            Some(Self::Misplaced(format!(
+                "state write of a key in slot {:?}, not one of the open {:?} of {ns:?}",
+                slot_of(key),
+                slots.live
             )))
         } else {
             None
         }
     }
 
+    /// Why the handle cannot delete `[from, to)`, if it cannot: the range must stay in one live
+    /// slot of one of its key groups. An empty range is fine. A bound is never stored, so it may be longer than
+    /// a key: the range that ends after the longest key ends one byte past [`MAX_KEY_BYTES`].
+    pub(crate) fn check_range(
+        from: &[u8],
+        to: &[u8],
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        ns: &StateNamespace,
+    ) -> Option<Self> {
+        if from >= to {
+            return None;
+        }
+        let why = match Self::check_place(from, groups, slots, ns) {
+            Some(Self::Misplaced(why)) => why,
+            Some(other) => return Some(other),
+            None => {
+                let end = key_group_of(from).zip(slot_of(from));
+                if end.is_some_and(|(g, s)| to <= &slot_end(g, s)[..]) {
+                    return None;
+                }
+                format!("it leaves its slot of {ns:?}")
+            }
+        };
+        Some(Self::Misplaced(format!(
+            "state range delete [{from:?}, {to:?}): {why}"
+        )))
+    }
+
     pub(crate) fn to_error(&self) -> KrishivError {
         match self {
-            Self::OutsideGroups(why) => internal(why.clone()),
+            Self::Misplaced(why) => internal(why.clone()),
             Self::KeyTooLarge {
                 key_bytes,
                 namespace,

@@ -21,7 +21,7 @@ use krishiv_sql::ast::{
     RefreshSchedule, ViewMaintenance,
 };
 
-use super::refresh::{new_view_table, nullable_schema, resolved, unsupported};
+use super::refresh::{new_view_table, nullable_schema, quoted, resolved, unsupported};
 use super::store::{MvDefinition, MvEntry, MvFormat, MvName, MvStorage, MvStore};
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
@@ -218,14 +218,13 @@ impl Session {
         } else {
             CreateMode::ErrorIfExists
         };
+        let location = table.location.clone();
         self.with_view_names(|| {
             if !store.create_table(table, mode)? {
                 return Ok(false);
             }
             let claimed = store.table(&name.namespace, &name.name);
-            let recorded = self
-                .forget_dropped_view(&entry)
-                .and_then(|()| self.record_view(entry));
+            let recorded = self.record_new_view(entry, &location);
             if let (Err(_), Some(claimed)) = (&recorded, &claimed) {
                 store.drop_table_entry(claimed);
             }
@@ -233,17 +232,29 @@ impl Session {
         })
     }
 
-    /// Removes a record left in the place of the new view `entry`, whose table took the name just now: the table of
-    /// the old view is gone. A record of another place keeps the name.
-    fn forget_dropped_view(&self, entry: &MvEntry) -> Result<(), KrishivError> {
+    /// Records the new view `entry`, whose table took the name in this session's catalog just now. It takes the place of
+    /// a record only when that is of a view that had its table in the same directory `location`, and the directory is
+    /// gone.
+    ///
+    /// Sessions of other processes may share the store and not the catalog. A record without a table may be of a view
+    /// one of them is creating now, so it keeps the name; its owner completes it with `REFRESH MATERIALIZED VIEW`. The
+    /// record is replaced only as it was read: of two sessions that find the same old one, one gets the name.
+    fn record_new_view(&self, entry: MvEntry, location: &Path) -> Result<(), KrishivError> {
         let store = &self.runtime().mvs.store;
-        let Some(old) = store.get(&entry.name)? else {
-            return Ok(());
+        let old = store.get(&entry.name)?.filter(|old| {
+            old.entry.table_id.is_some()
+                && delta_location(&old.entry) == delta_location(&entry)
+                // One that cannot be looked at counts as there.
+                && matches!(location.try_exists(), Ok(false))
+        });
+        let Some(old) = old else {
+            return self.record_view(entry);
         };
-        if delta_location(&old.entry) == delta_location(entry) {
-            store.remove(&entry.name)?;
+        let relation_name = quoted(&entry.name);
+        match store.replace(entry, old.revision)? {
+            Some(_) => Ok(()),
+            None => Err(TableOrViewAlreadyExists { relation_name }.into()),
         }
-        Ok(())
     }
 }
 

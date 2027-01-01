@@ -107,6 +107,8 @@ pub struct ManifestFacts {
     pub next_operator_id: u32,
     /// The operators that keep state, by id.
     pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The next state slot of the checkpoint.
+    pub next_state_slot: u32,
     /// The plan features a reader needs.
     pub plan_features: BTreeSet<String>,
 }
@@ -928,6 +930,7 @@ impl CheckpointWriter for LocalWriter {
             )]),
             operators: self.facts.operators.clone(),
             next_operator_id: self.facts.next_operator_id,
+            next_state_slot: self.facts.next_state_slot,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
             source_identities: closed.identities,

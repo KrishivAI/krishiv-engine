@@ -70,6 +70,7 @@ function fake(
           pipelineSpec: () => Promise.reject(new Error("no pipelines in this fake")),
           pipelineStart: () => { throw new Error("no pipelines in this fake"); },
           pipelineCall: () => Promise.reject(new Error("no pipelines in this fake")),
+          memoryUsage: () => ({ reservedBytes: 1, peakReservedBytes: 2 }),
           close() {
             log.closes++;
             if (opts.closeFails) throw opts.closeFails;
@@ -180,6 +181,7 @@ describe("embedded backend (fake addon)", () => {
     await b.setConf("k", "v");
     expect(await b.getConf("k")).toBe("v");
     expect(await b.getConf("missing")).toBeUndefined();
+    expect(await b.memoryUsage?.()).toEqual({ reservedBytes: 1, peakReservedBytes: 2 });
     const e = await b.setConf("bad", "x").catch((x: unknown) => x);
     expect((e as KrishivError).errorClass).toBe("INVALID_CONF_VALUE");
     await b.close();

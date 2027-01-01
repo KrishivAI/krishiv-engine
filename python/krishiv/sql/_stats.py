@@ -267,7 +267,7 @@ def approx_quantile(
         if relative_error == 0
         else int(min(float(_INT_MAX), math.ceil(min(1.0 / relative_error, float(_INT_MAX)))))
     )
-    # One scalar aggregate for each column and probability (the engine takes no array of percentages).
+    # One scalar aggregate for each column and probability (a flat row to read back).
     aggregates = []
     for i, name in enumerate(columns):
         value = F.col(name).cast("double")
