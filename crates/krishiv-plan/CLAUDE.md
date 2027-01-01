@@ -23,6 +23,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/dedup.rs` a stream's `dropDuplicates`, `dropDuplicatesWithinWatermark` and `distinct()` as `PlanNode::StreamDeduplicate`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
+- `src/plan/rebuild.rs` `rebuild`: a node with its children or expressions mapped, the same `Arc` when none changed
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect

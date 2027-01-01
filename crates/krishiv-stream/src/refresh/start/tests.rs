@@ -45,7 +45,7 @@ async fn assigned(
     stored: Option<&(StateAssignment, Restore)>,
 ) -> Result<StateAssignment> {
     let backend = state.backend().unwrap();
-    let lowered = lower(root, &tables(), (None, 0), &backend, Restore::new())?;
+    let lowered = lower(root, &tables(), (None, 0), &backend, &Restore::new())?;
     let plan = state_plan(QueryId(7), &lowered, PARTITIONS, Vec::new());
     let checks = StateStart::new(
         state.clone(),

@@ -136,7 +136,7 @@ fn tables() -> [Arc<MemoryChanges>; 2] {
 }
 
 fn operators(root: PhysNode) -> Vec<(OperatorId, OperatorDescriptor)> {
-    let lowered = lower(root, &tables(), (None, 0), &backend(), Restore::new()).unwrap();
+    let lowered = lower(root, &tables(), (None, 0), &backend(), &Restore::new()).unwrap();
     lowered.operators().to_vec()
 }
 
@@ -233,7 +233,7 @@ fn an_operator_is_known_by_what_is_below_it() {
 #[test]
 fn a_table_that_is_pinned_or_read_with_options_is_refused() {
     let refused = |root| {
-        let error = lower(root, &tables(), (None, 0), &backend(), Restore::new()).unwrap_err();
+        let error = lower(root, &tables(), (None, 0), &backend(), &Restore::new()).unwrap_err();
         assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
     };
     refused(scan_with(|scan| {
@@ -298,7 +298,7 @@ async fn a_descriptor_names_every_state_its_operator_writes() {
         ("recompute", recomputed()),
     ];
     for (what, plan) in plans {
-        let lowered = lower(plan, &tables(), (None, 0), &backend(), Restore::new()).unwrap();
+        let lowered = lower(plan, &tables(), (None, 0), &backend(), &Restore::new()).unwrap();
         let (_, state) = run(&lowered, 0, 2).await;
         assert!(!state.is_empty(), "{what}");
         // `lower` compares the names; every operator that has some writes a snapshot.
@@ -333,7 +333,7 @@ async fn a_plan_takes_the_ids_its_state_has() {
             .clone()
     };
     let (kept, tables) = (backend(), tables());
-    let first = lower(numbered(), &tables, (None, 0), &kept, Restore::new()).unwrap();
+    let first = lower(numbered(), &tables, (None, 0), &kept, &Restore::new()).unwrap();
     let got: Vec<u32> = first.operators().iter().map(|(id, _)| id.0).collect();
     assert_eq!(got, [40, 12]);
     let same = operators(joined())
@@ -348,7 +348,7 @@ async fn a_plan_takes_the_ids_its_state_has() {
 
     let (mut view, state) = run(&first, 0, 2).await;
     assert!(state.keys().eq(&[OperatorId(12), OperatorId(40)]));
-    let next = lower(numbered(), &tables, (Some(0), 1), &kept, state).unwrap();
+    let next = lower(numbered(), &tables, (Some(0), 1), &kept, &state).unwrap();
     apply(&mut view, run(&next, 1, 2).await.0);
     let expected = rows(&[([1, 1], 1), ([2, 1], 1), ([3, 1], 1), ([4, 1], 1)]);
     assert_eq!(view, expected);

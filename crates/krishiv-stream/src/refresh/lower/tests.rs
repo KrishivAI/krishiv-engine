@@ -205,7 +205,7 @@ pub(in crate::refresh) fn lower(
     tables: &[Arc<MemoryChanges>],
     (from, to): (Option<i64>, i64),
     backend: &Arc<dyn StateBackend>,
-    restore: Restore,
+    restore: &Restore,
 ) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::clone(backend),
@@ -358,9 +358,9 @@ async fn two_refreshes(
     count: (u32, u32),
 ) -> (Rows, Rows) {
     let kept = backend();
-    let first = lower(root(), tables, (None, 0), &kept, Restore::new()).unwrap();
+    let first = lower(root(), tables, (None, 0), &kept, &Restore::new()).unwrap();
     let (before, state) = run(&first, 0, count.0).await;
-    let next = lower(root(), tables, (Some(0), 1), &kept, state).unwrap();
+    let next = lower(root(), tables, (Some(0), 1), &kept, &state).unwrap();
     let (changes, _) = run(&next, 1, count.1).await;
     let mut after = before.clone();
     apply(&mut after, changes);
@@ -374,7 +374,7 @@ async fn a_scan_alone_sends_the_changes_with_their_weights() {
         &[(1, -1), (3, 2)],
     ]))];
     for count in [1, 3] {
-        let lowered = lower(scan(), &table, (Some(0), 1), &backend(), Restore::new()).unwrap();
+        let lowered = lower(scan(), &table, (Some(0), 1), &backend(), &Restore::new()).unwrap();
         assert_eq!(lowered.schema().field(0).name(), "v");
         let (changes, state) = run(&lowered, 0, count).await;
         assert_eq!(changes, rows(&[([1], -1), ([3], 2)]));
@@ -422,7 +422,7 @@ async fn an_aggregate_without_keys_has_one_row_however_many_tasks_run() {
 
     // An empty table has the row too: no rows, no sum.
     let empty = [Arc::new(MemoryChanges::new(&[&[]]))];
-    let lowered = lower(plan(), &empty, (None, 0), &backend(), Restore::new()).unwrap();
+    let lowered = lower(plan(), &empty, (None, 0), &backend(), &Restore::new()).unwrap();
     let (changes, _) = run(&lowered, 0, 3).await;
     assert_eq!(changes, Rows::from([(vec![Some(0), None], 1)]));
 }
@@ -448,7 +448,7 @@ async fn the_next_refresh_may_run_in_another_number_of_tasks() {
 fn a_plan_that_cannot_be_refreshed_is_refused() {
     let table = [Arc::new(MemoryChanges::new(&[&[(1, 1)]]))];
     let refused = |root| {
-        let error = lower(root, &table, (None, 0), &backend(), Restore::new()).unwrap_err();
+        let error = lower(root, &table, (None, 0), &backend(), &Restore::new()).unwrap_err();
         error.error_class().name().to_owned()
     };
     assert_eq!(refused(PhysNode::OneRow), "KRISHIV_UNSUPPORTED_FEATURE");
@@ -463,7 +463,7 @@ fn a_plan_that_cannot_be_refreshed_is_refused() {
 #[test]
 fn a_refresh_needs_a_task_and_no_more_than_the_key_groups() {
     let table = [Arc::new(MemoryChanges::new(&[&[(1, 1)]]))];
-    let lowered = lower(scan(), &table, (None, 0), &backend(), Restore::new()).unwrap();
+    let lowered = lower(scan(), &table, (None, 0), &backend(), &Restore::new()).unwrap();
     let (query, executor) = runtime();
     let task_run = TaskRun {
         released: ReleasedThrough::default(),
