@@ -312,6 +312,9 @@ For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Kris
   no error class or SQLSTATE.
 - With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
   bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
+- With ANSI off, the same cast replaces each invalid sequence with U+FFFD; Spark keeps the bytes. Functions of such a
+  string (`length`, `hex`, `hash`, `md5`, `concat`, `reverse` and others) therefore give other results than Spark.
+- `skewness`, `kurtosis` and the `regr_*` aggregates can differ from Spark in the last digits of a `DOUBLE`.
 
 ## Spark internal errors, reproduced by class
 

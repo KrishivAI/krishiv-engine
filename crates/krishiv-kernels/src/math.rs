@@ -151,6 +151,9 @@ impl UnaryFn {
                 }
             }
             Self::Asinh => asinh(x),
+            // Below 1 Spark's formula gives NaN, also for a large negative `x`, where the same
+            // arithmetic here would cancel to `log(0)`.
+            Self::Acosh if version < SparkVersion::V4_2 && x < 1.0 => f64::NAN,
             Self::Acosh if version < SparkVersion::V4_2 => fdlibm::log(x + (x * x - 1.0).sqrt()),
             Self::Acosh => fdlibm::acosh(x),
             Self::Atanh => 0.5 * (fdlibm::log1p(x) - fdlibm::log1p(-x)),
@@ -275,4 +278,17 @@ pub fn binary(
             _ => None,
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SparkVersion, UnaryFn};
+
+    #[test]
+    fn acosh_of_a_large_negative_number_is_nan_on_every_version() {
+        for version in [SparkVersion::V4_0, SparkVersion::V4_1, SparkVersion::V4_2] {
+            let result = UnaryFn::Acosh.apply(-2_147_483_648.0, version);
+            assert!(result.is_some_and(f64::is_nan), "{version:?}: {result:?}");
+        }
+    }
 }
