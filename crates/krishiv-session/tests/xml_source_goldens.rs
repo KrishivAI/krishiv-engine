@@ -47,6 +47,19 @@ fn cell(a: &ArrayRef, i: usize) -> Value {
             let v = l.value(i);
             Value::Array((0..v.len()).map(|j| cell(&v, j)).collect())
         }
+        DataType::Map(..) => {
+            let m = a.as_map();
+            let offsets = m.value_offsets();
+            Value::Object(
+                (offsets[i]..offsets[i + 1])
+                    .map(|j| {
+                        let j = usize::try_from(j).unwrap();
+                        let key = arrow_cast::display::array_value_to_string(m.keys(), j).unwrap();
+                        (key, cell(m.values(), j))
+                    })
+                    .collect(),
+            )
+        }
         DataType::Timestamp(unit, _) => {
             // The session zone is UTC, so the raw value is the wall clock; read it without a zone lookup.
             let micros = match unit {
@@ -76,7 +89,12 @@ fn cell(a: &ArrayRef, i: usize) -> Value {
             .unwrap_or_default();
             Value::String(t)
         }
-        _ => Value::String(arrow_cast::display::array_value_to_string(a, i).unwrap()),
+        _ => {
+            let text = arrow_cast::display::array_value_to_string(a, i).unwrap();
+            // The goldens spell a float as Python does, where NaN is `nan`.
+            let nan = a.data_type().is_floating() && text == "NaN";
+            Value::String(if nan { "nan".to_owned() } else { text })
+        }
     }
 }
 
@@ -118,6 +136,25 @@ fn load(
     })
 }
 
+/// The error class and SQLSTATE; the message parameters are recorded but not compared.
+fn check_error(
+    out: &mut String,
+    name: &str,
+    want: &Value,
+    e: &krishiv_common::error::KrishivError,
+) {
+    let got = (e.error_class().name(), e.sql_state());
+    if let Some(class) = want["error_class"].as_str()
+        && (got.0 != class || got.1 != want["sqlstate"].as_str())
+    {
+        let _ = writeln!(
+            out,
+            "{name}: error {got:?} vs Spark {class} {}",
+            want["sqlstate"]
+        );
+    }
+}
+
 fn check_read(s: &Session, case: &Value) -> String {
     let name = case["name"].as_str().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -125,7 +162,7 @@ fn check_read(s: &Session, case: &Value) -> String {
     std::fs::write(&file, case["input"].as_str().unwrap()).unwrap();
     let mut out = String::new();
     match (case.get("error"), load(s, case, &file)) {
-        (None, Ok((cols, rows))) => {
+        (None, Ok((cols, mut rows))) => {
             let want_cols: Vec<(String, String, bool)> = case["columns"]
                 .as_array()
                 .unwrap()
@@ -144,27 +181,24 @@ fn check_read(s: &Session, case: &Value) -> String {
                     "{name}: columns\n  got  {cols:?}\n  want {want_cols:?}"
                 );
             }
-            let want: Vec<Vec<Value>> = case["rows"]
+            let mut want: Vec<Vec<Value>> = case["rows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|r| r.as_array().unwrap().clone())
                 .collect();
+            // Spark does not promise an order for these; `gen_xml_goldens.py` agrees.
+            let name = case["name"].as_str().unwrap();
+            if name.starts_with("wildcard_") || name == "special_values_ignored" {
+                let key = |r: &Vec<Value>| Value::from(r.clone()).to_string();
+                rows.sort_by_key(key);
+                want.sort_by_key(key);
+            }
             if rows != want {
                 let _ = writeln!(out, "{name}: rows\n  got  {rows:?}\n  want {want:?}");
             }
         }
-        (Some(want), Err(e)) => {
-            if let Some(class) = want["error_class"].as_str()
-                && e.error_class().name() != class
-            {
-                let _ = writeln!(
-                    out,
-                    "{name}: error {} vs Spark {class}",
-                    e.error_class().name()
-                );
-            }
-        }
+        (Some(want), Err(e)) => check_error(&mut out, name, want, &e),
         (None, Err(e)) => {
             let _ = writeln!(out, "{name}: failed: {e}");
         }
@@ -205,17 +239,7 @@ fn check_write(s: &Session, case: &Value) -> String {
                 let _ = writeln!(out, "{name}: output\n  got  {text:?}\n  want {want:?}");
             }
         }
-        (Some(want), Err(e)) => {
-            if let Some(class) = want["error_class"].as_str()
-                && e.error_class().name() != class
-            {
-                let _ = writeln!(
-                    out,
-                    "{name}: error {} vs Spark {class}",
-                    e.error_class().name()
-                );
-            }
-        }
+        (Some(want), Err(e)) => check_error(&mut out, name, want, &e),
         (None, Err(e)) => {
             let _ = writeln!(out, "{name}: failed: {e}");
         }

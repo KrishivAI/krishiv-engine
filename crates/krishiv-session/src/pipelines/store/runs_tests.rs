@@ -35,6 +35,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
         .deploy(DeployWrite {
             expected: deployment.parent_version,
             deployment: Arc::new(deployment),
+            writer: None,
             name: None,
             alias: None,
             storage: None,
@@ -473,6 +474,33 @@ fn a_repeated_request_gets_its_run_in_every_state() {
         "{refused:?}"
     );
     assert_eq!(catalog.runs_of("p").len(), 1);
+}
+
+#[test]
+fn the_request_of_a_dropped_run_starts_no_other() {
+    let mut catalog = deployed();
+    let run = |catalog: &mut PipelineCatalog, index: usize| {
+        let (id, request_id) = (format!("r{index}"), format!("q{index}"));
+        let queued = catalog.queue_run(written(&id, 1, &request_id), 1, |_| false);
+        catalog.start_run("p", &id, 5).unwrap().unwrap();
+        catalog.finish_run("p", &id, end(RunStatus::Succeeded));
+        queued.unwrap()
+    };
+    for index in 0..=MAX_DROPPED_REQUESTS {
+        run(&mut catalog, index);
+    }
+    let refused = catalog.queue_run(written("again", 1, "q0"), 1, |_| false);
+    assert!(
+        matches!(&refused, Err(LifecycleRefused::RequestExpired(id)) if id == "q0"),
+        "{refused:?}"
+    );
+    assert_eq!(catalog.runs_of("p").len(), 1);
+
+    // Only so many are kept: the oldest is forgotten first.
+    run(&mut catalog, MAX_DROPPED_REQUESTS + 1);
+    let dropped = catalog.image("p").unwrap().dropped_requests;
+    assert_eq!(dropped.len(), MAX_DROPPED_REQUESTS);
+    assert!(!dropped.contains(&"q0".to_owned()));
 }
 
 #[test]

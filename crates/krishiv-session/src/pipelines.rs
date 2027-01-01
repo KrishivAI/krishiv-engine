@@ -46,6 +46,7 @@ mod json;
 mod lifecycle;
 mod marker;
 mod names;
+mod plan_fields;
 mod plans;
 mod policy;
 mod record;
@@ -470,6 +471,19 @@ pub struct MemberPlan {
     /// Whether the run refreshes it only because it reads a selected dataset, directly or not.
     /// Always false without a [selection](DeployRequest::selection).
     pub downstream: bool,
+    /// Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python
+    /// data source, directly or in a view it reads. For a removed member, whether client code was
+    /// deployed with it.
+    pub user_code: bool,
+    /// Whether an AUTO CDC flow writes it.
+    pub auto_cdc: bool,
+    /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
+    /// each once, in lower case. The checks are not evaluated yet, which a lint says.
+    pub check_actions: Vec<String>,
+    /// What it uses outside the catalog, each name once: the format of a source read by path or of
+    /// a sink, in lower case, and the scope of each secret the options of a read refer to. Never
+    /// the value of a secret. For a removed member, the format of its sink.
+    pub connections: Vec<String>,
 }
 
 /// What a deploy did, or would do.
@@ -762,6 +776,15 @@ impl Pipelines<'_> {
     pub async fn status(&self, key: &PipelineKey) -> Result<PipelineStatus, KrishivError> {
         self.session.runtime().catalog_store.check_pipelines()?;
         lifecycle::status(self.session, key).await
+    }
+
+    /// Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+    /// [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
+    ///
+    /// # Errors
+    /// As [`Self::stop`].
+    pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
     /// The pipelines the caller owns or manages.

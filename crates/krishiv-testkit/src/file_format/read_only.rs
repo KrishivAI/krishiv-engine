@@ -97,18 +97,30 @@ fn equal(got: &[RecordBatch], want: &RecordBatch, what: &str) -> SuiteResult {
 pub fn read_all(fx: &dyn ReadOnlyFixture) -> SuiteResult {
     let env = Env::new(None)?;
     let o = env.options(fx, &[])?;
-    let format = fx.format();
     ensure!(
-        !format.capabilities(&o).write,
+        !fx.format().capabilities(&o).write,
         "a format that writes must run the whole suite"
     );
-    for (s, file) in stored(&env, fx)? {
-        let writer = env.block_on(format.writer(&env.io, Arc::clone(&s.schema), &o));
+    for (s, _) in stored(&env, fx)? {
+        let writer = env.block_on(fx.format().writer(&env.io, Arc::clone(&s.schema), &o));
         ensure!(
             writer.is_err(),
             "{}: a read-only format gave a writer",
             s.name
         );
+    }
+    read_samples(fx)
+}
+
+/// Every sample reads back as expected, and a scan of no columns counts its
+/// rows. A format that also writes runs this on files other writers made, next
+/// to the whole suite.
+///
+/// # Errors
+/// Wrong rows or memory held.
+pub fn read_samples(fx: &dyn ReadOnlyFixture) -> SuiteResult {
+    let env = Env::new(None)?;
+    for (s, file) in stored(&env, fx)? {
         let req = ScanRequest::all(Arc::clone(&s.schema));
         equal(&read(&env, fx, &file, &req, None)?, &s.expected, s.name)?;
         let count = ScanRequest::new(Arc::clone(&s.schema), Vec::new());

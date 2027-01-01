@@ -312,6 +312,7 @@ async fn run_generation(
             key_groups: run.start.key_groups,
             key_group_ranges: run.key_group_ranges,
             next_operator_id: restored.map_or(0, |m| m.next_operator_id),
+            next_state_slot: restored.map_or(0, |m| m.next_state_slot),
             plan_features: run.plan_features.clone(),
         },
         start,

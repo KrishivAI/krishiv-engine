@@ -73,9 +73,11 @@ fn pipeline() -> PipelineRecord {
             version: 3,
         }],
         unchanged_deploys: vec![UnchangedDeploy {
-            deploy_id: "d-1".to_owned(),
+            deploy_id: Some("d-1".to_owned()),
+            request_id: Some("q-1".to_owned()),
             version: 3,
         }],
+        dropped_requests: vec!["q-0".to_owned()],
         runs: runs().runs,
         run_files: vec![file("f-1.json", 3)],
     }

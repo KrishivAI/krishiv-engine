@@ -75,6 +75,8 @@ unnested_or_patterns = "warn"
 # `default-features = false`; members opt in to features explicitly.
 # Unused entries cost nothing: they are not resolved or compiled.
 [workspace.dependencies]
+# Spark's `image` data source: PNG, JPEG, GIF, BMP and TIFF decoding, nothing else (krishiv-io).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff"] }
 arrow-array = { version = "60", default-features = false }
 arrow-buffer = { version = "60", default-features = false }
 arrow-schema = { version = "60", default-features = false }
@@ -107,6 +109,12 @@ arrow-schema-58 = { package = "arrow-schema", version = "58.4", default-features
 # the default build. OpenSSL stays banned (deny.toml). On a bump, re-list
 # `ClientConfigKey` in krishiv-store's `http_clients.rs` `KEYS` (it is non-exhaustive).
 object_store = { version = "=0.14.2", default-features = false }
+# HDFS client (ADR 0080), only behind krishiv-store's `hdfs`. It reads HADOOP_* variables unless
+# told otherwise: on a bump, re-read `security/user.rs` and `config.rs` of its `hadoop-native`.
+hdfs-native = { version = "=0.16.0", default-features = false }
+# Its own companion crate, for the check of a Kerberos login (`check_login` in krishiv-store reads its error text).
+hadoop-native = { version = "=0.2.0", default-features = false }
+whoami = { version = "2.1", default-features = false }
 # Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
 num-traits = { version = "0.2", default-features = false }
 # Table URLs of the Delta connector (the kernel's `Url`); already in the tree through
@@ -127,6 +135,8 @@ apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip
 # Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
 # Office or LibreOffice; macros are never run (calamine does not execute them).
 calamine = { version = "=0.40.0", default-features = false }
+# Writes `.xlsx` workbooks (IO-XL); adds nothing but `zip`, pinned below.
+rust_xlsxwriter = { version = "=0.107.0", default-features = false }
 # The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
 # workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
 cfb = { version = "=0.17.0", default-features = false }
@@ -257,7 +267,7 @@ unicode-segmentation = { version = "1.13", default-features = false }
 # State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
 # format and API.
 slatedb = { version = "=0.18.1", default-features = false }
-# The clock trait of slatedb's builders, which slatedb does not re-export (krishiv-state `test-store`); same version as slatedb.
+# The clock trait of slatedb's builders, which slatedb does not re-export (krishiv-state `test-slatedb`); same version as slatedb.
 slatedb-common = { version = "=0.18.1", default-features = false }
 # Lock-step pin: the connector uses `internal-api` items, which are unstable across
 # minors (P3-T021 design note section 7); a bump reviews the items listed in the

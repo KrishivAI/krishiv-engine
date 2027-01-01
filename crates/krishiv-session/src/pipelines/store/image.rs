@@ -8,10 +8,10 @@ use std::sync::Arc;
 use super::super::DatasetName;
 use super::super::record::{DefFp, PipelineDeployment, StoredKind};
 use super::super::run_record::RunRecord;
-use super::{PipelineCatalog, PipelineRow, PipelineState};
+use super::{DeployNames, PipelineCatalog, PipelineRow, PipelineState};
 
-/// Everything the catalog knows of one pipeline, except the display names after its first one and which runs were asked to stop: a run does not outlive its
-/// process, so that is over when the catalog is read again.
+/// Everything the catalog knows of one pipeline, except the display names after its first one and which runs were asked
+/// to stop: a run does not outlive its process, so that is over when the catalog is read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineImage {
     pub(crate) id: String,
@@ -39,8 +39,10 @@ pub(crate) struct PipelineImage {
     /// The last version that removed each member a deploy took out: a run of an older version that is still open
     /// records no refresh of it.
     pub(crate) removed_at: BTreeMap<DatasetName, u64>,
-    /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
-    pub(crate) unchanged_deploys: VecDeque<(String, u64)>,
+    /// The names of deploys that changed nothing, with the version each returned, oldest first.
+    pub(crate) unchanged_deploys: VecDeque<(DeployNames, u64)>,
+    /// The request ids of runs the history dropped, oldest first: such a request never starts a second run.
+    pub(crate) dropped_requests: VecDeque<String>,
 }
 
 /// What two pipelines of one catalog both claim. The text never quotes the claim.
@@ -81,6 +83,7 @@ impl PipelineImage {
             out_of_step: BTreeSet::new(),
             removed_at: BTreeMap::new(),
             unchanged_deploys: VecDeque::new(),
+            dropped_requests: VecDeque::new(),
         }
     }
 
