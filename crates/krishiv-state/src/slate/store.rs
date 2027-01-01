@@ -17,7 +17,7 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
-use super::load_err;
+use super::failed_err;
 use crate::backend::Result;
 use crate::confined::{Confined, SyncFile};
 
@@ -44,7 +44,7 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("directory {}", dir.display()), &e))?
+            .map_err(|e| failed_err(&format!("directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),

@@ -47,6 +47,7 @@ mod verify;
 mod versions;
 
 use std::collections::VecDeque;
+use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -412,7 +413,7 @@ impl SlateDbBackend {
             }
             depth = depth.max(src.depth.saturating_add(1));
             let src_path =
-                Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
+                Path::parse(&src.path).map_err(|e| failed_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
             // SlateDB refuses a union of ranges that meet, so each of several is cut to its own.
             if part != src.groups || sources.len() > 1 {
@@ -435,18 +436,18 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+                failed_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
             })?;
         }
         let db = self
             .open_writer(&rel)
             .await
-            .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+            .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
         if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
-                .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+                .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
@@ -546,12 +547,39 @@ fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
         .with_cause(internal(format!("SlateDB state {what}: {why}")))
 }
 
+/// [`load_err`] with the errors below `e` in the text.
+fn failed_err(what: &str, e: &(dyn Error + 'static)) -> KrishivError {
+    load_err(what, &Causes(e))
+}
+
+/// An error followed by the errors that caused it. `SlateDB` shows only the first of them, and that one often says
+/// no more than "object store error"; the file and the reason stand further down.
+struct Causes<'a>(&'a (dyn Error + 'static));
+
+impl fmt::Display for Causes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = self.0.to_string();
+        let mut cause = self.0.source();
+        while let Some(e) = cause {
+            let next = e.to_string();
+            // Many errors already end with their cause.
+            if !text.contains(&next) {
+                text.push_str(": ");
+                text.push_str(&next);
+            }
+            cause = e.source();
+        }
+        f.write_str(&text)
+    }
+}
+
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
 fn write_err(what: &str, e: &::slatedb::Error) -> KrishivError {
+    let causes = Causes(e);
     let why = if e.kind() == ErrorKind::Closed(CloseReason::Fenced) {
-        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {e}")
+        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {causes}")
     } else {
-        format!("SlateDB state {what}: {e}")
+        format!("SlateDB state {what}: {causes}")
     };
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: PROVIDER.to_owned(),
@@ -846,7 +874,7 @@ impl SlateDbHandle {
                 async move { snap.get(k).await }
             })
             .buffered(GET_CONCURRENCY)
-            .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
+            .map_err(|e| failed_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
             .await
     }
@@ -951,7 +979,7 @@ impl StateHandle for SlateDbHandle {
             Bytes::copy_from_slice(to.0),
         );
         stream::try_unfold(start, move |state| async move {
-            let read = |e: ::slatedb::Error| load_err(&format!("scan of {ns:?}"), &e);
+            let read = |e: ::slatedb::Error| failed_err(&format!("scan of {ns:?}"), &e);
             let mut it = match state {
                 Scan::Start(snap, from, to) => {
                     let Some(snap) = snap? else { return Ok(None) };

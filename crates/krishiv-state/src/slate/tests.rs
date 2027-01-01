@@ -1014,3 +1014,29 @@ fn the_compactor_and_its_worker_poll_at_the_short_interval() {
     assert_eq!(compactor.poll_interval, COMPACTOR_POLL);
     assert_eq!(worker.compactions_poll_interval, COMPACTOR_POLL);
 }
+
+#[test]
+fn an_error_names_the_cause_below_the_one_that_slatedb_shows() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("object store error")]
+    struct Middle(#[source] std::io::Error);
+
+    let e = || {
+        let cause = Middle(std::io::Error::other("wal/02.sst: sync failed"));
+        ::slatedb::Error::unavailable("wal unavailable".to_owned()).with_source(Box::new(cause))
+    };
+    assert!(
+        !e().to_string().contains("sync failed"),
+        "SlateDB now shows every cause: {}",
+        e()
+    );
+    let text = Causes(&e()).to_string();
+    assert_eq!(
+        text,
+        "Unavailable error: wal unavailable (object store error): wal/02.sst: sync failed"
+    );
+    for err in [failed_err("open", &e()), write_err("commit", &e())] {
+        let cause = err.cause().map(ToString::to_string);
+        assert!(cause.is_some_and(|c| c.ends_with(&text)), "{err:?}");
+    }
+}
