@@ -3,7 +3,22 @@
 //! (`krishiv.access.provider`) and the outbound-address policy (`krishiv.io.egress.*`). All are
 //! fixed when the server starts.
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ACCESS_PROVIDER,
+    &ACCESS_EXTERNAL_ENDPOINT,
+    &ACCESS_EXTERNAL_TIMEOUT,
+    &ACCESS_EXTERNAL_TOKEN,
+    &ACCESS_EXTERNAL_SECURABLES,
+    &IO_EGRESS_PRIVATE_ADDRESSES,
+    &IO_EGRESS_ALLOWED_CIDRS,
+    &IO_EGRESS_PROXY,
+    &PLATFORM_ACCESS_CHECK_URL,
+    &PLATFORM_ACCESS_CHECK_TOKEN_FILE,
+    &PLATFORM_ACCESS_CHECK_CA_FILE,
+];
 
 /// `krishiv.access.provider`.
 pub static ACCESS_PROVIDER: ConfigEntry = ConfigEntry {
@@ -26,6 +41,7 @@ pub static ACCESS_PROVIDER: ConfigEntry = ConfigEntry {
           applies first under every provider.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -40,6 +56,7 @@ pub static ACCESS_EXTERNAL_ENDPOINT: ConfigEntry = ConfigEntry {
           Required when `krishiv.access.provider` lists `external`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -53,6 +70,7 @@ pub static ACCESS_EXTERNAL_TIMEOUT: ConfigEntry = ConfigEntry {
           Past it, every pair the call carried is refused (fail closed).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -67,6 +85,7 @@ pub static ACCESS_EXTERNAL_TOKEN: ConfigEntry = ConfigEntry {
           literal. Unset: no `authorization` header.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -82,6 +101,7 @@ pub static ACCESS_EXTERNAL_SECURABLES: ConfigEntry = ConfigEntry {
           admin API and UI guards ask the service too; the role matrix decides them.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -104,6 +124,7 @@ pub static IO_EGRESS_PRIVATE_ADDRESSES: ConfigEntry = ConfigEntry {
           default) applies no rule.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -118,6 +139,7 @@ pub static IO_EGRESS_ALLOWED_CIDRS: ConfigEntry = ConfigEntry {
           Unset: none.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -132,6 +154,7 @@ pub static IO_EGRESS_PROXY: ConfigEntry = ConfigEntry {
           environment proxy variables included.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Egress,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -145,12 +168,15 @@ pub static PLATFORM_ACCESS_CHECK_URL: ConfigEntry = ConfigEntry {
           check (`POST .../internal/compute/v1/access:check`). Set, every new Spark Connect, \
           Flight SQL and statement-API session is opened only after the platform answers that \
           its caller holds `RUN` on this compute, whatever the credential; an allowed answer is \
-          kept 30 s per caller, a denial never. `https://` (roots of \
+          kept 30 s per caller, a denial of a session never. The admin listener asks it too \
+          before an operator or administrator role opens the console or shows other principals' \
+          work, and keeps a denial 5 s. `https://` (roots of \
           `krishiv.platform.accessCheck.caFile`), or `http://` to a loopback address only. \
           Needs `krishiv.compute.id` set and `krishiv.platform.accessCheck.tokenFile`. Unset: \
           no check (a compute registered by its owner).",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -165,6 +191,7 @@ pub static PLATFORM_ACCESS_CHECK_TOKEN_FILE: ConfigEntry = ConfigEntry {
           check. Read for each check, so a rotated token is picked up without a restart.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Credential,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -179,6 +206,7 @@ pub static PLATFORM_ACCESS_CHECK_CA_FILE: ConfigEntry = ConfigEntry {
           are trusted. Unset: the system's roots.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::Security,
     version_added: "0.4.0",
     spark_alias: None,
 };

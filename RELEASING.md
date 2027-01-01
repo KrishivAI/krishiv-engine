@@ -131,6 +131,17 @@ environment's approval (create the environment with required reviewers and `v*` 
 first push, make the package public in its settings on GitHub. Verify:
 `gh attestation verify oci://ghcr.io/krishivai/krishiv:<version> --repo KrishivAI/krishiv-engine`.
 
+## Kubernetes operator (manual, owner's go required)
+
+`publish-operator.yml` pushes the operator's image `ghcr.io/krishivai/krishiv-cluster-operator` (same tags, platforms, SBOM
+and provenance as the server's image) and then the charts `krishiv-crds` and `krishiv-cluster-operator` to
+`oci://ghcr.io/krishivai/charts`, all at the tag's version. The version in each `Chart.yaml` stays `0.1.0-dev`; the
+workflow sets the released one, and the chart's default `image.tag` follows it. Dispatch it from the `v*` tag after
+`publish-docker.yml`, because the clusters the operator makes run the server's image. The gates are the same: `ci.yml` on
+the tag, then the `ghcr` environment's approval. After the first push, make the three packages public. Verify with
+`gh attestation verify oci://ghcr.io/krishivai/krishiv-cluster-operator:<version> --repo KrishivAI/krishiv-engine`, and
+the same for `oci://ghcr.io/krishivai/charts/<chart>:<version>`.
+
 ## CLI binaries on the GitHub Release (manual, owner's go required)
 
 0.2.0's release had no assets. After the tag exists and the owner has created the GitHub Release for it, dispatch
@@ -313,12 +324,18 @@ the tag is free in the local checkout (fetch tags first: `git fetch --tags`; the
 a CI change, save `gh run list --workflow ci.yml --event pull_request --status success --limit 50 --json
 databaseId,startedAt,updatedAt,conclusion > before.json` before it merges and the same command with
 `> after.json` afterwards, then run `cargo xtask ci-time --compare before.json after.json` (median and p90 of the
-PR gate). Then, in order (each step after the check is the owner's):
+PR gate). Compatibility pages (`docs/concepts/compatibility.md`, `known-differences.md`, `compatibility.toml`): before the tag,
+run each "not yet" and "yes" row against the release candidate and correct any row that no longer matches; then
+`cargo xtask docs-compat` regenerates the page (its name counts come from `tests/parity/capabilities.json`, which
+CI keeps current). A row that starts to work must change in the same release.
+
+Then, in order (each step after the check is the owner's):
 
 1. `cargo xtask release-bump X.Y.Z` moves the workspace version and every exact internal pin (`--check` writes nothing and fails when the root version or any internal path pin is not at X.Y.Z; a re-run repairs a half-done bump), then `cargo update --workspace` refreshes the lockfile. `cargo xtask release-check X.Y.Z` is all `ok`.
    Release PR: `KRISHIV_WRITE_RELEASED_NAMES=X.Y.Z cargo test -p krishiv-functions released_names` rewrites `crates/krishiv-functions/src/surfaces/released-names.json`; `release-check` fails when it differs from the generated builders.
 2. After step 1, with its changes committed (the version and the lockfile are part of every crate id the profile is keyed by, so a profile trained before them applies to nothing; training on an uncommitted tree records the previous commit with `+dirty`, which does not name the source trained), on an x86-64 Linux machine with `rustup component add llvm-tools`, `zstd` and the bench harness (`uv`), regenerate the PGO profile: `cargo xtask pgo train` (SF1 TPC-H and TPC-DS and ClickBench from `$KRISHIV_DATA/clickbench/`, under the three kernel targets; it refuses unless every query ran) and commit `pgo/krishiv-x86_64.profdata.zst` and `pgo/krishiv-x86_64.provenance.toml` in the release PR. Training builds `krishiv-cli` (with the release features) and the bench runner in one cargo invocation for `--target x86_64-unknown-linux-gnu`, so the CLI's crates get the ids of the CLI built alone that way. The x86-64-v3 and compat CLI binaries in `binaries.yml` and the amd64 image in `docker/Dockerfile` build that way with the flags `cargo xtask pgo use` prints (`-Cprofile-use=` and `-C llvm-args=-pgso=false`) and then fail unless their crate ids are the profile's (`cargo xtask pgo check-ids`; a mismatched build would get no profile data and no warning; a pull request that does not touch `pgo/` or `xtask/src/pgo.rs` only warns); the bench runner builds with `cargo xtask pgo runner`. An old profile of the same version only costs speed (rustc builds the changed functions unprofiled). The wheels, aarch64 and macOS builds have no profile yet (maturin builds `krishiv-python`, whose crates have other ids; none is trained for the other targets). No dependency, version or feature change may merge between training and the "Release artifacts" run (step 4): it changes crate ids, and the profiled builds then fail at `check-ids`.
 3. `cargo xtask changelog assemble X.Y.Z`, review the section, merge the release PR.
+3-1. Compatibility pages: `cargo xtask docs-compat --versions` renders `docs/concepts/spark-<line>.md` from the committed measurements; commit the changes in the release PR (between releases `--check` only fails a page that claims more than is measured).
 3a. Package pages (at T-3, before the tag): `cargo xtask package-pages` writes "What's new in X.Y" from the release's Highlights (`docs/releases/X.Y.Z.md`) into `python/PYPI.md`, `crates/krishiv/README.md` and `crates/krishiv-cli/README.md`; commit it and merge it into `main` through a PR. `cargo xtask package-pages --check` and `source-guard` fail on a stale page or on "Spark alternative". Check the PyPI, crates.io, npm and GHCR pages read right.
 3b. A green nightly run must cover the final commit, the one step 4 builds, which is `main` with step 3a merged: dispatch one on it (`gh workflow run nightly.yml --ref main`) and continue only when the run has completed (the gate reads completed runs only) and its `ci /` jobs are green. Merge nothing between this run and step 4, and check that both runs show the same commit SHA. `.github/scripts/require-green-nightly.sh` accepts that dispatched run (v0.3.0's binaries run failed because only the scheduled run on `main` counted).
 3c. **Rehearsal, three days before the date (T-3), with the real workflows**, so a broken publish path is found while
@@ -329,7 +346,7 @@ smoke-tests the npm tarballs); dispatch `publish-release-assets.yml` on the rc t
 checked against `install.sh`; delete the draft afterwards); deploy the site to staging. Anything that fails is fixed before the day before the
 release (T-1). A later candidate takes the next number.
 
-4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
+4. Run "Release artifacts" (`release.yml`) on main; check `SHA256SUMS` and `gh attestation verify <file> --repo KrishivAI/krishiv-engine`. Before the tag, also dispatch "RC wheel check" with the id of the `ci.yml` run on the release candidate commit, whose `wheels-*` artifacts it installs on an arm64 machine and on an emulated x86-64 CPU without AVX2 (`gh workflow run rc-wheel-check.yml -f run_id=<id>`); it must be green. On the same commit, dispatch `docker.yml` (`gh workflow run docker.yml --ref main`): a dispatched run checks the PGO profile strictly, and its amd64 image must pass with no `is not the PGO profile's` line, since `publish-docker.yml` (also strict) runs only after the tag is pushed.
 5. Sign and push the tag (`git tag -s`, `git verify-tag`).
 6. PyPI, crates.io (TestPyPI was rehearsed on a candidate tag, step 3c), then the GitHub Release (see the step-by-step above).
 7. `cargo-semver-checks` (nightly job `semver-checks`) is blocking against the last release tag. For a minor release

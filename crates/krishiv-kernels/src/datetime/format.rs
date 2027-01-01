@@ -452,6 +452,11 @@ fn decimal_seconds_to_micros(value: i128, scale: i8) -> Option<i64> {
 /// (`to_timestamp(1)` is one second past it), and fractional seconds the
 /// same way (digits beyond the micros are dropped). Overflow raises `DATETIME_OVERFLOW`, as Java's
 /// `ArithmeticException` escapes even `try_to_timestamp`.
+///
+/// # Errors
+/// A datetime overflow (with the row) when the value does not fit in
+/// microseconds or a decimal is inexact, even without ANSI; an internal
+/// error for a non-numeric input.
 pub fn seconds_to_timestamps(
     a: &ArrayRef,
     operation: &str,

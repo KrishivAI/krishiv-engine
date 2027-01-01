@@ -278,6 +278,51 @@ fn table_and_column_comments_match_delta_spark() {
     ]);
 }
 
+/// The Hive form `CHANGE COLUMN name name STRING COMMENT ..` (`DDL.json` `other_alters`): the comment
+/// changes when the type is the column's own; another type is refused and commits nothing.
+#[test]
+fn the_hive_form_changes_a_delta_columns_comment() {
+    let oracle = oracle();
+    let case = oracle["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["case"] == "other_alters")
+        .unwrap();
+    let sql = case["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["sql"].as_str())
+        .find(|s| s.contains("full form"))
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("d13");
+    let s = Session::new().unwrap();
+    for setup in case["setup"].as_array().unwrap() {
+        let setup = setup
+            .as_str()
+            .unwrap()
+            .replace("{T}", "d13")
+            .replace("<path>", &dir.to_string_lossy());
+        run(&s, &setup).unwrap_or_else(|e| panic!("{setup}: {e}"));
+    }
+    run(&s, sql).unwrap();
+    let commits = log(&dir);
+    let (_, last) = commits.last().unwrap();
+    let schema = action(last, "metaData").unwrap()["schemaString"]
+        .as_str()
+        .unwrap();
+    assert!(schema.contains(r#""comment":"full form""#), "{schema}");
+
+    run(
+        &s,
+        "ALTER TABLE d13 CHANGE COLUMN name name INT COMMENT 'x'",
+    )
+    .unwrap_err();
+    assert_eq!(log(&dir).len(), commits.len());
+}
+
 #[test]
 fn add_columns_match_delta_spark() {
     replay(&["add_columns", "add_columns_positions", "add_columns_nested"]);
@@ -403,7 +448,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// `DROP NOT NULL` with its mapping metadata kept, and refuses `ADD COLUMNS` by name: the new
 /// column would need a physical name and an id.
 #[test]
-fn a_column_mapped_table_takes_comments_but_not_new_columns() {
+fn a_column_mapped_table_takes_comments_and_new_columns() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");
     copy_dir(
@@ -474,17 +519,35 @@ fn a_column_mapped_table_takes_comments_but_not_new_columns() {
     // The table still reads through its mapping.
     let read = rows(&run(&s, "select cast(id as string), a2 from cm where id = 1").unwrap());
     assert_eq!(read, [vec![Some("1".to_owned()), Some("a1".to_owned())]]);
-    let e = run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap_err();
-    assert_eq!(
-        e.error_class().name(),
-        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
-        "{e}"
+    // A new column takes the next id and a fresh physical name (D4).
+    let max_id = |meta: &Value| -> i64 {
+        meta["configuration"]["delta.columnMapping.maxColumnId"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = max_id(action(&latest_meta(&log(&dir)), "metaData").unwrap());
+    run(&s, "ALTER TABLE cm ADD COLUMNS (extra INT)").unwrap();
+    let commits = log(&dir);
+    let meta = action(&commits.last().unwrap().1, "metaData")
+        .unwrap()
+        .clone();
+    let schema: Value = serde_json::from_str(meta["schemaString"].as_str().unwrap()).unwrap();
+    let extra = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "extra")
+        .unwrap();
+    assert!(
+        extra["metadata"]["delta.columnMapping.physicalName"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("col-")),
+        "{extra}"
     );
-    assert_eq!(
-        param(&e, "operation"),
-        "ALTER TABLE ... ADD COLUMNS on a Delta table with column mapping",
-        "{e}"
-    );
+    assert_eq!(max_id(&meta), before + 1);
+    assert_eq!(extra["metadata"]["delta.columnMapping.id"], before + 1);
 }
 
 /// A nested column name is a Delta table's: any other table refuses it by name.
@@ -500,21 +563,29 @@ fn a_nested_column_name_is_refused_on_a_table_that_is_not_delta() {
         ),
     )
     .unwrap();
-    for sql in [
-        "ALTER TABLE pq ADD COLUMNS (s.z INT)",
-        "ALTER TABLE pq ALTER COLUMN s.x COMMENT 'nested'",
-    ] {
-        let e = run(&s, sql).unwrap_err();
-        assert_eq!(
-            e.error_class().name(),
-            "KRISHIV_UNSUPPORTED_FEATURE",
-            "{sql}: {e}"
-        );
-        assert!(
-            param(&e, "feature").contains("nested column name"),
-            "{sql}: {e}"
-        );
-    }
+    let sql = "ALTER TABLE pq ADD COLUMNS (s.z INT)";
+    let e = run(&s, sql).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_UNSUPPORTED_FEATURE",
+        "{sql}: {e}"
+    );
+    assert!(
+        param(&e, "feature").contains("nested column name"),
+        "{sql}: {e}"
+    );
+    // Spark's own refusal for a file-source table.
+    let sql = "ALTER TABLE pq ALTER COLUMN s.x COMMENT 'nested'";
+    let e = run(&s, sql).unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+        "{sql}: {e}"
+    );
+    assert!(
+        param(&e, "operation").contains("ALTER COLUMN with qualified column"),
+        "{sql}: {e}"
+    );
 }
 
 /// A collated string would carry Krishiv's private type tag into the log, where delta-spark
@@ -619,4 +690,36 @@ fn new_column_names_and_nullability_are_checked_as_delta_spark_checks_them() {
         action(&last, "commitInfo").unwrap()["operationParameters"]["column"],
         r#"{"name":"`s.z`","type":"integer","nullable":true,"metadata":{"comment":"dotted"}}"#
     );
+}
+
+/// A new type or position of a column is refused by name; it must not run as another change
+/// (`DROP NOT NULL`) of the column.
+#[test]
+fn a_column_type_or_position_change_is_refused_and_leaves_the_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    let s = Session::new().unwrap();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE ty (id INT NOT NULL, v INT NOT NULL) USING delta LOCATION '{}'",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let before = log(&dir);
+    for change in [
+        "ALTER COLUMN v TYPE BIGINT",
+        "ALTER COLUMN v FIRST",
+        "ALTER COLUMN id AFTER v",
+        "REPLACE COLUMNS (id INT)",
+    ] {
+        let error = run(&s, &format!("ALTER TABLE ty {change}")).unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "UNSUPPORTED_FEATURE.TABLE_OPERATION",
+            "{change}: {error}"
+        );
+    }
+    assert_eq!(log(&dir), before);
 }

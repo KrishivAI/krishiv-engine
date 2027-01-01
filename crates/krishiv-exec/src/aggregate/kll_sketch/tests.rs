@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+//! Tests of the KLL sketch accumulator.
+
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, BinaryArray, BinaryViewArray, Float32Array, Float64Array, Int64Array};

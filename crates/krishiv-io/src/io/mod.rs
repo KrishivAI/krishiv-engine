@@ -27,19 +27,29 @@ pub mod beneath;
 pub mod block_cache;
 pub mod cache;
 mod coalesce;
+mod conditional;
+#[cfg(unix)]
+mod confined;
 mod directories;
 pub mod distinct_samples;
 pub mod fault;
+mod held;
 pub mod inferred;
 pub mod key_facts;
 pub mod latency;
+mod listing;
 pub mod local_dirs;
 #[cfg(unix)]
 pub mod local_listing;
+mod location;
+mod objects;
 mod pace;
 pub mod pins;
 mod query_memory;
 mod read_budget;
+mod refusal;
+mod retry;
+mod small_file;
 pub mod staging;
 pub mod stores;
 pub mod upload;
@@ -66,9 +76,7 @@ use krishiv_common::config::{
 use krishiv_common::secret::SecretString;
 use krishiv_memory::{MemoryPool, Reservation};
 use object_store::path::Path;
-use object_store::{
-    GetOptions, GetRange, ObjectMeta, ObjectStore, PutMode, PutOptions, PutPayload,
-};
+use object_store::{GetOptions, GetRange, ObjectMeta, ObjectStore, PutOptions, PutPayload};
 use tokio::sync::Semaphore;
 
 pub use self::block_cache::{
@@ -77,17 +85,21 @@ pub use self::block_cache::{
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
-use self::directories::without_markers;
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
+pub use self::held::{Held, HeldIntoIter};
 pub use self::inferred::{InferKey, InferredSchemas, infer_schema_cached};
 pub use self::key_facts::{KeyFact, KeyFactKey, KeyFacts};
 pub use self::latency::{LATENCY_BUCKETS, LatencyHistogram};
+pub use self::location::{LocationBytes, MAX_LOCATIONS};
 use self::pace::{Direction, Pacer};
 pub use self::pins::MetadataPins;
 use self::query_memory::MemorySlot;
 pub use self::query_memory::{HeldUntilBound, QueryIoMemory};
 pub use self::read_budget::{OnExceeded, ReadBudget};
+use self::refusal::is_refusal;
+use self::retry::{Attempt, classify, splitmix, store_reason, transient, unmodified_since_limit};
+pub use self::small_file::SmallFile;
 pub use self::staging::{StagingDoomed, StagingSweep};
 pub use self::stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_ENDPOINT, AZURE_SAS, GCS_ENDPOINT, GCS_KEY,
@@ -98,10 +110,11 @@ pub use self::stores::{
 };
 pub use self::upload::Upload;
 use crate::error::{
-    Result, cancelled, changed, internal, not_found, read_failed, store_failed, write_failed,
+    Result, cancelled, changed, internal, read_failed, request_error, store_failed, write_failed,
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
+pub use krishiv_store::StorePlace;
 pub use krishiv_store::{StoreId, StorePolicy};
 
 /// Largest footer read a format may ask for in one tail read.
@@ -385,6 +398,8 @@ pub struct IoCounters {
     pub uploads_completed: AtomicU64,
     /// Multipart uploads aborted.
     pub uploads_aborted: AtomicU64,
+    /// Clean-up deletes of a write that failed (the objects stay on the store).
+    pub cleanup_deletes_failed: AtomicU64,
     /// Latency of every read attempt (ranged `GET`s and metadata requests)
     /// to a remote store (`StoreId::is_remote`), from its lane permit to its
     /// last byte ([`latency`]).
@@ -414,6 +429,8 @@ pub(crate) struct Lane {
     /// The store answers a listing only when all of it is known, so the
     /// wait for an object is the wait for the whole listing.
     whole_listing: bool,
+    /// Where the store is, for per-location byte counts.
+    place: Arc<LocationBytes>,
 }
 
 impl Lane {
@@ -453,6 +470,8 @@ pub struct IoScheduler {
     /// options for the life of the runtime, so a query does not build its client and TLS roots
     /// again (see `krishiv_store::SharedHttpClients`).
     http_clients: krishiv_store::SharedHttpClients,
+    /// The stores seen to refuse a second create ([`IoContext::require_exclusive_create`]).
+    exclusive_create: conditional::Proven,
     /// The runtime's memory root ([`Self::attach_memory`]): what work no query owns (a
     /// detached Delta checkpoint) reserves from.
     memory: std::sync::OnceLock<Arc<dyn MemoryPool>>,
@@ -520,6 +539,7 @@ impl IoScheduler {
             runtime,
             totals: IoCounters::default(),
             http_clients,
+            exclusive_create: conditional::Proven::default(),
             memory: std::sync::OnceLock::new(),
         })
     }
@@ -573,7 +593,20 @@ impl IoScheduler {
         policy: StorePolicy,
         scope: &CacheScope,
     ) {
-        self.register_in(id, store, policy, false, scope);
+        self.register_store_placed(id, store, policy, scope, &StorePlace::default());
+    }
+
+    /// As [`Self::register_store_scoped`], for a store whose region or endpoint is configured:
+    /// per-location byte counts report them ([`IoContext::bytes_by_location`]).
+    pub fn register_store_placed(
+        &self,
+        id: StoreId,
+        store: Arc<dyn ObjectStore>,
+        policy: StorePolicy,
+        scope: &CacheScope,
+        place: &StorePlace,
+    ) {
+        self.register_in(id, store, policy, false, scope, place);
     }
 
     fn register(
@@ -583,7 +616,14 @@ impl IoScheduler {
         policy: StorePolicy,
         whole_listing: bool,
     ) {
-        self.register_in(id, store, policy, whole_listing, &CacheScope::Isolated);
+        self.register_in(
+            id,
+            store,
+            policy,
+            whole_listing,
+            &CacheScope::Isolated,
+            &StorePlace::default(),
+        );
     }
 
     fn register_in(
@@ -593,7 +633,9 @@ impl IoScheduler {
         policy: StorePolicy,
         whole_listing: bool,
         scope: &CacheScope,
+        place: &StorePlace,
     ) {
+        let place = Arc::new(location::place_of(&id, place));
         // Remote reads go through the block cache (local files never do).
         let store: Arc<dyn ObjectStore> = match &self.block_cache {
             Some(cache) if id.is_remote() => Arc::new(CachingStore::with_scope(
@@ -608,6 +650,7 @@ impl IoScheduler {
             permits: Semaphore::new(self.config.max_concurrent_requests),
             pacer: Pacer::new(policy),
             whole_listing,
+            place,
         });
         self.stores
             .write()
@@ -652,6 +695,7 @@ impl IoScheduler {
         IoContext {
             sched: Arc::clone(self),
             counters: Arc::new(IoCounters::default()),
+            locations: Arc::default(),
             secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
@@ -735,114 +779,6 @@ impl IoScheduler {
     }
 }
 
-/// The `If-Unmodified-Since` limit for a file seen as modified at `micros`
-/// (no ETag). The token is truncated to microseconds, so the rest of that
-/// microsecond is allowed (stores keep nanoseconds). A whole-second token is
-/// most likely an HTTP date (one-second resolution) of a store that keeps a
-/// finer mtime, and the header is itself formatted to the second, so the limit
-/// is the next second boundary. A change to the file up to about two seconds
-/// after the planned mtime can therefore go unseen on a store without an
-/// ETag, as with any HTTP-date validator.
-fn unmodified_since_limit(micros: i64) -> Option<chrono::DateTime<chrono::Utc>> {
-    let slack_ns = if micros % 1_000_000 == 0 {
-        1_000_000_000
-    } else {
-        999
-    };
-    micros
-        .checked_mul(1000)
-        .and_then(|ns| ns.checked_add(slack_ns))
-        .map(chrono::DateTime::from_timestamp_nanos)
-}
-
-fn splitmix(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Why one attempt failed.
-enum Attempt {
-    Retry(Option<Duration>),
-    Fail(krishiv_common::error::KrishivError),
-}
-
-/// Classifies a store error: transient failures are retried.
-fn classify(e: &object_store::Error, file: &FileRef) -> Attempt {
-    let path = file.display_path();
-    match e {
-        object_store::Error::NotFound { .. } => Attempt::Fail(not_found(&path)),
-        object_store::Error::Precondition { .. } | object_store::Error::NotModified { .. } => {
-            Attempt::Fail(changed(&path, &file.version.to_string()))
-        }
-        object_store::Error::Generic { .. } => match transient(e) {
-            Some(retry_after) => Attempt::Retry(retry_after),
-            None => Attempt::Fail(store_failed(&path, 1, &store_reason(e))),
-        },
-        other => Attempt::Fail(store_failed(&path, 1, &store_reason(other))),
-    }
-}
-
-/// The reason of a `KRISHIV_OBJECT_STORE_REQUEST_FAILED` for `e`: its own text, then why the
-/// request did not complete when that text does not say it (SK3 E2: object_store names the
-/// request, "error sending request", not that the store host's DNS lookup failed or that the
-/// egress policy refused it). The cause added is an egress refusal of the store client's
-/// resolver, else the deepest I/O error of the source chain (an OS error, a refused connection,
-/// std's "failed to lookup address information"), left out when its text holds a URL, so no
-/// presigned query string reaches the error or the log.
-fn store_reason(e: &object_store::Error) -> String {
-    let text = e.to_string();
-    let egress = krishiv_store::egress::EgressRefusal::find_in(e);
-    let mut io_cause = None;
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(e);
-    while let Some(err) = cur {
-        if let Some(io) = err.downcast_ref::<std::io::Error>() {
-            io_cause = Some(io);
-        }
-        cur = err.source();
-    }
-    let cause = match (egress, io_cause) {
-        (Some(r), _) => format!("the egress policy refused the store host ({r})"),
-        (None, Some(io)) => io.to_string(),
-        (None, None) => return text,
-    };
-    if cause.contains("://") {
-        return text;
-    }
-    if text.contains(&cause) {
-        text
-    } else {
-        format!("{text} (cause: {cause})")
-    }
-}
-
-/// `Some(retry_after)` when `e` is worth retrying: a [`TransientError`] or
-/// a timed-out / reset I/O error anywhere in its source chain.
-fn transient(e: &object_store::Error) -> Option<Option<Duration>> {
-    let object_store::Error::Generic { source, .. } = e else {
-        return None;
-    };
-    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(source.as_ref());
-    while let Some(err) = cur {
-        if let Some(t) = err.downcast_ref::<TransientError>() {
-            return Some(t.retry_after);
-        }
-        if let Some(io) = err.downcast_ref::<std::io::Error>()
-            && matches!(
-                io.kind(),
-                std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::Interrupted
-                    | std::io::ErrorKind::ConnectionReset
-                    | std::io::ErrorKind::ConnectionAborted
-            )
-        {
-            return Some(None);
-        }
-        cur = err.source();
-    }
-    None
-}
-
 impl ScheduledRequest {
     /// Request extensions carrying the marker.
     pub(crate) fn into_extensions(self) -> object_store::Extensions {
@@ -882,6 +818,7 @@ pub enum PutIfAbsent {
 pub struct IoContext {
     sched: Arc<IoScheduler>,
     pub(crate) counters: Arc<IoCounters>,
+    locations: Arc<location::LocationCounters>,
     secrets: Arc<CachedSecrets>,
     /// Who runs the query: told to the secret resolver (E12).
     principal: Arc<Principal>,
@@ -952,22 +889,6 @@ impl SecretResolver for CachedSecrets {
                 .insert(Self::cache_key(principal, scope, key), s.clone());
             Ok(s)
         })
-    }
-}
-
-/// Bytes read for file metadata, with the memory they hold reserved from
-/// the query's pool (when the context has one, [`IoContext::with_memory`]);
-/// released when dropped. Data reads are reserved by the scan instead.
-#[derive(Debug)]
-pub struct Held<T> {
-    value: T,
-    _reservation: Option<Reservation>,
-}
-
-impl<T> std::ops::Deref for Held<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        &self.value
     }
 }
 
@@ -1145,10 +1066,7 @@ impl IoContext {
             let held = usize::try_from(bytes).unwrap_or(usize::MAX);
             r.shrink(r.size().saturating_sub(held));
         }
-        Ok(Held {
-            value,
-            _reservation: reservation,
-        })
+        Ok(Held::new(value, reservation))
     }
 
     /// The query's counters.
@@ -1323,10 +1241,7 @@ impl IoContext {
         let reservation = self.reserve(len).await?;
         self.count(|c| &c.tail_reads, 1);
         let bytes = self.get_one(file, start..file.size).await?;
-        Ok(Held {
-            value: Tail { start, bytes },
-            _reservation: reservation,
-        })
+        Ok(Held::new(Tail { start, bytes }, reservation))
     }
 
     async fn get_one(&self, file: &FileRef, range: Range<u64>) -> Result<Bytes> {
@@ -1343,6 +1258,10 @@ impl IoContext {
                 let started = std::time::Instant::now();
                 let mut extensions = ScheduledRequest.into_extensions();
                 extensions.insert(ObjectSize(file.size));
+                extensions.insert(block_cache::TransferSink {
+                    counters: Arc::clone(&self.locations),
+                    place: Arc::clone(&lane.place),
+                });
                 let mut opts = GetOptions {
                     range: Some(GetRange::Bounded(range.clone())),
                     extensions,
@@ -1358,14 +1277,15 @@ impl IoContext {
                 let request = async {
                     let r = store.get_opts(&file.path, opts).await?;
                     let size = r.meta.size;
-                    r.bytes().await.map(|b| (size, b))
+                    let counted = r.extensions.get::<block_cache::CountedByCache>().is_some();
+                    r.bytes().await.map(|b| (size, counted, b))
                 };
                 let outcome = tokio::time::timeout(cfg.request_timeout, request).await;
                 self.read_latency(&file.store, started.elapsed());
                 outcome
             };
             let (retry_after, reason) = match outcome {
-                Ok(Ok((size, bytes))) => {
+                Ok(Ok((size, counted, bytes))) => {
                     if size != file.size {
                         return Err(changed(&file.display_path(), &file.version.to_string()));
                     }
@@ -1373,10 +1293,17 @@ impl IoContext {
                         return Err(read_failed(&file.display_path(), "short read"));
                     }
                     self.count(|c| &c.bytes_read, bytes.len() as u64);
+                    // The block cache counts its own store reads as they end.
+                    if !counted {
+                        self.locations.add(&lane.place, bytes.len() as u64, 0);
+                    }
                     if let Some(budget) = &self.read_budget {
                         budget.charge(bytes.len() as u64);
                     }
                     return Ok(bytes);
+                }
+                Ok(Err(e)) if is_refusal(&e) => {
+                    return Err(self.refused(&file.path, "SELECT", &e));
                 }
                 Ok(Err(e)) => match classify(&e, file) {
                     Attempt::Fail(err) => return Err(err),
@@ -1547,6 +1474,7 @@ impl IoContext {
         let display = format!("{}/{path}", pinned.id);
         Ok(Upload::new(
             self.clone(),
+            pinned.id.clone(),
             Arc::clone(&pinned.store),
             Arc::clone(&pinned.lane),
             path,
@@ -1581,217 +1509,17 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, len);
+                    self.count_written(lane, len);
                     return Ok(());
                 }
                 Ok(Err(e)) => match transient(&e) {
                     Some(retry_after) => retry_after,
-                    None => return Err(write_failed(display, &e.to_string())),
+                    None => return Err(self.write_error(path, display, &e)),
                 },
                 Err(_elapsed) => None,
             };
             if attempt >= cfg.max_retries {
                 return Err(write_failed(display, "gave up after retries"));
-            }
-            self.count(|c| &c.retries, 1);
-            tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;
-            attempt += 1;
-        }
-    }
-
-    /// Writes `bytes` as the whole object `path` in `store` (a marker file,
-    /// an empty data file), retried like every request.
-    ///
-    /// # Errors
-    /// `TASK_WRITE_FAILED` if the store refuses.
-    pub async fn put_object(&self, store: &StoreId, path: &Path, bytes: Bytes) -> Result<()> {
-        let (s, lane) = self.sched.store(store)?;
-        let display = format!("{store}/{path}");
-        self.put(&s, &lane, path, &display, PutPayload::from_bytes(bytes))
-            .await
-    }
-
-    /// Creates the object `path` only if there is none (`If-None-Match: *`
-    /// / `PutMode::Create`): the primitive of the commit log. A transient
-    /// failure or a timed-out response is never retried blind: the object
-    /// is read back, and one holding exactly `bytes` means the write
-    /// landed, so it counts as created.
-    ///
-    /// # Errors
-    /// `TASK_WRITE_FAILED` if the store refuses or after retries.
-    pub async fn put_if_absent(
-        &self,
-        store: &StoreId,
-        path: &Path,
-        bytes: Bytes,
-    ) -> Result<PutIfAbsent> {
-        let (s, lane) = self.sched.store(store)?;
-        let cfg = &self.sched.config;
-        let display = format!("{store}/{path}");
-        let mut attempt = 0;
-        let mut maybe_landed = false;
-        loop {
-            let r = {
-                let _permit = lane.admit(Direction::Write, path).await?;
-                self.count(|c| &c.requests, 1);
-                let opts = PutOptions {
-                    mode: PutMode::Create,
-                    extensions: ScheduledRequest.into_extensions(),
-                    ..PutOptions::default()
-                };
-                tokio::time::timeout(
-                    cfg.request_timeout,
-                    s.put_opts(path, PutPayload::from_bytes(bytes.clone()), opts),
-                )
-                .await
-            };
-            let retry_after = match r {
-                Ok(Ok(_)) => {
-                    self.count(|c| &c.bytes_written, bytes.len() as u64);
-                    return Ok(PutIfAbsent::Created);
-                }
-                Ok(Err(
-                    object_store::Error::NotImplemented { .. }
-                    | object_store::Error::NotSupported { .. },
-                )) => return Ok(PutIfAbsent::Unsupported),
-                Ok(Err(object_store::Error::AlreadyExists { .. })) => {
-                    // After an unanswered attempt the object may be ours.
-                    if maybe_landed && self.get_object(store, path).await?.as_ref() == Some(&bytes)
-                    {
-                        return Ok(PutIfAbsent::Created);
-                    }
-                    return Ok(PutIfAbsent::Exists);
-                }
-                Ok(Err(e)) => match transient(&e) {
-                    Some(retry_after) => {
-                        maybe_landed = true;
-                        retry_after
-                    }
-                    None => return Err(write_failed(&display, &e.to_string())),
-                },
-                Err(_elapsed) => {
-                    maybe_landed = true;
-                    None
-                }
-            };
-            if attempt >= cfg.max_retries {
-                // The last answer may be a lost one: an object holding our bytes is a success.
-                if maybe_landed
-                    && self.get_object(store, path).await.ok().flatten().as_ref() == Some(&bytes)
-                {
-                    return Ok(PutIfAbsent::Created);
-                }
-                return Err(write_failed(&display, "gave up after retries"));
-            }
-            self.count(|c| &c.retries, 1);
-            tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;
-            attempt += 1;
-        }
-    }
-
-    /// The whole object `path` of `store`, or `None` if there is none.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn get_object(&self, store: &StoreId, path: &Path) -> Result<Option<Bytes>> {
-        let (s, lane) = self.sched.store(store)?;
-        self.metadata_request(&lane, store, path, || async {
-            let opts = GetOptions {
-                extensions: ScheduledRequest.into_extensions(),
-                ..GetOptions::default()
-            };
-            match s.get_opts(path, opts).await {
-                Ok(r) => r.bytes().await.map(Some),
-                Err(object_store::Error::NotFound { .. }) => Ok(None),
-                Err(e) => Err(e),
-            }
-        })
-        .await
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth. The markers an object
-    /// store keeps for directories (empty `dir/` objects) are not among them.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list(&self, store: &StoreId, prefix: &Path) -> Result<Vec<ObjectMeta>> {
-        let listed = self.list_after(store, prefix, None).await?;
-        Ok(if store.is_remote() {
-            without_markers(prefix, listed)
-        } else {
-            listed
-        })
-    }
-
-    /// Every object under the directory `prefix` of `store`, at any depth,
-    /// whose path sorts strictly after `offset` (UTF-8 byte order), sorted
-    /// by path: object_store's `list_with_offset`, the listing a Delta log
-    /// replay starts from. Stores that do not list in order are sorted here.
-    /// Unlike [`Self::list`], it keeps the markers of directories: a log has none.
-    ///
-    /// # Errors
-    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
-    pub async fn list_from(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: &Path,
-    ) -> Result<Vec<ObjectMeta>> {
-        let mut out = self.list_after(store, prefix, Some(offset)).await?;
-        // The default `list_with_offset` filters but does not sort, and
-        // neither does the local file system's walk.
-        out.retain(|m| m.location.as_ref() > offset.as_ref());
-        out.sort_unstable_by(|a, b| a.location.as_ref().cmp(b.location.as_ref()));
-        Ok(out)
-    }
-
-    /// [`Self::list`], or [`Self::list_from`] when `offset` is given.
-    async fn list_after(
-        &self,
-        store: &StoreId,
-        prefix: &Path,
-        offset: Option<&Path>,
-    ) -> Result<Vec<ObjectMeta>> {
-        let (s, lane) = self.sched.store(store)?;
-        let cfg = &self.sched.config;
-        let display = format!("{store}/{prefix}");
-        let object_wait = if lane.whole_listing {
-            Duration::MAX
-        } else {
-            cfg.request_timeout
-        };
-        let mut attempt = 0;
-        loop {
-            // The timeout bounds the wait for each object (and so each
-            // page), not the whole listing, which may take many pages. A
-            // failed listing starts again: resuming after the last object
-            // would assume a lexicographic order not every store keeps.
-            let (retry_after, reason) = {
-                let _permit = lane.admit(Direction::Read, prefix).await?;
-                self.count(|c| &c.requests, 1);
-                let mut listed = match offset {
-                    Some(offset) => s.list_with_offset(Some(prefix), offset),
-                    None => s.list(Some(prefix)),
-                };
-                let mut out = Vec::new();
-                loop {
-                    match tokio::time::timeout(object_wait, futures::StreamExt::next(&mut listed))
-                        .await
-                    {
-                        Ok(None) => return Ok(out),
-                        Ok(Some(Ok(m))) => out.push(m),
-                        Ok(Some(Err(e))) => match transient(&e) {
-                            Some(ra) => break (ra, store_reason(&e)),
-                            None => {
-                                return Err(store_failed(&display, attempt + 1, &store_reason(&e)));
-                            }
-                        },
-                        Err(_elapsed) => break (None, "the listing timed out".to_owned()),
-                    }
-                }
-            };
-            if attempt >= cfg.max_retries {
-                return Err(store_failed(&display, attempt + 1, &reason));
             }
             self.count(|c| &c.retries, 1);
             tokio::time::sleep(self.sched.backoff(attempt, retry_after)).await;
@@ -1848,9 +1576,14 @@ impl IoContext {
             };
             let (retry_after, reason) = match outcome {
                 Ok(Ok(v)) => return Ok(v),
+                Ok(Err(e)) if is_refusal(&e) => {
+                    return Err(self.refused(path, "SELECT", &e));
+                }
                 Ok(Err(e)) => match transient(&e) {
                     Some(ra) => (ra, store_reason(&e)),
-                    None => return Err(store_failed(&display, attempt + 1, &store_reason(&e))),
+                    None => {
+                        return Err(request_error(&display, attempt + 1, &e, &store_reason(&e)));
+                    }
                 },
                 Err(_elapsed) => (None, "the request timed out".to_owned()),
             };
@@ -1896,6 +1629,9 @@ impl IoContext {
             };
             let retry_after = match r {
                 Ok(None | Some(Ok(_) | Err(object_store::Error::NotFound { .. }))) => return Ok(()),
+                Ok(Some(Err(e))) if is_refusal(&e) => {
+                    return Err(self.refused(path, "MODIFY", &e));
+                }
                 Ok(Some(Err(e))) => match transient(&e) {
                     Some(ra) => ra,
                     None => return Err(write_failed(&display, &e.to_string())),

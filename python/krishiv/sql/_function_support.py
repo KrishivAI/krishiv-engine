@@ -11,20 +11,25 @@ from typing import Any, NoReturn
 from krishiv import _native
 from krishiv.errors import PySparkValueError, not_expected_type, unsupported_feature
 from krishiv.sql.column import Column, _literal, _named
+from krishiv.sql.types import DataType, StructType
 
 __all__ = [
     "ColumnOrName",
     "_at_least",
     "_call",
     "_cols",
+    "_cols_or_list",
     "_deprecated",
     "_int_or_col",
     "_lit",
+    "_lit_or_list",
     "_named",
     "_num_or_col",
     "_one_of",
     "_opt",
     "_opts",
+    "_schema",
+    "_struct_schema",
     "_unsupported",
 ]
 
@@ -67,6 +72,21 @@ def _lit(value: Any, arg: str) -> _native.Column:
     raise not_expected_type(arg, "Column, bool, int, float or str", value)
 
 
+def _lit_or_list(value: Any, arg: str) -> _native.Column:
+    """As ``_lit``; a list or tuple is an array literal (``percentile("x", [0.25, 0.5])``)."""
+    return _literal(list(value)) if isinstance(value, list | tuple) else _lit(value, arg)
+
+
+def _schema(value: Any, arg: str) -> _native.Column:
+    """A schema argument: a type object is a literal of its JSON, anything else as ``_lit``."""
+    return _literal(value.json()) if isinstance(value, DataType) else _lit(value, arg)
+
+
+def _struct_schema(value: Any, arg: str) -> _native.Column:
+    """As ``_schema``, for a function that takes a ``StructType`` and no other type."""
+    return _literal(value.json()) if isinstance(value, StructType) else _lit(value, arg)
+
+
 def _opts(value: Any, arg: str) -> _native.Column:
     """A Column stays one; a ``dict[str, str]`` is a map literal (``from_json("c", "s", {"mode": "x"})``);
     any other value is a literal, as with ``_lit``."""
@@ -93,6 +113,12 @@ def _random_int() -> int:
 
 def _cols(values: Iterable[Any]) -> list[_native.Column]:
     return [_named(v, "cols") for v in values]
+
+
+def _cols_or_list(values: tuple[Any, ...]) -> list[_native.Column]:
+    """As ``_cols``; one list or set stands for its items (``array(["a", "b"])``), for the functions PySpark
+    unwraps it in."""
+    return _cols(values[0] if len(values) == 1 and isinstance(values[0], list | set) else values)
 
 
 def _at_least(func_name: str, cols: tuple[Any, ...], n: int) -> None:

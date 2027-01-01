@@ -28,19 +28,21 @@
 //!   [`Pruner`] when the scan is built; every filter is still evaluated on the
 //!   rows ([`FilterPushdown::Inexact`]).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{FieldRef, SchemaRef};
+use iceberg::spec::TableMetadata;
 use krishiv_common::config::{
     Config, ConfigValue, ICEBERG_COMMIT_MAX_INTERVENING, ICEBERG_WRITE_MAX_OPEN_FILES,
     ICEBERG_WRITE_STATISTICS_ENABLED,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::MvTarget;
 use krishiv_exec::planner::{
     MetadataAnswer, MetadataQuestion, RowLevelOperation, RowLevelTable, TableCapabilities,
-    TableProvider, WriteMode, WriteRequest,
+    TableIdentity, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
     FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
@@ -49,29 +51,52 @@ use krishiv_exec::{
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
 use krishiv_io::{
-    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IoContext,
-    NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest, TakeStream,
-    VersionToken, WithoutFieldIds,
+    ColumnPath, FieldMapping, FileConstants, FileFormat, FileRef, FormatOptions, IcebergFiles,
+    IoContext, NameMapping, PushdownExpr, RowFile, ScalarValue, ScanOptions, TakeRequest,
+    TakeStream, WithoutFieldIds,
 };
+use krishiv_memory::MemoryPool;
 use krishiv_optimizer::TableStats;
 
 use super::eq_deletes::{self, EqProjection, FILE_ORDINAL};
-use super::lazy::{self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask};
+use super::lazy::{
+    self, DeleteEnv, DeleteSource, DeleteState, LazySelections, Locate, ScanTask, locate_in,
+};
 use super::lineage::{self, LineageSource, LineageSplit};
+use super::read_format;
 use super::sink::{IcebergWriteSink, WriteTarget};
 use super::statistics_file::enabled as statistics_enabled;
 use super::table::IcebergTable;
-use super::types::arrow_schema;
-use super::write::DEFAULT_MAX_OPEN_FILES;
+use super::types::scan_schema;
+use super::write::{DEFAULT_MAX_OPEN_FILES, IcebergClustering};
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    DataFileEntry, FileFormatKind, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
+    DataFileEntry, FileScanTask, PartitionValue, PruneOptions, Pruner, ScanPlan, TableSnapshot,
     Transform, VersionSpec, WriterMetrics, decode,
 };
 use futures::future::BoxFuture;
 
 /// The table property naming a name mapping for files without field ids.
 const NAME_MAPPING: &str = "schema.name-mapping.default";
+
+/// Whether a write clusters its rows by partition before the writers, from the
+/// `distribution-mode` write option, else the table's `write.distribution-mode`.
+/// `range` clusters like `hash`; no sort is added.
+fn hash_distribution(
+    options: &BTreeMap<String, String>,
+    properties: &HashMap<String, String>,
+) -> Result<bool, KrishivError> {
+    let mode = options
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("distribution-mode"))
+        .map(|(_, value)| value)
+        .or_else(|| properties.get("write.distribution-mode"));
+    match mode.map(|mode| mode.to_ascii_lowercase()).as_deref() {
+        None | Some("hash" | "range") => Ok(true),
+        Some("none") => Ok(false),
+        Some(other) => Err(unsupported(format!("write distribution mode {other}"))),
+    }
+}
 
 fn unsupported(feature: String) -> KrishivError {
     KrishivUnsupportedFeature { feature }.into()
@@ -89,6 +114,41 @@ pub struct IcebergTableProvider {
     /// Where an append goes: set when the table has a committer and the
     /// provider reads its current state ([`super::sink`]).
     write: Option<Arc<WriteTarget>>,
+    /// The branch or tag the snapshot was found by, when it was found by one.
+    reference: Option<String>,
+    /// The table's root, as its metadata has it.
+    location: String,
+    /// Set with `write`: what opens another snapshot of the same table.
+    source: Option<Arc<SnapshotSource>>,
+}
+
+/// The table, settings and drivers a provider was opened with.
+#[derive(Debug)]
+pub(super) struct SnapshotSource {
+    table: IcebergTable,
+    config: Config,
+    worker_slots: u64,
+}
+
+impl SnapshotSource {
+    /// The provider of snapshot `id` of `metadata`, a load of the table that holds it.
+    ///
+    /// # Errors
+    /// As [`IcebergTableProvider::open`].
+    pub(super) async fn open(
+        &self,
+        metadata: TableMetadata,
+        id: i64,
+    ) -> Result<IcebergTableProvider, KrishivError> {
+        let table = self.table.at_metadata(metadata)?;
+        IcebergTableProvider::open(
+            &table,
+            &VersionSpec::Id(id),
+            &self.config,
+            self.worker_slots,
+        )
+        .await
+    }
 }
 
 impl IcebergTableProvider {
@@ -112,8 +172,17 @@ impl IcebergTableProvider {
         worker_slots: u64,
     ) -> Result<Self, KrishivError> {
         let snapshot = table.snapshot(version)?;
+        // The current snapshot is `main`'s by the spec; one found by id or time may be on no branch.
+        let reference = match version {
+            VersionSpec::Ref(name) => Some(name.clone()),
+            VersionSpec::Current => snapshot
+                .snapshot_id
+                .map(|_| iceberg::spec::MAIN_BRANCH.to_owned()),
+            VersionSpec::Id(_) | VersionSpec::TimestampMicros(_) => None,
+        };
         let (plan, index) = table.plan_files(&snapshot).await?;
         let mut provider = Self::from_plan(table, snapshot, plan, index, config, worker_slots)?;
+        provider.reference = reference;
         // A time-travelled read is not a write target.
         if let (Some(committer), VersionSpec::Current) = (&table.committer, version) {
             let max_open_files = config
@@ -132,6 +201,11 @@ impl IcebergTableProvider {
                 })
                 .unwrap_or(false);
             let base = table.table.metadata();
+            provider.source = Some(Arc::new(SnapshotSource {
+                table: table.at_metadata(base.clone())?,
+                config: config.clone(),
+                worker_slots,
+            }));
             provider.write = Some(Arc::new(WriteTarget {
                 committer: Arc::clone(committer),
                 statistics: statistics_enabled(statistics, base.properties()),
@@ -169,7 +243,7 @@ impl IcebergTableProvider {
                     snapshot.schema_id
                 ))
             })?;
-        let arrow = arrow_schema(schema)?;
+        let arrow = scan_schema(schema)?;
         let name_mapping = table
             .table
             .metadata()
@@ -177,17 +251,7 @@ impl IcebergTableProvider {
             .get(NAME_MAPPING)
             .map(|text| super::types::parse_name_mapping(text))
             .transpose()?;
-        let reg = table.registered.clone();
-        let locate: Locate = Arc::new(move |path: &str| -> Result<FileRef, KrishivError> {
-            let at = reg.paths.locate(path)?;
-            Ok(FileRef {
-                store: at.store,
-                path: at.path,
-                size: 0,
-                version: VersionToken::Immutable,
-                modified_micros: None,
-            })
-        });
+        let locate = locate_in(&table.registered);
         let metrics = table.writer_metrics(&snapshot);
         let ndv = snapshot.snapshot_id.map_or_else(HashMap::new, |id| {
             super::puffin_stats::ndv_by_field(table.table.metadata(), id)
@@ -208,6 +272,9 @@ impl IcebergTableProvider {
         Ok(Self {
             scan: Arc::new(scan),
             write: None,
+            reference: None,
+            location: table.table.metadata().location().to_owned(),
+            source: None,
         })
     }
 
@@ -243,6 +310,9 @@ impl IcebergTableProvider {
     /// scan, or with `lineage` its lineage scan; restricted to `files` (values
     /// of `_krishiv_row_file`) when given.
     ///
+    /// It reads with `ignoreCorruptFiles` and `ignoreMissingFiles` off: the commit removes
+    /// the files the statement read, so a skipped file would lose its rows.
+    ///
     /// # Errors
     /// [`Self::lineage_scan`]'s; `INTERNAL_ERROR` for a file value that does
     /// not decode or a file the snapshot does not hold.
@@ -251,11 +321,16 @@ impl IcebergTableProvider {
         lineage: bool,
         files: Option<&[Vec<u8>]>,
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        let mut scan = (*self.scan).clone();
+        scan.parts.scan_options.ignore_corrupt_files = false;
+        scan.parts.scan_options.ignore_missing_files = false;
+        scan.base = scan.parts.file_scan(scan.files.to_vec());
+        scan.planned = Arc::default();
         let scan = if lineage {
-            lineage::check_table(self.scan.snapshot.format_version, &self.scan.parts.table)?;
-            self.scan.with_lineage()
+            lineage::check_table(scan.snapshot.format_version, &scan.parts.table)?;
+            scan.with_lineage()
         } else {
-            (*self.scan).clone()
+            scan
         };
         let scan = match files {
             None => scan,
@@ -278,6 +353,33 @@ impl IcebergTableProvider {
         Self::from_plan(table, snapshot, plan, index, config, 1)
     }
 
+    /// The provider of `files` alone, whole, under `snapshot`'s schema fields: no manifest is
+    /// read. For files whose deletes are known to be none.
+    ///
+    /// # Errors
+    /// As [`Self::open`], planning apart.
+    pub(super) fn of_files(
+        table: &IcebergTable,
+        snapshot: TableSnapshot,
+        files: Vec<Arc<DataFileEntry>>,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        let index = DeleteIndex::new(&[], &snapshot.partition_specs)?;
+        let plan = ScanPlan {
+            snapshot_id: snapshot.snapshot_id,
+            tasks: files
+                .into_iter()
+                .map(|file| FileScanTask {
+                    file,
+                    residual: None,
+                    deletes: Arc::default(),
+                })
+                .collect(),
+            ..ScanPlan::default()
+        };
+        Self::from_plan(table, snapshot, plan, index, config, 1)
+    }
+
     /// The scan of the one data file at the Iceberg path `path`, its deletes applied.
     ///
     /// # Errors
@@ -294,6 +396,32 @@ impl IcebergTableProvider {
         &self,
         paths: &[&str],
     ) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        Ok(Arc::new(self.scan.restricted(&self.ordinals_at(paths)?)))
+    }
+
+    /// The rows of the data files at the Iceberg paths `paths` that equality deletes delete and
+    /// no position delete or deletion vector does, as batches of the file's ordinal
+    /// ([`Self::entry_at`], `INT`) and the row's position (`BIGINT`).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a file the snapshot does not hold; the delete assignment's and the
+    /// equality columns' errors.
+    pub(super) fn equality_deleted_rows(
+        &self,
+        paths: &[&str],
+    ) -> krishiv_exec::Result<Arc<dyn Source>> {
+        self.scan
+            .restricted(&self.ordinals_at(paths)?)
+            .build_equality_deleted()
+    }
+
+    /// The data file of an ordinal of [`Self::equality_deleted_rows`].
+    pub(super) fn entry_at(&self, ordinal: usize) -> Option<&Arc<DataFileEntry>> {
+        self.scan.entries.get(ordinal)
+    }
+
+    /// The ordinals of the data files at the Iceberg paths `paths`, sorted.
+    fn ordinals_at(&self, paths: &[&str]) -> Result<Vec<usize>, KrishivError> {
         let mut ordinals = paths
             .iter()
             .map(|path| {
@@ -307,7 +435,7 @@ impl IcebergTableProvider {
             .collect::<Result<Vec<_>, KrishivError>>()?;
         ordinals.sort_unstable();
         ordinals.dedup();
-        Ok(Arc::new(self.scan.restricted(&ordinals)))
+        Ok(ordinals)
     }
 
     /// The snapshot's entries of `files` (values of `_krishiv_row_file`), in
@@ -427,6 +555,11 @@ impl IcebergTableProvider {
         self
     }
 
+    /// What opens another snapshot of a provider that has a write target.
+    pub(super) fn snapshot_source(&self) -> Option<&Arc<SnapshotSource>> {
+        self.source.as_ref()
+    }
+
     /// Where an append or a row-level change of this provider commits, when it is a write target.
     pub(super) fn write_target(&self) -> Option<&Arc<WriteTarget>> {
         self.write.as_ref()
@@ -520,6 +653,16 @@ impl TableProvider for IcebergTableProvider {
         Ok(Arc::clone(&self.scan) as Arc<dyn ScanPushdown>)
     }
 
+    fn identity(&self) -> Option<TableIdentity> {
+        let snapshot = &self.scan.snapshot;
+        let mut id = TableIdentity::of_format("iceberg");
+        id.table_uuid = Some(snapshot.table_uuid.clone());
+        id.snapshot_id = snapshot.snapshot_id.map(|s| s.to_string());
+        id.reference.clone_from(&self.reference);
+        id.location = Some(self.location.clone());
+        Some(id)
+    }
+
     /// From the manifests (`stats.rs`), worked out once.
     fn statistics(&self) -> Option<TableStats> {
         let s = &self.scan;
@@ -542,8 +685,8 @@ impl TableProvider for IcebergTableProvider {
         Some(super::stats::scan_units(&self.scan.entries))
     }
 
-    /// Every data file is Parquet, whose row groups declare their rows. With
-    /// a delete file the scan keeps a column, as it does when a file needs the
+    /// Every format counts its rows without a column (row groups, stripes and
+    /// Avro blocks declare them). With a delete file the scan keeps a column, as it does when a file needs the
     /// mixed-spec check.
     fn reads_rows_without_columns(&self) -> bool {
         let s = &self.scan;
@@ -590,6 +733,35 @@ impl TableProvider for IcebergTableProvider {
             self.clone(),
             op,
         )))
+    }
+
+    fn mv_sink(
+        &self,
+        ref_name: &str,
+        pool: Arc<dyn MemoryPool>,
+    ) -> krishiv_exec::Result<Option<MvTarget>> {
+        let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
+            return Ok(None);
+        };
+        let table_id = source.table.table.metadata().uuid().to_string();
+        let sink = source.table.mv_sink(ref_name, pool)?;
+        Ok(sink.map(|sink| MvTarget {
+            table_id,
+            sink: Arc::new(sink),
+        }))
+    }
+
+    fn write_clustering(
+        &self,
+        request: &WriteRequest,
+    ) -> krishiv_exec::Result<Option<Arc<dyn WriteClustering>>> {
+        let Some(target) = &self.write else {
+            return Ok(None);
+        };
+        if !hash_distribution(&request.options, target.base.properties())? {
+            return Ok(None);
+        }
+        Ok(IcebergClustering::new(&target.base)?.map(|c| Arc::new(c) as Arc<dyn WriteClustering>))
     }
 
     /// The append sink (`sink.rs`) or an overwrite's (`overwrite.rs`),
@@ -704,15 +876,12 @@ impl IcebergScan {
         let entries: Vec<Arc<DataFileEntry>> = plan.tasks.into_iter().map(|t| t.file).collect();
         let mut files = Vec::with_capacity(entries.len());
         let mut ordinals = HashMap::with_capacity(entries.len());
+        let mut kinds = Vec::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
-            if e.file.format != FileFormatKind::Parquet {
-                return Err(unsupported(format!(
-                    "reading Iceberg {:?} data files ({})",
-                    e.file.format, e.file.path
-                )));
-            }
+            let kind = read_format::kind_of(&e.file, "data files")?;
             let mut f = locate(&e.file.path)?;
             f.size = e.file.size;
+            kinds.push((f.store.clone(), f.path.clone(), kind));
             ordinals.insert(file_key(&f), i);
             files.push(f);
         }
@@ -752,7 +921,8 @@ impl IcebergScan {
             ordinal,
             lineage: false,
             io,
-            format_options: FormatOptions::defaults(ParquetFormat.options()),
+            format: IcebergFiles::each(kinds, Arc::new(ParquetFormat)),
+            format_options: read_format::read_options(),
             scan_options: ScanOptions::from_config(config),
             splits: SplitConfig::from_config(config, worker_slots),
         };
@@ -765,6 +935,7 @@ impl IcebergScan {
             files: files.len(),
             mixed,
             mapping: mapping.clone(),
+            format: Arc::clone(&parts.format),
             format_options: parts.format_options.clone(),
         };
         Ok(Self {
@@ -867,6 +1038,8 @@ struct ScanParts {
     /// sequence number (after the ordinal in `constants`).
     lineage: bool,
     io: IoContext,
+    /// Parquet, or what reads each file as its manifest entry says.
+    format: Arc<dyn FileFormat>,
     format_options: FormatOptions,
     scan_options: ScanOptions,
     splits: SplitConfig,
@@ -880,7 +1053,7 @@ impl ScanParts {
             read = lineage::with_inputs(&read);
         }
         let scan = FileScan::new(
-            Arc::new(ParquetFormat) as Arc<dyn FileFormat>,
+            Arc::clone(&self.format),
             self.io.clone(),
             read,
             files,
@@ -1168,7 +1341,7 @@ impl ScanPushdown for IcebergScan {
                 rows,
             );
             let stream = krishiv_io::take(
-                &ParquetFormat,
+                self.parts.format.as_ref(),
                 &self.parts.io.charging(reads.as_ref()),
                 request,
                 &self.parts.format_options,
@@ -1190,6 +1363,11 @@ impl ScanPushdown for IcebergScan {
         scan.prune = false;
         scan.planned = Arc::default();
         Ok(Arc::new(scan))
+    }
+
+    /// The snapshot's data files; a task finds each one's deletes by its path.
+    fn deal(&self) -> Option<krishiv_exec::physical::ScanDeal> {
+        self.base.deal()
     }
 
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> krishiv_exec::Result<SchemaRef> {
@@ -1254,6 +1432,35 @@ impl IcebergScan {
         let (inner, output) = self.with_equality_columns(p, columns);
         let source = scan.build(inner)?;
         let eq = EqProjection::new(&source.schema(), output)?;
+        Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
+    }
+
+    /// The source of [`IcebergTableProvider::equality_deleted_rows`]: the positions already
+    /// deleted are left out by the selection, and the equality deletes' mask is inverted.
+    fn build_equality_deleted(&self) -> krishiv_exec::Result<Arc<dyn Source>> {
+        if self.parts.ordinal.is_none() {
+            return Err(internal("the snapshot has no equality deletes".to_owned()));
+        }
+        let planned = self.planned(&[])?;
+        let state = Arc::new(DeleteState::new(
+            Arc::clone(&self.env),
+            planned.tasks.clone(),
+        ));
+        let mut p = self.mapped(ScanPushdowns {
+            projection: Some(Vec::new()),
+            row_id: true,
+            ..ScanPushdowns::default()
+        });
+        if state.has_positions() {
+            p.selection = Some(Arc::new(LazySelections(Arc::clone(&state))));
+        }
+        let (inner, _) = self.with_equality_columns(p, &planned.columns);
+        let source = planned.scan.build(inner)?;
+        let output = vec![
+            ColumnPath::new(FILE_ORDINAL),
+            ColumnPath::new(ROW_POSITION_COLUMN),
+        ];
+        let eq = EqProjection::dropped(&source.schema(), output)?;
         Ok(Arc::new(DeleteSource::new(source, state, Some(eq))))
     }
 }
@@ -1326,4 +1533,24 @@ fn constants(
         out.insert(f.store.clone(), f.path.clone(), values);
     }
     Ok((fields, out))
+}
+
+#[cfg(test)]
+mod distribution_tests {
+    use super::*;
+
+    #[test]
+    fn the_write_option_wins_over_the_table_property() {
+        let option = |v: &str| BTreeMap::from([("Distribution-Mode".to_owned(), v.to_owned())]);
+        let property =
+            |v: &str| HashMap::from([("write.distribution-mode".to_owned(), v.to_owned())]);
+        let mode = |o: &BTreeMap<_, _>, p: &HashMap<_, _>| hash_distribution(o, p);
+        let (none, unset) = (BTreeMap::new(), HashMap::new());
+        assert!(mode(&none, &unset).unwrap());
+        assert!(!mode(&none, &property("none")).unwrap());
+        assert!(mode(&none, &property("range")).unwrap());
+        assert!(mode(&option("HASH"), &property("none")).unwrap());
+        assert!(!mode(&option("none"), &property("hash")).unwrap());
+        assert!(mode(&option("spread"), &unset).is_err());
+    }
 }

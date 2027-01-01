@@ -135,6 +135,7 @@ fn entry(path: &str, columns: &[TableColumn]) -> CatalogTable {
         incarnation: 0,
         data_version: 0,
         stamp: 0,
+        created_with_path: None,
     }
 }
 
@@ -210,15 +211,14 @@ impl Session {
         // mode, as a Delta save does: the retry of a keyed `errorifexists` save must not fail.
         let mut keyed = plain.clone();
         super::row_level::apply_idempotency_key(&env.config, &mut keyed)?;
-        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&keyed) {
-            if env
+        if let Some(key) = krishiv_exec::planner::idempotency_key_option(&keyed)
+            && env
                 .catalog
                 .lance()
                 .has_idempotency_key(&source, key)
                 .await?
-            {
-                return Ok(());
-            }
+        {
+            return Ok(());
         }
         let mode = match mode {
             SaveMode::Ignore => return Ok(()),
@@ -437,7 +437,7 @@ impl Session {
         shown: &str,
     ) -> Result<(), KrishivError> {
         let a = df.action_analysis().await?;
-        let (stored, output, from) = self.stored_columns(&df, &a, table, shown)?;
+        let (stored, output, from) = self.stored_columns(df, &a, table, shown)?;
         let a = stored.action_analysis().await?;
 
         let columns = a.env.catalog.lance().columns(&source).await?;

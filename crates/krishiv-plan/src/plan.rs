@@ -13,9 +13,12 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod generator;
+mod keep;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
 mod source;
+
+use keep::KeepAlive;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
     ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
@@ -88,6 +91,8 @@ pub struct LogicalPlan {
     pub node: PlanNode,
     /// Where it came from.
     pub origin: Origin,
+    /// See [`LogicalPlan::keeping`].
+    keep: KeepAlive,
 }
 
 /// What joins the parts of a qualified table-function name in
@@ -1033,6 +1038,7 @@ impl LogicalPlan {
         Self {
             node,
             origin: Origin::UNKNOWN,
+            keep: KeepAlive(None),
         }
     }
 
@@ -1165,6 +1171,28 @@ impl LogicalPlan {
             input: Arc::new(self),
             policy,
         })
+    }
+
+    /// Whether the plan reads anything through a policy barrier, the plans inside its subquery
+    /// expressions included: the query sees a table only filtered or masked.
+    pub fn reads_through_barrier(&self) -> bool {
+        self.first_barrier().is_some()
+    }
+
+    /// The policy of the first barrier [`Self::reads_through_barrier`] finds.
+    pub fn first_barrier(&self) -> Option<crate::PolicyRef> {
+        let mut found = None;
+        let _ = crate::walk::visit_distinct(crate::walk::Node::Plan(self), |n| match n {
+            crate::walk::Node::Plan(p) => match &p.node {
+                PlanNode::SecurityBarrier { policy, .. } => {
+                    found = Some(policy.clone());
+                    std::ops::ControlFlow::Break(())
+                }
+                _ => std::ops::ControlFlow::Continue(()),
+            },
+            _ => std::ops::ControlFlow::Continue(()),
+        });
+        found
     }
 
     /// Calls `f` on each child relation, in order: CTE definitions before

@@ -467,10 +467,7 @@ impl Rewrite<'_> {
 
 /// `node` with a new node kind, its origin kept.
 fn replace(like: &LogicalPlan, node: PlanNode) -> Arc<LogicalPlan> {
-    Arc::new(LogicalPlan {
-        node,
-        origin: like.origin,
-    })
+    Arc::new(LogicalPlan::new(node).with_origin(like.origin))
 }
 
 /// `input`, under a projection onto `need` when it outputs more.
@@ -506,13 +503,13 @@ fn narrow_as(input: &Arc<LogicalPlan>, need: &Attrs, origin: Origin) -> Arc<Logi
     if exprs.len() == out.len() {
         return Arc::clone(input);
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: Arc::clone(input),
             exprs,
-        },
-        origin,
-    })
+        })
+        .with_origin(origin),
+    )
 }
 
 /// Whether `p` holds a common-subexpression projection (an alias named
@@ -746,7 +743,7 @@ fn window_need(p: &LogicalPlan, req: &Attrs) -> Attrs {
     need
 }
 
-fn output_ids(p: &LogicalPlan) -> Attrs {
+pub(crate) fn output_ids(p: &LogicalPlan) -> Attrs {
     p.resolved_output()
         .unwrap_or_default()
         .into_iter()
@@ -756,7 +753,10 @@ fn output_ids(p: &LogicalPlan) -> Attrs {
 
 /// Calls `f` on each subquery plan in `p`'s own expressions (not inside
 /// those plans).
-fn subqueries<'a>(p: &'a LogicalPlan, f: &mut impl FnMut(&'a SubqueryKind, &'a Arc<LogicalPlan>)) {
+pub(crate) fn subqueries<'a>(
+    p: &'a LogicalPlan,
+    f: &mut impl FnMut(&'a SubqueryKind, &'a Arc<LogicalPlan>),
+) {
     let mut stack: Vec<&'a Arc<Expr>> = Vec::new();
     p.for_each_expr(&mut |e| stack.push(e));
     let mut seen = crate::expr::AddrSet::default();

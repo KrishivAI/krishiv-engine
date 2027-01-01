@@ -104,7 +104,7 @@ Calls the registry function `approx_count_distinct`.
 ### `approx_percentile`
 
 ```python
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def approx_percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `approx_percentile`.
@@ -112,7 +112,7 @@ Calls the registry function `approx_percentile`.
 ### `array`
 
 ```python
-def array(*cols: ColumnOrName) -> Column
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `array`.
@@ -827,7 +827,7 @@ Calls the registry function `crc32`.
 ### `create_map`
 
 ```python
-def create_map(*cols: ColumnOrName) -> Column
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map`.
@@ -1317,7 +1317,7 @@ Calls the registry function `from_csv`.
 ### `from_json`
 
 ```python
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_json`.
@@ -1341,7 +1341,7 @@ Calls the registry function `from_utc_timestamp`.
 ### `from_xml`
 
 ```python
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None=None) -> Column
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None=None) -> Column
 ```
 
 Calls the registry function `from_xml`.
@@ -1917,10 +1917,10 @@ Calls the registry function `listagg`.
 ### `listagg_distinct`
 
 ```python
-def listagg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def listagg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `lit`
 
@@ -2087,7 +2087,7 @@ A year-month interval; an omitted field is zero.
 ### `map_concat`
 
 ```python
-def map_concat(*cols: ColumnOrName) -> Column
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `map_concat`.
@@ -2415,7 +2415,7 @@ Calls the registry function `percent_rank`.
 ### `percentile`
 
 ```python
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int=1) -> Column
+def percentile(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int=1) -> Column
 ```
 
 Calls the registry function `percentile`.
@@ -2423,7 +2423,7 @@ Calls the registry function `percentile`.
 ### `percentile_approx`
 
 ```python
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int=10000) -> Column
+def percentile_approx(col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int=10000) -> Column
 ```
 
 Calls the registry function `percentile_approx`.
@@ -2506,7 +2506,9 @@ Calls the registry function `printf`.
 def product(col: ColumnOrName) -> Column
 ```
 
-Not available: the engine has no `product` aggregate.
+The product of the non-NULL values of `col` as a double, as `pyspark.sql.functions.product`.
+
+SQL has no `product`: the DataFrame call takes the engine's internal name.
 
 ### `quarter`
 
@@ -3199,15 +3201,15 @@ Calls the registry function `string_agg`.
 ### `string_agg_distinct`
 
 ```python
-def string_agg_distinct(col: ColumnOrName, delimiter: Any=None) -> Column
+def string_agg_distinct(col: ColumnOrName, delimiter: Column | str | None=None) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The distinct non-NULL values of `col` concatenated, separated by `delimiter`.
 
 ### `struct`
 
 ```python
-def struct(*cols: ColumnOrName) -> Column
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column
 ```
 
 Calls the registry function `struct`.
@@ -3250,7 +3252,7 @@ Calls the registry function `sum`.
 def sumDistinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+Deprecated alias of `sum_distinct`.
 
 ### `sum_distinct`
 
@@ -3258,7 +3260,7 @@ Not available: DISTINCT aggregates have no Column builder yet.
 def sum_distinct(col: ColumnOrName) -> Column
 ```
 
-Not available: DISTINCT aggregates have no Column builder yet.
+The sum of the distinct non-NULL values of `col`.
 
 ### `tan`
 

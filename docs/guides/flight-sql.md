@@ -21,7 +21,7 @@ jdbc:arrow-flight-sql://host:15002?useEncryption=true&user=<principal>&password=
 
 A bearer `token` and HTTP Basic authentication (`user` and `password`, where the password is a token) both work, with
 the same tokens and TLS settings as the rest of the server (see
-[Securing a single-node server](single-node-server-security.md)). `useEncryption=false` sends the token in plaintext: use it only against a local server you trust. With Basic
+[Securing a single-node server](../deploy/single-node-server-security.md)). `useEncryption=false` sends the token in plaintext: use it only against a local server you trust. With Basic
 authentication, `user` must be the principal the token is configured for; a valid token with another user is
 rejected.
 
@@ -41,12 +41,65 @@ with flight.connect("grpc://localhost:15002", db_kwargs={
         print(cur.fetch_arrow_table())
 ```
 
-To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md).
+To browse and query from DBeaver or Apache Superset, see [BI and SQL tools](bi-tools.md), which also covers Tableau and Power BI.
+
+A request's `traceparent` header is recorded as `client_trace_id` and `client_span_id` on the queries and updates
+it runs. Its `krishiv-operation-tags` header (comma-separated) sets their tags: each tag is a key of `tags` in
+`system.queries`, with an empty value. An empty tag is refused with `InvalidArgument`. A query runs at `DoGet` and
+takes both headers from that request, so send them on `DoGet` too.
+### The DB-API driver `krishiv.dbapi`
+
+For pandas and other code that expects a Python DB-API (PEP 249) driver:
+
+```bash
+pip install 'krishiv[dbapi]'
+```
+
+<!-- no-run: needs a running Flight SQL server -->
+```python
+import krishiv.dbapi
+
+with krishiv.dbapi.connect("krishiv://localhost:15002", token="<token>") as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT ? + 1", [41])
+        print(cur.fetchall())
+```
+
+`krishiv:///` runs the queries inside the Python process, with no server (and no ADBC). `krishivs://` uses TLS.
+The path of the URL is the schema; `catalog` is a query parameter. Each statement commits by itself. Parameters
+are `?` markers with scalar values. A token is read from `KRISHIV_TOKEN` only with `token_from_env=True`.
+
+One difference between the two forms: a server substitutes `${name}` after it has bound the parameters, so a bound
+string that holds `${name}` is changed by a server and kept by `krishiv:///`.
+
+### SQLAlchemy (`krishiv-sqlalchemy`)
+
+For SQLAlchemy, and for pandas `read_sql` and `to_sql`, the `krishiv-sqlalchemy` package adds a dialect on top of
+`krishiv.dbapi`. It is Alpha and not on PyPI yet: install it from a checkout.
+
+```bash
+pip install ./integrations/krishiv-sqlalchemy
+```
+
+<!-- no-run: needs a running Flight SQL server and the krishiv-sqlalchemy package -->
+```python
+import pandas as pd
+import sqlalchemy as sa
+
+engine = sa.create_engine("krishiv://token:<token>@localhost:15002/default")
+with engine.connect() as connection:
+    print(pd.read_sql(sa.text("SELECT :n + 1 AS answer"), connection, params={"n": 41}))
+```
+
+`krishiv:///` runs the engine in the Python process and `krishivs://` uses TLS. Each statement commits by itself, and
+tables have no primary keys, foreign keys or indexes. The
+[package README](https://github.com/KrishivAI/krishiv-engine/blob/main/integrations/krishiv-sqlalchemy/README.md)
+lists the URLs and the other limits.
 
 ## What is supported
 
 - **Queries and updates**: statements, prepared statements with bound parameters, and updates (`INSERT`, `UPDATE`,
-  `DELETE`, DDL) through the same session machinery as Spark Connect, so the [access policy](access-control.md)
+  `DELETE`, DDL) through the same session machinery as Spark Connect, so the [access policy](../deploy/access-control.md)
   (token roles or an external policy service), resource groups and the query history apply.
 - **Metadata**: catalogs, schemas, tables (with schemas on request), table types, primary and foreign keys, SQL info,
   XDBC type info, and session options.
@@ -73,6 +126,36 @@ cur.adbc_ingest("scratch", arrow_table, temporary=True)  # a table of this sessi
 - Transactions and driver-specific ingest options are refused.
 - The ADBC driver refuses to send a batch over its message limit (16 MiB by default): pass a large table as
   `table.to_reader(max_chunksize=...)`.
+
+## Subscribe to a table's changes
+
+A client can follow the changes of a Delta table over plain Arrow Flight. The Flight SQL drivers (ADBC, JDBC) have no
+call for this: use `DoExchange` from an Arrow Flight client. The first message carries a `FlightDescriptor` whose
+command is a protobuf `Any` with the type URL `type.googleapis.com/krishiv.subscribe.v1.Subscribe`:
+
+```protobuf
+message Subscribe {
+  string relation = 1;              // [catalog.][schema.]name or delta.`path`
+  string since = 2;                 // "full" or empty, "latest", or a position token
+  optional uint64 retention_ms = 3; // default: krishiv.subscribe.retention (1d)
+}
+message ChangeMetadata {            // the app_metadata of each data message
+  string position = 1;
+  bool last_in_commit = 2;
+}
+```
+
+- `full` (the default) sends the current rows as inserts and then each later commit; `latest` sends only later commits.
+- Rows have the columns of the change data feed, so the table needs `delta.enableChangeDataFeed`.
+- To resume, pass as `since` a position from a message whose `last_in_commit` is true. Positions are kept by the
+  client, and delivery is at least once: the commit after the position can arrive again.
+- The response header `x-krishiv-subscribe-position` is the position the subscription starts after. A `full`
+  subscription has none; its position arrives with the last of the current rows.
+- The stream stays open and the server looks for new commits every 500 ms. A schema change sends a new schema message.
+- The stream ends with an error when the session is closed, the token expires, the server drains, `SELECT` is revoked,
+  or the position can no longer be served (`KRISHIV_SUBSCRIPTION_EXPIRED`: subscribe again without a position, so
+  `full` sends the current rows and then each later commit; a separate read followed by `latest` can miss changes).
+- A table with a row filter or a column mask is refused.
 
 ## Not supported yet
 

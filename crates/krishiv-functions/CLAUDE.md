@@ -35,9 +35,9 @@ Spark-compatible function library: scalar, aggregate, window and generator funct
   surface-neutral `Param { name, kind, optional, default }` (`surfaces/mod.rs`); a back end per surface renders it
   (`surfaces/python.rs`: `python/krishiv/sql/_generated_functions.py` and `.pyi`; `surfaces/rust.rs`:
   `crates/krishiv-session/src/functions/generated/<module>.rs`, one builder per snake-case, non-deprecated row of an
-  implemented function, types per design D3, run through `rustfmt`, plus the test-only `dispatch.rs` that the session's
+  implemented function, types per design D3, run through `rustfmt`, plus the test-only `crates/krishiv-session/src/functions/generated/dispatch.rs` that the session's
   `functions/conformance.rs` (design D6) calls with each Spark function-matrix seed; `table.rs` `RUST_RENAMES` for
-  keyword names, `RUST_HAND_WRITTEN` for the builders `functions.rs` keeps; `surfaces/js.rs`:
+  keyword names, `RUST_HAND_WRITTEN` for the builders `crates/krishiv-session/src/functions.rs` keeps; `surfaces/js.rs`:
   `js/src/functions/generated/<module>.ts`, the same rows as camelCase builders of SQL text over the hand-written
   `js/src/functions/support.ts`). `table.rs` `EXCLUSIONS` lists, per
   surface, the registry names a surface does not generate, each with a reason (operators, internal names, generators and
@@ -53,6 +53,7 @@ Paths are relative to this crate.
 - `src/registry/mod.rs` `builtins()` and `Registry::lookup`; its `Execution` includes `Window` (run by the window operator, never called without `OVER`)
 - `src/registry/defs.rs` string, datetime and aggregate signatures; `src/registry/math.rs` math and `try_*` signatures
 - `src/registry/conditional.rs` conditional evaluators; `src/registry/hashing.rs` hash signatures
+- `src/registry/order.rs` whether a function gives the same answer for every order of its rows (`OrderRule`, sorted lists; `Registry::order_insensitive`), and which functions have side effects: a new function needs a line there, a test names the missing ones
 - `src/registry/catalog.rs` catalog rows loaded from `vendored/spark-functions.tsv`
 - `src/registry/groups.rs` `spark_function_groups()`: Spark's math/string/datetime/misc doc groups from
   `vendored/spark-function-groups.tsv` (derived from `vendored/spark-function-docs.jsonl`; a test keeps them equal), for
@@ -137,7 +138,7 @@ Paths are relative to this crate.
   (`BindOptions::charsets`, plan data through the `legacy_charset_switches` codec feature); by default they report unmappable input. `split_part`/`substring_index`
   with `Int.MIN` return the algorithm's value where the JVM raises; `initcap`/`mask` classify non-ASCII with the toolchain's Unicode
   data (pinned by `toolchain_unicode_is_pinned`). A string is always valid UTF-8 here, so the validators only fail on `binary` input.
-  `format_string`/`printf` (`scalar/format.rs`) is Java's `Formatter` over string, boolean, integral, float/double and (for `%s` only, as in Spark) decimal arguments (a date, timestamp, `TIME` or ANSI interval is the integer Spark holds it as): no `%h %a %t`; Java's format exceptions are `KRISHIV_INVALID_FORMAT_STRING`. The `decode(expr, search, result, ...)` form is a CASE the analyzer builds (`decode_case`).
+  `format_string`/`printf` (`scalar/format.rs`) is Java's `Formatter` over string, boolean, integral, float/double and decimal arguments (a decimal only for `%s` and `%h`, as in Spark) (a date, timestamp, `TIME` or ANSI interval is the integer Spark holds it as), `%h` (Java's `hashCode()`; a decimal hashes as Scala's `BigDecimal`) and `%a` included; no `%t` (Spark formats a timestamp's epoch microseconds: a listed divergence); Java's format exceptions are `KRISHIV_INVALID_FORMAT_STRING` with Java's exception class and exact message (checks in Java 21's order, every specifier before any argument; the Spark 4.2.0 grid `tests/fixtures/spark-4.2.0/format-string-grid.json`), sent over Connect and raised in Python as Spark's classless `IllegalArgumentException`. A literal format containing `%0$` is `INVALID_PARAMETER_VALUE.ZERO_INDEX` at bind (a column's goes to Java); `%c` of a lone surrogate is `?`. The `decode(expr, search, result, ...)` form is a CASE the analyzer builds (`decode_case`).
   `collation(x)` is a literal the analyzer writes (like `typeof`); `collate(x, 'name')` is lowered to the `COLLATE` expression before the registry.
   Not implemented (`KnownUnsupported`): `parse_url`/`try_parse_url`, `sentences`, `split`
   (array results), `collations` (the table function), `randstr` (no seeded random source).
@@ -153,4 +154,4 @@ text as Spark's do; the key argument prints as `***` in plans, errors and derive
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
 - `registry/defs/aggregates.rs` (aggregate result types and specs); `registry/tests/signatures{1,2,3}.rs` (signature tests; helpers stay in `registry/tests.rs`).
 - Theta sketches (P3 PR-49 part 2): `sketch/theta.rs` (a sketch trimmed after each batch to the entries Spark's `rebuild` keeps; update encodings as `hll.rs`), `registry/theta.rs`, `scalar/theta.rs` (`theta_sketch_estimate`, `theta_union`, `theta_intersection`, `theta_difference`) and the aggregates `theta_sketch_agg`, `theta_union_agg`, `theta_intersection_agg` (`lgNomEntries` 12 when omitted); a collated string input is refused.
-- KLL and Tuple sketches (`sketch/kll.rs`, `sketch/tuple.rs`): bytes cross with Spark both ways (`tests/spark-golden/functions/{kll,tuple}_interop/`), but the same rows do not give Spark's sketch. KLL stores values in another order and compacts at random; Tuple cuts a full table at other rows than Spark, so above `lgNomEntries` its theta and estimate differ from Spark's within the sketch's error.
+- KLL and Tuple sketches (`sketch/kll.rs`, `sketch/tuple.rs`): bytes cross with Spark both ways (`tests/spark-golden/functions/{kll,tuple}_interop/`). The same rows do not give Spark's KLL sketch: it stores values in another order and compacts at random. They do give Spark 4.2's Tuple entries, theta and estimate (only the entry order in the bytes differs): an aggregation's sketch is cut to `2^lgNomEntries` (`to_bytes_cut`) because Spark's final phase merges, a window's is not. Spark 4.3 skips that merge where no exchange is needed; Krishiv follows 4.2 there.

@@ -358,6 +358,89 @@ fn merging_timestamp_fields_of_two_precisions_is_refused() {
     assert_eq!(merged.map(|f| nanos_precision(&f)), Ok(Some(7)),);
 }
 
+/// Spark 4.2.0, 4.3.0 and 3.5.9 (`StructType.mergeInternal`) merge interval columns of one
+/// family to the range covering both, in either file order; the families do not merge.
+#[test]
+fn merged_intervals_of_one_family_cover_both_ranges() {
+    use krishiv_types::{DayTimeField as D, YearMonthField as Y};
+    let ym = |a, b| DataType::year_month_interval(a, b).unwrap();
+    let dt = |a, b| DataType::day_time_interval(a, b).unwrap();
+    let field = |t: &DataType| -> FieldRef { Arc::new(t.to_arrow_field("c", false)) };
+    let merged = |a: &FieldRef, b: &FieldRef| {
+        merge_field(a, b, true)
+            .map(|f| DataType::from_arrow_field(&f).unwrap())
+            .map_err(|e| e.error_class().name())
+    };
+    for (a, b, want) in [
+        (
+            ym(Y::Year, Y::Year),
+            ym(Y::Month, Y::Month),
+            ym(Y::Year, Y::Month),
+        ),
+        (
+            ym(Y::Year, Y::Year),
+            ym(Y::Year, Y::Month),
+            ym(Y::Year, Y::Month),
+        ),
+        (
+            ym(Y::Month, Y::Month),
+            ym(Y::Month, Y::Month),
+            ym(Y::Month, Y::Month),
+        ),
+        (
+            dt(D::Day, D::Day),
+            dt(D::Second, D::Second),
+            dt(D::Day, D::Second),
+        ),
+        (
+            dt(D::Hour, D::Minute),
+            dt(D::Day, D::Day),
+            dt(D::Day, D::Minute),
+        ),
+        (
+            dt(D::Minute, D::Minute),
+            dt(D::Second, D::Second),
+            dt(D::Minute, D::Second),
+        ),
+    ] {
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                merged(&field(x), &field(y)),
+                Ok(want.clone()),
+                "{x:?} {y:?}"
+            );
+        }
+        // Struct members and list elements merge the same way.
+        let nested = |t: &DataType| -> FieldRef {
+            let list = arrow_schema::DataType::List(field(t));
+            let s = arrow_schema::DataType::Struct(
+                vec![arrow_schema::Field::new("l", list, true)].into(),
+            );
+            Arc::new(arrow_schema::Field::new("s", s, true))
+        };
+        assert_eq!(
+            merge_field(&nested(&a), &nested(&b), true).ok(),
+            Some(nested(&want)),
+            "{a:?} {b:?}"
+        );
+    }
+    let refused = Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE");
+    let year = field(&ym(Y::Year, Y::Year));
+    for other in [dt(D::Day, D::Day), DataType::Integer] {
+        assert_eq!(merged(&year, &field(&other)), refused, "{other:?}");
+    }
+    // Other field metadata stays with the first file's column.
+    let mut commented = dt(D::Day, D::Day).to_arrow_field("c", false);
+    let metadata = commented.metadata().clone().with("comment", "x");
+    commented.set_metadata(metadata);
+    let commented: FieldRef = Arc::new(commented);
+    let both = merge_field(&commented, &field(&dt(D::Second, D::Second)), true).unwrap();
+    assert_eq!(
+        both.metadata().get("comment").map(String::as_str),
+        Some("x")
+    );
+}
+
 #[test]
 fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
     use arrow_schema::DataType as Arrow;
@@ -432,4 +515,69 @@ fn merge_schema_reads_the_option_then_the_session_conf() {
             .merges_schemas("parquet", &merge_option("false"))
             .unwrap()
     );
+}
+
+/// vortex-spark merges unless `vortex.mergeSchema` says no, and does not read `mergeSchema` or a conf.
+#[test]
+fn vortex_merges_schemas_unless_its_own_option_says_no() {
+    let mut session = Config::new();
+    session
+        .set("spark.sql.vortex.mergeSchema", "false")
+        .unwrap();
+    let reads = reads_with(session);
+    let own = |v: &str| {
+        BTreeMap::from([(
+            "VORTEX.MERGESCHEMA".to_owned(),
+            OptionValue::Plain(v.to_owned()),
+        )])
+    };
+    assert!(reads.merges_schemas("vortex", &BTreeMap::new()).unwrap());
+    assert!(
+        reads
+            .merges_schemas("vortex", &merge_option("false"))
+            .unwrap()
+    );
+    assert!(!reads.merges_schemas("vortex", &own("FALSE")).unwrap());
+    let refused = reads.merges_schemas("vortex", &own("maybe")).unwrap_err();
+    assert!(refused.to_string().contains("vortex.mergeSchema"));
+}
+
+#[test]
+fn vortex_schemas_merge_by_exact_name_and_one_type() {
+    use arrow_schema::DataType as Arrow;
+    let of = |columns: &[(&str, Arrow)]| -> SchemaRef {
+        let fields = columns
+            .iter()
+            .map(|(n, t)| arrow_schema::Field::new(*n, t.clone(), true));
+        Arc::new(arrow_schema::Schema::new(fields.collect::<Vec<_>>()))
+    };
+    let one = |t: Arrow| of(&[("c", t)]);
+    let structs = |name: &str| {
+        let field = arrow_schema::Field::new(name, Arrow::Int32, true);
+        one(Arrow::Struct(vec![field].into()))
+    };
+    let merged = merge_file_schemas(
+        "vortex",
+        &of(&[("id", Arrow::Int32), ("l", Arrow::Utf8)]),
+        &of(&[
+            ("r", Arrow::Utf8),
+            ("ID", Arrow::Int32),
+            ("id", Arrow::Int32),
+        ]),
+        false,
+    )
+    .unwrap();
+    let names: Vec<_> = merged.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["id", "l", "r", "ID"]);
+    let twice = no_duplicate_columns(&merged, false).unwrap_err();
+    assert_eq!(twice.error_class().name(), "COLUMN_ALREADY_EXISTS");
+    no_duplicate_columns(&merged, true).unwrap();
+    for (a, b) in [
+        (one(Arrow::Int32), one(Arrow::Int64)),
+        (one(Arrow::Decimal64(3, 2)), one(Arrow::Decimal64(7, 2))),
+        (structs("a"), structs("b")),
+    ] {
+        let refused = merge_file_schemas("vortex", &a, &b, false).unwrap_err();
+        assert_eq!(refused.error_class().name(), "CANNOT_MERGE_SCHEMAS");
+    }
 }

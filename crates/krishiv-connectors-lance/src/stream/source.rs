@@ -143,14 +143,18 @@ struct Budget {
 impl Budget {
     fn new(limit: &ReadLimit) -> Self {
         let mut budget = Self::default();
-        budget.tighten(limit);
+        // `All` wins over every other limit of a composite.
+        if !limit.reads_all() {
+            budget.tighten(limit);
+        }
         budget
     }
 
     fn tighten(&mut self, limit: &ReadLimit) {
         let tighter = |own: &mut Option<u64>, n: u64| *own = Some(own.map_or(n, |o| o.min(n)));
         match limit {
-            ReadLimit::All => {}
+            // The source has no limit options of its own.
+            ReadLimit::All | ReadLimit::SourceDefault => {}
             ReadLimit::MaxRows(n) => tighter(&mut self.rows, *n),
             ReadLimit::MaxFiles(n) => tighter(&mut self.fragments, *n),
             ReadLimit::MaxBytes(n) => tighter(&mut self.bytes, *n),

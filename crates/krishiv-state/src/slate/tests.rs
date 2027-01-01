@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
@@ -12,27 +13,39 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
-use crate::key::encode_key;
+use crate::key::{StateSlot, encode_key, slot_end};
 use crate::snapshot::{KeyGroup, StateOperatorId};
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
 fn key(g: u32, k: &str) -> Bytes {
     encode_key(
         KeyGroup::new(g).unwrap_or_else(|| unreachable!()),
+        S,
         k.as_bytes(),
     )
 }
 
+/// The end of key group `g`'s part of the slot.
+fn end(g: u32) -> Bytes {
+    slot_end(KeyGroup::new(g).unwrap_or_else(|| unreachable!()), S)
+}
+
 fn backend() -> SlateDbBackend {
     SlateDbBackend::new(
-        Arc::new(InMemory::new()),
+        StateStore::for_tests(Arc::new(InMemory::new())),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -43,7 +56,7 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -75,7 +88,13 @@ async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() 
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -90,13 +109,14 @@ async fn delete_range_and_narrower_restore() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for (g, k) in [(1, "a"), (1, "b"), (2, "c"), (9, "d")] {
         h.put(key(g, k), Bytes::from_static(b"v"));
     }
-    h.delete_range(KeyRef(&key(1, "b")), KeyRef(&key(2, "d")));
+    h.delete_range(KeyRef(&key(1, "b")), KeyRef(&end(1)));
+    h.delete_range(KeyRef(&key(2, "")), KeyRef(&key(2, "d")));
     let s = h
         .commit_epoch(EpochId(1))
         .await
@@ -109,7 +129,13 @@ async fn delete_range_and_narrower_restore() {
     let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, vec![key(1, "a"), key(9, "d")]);
     let r = b
-        .open(&ns, 8..16, Some(&s))
+        .open(
+            &ns,
+            1,
+            8..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let rows: Vec<_> = r
@@ -120,15 +146,34 @@ async fn delete_range_and_narrower_restore() {
     assert_eq!(rows.len(), 1);
     let mut bad = s.clone();
     bad.checksum ^= 1;
-    assert!(b.open(&ns, 0..16, Some(&bad)).await.is_err());
+    assert!(
+        b.open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&bad))
+        )
+        .await
+        .is_err()
+    );
 
     // D5: the checksum covers the version. A version flipped in place is damage (a fall-back),
-    // a newer version with its checksum intact is the hard version error.
+    // a version outside the range with its checksum intact is the hard version error.
     let class = |snap: StateSnapshot| {
         let b = &b;
         let ns = &ns;
         async move {
-            match b.open(ns, 0..16, Some(&snap)).await {
+            match b
+                .open(
+                    ns,
+                    1,
+                    0..16,
+                    &slots(),
+                    Restore::for_tests(std::slice::from_ref(&snap)),
+                )
+                .await
+            {
                 Ok(_) => panic!("opened a snapshot of format {}", snap.format_version),
                 Err(e) => e.error_class(),
             }
@@ -143,6 +188,7 @@ async fn delete_range_and_narrower_restore() {
     let newer = StateSnapshot::new(
         ns.clone(),
         s.groups.clone(),
+        s.epoch,
         &s.backend,
         SLATEDB_FORMAT_VERSION + 1,
         &s.handle,
@@ -151,18 +197,30 @@ async fn delete_range_and_narrower_restore() {
         class(newer).await,
         ErrorClass::CannotLoadStateStoreUnexpectedVersion
     );
-    // An older version with its checksum intact came from no real build (format 1 is the first):
-    // damage, not the version error.
+    let moved = StateSnapshot::new(
+        ns.clone(),
+        s.groups.clone(),
+        EpochId(s.epoch.0 + 1),
+        &s.backend,
+        SLATEDB_FORMAT_VERSION,
+        &s.handle,
+    );
+    assert_eq!(
+        class(moved).await,
+        ErrorClass::CannotLoadStateStoreUncategorized
+    );
+    // So is one older than this build reads.
     let older = StateSnapshot::new(
         ns.clone(),
         s.groups.clone(),
+        s.epoch,
         &s.backend,
-        SLATEDB_FORMAT_VERSION - 1,
+        MIN_SLATEDB_FORMAT_VERSION - 1,
         &s.handle,
     );
     assert_eq!(
         class(older).await,
-        ErrorClass::CannotLoadStateStoreUncategorized
+        ErrorClass::CannotLoadStateStoreUnexpectedVersion
     );
 }
 
@@ -175,7 +233,7 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     let b = backend();
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -210,7 +268,13 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     );
     drop(newer.close().await);
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let got = r
@@ -220,9 +284,61 @@ async fn a_fenced_writer_names_the_fence_and_stays_broken() {
     assert_eq!(got, vec![Some(Bytes::from_static(b"1"))]);
 }
 
+/// SlateDB counts encoded bytes, not a memtable's own overhead, so a range delete also flushes by row count; what it
+/// flushed stays uncommitted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_delete_flushes_the_memtable_by_row_count() {
+    let store = Arc::new(InMemory::new());
+    let mut b = SlateDbBackend::new(
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
+        Path::from("s"),
+        &SlateDbOptions::default(),
+    );
+    b.max_unflushed_rows = DELETE_BATCH;
+    let mut h = b
+        .open(&ns(), 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for i in 0..4 * DELETE_BATCH {
+        h.put(key(0, &format!("{i:06}")), Bytes::from_static(b"v"));
+    }
+    let snap = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let files = async || -> usize {
+        store
+            .list(None)
+            .try_filter(|o| std::future::ready(o.location.as_ref().contains("/compacted/")))
+            .count()
+            .await
+    };
+    let before = files().await;
+    h.delete_range(KeyRef(&key(0, "")), KeyRef(&end(0)));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    let after = files().await;
+    assert!(after >= before + 4, "{before} files, then {after}");
+    assert_eq!(rows(&*h, EpochId(1)).await.len(), 4 * DELETE_BATCH);
+    let restored = b
+        .open(
+            &ns(),
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&snap)),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(rows(&*restored, EpochId(1)).await.len(), 4 * DELETE_BATCH);
+    h.commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(rows(&*h, EpochId(2)).await.is_empty());
+}
+
 /// Small L0 files and a compactor and collector that run every 50 ms and delete at once: the old
 /// writer's compaction and garbage collection get every chance to remove what a clone reads.
-fn small_and_busy(s: &mut Settings) {
+pub(super) fn small_and_busy(s: &mut Settings) {
     use ::slatedb::config::{
         CompactorOptions, GarbageCollectorDirectoryOptions, GarbageCollectorOptions,
     };
@@ -259,14 +375,14 @@ async fn rows(h: &dyn StateHandle, at: EpochId) -> Vec<(Bytes, Bytes)> {
 async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
     .with_tuning(small_and_busy);
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let value = |e: u64, i: u32| Bytes::from(format!("e{e}-{i}-{}", "x".repeat(48)));
@@ -282,7 +398,13 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     let model: Vec<_> = model.into_iter().collect();
     let r = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model);
@@ -309,7 +431,7 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
             }
         }
         let g = u32::try_from(epoch % 16).unwrap_or(0);
-        h.delete_range(KeyRef(&key(g, "")), KeyRef(&key(g + 1, "")));
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&end(g)));
         h.commit_epoch(EpochId(epoch))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
@@ -343,7 +465,13 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(rows(&*r, EpochId(1)).await, model, "after the collection");
     let r2 = b
-        .open(&ns, 0..16, Some(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
@@ -353,11 +481,17 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
     );
 }
 
-/// An object store whose writes wait while `held` is set.
+/// An object store whose writes wait while `held` is set. It notes what is read, and each read takes `latency`.
 #[derive(Debug)]
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
+    latency: std::time::Duration,
+    reading: AtomicUsize,
+    /// The most reads there were at once.
+    most: AtomicUsize,
+    /// What was read, in order.
+    paths: std::sync::Mutex<Vec<Path>>,
 }
 
 impl fmt::Display for HoldStore {
@@ -367,6 +501,30 @@ impl fmt::Display for HoldStore {
 }
 
 impl HoldStore {
+    fn new(latency: std::time::Duration) -> Self {
+        Self {
+            inner: InMemory::new(),
+            held: tokio::sync::watch::channel(false).0,
+            latency,
+            reading: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            paths: std::sync::Mutex::default(),
+        }
+    }
+
+    /// What was read since the last call.
+    fn take_paths(&self) -> Vec<Path> {
+        std::mem::take(&mut *self.paths.lock().unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// The data files read since the last call: the blocks a scan did not find in the cache. Manifests do not
+    /// count: SlateDB polls the manifest once in the background right after an open, whatever the poll interval.
+    fn take_data_paths(&self) -> Vec<Path> {
+        let mut paths = self.take_paths();
+        paths.retain(|p| p.parts().any(|part| part.as_ref() == "compacted"));
+        paths
+    }
+
     async fn wait(&self) {
         let mut rx = self.held.subscribe();
         drop(rx.wait_for(|held| !held).await);
@@ -399,7 +557,18 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
-        self.inner.get_opts(location, options).await
+        self.paths
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .push(location.clone());
+        let reading = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(reading, Ordering::SeqCst);
+        if !self.latency.is_zero() {
+            tokio::time::sleep(self.latency).await;
+        }
+        let got = self.inner.get_opts(location, options).await;
+        self.reading.fetch_sub(1, Ordering::SeqCst);
+        got
     }
 
     fn delete_stream(
@@ -438,19 +607,15 @@ impl ObjectStore for HoldStore {
 /// resolve while the object store holds back writes, and resolves once they go through.
 #[tokio::test(flavor = "multi_thread")]
 async fn commit_waits_until_its_objects_are_durable() {
-    let (held, _) = tokio::sync::watch::channel(false);
-    let store = Arc::new(HoldStore {
-        inner: InMemory::new(),
-        held,
-    });
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
     let ns = ns();
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     h.put(key(1, "a"), Bytes::from_static(b"1"));
@@ -471,12 +636,18 @@ async fn commit_waits_until_its_objects_are_durable() {
     // never closed, and a new backend (its own block cache, so no cached block hides a missing
     // object) restores the snapshot from the store alone.
     let fresh = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     );
     let r = fresh
-        .open(&ns, 0..16, Some(&s1))
+        .open(
+            &ns,
+            1,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let a = key(1, "a");
@@ -560,7 +731,7 @@ impl Stall {
 async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     let store = Arc::new(InMemory::new());
     let b = SlateDbBackend::new(
-        Arc::clone(&store) as Arc<dyn ObjectStore>,
+        StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
         &SlateDbOptions::default(),
     )
@@ -583,7 +754,7 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
         }
     };
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     // Four commits, so four L0 files for the compactor to merge into a run.
@@ -643,7 +814,13 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
     drop(h);
     for restart in 1..=10_u32 {
         let mut h = b
-            .open(&ns, 0..16, Some(&snap))
+            .open(
+                &ns,
+                1,
+                0..16,
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&snap)),
+            )
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let mut stall = Stall::new();
@@ -705,14 +882,17 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     assert!(shown.starts_with("SlateDbBackend"), "{shown}");
     assert!(shown.contains("q1"), "{shown}");
     let ns = ns();
-    let bad = b.open(&ns, 0..KEY_GROUPS + 1, None).await.err();
+    let bad = b
+        .open(&ns, 1, 0..KEY_GROUPS + 1, &slots(), None)
+        .await
+        .err();
     assert!(
         bad.as_ref()
             .is_some_and(|e| e.to_string().contains("invalid key-group range")),
         "{bad:?}"
     );
     let mut h = b
-        .open(&ns, 0..16, None)
+        .open(&ns, 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(h.buffered_bytes(), 0);
@@ -741,4 +921,216 @@ async fn misuse_is_refused_and_the_handle_reports_its_buffer() {
     let mut other = s1.clone();
     other.backend = Arc::from("memory");
     assert_eq!(SlateDbBackend::ancestry_depth(&other), None);
+}
+
+#[test]
+fn a_missing_directory_is_refused_and_never_created() {
+    let dir = std::env::temp_dir().join(format!("krishiv-no-state-{}", Uuid::new_v4()));
+    let refused = StateStore::local(&dir).err();
+    assert!(
+        refused.as_ref().is_some_and(|e| e.error_class()
+            == ErrorClass::CannotLoadStateStoreUncategorized
+            && e.causes().any(|c| c.message().contains("krishiv-no-state"))),
+        "{refused:?}"
+    );
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_read_only_scheme_cannot_hold_state() {
+    let registry = krishiv_store::StoreRegistry::new(Arc::new(Config::default()));
+    for url in ["https://example.com/ck", "hf://datasets/a/b/ck"] {
+        let parsed = krishiv_store::parse_object_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let refused = StateStore::remote(&registry, &parsed).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|e| e.error_class() == ErrorClass::KrishivUnsupportedFeature
+                    && e.to_string().contains("read-only")),
+            "{url}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_handle_leaves_its_checkpoint_and_drops_what_was_not_committed() {
+    let b = backend();
+    let ns = ns();
+    let mut h = b
+        .open(&ns, 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "a"), Bytes::from_static(b"1"));
+    let s1 = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.put(key(1, "b"), Bytes::from_static(b"2"));
+    h.flush().await.unwrap_or_else(|e| panic!("{e}"));
+    h.close().await;
+    let again = b
+        .open(
+            &ns,
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&s1)),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        rows(again.as_ref(), EpochId(1)).await,
+        vec![(key(1, "a"), Bytes::from_static(b"1"))]
+    );
+    again.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grouped_delete_ranges_keep_their_place_among_puts() {
+    let b = backend();
+    let mut h = b
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for g in 0..40 {
+        h.put(key(g, "old"), Bytes::from_static(b"v"));
+    }
+    // More ranges than are scanned at once, one of them twice.
+    for g in (0..40).chain([7]) {
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&end(g)));
+    }
+    h.put(key(3, "new"), Bytes::from_static(b"v"));
+    h.delete_range(KeyRef(&key(4, "")), KeyRef(&end(4)));
+    let _ = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let rows: Vec<_> = h
+        .scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), EpochId(1))
+        .try_collect()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let keys: Vec<_> = rows.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, vec![key(3, "new")]);
+}
+
+/// No compactor, and no poll of the manifest after the one SlateDB starts with, so only the test's own reads reach the
+/// data files.
+fn no_background_reads(s: &mut Settings) {
+    s.compactor_options = None;
+    s.manifest_poll_interval = std::time::Duration::from_secs(3_600);
+}
+
+fn over_store(store: &Arc<HoldStore>) -> SlateDbBackend {
+    SlateDbBackend::new(
+        StateStore::for_tests(Arc::clone(store) as Arc<dyn ObjectStore>),
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    )
+    .with_tuning(no_background_reads)
+}
+
+/// A backend with an empty block cache and a handle on it that holds eight rows of each of 40 key groups, large enough
+/// that each group has blocks of its own.
+async fn cold(store: &Arc<HoldStore>) -> Box<dyn StateHandle> {
+    let mut h = over_store(store)
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for g in 0..40 {
+        for i in 0..8 {
+            h.put(key(g, &format!("{i}")), Bytes::from(vec![b'v'; 2_000]));
+        }
+    }
+    let snapshot = h
+        .commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.close().await;
+    over_store(store)
+        .open(&ns(), 1, 0..64, &slots(), Restore::for_tests(&[snapshot]))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// How many rows the 64 groups of a [`cold`] handle hold at `at`.
+async fn count(h: &dyn StateHandle, at: EpochId) -> usize {
+    h.scan_range(KeyRef(&key(0, "")), KeyRef(&key(64, "")), at)
+        .try_fold(0, |n, _| async move { Ok(n + 1) })
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_scan_reads_the_block_cache() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let h = cold(&store).await;
+    store.take_paths();
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert!(
+        !store.take_data_paths().is_empty(),
+        "the first scan finds an empty cache"
+    );
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert_eq!(
+        store.take_data_paths(),
+        Vec::<Path>::new(),
+        "the second scan finds every block"
+    );
+    h.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn consecutive_range_deletes_scan_together() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::from_millis(20)));
+    let mut h = cold(&store).await;
+    for g in 0..40 {
+        h.delete_range(KeyRef(&key(g, "")), KeyRef(&end(g)));
+    }
+    store.most.store(0, Ordering::SeqCst);
+    h.commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let most = store.most.load(Ordering::SeqCst);
+    assert!(most > DELETE_SCAN_CONCURRENCY / 2, "{most} reads at once");
+    assert_eq!(count(&*h, EpochId(2)).await, 0);
+    h.close().await;
+}
+
+/// SlateDB's own limit of 8 files in L0 would hold the ninth commit until a compaction ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_go_on_while_the_compactor_is_behind() {
+    let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
+    let mut h = over_store(&store)
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for epoch in 1..=40 {
+        h.put(key(1, &format!("{epoch}")), Bytes::from_static(b"v"));
+        let commit = h.commit_epoch(EpochId(epoch));
+        // It would wait for ever; the limit only ends the test.
+        tokio::time::timeout(std::time::Duration::from_secs(60), commit)
+            .await
+            .unwrap_or_else(|_| panic!("commit {epoch} waits for a compaction"))
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(rows(&*h, EpochId(40)).await.len(), 40);
+    h.close().await;
+}
+
+/// Both options hold an `Option` that SlateDB fills: were one empty, the short interval would be lost without an error.
+#[test]
+fn the_compactor_and_its_worker_poll_at_the_short_interval() {
+    let backend = SlateDbBackend::new(
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
+        &SlateDbOptions::default(),
+    );
+    let compactor = backend
+        .settings()
+        .compactor_options
+        .unwrap_or_else(|| panic!("no compactor"));
+    let worker = compactor.worker.unwrap_or_else(|| panic!("no worker"));
+    assert_eq!(compactor.poll_interval, COMPACTOR_POLL);
+    assert_eq!(worker.compactions_poll_interval, COMPACTOR_POLL);
 }

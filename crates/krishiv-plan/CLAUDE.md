@@ -17,11 +17,12 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
-- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
+- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes (`ColumnRef::metadata`: `Dataset.metadataColumn`, hidden columns only)
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
-- `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`
+- `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
 - `src/encode.rs` canonical encoding and `StructuralHash`
@@ -38,9 +39,11 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
 - `src/analyzer/reads.rs` `column_reads`: the columns each table read reads, walked over the final resolved plan per scan appearance
-- `src/analyzer/access_control.rs` the IR of `GRANT` / `REVOKE` / `SHOW GRANTS` / role statements
 - `src/analyzer/table_change.rs` `CatalogCapabilities`, `TableChange` / `NamespaceChange`, and `apply_changes`
+- `src/analyzer/field_transform.rs` `FieldTransform`, `TransformArg`, `WriteOrderField`: the transforms of partition field and write order changes
+- `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
+- `src/analyzer/catalog_views.rs` `CatalogViews`, the metric views a catalog keeps
 - `src/analyzer/contract.rs` the tests every catalog shares
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`
@@ -48,7 +51,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
-- `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
+- `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
+- `src/analyzer/resolve.rs` Resolve stage (`free_ids.rs`: the first free attribute id; `src/plan/keep.rs`: plan keep-alive handles); `src/analyzer/builtins.rs` `BuiltinFunctions`
 - `src/tests/inventory.rs` node inventory checked by the tests
 
 ## Extension points
@@ -104,7 +108,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Over an aggregate, `ORDER BY`/`HAVING` expressions are matched to grouping and output expressions by
   `semantic_key` (Spark's `semanticEquals`: commutative operands sorted, `a > b` as `b < a`); a memo keyed by
   address must never see an expression that is dropped (`group_substitute` keys probes with a fresh memo).
+- `src/order.rs` `order_insensitive` (an expression gives the same value for every order of its input rows) and `Scan::repeatability` (`Pinned`, `IfUnchanged`, `NotRepeatable`): the inputs to re-running one lost task. Nothing reads them yet.
 - Security barrier (E14, design `P3-E14-security-barrier.md`): `PlanNode::SecurityBarrier { input, policy }` has its input's rows and attribute ids; `PolicyRef` (`barrier.rs`) is the securable, the `PrincipalKey` and the policy version, and two barriers are equal only with equal references and inputs. `leakproof(e, ansi)` (`raises.rs`) is `runs_on_any_row` and every call declared (`Builtin::leakproof`, the registry's `FunctionDef::leakproof`): a declaration is a security decision, separate from the never-raises list. Nothing places a barrier yet (`AllowWith` stays refused until P5-T045).
+- `serde_json` is a normal dependency (ADR 0028), used only by `analyzer/table_change_json.rs`; every artifact already links it.
 - `#![forbid(unsafe_code)]`.
 - No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
@@ -116,4 +122,4 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 ## Split modules (T193)
 Files split to stay under 2,000 lines; the parent file keeps the types and the entry points.
-- `analyzer/ops/` `aggregate.rs`, `distinct.rs`, `join.rs`, `sortlimit.rs`, `qualify.rs` (`impl Resolver` by topic), `lift.rs` (aggregate lifting); `analyzer/subquery/` `scalar.rs`, `domain.rs`, `support.rs`; `analyzer/coerce/tests.rs`; `tests/analyzer/partN.rs`.
+- `analyzer/ops/` `aggregate.rs`, `distinct.rs`, `join.rs`, `sortlimit.rs`, `qualify.rs` (`impl Resolver` by topic), `lift.rs` (aggregate lifting); `analyzer/subquery/` `scalar.rs`, `domain.rs`, `domain_types.rs` (`UNSUPPORTED_CORRELATED_REFERENCE_DATA_TYPE`: a map in a correlation domain), `support.rs`; `analyzer/coerce/` `structs.rs`, `tests.rs`; `tests/analyzer/partN.rs`.

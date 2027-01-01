@@ -117,7 +117,7 @@ async fn faults_apply_in_order_to_their_path_only() {
 #[tokio::test]
 async fn list_returns_the_paths_under_a_prefix_sorted() {
     let store = MemoryCheckpointStore::new();
-    for path in ["manifests/2.json", "epochs/10.json", "epochs/1.json"] {
+    for path in ["log/2.json", "epochs/10.json", "epochs/1.json"] {
         assert!(matches!(
             create(&store, path, b"x").await,
             CreateOutcome::Created
@@ -189,7 +189,7 @@ async fn delete_removes_the_file_an_absent_one_is_no_error_and_a_fault_keeps_it(
     store.fail_delete(PATH);
     let err = store.delete(PATH).await.unwrap_err();
     assert!(err.to_string().contains("failed delete"), "{err}");
-    assert!(store.get(PATH).is_some());
+    assert_eq!(store.get(PATH), Some(ours()));
     store.heal_delete(PATH);
     store.delete(PATH).await.unwrap();
     assert_eq!(store.get(PATH), None);

@@ -8,10 +8,12 @@ use std::ops;
 use std::sync::Arc;
 
 use krishiv_plan::{
-    Builtin, CastMode, ColumnRef, Expr, ExprNode, FieldOp, FunctionCall, Literal, NullOrdering,
-    PlanId, SortDirection, SortOrder, Star,
+    Builtin, CastMode, ColumnRef, Expr, ExprNode, FunctionCall, Literal, NullOrdering, PlanId,
+    SortDirection, SortOrder, Star, SubqueryKind,
 };
 use krishiv_types::DataType;
+
+use crate::dataframe::DataFrame;
 
 /// An expression over a DataFrame's columns. Comparisons and boolean
 /// logic are methods (`eq`, `lt`, `and`, ...), arithmetic uses Rust's
@@ -54,9 +56,20 @@ impl Column {
                 name: parts,
                 plan_id,
                 by_identifier: false,
+                metadata: false,
             })
         };
         Self::new(Expr::new(node))
+    }
+
+    /// The metadata column named `name`, taken whole, of the DataFrame `plan_id`.
+    pub(crate) fn metadata(name: &str, plan_id: Option<PlanId>) -> Self {
+        Self::new(Expr::new(ExprNode::Column(ColumnRef {
+            name: vec![name.to_owned()],
+            plan_id,
+            by_identifier: false,
+            metadata: true,
+        })))
     }
 
     /// The name a plain column reference is written as in SQL text (Spark's `quoteIfNeeded`
@@ -96,6 +109,24 @@ impl Column {
     #[must_use]
     pub fn alias(self, name: &str) -> Self {
         Self::new(self.expr.alias(name))
+    }
+
+    /// The expression under `name`, with `metadata` as the column's Spark metadata in place of
+    /// what it would inherit (PySpark's `alias(name, metadata=...)`).
+    ///
+    /// ```
+    /// # use krishiv_session::functions::col;
+    /// let metadata = krishiv_types::parse_metadata(r#"{"unit":"m"}"#)?;
+    /// let c = col("a").alias_with_metadata("b", metadata);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    #[must_use]
+    pub fn alias_with_metadata(self, name: &str, metadata: krishiv_types::Metadata) -> Self {
+        let value = Expr::new(ExprNode::WithMetadata {
+            expr: Arc::new(self.expr),
+            metadata,
+        });
+        Self::new(value.alias(name))
     }
 
     /// `self AS (a, b, ..)`: one name per output column of a generator
@@ -301,6 +332,30 @@ impl Column {
         Self::call(Builtin::In, args)
     }
 
+    /// `self IN (subquery)`: whether a row of `query` equals this value (PySpark's `isin(df)`). A
+    /// `struct(a, b)` compares its fields with the columns of `query`.
+    ///
+    /// # Errors
+    ///
+    /// The error found while building `query` (an invalid table name).
+    ///
+    /// ```
+    /// # use krishiv_session::functions::col;
+    /// # let s = krishiv_session::Session::new()?;
+    /// let big = s.table("orders").filter(col("total").gt(100)).select([col("customer")]);
+    /// let df = s.table("customers").filter(col("id").is_in_query(&big)?);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn is_in_query(self, query: &DataFrame) -> Result<Self, KrishivError> {
+        let values = match &self.expr.node {
+            ExprNode::Function(call) if call.name == "struct" && call.qualifier.is_empty() => {
+                call.args.clone()
+            }
+            _ => vec![Arc::new(self.expr)],
+        };
+        query.subquery(SubqueryKind::In(values))
+    }
+
     /// `self BETWEEN low AND high`.
     ///
     /// ```
@@ -399,7 +454,7 @@ impl Column {
     #[must_use]
     pub fn with_field(self, name: &str, value: Self) -> Self {
         let parts: Vec<&str> = name.split('.').collect();
-        Self::new(with_path(self.expr, &parts, value.expr))
+        Self::new(self.expr.with_field(&parts, value.expr))
     }
 
     /// The struct without the named fields, as PySpark's
@@ -413,18 +468,9 @@ impl Column {
     /// ```
     #[must_use]
     pub fn drop_fields(self, names: Vec<String>) -> Self {
-        if names.iter().all(|n| !n.contains('.')) {
-            return Self::new(Expr::new(ExprNode::UpdateFields {
-                base: Arc::new(self.expr),
-                ops: names
-                    .into_iter()
-                    .map(|name| FieldOp::Drop { name })
-                    .collect(),
-            }));
-        }
-        let expr = names.iter().fold(self.expr, |acc, name| {
+        let expr = names.into_iter().fold(self.expr, |acc, name| {
             let parts: Vec<&str> = name.split('.').collect();
-            drop_path(acc, &parts)
+            acc.drop_field(&parts)
         });
         Self::new(expr)
     }
@@ -656,17 +702,18 @@ impl Column {
     }
 
     /// A call of `name` exactly as given (no dot splitting) under
-    /// `qualifier`.
+    /// `qualifier`; `arg_names` is empty or one entry per argument.
     pub(crate) fn qualified_function(
         qualifier: Vec<String>,
         name: String,
+        arg_names: Vec<Option<String>>,
         args: Vec<Self>,
     ) -> Self {
         Self::new(Expr::new(ExprNode::Function(FunctionCall {
             sql_operator: None,
             name,
             qualifier,
-            arg_names: Vec::new(),
+            arg_names,
             args: args.into_iter().map(|c| Arc::new(c.expr)).collect(),
             distinct: false,
             filter: None,
@@ -754,53 +801,6 @@ impl ops::Not for Column {
     fn not(self) -> Column {
         Column::call(Builtin::Not, vec![self])
     }
-}
-
-/// `base` with the field at `parts` set to `value`: one update for a plain
-/// name, else an update of the first part whose value is the nested update
-/// of that field.
-fn with_path(base: Expr, parts: &[&str], value: Expr) -> Expr {
-    let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
-    let new_value = if rest.is_empty() {
-        value
-    } else {
-        let inner = Expr::new(ExprNode::Field {
-            base: Arc::new(base.clone()),
-            name: first.to_owned(),
-        });
-        with_path(inner, rest, value)
-    };
-    Expr::new(ExprNode::UpdateFields {
-        base: Arc::new(base),
-        ops: vec![FieldOp::With {
-            name: first.to_owned(),
-            value: Arc::new(new_value),
-        }],
-    })
-}
-
-/// `base` without the field at `parts` (a nested path updates its parent).
-fn drop_path(base: Expr, parts: &[&str]) -> Expr {
-    let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
-    if rest.is_empty() {
-        return Expr::new(ExprNode::UpdateFields {
-            base: Arc::new(base),
-            ops: vec![FieldOp::Drop {
-                name: first.to_owned(),
-            }],
-        });
-    }
-    let inner = Expr::new(ExprNode::Field {
-        base: Arc::new(base.clone()),
-        name: first.to_owned(),
-    });
-    Expr::new(ExprNode::UpdateFields {
-        base: Arc::new(base),
-        ops: vec![FieldOp::With {
-            name: first.to_owned(),
-            value: Arc::new(drop_path(inner, rest)),
-        }],
-    })
 }
 
 #[cfg(test)]

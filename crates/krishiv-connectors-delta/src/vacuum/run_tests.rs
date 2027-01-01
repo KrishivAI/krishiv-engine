@@ -16,7 +16,7 @@ const DAY_MS: i64 = 24 * 3_600_000;
 
 /// A table at version 2: `p=a/live.parquet` live, `p=b/gone.parquet` removed at time 1, plus an
 /// untracked `p=a/old.parquet`, an empty directory and a hidden file.
-fn table() -> Fixture {
+pub(super) fn table() -> Fixture {
     let f = Fixture::new();
     f.write("_delta_log/00000000000000000000.json", META);
     f.write(
@@ -40,14 +40,14 @@ fn table() -> Fixture {
 }
 
 /// Eight days from now: every file written by [`table`] is past the one-week horizon.
-fn later() -> i64 {
+pub(super) fn later() -> i64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
     i64::try_from(now.as_millis()).unwrap() + 8 * DAY_MS
 }
 
-fn request(dry_run: bool) -> VacuumRequest {
+pub(super) fn request(dry_run: bool) -> VacuumRequest {
     VacuumRequest {
         dry_run,
         delete_concurrency: 2,
@@ -56,7 +56,7 @@ fn request(dry_run: bool) -> VacuumRequest {
     }
 }
 
-fn run(
+pub(super) fn run(
     f: &Fixture,
     request: &VacuumRequest,
 ) -> Result<VacuumOutcome, krishiv_common::error::KrishivError> {
@@ -64,7 +64,7 @@ fn run(
     f.block_on(vacuum(&table, request))
 }
 
-fn operations(f: &Fixture) -> Vec<String> {
+pub(super) fn operations(f: &Fixture) -> Vec<String> {
     commit_infos(f)
         .iter()
         .map(|i| i["operation"].as_str().unwrap_or("other").to_owned())
@@ -72,7 +72,7 @@ fn operations(f: &Fixture) -> Vec<String> {
 }
 
 /// The `commitInfo` of every commit after the table's own three (`null` for a commit without).
-fn commit_infos(f: &Fixture) -> Vec<serde_json::Value> {
+pub(super) fn commit_infos(f: &Fixture) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     for v in 3.. {
         let path = f.dir.join(format!("_delta_log/{v:020}.json"));

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Tableau's SQL-92 dialect with the places where Spark SQL, which Krishiv follows, differs. -->
+<dialect name='KrishivDialect' class='krishiv_jdbc' version='18.1'>
+  <sql-format>
+    <format-date-literal formula="CAST('%1' AS DATE)" format='yyyy-MM-dd'/>
+    <format-datetime-literal formula="CAST('%1' AS TIMESTAMP)" format='yyyy-MM-dd HH:mm:ss.SSS'/>
+    <format-select>
+      <part name='Select' value='SELECT %1'/>
+      <part name='From' value='FROM %1'/>
+      <part name='Where' value='WHERE %1'/>
+      <part name='Group' value='GROUP BY %1'/>
+      <part name='Having' value='HAVING %1'/>
+      <part name='OrderBy' value='ORDER BY %1'/>
+      <part name='Top' value='LIMIT %1'/>
+    </format-select>
+    <!-- Spark escapes with a backslash; a doubled quote is not an escape before Spark 4.0. Extended also writes line
+         feed, carriage return and form feed as escapes Spark does not decode; see the BI guide's Tableau limit. -->
+    <format-string-literal value='Extended'/>
+    <id-quotes value='`'/>
+  </sql-format>
+</dialect>

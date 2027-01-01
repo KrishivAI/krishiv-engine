@@ -29,9 +29,10 @@
 use std::borrow::Cow;
 
 use crate::ast::{
-    DdlName, Expr, ExprKind, FromClause, FromStatement, Ident, Insert, Literal, Merge, MergeAction,
-    MergeInsert, MergeSource, Query, Relation, Select, SelectItem, SetExpr, SetExprKind, Span,
-    Statement, TableAlias, TableFactor, TableFactorKind,
+    AutoCdc, ColumnSelection, DdlName, Expr, ExprKind, FlowBody, FromClause, FromStatement, Ident,
+    Insert, Literal, Merge, MergeAction, MergeInsert, MergeSource, ObjectName, Query, Relation,
+    Select, SelectItem, SetExpr, SetExprKind, Span, Statement, TableAlias, TableFactor,
+    TableFactorKind,
 };
 use crate::classify::statement_queries;
 
@@ -96,6 +97,19 @@ pub fn statement_reads(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
             Vec::new(),
             d.where_clause.as_ref(),
         ))]),
+        // They copy rows of the table, so they ask `Select` on it as well.
+        Statement::Optimize(o) => Some(vec![Cow::Owned(select_from(
+            &o.table,
+            None,
+            Vec::new(),
+            o.where_clause.as_ref(),
+        ))]),
+        Statement::Reorg(r) => Some(vec![Cow::Owned(select_from(
+            &r.table,
+            None,
+            Vec::new(),
+            r.where_clause.as_ref(),
+        ))]),
         Statement::Merge(m) => {
             if merge_reads_a_relation(m) {
                 return None;
@@ -105,7 +119,15 @@ pub fn statement_reads(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
                 MergeSource::Table { .. } => Vec::new(),
             })
         }
-        other => statement_queries(other).map(|q| q.into_iter().map(Cow::Borrowed).collect()),
+        Statement::CreatePipelineDataset(c) if c.auto_cdc.is_some() => c
+            .auto_cdc
+            .as_ref()
+            .map(|cdc| vec![Cow::Owned(auto_cdc_read(cdc))]),
+        Statement::CreateFlow(f) => match &f.body {
+            FlowBody::AutoCdc(cdc) => Some(vec![Cow::Owned(auto_cdc_read(&cdc.params))]),
+            FlowBody::Insert(_) => borrowed_queries(statement),
+        },
+        other => borrowed_queries(other),
     }
 }
 
@@ -216,6 +238,61 @@ fn without_default_items(query: &Query) -> Option<Query> {
     Some(q)
 }
 
+/// The statement's own queries.
+fn borrowed_queries(statement: &Statement) -> Option<Vec<Cow<'_, Query>>> {
+    statement_queries(statement).map(|q| q.into_iter().map(Cow::Borrowed).collect())
+}
+
+/// What an Auto CDC flow reads: its delete condition, its sequence, its keys and the source columns the
+/// target gets or tracks (all of them without a `COLUMNS` list), so that a reader of a few columns
+/// cannot copy the others. A `STREAM` source is read as the relation it streams, which needs the same
+/// rights.
+fn auto_cdc_read(cdc: &AutoCdc) -> Query {
+    let mut source = cdc.source.clone();
+    if let TableFactorKind::Stream(stream) = &source.kind {
+        source.kind = stream.relation.kind.clone();
+    }
+    let column = |name: &Ident| Expr {
+        kind: ExprKind::Column(vec![name.clone()]),
+        span: name.span,
+    };
+    let mut items: Vec<Expr> = cdc
+        .delete_when
+        .iter()
+        .chain(&cdc.sequence_by)
+        .cloned()
+        .collect();
+    items.extend(cdc.keys.iter().map(column));
+    match &cdc.columns {
+        Some(ColumnSelection::Only(names)) => items.extend(names.iter().map(column)),
+        selection => {
+            let except = match selection {
+                Some(ColumnSelection::Except(names)) => names.as_slice(),
+                _ => &[],
+            };
+            items.push(Expr {
+                kind: ExprKind::Wildcard {
+                    qualifier: Vec::new(),
+                    except: except
+                        .iter()
+                        .map(|name| ObjectName {
+                            parts: vec![name.clone()],
+                            span: name.span,
+                        })
+                        .collect(),
+                    regex: None,
+                },
+                span: cdc.span,
+            });
+        }
+    }
+    // `* EXCEPT` tracks a part of the columns above.
+    if let Some(ColumnSelection::Only(names)) = &cdc.track_history {
+        items.extend(names.iter().map(column));
+    }
+    select_from_factor(source, items, None)
+}
+
 /// `SELECT items FROM table [AS alias] [WHERE condition]`; `SELECT TRUE ...` without items.
 fn select_from(
     table: &DdlName,
@@ -224,24 +301,6 @@ fn select_from(
     condition: Option<&Expr>,
 ) -> Query {
     let span = table.span();
-    let mut projection: Vec<SelectItem> = items
-        .into_iter()
-        .map(|expr| SelectItem {
-            span: expr.span,
-            expr,
-            alias: None,
-        })
-        .collect();
-    if projection.is_empty() {
-        projection.push(SelectItem {
-            expr: Expr {
-                kind: ExprKind::Literal(Literal::Boolean(true)),
-                span,
-            },
-            alias: None,
-            span,
-        });
-    }
     let kind = match table {
         DdlName::Parts(name) => TableFactorKind::Table {
             name: name.clone(),
@@ -264,6 +323,30 @@ fn select_from(
         }),
         span,
     };
+    select_from_factor(primary, items, condition)
+}
+
+/// [`select_from`] over a relation as written.
+fn select_from_factor(primary: TableFactor, items: Vec<Expr>, condition: Option<&Expr>) -> Query {
+    let span = primary.span;
+    let mut projection: Vec<SelectItem> = items
+        .into_iter()
+        .map(|expr| SelectItem {
+            span: expr.span,
+            expr,
+            alias: None,
+        })
+        .collect();
+    if projection.is_empty() {
+        projection.push(SelectItem {
+            expr: Expr {
+                kind: ExprKind::Literal(Literal::Boolean(true)),
+                span,
+            },
+            alias: None,
+            span,
+        });
+    }
     let from = FromClause {
         relations: vec![Relation {
             lateral: false,
@@ -271,6 +354,7 @@ fn select_from(
             extensions: Vec::new(),
             span,
         }],
+        ansi_relation_precedence: false,
         lateral_views: Vec::new(),
         pivot: None,
         unpivot: None,

@@ -58,7 +58,7 @@ const NANOSECOND_DIGITS: i8 = 9;
 
 /// Seconds from ORC epoch of 1 January 2015, which serves as the 0
 /// point for all timestamp values, to the UNIX epoch of 1 January 1970.
-const ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH: i64 = 1_420_070_400;
+pub(crate) const ORC_EPOCH_UTC_SECONDS_SINCE_UNIX_EPOCH: i64 = 1_420_070_400;
 
 fn get_inner_timestamp_decoder<T: ArrowTimestampType + Send>(
     column: &Column,
@@ -295,5 +295,168 @@ impl PrimitiveValueDecoder<i128> for TimestampNanosecondAsDecimalWithTzDecoder {
             *x = self.next_inner(*x);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Every Arrow type a timestamp column can be asked for, over the first stripe of Apache ORC's
+    //! `testUnionAndTimestamp` (its first column is a `timestamp`).
+    use std::sync::Arc;
+
+    use arrow_array::Array;
+    use arrow_array::cast::AsArray;
+    use arrow_schema::DataType;
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::orc::error::OrcError;
+    use crate::orc::projection::ProjectionMask;
+    use crate::orc::reader::metadata::read_metadata;
+
+    const UNION: &[u8] = include_bytes!(
+        "../../../../../tests/fixtures/orc/apache-orc/TestOrcFile.testUnionAndTimestamp.orc"
+    );
+
+    type New = fn(&Column, ArrowDataType, &Stripe) -> Result<Box<dyn ArrayBatchDecoder>>;
+
+    fn stripe() -> Stripe {
+        let mut file = Bytes::from_static(UNION);
+        let meta = read_metadata(&mut file).unwrap();
+        let root = meta.root_data_type().project(&ProjectionMask::all());
+        Stripe::new(&mut file, &meta, &root, &meta.stripe_metadatas()[0]).unwrap()
+    }
+
+    /// The first `rows` rows after skipping `skip`, asked for as `asked`.
+    fn read(new: New, asked: DataType, skip: usize, rows: usize) -> ArrayRef {
+        let stripe = stripe();
+        let mut decoder = new(&stripe.columns()[0], asked, &stripe).unwrap();
+        decoder.skip_values(skip, None).unwrap();
+        decoder.next_batch(rows, None).unwrap()
+    }
+
+    fn timestamp(unit: TimeUnit, tz: Option<&str>) -> DataType {
+        DataType::Timestamp(unit, tz.map(Arc::from))
+    }
+
+    fn nanos(array: &ArrayRef) -> Vec<Option<i128>> {
+        let (unit, raw): (TimeUnit, Vec<Option<i64>>) = match array.data_type() {
+            DataType::Timestamp(unit @ TimeUnit::Second, _) => (
+                *unit,
+                array.as_primitive::<TimestampSecondType>().iter().collect(),
+            ),
+            DataType::Timestamp(unit @ TimeUnit::Millisecond, _) => (
+                *unit,
+                array
+                    .as_primitive::<TimestampMillisecondType>()
+                    .iter()
+                    .collect(),
+            ),
+            DataType::Timestamp(unit @ TimeUnit::Microsecond, _) => (
+                *unit,
+                array
+                    .as_primitive::<TimestampMicrosecondType>()
+                    .iter()
+                    .collect(),
+            ),
+            DataType::Timestamp(unit @ TimeUnit::Nanosecond, _) => (
+                *unit,
+                array
+                    .as_primitive::<TimestampNanosecondType>()
+                    .iter()
+                    .collect(),
+            ),
+            other => panic!("not a timestamp: {other}"),
+        };
+        let scale = match unit {
+            TimeUnit::Second => 1_000_000_000,
+            TimeUnit::Millisecond => 1_000_000,
+            TimeUnit::Microsecond => 1_000,
+            TimeUnit::Nanosecond => 1,
+        };
+        raw.into_iter()
+            .map(|v| v.map(|v| i128::from(v) * scale))
+            .collect()
+    }
+
+    /// Each unit holds the same instants, to its own precision.
+    fn units_agree(new: New, tz: Option<&str>) {
+        let micros = nanos(&read(new, timestamp(TimeUnit::Microsecond, tz), 0, 100));
+        assert_eq!(micros.len(), 100);
+        assert!(micros.iter().any(Option::is_some));
+        for (unit, step) in [
+            (TimeUnit::Second, 1_000_000_000),
+            (TimeUnit::Millisecond, 1_000_000),
+            (TimeUnit::Nanosecond, 1),
+        ] {
+            let got = nanos(&read(new, timestamp(unit, tz), 0, 100));
+            for (got, want) in got.iter().zip(&micros) {
+                assert_eq!(got.is_some(), want.is_some(), "{unit:?}");
+                if let (Some(got), Some(want)) = (got, want) {
+                    assert!(
+                        (got - want).abs() < step.max(1_000),
+                        "{unit:?}: {got} {want}"
+                    );
+                }
+            }
+        }
+        let skipped = nanos(&read(new, timestamp(TimeUnit::Microsecond, tz), 10, 90));
+        assert_eq!(skipped, micros[10..]);
+    }
+
+    #[test]
+    fn every_unit_of_a_timestamp_reads_the_same_instants() {
+        units_agree(new_timestamp_decoder, None);
+    }
+
+    #[test]
+    fn every_unit_of_an_instant_reads_the_same_instants() {
+        units_agree(new_timestamp_instant_decoder, Some("UTC"));
+    }
+
+    /// The decimal form is seconds with nine digits; with a writer zone it differs from the
+    /// timestamp form by that zone's offset, a whole number of seconds under a day.
+    #[test]
+    fn a_timestamp_reads_as_decimal_seconds() {
+        let decimal = DataType::Decimal128(38, NANOSECOND_DIGITS);
+        for new in [new_timestamp_decoder as New, new_timestamp_instant_decoder] {
+            let micros = nanos(&read(
+                new_timestamp_decoder,
+                timestamp(TimeUnit::Microsecond, None),
+                0,
+                100,
+            ));
+            let all = read(new, decimal.clone(), 0, 100);
+            let all = all.as_primitive::<Decimal128Type>();
+            assert_eq!(all.data_type(), &decimal);
+            for (got, want) in all.iter().zip(&micros) {
+                assert_eq!(got.is_some(), want.is_some());
+                if let (Some(got), Some(want)) = (got, want) {
+                    let apart = got / 1_000 - want / 1_000;
+                    assert!(apart.abs() < 86_400_000_000, "{got} {want}");
+                }
+            }
+            let skipped = read(new, decimal.clone(), 10, 90);
+            let skipped = skipped.as_primitive::<Decimal128Type>();
+            assert_eq!(
+                skipped.iter().collect::<Vec<_>>(),
+                all.iter().skip(10).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn other_arrow_types_are_refused() {
+        let stripe = stripe();
+        let column = &stripe.columns()[0];
+        for new in [new_timestamp_decoder as New, new_timestamp_instant_decoder] {
+            let err = new(column, DataType::Int32, &stripe).err().unwrap();
+            assert!(matches!(err, OrcError::MismatchedSchema { .. }), "{err:?}");
+        }
+        let zoned = timestamp(TimeUnit::Microsecond, Some("+01:00"));
+        let err = new_timestamp_instant_decoder(column, zoned, &stripe)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("Non-UTC"), "{err}");
     }
 }

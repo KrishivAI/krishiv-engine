@@ -17,8 +17,8 @@ use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
 use krishiv_exec::{Result, TaskContext};
 use krishiv_stream::StreamTaskContext;
 use krishiv_stream::sink::{
-    Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
-    TxnPayload,
+    Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
+    StreamSink, StreamSinkWriter, TxnPayload,
 };
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, QueryId, SinkId};
@@ -315,12 +315,9 @@ impl StreamSink for LanceStreamSink {
         &'a self,
         _query_id: QueryId,
         _sink_id: &'a SinkId,
-        _generation: u32,
-        _committed_through: Option<EpochId>,
-        _floor: Option<(u32, EpochId)>,
-        _keep: &'a [PreparedTxn],
-    ) -> BoxFuture<'a, Result<()>> {
-        ready(Ok(())).boxed()
+        _cleanup: StagedCleanup<'a>,
+    ) -> BoxFuture<'a, Result<LeftStaged>> {
+        ready(Ok(LeftStaged::default())).boxed()
     }
 
     fn abort<'a>(

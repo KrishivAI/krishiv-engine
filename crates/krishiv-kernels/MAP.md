@@ -3,7 +3,7 @@
 Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per entry. Find an entry by file name.
 
 ## Layout (kernel specialization framework, P2-T020)
-- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.0's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.0/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
+- `vector` (P3-T076): `vector_inner_product`/`l2_distance`/`cosine_similarity`/`l1,l2,inf` norms over `&[f32]`, bit for bit Spark 4.2.1's `VectorFunctionImplUtils` (blocks of 8 summed left to right, then added to the accumulator, `float`, no FMA, no reassociation). Goldens: `tests/fixtures/spark-4.2.1/vector-goldens.json` (`crates/krishiv-session/tests/vector_goldens.rs`). 4.3.0 accumulates in `double`: a separate kernel set once a 4.3 profile exists.
 - `policy` (4 overflow policies as ZSTs), `ops` (`Operand`, `BinaryOp`), `dispatch` (`Target`, `KernelCtx`; `KRISHIV_KERNEL_TARGET`
   caps `Target::best` for the whole process, read once, only ever lowering it: `Target::cap_from_env`, `tests/target_cap.rs`).
 - `chunk`: the generic 64-row chunk engine; monomorphs `<L_SCALAR, R_SCALAR>` × policy, chosen once per batch. No
@@ -62,9 +62,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `hash/routing.rs` (P2-T175) is not a Spark function: the engine's seedless routing hash `H_kg` version 1 (XXH64 seed 0 of
   the normalized little-endian key bytes, folded over several columns from `FOLD_INIT`; carrier-independent: dictionary,
   view, offset and narrow-decimal carriers hash as their values), key groups (top 12 bits) and key-group-range
-  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (nested ones are
-  refused; the fragmenter checks it per exchange). It is a format: `tests/routing.rs` pins golden vectors, and a
-  change is a new version and a new plan-codec feature, never an edit.
+  partitioning (`partition_of`, `key_group_range`, `radix`); `routable` names the key types it hashes (the
+  fragmenter checks them per exchange). Version 2 (`hash/routing/nested.rs`) adds `time`, array, map and struct keys and
+  is version 1, bit for bit, on every other key; `key_group_version` says which version a key needs, and a plan names
+  version 2 only for such a key. It is a format: `tests/routing.rs` and `tests/routing_nested.rs` pin golden vectors, and
+  a change is a new version and a new plan-codec feature, never an edit.
 - `map` (P2-T029): the map functions over `MapArray`/`ListArray`/`StructArray` (offsets and child values, never
   boxed): `map`, `map_concat`, `map_contains_key`, `map_keys`, `map_values`, `map_entries`, `map_from_arrays`,
   `map_from_entries` and `str_to_map`. Keys compare with Spark's equality and hash with the observable Murmur3
@@ -94,17 +96,22 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   parses `string -> TIMESTAMP[_NTZ]` (`cast/timestamp.rs`: the full Spark grammar, region ids resolved against the bundled database; a bare
   time of day is `KRISHIV_UNSUPPORTED_FEATURE` until the query clock reaches the kernels).
 - `math` (P2-T026): the `double` functions (`UnaryFn`/`BinaryFn`: `sqrt` .. `signum`, `pow`, `atan2`, `hypot`, `log`; pure-Rust `libm`
-  plus the fdlibm ports of `math/fdlibm.rs` for `cbrt`/`log10`/`hypot`/`acosh`/`tanh`/`atan2`, so results do not depend on the CPU or libc;
+  plus the fdlibm ports of `math/fdlibm.rs` for every `StrictMath` answer (`exp`/`expm1`/`ln`/`log2`/`log10`/`log1p`/`pow`/`sinh`/`cosh`/`cbrt`/`hypot`/`asinh`/`acosh`/`atanh`/`tanh`/`atan2`), so results do not depend on the CPU or libc;
   `asinh`/`acosh` follow the `SparkVersion`), `round`/`bround`/`ceil`/`floor` (`math/round.rs`: integral with ANSI overflow, `double` through
   the shortest decimal text like `BigDecimal.valueOf`, exact decimals with `round_decimal_type`, `ceil`/`floor` of doubles to `bigint`),
   `pmod` (`math/pmod.rs`: Java `int`/`long` wrap in `(r + n) % n`), `greatest`/`least` (`math/extremum.rs`: NULLs skipped, NaN greatest,
   `-0.0 == 0.0`). The module docs list which functions are bit-identical to Spark's JVM results and the share of inputs where
-  `sin`/`cos`/`tan`/`ln`/`log10` differ in the last bit (the JVM's intrinsics are not fdlibm); `tests/math_differential.rs` in
+  `ln`/`log10` differ in the last bit (the JVM's intrinsics are not fdlibm), as `sin`/`cos`/`tan` do off x86-64; on x86-64 those three are Intel's LIBM routines (`math/unsafe_trig.rs`, `math/intel_trig/*.s` from Android bionic), the JVM's bit for bit; `tests/math_differential.rs` in
   `krishiv-testkit` holds that bound.
 - `float_sum` (P4-T049, ADR 0017 update 2026-10-17 item 1): FP SUM/AVG accumulators for weighted (incremental) inputs, not the batch path. `ExactSum`: fixed-point superaccumulator (36 signed 128-bit limbs of 64 bits, bit 0 = 2^-1074, normalised on read/merge), weighted NaN/+Inf/-Inf counts, any `i64` weight, one round-to-nearest-even read (an exact zero is `+0.0`, as Spark's `0.0 + x`); `CompensatedSum`: Neumaier for insert-only inputs (refuses weight <= 0); `SumStrategy::for_input` picks from the plan, `float_aggregate_class` names the linear (SUM/AVG) and recompute (VAR/STDDEV/moments) aggregates. Oracle in the tests: Shewchuk partials with `math.fsum` rounding.
 - `binary_style`: `spark.sql.binaryOutputStyle` printing (`write`/`render`) and Spark 4.1+'s `getBinaryParser` read-back (`parse`: lenient Java decoders, `None` is a miss; source-derived, no Spark run yet).
+- `string/icu_search.rs`: `replace` and `translate` over ICU collations. A match is the shortest run of whole units with the pattern's sort
+  key, since ICU4X does not show its collation elements; the end rule is ICU4J's `StringSearch.search`. Units: `icu_contractions.txt`, generated by
+  `tests/scripts/IcuContractions.java`; regenerate it with the goldens (`tests/scripts/gen_icu_search_goldens.py`) when ICU is bumped. Printable
+  ASCII takes a byte search unless the locale joins ASCII letters. The analyzer refuses Thai, and the `_CI_AI` collations of `NO_ICU4X_LETTERS`.
 - `string/collation_key.rs` (ADR 0043): the collation key of a string (`UTF8_LCASE` is Spark's `lowerCaseCodePoints`, checked for every code point
   against `tests/fixtures/spark-4.2.0/collation-lowercase.json`; `_RTRIM` drops trailing `U+0020`) and of nested values; a type that does not
   describe the column is `INTERNAL_ERROR`. Oracle `reference::collation_key_lists`, property `collation_key_matches_reference`, bench `collation_key`.
 - `variant/shred_schema.rs`: `ShreddedType` and Spark's shredding-schema inference, two algorithms (4.1/4.2 `Rules::Fold`, 4.3 `Rules::Tree`); goldens from real Spark in `tests/fixtures/parquet/variant-shredding-inference/`, checked by krishiv-io `parquet/variant_shred_tests.rs`.
+- `space_filling.rs`: Z-order (interleaved bits) and Hilbert keys of fixed-width byte columns, byte for byte what Iceberg 1.12 computes; used by the Iceberg connector's `maintenance/curve.rs`.
 - `reference`: row-at-a-time oracle for property tests (`tests/props.rs`), the fuzz target (`fuzz/`) and benches.

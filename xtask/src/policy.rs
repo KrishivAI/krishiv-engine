@@ -183,7 +183,9 @@ fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
-            if name != "target" && name != ".venv" && name != "node_modules" {
+            // Virtualenvs (`.venv`, `.venv312`, ...) hold third-party code and are git-ignored.
+            let venv = name.to_str().is_some_and(|n| n.starts_with(".venv"));
+            if name != "target" && name != "node_modules" && !venv {
                 collect(&path, ext, out);
             }
         } else if path.extension().is_some_and(|e| e == ext) {
@@ -316,7 +318,8 @@ fn crates_without_readme(root: &Path) -> Result<Vec<String>, String> {
 /// a `// cluster-scope:` reason on every `Admin` statement-class arm, and bans
 /// blocking calls in `crates/krishiv-exec/src` production code (P2-T061 yield
 /// discipline; the compile-time backstop is the workspace `clippy.toml`
-/// `disallowed-methods` list denied at that crate's root).
+/// `disallowed-methods` list denied at that crate's root), and requires every
+/// `[patch]` entry to be listed with its upstream change and end date ([`crate::patches`]).
 ///
 /// # Errors
 /// Returns each banned use with its location.
@@ -354,6 +357,16 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
                 "{rel}:{line}: `{ident}` is banned (parquet's object_store feature is off; ADR 0028)"
             ));
         }
+        for (line, call) in lint::banned_vortex_in(&text) {
+            hits.push(format!(
+                "{rel}:{line}: `{call}` is banned: Vortex runs on the scan's own executor, reads through `IoContext`, and refuses unknown encodings (design 0.4-vortex-V1, D5 and D6)"
+            ));
+        }
+        for (line, pattern) in lint::global_tz_lookups_in(&text) {
+            hits.push(format!(
+                "{rel}:{line}: `{pattern}` reads jiff's global zone database, which can be the host's: use `krishiv_kernels::datetime::bundled_db` (ADR 0028)"
+            ));
+        }
         for (line, ident) in lint::confined_idents_in(&rel, &text) {
             hits.push(format!(
                 "{rel}:{line}: `{ident}` is for the SQL token redactor only (ADR 0038): use `krishiv_sql::redact_sql`"
@@ -388,6 +401,7 @@ pub fn run_source_guard(root: &Path) -> Result<(), String> {
     hits.extend(stale_package_pages(root));
     hits.extend(crate::package_pages::stale_pages(root)?);
     hits.extend(crate::packaging::stale(root)?);
+    hits.extend(crate::patches::unlisted(root)?);
     if hits.is_empty() {
         println!("source-guard: OK ({} files)", files.len());
         Ok(())

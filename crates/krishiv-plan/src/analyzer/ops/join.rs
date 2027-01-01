@@ -54,6 +54,7 @@ impl Resolver<'_> {
                 hidden: Arc::clone(&l.hidden),
                 fallback: Arc::from(Vec::new()),
                 having: None,
+                ids: l.ids,
             });
             let inner = self.env(env.ctes.clone(), env.ctes_id, outer);
             let mut r = self.rel(right, &inner)?;
@@ -126,15 +127,14 @@ impl Resolver<'_> {
             None => None,
         };
         let mut keys = None;
-        let mut kind = kind;
         let condition = match condition {
             JoinCondition::None => JoinCondition::None,
             JoinCondition::Natural => {
                 // `NATURAL JOIN`: the common column names of the two
                 // inputs, then the `USING` path, so output order and
                 // outer-join coalescing are exactly the `USING` ones. With
-                // no common columns the join is a cross join, as Spark's
-                // is.
+                // no common columns the join has no condition, as Spark's
+                // (which `spark.sql.crossJoin.enabled=false` refuses).
                 if matches!(
                     kind,
                     JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::Existence(_)
@@ -148,12 +148,9 @@ impl Resolver<'_> {
                 }
                 let commons = Self::common_columns(&l, &r, self.ctx.conf.case_sensitive);
                 if commons.is_empty() {
-                    if kind == JoinKind::Inner {
-                        kind = JoinKind::Cross;
-                    }
                     JoinCondition::None
                 } else {
-                    let (cond, k) = self.using(&commons, &l, &r, env, p.origin, true)?;
+                    let (cond, k) = self.using(&commons, &l, &r, env, p.origin)?;
                     keys = Some(k);
                     JoinCondition::On(cond)
                 }
@@ -225,7 +222,7 @@ impl Resolver<'_> {
                 JoinCondition::On(b.expr)
             }
             JoinCondition::Using(cols) => {
-                let (cond, k) = self.using(cols, &l, &r, env, p.origin, false)?;
+                let (cond, k) = self.using(cols, &l, &r, env, p.origin)?;
                 keys = Some(k);
                 JoinCondition::On(cond)
             }
@@ -425,10 +422,9 @@ impl Resolver<'_> {
     }
 
     /// The condition of `USING (cols)`, and each column's two attributes.
-    /// A name resolves to the first match on each side when `lenient`
-    /// (a repeated `NATURAL JOIN` name pairs the first matches again, as
-    /// Spark's key resolution does); otherwise several matches are
-    /// ambiguous.
+    /// A name resolves to the first match on each side, as Spark's
+    /// `commonNaturalJoinProcessing` does (`output.find`): a name one side
+    /// repeats (`a, b JOIN c USING (x)`) is not ambiguous.
     pub(in crate::analyzer) fn using(
         &mut self,
         cols: &[String],
@@ -436,40 +432,23 @@ impl Resolver<'_> {
         r: &Rel,
         env: &Arc<Env>,
         origin: Origin,
-        lenient: bool,
     ) -> Result<(Arc<Expr>, Vec<Keys>), AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
         let side = |rel: &Rel, which: &str, name: &String| {
-            let mut hits: Vec<&Attr> = Vec::new();
-            for a in rel.out.iter() {
-                if same(&a.col.name, name, cs) && !hits.iter().any(|h| h.col.id == a.col.id) {
-                    hits.push(a);
-                }
-            }
-            // Spark resolves the key through `getCandidatesForResolution`:
-            // a union input's repeat of a column does not count.
-            if hits.len() > 1 {
-                hits.retain(|a| !a.duplicate);
-            }
-            match hits[..] {
-                [a] => Ok(a.clone()),
-                [a, ..] if lenient => Ok(a.clone()),
-                [] => Err(AnalysisError::new(
-                    UnresolvedUsingColumnForJoin {
-                        col_name: quoted(std::slice::from_ref(name)),
-                        side: which.to_owned(),
-                        suggestion: names(&rel.out, false),
-                    },
-                    Origin::UNKNOWN,
-                )),
-                _ => Err(AnalysisError::new(
-                    AmbiguousReference {
-                        name: quoted(std::slice::from_ref(name)),
-                        reference_names: format!("[{}]", names(&rel.out, false)),
-                    },
-                    Origin::UNKNOWN,
-                )),
-            }
+            rel.out
+                .iter()
+                .find(|a| same(&a.col.name, name, cs))
+                .cloned()
+                .ok_or_else(|| {
+                    AnalysisError::new(
+                        UnresolvedUsingColumnForJoin {
+                            col_name: quoted(std::slice::from_ref(name)),
+                            side: which.to_owned(),
+                            suggestion: names(&rel.out, false),
+                        },
+                        Origin::UNKNOWN,
+                    )
+                })
         };
         let mut keys = Vec::new();
         let mut cond: Option<Arc<Expr>> = None;
@@ -614,10 +593,27 @@ impl Resolver<'_> {
             alias: alias.to_owned(),
             columns: Vec::new(),
         };
+        // Spark's `View` has no metadata output, and before 4.2 an alias
+        // passes it on only over a leaf or another alias
+        // (`spark.sql.analyzer.subqueryAliasAlwaysPropagateMetadataColumns`).
+        // A permanent view reads its stored columns through a projection over its query
+        let text = match &input.node {
+            PlanNode::Project { input, .. } => input,
+            _ => input,
+        };
+        let is_view = [input, text].iter().any(|node| {
+            self.ctx.stored_view_texts.contains(node) || self.ctx.temp_view_texts.contains(node)
+        });
+        let passes = !is_view
+            && (self.ctx.profile >= crate::analyzer::SparkProfile::V4_2
+                || matches!(
+                    inner.plan.node,
+                    PlanNode::Scan(_) | PlanNode::SubqueryAlias { .. }
+                ));
         let hidden: Vec<Attr> = inner
             .hidden
             .iter()
-            .filter(|a| is_generated_metadata(a))
+            .filter(|a| passes && is_generated_metadata(a))
             .map(|a| Attr {
                 qual: Arc::clone(&qual),
                 ..a.clone()
@@ -728,9 +724,8 @@ impl Resolver<'_> {
     ) -> Result<Rel, AnalysisError> {
         let mut r = self.column_names(p, input, op, env)?;
         if let Some(id) = p.origin.plan_id {
-            let out = Arc::clone(&r.out);
-            Arc::make_mut(&mut r.carriers)
-                .insert(id, vec![super::super::resolve::Carrier::own(out)]);
+            let carrier = super::super::resolve::Carrier::of(&r);
+            Arc::make_mut(&mut r.carriers).insert(id, vec![carrier]);
         }
         Ok(r)
     }

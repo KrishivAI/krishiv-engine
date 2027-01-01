@@ -12,7 +12,7 @@ use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arrow_array::{ArrayRef, RecordBatch, StringArray, TimestampMicrosecondArray};
+use arrow_array::{ArrayRef, RecordBatch, StringViewArray, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
@@ -63,6 +63,12 @@ struct Lines {
 }
 
 impl SocketSource {
+    /// Spark's name for this source in a progress report (`SourceProgress.description`).
+    #[must_use]
+    pub fn description(&self) -> String {
+        format!("TextSocketV2[host: {}, port: {}]", self.host, self.port)
+    }
+
     /// A source from the reader's options; option names are case-insensitive, as in Spark.
     /// `numPartitions` defaults to 1: the partition count changes no row.
     ///
@@ -332,7 +338,7 @@ impl SocketReader {
                 next += self.step;
             }
         }
-        let mut columns: Vec<ArrayRef> = vec![Arc::new(StringArray::from(values))];
+        let mut columns: Vec<ArrayRef> = vec![Arc::new(StringViewArray::from_iter_values(values))];
         if self.timestamps {
             let arrived = TimestampMicrosecondArray::from(arrived);
             columns.push(Arc::new(

@@ -64,6 +64,7 @@
 
 mod counter_diff;
 mod disk;
+mod estimate;
 mod eval;
 mod frames;
 mod group_limit;
@@ -100,6 +101,7 @@ use crate::error::{Result, internal};
 use crate::operator::{FlushOutput, LocalState, Operator, OperatorOutput};
 use crate::operators::{KeyEncoder, SortKey};
 
+pub(crate) use estimate::{window_estimate, window_state_unknown};
 pub(crate) use group_limit::Ranker;
 pub use group_limit::{GroupLimitPlan, RankLike, WindowGroupLimit};
 
@@ -717,6 +719,21 @@ impl Window {
             counters: Arc::default(),
             growing,
         })
+    }
+
+    /// This window with the session's rules for the moment aggregates (`stddev`, `corr`, …) in place of the defaults.
+    /// Set them before any other owner of the window exists.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a window that is already shared.
+    pub fn with_moments(mut self, moments: crate::aggregate::MomentRules) -> Result<Self> {
+        let Some(env) = Arc::get_mut(&mut self.env) else {
+            return Err(internal(
+                "a window environment shared before its settings were set".to_owned(),
+            ));
+        };
+        env.moments = moments;
+        Ok(self)
     }
 
     /// [`Self::with_zone`] with the ANSI flag and the session zone of `env`.

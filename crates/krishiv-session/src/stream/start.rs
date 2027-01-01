@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
+use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
@@ -21,7 +22,7 @@ use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::console::ConsoleSink;
 use krishiv_stream::sinks::foreach::{
-    ForeachBatchFn, ForeachBatchSink, ForeachFactory, ForeachSink,
+    ForeachBatchFn, ForeachBatchSink, ForeachFactory, ForeachSink, ForeachWriter,
 };
 use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
@@ -32,6 +33,8 @@ use krishiv_stream::{ReadLimit, StreamSink, StreamSource, WriterId};
 use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
+use super::env::Reported;
+use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use crate::streams::DeliveryGuarantee;
@@ -111,21 +114,28 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let mut facts = None;
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
         #[cfg(feature = "lance")]
-        let (binding, found) = match lance {
-            Some(opened) => lance_binding(scan, opened)?,
+        let (binding, found, description) = match lance {
+            Some(opened) => {
+                let (binding, found) = lance_binding(scan, opened)?;
+                (binding, found, "LanceSource".to_owned())
+            }
             None => source(&session, scan)?,
         };
         #[cfg(not(feature = "lance"))]
-        let (binding, found) = source(&session, scan)?;
-        facts = Some(found);
+        let (binding, found, description) = source(&session, scan)?;
+        facts = Some((found, description));
         Ok(binding)
     })?;
-    let facts =
+    let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())
         .flatten();
+    // Made before the query runs: a view that is refused must not leave a query behind that the caller cannot stop.
+    let shown = shown
+        .map(|name| memory_view(&session, name, &schema))
+        .transpose()?;
     let mut restoring = None;
     let checkpoint = match &request.checkpoint {
         Some(text) => {
@@ -142,6 +152,8 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     uses.extend(table.iter().map(|(_, used)| used.clone()));
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
+    let (sink_name, sink_counts) = described_sink(&request.target);
+    let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
     #[cfg(feature = "lance")]
     let table = match table {
         Some((source, _)) => Some(lance_sink(&session, &source, &request)?),
@@ -165,33 +177,48 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             name: request.name,
             lowered,
             source: facts,
-            limit: ReadLimit::All,
+            limit: ReadLimit::SourceDefault,
             sink,
             guarantee,
             trigger: request.trigger,
             plan: plan.to_string(),
             checkpoint,
             rights,
+            reported,
         },
     )
     .await?;
-    if let Some(name) = shown {
+    if let Some((name, table)) = shown {
         // As Spark: the view is made once the query runs, and replaces one of the same name.
-        let tables = Arc::clone(&session.state.streams.tables);
-        let table = name.clone();
-        let made = session.register_batch_source(
-            &name,
-            "memory",
-            schema,
-            Arc::new(move || Ok(tables.rows(&table))),
-        );
-        if let Err(refused) = made {
-            // The caller gets no handle, so the query must not go on without one.
-            query.stop().await?;
-            return Err(refused);
-        }
+        let case_sensitive = session.query_env().analysis.conf.case_sensitive;
+        session.state.catalog.put(&name, table, case_sensitive);
+        session.state.cache.forget_view(&name, case_sensitive);
     }
     Ok(query)
+}
+
+/// The temporary view a memory query's rows are read by, with every refusal
+/// [`Session::register_batch_source`] has. It is in the catalog only once the query runs.
+fn memory_view(
+    session: &Session,
+    name: String,
+    schema: &SchemaRef,
+) -> Result<(String, crate::catalog::TempTable), KrishivError> {
+    if session.state.mode.restricted() {
+        return Err(session.refuse_read_only(krishiv_sql::StatementClass::Session));
+    }
+    if crate::catalog::is_unwritable_view_name(&name) {
+        return Err(crate::catalog::reserved_temp_view_name(&name));
+    }
+    let tables = Arc::clone(&session.state.streams.tables);
+    let rows = name.clone();
+    let table = session.source_table(
+        "memory",
+        Arc::clone(schema),
+        crate::SourceRead::Whole(Arc::new(move || Ok(tables.rows(&rows)))),
+        None,
+    )?;
+    Ok((name, table))
 }
 
 /// The folder of epoch records a memory query goes on from, `None` for a new query. Only a complete result can go on
@@ -319,9 +346,9 @@ fn lance_binding(
 fn source(
     session: &Session,
     scan: &StreamSourcePlan,
-) -> Result<(SourceBinding, SourceFacts), KrishivError> {
+) -> Result<(SourceBinding, SourceFacts, String), KrishivError> {
     let id = SourceId(0);
-    let bound = |source: Arc<dyn StreamSource>, format: &str| {
+    let bound = |source: Arc<dyn StreamSource>, format: &str, description: String| {
         (
             SourceBinding {
                 source,
@@ -333,6 +360,7 @@ fn source(
                 supports_available_now: false,
                 read_limit: None,
             },
+            description,
         )
     };
     match &scan.source {
@@ -340,13 +368,15 @@ fn source(
             format, options, ..
         } if format == "rate-micro-batch" => {
             let source = RateMicroBatchSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files {
             format, options, ..
         } if format == "rate" => {
             let source = RateSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files {
             format, options, ..
@@ -360,7 +390,8 @@ fn source(
                 ));
             }
             let source = SocketSource::try_new(id, &plain(options)?)?;
-            Ok(bound(Arc::new(source), format))
+            let description = source.description();
+            Ok(bound(Arc::new(source), format, description))
         }
         ReadSource::Files { format, .. } => Err(crate::streaming::unsupported(format!(
             "running a streaming query over the `{format}` source"
@@ -368,9 +399,63 @@ fn source(
         ReadSource::Table { .. } => Err(crate::streaming::unsupported(
             "running a streaming query over a table".into(),
         )),
+        ReadSource::Connector { name, options, .. } => {
+            let sources = &session.runtime().stream_sources;
+            let factory = sources.get(name).ok_or_else(|| {
+                crate::streaming::unsupported(format!(
+                    "running a streaming query over the `{name}` source"
+                ))
+            })?;
+            let built = factory.build(id, options, sources.deps())?;
+            let columns = columns(name, &built.source.schema(), scan)?;
+            let facts = SourceFacts {
+                id,
+                name: name.clone(),
+                supports_available_now: built.source.supports_available_now(),
+                read_limit: built.read_limit,
+            };
+            let source = built.source;
+            Ok((SourceBinding { source, columns }, facts, built.description))
+        }
         _ => Err(crate::streaming::unsupported(
             "running a streaming query over this source".into(),
         )),
+    }
+}
+
+/// The place of each scanned column in the schema of the connector `name`'s source.
+fn columns(
+    name: &str,
+    schema: &SchemaRef,
+    scan: &StreamSourcePlan,
+) -> Result<Vec<usize>, KrishivError> {
+    scan.output
+        .iter()
+        .map(|column| {
+            let found = schema
+                .fields()
+                .iter()
+                .position(|f| f.name() == &*column.name);
+            found.ok_or_else(|| {
+                crate::partitions::internal(format!(
+                    "the `{name}` source has no column `{}` it declared",
+                    column.name
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Spark's name for the sink of a request, and whether progress reports count its rows.
+fn described_sink(target: &Target) -> (&'static str, bool) {
+    match target {
+        Target::Memory => ("MemorySink", true),
+        // Spark prints these two with a JVM object hash or the writer, which have no meaning here.
+        Target::Console => ("ConsoleTable", true),
+        Target::Foreach(_) => ("ForeachWriterTable", true),
+        Target::Noop => ("NoopTable", true),
+        Target::ForeachBatch(_) => ("ForeachBatchSink", false),
+        Target::Table { .. } => ("Table", true),
     }
 }
 
@@ -402,9 +487,17 @@ fn sink(
             Box::new(move |_| Ok(Arc::new(sink) as Arc<dyn StreamSink>))
         }
         Target::Noop => batches(id, Arc::new(|_, _| Ok(()))),
-        Target::Foreach(factory) => {
-            Box::new(move |_| Ok(Arc::new(ForeachSink::new(id, factory)) as Arc<dyn StreamSink>))
-        }
+        Target::Foreach(factory) => Box::new(move |launch| {
+            let launch = launch.clone();
+            let factory: ForeachFactory = Arc::new(move || {
+                let _working = launch.enter();
+                Box::new(OwnWriter {
+                    writer: Some(factory()),
+                    launch: launch.clone(),
+                })
+            });
+            Ok(Arc::new(ForeachSink::new(id, factory)) as Arc<dyn StreamSink>)
+        }),
         Target::ForeachBatch(function) => {
             let call = batch_call(session, Arc::clone(schema), function);
             Box::new(move |launch| {
@@ -412,7 +505,7 @@ fn sink(
                 let function: ForeachBatchFn = Arc::new(move |epoch, rows| {
                     // Waits for this query inside the function are refused: they would never end.
                     let _working = launch.enter();
-                    call(epoch, rows)
+                    call(&launch, epoch, rows)
                 });
                 Ok(Arc::new(ForeachBatchSink::new(id, function)) as Arc<dyn StreamSink>)
             })
@@ -429,6 +522,48 @@ fn sink(
             )));
         }
     })
+}
+
+/// The caller's `foreach` writer. The query's end waits for a call that runs, and for the writer to be dropped, so
+/// waits for this query inside either are refused: they would never end.
+struct OwnWriter {
+    /// Empty only while this is dropped.
+    writer: Option<Box<dyn ForeachWriter>>,
+    launch: Launch,
+}
+
+impl OwnWriter {
+    fn call<T>(
+        &mut self,
+        function: impl FnOnce(&mut dyn ForeachWriter) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _working = self.launch.enter();
+        match &mut self.writer {
+            Some(writer) => function(writer.as_mut()),
+            None => Err("the `foreach` writer was dropped".to_owned()),
+        }
+    }
+}
+
+impl ForeachWriter for OwnWriter {
+    fn open(&mut self, partition_id: u32, epoch_id: u64) -> Result<bool, String> {
+        self.call(|writer| writer.open(partition_id, epoch_id))
+    }
+
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        self.call(|writer| writer.process(batch, row))
+    }
+
+    fn close(&mut self, error: Option<&str>) -> Result<(), String> {
+        self.call(|writer| writer.close(error))
+    }
+}
+
+impl Drop for OwnWriter {
+    fn drop(&mut self) {
+        let _working = self.launch.enter();
+        drop(self.writer.take());
+    }
 }
 
 /// The Lance table `request` writes, when it writes one: see `Session::lance_stream_target`.
@@ -474,18 +609,24 @@ fn lance_sink(
 }
 
 /// Calls `function` with an epoch's rows as a batch frame of `session`. Holds the session weakly: a query that held
-/// it would keep a session its owner dropped, which has to stop its queries.
-fn batch_call(session: &Session, schema: SchemaRef, function: BatchFunction) -> ForeachBatchFn {
+/// it would keep a session its owner dropped, which has to stop its queries. A batch between that drop and the stop is
+/// not run and not committed; [`Launch::session_gone`] makes its error the stop.
+fn batch_call(
+    session: &Session,
+    schema: SchemaRef,
+    function: BatchFunction,
+) -> impl Fn(&Launch, u64, &[RecordBatch]) -> Result<(), String> + Send + Sync + 'static {
     let state = Arc::downgrade(&session.state);
-    Arc::new(move |epoch, rows| {
+    move |launch, epoch, rows| {
         let Some(state) = state.upgrade() else {
+            launch.session_gone();
             return Err("the session of the query was closed".to_owned());
         };
         let session = Session::of_state(state);
         futures::executor::block_on(session.script_result(Arc::clone(&schema), rows.to_vec()))
             .and_then(|frame| function(frame, epoch))
             .map_err(|e| e.to_string())
-    })
+    }
 }
 
 fn batches(id: SinkId, function: ForeachBatchFn) -> SinkFactory {

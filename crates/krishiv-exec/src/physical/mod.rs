@@ -47,6 +47,7 @@ mod children;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
+mod order;
 pub mod splits;
 mod stream;
 
@@ -56,6 +57,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use krishiv_common::error::ErrorSite;
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{ColumnPath, FilterId, KeyFilterOptions};
 use krishiv_kernels::hash::routing;
@@ -67,8 +69,11 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod plan_walks;
+mod transfer;
 mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
+pub(crate) use transfer::TRANSFER_STEP;
+pub use transfer::{TransferFilter, TransferStep};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
 #[cfg(test)]
@@ -80,17 +85,24 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, SpillScopes, StreamOperators, TaskSpec, WorkerContext, exchange_schemas,
-    instantiate, instantiate_task, planned_exchange_schemas, stream_operators,
+    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
+    WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
+    stream_operators,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
-    ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges, files_of,
-    partitions_of, plan_file_partitions,
+    ScanDeal, ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges,
+    files_of, partitions_of, plan_file_partitions,
 };
 pub use stream::{
-    DeltaJoinInput, OperatorId, StreamAggregatePlan, StreamDeltaJoinPlan, StreamDeltaScanPlan,
-    StreamDistinctPlan, StreamSourcePlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
+    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
+    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -131,6 +143,13 @@ pub struct ExchangeId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SharedId(pub u64);
 
+/// The build-match bitmap of a split nested-loop join (design P2-T052b,
+/// 2026-11-06), numbered by the fragmenter: each task of the join's local
+/// stage publishes one, and the stage emitting the build rows reads their
+/// OR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MarksId(pub u64);
+
 /// A subplan run once per query instantiation and read in full by each
 /// [`PhysNode::SharedRead`]: a CTE body several references would otherwise
 /// compute separately.
@@ -162,6 +181,8 @@ pub enum ValueId {
     Subquery(SubqueryId),
     /// The rows of a broadcast exchange.
     Broadcast(ExchangeId),
+    /// The build rows a split nested-loop join matched.
+    Marks(MarksId),
 }
 
 impl fmt::Display for ValueId {
@@ -170,6 +191,7 @@ impl fmt::Display for ValueId {
             Self::Filter(id) => write!(f, "runtime filter {id}"),
             Self::Subquery(id) => write!(f, "subquery #{}", id.0),
             Self::Broadcast(id) => write!(f, "broadcast exchange #{}", id.0),
+            Self::Marks(id) => write!(f, "nested-loop marks #{}", id.0),
         }
     }
 }
@@ -233,21 +255,41 @@ pub enum HashScheme {
     Unpinned,
     /// Key-group ranges of the routing hash `H_kg` version 1
     /// (`krishiv_kernels::hash::routing`): XXH64, seed 0, of the normalized
-    /// key bytes, folded over several key columns. Every exchange the
-    /// planner places uses it.
+    /// key bytes, folded over several key columns. Every exchange on keys
+    /// that version 1 covers uses it.
     KeyGroupV1,
+    /// Key-group ranges of `H_kg` version 2: version 1, bit for bit, on the
+    /// keys version 1 covers, and also `time` and nested keys (array, map,
+    /// struct). Only an exchange with such a key uses it, so the plans of
+    /// other queries are what an older worker reads.
+    KeyGroupV2,
 }
 
 impl HashScheme {
-    /// Whether [`partitions`](Self::partitions) routes a key column of type
-    /// `t`: `false` for [`Unpinned`](Self::Unpinned), and for
-    /// [`KeyGroupV1`](Self::KeyGroupV1) the types its hash refuses (nested,
-    /// 256-bit decimal, time of day, day-time and month-day-nano intervals).
+    /// The scheme of an exchange on key columns of `types`: the lowest
+    /// version of `H_kg` that covers them
+    /// ([`key_group_version`](routing::key_group_version)). A key no version
+    /// covers gets version 1: the plan runs on one worker, where no row is
+    /// routed, and splitting it across workers is refused
+    /// ([`routes`](Self::routes)).
+    #[must_use]
+    pub fn of_keys<'t>(types: impl IntoIterator<Item = &'t DataType>) -> Self {
+        match routing::key_group_version(types) {
+            Some(2..) => Self::KeyGroupV2,
+            _ => Self::KeyGroupV1,
+        }
+    }
+
+    /// Whether the scheme covers a key column of type `t`: `false` for
+    /// [`Unpinned`](Self::Unpinned), for [`KeyGroupV1`](Self::KeyGroupV1)
+    /// the types that need version 2, and for both versions the types `H_kg`
+    /// refuses ([`routable`](routing::routable)).
     #[must_use]
     pub fn routes(self, t: &DataType) -> bool {
         match self {
             Self::Unpinned => false,
-            Self::KeyGroupV1 => routing::routable(t),
+            Self::KeyGroupV1 => routing::key_group_version([t]) == Some(1),
+            Self::KeyGroupV2 => routing::routable(t),
         }
     }
 
@@ -263,7 +305,9 @@ impl HashScheme {
             Self::Unpinned => Err(crate::error::internal(
                 "an exchange without a routing function cannot route rows".to_owned(),
             )),
-            Self::KeyGroupV1 => {
+            // One function computes both versions: they differ in the keys
+            // they cover, never in a key's hash.
+            Self::KeyGroupV1 | Self::KeyGroupV2 => {
                 let mut h = Vec::new();
                 routing::hash_columns(keys, &mut h)?;
                 out.clear();
@@ -300,7 +344,7 @@ pub struct ExchangePlan {
 /// come, to the tasks of the next stream stage over a
 /// [`StreamChannel`](crate::exchange::stream::StreamChannel) edge, with the
 /// epoch's barriers and watermarks to every task. Rows go to the task that
-/// owns their key group ([`HashScheme::KeyGroupV1`] over `keys`), so one
+/// owns their key group ([`scheme`](Self::scheme) over `keys`), so one
 /// key group has one writer; with no keys every row goes to the owner of
 /// the empty key's group ([`route`](crate::exchange::stream::route)).
 ///
@@ -318,6 +362,21 @@ pub struct StreamExchangePlan {
     /// The columns of its input, as the planner typed them: what a
     /// fragmenter gives the [`PhysNode::StreamExchangeSource`] in its place.
     pub schema: SchemaRef,
+}
+
+impl StreamExchangePlan {
+    /// The function its rows are routed by: the lowest version of `H_kg`
+    /// that covers the key columns.
+    #[must_use]
+    pub fn scheme(&self) -> HashScheme {
+        let fields = self.schema.fields();
+        HashScheme::of_keys(
+            self.keys
+                .iter()
+                .filter_map(|&k| fields.get(k))
+                .map(|f| f.data_type()),
+        )
+    }
 }
 
 /// A runtime filter an exchange collects from the rows it writes, in place
@@ -744,6 +803,8 @@ pub enum PhysNode {
     },
     /// Moves rows between partitions.
     Exchange(ExchangePlan),
+    /// The build rows of a split nested-loop join ([`UnmatchedBuildPlan`]).
+    UnmatchedBuild(UnmatchedBuildPlan),
     /// The rows a task reads from the exchange `id`, written by the tasks
     /// of another stage: a leaf of a plan fragment, where the fragmenter
     /// cut the plan (design P2-T176 §2.1). Which reduce partitions a task
@@ -814,6 +875,8 @@ pub enum PhysNode {
     StreamDeltaScan(Box<StreamDeltaScanPlan>),
     /// The n-way delta join on one key tuple (`ivm_v1`).
     StreamDeltaJoin(StreamDeltaJoinPlan),
+    /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
+    StreamMatchJoin(StreamMatchJoinPlan),
     /// An incremental aggregate of invertible accumulators (`ivm_v1`).
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).
@@ -822,6 +885,18 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// A streaming query's source (`stream_source`).
     StreamSource(StreamSourcePlan),
+    /// The join of two append-only streams (`stream_join_v1`).
+    StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
+    /// The first row of each key of an append-only stream (`stream_dedup_v1`).
+    StreamDedup(StreamDedupPlan),
+    /// The first rows of an append-only stream over the query's life (`stream_limit_v1`).
+    StreamLimit(StreamLimitPlan),
+    /// The top rows of each partition of a stream (`stream_topn_v1`).
+    StreamTopN(StreamTopNPlan),
+    /// A processing-time join with a lookup source (`lookup_join_v1`, see [`StreamLookupJoinPlan`]).
+    StreamLookupJoin(Box<StreamLookupJoinPlan>),
+    /// Window functions over the partitions of a stream (`stream_window_v1`).
+    StreamWindow(StreamWindowPlan),
 }
 
 /// The bounds on a [`PhysNode::UnionLoop`], decided at planning from the
@@ -972,6 +1047,9 @@ pub struct SubqueryPlan {
     pub data_type: DataType,
     /// The subquery (one column for a scalar subquery).
     pub plan: PhysNode,
+    /// The span of SQL text the subquery was written at: a second row of a scalar subquery
+    /// raises its error there (Spark's `ScalarSubquery` query context).
+    pub site: Option<ErrorSite>,
 }
 
 /// The keys and aggregates of a [`PhysNode::Aggregate`] (the
@@ -1167,6 +1245,64 @@ pub struct NestedLoopPlan {
     pub join_type: JoinType,
     /// The join condition.
     pub residual: Option<Residual>,
+    /// The local half of a split join (design P2-T052b, 2026-11-06): the
+    /// build rows are not emitted here; once every probe row met them, the
+    /// task publishes which ones matched as this value, and a
+    /// [`PhysNode::UnmatchedBuild`] in a later stage emits them. `None`
+    /// emits them here (one task, or one worker). Set only by the
+    /// fragmenter, on a join that returns build rows over a broadcast.
+    pub marks: Option<MarksId>,
+    /// The probe input's columns, as the planner typed them, of a join that
+    /// returns build rows: what a split of the join pads its build rows
+    /// with ([`PlanSchemas::nested_loop_probes`]). `None` for other joins
+    /// and in plans written without it.
+    pub probe_schema: Option<SchemaRef>,
+}
+
+/// The second half of a split nested-loop join (design P2-T052b,
+/// 2026-11-06): the build rows the join returns, read again from its
+/// broadcast exchange in exchange order and chosen by the OR of the
+/// bitmaps every task of the join's local stage published (task data,
+/// [`TaskSpec::marks`](crate::physical::TaskSpec::marks)). Never matched
+/// for right outer, full outer and right anti, matched for right semi;
+/// padded with NULL probe columns for the outer joins. A leaf: the
+/// exchange is cut once, for the join.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnmatchedBuildPlan {
+    /// The bitmap.
+    pub marks: MarksId,
+    /// The join's type: right outer, full outer, right semi or right anti.
+    pub join_type: JoinType,
+    /// The join's broadcast build exchange.
+    pub exchange: ExchangeId,
+    /// The join's probe columns (the NULL padding of the outer joins).
+    pub probe_schema: SchemaRef,
+    /// The exchange's columns.
+    pub build_schema: SchemaRef,
+}
+
+impl UnmatchedBuildPlan {
+    /// Its output columns: the join's.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a join type that returns no build rows.
+    pub fn schema(&self) -> crate::error::Result<SchemaRef> {
+        if !self.join_type.builds_preserved() {
+            return Err(crate::error::internal(format!(
+                "the build rows of a nested-loop {:?} join, which returns none",
+                self.join_type
+            )));
+        }
+        crate::join::NestedLoopJoin::try_new(crate::join::NestedLoopSpec {
+            join_type: self.join_type,
+            probe_schema: Arc::clone(&self.probe_schema),
+            build_schema: Arc::clone(&self.build_schema),
+            filter: None,
+            spill: None,
+            publish: None,
+        })
+        .map(|j| j.schema())
+    }
 }
 
 /// What a [`PhysNode::WriteFiles`] writes: the file format and its options
@@ -1378,6 +1514,8 @@ pub struct PhysicalPlan {
     /// The scans planned under a security barrier, sorted (design `P3-E14-security-barrier.md`
     /// §6): coordinator-side, never in the plan codec, so a decoded plan has none.
     guarded: Vec<ScanId>,
+    /// Predicate transfer's steps (F-39): this process only, never in the plan codec.
+    transfers: Vec<TransferStep>,
 }
 
 impl PhysicalPlan {
@@ -1392,11 +1530,13 @@ impl PhysicalPlan {
             warnings: Vec::new(),
             env,
             guarded: Vec::new(),
+            transfers: Vec::new(),
         }
     }
 
-    /// The scans planned under a security barrier, sorted. Read on the coordinator only (the
-    /// profile's scan entries); the plan codec does not carry them.
+    /// The scans planned under a security barrier, sorted: the profile leaves their entries out,
+    /// and instantiation withholds their errors. The plan codec does not carry them, so whoever
+    /// runs a decoded plan restores them with [`PhysicalPlan::with_guarded_of`].
     pub fn guarded(&self) -> &[ScanId] {
         &self.guarded
     }
@@ -1406,6 +1546,13 @@ impl PhysicalPlan {
         guarded.sort_unstable();
         guarded.dedup();
         self.guarded = guarded;
+        self
+    }
+
+    /// The same plan with the guarded scans of `planned`, the plan it was decoded from.
+    #[must_use]
+    pub fn with_guarded_of(mut self, planned: &Self) -> Self {
+        self.guarded.clone_from(&planned.guarded);
         self
     }
 
@@ -1481,7 +1628,7 @@ impl PhysicalPlan {
     /// shared plans printed first when there are any.
     #[must_use]
     pub fn explain_all(&self) -> ExplainNode {
-        if self.shared.is_empty() {
+        if self.shared.is_empty() && self.transfers.is_empty() {
             return self.explain.clone();
         }
         let mut children: Vec<ExplainNode> = self
@@ -1490,6 +1637,7 @@ impl PhysicalPlan {
             .map(|s| shared_explain(s.id, s.explain.clone()))
             .collect();
         children.push(self.explain.clone());
+        children.extend(self.transfers.iter().map(TransferStep::printed));
         ExplainNode::new(WITH_SHARED, "", children)
     }
 
@@ -1636,6 +1784,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         })
     }
 
@@ -1679,6 +1828,7 @@ impl PhysicalPlan {
             warnings: self.warnings,
             env: self.env,
             guarded: self.guarded,
+            transfers: self.transfers,
         }
     }
 

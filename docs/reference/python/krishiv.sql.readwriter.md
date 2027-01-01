@@ -23,13 +23,26 @@ Reads files and tables into DataFrames.
 
 `spark.read.format(...).option(...).load(path)`, or the `csv`, `json` and `parquet` shorthands.
 
+### `changes`
+
+```python
+def changes(self, tableName: str) -> DataFrame
+```
+
+The row-level changes of the table `tableName`, over the range the options `startingVersion` and
+`endingVersion`, or `startingTimestamp` and `endingTimestamp`, give.
+
+No catalog serves change data this way yet, so valid options raise
+`UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE`. Read a Delta table's change data feed with
+`option("readChangeFeed", "true")` or SQL's `table_changes`.
+
 ### `csv`
 
 ```python
-def csv(self, path: str | list[str], **options: object) -> DataFrame
+def csv(self, path: str | list[str], schema: StructType | str | None=None, sep: object=None, encoding: object=None, quote: object=None, escape: object=None, comment: object=None, header: object=None, inferSchema: object=None, ignoreLeadingWhiteSpace: object=None, ignoreTrailingWhiteSpace: object=None, nullValue: object=None, nanValue: object=None, positiveInf: object=None, negativeInf: object=None, dateFormat: object=None, timestampFormat: object=None, maxColumns: object=None, maxCharsPerColumn: object=None, maxMalformedLogPerPartition: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, multiLine: object=None, charToEscapeQuoteEscaping: object=None, samplingRatio: object=None, enforceSchema: object=None, emptyValue: object=None, locale: object=None, lineSep: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, unescapedQuoteHandling: object=None, **options: object) -> DataFrame
 ```
 
-Reads CSV file(s) at `path`.
+Reads CSV file(s) at `path`. PySpark's parameters, in its order; one given as `None` is not set.
 
 ### `excel`
 
@@ -64,10 +77,10 @@ Not supported: there is no JDBC (`KRISHIV_UNSUPPORTED_FEATURE`).
 ### `json`
 
 ```python
-def json(self, path: str | list[str], **options: object) -> DataFrame
+def json(self, path: str | list[str], schema: StructType | str | None=None, primitivesAsString: object=None, prefersDecimal: object=None, allowComments: object=None, allowUnquotedFieldNames: object=None, allowSingleQuotes: object=None, allowNumericLeadingZero: object=None, allowBackslashEscapingAnyCharacter: object=None, mode: object=None, columnNameOfCorruptRecord: object=None, dateFormat: object=None, timestampFormat: object=None, multiLine: object=None, allowUnquotedControlChars: object=None, lineSep: object=None, samplingRatio: object=None, dropFieldIfAllNull: object=None, encoding: object=None, locale: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, allowNonNumericNumbers: object=None, useUnsafeRow: object=None, **options: object) -> DataFrame
 ```
 
-Reads JSON-lines file(s) at `path`.
+Reads JSON-lines file(s) at `path`. PySpark's parameters in its order; `None` means not set.
 
 ### `load`
 
@@ -96,10 +109,10 @@ Adds several reader options.
 ### `orc`
 
 ```python
-def orc(self, path: str | list[str], **options: object) -> DataFrame
+def orc(self, path: str | list[str], mergeSchema: object=None, pathGlobFilter: object=None, recursiveFileLookup: object=None, modifiedBefore: object=None, modifiedAfter: object=None, **options: object) -> DataFrame
 ```
 
-Reads ORC file(s) at `path`.
+Reads ORC file(s) at `path`. PySpark's parameters, in its order; one given as `None` is not set.
 
 ### `parquet`
 
@@ -156,14 +169,14 @@ class DataFrameWriter
 Writes a `DataFrame`'s rows to files (a subset of
 `pyspark.sql.DataFrameWriter`: `format`/`mode`/`option`/
 `options`/`partitionBy`/`bucketBy`/`sortBy`/`save`/
-`saveAsTable`/`insertInto` and the `parquet`/`csv`/`json`/`text`
-shortcuts). `bucketBy` and `sortBy` are accepted but the engine has no
+`saveAsTable`/`insertInto` and the `parquet`/`orc`/`csv`/`json`/
+`xml`/`text` shortcuts). `bucketBy` and `sortBy` are accepted but the engine has no
 bucketed tables: `save` and `insertInto` fail as in Spark and
-`saveAsTable` with `KRISHIV_UNSUPPORTED_FEATURE`; so does writing `orc`.
+`saveAsTable` with `KRISHIV_UNSUPPORTED_FEATURE`.
 `saveAsTable` in `overwrite` mode drops and recreates the table (a query
 reading it fails with `UNSUPPORTED_OVERWRITE.TABLE`) and `insertInto` in
-`overwrite` mode is `INSERT OVERWRITE`. Unknown formats fail the
-same way and unknown modes with `INVALID_SAVE_MODE`.
+`overwrite` mode is `INSERT OVERWRITE`. Unknown formats fail with
+`DATA_SOURCE_NOT_FOUND` and unknown modes with `INVALID_SAVE_MODE`.
 
 ### `bucketBy`
 
@@ -243,7 +256,8 @@ def options(self, **options: object) -> DataFrameWriter
 def orc(self, path: str, mode: str | None=None, partitionBy: str | list[str] | tuple[str, ...] | None=None, compression: str | None=None) -> None
 ```
 
-Not supported: the engine writes no ORC (`KRISHIV_UNSUPPORTED_FEATURE`).
+Writes the rows as ORC files. `compression` is `zstd` (the default), `zlib`, `snappy`,
+`lz4`, `none` or `uncompressed`; `lzo` and `brotli` are not supported.
 
 ### `parquet`
 
@@ -323,9 +337,11 @@ code path. `create` fails on an existing table with
 `TABLE_OR_VIEW_ALREADY_EXISTS`; `append` is `INSERT INTO` by
 position. File-source tables cannot be replaced, so `replace` and
 `createOrReplace` fail as `REPLACE TABLE AS SELECT` does
-(`UNSUPPORTED_FEATURE.TABLE_OPERATION`); `overwrite` and
-`overwritePartitions` always fail with `KRISHIV_UNSUPPORTED_FEATURE`
-naming `INSERT OVERWRITE`; partitioned or clustered
+(`UNSUPPORTED_FEATURE.TABLE_OPERATION`); `overwrite`
+always fails with `KRISHIV_UNSUPPORTED_FEATURE` naming
+`INSERT OVERWRITE`; `overwritePartitions` replaces the partitions
+present in the data of a Delta table (the whole table when it has no
+partitions) and fails on other tables; partitioned or clustered
 tables fail the same way, as `CREATE TABLE ... PARTITIONED BY` does.
 
 ### `append`

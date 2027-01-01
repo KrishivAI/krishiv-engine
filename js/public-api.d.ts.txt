@@ -3,21 +3,33 @@ export { Session, SessionBuilder, Reader, Conf } from "./session.js";
 export { DataFrame, GroupedData, Column, Window, WindowSpec, col, lit, when, sum, avg, min, max, count } from "./dataframe.js";
 export type { Cols, Operand } from "./dataframe.js";
 export type { ColumnOrName } from "./functions/support.js";
+export { Pipeline, Pipelines } from "./pipelines.js";
+export type { MemberPlan, MemberRun, PipelineDefinition, PipelineEvent, PipelineKey, PipelinePlan, PipelineRun, PipelineRunOptions, PipelineRunResult, PipelineSelection, PipelineStatus, } from "./pipelines.js";
+export { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
+export type { SaveMode } from "./writer.js";
+export type { OptionValue } from "./options.js";
+export { UdfRegistration } from "./udf.js";
+export type { RegisteredUdf, UdfOptions, UdfSourceOptions } from "./udf.js";
 export { KrishivError } from "./errors.js";
-export type { Backend, ResultStream } from "./backend.js";
+export type { Backend, MemoryUsage, ResultStream } from "./backend.js";
 export { toObjects, toRows, toColumns, toJSON, schemaToDDL, collectTable } from "./result.js";
 export type { Row, ObjectOptions } from "./result.js";
 export { parseRemoteUrl, RemoteBackend } from "./remote/flight.js";
 export type { RemoteOptions } from "./remote/flight.js";
 export * from "./functions/generated.js";
+export * from "./functions/lambda.js";
 // ---- dataframe.d.ts
 import { Table, type Schema, type RecordBatch } from "apache-arrow";
 import type { Backend } from "./backend.js";
 import { type ObjectOptions, type Row } from "./result.js";
+import { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";
 /** @internal */
 export declare const q: (name: string) => string;
 /** @internal The parts of a dotted name, split as Spark's `UnresolvedAttribute.parseAttributeName` splits it. */
 export declare function nameParts(name: string): string[];
+/** A type name (`decimal(10,2)`, `struct<a: int>`): the text goes into the SQL, so nothing may close the cast. */
+/** @internal */
+export declare function typeName(type: string): string;
 /** What a comparison or arithmetic method takes: a column, or a value used as a literal. */
 export type Operand = Column | string | number | boolean | bigint | null;
 /** A SQL expression. Built with `col`, `lit` and the functions; combine with the methods. */
@@ -181,6 +193,10 @@ export declare class DataFrame {
     createOrReplaceTempView(name: string): Promise<void>;
     createGlobalTempView(name: string): Promise<void>;
     createOrReplaceGlobalTempView(name: string): Promise<void>;
+    /** Writes the result to files or a table. */
+    get write(): DataFrameWriter;
+    /** Creates, replaces or appends to the table `table` from this query. */
+    writeTo(table: string): DataFrameWriterV2;
     private run;
     toArrow(): Promise<Table>;
     collect(options?: ObjectOptions): Promise<Row[]>;
@@ -222,6 +238,46 @@ export declare class GroupedData {
     /** The largest value of each named column, of any orderable type (PySpark takes numeric columns only). */
     max(...cols: string[]): DataFrame;
 }
+// ---- udf.d.ts
+import type { Backend } from "./backend.js";
+import { type Column } from "./dataframe.js";
+import { type ColumnOrName } from "./functions/support.js";
+/** The types of a function registered from a JavaScript function. Types are SQL type names, such as `"ARRAY<INT>"`. */
+export interface UdfOptions {
+    /** The SQL type of each argument, in order. */
+    args: readonly string[];
+    /** The SQL type of the result. */
+    returns: string;
+    /** False when equal arguments can give different results, for example with `Math.random()`. Default: true. */
+    deterministic?: boolean;
+}
+/** The types of a function registered from source text. */
+export interface UdfSourceOptions {
+    /** The name and SQL type of each argument, in order. The body reads an argument by its name. */
+    args: Readonly<Record<string, string>>;
+    /** The SQL type of the result. */
+    returns: string;
+    /** The language of the source. TypeScript types are removed, not checked. Default: `"javascript"`. */
+    language?: "javascript" | "typescript";
+    /** False when equal arguments can give different results, for example with `Math.random()`. Default: true. */
+    deterministic?: boolean;
+}
+/** Calls a registered function: a string argument is a column name, as in the built-in functions. */
+export type RegisteredUdf = (...args: ColumnOrName[]) => Column;
+/** JavaScript and TypeScript functions for SQL and DataFrames: `session.udf`. */
+export declare class UdfRegistration {
+    private readonly backend;
+    /** @internal */
+    constructor(backend: Backend);
+    /**
+     * Registers a function for this session under `name`, replacing one of that name, and returns a caller for DataFrames.
+     * The engine gets the source text of the function and runs it in its own sandbox: the function sees its
+     * arguments and the JavaScript language, but no variable around it, no import and no Node API.
+     */
+    register(name: string, fn: (...args: any[]) => unknown, options: UdfOptions): Promise<RegisteredUdf>;
+    /** Registers a function body given as source text, as `CREATE FUNCTION ... AS $$ ... $$` does. */
+    register(name: string, body: string, options: UdfSourceOptions): Promise<RegisteredUdf>;
+}
 // ---- functions/support.d.ts
 import { Column, lit, type Operand } from "../dataframe.js";
 /** A column, or a string naming one. */
@@ -248,6 +304,42 @@ export * from "./generated/math.js";
 export * from "./generated/string.js";
 export * from "./generated/formats.js";
 export * from "./generated/misc.js";
+// ---- functions/lambda.d.ts
+import { Column } from "../dataframe.js";
+import type { ColumnOrName } from "./support.js";
+/**
+ * Spark's `transform`: the array with `f(element)` or `f(element, index)` of each element. The form follows
+ * `f.length`; pass `indexed` to choose it when `length` cannot say (`(x, i = lit(0)) => ...` has length 1).
+ */
+export declare function transform(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column;
+/** Spark's `exists`: whether `f(element)` holds for at least one element. */
+export declare function exists(column: ColumnOrName, f: (x: Column) => Column): Column;
+/** Spark's `forall`: whether `f(element)` holds for every element. */
+export declare function forall(column: ColumnOrName, f: (x: Column) => Column): Column;
+/** Spark's `filter`: the elements for which `f(element)` or `f(element, index)` holds; `indexed` as for `transform`. */
+export declare function filter(column: ColumnOrName, f: (x: Column, i: Column) => Column, indexed?: boolean): Column;
+/** Spark's `aggregate`: folds the array from `initialValue` with `merge(acc, element)`, then `finish(acc)` if given. */
+export declare function aggregate(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
+/** Spark's `reduce`, an alias of `aggregate` (and rendered as it, as Python's is). */
+export declare function reduce(column: ColumnOrName, initialValue: ColumnOrName, merge: (acc: Column, x: Column) => Column, finish?: (acc: Column) => Column): Column;
+/** Spark's `zip_with`: the arrays merged element by element with `f(left, right)`. */
+export declare function zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Column): Column;
+/** Spark's `map_filter`: the entries for which `f(key, value)` holds. */
+export declare function mapFilter(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `map_zip_with`: the maps merged by key with `f(key, value1, value2)`. */
+export declare function mapZipWith(col1: ColumnOrName, col2: ColumnOrName, f: (k: Column, v1: Column, v2: Column) => Column): Column;
+/** Spark's `transform_keys`: the map with the keys `f(key, value)`. */
+export declare function transformKeys(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `transform_values`: the map with the values `f(key, value)`. */
+export declare function transformValues(column: ColumnOrName, f: (k: Column, v: Column) => Column): Column;
+/** Spark's `array_sort`: ascending, nulls last, or by `comparator(left, right)` (a negative integer, 0 or a positive one). */
+export declare function arraySort(column: ColumnOrName, comparator?: (l: Column, r: Column) => Column): Column;
+/** Spark's `stack`: separates the columns after the first into that many rows (the first is a count). */
+export declare function stack(...cols: (ColumnOrName | number | bigint)[]): Column;
+/** Spark's `ln` for one argument; with two, `log(base, column)`. A number is a DOUBLE literal; a string names a column. */
+export declare function log(arg1: ColumnOrName | number, arg2?: ColumnOrName): Column;
+/** Spark's `unix_timestamp`: the current time in seconds, or `timestamp` parsed with `format`. */
+export declare function unixTimestamp(timestamp?: ColumnOrName, format?: string): Column;
 // ---- functions/generated/aggregate.d.ts
 import type { Column, Operand } from "../../dataframe.js";
 import type { ColumnOrName } from "../support.js";

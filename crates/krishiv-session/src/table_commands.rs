@@ -55,7 +55,7 @@ use crate::store::{
 };
 use crate::table_commands::namespace_names::written_namespace;
 
-pub(crate) use provider::PROVIDERS;
+pub(crate) use provider::is_file_provider;
 
 /// Whether `name` is a name Spark accepts for a new table or namespace: letters, digits and `_`.
 fn valid_name(name: &str) -> bool {
@@ -186,7 +186,7 @@ impl TableName {
             if env.analysis.conf.case_sensitive {
                 s.to_owned()
             } else {
-                s.to_lowercase()
+                krishiv_types::fold_name(s)
             }
         };
         let (namespace, name, bare) = match parts {
@@ -351,6 +351,9 @@ impl Session {
         a: &AlterNamespace,
         original: &str,
     ) -> Result<DataFrame, KrishivError> {
+        if let Some(done) = self.declared_alter_namespace(a, original).await? {
+            return Ok(done);
+        }
         let env = self.query_env();
         let name = match &a.action {
             AlterNamespaceAction::SetComment(_) => self.commented_namespace(&a.name, &env)?,
@@ -770,6 +773,7 @@ impl Session {
                 // Spark captures the session's SQL configs with the view (`views.scala` line 557).
                 cte_precedence: Some(cte_precedence),
                 timestamp_ntz: Some(env.parser.timestamp_ntz),
+                relation_precedence: Some(env.parser.ansi_relation_precedence),
                 functions,
                 // The store sets the version (review r10 M10).
                 revision: 0,
@@ -780,6 +784,7 @@ impl Session {
             layout: TableLayout::default(),
             column_stats: BTreeMap::new(),
             collation: None,
+            created_with_path: None,
             incarnation: 0,
             data_version: 0,
             stamp: 0,
@@ -808,6 +813,10 @@ impl Session {
             self.state
                 .cache
                 .forget_view(&view.name, env.analysis.conf.case_sensitive);
+            return self.empty_frame().await;
+        }
+        if let Some(name) = self.declared_parts(parts, &env) {
+            self.drop_declared_view(&name, d.if_exists, &env).await?;
             return self.empty_frame().await;
         }
         let name = self.table_name(&d.name, &env)?;
@@ -1142,6 +1151,7 @@ impl Session {
             .first()
             .cloned()
             .unwrap_or_else(|| self.state.catalog.current_namespace());
+        self.refuse_declared_alter_view(a, &env).await?;
         let name = self.table_name(&a.name, &env)?;
         if matches!(a.action, AlterViewAction::SetSchemaBinding(_))
             && self.temp_entry_of(&name, &env)
@@ -1288,6 +1298,7 @@ impl Session {
                     // Captured again with the new query, as Spark's `ALTER VIEW .. AS` does.
                     cte_precedence: Some(cte_precedence),
                     timestamp_ntz: Some(env.parser.timestamp_ntz),
+                    relation_precedence: Some(env.parser.ansi_relation_precedence),
                     functions,
                     // A new text: the store gives it a new version (review r10 M10).
                     revision: 0,
@@ -1350,7 +1361,10 @@ impl Session {
         if let Some(done) = Box::pin(self.alter_ref_or_index(a, original, &env)).await? {
             return Ok(done);
         }
-        let (name, table) = self.altered_table(a, &env)?;
+        if let Some(parts) = self.declared_write_parts(&a.table, &env)? {
+            return self.exec_declared_alter(a, &parts, original).await;
+        }
+        let (name, table) = self.altered_table(a, &env, original)?;
         #[cfg(feature = "delta")]
         if is_delta_table(&table) {
             return self
@@ -1447,20 +1461,7 @@ impl Session {
                 action,
                 ..
             } => {
-                let change = match action {
-                    ChangeColumnAction::Type(t) => {
-                        let (ty, declared) = t.to_column_type()?;
-                        ColumnChange::Type(ty, declared)
-                    }
-                    ChangeColumnAction::Comment(c) => ColumnChange::Comment(Some(c.clone())),
-                    ChangeColumnAction::First | ChangeColumnAction::After(_) => {
-                        ColumnChange::Position
-                    }
-                    ChangeColumnAction::SetNotNull | ChangeColumnAction::DropNotNull => {
-                        ColumnChange::Nullability
-                    }
-                    _ => return Err(unsupported("this CHANGE COLUMN")),
-                };
+                let change = ColumnChange::of_change(action)?;
                 self.change_column(&mut changed, column, change, &env)?;
             }
             AlterTableAction::AlterColumn {
@@ -1474,9 +1475,27 @@ impl Session {
                         ColumnChange::Nullability
                     }
                     AlterColumnAction::DropDefault => ColumnChange::DropDefault,
-                    _ => return Err(unsupported("ALTER COLUMN ... SET DEFAULT")),
+                    AlterColumnAction::SetDefault(e) => {
+                        self.default_change(&changed, column, e, original, &env)
+                            .await?
+                    }
+                    _ => return Err(unsupported("this ALTER COLUMN")),
                 };
                 self.change_column(&mut changed, column, change, &env)?;
+            }
+            AlterTableAction::AlterColumns(changes) => {
+                let columns = changes.iter().filter_map(|c| match c {
+                    AlterTableAction::ChangeColumn { name, .. }
+                    | AlterTableAction::AlterColumn { name, .. } => Some(name),
+                    _ => None,
+                });
+                return Err(bulk_refusal(&table, columns, &env));
+            }
+            AlterTableAction::AddConstraint(constraint) => {
+                return Err(self.add_constraint_refusal(&table, constraint, &env));
+            }
+            AlterTableAction::DropConstraint { .. } => {
+                return Err(self.constraint_refusal(&table, "DROP CONSTRAINT"));
             }
             AlterTableAction::CommentOnColumns { columns, .. } => {
                 // `AlterTableChangeColumnCommentsCommand`: every column is resolved first, then a column
@@ -1509,7 +1528,7 @@ impl Session {
                 resolve_column(&changed, from, &env)?;
                 return Err(table_operation(&name, "RENAME COLUMN"));
             }
-            AlterTableAction::DropColumns(columns) => {
+            AlterTableAction::DropColumns(columns, _) => {
                 for c in columns {
                     resolve_column(&changed, c, &env)?;
                 }
@@ -1586,68 +1605,13 @@ impl Session {
         self.empty_frame().await
     }
 
-    /// `ALTER TABLE ... CHANGE | ALTER COLUMN` on a file-source table (`ResolveSessionCatalog` and
-    /// `AlterTableChangeColumnCommand`): only the comment changes, and the default can be dropped; the type
-    /// must stay the same, positions and nullability are refused, and partition columns cannot change.
-    fn change_column(
-        &self,
-        table: &mut CatalogTable,
-        column: &ColumnName,
-        change: ColumnChange,
-        env: &QueryEnv,
-    ) -> Result<(), KrishivError> {
-        let at = resolve_column(table, column, env)?;
-        let name = TableName {
-            namespace: table.namespace.clone(),
-            name: table.name.clone(),
-            written: String::new(),
-            bare: false,
-            session_view: false,
-        };
-        match change {
-            ColumnChange::Position => {
-                return Err(table_operation(&name, "ALTER COLUMN ... FIRST | AFTER"));
-            }
-            ColumnChange::Nullability => {
-                return Err(table_operation(&name, "ALTER COLUMN ... SET NOT NULL"));
-            }
-            _ => {}
-        }
-        let written = match column {
-            ColumnName::Ident(i) => i.value.clone(),
-            _ => table.columns[at].name.clone(),
-        };
-        if table
-            .layout
-            .partition_columns
-            .contains(&table.columns[at].name)
-        {
-            return Err(krishiv_common::error::CannotAlterPartitionColumn {
-                table_name: name.quoted(),
-                column_name: format!("`{}`", written.replace('`', "``")),
-            }
-            .into());
-        }
-        let current = &mut table.columns[at];
-        match change {
-            ColumnChange::Type(t, declared)
-                if t != current.data_type || declared != current.char_varchar =>
-            {
-                return Err(current.change_type_error(name.quoted(), &t, declared.as_deref()));
-            }
-            ColumnChange::Comment(c) => current.comment = c,
-            ColumnChange::DropDefault => current.default = None,
-            _ => {}
-        }
-        Ok(())
-    }
-
     /// The table an `ALTER TABLE` changes, and its name: a view is refused (`ALTER VIEW` changes it), as
     /// is a temporary view or a missing table (`table_for_write`). The run's first step, and analyze's.
     pub(super) fn altered_table(
         &self,
         a: &AlterTable,
         env: &QueryEnv,
+        original: &str,
     ) -> Result<(TableName, Arc<CatalogTable>), KrishivError> {
         let name = self.table_name(&a.table, env)?;
         if self
@@ -1693,7 +1657,7 @@ impl Session {
                     Some("ALTER TABLE ... SET LOCATION ...")
                 }
                 AlterTableAction::AddColumns(..) if !metric => Some("ALTER TABLE ... ADD COLUMNS"),
-                _ => None,
+                _ => view_operation(&a.action, original),
             };
             // Spark 4.2.0 refuses these on a plain view the same way (goldens `view_partition_actions`).
             if let Some(operation) = partition_operation {
@@ -1745,8 +1709,15 @@ impl Session {
             }
         } else if matches!(a.action, AlterTableAction::SetComment(_)) {
             "COMMENT ON TABLE"
+        } else if matches!(a.action, AlterTableAction::AddConstraint(_)) {
+            // Its own operation also gives the missing table the full search path (Spark 4.2.0).
+            alter_columns::ADD_CONSTRAINT
         } else {
-            "ALTER TABLE"
+            let stored = self.state.catalog.store.table(&name.namespace, &name.name);
+            // A temporary view and a missing table are refused by the action; a stored table is not.
+            view_operation(&a.action, original)
+                .filter(|_| stored.is_none())
+                .unwrap_or("ALTER TABLE")
         };
         #[cfg(feature = "delta")]
         if let Some(table) = self.delta_alterable(a, &name, operation, env)? {
@@ -1798,17 +1769,6 @@ impl Session {
         }
         Ok(to)
     }
-}
-
-/// What an `ALTER TABLE ... CHANGE | ALTER COLUMN` asks for.
-enum ColumnChange {
-    /// The type and the `CHAR(n)` / `VARCHAR(n)` string the new type was written with.
-    Type(DataType, Option<String>),
-    /// The new comment; `None` removes it.
-    Comment(Option<String>),
-    Position,
-    Nullability,
-    DropDefault,
 }
 
 fn explicit_key<'a, V: 'a>(
@@ -1872,10 +1832,16 @@ fn from_source(source: &krishiv_sql::ast::FromClause, c: &InsertClause) -> Inser
     }
 }
 
-/// The `PARTITIONED BY` column names and `CLUSTERED BY` of a new table.
+/// The `PARTITIONED BY` column names, `CLUSTERED BY` and `CLUSTER BY` of a new table.
 struct LayoutRequest<'a> {
     partition_by: &'a [String],
     bucket: Option<&'a krishiv_sql::ast::BucketSpec>,
+    /// The `CLUSTER BY` columns (name parts), Delta tables only.
+    #[cfg_attr(
+        not(feature = "delta"),
+        expect(dead_code, reason = "read by the Delta write path only")
+    )]
+    cluster_by: &'a [Vec<String>],
 }
 
 /// What [`Session::exec_write_v2`] writes: the table name as written and
@@ -1909,6 +1875,8 @@ pub(crate) enum V2Mode {
     CreateOrReplace,
     /// Append the rows to the existing table.
     Append,
+    /// Replace the partitions the rows fall in (Delta tables only).
+    OverwritePartitions,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -1917,10 +1885,13 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+mod alter_columns;
+mod column_default;
 mod partition_fields;
 mod rename;
 mod resolve_column;
 use crate::catalog::TempRename;
+use alter_columns::{ColumnChange, bulk_refusal, view_operation};
 use partition_fields::partition_fields;
 use rename::written_view_target;
 use resolve_column::{resolve_column, unsupported_column_name};
@@ -1951,14 +1922,18 @@ pub(crate) use owned_directory::{OwnedDirectory, OwnedDirectoryError};
 mod owned_directory_tests;
 
 mod bucket;
+pub(crate) mod column_mapping;
 mod connector_writes;
+mod declared_alter;
 mod declared_refs;
 pub(crate) use bucket::bucket_spec;
 mod declared_ddl;
+mod declared_views;
 mod declared_writes;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;
+mod write_helpers;
 mod writes;
 
 #[cfg(any(feature = "delta", feature = "lance"))]
@@ -1968,6 +1943,8 @@ pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
 mod metric_view;
+#[cfg(not(feature = "delta"))]
+mod optimize_off;
 #[cfg(feature = "delta")]
 pub(crate) use delta::{delta_write_refused, is_delta_table};
 #[cfg(feature = "delta")]
@@ -1975,7 +1952,19 @@ mod delta_alter;
 #[cfg(feature = "delta")]
 mod delta_defaults;
 #[cfg(feature = "delta")]
+mod delta_evolution;
+#[cfg(feature = "delta")]
+mod delta_optimize;
+#[cfg(feature = "delta")]
 mod delta_options;
+#[cfg(feature = "delta")]
+mod delta_target;
+#[cfg(feature = "delta")]
+mod subscribe;
+#[cfg(feature = "delta")]
+pub use subscribe::{ChangeCommit, TableSubscription};
+#[cfg(feature = "delta")]
+mod delta_vacuum;
 #[cfg(feature = "delta")]
 mod delta_writes;
 mod insert_default;
@@ -1985,12 +1974,13 @@ mod lance_index;
 #[cfg(feature = "lance")]
 mod lance_writes;
 #[cfg(feature = "delta")]
-pub(crate) use delta_writes::{DeltaTarget, delta_source};
+pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 #[cfg(all(feature = "lance", feature = "streaming"))]
 pub(crate) use lance_writes::LanceStreamTarget;
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;
 mod pipeline;

@@ -71,11 +71,13 @@ mod chunks;
 mod collect;
 mod count_min;
 mod distinct;
+mod estimate;
 mod finalize;
 mod histogram;
 mod hll;
 mod hll_sketch;
 mod kept;
+pub mod keyed_state;
 mod kll_sketch;
 mod listagg;
 mod merge_index;
@@ -83,12 +85,14 @@ mod mode;
 mod moments;
 mod node;
 mod observe;
+mod one_phase;
 mod output_filter;
 mod partial;
 mod quantile;
 mod rowtable;
 mod sink;
 mod table;
+pub(crate) use estimate::{AggregateInput, aggregate_estimate};
 /// `maxItemsTracked`'s limit, and the size of an `approx_top_k_combine` without one.
 pub use krishiv_functions::registry::approx_top_k::{
     MAX_ITEMS_TRACKED_LIMIT, VOID_MAX_ITEMS_TRACKED,
@@ -124,6 +128,7 @@ pub(crate) use collect::{collect_set_supported, kept_bytes};
 pub(crate) use finalize::{FinalizeCall, FinalizeItem, FinalizeProject};
 pub(crate) use hll::precision_for;
 pub(crate) use kept::Kept;
+pub use mode::BuiltValue;
 pub(crate) use mode::{RUNNING_BYTES, running_row_bytes};
 pub use moments::MomentRules;
 pub(crate) use moments::arity;
@@ -145,7 +150,7 @@ pub(crate) use udf::{accumulator_of, check_udaf, plan_udaf_state};
 use crate::error::{Result, internal};
 
 /// Whether `f` is a moment aggregate (`stddev`, `variance`, `skewness`,
-/// `kurtosis`, `covar_*`, `corr`, `regr_*`): it reads its arguments as doubles, and
+/// `kurtosis`, `covar_*`, `corr`, `regr_*`) or `product`: it reads its arguments as doubles, and
 /// the window planner refuses it.
 pub fn is_moment(f: &AggregateFunction) -> bool {
     moments::buffer(f).is_some()
@@ -194,6 +199,9 @@ pub enum AggregateFunction {
     Skewness,
     /// `kurtosis(x)`, as `Skewness`.
     Kurtosis,
+    /// `product(x)`, of the DataFrame API only (Spark registers no SQL name): the `double` product of the
+    /// non-NULL values, NULL without one.
+    Product,
     /// `corr(x, y)`: Pearson correlation, `double`; both arguments are read
     /// as `double` and a row with a NULL in either is skipped. NULL for no
     /// rows, and for one row unless `moments.legacy_nan` (then NaN). Over
@@ -283,6 +291,12 @@ pub enum AggregateFunction {
     /// `mode(col)`: the most frequent non-NULL value; ties broken by
     /// Spark's hash-map order. The input type, NULL for no value.
     Mode,
+    /// `mode(col)` of a struct or an array that the call itself makes: Spark
+    /// hashes it otherwise, so another of the most frequent values can win.
+    ModeBuilt {
+        /// How it was made.
+        value: BuiltValue,
+    },
     /// `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` (ASC):
     /// the smallest value among the most frequent.
     ModeMin,
@@ -739,7 +753,7 @@ impl AggregateExpr {
             (F::BitAnd | F::BitOr | F::BitXor, t) if is_integral(t) => t.clone(),
             // `mode`: the most frequent value, of the input type (any
             // type; the accumulator keeps first-seen samples).
-            (F::Mode | F::ModeMin | F::ModeMax, t) => t.clone(),
+            (F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax, t) => t.clone(),
             // `listagg`: the value type; the ordering keys ride in the
             // struct with it (see [`AggregateExpr::listagg`]).
             (F::ListAgg { .. }, DataType::Struct(f)) if !f.is_empty() => f[0].data_type().clone(),
@@ -926,6 +940,7 @@ impl AggregateExpr {
                 | F::VarPop
                 | F::Skewness
                 | F::Kurtosis
+                | F::Product
                 | F::Corr
                 | F::CovarSamp
                 | F::CovarPop
@@ -946,7 +961,7 @@ impl AggregateExpr {
                 vec![Field::new(n("value"), out, true)]
             }
             // `mode`: the distinct first-seen values with their counts.
-            (F::Mode | F::ModeMin | F::ModeMax, _) => {
+            (F::Mode | F::ModeBuilt { .. } | F::ModeMin | F::ModeMax, _) => {
                 let element = Field::new("key", self.arg_type.clone(), true);
                 vec![
                     Field::new(n("keys"), DataType::List(Arc::new(element)), false),
@@ -1114,6 +1129,7 @@ pub fn is_order_sensitive(f: &AggregateFunction) -> bool {
             // `listagg` keeps input order (or sorts once, at evaluation);
             // `mode` iterates its map in slot order.
             | F::Mode
+            | F::ModeBuilt { .. }
             | F::ModeMin
             | F::ModeMax
             | F::ListAgg { .. }
@@ -1305,7 +1321,11 @@ impl AggregateSpec {
             match self.output {
                 AggregateOutput::Final => {
                     let nullable = match &a.function {
-                        AggregateFunction::Count => false,
+                        // Spark's result of no rows is 0 or an empty array, never NULL.
+                        AggregateFunction::Count
+                        | AggregateFunction::ApproxCountDistinct { .. }
+                        | AggregateFunction::CollectList
+                        | AggregateFunction::CollectSet => false,
                         AggregateFunction::Udf(call) => call.nullable,
                         _ => true,
                     };

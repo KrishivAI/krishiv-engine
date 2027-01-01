@@ -51,6 +51,9 @@
 //!    dimension's payload columns join above the semi, anti and outer joins
 //!    that never read them, a key-only semi join left in place; then join
 //!    order, eager aggregation, prune and tidy again when it moved a join.
+//!    **Top-N below project**, once (`topn_below_project`): a small top-N over
+//!    computed columns of a scan sorts by the raw columns, below the
+//!    projection; then prune and tidy again when it moved.
 //! 6. **CSE** (`cse`, once): common-subexpression elimination within one
 //!    operator; disabled by [`Options::cse`].
 //!
@@ -65,10 +68,12 @@
 
 #![forbid(unsafe_code)]
 
+mod cartesian;
 mod collation_keys;
 mod constraints;
 mod cse;
 mod dag;
+mod dependent_keys;
 mod derived_keys;
 mod dpp;
 mod eager;
@@ -100,7 +105,9 @@ mod share_literal;
 mod share_scan;
 mod stats;
 mod sum_rewrite;
+mod topn_below_project;
 mod variant_pushdown;
+mod width;
 mod win_magic;
 
 use std::sync::Arc;
@@ -108,11 +115,11 @@ use std::sync::Arc;
 use krishiv_common::config::{
     ANSI_ENABLED, AUTO_BROADCAST_JOIN_THRESHOLD, Config, ConfigValue, DERIVED_KEYS_ABOVE,
     DETERMINISTIC_ORDER, EAGER_AGGREGATION, GROUP_KEY_CODE, GROUP_KEY_CODE_MULTI_DIMENSION,
-    JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_PAYLOAD_JOIN,
-    PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
+    JOIN_COST, JOIN_DP_LIMIT, JOIN_ENUMERATOR, JOIN_PRUNE_FIRST, LATE_FETCH_MAX_ROWS,
+    LATE_PAYLOAD_JOIN, PAYLOAD_ABOVE_AGGREGATE, PRE_AGGREGATE_EXPAND, PRESERVED_SIDE_SEMI_JOIN,
     ROLLUP_FINALIZE_PER_SET, ROLLUP_FROM_PARENT, SEMI_ANTI_JOIN_ORDER, SEMI_JOIN_THROUGH_JOIN,
     SESSION_TIME_ZONE, SHARE_CTE_INSTANCES, SHARE_FILTERED_SCANS, SHARE_LITERAL_INSTANCES,
-    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW,
+    SHARE_REPEATED_SUBTREES, SUBQUERY_AS_WINDOW, TOPN_BELOW_PROJECT,
 };
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_plan::{
@@ -121,7 +128,9 @@ use krishiv_plan::{
 };
 use krishiv_udf_sdk::UdfLibrary;
 
+pub use cartesian::check_cartesian_products;
 pub use collation_keys::key_if_collated as collation_key;
+pub use dependent_keys::dependent_group_keys;
 pub use dpp::{has_selective_predicate, is_likely_selective};
 pub use expr::AddrHasher;
 pub use group_code::{could_code_group_keys, is_group_code_dictionary};
@@ -137,6 +146,9 @@ pub use plan_stats::PlanStats;
 pub use stats::{
     AttrStats, ColumnStats, DEFAULT_ROWS, DEFAULT_SELECTIVITY, NoStatistics, RelStats, StatSource,
     Statistics, TableStats, estimated_rows,
+};
+pub use width::{
+    DEFAULT_BINARY_BYTES, DEFAULT_STRING_BYTES, RowBytes, VIEW_BYTES, row_bytes, row_bytes_of,
 };
 
 /// The most rounds a rule batch runs before its result is taken as is.
@@ -269,6 +281,10 @@ pub struct Options {
     /// aggregate. Needs statistics and a session configuration, where
     /// `krishiv.optimizer.derivedKeysAbove` is on by default.
     pub derived_keys_above: bool,
+    /// A small top-N below the projection that computes its columns
+    /// (`topn_below_project`). A session configuration, when given, must also
+    /// switch it on (`krishiv.optimizer.topNBelowProject`).
+    pub topn_below_project: bool,
     /// Inferred join filters (`InferJoinFilters`, P2-T072b unit 3):
     /// `isnotnull` on nullable `=` keys and literal comparisons moved across
     /// `=` keys, in every place the rule runs (after the rewrite batch, in
@@ -312,6 +328,7 @@ impl Default for Options {
             rollup_from_parent: true,
             group_key_code: true,
             derived_keys_above: true,
+            topn_below_project: true,
             inferred_join_filters: true,
             preserved_side_semi_join: true,
             semi_join_through_join: true,
@@ -352,6 +369,7 @@ impl Options {
             rollup_from_parent: false,
             group_key_code: false,
             derived_keys_above: false,
+            topn_below_project: false,
             inferred_join_filters: true,
             preserved_side_semi_join: false,
             semi_join_through_join: false,
@@ -855,6 +873,7 @@ fn run(
             root
         };
         let root = prune_and_tidy(&root, stats, &mut t)?;
+        let root = topn_below_project(root, stats, udfs.map(|(_, c)| c), options, &mut t)?;
         // After pruning, so the payload is what the aggregate really groups
         // by; the moved join is then ordered with the dimension's joins (it
         // sits above an aggregate, which ordering never looks through, so
@@ -1232,6 +1251,36 @@ fn broadcast_max(config: Option<&Config>) -> Option<f64> {
     (max >= 0).then_some(max as f64)
 }
 
+/// Moves small top-Ns below the projections that compute their columns
+/// (`topn_below_project`), then prunes and tidies again when one moved. After
+/// the first prune, so the projection holds only what is read above it.
+fn topn_below_project(
+    root: Arc<LogicalPlan>,
+    stats: Option<&dyn Statistics>,
+    config: Option<&Config>,
+    options: &Options,
+    t: &mut Trace,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let on = |key| config.is_none_or(|c| c.get(key).and_then(ConfigValue::as_bool).unwrap_or(true));
+    if !(options.topn_below_project && on(&TOPN_BELOW_PROJECT)) {
+        return Ok(root);
+    }
+    let max_rows = match config {
+        Some(c) => c.get(&LATE_FETCH_MAX_ROWS).and_then(ConfigValue::as_int),
+        None => LATE_FETCH_MAX_ROWS
+            .default
+            .as_ref()
+            .and_then(ConfigValue::as_int),
+    };
+    let max_rows = max_rows.and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+    let after = topn_below_project::rewrite(Arc::clone(&root), stats, on(&ANSI_ENABLED), max_rows)?;
+    t.step("TopNBelowProject", 1, "TopNBelowProject", &root, &after);
+    if Arc::ptr_eq(&root, &after) {
+        return Ok(root);
+    }
+    prune_and_tidy(&after, stats, t)
+}
+
 /// Column pruning, then the rewrite batch over the pruned plan, repeated
 /// while tidying leaves a constant `false` filter and changes the plan.
 fn prune_and_tidy(
@@ -1403,15 +1452,7 @@ fn order_and_restrict(
         // The filters of the joins ordering and restriction formed: ordering
         // keys its canonical input order on them, so they are part of the
         // loop.
-        let inferred = if options.inferred_join_filters {
-            infer_join_filters(&rewritten)?
-        } else {
-            Arc::clone(&rewritten)
-        };
-        // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
-        // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
-        // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
-        let inferred = dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))?;
+        let inferred = add_join_filters(&rewritten, options)?;
         t.step(
             "JoinOrder",
             round,
@@ -1441,12 +1482,17 @@ fn order_and_restrict(
         // where it is estimated by what it then reads (`c1 = c2` over a computed `c2` becomes
         // `a = a + 1`) and a second optimization would order the join the other way. So the last
         // round looks ahead: when ordering the tidied plan would move a join, it goes on from
-        // there; otherwise the plan stays as it is.
+        // there; otherwise the plan stays as it is. It also goes on when the tidied plan's joins get
+        // a filter: that filter can become a new `=` key of a join below it (`x.c0 = x.c1` over a
+        // derived table `x` that joins the two), whose `isnotnull` only a second optimization
+        // would add (seed 311549028983545650).
         if done && !handed_back && !Arc::ptr_eq(&root, &unordered) {
             let tidied = batch(Arc::clone(&root), "Tidy", &mut Trace::off())?;
             if !same_plan(&tidied, &root) && !same_plan(&tidied, &input) {
                 let (again, _) = join_order::reorder(&tidied, stats, propagate, joins, &mut memo);
-                if !same_plan(&again, &tidied) {
+                if !same_plan(&again, &tidied)
+                    || !Arc::ptr_eq(&add_join_filters(&tidied, options)?, &tidied)
+                {
                     t.step("JoinOrder", round, "Tidy", &root, &tidied);
                     done = false;
                     root = tidied;
@@ -1473,6 +1519,23 @@ fn order_and_restrict(
     }
     t.notes("JoinOrder", &root, notes);
     Ok(root)
+}
+
+/// The filters a round of [`order_and_restrict`] adds below the joins of `root`; `root` itself when
+/// there are none.
+fn add_join_filters(
+    root: &Arc<LogicalPlan>,
+    options: &Options,
+) -> Result<Arc<LogicalPlan>, KrishivError> {
+    let inferred = if options.inferred_join_filters {
+        infer_join_filters(root)?
+    } else {
+        Arc::clone(root)
+    };
+    // What a join's disjunctions imply on its inputs, over the inputs ordering made: a join
+    // whose input grew (`x2 join x3` where `x3` stood) implies more on it, and a second
+    // optimization would add that (seed 8099053376257679818). Pushdown drops what an input holds.
+    dag::rewrite_up(inferred, &mut |p| Ok(pushdown::imply_join_condition(p)))
 }
 
 /// Whether two relations are structurally equal (their canonical encodings).
@@ -1611,8 +1674,8 @@ fn restore_output(
     if !want.iter().all(|c| have.contains(&c.id)) {
         return root;
     }
-    Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: root,
             exprs: want
                 .iter()
@@ -1622,9 +1685,9 @@ fn restore_output(
                     ))))
                 })
                 .collect(),
-        },
-        origin,
-    })
+        })
+        .with_origin(origin),
+    )
 }
 
 /// Folds the expressions of one relation. An aggregate grouping by

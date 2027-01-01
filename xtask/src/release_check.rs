@@ -132,6 +132,35 @@ pub(crate) fn js_versions(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// The pure-Python packages that ship in lockstep with the engine: each one's `[project] version` and its exact
+/// `krishiv[dbapi]==` pin follow the workspace version.
+pub(crate) const PY_VERSION_FILES: &[&str] = &["integrations/krishiv-sqlalchemy/pyproject.toml"];
+
+/// The byte ranges of those two version numbers in such a `pyproject.toml`.
+pub(crate) fn python_version_spans(text: &str) -> Vec<(usize, usize)> {
+    const PIN: &str = "\"krishiv[dbapi]==";
+    let mut spans = Vec::new();
+    let mut in_project = false;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with('[') {
+            in_project = line.trim() == "[project]";
+        }
+        if in_project {
+            if let Some((lo, hi)) = crate::release_bump::version_value(line) {
+                spans.push((start + lo, start + hi));
+            } else if let Some(at) = line.find(PIN) {
+                let lo = at + PIN.len();
+                if let Some(len) = line[lo..].find('"') {
+                    spans.push((start + lo, start + lo + len));
+                }
+            }
+        }
+        start += line.len();
+    }
+    spans
+}
+
 /// The npm scope of every package (the `@krishiv` scope belongs to someone else): the platform packages are
 /// `@krishivai/engine-<platform>`, one per `js/npm/<platform>`.
 pub(crate) const NPM_SCOPE: &str = "@krishivai";
@@ -305,6 +334,35 @@ fn internal_deps(manifest: &str) -> BTreeSet<String> {
     out
 }
 
+/// The crates in the text of `.github/scripts/publish-crates.txt`, in its order.
+fn listed_crates(list: &str) -> Vec<String> {
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The dependencies, also optional ones, of a crate for crates.io on a crate of this workspace that is not for
+/// crates.io, as `(crate, dependency)`: cargo refuses to upload the first of the two.
+///
+/// # Errors
+/// Returns an error when the list or the manifest of a listed crate cannot be read.
+pub(crate) fn unlisted_dependencies(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let read =
+        |path: &str| std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"));
+    let listed = listed_crates(&read(".github/scripts/publish-crates.txt")?);
+    let mut found = Vec::new();
+    for name in &listed {
+        let deps = internal_deps(&read(&format!("crates/{name}/Cargo.toml"))?);
+        // A `krishiv*` crate without a folder here, such as `krishiv-client`, comes from crates.io.
+        let ours = |d: &String| root.join("crates").join(d).is_dir();
+        let unlisted = deps.into_iter().filter(|d| ours(d) && !listed.contains(d));
+        found.extend(unlisted.map(|d| (name.clone(), d)));
+    }
+    Ok(found)
+}
+
 /// Crates of `order` that depend on a crate listed after them (or not listed), as `(crate, dependency)`.
 fn order_violations(
     order: &[String],
@@ -400,6 +458,22 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         }
     }
 
+    for f in PY_VERSION_FILES {
+        if root.join(f).is_file() {
+            let text = read(f)?;
+            let found: Vec<&str> = python_version_spans(&text)
+                .into_iter()
+                .map(|(lo, hi)| &text[lo..hi])
+                .collect();
+            r.check(
+                found.len() == 2 && found.iter().all(|v| *v == current),
+                format!(
+                    "{f} version and krishiv pin are the workspace's {current} (found {found:?})"
+                ),
+            );
+        }
+    }
+
     if root.join("js/package.json").is_file() {
         let name =
             npm_name(&read("js/package.json")?).map_err(|e| format!("js/package.json: {e}"))?;
@@ -434,6 +508,12 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
             r.check(name == want, format!("{f} is {want} (found {name})"));
         }
     }
+
+    let expired = crate::patches::expired(root)?;
+    r.check(
+        expired.is_empty(),
+        format!("no [patch] entry is past its end date (ADR 0028; expired: {expired:?})"),
+    );
 
     let mut manifests = BTreeMap::new();
     let entries = std::fs::read_dir(root.join("crates")).map_err(|e| format!("crates: {e}"))?;
@@ -472,12 +552,7 @@ fn check(root: &Path, flags: &[&str]) -> Result<(String, Report), String> {
         comments.is_empty(),
         format!("publish-crates.txt has no comment lines (the publish scripts read every line as a crate): {comments:?}"),
     );
-    let order: Vec<String> = list
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_owned)
-        .collect();
+    let order = listed_crates(&list);
     let unique: BTreeSet<_> = order.iter().collect();
     r.check(
         unique.len() == order.len(),

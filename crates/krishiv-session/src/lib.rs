@@ -64,7 +64,10 @@ mod command;
 mod conf;
 mod config_defaults;
 mod dataframe;
+mod dead_letters;
 mod delta;
+mod diagnostics;
+mod durable_file;
 pub mod egress;
 pub mod events;
 mod execute_immediate;
@@ -73,27 +76,45 @@ mod explain_graph;
 mod function_commands;
 pub mod functions;
 pub mod grants;
+#[cfg(test)]
+#[cfg(feature = "hdfs")]
+mod hdfs_tests;
 mod history;
 mod identifier_clause;
 mod introspection;
 mod introspection_functions;
+#[cfg(feature = "jdbc")]
+mod jdbc_read;
+#[cfg(feature = "jdbc")]
+mod jdbc_write;
+#[cfg(feature = "extensions-js")]
+mod js_udfs;
 mod lance;
+mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
 mod local_relation;
 mod locals;
+pub mod log_levels;
 #[cfg(feature = "telemetry-logs")]
 pub mod logging;
 mod memory_table;
 mod metric_view;
 mod monitor;
+pub mod mv;
 mod nested_value;
 mod observation;
 #[cfg(feature = "telemetry-otlp")]
 pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
+mod partitioned_source;
+/// How the server compares a folder of its own with the paths that queries may reach.
+#[doc(hidden)]
+pub mod places {
+    pub use crate::access::{allowed_roots, overlap, resolve_links};
+}
 /// The renderer behind [`DataFrame::show`], for Spark Connect's `show_string` and `html_string`.
 #[cfg(feature = "unstable-ir")]
 #[doc(hidden)]
@@ -103,6 +124,7 @@ pub mod show {
 mod partition_advice;
 mod partition_keys;
 mod partitions;
+pub mod pipeline_graph;
 pub mod pipelines;
 mod plan_round_trip;
 mod profile;
@@ -110,15 +132,20 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod read_files_call;
+mod records;
 mod recursion;
 pub mod resource_groups;
 mod result_cache;
+mod rows_reservation;
 mod run_site;
 mod runtime;
 mod scripting;
+mod secrets;
 mod session;
 mod sessions;
 pub mod spark_catalog;
@@ -131,22 +158,33 @@ mod store_catalog;
 #[cfg(feature = "streaming")]
 pub mod stream;
 #[cfg(feature = "streaming")]
+pub mod stream_sources;
+#[cfg(feature = "streaming")]
 mod streaming;
 mod streams;
 mod system;
 mod system_catalogs;
 mod system_groups;
+mod system_mvs;
+mod system_pipelines;
 mod table_commands;
+mod table_functions;
 #[cfg(any(feature = "delta", feature = "lance"))]
 mod table_root;
 mod telemetry;
 mod trace_context;
+pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
+#[cfg(test)]
+mod view_reads_tests;
 mod view_schema;
 mod view_session_refs;
+mod vortex;
+mod wasm_udfs;
 mod window;
+mod work_clock;
 
 pub use access::{
     AnalysisStage, IntersectionPolicy, PathPrefixPolicy, READ_ONLY_PRIVILEGES, ReadOnlyPolicy,
@@ -165,7 +203,9 @@ pub use sessions::Transport;
 #[cfg(feature = "streaming")]
 pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_surface};
+pub use system::{capabilities, register_build_features, register_format, register_surface};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 
@@ -174,7 +214,8 @@ pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
-    JoinType, ObservedSink, StorageLevel,
+    JoinType, MergeIntoWriter, ObservedSink, StorageLevel, WhenMatched, WhenNotMatched,
+    WhenNotMatchedBySource,
 };
 pub use explain::Estimate;
 pub use explain_graph::{
@@ -196,7 +237,13 @@ pub use krishiv_udf_sdk::{
     UdfProperties,
 };
 pub use memory_table::{BatchSource, PlannedRead, SourcePlanner};
+pub use metric_view::{
+    MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
+};
 pub use observation::Observation;
+pub use partitioned_source::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
@@ -208,7 +255,7 @@ pub use python_udfs::{
 pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
-pub use runtime::{EngineRuntime, EngineRuntimeBuilder};
+pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
@@ -217,3 +264,4 @@ pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;
 pub use window::WindowSpec;
+pub use work_clock::WorkGuard;

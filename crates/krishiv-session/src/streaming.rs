@@ -54,6 +54,11 @@ fn is_known(name: &str) -> bool {
         || crate::lance::handles(name)
 }
 
+/// Whether the engine itself reads `name` as a stream, so that no connector can take the name.
+pub(crate) fn is_built_in(name: &str) -> bool {
+    matches!(name, "rate" | "rate-micro-batch" | "socket") || is_file_format(name)
+}
+
 /// Whether `name` (from [`provider`]) is a file format.
 fn is_file_format(name: &str) -> bool {
     [
@@ -68,6 +73,10 @@ fn is_file_format(name: &str) -> bool {
     ]
     .contains(&name)
 }
+
+/// The settings under which a query keeps its sources' and sinks' names in the checkpoint; this engine cannot yet.
+const SOURCE_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSourceEvolution";
+const SINK_EVOLUTION: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
 
 /// Whether the session has the boolean `key` set to true (its default when unset).
 fn flag(session: &Session, key: &str) -> bool {
@@ -112,12 +121,13 @@ impl Session {
 
 impl DataFrame {
     /// Whether any source of the query is a stream (PySpark's `DataFrame.isStreaming`). It analyses
-    /// the frame, as Spark does when the frame is built.
+    /// the frame, as Spark does when the frame is built, for metadata only: as for
+    /// [`Self::schema_for_metadata`], the catalog tables and views it reads need `Browse`, not `Select`.
     ///
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// assert!(!s.sql("SELECT 1").is_streaming().await?);
+    /// assert!(!s.sql("SELECT 1").await?.is_streaming().await?);
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();
     /// ```
@@ -127,9 +137,10 @@ impl DataFrame {
     pub async fn is_streaming(&self) -> Result<bool, KrishivError> {
         let df = self.clone();
         self.session
-            .on_executor(
-                async move { Ok(df.analysis().await?.analyzed.plan.root().is_streaming()) },
-            )
+            .on_executor(async move {
+                let analysis = df.metadata_analysis().await?;
+                Ok(analysis.analyzed.plan.root().is_streaming())
+            })
             .await
     }
 
@@ -140,7 +151,8 @@ impl DataFrame {
     /// ```
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
     /// let s = krishiv_session::Session::new()?;
-    /// let e = s.sql("SELECT 1").write_stream().format("noop").start().await.unwrap_err();
+    /// let one = s.sql("SELECT 1").await?;
+    /// let e = one.write_stream().format("noop").start().await.unwrap_err();
     /// assert_eq!(e.error_class().name(), "WRITE_STREAM_NOT_ALLOWED");
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// # }).unwrap();

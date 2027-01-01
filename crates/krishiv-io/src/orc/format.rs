@@ -4,7 +4,7 @@
 //! `read_metadata` through a [`Window`] of the file, and each stripe is one [`ScanUnit`] whose
 //! bytes the decoder asks for with [`Step::NeedData`]. A stripe belongs to the split holding its
 //! byte midpoint. Selections and `_metadata.row_index` are honoured from the file row positions
-//! each stripe emits; no statistics pruning yet.
+//! each stripe emits; no statistics pruning yet. Files are written by [`write`].
 //!
 //! Types: Spark's `OrcUtils` names. TIMESTAMP and TIMESTAMP WITH LOCAL TIME ZONE are read as
 //! Spark's `timestamp` (microseconds, UTC instants); TIMESTAMP's writer wall time is taken in
@@ -13,16 +13,16 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use arrow_array::types::{
     Decimal64Type, DurationMicrosecondType, IntervalYearMonthType, Time64NanosecondType,
     TimestampMicrosecondType,
 };
 use arrow_array::{
-    Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, Int32Array, Int64Array,
-    LargeListArray, ListArray, MapArray, RecordBatch, RecordBatchOptions, StringArray,
-    StringViewArray, StructArray, TimestampMicrosecondArray,
+    Array, ArrayRef, BinaryArray, BinaryViewArray, Decimal128Array, FixedSizeBinaryArray,
+    Int32Array, Int64Array, LargeListArray, ListArray, MapArray, RecordBatch, RecordBatchOptions,
+    StringArray, StringViewArray, StructArray, TimestampMicrosecondArray,
 };
 use arrow_schema::{
     DataType as ArrowType, Field, FieldRef, Fields, IntervalUnit, Schema, SchemaRef, TimeUnit,
@@ -31,23 +31,27 @@ use bytes::{Buf, Bytes};
 use futures::future::BoxFuture;
 
 use super::array_decoder::NaiveStripeDecoder;
+use super::footer_columns;
 use super::projection::ProjectionMask;
 use super::proto::PostScript;
 use super::proto::wire::Decode;
 use super::reader::ChunkReader;
 use super::reader::metadata::{FileMetadata as OrcFileMetadata, read_metadata};
 use super::row_selection::RowSelection as OrcSelection;
-use super::schema::{ArrowSchemaOptions, CATALYST_TYPE, RootDataType, TimestampPrecision};
+use super::schema::{
+    ArrowSchemaOptions, CATALYST_TYPE, ICEBERG_BINARY_TYPE, RootDataType, TimestampPrecision,
+};
 use super::stripe::Stripe;
+use super::write;
 use crate::error::{FormatError, FormatResult, unsupported};
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, MetadataNeeds, ScanUnit,
     ScanUnitMetrics, Splittable, Step, UnitPlan,
 };
 use crate::io::{ByteRange, FileRef, IoContext};
-use crate::options::{FormatOptions, OptionSchema, OptionSpec};
-use crate::request::{Projector, ROW_INDEX_COLUMN, ScanRequest};
-use crate::stats::{FileStatistics, Precision};
+use crate::options::{FormatOptions, OptionSchema};
+use crate::request::{ColumnPath, Projector, ROW_INDEX_COLUMN, ScanRequest};
+use crate::stats::{ColumnStatistics, FileStatistics, Precision};
 
 /// Rows per emitted batch.
 const BATCH_ROWS: usize = 4096;
@@ -60,12 +64,6 @@ const MAX_TAIL: u64 = 256 << 20;
 
 /// The zone Spark's `timestamp` values are labelled with.
 const UTC: &str = "UTC";
-
-/// ORC's read options: none of its own yet (`mergeSchema` is the framework's).
-static OPTIONS: LazyLock<OptionSchema> = LazyLock::new(|| OptionSchema {
-    format: "orc",
-    options: &[] as &[OptionSpec],
-});
 
 fn corrupt_footer(reason: impl Into<String>) -> FormatError {
     FormatError::CorruptFooter(reason.into())
@@ -169,6 +167,8 @@ pub(crate) struct OrcMetadata {
     size: u64,
     arrow: SchemaRef,
     stripes: Vec<StripeUnit>,
+    /// Whether the file belongs to an Iceberg table (its fields carry their ids).
+    iceberg: bool,
 }
 
 impl FileMetadata for OrcMetadata {
@@ -201,12 +201,29 @@ impl FileMetadata for OrcMetadata {
     fn unit_count(&self) -> Option<u64> {
         u64::try_from(self.stripes.len()).ok()
     }
+
+    fn column_sizes(&self) -> Vec<(ColumnPath, u64)> {
+        footer_columns::column_sizes(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+        )
+    }
+
+    fn footer_columns(&self) -> Vec<ColumnStatistics> {
+        footer_columns::footer_columns(
+            self.file.root_data_type(),
+            self.file.column_file_statistics(),
+            self.file.number_of_rows(),
+        )
+    }
 }
 
-/// The Arrow schema the reader decodes `root` into (microsecond timestamps).
-fn native_schema(root: &RootDataType) -> Schema {
-    let options =
-        ArrowSchemaOptions::new().with_timestamp_precision(TimestampPrecision::Microsecond);
+/// The Arrow schema the reader decodes `root` into (microsecond timestamps), with the field ids
+/// of an Iceberg table's file when `iceberg` is set.
+fn native_schema(root: &RootDataType, iceberg: bool) -> Schema {
+    let options = ArrowSchemaOptions::new()
+        .with_timestamp_precision(TimestampPrecision::Microsecond)
+        .with_iceberg(iceberg);
     root.create_arrow_schema_with_options(&HashMap::new(), &options)
 }
 
@@ -231,13 +248,25 @@ fn spark_type(dt: &ArrowType) -> FormatResult<ArrowType> {
     })
 }
 
+/// The bytes of a uuid, which Iceberg stores as an ORC BINARY.
+const UUID_WIDTH: i32 = 16;
+
 fn spark_field(f: &FieldRef) -> FormatResult<FieldRef> {
-    let ty = spark_type(f.data_type())?;
+    let mut ty = spark_type(f.data_type())?;
     let mut metadata = f.metadata().clone();
+    if metadata.remove(ICEBERG_BINARY_TYPE).is_some() {
+        ty = ArrowType::FixedSizeBinary(UUID_WIDTH);
+    }
     let Some(attr) = metadata.remove(CATALYST_TYPE) else {
-        return Ok(Arc::new(f.as_ref().clone().with_data_type(ty)));
+        return Ok(Arc::new(
+            f.as_ref()
+                .clone()
+                .with_data_type(ty)
+                .with_metadata(metadata),
+        ));
     };
-    let spark = krishiv_types::parse_data_type(&attr).map_err(FormatError::Other)?;
+    let spark = krishiv_types::parse_data_type(&attr)
+        .map_err(|e| corrupt(format!("an unreadable {CATALYST_TYPE} attribute: {e}")))?;
     let tagged = spark.to_arrow_field(f.name(), f.is_nullable());
     let fits = tagged.data_type() == &ty
         || matches!(
@@ -291,6 +320,14 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
                 .downcast_ref::<BinaryArray>()
                 .ok_or_else(mismatch)?;
             Ok(Arc::new(BinaryViewArray::from(a)))
+        }
+        ArrowType::FixedSizeBinary(width) => {
+            let a = array
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .ok_or_else(mismatch)?;
+            FixedSizeBinaryArray::try_from_sparse_iter_with_size(a.iter(), *width)
+                .map(|a| Arc::new(a) as ArrayRef)
         }
         ArrowType::Decimal64(p, s) => {
             let a = array
@@ -411,8 +448,13 @@ fn retype(array: ArrayRef, to: &ArrowType) -> FormatResult<ArrayRef> {
     built.map_err(|e| corrupt(format!("an invalid ORC column: {e}")))
 }
 
-/// Reads the file's tail and metadata.
-async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> {
+/// Reads the file's tail and metadata; `iceberg` says whether the file belongs to an Iceberg
+/// table, whose field ids its schema then carries.
+pub(crate) async fn read_meta(
+    io: &IoContext,
+    file: &FileRef,
+    iceberg: bool,
+) -> FormatResult<OrcMetadata> {
     if file.size == 0 {
         return Err(corrupt_footer("an empty file is not an ORC file"));
     }
@@ -499,13 +541,14 @@ async fn read_meta(io: &IoContext, file: &FileRef) -> FormatResult<OrcMetadata> 
             .checked_add(s.number_of_rows())
             .ok_or_else(|| corrupt_footer("the stripes' row counts overflow"))?;
     }
-    let native = native_schema(meta.root_data_type());
+    let native = native_schema(meta.root_data_type(), iceberg);
     let arrow = Arc::new(Schema::new(spark_fields(native.fields())?));
     Ok(OrcMetadata {
         file: meta,
         size: file.size,
         arrow,
         stripes,
+        iceberg,
     })
 }
 
@@ -519,7 +562,7 @@ impl FileFormat for OrcFormat {
     }
 
     fn options(&self) -> &'static OptionSchema {
-        &OPTIONS
+        &write::options::OPTIONS
     }
 
     fn capabilities(&self, _o: &FormatOptions) -> Capabilities {
@@ -527,11 +570,12 @@ impl FileFormat for OrcFormat {
         c.self_describing = true;
         c.row_index = true;
         c.selection = true;
+        c.write = true;
         c
     }
 
-    fn file_suffix(&self, _o: &FormatOptions) -> String {
-        ".orc".to_owned()
+    fn file_suffix(&self, o: &FormatOptions) -> String {
+        write::options::file_suffix(o)
     }
 
     fn read_metadata<'a>(
@@ -542,7 +586,7 @@ impl FileFormat for OrcFormat {
         _o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Arc<dyn FileMetadata>>> {
         Box::pin(async move {
-            let m = read_meta(io, file).await?;
+            let m = read_meta(io, file, false).await?;
             Ok(Arc::new(m) as Arc<dyn FileMetadata>)
         })
     }
@@ -594,16 +638,16 @@ impl FileFormat for OrcFormat {
     fn writer<'a>(
         &'a self,
         _io: &'a IoContext,
-        _schema: SchemaRef,
-        _o: &'a FormatOptions,
+        schema: SchemaRef,
+        o: &'a FormatOptions,
     ) -> BoxFuture<'a, FormatResult<Box<dyn Encoder>>> {
-        Box::pin(std::future::ready(Err(FormatError::Other(unsupported(
-            "writing the orc format",
-        )))))
+        Box::pin(std::future::ready(
+            write::OrcEncoder::new(&schema, o).map(|e| Box::new(e) as Box<dyn Encoder>),
+        ))
     }
 
-    fn check_write(&self, _schema: &SchemaRef, _o: &FormatOptions) -> FormatResult<()> {
-        Err(FormatError::Other(unsupported("writing the orc format")))
+    fn check_write(&self, schema: &SchemaRef, o: &FormatOptions) -> FormatResult<()> {
+        write::OrcEncoder::new(schema, o).map(drop)
     }
 }
 
@@ -675,7 +719,7 @@ impl OrcDecoder {
             .collect();
         let root = meta.file.root_data_type();
         let projected = root.project(&ProjectionMask::named_roots(root, &roots));
-        let native = Arc::new(native_schema(&projected));
+        let native = Arc::new(native_schema(&projected, meta.iceberg));
         let spark = Arc::new(Schema::new(spark_fields(native.fields())?));
         let metrics = ScanUnitMetrics {
             units: units.units.len() as u64,

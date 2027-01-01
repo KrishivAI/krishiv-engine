@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Stage 2, Resolve: one bottom-up pass over the relations.
 
+pub(super) use super::free_ids::first_free_id;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use krishiv_common::error::{FailedToParseTooComplex, TableOrViewNotFound};
 use krishiv_common::stack::on_big_stack;
+use krishiv_types::Metadata;
 
 use super::bind::{Bindings, BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
@@ -131,6 +133,9 @@ pub(super) struct Carrier {
     /// (`resolveDataFrameStarByPlanId`, v4.2.0 l. 698-710; 4.0.5 Connect run:
     /// `a2.union(a2.select("id", "x")).select("id").select(a2["*"])`).
     pub(super) ambiguous: bool,
+    /// The relation's metadata columns (a file table's `_metadata`, hidden or already read): what
+    /// `df.metadataColumn(name)` finds.
+    pub(super) metadata: Arc<[Attr]>,
 }
 
 impl Carrier {
@@ -140,6 +145,7 @@ impl Carrier {
             out,
             star_only: false,
             ambiguous: false,
+            metadata: Arc::from(Vec::new()),
         }
     }
 }
@@ -198,6 +204,9 @@ pub(super) struct Level {
     /// aggregate call of the subquery's `WHERE` over only these columns is
     /// that aggregate's (Spark's outer aggregate), not the subquery's.
     pub(super) having: Option<Arc<[Attr]>>,
+    /// Every id of a `JOIN LATERAL`'s left side, also those it does not output: a relation the right side reads
+    /// again needs a fresh instance, because the join could not renumber the correlated right side afterwards.
+    pub(super) ids: Option<(u64, u64)>,
 }
 
 /// A scope environment: the CTEs visible and the enclosing queries.
@@ -265,6 +274,9 @@ pub(super) struct Resolver<'a> {
     /// outermost expression finishes. `secret_scope` is set while a secret
     /// node's children are bound, so a nested pass marks its root.
     pub(super) secret: std::collections::HashSet<usize>,
+    /// Calls bound again with a bound first argument: the argument's address to the argument
+    /// (kept alive, the key is its address) and the form it is shown in.
+    pub(super) rebound: std::collections::HashMap<usize, (Arc<Expr>, Arc<Expr>)>,
     pub(super) secret_scope: bool,
     /// The expression being bound sits under a conditional (see `Ctx::cond`).
     pub(super) in_cond: bool,
@@ -294,6 +306,10 @@ pub(super) struct Resolver<'a> {
     /// The relation being resolved, or one around it, is in a permanent view's text: no session
     /// variable resolves (review r5 Z2).
     pub(super) in_stored_view: bool,
+    /// The expression being resolved is a row filter's or a column mask's: a name in it is a
+    /// column of the guarded table or a built-in written without parentheses, never something
+    /// of the reader's session (`row_policy.rs`).
+    pub(super) in_policy: bool,
     /// SQL function calls inlined so far in this analysis (a budget).
     pub(super) sql_calls: usize,
     /// The inlined SQL function calls in the order they were inlined (an inner call before the
@@ -319,6 +335,8 @@ pub(super) struct Resolver<'a> {
     pub(super) declared: HashMap<AttrId, Arc<str>>,
     /// The attributes that carry a column comment, by id (Spark's `comment` field metadata; see `comments`).
     pub(super) comments: HashMap<AttrId, Arc<str>>,
+    /// The attributes with explicit field metadata (`ExprNode::WithMetadata`), by id. Its comment is in `comments` too.
+    pub(super) field_metadata: HashMap<AttrId, Arc<krishiv_types::Metadata>>,
     /// The attributes that hold one `session_window` range per row (Spark's `spark.sessionWindow` column
     /// metadata), by id: see `refuse_session_range`.
     pub(super) session_ranges: std::collections::HashSet<AttrId>,
@@ -343,6 +361,7 @@ type Resolved = (
     Vec<String>,
     Vec<Option<String>>,
     Vec<Option<String>>,
+    Vec<Metadata>,
     Option<super::prefix::PrefixEntry>,
     bool,
     (std::collections::HashSet<u64>, bool),
@@ -402,6 +421,9 @@ impl<'a> Resolver<'a> {
             window_columns: std::collections::HashSet::new(),
             saw_hint: false,
             saw_stream: false,
+            rebound: std::collections::HashMap::new(),
+            in_policy: false,
+            field_metadata: HashMap::new(),
             streaming_ctes: std::collections::HashSet::new(),
         }
     }
@@ -479,6 +501,17 @@ pub(super) fn resolve(
         .iter()
         .map(|a| r.comments.get(&a.col.id).map(ToString::to_string))
         .collect();
+    let metadata = rel
+        .out
+        .iter()
+        .map(|a| match r.field_metadata.get(&a.col.id) {
+            Some(m) => m.as_ref().clone(),
+            None => r
+                .comments
+                .get(&a.col.id)
+                .map_or_else(Metadata::empty, |c| Metadata::with_comment(c.as_ref())),
+        })
+        .collect();
     let uses = b
         .securables
         .iter()
@@ -496,6 +529,7 @@ pub(super) fn resolve(
         warnings,
         declared,
         comments,
+        metadata,
         entry,
         r.warm_started,
         hinted,
@@ -503,70 +537,11 @@ pub(super) fn resolve(
     ))
 }
 
-/// One past the largest attribute id in `root` (a `Shift` counted at its
-/// offset).
-pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
-    use crate::walk::{Node, visit_distinct};
-    use crate::{ExprNode, ResolvedExpr};
-    let mut top = 0_u64;
-    let mut shifts = 0_u64;
-    let _ = visit_distinct(Node::Plan(root), |node| {
-        let mut bump = |c: &BoundColumn| top = top.max(c.id.0.saturating_add(1));
-        match node {
-            Node::Plan(p) => match &p.node {
-                PlanNode::Scan(crate::Scan { output, .. })
-                | PlanNode::StreamScan(crate::StreamScan { output, .. }) => {
-                    output.iter().for_each(&mut bump);
-                }
-                PlanNode::Range { output, .. } => bump(output),
-                PlanNode::MapPartitions { output, .. }
-                | PlanNode::GroupMap { output, .. }
-                | PlanNode::CoGroupMap { output, .. }
-                | PlanNode::PythonTableFunction { output, .. }
-                | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
-                PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
-                PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
-                // The `exists` column is defined by the join alone: an
-                // unread one appears nowhere else.
-                PlanNode::Join {
-                    kind: crate::JoinKind::Existence(id),
-                    ..
-                } => top = top.max(id.0.saturating_add(1)),
-                _ => {}
-            },
-            Node::Expr(e) => {
-                if let ExprNode::Resolved(
-                    ResolvedExpr::Column(c)
-                    | ResolvedExpr::OuterColumn(c)
-                    | ResolvedExpr::LambdaVar(c)
-                    | ResolvedExpr::Alias { output: c, .. },
-                ) = &e.node
-                {
-                    bump(c);
-                }
-                if let ExprNode::Lambda { params, .. } = &e.node {
-                    // Unresolved lambdas carry placeholder identities (see
-                    // `Expr::lambda`); only bound variables reserve ids.
-                    params
-                        .iter()
-                        .filter(|c| c.id.0 != u64::MAX)
-                        .for_each(&mut bump);
-                }
-            }
-        }
-        std::ops::ControlFlow::Continue(())
-    });
-    let next = top.saturating_add(shifts);
-    if next > super::ops::MAX_ID {
-        return Err(AnalysisError::new(FailedToParseTooComplex {}, root.origin));
-    }
-    Ok(next)
-}
-
 /// `r` also carrying its own output under `id`, when the relation it stands for had a `plan_id`.
 fn carrying(mut r: Rel, id: Option<PlanId>) -> Rel {
     if let Some(id) = id {
-        Arc::make_mut(&mut r.carriers).insert(id, vec![Carrier::own(Arc::clone(&r.out))]);
+        let carrier = Carrier::of(&r);
+        Arc::make_mut(&mut r.carriers).insert(id, vec![carrier]);
     }
     r
 }
@@ -595,10 +570,11 @@ impl Resolver<'_> {
         outer: Vec<Level>,
     ) -> Arc<Env> {
         self.next_env += 1;
-        let outer_ids = outer
-            .iter()
-            .flat_map(|l| l.scope.iter())
-            .fold(None, |h, a| hull(h, Some((a.col.id.0, a.col.id.0))));
+        let outer_ids = outer.iter().fold(None, |h, l| {
+            l.scope.iter().fold(hull(h, l.ids), |h, a| {
+                hull(h, Some((a.col.id.0, a.col.id.0)))
+            })
+        });
         Arc::new(Env {
             id: self.next_env,
             ctes,
@@ -873,6 +849,7 @@ impl Resolver<'_> {
             }
             r.outer = [r.outer, self.op_outer].into_iter().flatten().min();
             self.op_outer = saved;
+            super::ops::refresh_carried_metadata(&p, &mut r);
             if r.outer.is_none() {
                 self.closed.insert((key.0, env.ctes_id), r.clone());
             }
@@ -1551,23 +1528,34 @@ impl Resolver<'_> {
         let cs = self.ctx.conf.case_sensitive;
         let mut exprs = Vec::new();
         let mut taken = HashSet::new();
+        // The bound value has no metadata node: the alias takes it from the item as written.
+        let value = |i: usize| {
+            let expr = Arc::clone(&news[i].1.expr);
+            match super::char_varchar::explicit_metadata(Some(&columns[i].1)) {
+                Some(metadata) => Arc::new(Expr::new(ExprNode::WithMetadata {
+                    expr,
+                    metadata: metadata.clone(),
+                })),
+                None => expr,
+            }
+        };
         for a in c.out.iter() {
             match news.iter().rposition(|(n, _)| same(n, &a.col.name, cs)) {
                 Some(i) => {
                     taken.insert(i);
                     exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                        expr: Arc::clone(&news[i].1.expr),
+                        expr: value(i),
                         name: news[i].0.clone(),
                     })));
                 }
                 None => exprs.push(self.pass_expr(&a.col)),
             }
         }
-        for (i, (name, b)) in news.iter().enumerate() {
+        for (i, (name, _)) in news.iter().enumerate() {
             let later = news[i + 1..].iter().any(|(n, _)| same(n, name, cs));
             if !taken.contains(&i) && !later {
                 exprs.push(Arc::new(Expr::new(ExprNode::Alias {
-                    expr: Arc::clone(&b.expr),
+                    expr: value(i),
                     name: name.clone(),
                 })));
             }
@@ -1848,7 +1836,8 @@ impl Resolver<'_> {
 }
 
 impl<'a> Resolver<'a> {
-    /// The session variables a name may read where resolution is: none in a permanent view's text.
+    /// The session variables a name may read where resolution is: none in a permanent view's text
+    /// or an access policy's expression.
     pub(super) fn variables(&self) -> &'a super::VariableSnapshot {
         static NONE: super::VariableSnapshot = super::VariableSnapshot {
             variables: BTreeMap::new(),
@@ -1856,7 +1845,7 @@ impl<'a> Resolver<'a> {
             locals: Vec::new(),
         };
         let ctx: &'a AnalysisContext = self.ctx;
-        if self.in_stored_view {
+        if self.in_stored_view || self.in_policy {
             &NONE
         } else {
             &ctx.variables

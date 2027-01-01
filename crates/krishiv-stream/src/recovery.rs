@@ -7,14 +7,36 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod operator;
+mod replay;
+mod sinks;
+#[cfg(feature = "slatedb")]
+mod slate;
+mod source_check;
 mod start;
+mod state;
+pub(crate) mod token;
 
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
+pub use operator::{
+    DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
+};
+pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
+pub(crate) use sinks::left_staged_warning;
+pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
+pub use source_check::SourceFacts;
+pub(crate) use source_check::{check_sources, source_warning};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
+    start_named,
 };
+pub use state::{
+    CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
+    StatePlan, StateStart, instance_budget,
+};
+pub use token::{FormatVersions, NamedOutcome, StartReport, StateFormatUpgrade, WriterClaim};
 
 /// From this many failed starts a start warns (S0 §5.5 r30).
 pub const FAILED_STARTS_WARNING: u32 = 10;

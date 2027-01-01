@@ -15,7 +15,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` `router()`, `serve` and `run_blocking`
 - `src/guard.rs` `Guard`, the one check every guarded admin-listener route asks
-- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`
+- `src/session_guard.rs` `SessionGuard`: the server's `ServerAuth`, then the ADR 0046 matrix through `RolePolicy`; `with_compute_check` also asks the platform for `RUN` on this compute (not for `/metrics` or client certificates) and keeps a refusal 5 s
 - `src/access_external/` the `external` access-policy provider
 - `src/access_check.rs` `AccessCheckConfig` and `HttpAccessCheck`, `krishiv-connect-server`'s `SessionOpenCheck` over reqwest/rustls
 - `src/internal.rs` the UI backend: `router_with_ui(source, token)` and `router_with_ui_guard(source, guard)`, the `UiSource` trait
@@ -26,17 +26,21 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/streams.rs` the console's Streams page: `GET /api/internal/streams`
 - `src/embed.rs` embedding the UI: `EmbedPolicy`, `parse_origins`, `validate_theme`
 - `src/admin.rs` `krishiv server`'s admin endpoints
-- `src/admin_v1/` `krishiv.admin.v1`, the control API
+- `src/admin_v1/` `krishiv.admin.v1`, the control API; `session_admin_pipelines.rs` its pipeline calls
 - `src/drain.rs` `DrainController`, the pure state machine `SERVING` → `DRAINING` → `DRAINED`
 - `src/readiness.rs` `Readiness`: the serving flag plus background `ReadinessCheck`s run every `krishiv.server.readiness.interval`
 - `src/session_source.rs` `SessionSource`, `ProfilesSource` and `EmbeddedUi`
 - `src/embedded.rs` `EmbeddedSource` and `EmbeddedUi::for_session`
 - `src/metrics.rs` `router_with_metrics`, `router_with_metrics_auth` and `render`
 - `examples/console_capture.rs` runs TPC-H queries through an embedded runtime and serves the UI over it
+- `src/mcp_http/` (feature `mcp-http`) `/mcp` on the admin listener: checks before the body, per-token limits, audit, mint and revoke
 - `src/tls.rs` `serve_capped_tls`: the admin listener over rustls, ALPN `http/1.1`
+- `src/serve.rs` the accept loop of both admin listeners, with the limits a client cannot hold them past
+- `tests/http_limits.rs` connections that never finish a request are dropped
 - `tests/serve.rs` server tests
 - `tests/auth.rs` the admin listener with configured tokens
 - `tests/metrics.rs` `/metrics` exposition tests
+- `tests/admin_v1_pipelines.rs` the pipeline calls over REST
 
 ## Extension points
 - A page's data: add a handler in `src/internal.rs` reading through `UiSource` and an allowlist of columns; a new system table is a `SystemTable` variant the source must serve.

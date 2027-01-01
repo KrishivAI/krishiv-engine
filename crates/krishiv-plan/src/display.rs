@@ -133,6 +133,9 @@ impl Printer<'_> {
         let mut reached: HashMap<*const LogicalPlan, usize> = HashMap::new();
         let mut stack = vec![root];
         while let Some(plan) = stack.pop() {
+            if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+                continue;
+            }
             let mut next = subqueries(plan);
             plan.for_each_child(&mut |c| next.push(c));
             for child in next {
@@ -176,6 +179,11 @@ impl Printer<'_> {
             write!(f, " (shared #{n})")?;
         }
         writeln!(f)?;
+        // What a policy reads, filters and masks is never printed (E14): neither its text nor
+        // the shape below it.
+        if matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+            return Ok(());
+        }
         let subqueries = subqueries(plan);
         let mut children = Vec::new();
         plan.for_each_child(&mut |c| children.push(c));
@@ -1103,11 +1111,12 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 FunctionId::Builtin(b) => Some(*b),
                 FunctionId::Registry { .. }
                 | FunctionId::Udf { .. }
-                | FunctionId::PythonUdf { .. } => None,
+                | FunctionId::PythonUdf { .. }
+                | FunctionId::WasmUdf { .. } => None,
             };
             // A session UDF may share a built-in's name: its identity
             // says which (the shown name stays Spark's).
-            if let FunctionId::Udf { version, .. } = id
+            if let FunctionId::Udf { version, .. } | FunctionId::WasmUdf { version, .. } = id
                 && IDENTITY.with(std::cell::Cell::get)
             {
                 out.push(Piece::Owned(format!("system.session@{version}.")));
@@ -1116,7 +1125,7 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
                 id.name(),
                 op,
                 args,
-                &[],
+                id.arg_names(),
                 *distinct,
                 filter.as_deref(),
                 within_group,
@@ -1149,7 +1158,9 @@ fn expr_pieces<'a>(e: &'a Expr, out: &mut Vec<Piece<'a>>) {
             )));
         }
         // Spark prints the item only.
-        ExprNode::Pipe { expr, .. } | ExprNode::StoredField { expr, .. } => {
+        ExprNode::Pipe { expr, .. }
+        | ExprNode::StoredField { expr, .. }
+        | ExprNode::WithMetadata { expr, .. } => {
             out.push(Piece::Expr(expr));
         }
         ExprNode::MultiAlias { expr, names } => {

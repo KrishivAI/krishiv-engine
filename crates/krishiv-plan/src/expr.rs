@@ -146,6 +146,15 @@ pub enum ExprNode {
         /// The stored column comment.
         comment: Option<String>,
     },
+    /// The value with explicit field metadata (`Column.alias(name, metadata=...)`, `DataFrame.withMetadata`:
+    /// Spark's `Alias.explicitMetadata`). It is under the alias that names the column; the analyzer resolves it
+    /// away and gives the alias's attribute `metadata` in place of what the column under it has.
+    WithMetadata {
+        /// The value.
+        expr: Arc<Expr>,
+        /// The field metadata, a comment included.
+        metadata: krishiv_types::Metadata,
+    },
     /// `expr COLLATE name` / `collate(expr, name)`: the value with an *explicit* collation
     /// (the strongest of the coercion pass, ADR 0043). It resolves to a cast to the collated
     /// type, free at run time; a non-string child is `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE`.
@@ -217,6 +226,11 @@ pub struct ColumnRef {
     /// (`variablereference(system.session.v='x')`, `c1.c2` for a field),
     /// while an attribute keeps its own name.
     pub by_identifier: bool,
+    /// PySpark's `df.metadataColumn("_metadata")`: with a `plan_id`, only a
+    /// metadata column of that DataFrame answers, never a data column of the
+    /// name (Spark's `getMetadataAttributeByName`). Without one it is a
+    /// reference by name.
+    pub metadata: bool,
 }
 
 impl ColumnRef {
@@ -227,6 +241,7 @@ impl ColumnRef {
             name,
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }
     }
 }
@@ -250,6 +265,69 @@ pub enum FieldOp {
         /// The field name, as written.
         name: String,
     },
+}
+
+impl Expr {
+    /// `self` with the field at the path `parts` added or replaced by `value`
+    /// (Spark's `UpdateFields` of a multi-part name: every part but the last is
+    /// a struct to update in place).
+    #[must_use]
+    pub fn with_field(self, parts: &[impl AsRef<str>], value: Self) -> Self {
+        let (first, rest) = split_path(parts);
+        let value = if rest.is_empty() {
+            value
+        } else {
+            self.clone().field(first).with_field(rest, value)
+        };
+        self.update_field(FieldOp::With {
+            name: first.to_owned(),
+            value: Arc::new(value),
+        })
+    }
+
+    /// `self` without the field at the path `parts`.
+    #[must_use]
+    pub fn drop_field(self, parts: &[impl AsRef<str>]) -> Self {
+        let (first, rest) = split_path(parts);
+        let op = if rest.is_empty() {
+            FieldOp::Drop {
+                name: first.to_owned(),
+            }
+        } else {
+            FieldOp::With {
+                name: first.to_owned(),
+                value: Arc::new(self.clone().field(first).drop_field(rest)),
+            }
+        };
+        self.update_field(op)
+    }
+
+    fn field(self, name: &str) -> Self {
+        Self::new(ExprNode::Field {
+            base: Arc::new(self),
+            name: name.to_owned(),
+        })
+    }
+
+    /// One more update on `self`. An update of an update is one node with both ops, as Spark builds it,
+    /// so the column is named `update_fields(st, op, op)`.
+    fn update_field(mut self, op: FieldOp) -> Self {
+        if let ExprNode::UpdateFields { ops, .. } = &mut self.node {
+            ops.push(op);
+            return self;
+        }
+        Self::new(ExprNode::UpdateFields {
+            base: Arc::new(self),
+            ops: vec![op],
+        })
+    }
+}
+
+/// The first part of a field path and the parts after it (`""` for an empty path).
+fn split_path<S: AsRef<str>>(parts: &[S]) -> (&str, &[S]) {
+    parts
+        .split_first()
+        .map_or(("", parts), |(f, r)| (f.as_ref(), r))
 }
 
 /// An unresolved `*` (empty qualifier) or `t.*`.
@@ -725,6 +803,7 @@ impl Expr {
             name: parts.into_iter().map(Into::into).collect(),
             plan_id: None,
             by_identifier: false,
+            metadata: false,
         }))
     }
 
@@ -857,6 +936,7 @@ impl Expr {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }
@@ -931,6 +1011,7 @@ impl Expr {
             ExprNode::Cast { expr, .. }
             | ExprNode::Collate { expr, .. }
             | ExprNode::StoredField { expr, .. }
+            | ExprNode::WithMetadata { expr, .. }
             | ExprNode::Alias { expr, .. }
             | ExprNode::Pipe { expr, .. }
             | ExprNode::MultiAlias { expr, .. }
@@ -1131,6 +1212,23 @@ pub(crate) fn negated(e: &Expr) -> Option<&Arc<Expr>> {
     match &args[..] {
         [x] if name == crate::Builtin::Negative.name() => Some(x),
         _ => None,
+    }
+}
+
+impl Expr {
+    /// Whether any part of it is an access policy's ([`SourceId::POLICY`](crate::SourceId::POLICY);
+    /// a planner may have built the root around it).
+    #[must_use]
+    pub fn is_of_policy(&self) -> bool {
+        crate::walk::visit_distinct(Node::Expr(self), |n| match n {
+            Node::Expr(x)
+                if matches!(x.origin.sql, Some((source, _)) if source == crate::SourceId::POLICY) =>
+            {
+                std::ops::ControlFlow::Break(())
+            }
+            _ => std::ops::ControlFlow::Continue(()),
+        })
+        .is_break()
     }
 }
 

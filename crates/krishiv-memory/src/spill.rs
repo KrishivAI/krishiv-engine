@@ -214,6 +214,14 @@ impl SpillSignal {
         })
     }
 
+    /// Whether a request waits for the owner to [`begin`](Self::begin) it.
+    fn unanswered(&self) -> bool {
+        self.spill_requested().is_some() && {
+            let p = lock(&self.pending);
+            p.target != 0 && p.cell.as_ref().is_none_or(|c| !lock(&c.state).started)
+        }
+    }
+
     /// Owner side: the pending request is done (`freed` may be 0 if nothing
     /// could be spilled). Clears the request and completes every ticket of
     /// it; a request that arrives afterwards starts a new generation.
@@ -372,6 +380,24 @@ impl SpillOwner {
         lock(&self.signals)
             .iter()
             .any(|s| s.upgrade().is_some_and(|s| s.spill_requested().is_some()))
+    }
+
+    /// Ready while a request to any of this owner's signals waits for the
+    /// owner to [`begin`](SpillSignal::begin) it, the wait that
+    /// `spillWaitTimeout` bounds; else the next request wakes the task. For
+    /// what holds a driver back (a core limit): the driver begins on its own
+    /// task, so it has to be polled for it.
+    pub fn poll_unanswered(&self, cx: &mut Context<'_>) -> Poll<()> {
+        // Listen before checking, so a request in between is not missed.
+        while Pin::new(&mut self.requested.listen()).poll(cx).is_ready() {}
+        let unanswered = lock(&self.signals)
+            .iter()
+            .any(|s| s.upgrade().is_some_and(|s| s.unanswered()));
+        if unanswered {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     }
 
     /// Completes after the next request to any of this owner's signals.

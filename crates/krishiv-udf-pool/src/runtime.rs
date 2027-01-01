@@ -17,15 +17,21 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonUdfEvalTypeMismatch, KrishivUdfNotAvailable,
     OperationCanceled,
 };
-use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+use krishiv_exec::python_eval::{
+    ARG_NAMES_CONF, PreparedUdf, UdfCallSpec, UdfRuntime, arg_names_conf,
+};
 use krishiv_exec::python_relation::{PreparedRelationUdf, RelationCallSpec};
 use krishiv_plan::function::PythonEvalType;
+use krishiv_stream::stateful::SharedCallerFactory;
 use std::os::fd::OwnedFd;
 
 use crate::artifacts::{ArtifactSet, PythonArchive};
+use crate::foreach::ForeachFunction;
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
+use crate::stateful::StatefulCallSpec;
+use crate::stateful::caller::CallerFactory;
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
@@ -150,6 +156,20 @@ impl SessionUdfs {
         )
     }
 
+    /// A streaming `foreach` function, with the artifacts and the runner conf the session has now: `command` is
+    /// the client's pickled function, `python_ver` its `major.minor`. Starts no worker.
+    #[must_use]
+    pub fn foreach_function(&self, command: Arc<[u8]>, python_ver: &str) -> ForeachFunction {
+        ForeachFunction::new(
+            &self.pool,
+            &self.owner,
+            self.artifacts(),
+            self.runner_conf(),
+            command,
+            python_ver,
+        )
+    }
+
     /// Stops this session's workers (idle ones now, busy ones when their call ends).
     pub fn release(&self) {
         self.pool.release(&self.owner);
@@ -179,6 +199,40 @@ impl SessionUdfs {
             Some(source) => Arc::new(source()),
             None => Arc::clone(&self.conf.read().unwrap_or_else(PoisonError::into_inner)),
         }
+    }
+
+    /// The callers that run a stateful streaming operator's Python code (`transformWithState`,
+    /// `applyInPandasWithState`). Each holds one worker for as long as its streaming task runs; a task that finds
+    /// none free fails at once.
+    ///
+    /// # Errors
+    ///
+    /// The function is not registered, has another eval type, or `spec` does not fit its eval type.
+    pub fn stateful_callers(
+        &self,
+        mut spec: StatefulCallSpec,
+    ) -> Result<SharedCallerFactory, KrishivError> {
+        let registered = self.registered(&spec.name, spec.version)?;
+        check_eval_type(
+            &spec.name,
+            spec.version,
+            &registered,
+            spec.eval_type,
+            "a stateful operator",
+            |registered, called| registered == called,
+        )?;
+        let mut settings = self.runner_conf().as_ref().clone();
+        settings.append(&mut spec.conf.settings);
+        spec.conf.settings = settings;
+        let factory = CallerFactory {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            registered,
+            artifacts: self.artifacts(),
+            spec,
+        };
+        factory.check()?;
+        Ok(Arc::new(factory))
     }
 }
 
@@ -260,12 +314,16 @@ impl UdfRuntime for SessionUdfs {
     fn prepare(&self, spec: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
         let registered = self.registered(&spec.name, spec.version)?;
         check_scalar_eval_type(&spec.name, spec.version, &registered, spec.eval_type.code())?;
+        let mut conf = self.runner_conf();
+        if let Some(names) = arg_names_conf(&spec.arg_names) {
+            Arc::make_mut(&mut conf).insert(ARG_NAMES_CONF.to_owned(), names);
+        }
         Ok(Arc::new(Prepared {
             pool: self.pool.clone(),
             owner: self.owner.clone(),
             registered,
             return_type: spec.return_arrow.clone(),
-            conf: self.runner_conf(),
+            conf,
             artifacts: self.artifacts(),
         }))
     }
@@ -531,7 +589,9 @@ mod tests {
             version: 1,
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
+            digest: None,
             arg_types: vec![SparkType::Long],
+            arg_names: Vec::new(),
             return_type: SparkType::Long,
             return_arrow: DataType::Int64,
         }

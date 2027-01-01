@@ -3,6 +3,7 @@
 //! and semantic plan hashes (`cache.rs`), the canonical encoding and structural hash (`encode.rs`), the plan display
 //! (`display.rs`) and column lineage. Each is a pure function of the plan, so for every statement two independent
 //! lowerings (and two analyses) must give the same value.
+#![cfg(feature = "lower")]
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -556,7 +557,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ),
     ("SELECT q.* FROM t", ErrorClass::CannotResolveStarExpand),
     ("SELECT zz.* FROM t", ErrorClass::CannotResolveStarExpand),
-    ("SELECT a.* FROM t", ErrorClass::CannotResolveStarExpand),
+    ("SELECT a.* FROM t", ErrorClass::LegacyErrorTemp1050),
     (
         "SELECT * FROM t WHERE * > 1",
         ErrorClass::InvalidUsageOfStarOrRegex,
@@ -923,7 +924,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ("SELECT st.zz FROM t", ErrorClass::FieldNotFound),
     (
         "SELECT arr.p FROM t",
-        ErrorClass::InvalidExtractBaseFieldType,
+        ErrorClass::DatatypeMismatchUnexpectedInputType,
     ),
     (
         "SELECT arr['x'] FROM t",

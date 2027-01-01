@@ -3,8 +3,8 @@
 //! `SparkConnectPlanner.transformExpression`.
 //!
 //! Supported: literals, attributes (with their `plan_id`), functions and
-//! operators (canonical names), `Alias`, `Cast`, `*`, and sort orders in
-//! `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
+//! operators (canonical names), `Alias`, `Cast`, `*`, field, element and key
+//! access (`UnresolvedExtractValue`), and sort orders in `Sort`. SQL strings (`selectExpr`, `where("...")`, `expr()`) need the
 //! lowering of the SQL parser's syntax tree into the IR, which comes with the
 //! analyzer (P2-T071a): until then they fail with
 //! `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -17,6 +17,7 @@ use krishiv_plan::{
     Builtin, CastMode, ColumnRef, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, Literal,
     NullOrdering, PlanId, SortDirection, SortOrder, Star, WindowExpr, WindowSpec, WindowSpecRef,
 };
+use krishiv_types::DataType;
 
 use super::errors::{
     expression_not_set, field_empty, invalid_enum, not_set, unsupported_field, unsupported_variant,
@@ -65,13 +66,6 @@ impl Translator<'_> {
         let node = match kind {
             ExprType::Literal(l) => ExprNode::Literal(literal(l)?),
             ExprType::UnresolvedAttribute(a) => {
-                if a.is_metadata_column == Some(true) {
-                    return Err(unsupported_field(
-                        "Expression.UnresolvedAttribute",
-                        "is_metadata_column",
-                        "metadata columns",
-                    ));
-                }
                 let name = parse_attribute_name(&a.unparsed_identifier)?;
                 // The analyzer binds a lambda body's names without a plan id to the lambda's
                 // parameters first (a one-part name, or the first part of `x.field`), so a
@@ -84,6 +78,7 @@ impl Translator<'_> {
                     name,
                     plan_id: a.plan_id.map(PlanId),
                     by_identifier: false,
+                    metadata: a.is_metadata_column == Some(true),
                 })
             }
             ExprType::UnresolvedFunction(f) => self.function(f)?,
@@ -129,6 +124,7 @@ impl Translator<'_> {
                     name: v.name_parts.clone(),
                     plan_id: None,
                     by_identifier: false,
+                    metadata: false,
                 })
             }
             ExprType::CallFunction(c) => self.call_function(c)?,
@@ -163,27 +159,21 @@ impl Translator<'_> {
                 return Ok(parsed);
             }
             ExprType::Alias(a) => {
-                if a.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                    return Err(unsupported_field(
-                        "Expression.Alias",
-                        "metadata",
-                        "column aliases with metadata",
-                    ));
-                }
-                let [name] = a.name.as_slice() else {
-                    return if a.name.is_empty() {
-                        Err(field_empty("name", "spark.connect.Expression.Alias"))
-                    } else {
-                        Err(unsupported_field(
-                            "Expression.Alias",
-                            "name",
-                            "aliases with several names",
-                        ))
-                    };
-                };
-                ExprNode::Alias {
-                    expr: self.required_expression(a.expr.as_deref())?,
-                    name: name.clone(),
+                let expr = self.required_expression(a.expr.as_deref())?;
+                match a.name.as_slice() {
+                    [] => return Err(field_empty("name", "spark.connect.Expression.Alias")),
+                    [name] => ExprNode::Alias {
+                        expr: with_metadata(expr, a.metadata.as_deref())?,
+                        name: name.clone(),
+                    },
+                    // Spark refuses the field when it is set, also with empty text.
+                    _ if a.metadata.is_some() => {
+                        return Err(krishiv_common::error::ConnectInvalidPlanAliasWithMultipleIdentifiersAndMetadata {}.into());
+                    }
+                    names => ExprNode::MultiAlias {
+                        expr,
+                        names: names.to_vec(),
+                    },
                 }
             }
             ExprType::Cast(c) => {
@@ -210,6 +200,36 @@ impl Translator<'_> {
                     to,
                     mode,
                 }
+            }
+            // `col["k"]`, `getItem`, `getField`: the call SQL lowering writes for `base[index]`,
+            // so the analyzer picks a struct field, array element or map value by the child's type.
+            ExprType::UnresolvedExtractValue(x) => ExprNode::Function(FunctionCall {
+                sql_operator: Some("unresolvedextractvalue".to_owned()),
+                name: "__subscript".to_owned(),
+                qualifier: Vec::new(),
+                arg_names: Vec::new(),
+                args: vec![
+                    self.required_expression(x.child.as_deref())?,
+                    self.required_expression(x.extraction.as_deref())?,
+                ],
+                distinct: false,
+                filter: None,
+                within_group: Vec::new(),
+            }),
+            // `withField` (with a value) and `dropFields` (without), one field per message.
+            ExprType::UpdateFields(u) => {
+                let base = self.required_expression(u.struct_expression.as_deref())?;
+                let base = (*base).clone();
+                // Spark's `UpdateFields.nameParts`: an empty name is a field named "".
+                let parts = if u.field_name.is_empty() {
+                    vec![String::new()]
+                } else {
+                    parse_multipart_identifier(&u.field_name)?
+                };
+                return Ok(Arc::new(match u.value_expression.as_deref() {
+                    Some(value) => base.with_field(&parts, (*self.expression(value)?).clone()),
+                    None => base.drop_field(&parts),
+                }));
             }
             ExprType::Extension(any) => match resolve(any, Slot::Expression)? {
                 Extension::Echo(echo) => ExprNode::Literal(Literal::String(echo.message)),
@@ -263,6 +283,16 @@ impl Translator<'_> {
                 args.push(Arc::new(Expr::new(ExprNode::Literal(v))));
             }
         }
+        // Spark 3.5's planner reads a JSON schema for `from_json` from a client, which its SQL
+        // does not (`SparkConnectPlanner` v3.5.9); later releases read it in SQL too.
+        if self.conf.parser.spark_3_5_grammar
+            && f.function_name.eq_ignore_ascii_case("from_json")
+            && let Some(schema) = args.get_mut(1)
+            && let ExprNode::Literal(Literal::String(text)) = &schema.node
+            && let Ok(parsed) = DataType::from_json(text)
+        {
+            *schema = Arc::new(Expr::new(ExprNode::Literal(Literal::String(parsed.sql()))));
+        }
         let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| FunctionCall {
             sql_operator: None,
             name: name.to_owned(),
@@ -291,8 +321,14 @@ impl Translator<'_> {
                 collate
             }
             _ => {
-                let canonical = Builtin::from_name(name)
-                    .map_or_else(|| name.to_owned(), |b| b.name().to_owned());
+                // `F.product` and `agg({"x": "product"})`: SQL has no such function, so the DataFrame call
+                // takes the internal registry name (printed as `product`).
+                let canonical = if name.eq_ignore_ascii_case("product") && args.len() == 1 {
+                    "__product".to_owned()
+                } else {
+                    Builtin::from_name(name)
+                        .map_or_else(|| name.to_owned(), |b| b.name().to_owned())
+                };
                 ExprNode::Function(call(&canonical, args, f.is_distinct))
             }
         })
@@ -351,16 +387,13 @@ impl Translator<'_> {
         f: &crate::proto::v4_3::CommonInlineUserDefinedFunction,
     ) -> Result<ExprNode> {
         let udf = super::python_udf(f, &self.conf.parser)?;
-        let mut args = Vec::with_capacity(f.arguments.len());
-        for a in &f.arguments {
-            args.push(self.expression(a)?);
-        }
+        let (args, arg_names) = self.call_args(&f.arguments)?;
         let name = self.inline_python_udf(&udf)?;
         Ok(ExprNode::Function(FunctionCall {
             sql_operator: None,
             name: name.name,
             qualifier: name.qualifier,
-            arg_names: Vec::new(),
+            arg_names,
             args,
             distinct: false,
             filter: None,
@@ -475,6 +508,21 @@ impl Translator<'_> {
 
 /// The arguments of a call and the parameter name of each (empty when all are positional).
 type CallArgs = (Vec<Arc<Expr>>, Vec<Option<String>>);
+
+/// `value` with an alias's `metadata` (a JSON object). Unset or empty JSON text adds none, so the
+/// column keeps what it inherits.
+pub(super) fn with_metadata(value: Arc<Expr>, metadata: Option<&str>) -> Result<Arc<Expr>> {
+    let Some(json) = metadata.filter(|m| !m.is_empty()) else {
+        return Ok(value);
+    };
+    let origin = value.origin;
+    let metadata = krishiv_types::parse_metadata(json)?;
+    let node = ExprNode::WithMetadata {
+        expr: value,
+        metadata,
+    };
+    Ok(Arc::new(Expr::new(node).with_origin(origin)))
+}
 
 /// `*`, `t.*` (the target ends in `.*`) or the star of one DataFrame
 /// (`plan_id`); not both, as in Spark.

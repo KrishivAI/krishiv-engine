@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The weighted multiset under the per-row IVM states (0.4 M1 design §3): a join arrangement's `arr_<i>_<k>`
-//! ([`super::arrangement`]) and `RecomputeGroupsOp`'s `groups` ([`super::recompute`]).
+//! ([`super::arrangement`]), `RecomputeGroupsOp`'s `groups` ([`super::recompute`]) and `TemporalFilterOp`'s
+//! pending and live rows ([`super::temporal`]).
 //!
 //! A `WeightedSet` maps `norm(key) ‖ RowValue(row)` to an `i64` weight, an entry deleted when its weight
 //! reaches zero. A Δ batch is consolidated per full state key into a [`PreparedDelta`] and checked against the
@@ -120,6 +121,18 @@ impl WeightedSet {
         self.entries.iter().map(|(k, &w)| (k.as_slice(), w))
     }
 
+    /// Takes a stored entry, `norm(key)` ‖ `RowValue(row)` and its weight, replacing any held one.
+    pub(super) fn load(&mut self, state_key: Vec<u8>, weight: i64) {
+        if weight != 0 {
+            self.entries.insert(state_key, weight);
+        }
+    }
+
+    /// The weight of a full state key, `0` when there is no entry.
+    pub(super) fn weight(&self, state_key: &[u8]) -> i64 {
+        self.entries.get(state_key).copied().unwrap_or(0)
+    }
+
     /// `KRISHIV_IVM_WEIGHT_OVERFLOW` for this state (ADR 0017 `Batch` update item 6).
     pub(super) fn weight_overflow(&self) -> KrishivError {
         KrishivIvmWeightOverflow {
@@ -146,9 +159,38 @@ impl WeightedSet {
         if weight == 0 {
             return Ok(());
         }
-        let prefix = norm.len();
-        let mut full = norm;
+        let (prefix, mut full) = (norm.len(), norm);
         encode_row(rows, row, &mut full).map_err(|e| internal(e.to_string()))?;
+        self.add_entry(delta, prefix, full, weight)
+    }
+
+    /// [`add`](Self::add) for a row that is already `RowValue v1`.
+    ///
+    /// # Errors
+    /// `KRISHIV_IVM_STATE_KEY_TOO_LARGE` and `KRISHIV_IVM_WEIGHT_OVERFLOW`, as `add`.
+    pub(super) fn add_encoded(
+        &self,
+        delta: &mut PreparedDelta,
+        norm: Vec<u8>,
+        row: &[u8],
+        weight: i64,
+    ) -> Result<()> {
+        if weight == 0 {
+            return Ok(());
+        }
+        let (prefix, mut full) = (norm.len(), norm);
+        full.extend_from_slice(row);
+        self.add_entry(delta, prefix, full, weight)
+    }
+
+    /// Adds `weight` to the state key `full`, whose first `prefix` bytes are the lookup prefix.
+    fn add_entry(
+        &self,
+        delta: &mut PreparedDelta,
+        prefix: usize,
+        full: Vec<u8>,
+        weight: i64,
+    ) -> Result<()> {
         check_state_key_len(full.len(), self.operator_id, &self.state_name)?;
         let entry = delta.entries.entry(full).or_insert((prefix, 0));
         entry.1 = entry
@@ -223,6 +265,29 @@ impl WeightedSet {
         Ok(())
     }
 
+    /// Removes and returns the entries whose key starts with `last` or sorts before it, in key order (the rows
+    /// due at a time, [`super::temporal`]).
+    pub(super) fn take_through(&mut self, last: &[u8]) -> BTreeMap<Vec<u8>, i64> {
+        let rest = prefix_successor(last)
+            .map(|end| self.entries.split_off(&end))
+            .unwrap_or_default();
+        std::mem::replace(&mut self.entries, rest)
+    }
+
+    /// Stores a key the state does not hold, with a positive weight.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the key is already stored.
+    pub(super) fn insert(&mut self, key: Vec<u8>, weight: i64) -> Result<()> {
+        if self.entries.insert(key, weight).is_some() {
+            return Err(internal(format!(
+                "state {}: a moved row is already stored",
+                self.state_name
+            )));
+        }
+        Ok(())
+    }
+
     /// The rows stored under `norm_key`, with their weights, in key order: one prefix range
     /// `[norm(k), succ(norm(k)))`.
     pub(super) fn probe<'a>(
@@ -233,5 +298,22 @@ impl WeightedSet {
         self.entries
             .range::<[u8], _>((Bound::Included(norm_key), end.as_ref().map(Vec::as_slice)))
             .map(move |(k, &w)| (k.get(norm_key.len()..).unwrap_or(&[]), w))
+    }
+
+    /// The entries whose full state key is at least `from` and below `to` (`None`: to the end), in key order.
+    /// Empty when `to` is not above `from`.
+    pub(super) fn range<'a>(
+        &'a self,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> impl DoubleEndedIterator<Item = (&'a [u8], i64)> + 'a {
+        // `BTreeMap::range` panics on a start above its end.
+        let end = match to {
+            Some(to) => Bound::Excluded(to.max(from)),
+            None => Bound::Unbounded,
+        };
+        self.entries
+            .range::<[u8], _>((Bound::Included(from), end))
+            .map(|(k, &w)| (k.as_slice(), w))
     }
 }

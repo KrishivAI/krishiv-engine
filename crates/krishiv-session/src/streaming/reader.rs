@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 
 use krishiv_common::error::{
     DataSourceNotFound, KrishivError, LegacyErrorTemp1008, LegacyErrorTemp2047,
-    LegacyErrorTemp2048, LegacyErrorTemp2242,
+    LegacyErrorTemp2048, LegacyErrorTemp2242, StreamingQueryEvolutionErrorInvalidSourceName,
+    StreamingQueryEvolutionErrorSourceNamingNotSupported,
 };
 use krishiv_plan::{AttrId, BoundColumn, LogicalPlan, PlanNode, ReadSource, StreamScan};
 use krishiv_stream::StreamSource;
@@ -25,6 +26,7 @@ pub struct DataStreamReader {
     format: String,
     options: Options,
     schema: Option<StructType>,
+    name: Option<String>,
 }
 
 impl DataStreamReader {
@@ -34,6 +36,7 @@ impl DataStreamReader {
             format: "parquet".to_owned(),
             options: Options::new(),
             schema: None,
+            name: None,
         }
     }
 
@@ -104,6 +107,36 @@ impl DataStreamReader {
         Ok(self.schema(schema))
     }
 
+    /// The source's name in the query's checkpoint (`DataStreamReader.name`): ASCII letters, digits and `_`; the last
+    /// one wins. Spark takes it only with `spark.sql.streaming.queryEvolution.enableSourceEvolution`, under which
+    /// this engine cannot run a stream yet.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = s.read_stream().format("rate").name("ticks").load().unwrap_err();
+    /// assert_eq!(e.error_class().name(), "STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    pub fn name(mut self, name: &str) -> Self {
+        self.name = Some(name.to_owned());
+        self
+    }
+
+    /// Spark's refusal of an invalid name, and whether a valid one would count: with source
+    /// evolution on. The caller refuses that; the start refuses the setting for every query,
+    /// so an unnamed stream loads as in Spark.
+    fn check_name(&self) -> Result<bool, KrishivError> {
+        if let Some(name) = &self.name
+            && (name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err(StreamingQueryEvolutionErrorInvalidSourceName {
+                source_name: name.clone(),
+            }
+            .into());
+        }
+        Ok(self.name.is_some() && super::flag(&self.session, super::SOURCE_EVOLUTION))
+    }
+
     /// The stream as a frame, with a file source's folder or a Lance table in the option `path`. A Lance table is
     /// opened here, for its columns, and the call waits for that.
     ///
@@ -116,15 +149,28 @@ impl DataStreamReader {
     ///
     /// # Errors
     /// As Spark at `load`: `DATA_SOURCE_NOT_FOUND`; a file source with no path or no schema; a schema
-    /// for a source that has its own; `socket` without a `host` or `port`. `KRISHIV_UNSUPPORTED_FEATURE` for a source
-    /// that cannot be streamed yet.
+    /// for a source that has its own; `socket` without a `host` or `port`. The option errors of a
+    /// connector's source ([`crate::stream_sources`]). `KRISHIV_UNSUPPORTED_FEATURE` for a source
+    /// that cannot be streamed yet, or whose connector this runtime does not have.
     pub fn load(mut self) -> Result<DataFrame, KrishivError> {
         let name = super::provider(&self.format);
-        if !is_known(&name) {
+        // A connector's name is matched ignoring case, also one Spark does not know.
+        let lower = name.to_ascii_lowercase();
+        let connector = self.session.runtime().stream_sources.get(&lower).cloned();
+        if connector.is_none() && !is_known(&name) {
             return Err(DataSourceNotFound {
                 provider: self.format,
             }
             .into());
+        }
+        if self.check_name()? {
+            return Err(super::unsupported(format!(
+                "a named stream with `{}`",
+                super::SOURCE_EVOLUTION
+            )));
+        }
+        if let Some(name) = self.name {
+            return Err(StreamingQueryEvolutionErrorSourceNamingNotSupported { name }.into());
         }
         let (source, schema) = if let Some(class) = rate_class(&name) {
             if self.schema.is_some() {
@@ -139,6 +185,12 @@ impl DataStreamReader {
             ]);
             (ReadSource::files(name, Vec::new(), self.options), schema)
         } else if name == "socket" {
+            // A connection to any address the caller names, which no path rule covers.
+            if self.session.state.mode.restricted() {
+                return Err(self
+                    .session
+                    .refuse_read_only(krishiv_sql::StatementClass::Session));
+            }
             if self.schema.is_some() {
                 return Err(LegacyErrorTemp2242 {
                     provider: "TextSocketSourceProvider".to_owned(),
@@ -162,6 +214,13 @@ impl DataStreamReader {
             self.options.retain(|k, _| !k.eq_ignore_ascii_case("path"));
             let source =
                 ReadSource::files(name, vec![path], self.options).with_schema(schema.clone());
+            (source, schema)
+        } else if let Some(factory) = connector {
+            let schema = factory.schema(&self.options, self.schema.as_ref())?;
+            let mut source = ReadSource::connector(lower, self.options);
+            if let Some(user) = self.schema {
+                source = source.with_schema(user);
+            }
             (source, schema)
         } else if crate::lance::handles(&name) {
             self.lance()?
@@ -268,6 +327,24 @@ impl DataStreamReader {
         self.option("path", path).load()
     }
 
+    /// The row-level changes of the table `name` as a stream (Spark's `readStream.changes`),
+    /// which cannot be read yet.
+    ///
+    /// ```
+    /// # let s = krishiv_session::Session::new()?;
+    /// let e = s.read_stream().changes("t").unwrap_err();
+    /// assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Always `KRISHIV_UNSUPPORTED_FEATURE`.
+    pub fn changes(self, name: &str) -> Result<DataFrame, KrishivError> {
+        Err(super::unsupported(format!(
+            "reading the changes of `{name}` as a stream (`readStream.changes`)"
+        )))
+    }
+
     /// The changes of a table as a stream (PySpark's `readStream.table`), or a temporary view over
     /// a stream.
     ///
@@ -288,6 +365,13 @@ impl DataStreamReader {
             return Err(super::unsupported(
                 "a user schema with `readStream.table`".to_owned(),
             ));
+        }
+        // Without source evolution Spark takes a name here and ignores it.
+        if self.check_name()? {
+            return Err(super::unsupported(format!(
+                "a named stream with `{}`",
+                super::SOURCE_EVOLUTION
+            )));
         }
         let table = self.session.table(name);
         let df = table.clone();

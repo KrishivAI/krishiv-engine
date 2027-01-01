@@ -50,16 +50,14 @@ fn bad_attribute_names_and_metadata_columns() {
     let metadata = expr(ExprType::UnresolvedAttribute(
         expression::UnresolvedAttribute {
             unparsed_identifier: "_metadata".into(),
-            plan_id: None,
+            plan_id: Some(3),
             is_metadata_column: Some(true),
         },
     ));
-    let e = err(&metadata);
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
+    let metadata = translate_expression(&metadata, &conf()).unwrap();
     assert!(
-        e.message().contains("is_metadata_column"),
-        "{}",
-        e.message()
+        matches!(&metadata.node, ExprNode::Column(c) if c.metadata && c.plan_id == Some(PlanId(3))),
+        "{metadata:?}"
     );
     // A metadata flag of false is the default.
     let plain = expr(ExprType::UnresolvedAttribute(
@@ -289,11 +287,20 @@ fn aliases() {
         "a AS x",
         "empty metadata is none"
     );
-    let e = err(&alias(&["x"], Some("{\"k\":1}")));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    let e = err(&alias(&["x", "y"], None));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("several names"), "{}", e.message());
+    let e = translate_expression(&alias(&["x"], Some("{\"k\":1}")), &conf()).unwrap();
+    assert!(
+        matches!(&e.node, ExprNode::Alias { expr, .. } if matches!(expr.node, ExprNode::WithMetadata { .. })),
+        "{e:?}"
+    );
+    assert_eq!(text(&alias(&["x", "y"], None)), "a AS (x, y)");
+    for metadata in ["{\"k\":1}", ""] {
+        let e = err(&alias(&["x", "y"], Some(metadata)));
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::ConnectInvalidPlanAliasWithMultipleIdentifiersAndMetadata,
+            "Spark takes no metadata with several names"
+        );
+    }
     let e = err(&alias(&[], None));
     assert_eq!(
         e.error_class(),
@@ -530,10 +537,6 @@ fn unsupported_expression_kinds_are_named() {
         ),
         (ExprType::SortOrder(Box::default()), "sort_order"),
         (
-            ExprType::UnresolvedExtractValue(Box::default()),
-            "unresolved_extract_value",
-        ),
-        (
             ExprType::SubqueryExpression(Default::default()),
             "subquery_expression",
         ),
@@ -551,6 +554,32 @@ fn unsupported_expression_kinds_are_named() {
             "{name}: {}",
             e.message()
         );
+    }
+}
+
+#[test]
+fn extract_value_is_the_call_sql_subscripts_lower_to() {
+    let extract = |child: Option<Expression>, extraction: Option<Expression>| {
+        expr(ExprType::UnresolvedExtractValue(Box::new(
+            expression::UnresolvedExtractValue {
+                child: child.map(Box::new),
+                extraction: extraction.map(Box::new),
+            },
+        )))
+    };
+    let key = lit(LiteralType::String("k".into()));
+    let e = extract(Some(attr_with("m", None)), Some(key.clone()));
+    assert_eq!(text(&e), text_of_sql("m['k']"));
+    let ExprNode::Function(f) = &translate_expression(&e, &conf()).unwrap().node else {
+        panic!("not a call")
+    };
+    assert_eq!(f.sql_operator.as_deref(), Some("unresolvedextractvalue"));
+
+    for unset in [
+        extract(None, Some(key)),
+        extract(Some(attr_with("m", None)), None),
+    ] {
+        assert_eq!(err(&unset).sql_state(), Some("56K00"));
     }
 }
 
@@ -952,4 +981,15 @@ fn lag_and_lead_without_an_offset_or_default_get_spark_s_constructors() {
             format!("{name}(id, 2, 7)")
         );
     }
+}
+
+#[test]
+fn product_takes_the_internal_name_of_the_aggregate() {
+    for name in ["product", "Product"] {
+        let e = translate_expression(&func(name, vec![attr("x")]), &conf()).unwrap();
+        assert_eq!(function(&e).name, "__product", "{name}");
+    }
+    // Any other argument count is left to resolve as written.
+    let e = translate_expression(&func("product", vec![attr("x"), attr("y")]), &conf()).unwrap();
+    assert_eq!(function(&e).name, "product");
 }

@@ -217,8 +217,10 @@ fn task() -> StreamTaskContext {
             partition: 0,
         },
         generation: 0,
+        writer: krishiv_stream::WriterId([0; 16]),
         conf: Arc::default(),
         key_groups: 0..1,
+        released: krishiv_stream::ReleasedThrough::default(),
         exec: standalone_task_context().unwrap(),
     }
 }

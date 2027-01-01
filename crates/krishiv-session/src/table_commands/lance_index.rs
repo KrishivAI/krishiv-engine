@@ -50,7 +50,7 @@ impl Session {
         let Some(operation) = index_operation(&a.action) else {
             return Ok(None);
         };
-        let (name, table) = self.altered_table(a, env)?;
+        let (name, table) = self.altered_table(a, env, original)?;
         self.alter_index(a, operation, (&name, &table), original, env)
             .await
             .map(Some)

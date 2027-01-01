@@ -39,7 +39,7 @@ async fn read(
         let mut reader = source.reader(unit).await?;
         let mut rows = Vec::new();
         while let SplitEvent::Data(batch) = reader.next().await? {
-            let values = batch.data().column(0).as_string::<i32>();
+            let values = batch.data().column(0).as_string_view();
             rows.extend((0..values.len()).map(|i| values.value(i).to_owned()));
         }
         assert_eq!(&reader.position(), to);

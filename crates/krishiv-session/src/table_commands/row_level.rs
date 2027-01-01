@@ -88,7 +88,11 @@ pub(crate) const USER_METADATA_CONF: &str = "spark.databricks.delta.commitInfo.u
 /// `insertInto` reaches here with no `userMetadata` option even when the writer set one: it
 /// reads no Delta write option, so its options were dropped before
 /// (`insert_into.option_and_conf_user_metadata` records the conf's value).
-pub(crate) fn with_conf_user_metadata(
+///
+/// `spark.sql.files.maxRecordsPerFile` is added as `maxRecordsPerFile` the same way: delta-spark
+/// writes its files with Spark's `FileFormatWriter`, which falls back to it for every write,
+/// `DELETE`, `UPDATE` and `MERGE` included (delta-spark 4.4.1 run).
+pub(crate) fn with_conf_write_options(
     mut options: std::collections::BTreeMap<String, String>,
     conf: &krishiv_common::config::Config,
 ) -> std::collections::BTreeMap<String, String> {
@@ -99,19 +103,97 @@ pub(crate) fn with_conf_user_metadata(
     {
         options.insert("userMetadata".to_owned(), v);
     }
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("maxRecordsPerFile"))
+        && let Some(v) = crate::conf::get(conf, crate::conf::MAX_RECORDS_PER_FILE_CONF)
+    {
+        options.insert("maxRecordsPerFile".to_owned(), v.trim().to_owned());
+    }
+    options
+}
+
+/// `options` with the session's `spark.sql.iceberg.distribution-mode` as `distribution-mode`
+/// when they name none: the write option wins over the conf, which wins over the table's
+/// `write.distribution-mode`.
+pub(crate) fn with_conf_distribution_mode(
+    mut options: std::collections::BTreeMap<String, String>,
+    conf: &krishiv_common::config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    if !options
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("distribution-mode"))
+        && let Some(v) = crate::conf::get(conf, "spark.sql.iceberg.distribution-mode")
+    {
+        options.insert("distribution-mode".to_owned(), v);
+    }
     options
 }
 
 /// A column of the statement's `SET` list: the column and the value's SQL text (`None`:
 /// `DEFAULT`).
 #[derive(Debug, Clone)]
-pub(crate) struct Assignment {
+pub(crate) struct Assignment<V = String> {
     /// The column's name parts joined by `.` (one part for a top-level column, whose name may
     /// itself hold a `.` when it was quoted).
     pub(crate) column: String,
+    /// The column's name parts: the column, then the fields down to the one assigned.
+    pub(crate) parts: Vec<String>,
+    /// The value is the `DEFAULT` the column declares, not one the statement spells.
+    pub(crate) declared_default: bool,
+    pub(crate) value: Option<V>,
+}
+
+impl<V> Assignment<V> {
     /// The key names a nested field (more than one name part).
-    pub(crate) nested: bool,
-    pub(crate) value: Option<String>,
+    pub(crate) fn nested(&self) -> bool {
+        self.parts.len() > 1
+    }
+}
+
+/// The types of an assigned value and of the column or struct field it is stored in.
+#[derive(Debug, Clone)]
+pub(crate) struct ValueType {
+    /// The table's column.
+    pub(crate) column: String,
+    /// The name of the column or, for a nested target, of the assigned field, as the table spells it.
+    pub(crate) field: String,
+    /// The value's type.
+    pub(crate) from: DataType,
+    /// The target's type.
+    pub(crate) to: DataType,
+}
+
+/// Whether an assigned value of type `from` may be stored in `to`. With `run_time_casts`
+/// ([`RowLevelCapabilities::run_time_store_casts`](krishiv_exec::planner::RowLevelCapabilities))
+/// only a struct whose fields do not pair with the target's is refused here: the cast is by
+/// position, so it would store a value under another field's name.
+pub(crate) fn assignable(run_time_casts: bool, from: &DataType, to: &DataType) -> bool {
+    fn fields_pair(from: &DataType, to: &DataType) -> bool {
+        match (from, to) {
+            (DataType::Struct(from), DataType::Struct(to)) => {
+                from.fields().len() == to.fields().len()
+                    && from.fields().iter().zip(to.fields()).all(|(f, t)| {
+                        f.name().eq_ignore_ascii_case(t.name())
+                            && fields_pair(f.data_type(), t.data_type())
+                    })
+            }
+            (DataType::Array(from), DataType::Array(to)) => {
+                fields_pair(from.element_type(), to.element_type())
+            }
+            (DataType::Map(from), DataType::Map(to)) => {
+                fields_pair(from.key_type(), to.key_type())
+                    && fields_pair(from.value_type(), to.value_type())
+            }
+            _ => true,
+        }
+    }
+    // `can_store` pairs struct fields by position too, so it cannot overrule `fields_pair`.
+    if run_time_casts {
+        fields_pair(from, to)
+    } else {
+        super::can_store(from, to)
+    }
 }
 
 /// The target as a provider: the one row-level table, read whole or restricted to `files`.
@@ -128,6 +210,10 @@ impl TableProvider for Target {
             None => self.table.scan(),
             Some(files) => self.table.scan_files(files),
         }
+    }
+
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
     }
 
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
@@ -170,13 +256,14 @@ impl Session {
         else {
             return Ok(None);
         };
-        let physical = match plain.physical_probe(&probe.analyzed, &probe.env).await {
-            Ok((_, physical)) => physical,
+        match plain.physical_probe(&probe.analyzed, &probe.env).await {
+            Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
             Err(_) => return Ok(None),
-        };
-        let Some(scan) = first_scan(physical.root()) else {
+        }
+        // The logical scan: a physical plan may read one table in parts, which take no writes.
+        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
             return Ok(None);
         };
         let Ok(provider) = probe.env.catalog.provider(&scan) else {
@@ -185,6 +272,7 @@ impl Session {
         let Some(table) = provider.row_level(op) else {
             return Ok(None);
         };
+        note_target_read(&*provider);
         // A table whose commit records the key takes it; any other refuses it here, before any scan or
         // path split (E34).
         let caps = table.capabilities();
@@ -251,15 +339,6 @@ impl Session {
                 }
                 .into());
             }
-            if !columns
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&a.column))
-            {
-                return Err(KrishivUnsupportedFeature {
-                    feature: format!("{} of the nested field {}", op.name(), a.column),
-                }
-                .into());
-            }
         }
         let mut with_row_id = columns.clone();
         with_row_id.push(TableColumn {
@@ -294,10 +373,11 @@ impl Session {
         }
         let hit =
             condition.map_or_else(|| "true".to_owned(), |c| format!("coalesce(({c}), false)"));
-        let value_types = self
+        let (value_types, conflict) = self
             .check_assignments(
                 quoted,
                 alias,
+                condition,
                 &hit,
                 &columns,
                 &with_row_id,
@@ -306,6 +386,18 @@ impl Session {
                 assignments,
             )
             .await?;
+        if let Some(keys) = nested::conflict(assignments) {
+            return Err(table
+                .error(op, &RowLevelProblem::DuplicateAssignment { columns: &keys })
+                .unwrap_or_else(|| {
+                    DuplicateAssignments {
+                        name_list: keys.join(", "),
+                    }
+                    .into()
+                }));
+        }
+        let by_column = nested::by_column(alias, &columns, assignments);
+        let assignments = by_column.as_slice();
 
         // A `DELETE` the table can commit from metadata alone removes whole files without reading
         // a row (Spark's `OptimizeMetadataOnlyDeleteFromTable`, before the rewrite is planned).
@@ -333,6 +425,8 @@ impl Session {
                     assignments,
                     parser,
                     &key_options,
+                    conflict,
+                    &scan.source,
                 )
                 .await;
         }
@@ -415,6 +509,7 @@ impl Session {
                     quoted,
                     alias,
                     condition,
+                    conflict,
                     rewrite,
                     touched,
                     affected,
@@ -464,6 +559,7 @@ impl Session {
             quoted,
             alias,
             condition,
+            conflict,
             rewrite,
             touched,
             affected,
@@ -491,6 +587,7 @@ impl Session {
             quoted,
             alias,
             condition,
+            conflict,
             rewrite,
             touched,
             affected,
@@ -506,8 +603,9 @@ impl Session {
             key_options,
         } = run;
         let analysis = rewrite.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level rewrite that reads no table".to_owned()))?;
         // The rewrite's own read is the hidden provider: a scan of the target in it is a subquery's
         // (or a view's) read of the table. A Delta target is compared by its resolved root, so
@@ -524,11 +622,6 @@ impl Session {
         #[cfg(not(feature = "delta"))]
         let rereads_target = crate::catalog::reads_source(analysis.analyzed.plan.root(), source);
         let read_filter = read_filter(condition, rereads_target, parser)?;
-        #[cfg(test)]
-        tests::READ_FILTERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((quoted.to_string(), read_filter.is_some()));
         let mut request = RowLevelWrite::new(
             op,
             quoted,
@@ -539,6 +632,16 @@ impl Session {
         // Every scan of the target reads at most what the condition selects (a re-read of it
         // widened the filter to the whole table above); the files are not listed yet.
         .with_read(Some(ReadContext::new(read_filter, ReadFiles::Unknown)));
+        request = conflict.on(request, rereads_target);
+        #[cfg(test)]
+        tests::READ_FILTERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                quoted.to_string(),
+                request.read_filter.is_some(),
+                request.conflict_filter.is_some(),
+            ));
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -563,7 +666,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let written = async {
@@ -653,7 +756,7 @@ impl Session {
             .options
             .extend(key_options.iter().map(|(k, v)| (k.clone(), v.clone())));
         request.options =
-            with_conf_user_metadata(std::mem::take(&mut request.options), &analysis.env.config);
+            with_conf_write_options(std::mem::take(&mut request.options), &analysis.env.config);
         let plan =
             physical.map(|p| p.into_table_write(target, TableWriteRequest::RowLevel(request)));
         let mut stream = self.run(&plan, &analysis.env).await?;
@@ -665,8 +768,15 @@ impl Session {
     }
 }
 
+/// Notes the version of the target a row-level statement reads, for the statement's query events.
+pub(super) fn note_target_read(target: &dyn TableProvider) {
+    if let Some(statement) = crate::session::command_uses() {
+        statement.note_target_read(target.identity());
+    }
+}
+
 /// The first table scan of the logical plan `plan`, depth first.
-fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
+pub(super) fn logical_scan(plan: &krishiv_plan::LogicalPlan) -> Option<krishiv_plan::Scan> {
     if let krishiv_plan::PlanNode::Scan(s) = &plan.node {
         return Some(s.clone());
     }
@@ -703,12 +813,88 @@ fn target_filter(plan: &krishiv_plan::LogicalPlan) -> Option<Arc<krishiv_plan::E
     }
 }
 
+/// A row-level statement's condition as its table's conflict check takes it
+/// ([`RowLevelWrite::conflict_filter`]); the default is a statement that may read any row.
+#[derive(Default)]
+pub(super) struct ConflictFilter {
+    filter: Option<Arc<krishiv_plan::Expr>>,
+    /// The target's columns, matched by id, under the table's own names.
+    columns: Vec<krishiv_plan::BoundColumn>,
+}
+
+impl ConflictFilter {
+    /// The last expression of the analysed projection `plan`, over the target's `columns` as the
+    /// first scan below it reads them. The conjuncts that hold a subquery are left out (it reads
+    /// another table, and a plan carries no subquery expression): the filter still keeps every
+    /// row the condition holds for.
+    pub(super) fn of(plan: &krishiv_plan::LogicalPlan, columns: &[TableColumn]) -> Self {
+        let krishiv_plan::PlanNode::Project { exprs, .. } = &plan.node else {
+            return Self::default();
+        };
+        let Some(scan) = logical_scan(plan) else {
+            return Self::default();
+        };
+        let Some(filter) = exprs.last().and_then(|e| without_subqueries(unaliased(e))) else {
+            return Self::default();
+        };
+        Self {
+            filter: Some(filter),
+            columns: scan
+                .output
+                .into_iter()
+                .filter(|o| columns.iter().any(|c| c.name == o.name))
+                .collect(),
+        }
+    }
+
+    /// `request` with this filter, or with none when the statement reads its target again
+    /// (`read_filter`) or may read any row of it.
+    pub(super) fn on(self, request: RowLevelWrite, reads_all: bool) -> RowLevelWrite {
+        request.with_conflict_filter(self.filter.filter(|_| !reads_all), self.columns)
+    }
+}
+
+/// `e` without the names given to it.
+fn unaliased(e: &Arc<krishiv_plan::Expr>) -> &Arc<krishiv_plan::Expr> {
+    match &e.node {
+        krishiv_plan::ExprNode::Resolved(krishiv_plan::ResolvedExpr::Alias { expr, .. }) => {
+            unaliased(expr)
+        }
+        _ => e,
+    }
+}
+
+/// The resolved condition `e` without its conjuncts that hold a subquery; `None`: all of them do.
+fn without_subqueries(e: &Arc<krishiv_plan::Expr>) -> Option<Arc<krishiv_plan::Expr>> {
+    use krishiv_plan::{Builtin, ExprNode, FunctionId, ResolvedExpr};
+    if !has_subquery(e) {
+        return Some(Arc::clone(e));
+    }
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &e.node else {
+        return None;
+    };
+    if f.id != FunctionId::Builtin(Builtin::And) {
+        return None;
+    }
+    let mut kept: Vec<_> = f.args.iter().filter_map(without_subqueries).collect();
+    if kept.len() < 2 {
+        return kept.pop();
+    }
+    let mut and = f.clone();
+    and.args = kept;
+    Some(Arc::new(krishiv_plan::Expr::new(ExprNode::Resolved(
+        ResolvedExpr::Function(and),
+    ))))
+}
+
 /// The rewrite of a `DELETE` or `UPDATE` and what its request and result need.
 struct RowLevelRun<'a> {
     op: RowLevelOperation,
     quoted: &'a str,
     alias: &'a str,
     condition: Option<&'a str>,
+    /// The condition as the conflict check takes it.
+    conflict: ConflictFilter,
     rewrite: DataFrame,
     touched: Vec<Vec<u8>>,
     affected: u64,
@@ -716,7 +902,7 @@ struct RowLevelRun<'a> {
     merge_on_read: bool,
     table: &'a Arc<dyn RowLevelTable>,
     columns: &'a [TableColumn],
-    value_types: &'a [(String, DataType)],
+    value_types: &'a [ValueType],
     /// The statement's target as its scan reads it (a re-read of it widens the read set).
     source: &'a krishiv_plan::ReadSource,
     /// A Delta target's resolved root, which a re-read is compared by.
@@ -731,8 +917,8 @@ impl Session {
     /// hits as `(_krishiv_row_file, _krishiv_row_index)` (`UPDATE`: after the new row, whose
     /// columns are the table's), into the table's rewriter, which records the deletes and writes
     /// the new rows in one commit. No file is read twice and none is rewritten. The result is the
-    /// table's [`output`](RowLevelTable::output); the hit count is not known before the commit
-    /// (Spark's Iceberg tables return no rows), so it is `0` for a table that wants one.
+    /// table's [`output`](RowLevelTable::output); a table that reports counts gets the hit rows counted by
+    /// a query over the same snapshot (Spark's Iceberg tables return no rows, and pay nothing).
     #[expect(clippy::too_many_arguments, reason = "the statement's parts")]
     async fn run_merge_on_read(
         &self,
@@ -746,6 +932,8 @@ impl Session {
         assignments: &[Assignment],
         parser: &krishiv_sql::ParserOptions,
         key_options: &std::collections::BTreeMap<String, String>,
+        conflict: ConflictFilter,
+        source: &krishiv_plan::ReadSource,
     ) -> Result<Option<DataFrame>, KrishivError> {
         let (whole, whole_entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
@@ -775,18 +963,38 @@ impl Session {
         }
         select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
         select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
+        // The hit count only matters to a table whose `output` reports counts (Iceberg's returns
+        // no rows, as Spark's does), so only that table pays for the extra read; it reads the same
+        // pinned snapshot as the write.
+        let affected = if table.output(&RowLevelCounts::affected(0)).is_some() {
+            let counted = self
+                .hidden_frame(&whole, Arc::clone(&whole_entry), with_row_id)
+                .alias(alias)
+                .filter(crate::functions::expr_with(hit, parser)?)
+                .agg([crate::functions::expr("count(*)")?]);
+            let batches = counted.collect().await?;
+            hit_count(&batches)?
+        } else {
+            0
+        };
         let frame = self
             .hidden_frame(&whole, whole_entry, with_row_id)
             .alias(alias)
             .filter(crate::functions::expr_with(hit, parser)?)
             .select(select);
         let analysis = frame.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
-        let target = first_scan(physical.root())
+        let target = logical_scan(analysis.analyzed.plan.root())
             .ok_or_else(|| internal("a row-level change that reads no table".to_owned()))?;
         let mut request =
             RowLevelWrite::new(op, quoted, Arc::clone(physical.schema()), Vec::new(), None)
                 .with_read(Some(ReadContext::new(None, ReadFiles::Unknown)));
+        // The query's own read is the hidden provider: a scan of the target in it is a subquery's.
+        request = conflict.on(
+            request,
+            crate::catalog::reads_source(analysis.analyzed.plan.root(), source),
+        );
         request.write_id = Some(crate::session::job_uuid());
         request
             .options
@@ -799,7 +1007,7 @@ impl Session {
         }
         drop(stream);
         self.refresh_files();
-        match table.output(&RowLevelCounts::affected(0)) {
+        match table.output(&RowLevelCounts::affected(affected)) {
             Some(batch) => self
                 .script_result(batch.schema(), vec![batch])
                 .await
@@ -811,9 +1019,13 @@ impl Session {
 
 impl Session {
     /// The checks of the statement's condition and new values before anything runs: the
-    /// condition is deterministic (the find and the rewrite each evaluate it), and each new
-    /// value's type may be stored in its column (Spark's ANSI store assignment, as an `INSERT`
-    /// checks it: `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`).
+    /// condition is deterministic (the find and the rewrite each evaluate it), every assigned
+    /// name resolves, and each new value's type may be stored in its column or field (Spark's
+    /// ANSI store assignment, as an `INSERT` checks it:
+    /// `INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST`; a table with
+    /// `RowLevelCapabilities::run_time_store_casts` leaves this to the cast, see
+    /// [`assignable`]). Returns the assigned columns or fields with their new values' types,
+    /// and the condition as the table's conflict check takes it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the statement's parts, each read once"
@@ -822,13 +1034,14 @@ impl Session {
         &self,
         quoted: &str,
         alias: &str,
+        condition: Option<&str>,
         hit: &str,
         columns: &[TableColumn],
         with_row_id: &[TableColumn],
         table: &Arc<dyn RowLevelTable>,
         op: RowLevelOperation,
         assignments: &[Assignment],
-    ) -> Result<Vec<(String, DataType)>, KrishivError> {
+    ) -> Result<(Vec<ValueType>, ConflictFilter), KrishivError> {
         let (name, entry) = self.state.catalog.put_hidden_provider(
             with_row_id.to_vec(),
             Arc::new(Target {
@@ -841,16 +1054,27 @@ impl Session {
             .iter()
             .map(|a| a.value.clone().unwrap_or_else(|| "NULL".to_owned()))
             .collect();
+        // A name the table lacks is the analyzer's error.
+        texts.extend(
+            assignments
+                .iter()
+                .filter(|a| nested::target_type(columns, &a.parts).is_none())
+                .map(|a| nested::reference(alias, &a.parts)),
+        );
         texts.push(hit.to_owned());
+        // The condition itself too: the conflict check's filter, resolved against the target.
+        texts.extend(condition.map(|c| format!("({c})")));
         let probe = self
             .hidden_frame(&name, entry, with_row_id)
             .alias(alias)
             .select_expr(&texts)?;
         let analysis = probe.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let deterministic = match &analysis.analyzed.plan.root().node {
             krishiv_plan::PlanNode::Project { exprs, .. } => exprs
-                .last()
-                .is_none_or(|e| krishiv_plan::is_deterministic(e)),
+                .iter()
+                .skip(assignments.len())
+                .all(|e| krishiv_plan::is_deterministic(e)),
             _ => true,
         };
         if !deterministic {
@@ -861,27 +1085,47 @@ impl Session {
         }
         let mut value_types = Vec::with_capacity(assignments.len());
         for (a, out) in assignments.iter().zip(&analysis.analyzed.output) {
-            let Some(column) = columns
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case(&a.column))
-            else {
+            let Some(column) = columns.iter().find(|c| {
+                a.parts
+                    .first()
+                    .is_some_and(|p| c.name.eq_ignore_ascii_case(p))
+            }) else {
                 continue;
             };
-            value_types.push((column.name.clone(), out.data_type.clone()));
-            if !super::can_store(&out.data_type, &column.data_type) {
+            let Some((field, target)) = nested::target(columns, &a.parts) else {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!("{} of the nested field {}", op.name(), a.column),
+                }
+                .into());
+            };
+            value_types.push(ValueType {
+                column: column.name.clone(),
+                field: field.to_owned(),
+                from: out.data_type.clone(),
+                to: target.clone(),
+            });
+            let run_time_casts = table.capabilities().run_time_store_casts;
+            if !assignable(run_time_casts, &out.data_type, target) {
                 return Err(IncompatibleDataForTableCannotSafelyCast {
                     table_name: quoted.to_owned(),
-                    col_name: ident(&column.name),
+                    col_name: a
+                        .parts
+                        .iter()
+                        .map(|p| ident(p))
+                        .collect::<Vec<_>>()
+                        .join("."),
                     src_type: format!("\"{}\"", out.data_type.catalog_string().to_uppercase()),
-                    target_type: format!(
-                        "\"{}\"",
-                        column.data_type.catalog_string().to_uppercase()
-                    ),
+                    target_type: format!("\"{}\"", target.catalog_string().to_uppercase()),
                 }
                 .into());
             }
         }
-        Ok(value_types)
+        let conflict = if condition.is_some() {
+            ConflictFilter::of(analysis.analyzed.plan.root(), columns)
+        } else {
+            ConflictFilter::default()
+        };
+        Ok((value_types, conflict))
     }
 
     /// A frame reading the hidden table `name` (`columns`), which owns `entry`: a resolved
@@ -999,13 +1243,13 @@ fn has_subquery(e: &krishiv_plan::Expr) -> bool {
 
 /// An error raised while a row-level rewrite writes its rows, as the table raises it
 /// ([`RowLevelProblem::WriteFailed`]; delta-spark wraps it in `TASK_WRITE_FAILED`), else as it
-/// came. `value_types` are the assigned columns and their new values' types.
+/// came. `value_types` are the assigned columns or fields and their new values' types.
 pub(super) fn write_failed(
     table: &Arc<dyn RowLevelTable>,
     op: RowLevelOperation,
     e: KrishivError,
     columns: &[TableColumn],
-    value_types: &[(String, DataType)],
+    value_types: &[ValueType],
 ) -> KrishivError {
     let overflow = store_assignment_overflow(&e, columns, value_types);
     table
@@ -1029,7 +1273,7 @@ pub(super) fn write_failed(
 fn store_assignment_overflow<'a>(
     e: &KrishivError,
     columns: &'a [TableColumn],
-    value_types: &'a [(String, DataType)],
+    value_types: &'a [ValueType],
 ) -> Option<(&'a str, &'a DataType, &'a DataType)> {
     if !matches!(e.sql_state(), Some("22003" | "22012")) {
         return None;
@@ -1041,10 +1285,8 @@ fn store_assignment_overflow<'a>(
     columns.iter().find_map(|c| {
         value_types
             .iter()
-            .find(|(name, value)| {
-                name.eq_ignore_ascii_case(&c.name) && can_overflow(value, &c.data_type)
-            })
-            .map(|(_, value)| (c.name.as_str(), value, &c.data_type))
+            .find(|v| v.column.eq_ignore_ascii_case(&c.name) && can_overflow(&v.from, &v.to))
+            .map(|v| (v.field.as_str(), &v.from, &v.to))
     })
 }
 
@@ -1067,6 +1309,21 @@ fn contains_integral_or_decimal(t: &DataType) -> bool {
             .any(|f| contains_integral_or_decimal(f.data_type())),
         _ => false,
     }
+}
+
+/// The one `count(*)` row of the hit-count query.
+fn hit_count(batches: &[RecordBatch]) -> Result<u64, KrishivError> {
+    let mut hits = 0_u64;
+    for b in batches {
+        let count = b
+            .column(0)
+            .as_primitive_opt::<arrow_array::types::Int64Type>()
+            .ok_or_else(|| internal("a row-level hit count that is not a long".to_owned()))?;
+        for i in 0..b.num_rows() {
+            hits = hits.saturating_add(u64::try_from(count.value(i)).unwrap_or(0));
+        }
+    }
+    Ok(hits)
 }
 
 /// The touched files (each once) and the total hit count of the find query's rows.
@@ -1115,8 +1372,10 @@ fn the_delta_connector_reads_the_same_option_keys() {
     assert_eq!("userMetadata", d::USER_METADATA_OPTION);
 }
 
+mod nested;
 pub(crate) mod rewrite_files;
-mod rewrite_scan;
+pub(super) mod rewrite_scan;
+mod table_stats;
 
 #[cfg(test)]
 pub(crate) mod tests;

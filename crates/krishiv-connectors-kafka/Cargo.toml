@@ -1,12 +1,44 @@
 [package]
 name = "krishiv-connectors-kafka"
 description = "Kafka connector"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[features]
+# `KafkaSourceFactory`: `readStream.format("kafka")` on the session's stream source registry (design 0.4-S9).
+session = ["dep:krishiv-session"]
+
+[dependencies]
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-schema.workspace = true
+futures = { workspace = true, features = ["alloc"] }
+krafka.workspace = true
+krishiv-common = { path = "../krishiv-common", version = "=0.3.0" }
+krishiv-exec = { path = "../krishiv-exec", version = "=0.3.0" }
+krishiv-functions = { path = "../krishiv-functions", version = "=0.3.0" }
+krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["streaming"], optional = true }
+krishiv-stream = { path = "../krishiv-stream", version = "=0.3.0" }
+krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
+krafka = { workspace = true, features = ["test-broker"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+
+[[test]]
+name = "session"
+required-features = ["session"]
 
 [lints]
 workspace = true

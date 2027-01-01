@@ -242,8 +242,13 @@ impl UnityDeclared {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return call(catalog);
         };
+        // A statement that is cancelled is not ended while this call runs.
+        let kept = krishiv_exec::kept();
         handle
-            .spawn_blocking(move || call(catalog))
+            .spawn_blocking(move || {
+                let _kept = kept;
+                call(catalog)
+            })
             .await
             .map_err(|_| -> KrishivError {
                 // The panic text stays out of the user's error.
@@ -262,7 +267,7 @@ fn folded(part: &str, case_sensitive: bool) -> String {
     if case_sensitive {
         part.to_owned()
     } else {
-        part.to_lowercase()
+        krishiv_types::fold_name(part)
     }
 }
 

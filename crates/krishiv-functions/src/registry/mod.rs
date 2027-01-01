@@ -42,6 +42,7 @@ mod map;
 mod math;
 mod misc;
 mod number;
+mod order;
 mod predicate;
 mod protobuf;
 mod r#struct;
@@ -64,11 +65,13 @@ pub use defs::legacy_day_count;
 pub use defs::{approx_percentile_result, exact_percentile_result};
 pub use describe::spark_function_description;
 pub use groups::{FunctionGroup, spark_function_groups};
-pub(crate) use json::parse_json_schema_in;
+pub(crate) use json::{json_schema, parse_json_schema_in};
+pub use order::{OrderRule, equal_is_identical};
 pub use time_window::is_window_column_name;
 pub use variant::variant_castable;
 
 use crate::signature::{Arity, FunctionKind, Inputs, ResultType, SparkProfile};
+use krishiv_types::DataType;
 
 /// How a function is executed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -133,6 +136,8 @@ pub enum Aggregate {
     Skewness,
     /// `kurtosis`.
     Kurtosis,
+    /// The DataFrame `product` (registered as `__product`: SQL has no such function).
+    Product,
     /// `corr`.
     Corr,
     /// `covar_samp`.
@@ -299,6 +304,11 @@ pub struct FunctionDef {
     /// Whether it is declared leakproof (`registry/leakproof.rs`): a security barrier may run a
     /// call of it on rows its policy rejects, when the call cannot raise for its arguments.
     pub leakproof: bool,
+    /// When a call gives the same rows for every order of its input rows (`registry/order.rs`):
+    /// whether a lost task that evaluates it may be run again on its own.
+    pub order: OrderRule,
+    /// Whether a call has an effect outside the query, so that running a task twice does it twice.
+    pub side_effects: bool,
 }
 
 impl fmt::Debug for FunctionDef {
@@ -313,6 +323,8 @@ impl fmt::Debug for FunctionDef {
             .field("inputs", &self.inputs)
             .field("execution", &self.execution)
             .field("leakproof", &self.leakproof)
+            .field("order", &self.order)
+            .field("side_effects", &self.side_effects)
             .finish_non_exhaustive()
     }
 }
@@ -373,6 +385,9 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         // `window_time(w)`: the catalog row is an aggregate (Spark's `Unevaluable` expression), so the analyzer
         // renames the calls to this scalar.
         "__window_time" => "__window_time",
+        // `F.product` (`aggregate/Product.scala`, v4.2.0): Spark registers no SQL name for it, so SQL `product(x)`
+        // stays `UNRESOLVED_ROUTINE`; Spark Connect renames the DataFrame call to this one.
+        "__product" => "__product",
         // `try_to_timestamp` under `spark.sql.timestampType = TIMESTAMP_NTZ`; the analyzer builds it.
         "__try_to_timestamp_ntz" => "__try_to_timestamp_ntz",
         // The time column of `session_window(ts, gap)`, cast as Spark's `SessionWindow` casts it.
@@ -399,6 +414,8 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__like_fold_pattern" => "__like_fold_pattern",
         "__replace_lcase" => "__replace_lcase",
         "__translate_lcase" => "__translate_lcase",
+        "__replace_icu" => "__replace_icu",
+        "__translate_icu" => "__translate_icu",
         "__split_part_lcase" => "__split_part_lcase",
         "__substring_index_lcase" => "__substring_index_lcase",
         // The run-time `INDETERMINATE_COLLATION` of a call whose operands have no one collation (`str_to_map`, `split_part`).
@@ -409,9 +426,9 @@ fn grammar_row(name: &str) -> Option<SparkFunction> {
         "__json_table_exists" => "__json_table_exists",
         _ => return None,
     };
-    let arity = if name == "__time_windows" {
+    let arity = if matches!(name, "__time_windows" | "__replace_icu" | "__translate_icu") {
         Arity::new([false, false, false, false, true, false, false], "4")
-    } else if name == "__window_time" || name == "__session_time" {
+    } else if matches!(name, "__window_time" | "__session_time" | "__product") {
         Arity::new([false, true, false, false, false, false, false], "1")
     } else if name == "__try_to_timestamp_ntz" {
         Arity::new([false, true, true, false, false, false, false], "[1, 2]")
@@ -481,6 +498,9 @@ impl Registry {
                     result: Arc::new(spec.result),
                     execution: spec.execution,
                     leakproof: leakproof::declared(spec.name),
+                    // No decision: order-sensitive (a test fails on such a name).
+                    order: order::decision(spec.name).unwrap_or(OrderRule::Never),
+                    side_effects: order::side_effects(spec.name),
                 },
             );
         }
@@ -512,6 +532,23 @@ impl Registry {
     #[must_use]
     pub fn leakproof(&self, name: &str) -> bool {
         self.defs.get(name).is_some_and(|d| d.leakproof)
+    }
+
+    /// Whether a call of the implemented function `name` (lower case) with arguments of the types
+    /// `args` (after the implicit casts) gives the same rows, bit for bit, for every order of its
+    /// input rows and every cut into batches and partial results. `false` for an unknown name.
+    #[must_use]
+    pub fn order_insensitive(&self, name: &str, args: &[DataType], ansi: bool) -> bool {
+        self.defs
+            .get(name)
+            .is_some_and(|d| d.order.holds(args, ansi))
+    }
+
+    /// Whether a call of the function `name` (lower case) has an effect outside the query. `true`
+    /// for an unknown name.
+    #[must_use]
+    pub fn side_effects(&self, name: &str) -> bool {
+        self.defs.get(name).is_none_or(|d| d.side_effects)
     }
 
     /// Every implemented function, sorted by name.

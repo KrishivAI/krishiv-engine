@@ -45,6 +45,10 @@ fn enum_aliases_list_their_options_in_spark_order() {
             "bzip2, deflate, uncompressed, xz, snappy, zstandard",
         ),
         (
+            "spark.sql.orc.compression.codec",
+            "brotli, uncompressed, lz4, lzo, snappy, zlib, none, zstd",
+        ),
+        (
             "spark.sql.avro.datetimeRebaseModeInRead",
             "EXCEPTION, LEGACY, CORRECTED",
         ),
@@ -53,6 +57,11 @@ fn enum_aliases_list_their_options_in_spark_order() {
             "STATIC, DYNAMIC",
         ),
         ("spark.sql.storeAssignmentPolicy", "ANSI, LEGACY, STRICT"),
+        // Spark 4.2.0, run 2026-12-23.
+        (
+            "spark.connect.session.planCompression.defaultAlgorithm",
+            "NONE, ZSTD",
+        ),
         (
             "spark.sql.legacy.ctePrecedencePolicy",
             "EXCEPTION, LEGACY, CORRECTED",

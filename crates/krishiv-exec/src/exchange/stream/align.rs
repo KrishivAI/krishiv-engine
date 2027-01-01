@@ -15,15 +15,23 @@
 //!   merge across a barrier.
 //! - **`EpochStart` dedup**: the first `EpochStart` of an epoch is queued, the same epoch's others
 //!   are dropped. `Data` and `Watermark` of an input before its `EpochStart` (or after its barrier,
-//!   before the next `EpochStart`) are refused.
+//!   before the next `EpochStart`) are refused, and so are an input's `EpochStart` while its epoch
+//!   is open, one that is not above the last aligned barrier's epoch or not the epoch another
+//!   input started since, and a barrier of an input whose epoch is not open or of another epoch
+//!   than the one started (S0 §1.2 rule 5).
 //! - **Watermark merge** (R5): the value is `max(previous, min over the counted inputs)`, counted =
 //!   neither `Idle` nor ended; with none counted `max(previous, max over the inputs' last
 //!   values)`. The frame is `Idle` when no input is counted, `Paused` when a counted one is, else
-//!   `Active`. `i64::MIN` is "no value yet". A frame is queued only when value or state changed.
+//!   `Active`. `i64::MIN` is "no value yet". A frame is queued only when value or state changed,
+//!   and only inside an epoch: a change between a barrier and the next `EpochStart` (an input's
+//!   `End` there) is held and queued right after that `EpochStart`.
+//! - **Epoch gaps**: the epoch after `Barrier(e)` is usually e+1, but a replay planned past a
+//!   damaged checkpoint skips the epochs of another branch, so any later epoch may start. Every
+//!   input must start the same one; the source checks it against the coordinator's plan.
 //! - **`End`**: one `End` once every input ended.
 //!
-//! A protocol violation (barrier epochs that differ across inputs or skip an epoch, barrier kinds
-//! that differ across inputs, a watermark that falls, a frame after `End` or while blocked) is
+//! A protocol violation (epochs that differ across inputs or do not rise, barrier kinds that
+//! differ across inputs, a watermark that falls, a frame after `End` or while blocked) is
 //! `INTERNAL_ERROR`.
 
 use std::collections::VecDeque;
@@ -72,6 +80,10 @@ pub struct EpochAligner {
     started: Option<EpochId>,
     forwarded_wm: i64,
     emitted_wm: Option<(i64, InputState)>,
+    /// The merged output is inside an epoch: its `EpochStart` was queued and its barrier not yet.
+    out_open: bool,
+    /// A watermark change waits for the next `EpochStart` (see the module docs).
+    held_wm: bool,
     finished: bool,
 }
 
@@ -101,6 +113,8 @@ impl EpochAligner {
             started: None,
             forwarded_wm: i64::MIN,
             emitted_wm: None,
+            out_open: false,
+            held_wm: false,
             finished: false,
         })
     }
@@ -184,10 +198,40 @@ impl EpochAligner {
         match frame {
             StreamFrame::Data(batch) => self.out.push_back((input, StreamFrame::Data(batch))),
             StreamFrame::EpochStart(ctx) => {
+                if view.open {
+                    return Err(internal(format!(
+                        "{what}: EpochStart {} of input {input} inside its open epoch",
+                        ctx.epoch.0
+                    )));
+                }
+                if let Some(last) = self.last_barrier
+                    && ctx.epoch <= last
+                {
+                    return Err(internal(format!(
+                        "{what}: EpochStart {} of input {input} after epoch {}",
+                        ctx.epoch.0, last.0
+                    )));
+                }
+                // The epoch another input started since the last aligned barrier.
+                let open = self
+                    .started
+                    .filter(|e| self.last_barrier.is_none_or(|last| *e > last));
+                if let Some(open) = open
+                    && open != ctx.epoch
+                {
+                    return Err(internal(format!(
+                        "{what}: EpochStart {} of input {input} where epoch {} starts",
+                        ctx.epoch.0, open.0
+                    )));
+                }
                 self.inputs[input].open = true;
                 if self.started.is_none_or(|e| ctx.epoch > e) {
                     self.started = Some(ctx.epoch);
                     self.out.push_back((input, StreamFrame::EpochStart(ctx)));
+                    self.out_open = true;
+                    if std::mem::take(&mut self.held_wm) {
+                        self.merge_watermark(input);
+                    }
                 }
             }
             StreamFrame::Watermark(w) => {
@@ -202,6 +246,12 @@ impl EpochAligner {
                 self.merge_watermark(input);
             }
             StreamFrame::Barrier(b) => {
+                if !view.open || self.started != Some(b.epoch) {
+                    return Err(internal(format!(
+                        "{what}: barrier {} of input {input} outside its epoch",
+                        b.epoch.0
+                    )));
+                }
                 self.check_barrier(input, b)?;
                 self.inputs[input].aligned = true;
                 self.inputs[input].open = false;
@@ -225,7 +275,7 @@ impl EpochAligner {
     }
 
     /// Checks `b` against the barrier being aligned (same epoch, same kind) or, when none is,
-    /// against the last aligned one (the next epoch), and makes it the one being aligned.
+    /// against the last aligned one (a later epoch), and makes it the one being aligned.
     fn check_barrier(&mut self, input: usize, b: BarrierFrame) -> Result<()> {
         let what = self.what;
         if let Some(p) = &self.pending {
@@ -244,7 +294,7 @@ impl EpochAligner {
             return Ok(());
         }
         if let Some(last) = self.last_barrier
-            && last.0.checked_add(1) != Some(b.epoch.0)
+            && b.epoch <= last
         {
             return Err(internal(format!(
                 "{what}: barrier {} after {}",
@@ -263,6 +313,7 @@ impl EpochAligner {
             self.pending = None;
             self.last_barrier = Some(b.epoch);
             self.release_pending = true;
+            self.out_open = false;
             self.out.push_back((input, StreamFrame::Barrier(b)));
         }
     }
@@ -287,6 +338,10 @@ impl EpochAligner {
         };
         self.forwarded_wm = self.forwarded_wm.max(value);
         let now = (self.forwarded_wm, state);
+        if !self.out_open {
+            self.held_wm = self.emitted_wm != Some(now);
+            return;
+        }
         if self.emitted_wm != Some(now) {
             self.emitted_wm = Some(now);
             self.out.push_back((

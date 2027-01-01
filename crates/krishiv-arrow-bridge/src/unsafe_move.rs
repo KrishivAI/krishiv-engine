@@ -51,7 +51,14 @@ macro_rules! unsafe_move {
             /// result owns the export, which is released on an error too.
             /// Buffers are not copied, unless one is not aligned for its type.
             pub(crate) fn array(column: &dyn Array) -> Result<ArrayRef> {
-                let (mut exported, c_schema) = to_ffi(&column.to_data())
+                // An empty array may keep an offset into a values buffer it
+                // exports as empty, so a new empty one is moved instead.
+                let data = if column.is_empty() {
+                    $from::new_empty_array(column.data_type()).to_data()
+                } else {
+                    column.to_data()
+                };
+                let (mut exported, c_schema) = to_ffi(&data)
                     .map_err(|e| arrow_error($label, "export batch", e))?;
                 let c_schema = schema(c_schema);
                 let ptr = (&raw mut exported).cast::<ToArray>();

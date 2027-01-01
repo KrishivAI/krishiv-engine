@@ -18,6 +18,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -96,13 +97,15 @@ struct Inner {
     plan: OnceLock<String>,
     /// Whether the source and the sink were opened: an error before that is the start's own.
     started: AtomicBool,
+    /// See [`registry::Launch::session_gone`].
+    session_gone: AtomicBool,
     /// The query's row of `system.streams`.
     row: Mutex<StreamInfo>,
 }
 
 thread_local! {
     /// The runs this thread is working for: a query's own thread, or an executor thread inside
-    /// one of its `foreach_batch` calls. Waiting for such a query here would never end.
+    /// one of its `foreach` or `foreach_batch` calls. Waiting for such a query here would never end.
     static WORKING_FOR: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -119,6 +122,41 @@ impl WorkingFor {
 impl Drop for WorkingFor {
     fn drop(&mut self) {
         WORKING_FOR.with(|w| w.borrow_mut().pop());
+    }
+}
+
+/// The streaming runs the calling thread works for. A server that runs a query's own code on
+/// another thread (a `foreachBatch` function's calls back into its session) captures this on the
+/// query's thread and enters it there, so that waiting for the query is still refused.
+#[derive(Clone, Debug, Default)]
+pub struct OwnThread(Vec<String>);
+
+impl OwnThread {
+    /// The runs of the calling thread.
+    #[must_use]
+    pub fn current() -> Self {
+        Self(WORKING_FOR.with(|w| w.borrow().clone()))
+    }
+
+    /// Marks the calling thread as working for these runs until the guard is dropped.
+    #[must_use]
+    pub fn enter(&self) -> OwnThreadGuard {
+        OwnThreadGuard {
+            _runs: self.0.iter().map(|run| WorkingFor::enter(run)).collect(),
+            _this_thread: PhantomData,
+        }
+    }
+}
+
+/// The mark of [`OwnThread::enter`]; it stays on its thread.
+pub struct OwnThreadGuard {
+    _runs: Vec<WorkingFor>,
+    _this_thread: PhantomData<*const ()>,
+}
+
+impl std::fmt::Debug for OwnThreadGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnThreadGuard")
     }
 }
 
@@ -239,7 +277,7 @@ impl Inner {
         StreamFailed {
             id: self.id.clone(),
             run_id: self.run_id.clone(),
-            message: e.message().to_owned(),
+            message: cause_text(e),
         }
         .into()
     }
@@ -252,7 +290,8 @@ impl Inner {
             .unwrap_or(100);
         let mut ring = lock(&self.progress);
         ring.push_back(progress);
-        while ring.len() > keep {
+        // Spark drops the oldest while the count is at the limit, so it keeps one fewer.
+        while !ring.is_empty() && ring.len() >= keep {
             ring.pop_front();
         }
     }
@@ -287,6 +326,80 @@ pub struct StreamingQueryProgress {
     pub batch_id: u64,
     /// How long the epoch took; zero for a check that found nothing.
     pub batch_duration_ms: i64,
+    /// When the check before this one started, if there was one.
+    pub previous_timestamp_ms: Option<i64>,
+    /// What each source was asked for and gave.
+    pub sources: Vec<SourceProgress>,
+    /// What the sink was given.
+    pub sink: SinkProgress,
+}
+
+/// `e` as `STREAM_FAILED` quotes it: an error of a Spark class in full (`[CLASS] text SQLSTATE: x`),
+/// one of a Krishiv-only class as its text alone, since Spark's is a Java exception without a class.
+fn cause_text(e: &KrishivError) -> String {
+    if e.error_class().name().starts_with("KRISHIV_") {
+        e.message().to_owned()
+    } else {
+        e.to_string()
+    }
+}
+
+impl StreamingQueryProgress {
+    /// The rows read from all sources.
+    #[must_use]
+    pub fn num_input_rows(&self) -> u64 {
+        self.sources
+            .iter()
+            .map(|source| source.num_input_rows)
+            .sum()
+    }
+
+    /// Rows that arrived per second since the check before this one; zero for the first.
+    #[must_use]
+    pub fn input_rows_per_second(&self) -> f64 {
+        let since = self
+            .previous_timestamp_ms
+            .map_or(0, |previous| self.timestamp_ms.saturating_sub(previous));
+        if since <= 0 {
+            0.0
+        } else {
+            per_second(self.num_input_rows(), since)
+        }
+    }
+
+    /// Rows processed per second of the epoch.
+    #[must_use]
+    pub fn processed_rows_per_second(&self) -> f64 {
+        per_second(self.num_input_rows(), self.batch_duration_ms.max(1))
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a rate is approximate, as in Spark"
+)]
+fn per_second(rows: u64, millis: i64) -> f64 {
+    rows as f64 * 1_000.0 / millis as f64
+}
+
+/// One source's part of a [`StreamingQueryProgress`]. Offsets are not reported yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceProgress {
+    /// Spark's name for the source, with its options.
+    pub description: String,
+    /// The rows read from it.
+    pub num_input_rows: u64,
+}
+
+/// The sink's part of a [`StreamingQueryProgress`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SinkProgress {
+    /// Spark's name for the sink.
+    pub description: String,
+    /// The rows written to it; -1 when that is not known, as in Spark.
+    pub num_output_rows: i64,
 }
 
 /// What a streaming query is doing.
@@ -368,7 +481,7 @@ impl StreamingQuery {
 
     /// Stops the query and waits until it has ended, for at most
     /// `spark.sql.streaming.stopTimeout` (zero: no limit). A query that ended already is no error,
-    /// whatever ended it. Called from the query's own `foreach_batch`, it only asks for the stop:
+    /// whatever ended it. Called from the query's own `foreach` or `foreach_batch`, it only asks for the stop:
     /// the query ends once that call returns.
     ///
     /// # Errors
@@ -382,7 +495,7 @@ impl StreamingQuery {
     ///
     /// # Errors
     /// `STREAM_FAILED` when an error ended it; `KRISHIV_STREAM_WAIT_ON_OWN_THREAD` from the
-    /// query's own `foreach_batch`.
+    /// query's own `foreach` or `foreach_batch`.
     pub async fn await_termination(&self) -> Result<(), KrishivError> {
         self.0.refuse_own_thread()?;
         self.0.wait_ended().await;
@@ -410,7 +523,7 @@ impl StreamingQuery {
     ///
     /// # Errors
     /// `STREAM_FAILED` when an error ends the query; `KRISHIV_STREAM_WAIT_ON_OWN_THREAD` from the
-    /// query's own `foreach_batch`.
+    /// query's own `foreach` or `foreach_batch`.
     pub async fn process_all_available(&self) -> Result<(), KrishivError> {
         self.0.refuse_own_thread()?;
         let seen = self.0.ticks.load(Ordering::Acquire);
@@ -426,26 +539,26 @@ impl StreamingQuery {
         lock(&self.0.status).clone()
     }
 
-    /// The last progress reports, oldest first: at most
+    /// The last progress reports, oldest first: as in Spark, one fewer than
     /// `spark.sql.streaming.numRecentProgressUpdates`.
     #[must_use]
     pub fn recent_progress(&self) -> Vec<StreamingQueryProgress> {
         lock(&self.0.progress).iter().cloned().collect()
     }
 
-    /// The newest progress report.
+    /// The newest progress report. `None` before the first one, and always when
+    /// `spark.sql.streaming.numRecentProgressUpdates` is 1.
     #[must_use]
     pub fn last_progress(&self) -> Option<StreamingQueryProgress> {
         lock(&self.0.progress).back().cloned()
     }
 
-    /// The physical plan as text.
+    /// The physical plan as text, under Spark's header.
     #[must_use]
     pub fn explain(&self) -> String {
-        self.0
-            .plan
-            .get()
-            .cloned()
-            .unwrap_or_else(|| "No physical plan. Waiting for data.".to_owned())
+        self.0.plan.get().map_or_else(
+            || "No physical plan. Waiting for data.".to_owned(),
+            |plan| format!("== Physical Plan ==\n{plan}"),
+        )
     }
 }

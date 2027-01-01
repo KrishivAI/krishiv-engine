@@ -15,7 +15,7 @@
 //!   and their order are those of the partitions.
 //! - **Footers are pipelined**: when a driver opens a split it starts
 //!   reading the footer of the next split's file on the I/O runtime
-//!   ([`IoContext::prefetch_metadata`]), so it is cached by the time that
+//!   ([`IoContext::prefetch_metadata`]), so it is cached, or held by the driver, by the time that
 //!   file is opened.
 //! - **Pushdown** ([`ScanPushdown`]) becomes the immutable table-level
 //!   [`ScanRequest`]: nested projection, the typed predicates of the pushed
@@ -78,9 +78,11 @@ use crate::error::{Result, internal};
 use crate::morsel::Lane;
 use crate::morsel::MorselCursor;
 use crate::operator::{GlobalState, LocalState, Source};
+use crate::physical::{ScanDeal, SplitFileRef};
 
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
+pub(crate) use meta_cols::spark_file_uri;
 use meta_cols::{
     any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
     with_row_id,
@@ -333,6 +335,11 @@ impl FileScan {
         &self.files
     }
 
+    /// The URI of each of [`Self::files`], as Spark's `inputFiles` and `input_file_name()` print it.
+    pub(crate) fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files.iter().map(|f| spark_file_uri(f, &self.roots))
+    }
+
     /// The format the files are read with.
     #[must_use]
     pub fn format(&self) -> &Arc<dyn FileFormat> {
@@ -481,6 +488,13 @@ impl ScanPushdown for FileScan {
         Ok(Arc::new(self.clone().with_file_splits(files, partitions)))
     }
 
+    fn deal(&self) -> Option<ScanDeal> {
+        Some(ScanDeal::Files {
+            files: self.files.iter().map(SplitFileRef::from_file_ref).collect(),
+            partitions: self.plan().to_vec(),
+        })
+    }
+
     fn output_schema(&self, pushdowns: &ScanPushdowns) -> Result<SchemaRef> {
         check_capabilities(self, pushdowns)?;
         Ok(table_request(self, pushdowns)?.output)
@@ -508,6 +522,10 @@ pub struct FileScanMetrics {
     pub bloom_rejected: u64,
     /// Units a dictionary page ruled out (also in `units_pruned`).
     pub units_pruned_dictionary: u64,
+    /// Row groups whose rows a runtime filter selected by dictionary code.
+    pub units_code_filtered: u64,
+    /// Rows dropped that way.
+    pub code_rows_dropped: u64,
     /// Units whose dictionary page failed a check and was not used.
     pub dictionary_rejected: u64,
     /// Rows decoded.
@@ -522,6 +540,8 @@ pub struct FileScanMetrics {
     /// (`krishiv_io::ScanGate`: another stream's share, or the pool
     /// spilling for it); part of the scan's `blocked_io`.
     pub decode_gate_wait_ns: u64,
+    /// Records the decoders dropped because they could not decode them.
+    pub bad_records: u64,
     /// Units decoded with the row filter (predicate columns first).
     pub units_filtered: u64,
     /// Units decoded without it.
@@ -590,6 +610,12 @@ impl FileScanMetrics {
                 ("dictionary_rejected", self.dictionary_rejected),
             ]));
         }
+        if self.units_code_filtered > 0 {
+            out.extend(crate::metrics::counts([
+                ("scan_units_code_filtered", self.units_code_filtered),
+                ("scan_code_rows_dropped", self.code_rows_dropped),
+            ]));
+        }
         if self.reads.reads > 0 {
             // Mean reads in flight over a span is `scan_read_inflight_ns`
             // divided by that span (the scan's wall time in the profile).
@@ -604,6 +630,12 @@ impl FileScanMetrics {
             out.extend(crate::metrics::counts([(
                 "decode_overcommit_bytes",
                 self.decode_overcommit_bytes,
+            )]));
+        }
+        if self.bad_records > 0 {
+            out.extend(crate::metrics::counts([(
+                "scan_bad_records",
+                self.bad_records,
             )]));
         }
         if self.decode_gate_wait_ns > 0 {
@@ -631,12 +663,15 @@ impl FileScanMetrics {
         self.bloom_rejected += m.bloom_rejected;
         self.units_pruned_dictionary += m.units_pruned_dictionary;
         self.dictionary_rejected += m.dictionary_rejected;
+        self.units_code_filtered += m.units_code_filtered;
+        self.code_rows_dropped += m.code_rows_dropped;
         self.rows += m.rows;
         self.bytes += m.bytes_pushed;
         self.units_filtered += m.units_filtered;
         self.units_unfiltered += m.units_unfiltered;
         self.row_filter_rows += m.row_filter_rows;
         self.row_filter_kept += m.row_filter_kept;
+        self.bad_records += m.bad_records;
     }
 }
 
@@ -717,8 +752,16 @@ struct FileScanGlobal {
     io: IoContext,
 }
 
-/// Adds what a finished (or abandoned) split cost to the scan's totals.
-fn record_split(metrics: &Mutex<FileScanMetrics>, current: &Current) {
+/// Adds what a finished (or abandoned) split cost to the scan's totals, and
+/// the records it left out to the task's count.
+fn record_split(
+    metrics: &Mutex<FileScanMetrics>,
+    current: &Current,
+    bad_records: Option<&krishiv_types::bad_record::BadRecords>,
+) {
+    if let Some(kept) = bad_records {
+        kept.count(current.stream.metrics().bad_records);
+    }
     let mut metrics = metrics.lock().unwrap_or_else(PoisonError::into_inner);
     metrics.add(
         &current.stream.metrics(),
@@ -778,12 +821,15 @@ struct FileScanLocal {
     /// `UNION ALL` input after the first): added to a partition-ordered
     /// batch's partition index, as Spark's `UnionRDD` numbers partitions.
     base: u32,
+    /// Where the undecodable records are counted, and with
+    /// `onBadRecord=dead_letter` kept. `None` when the query has no collector.
+    bad_records: Option<Arc<krishiv_types::bad_record::BadRecords>>,
 }
 
 impl Drop for FileScanLocal {
     fn drop(&mut self) {
         if let Some(current) = self.current.take() {
-            record_split(&self.totals, &current);
+            record_split(&self.totals, &current, self.bad_records.as_deref());
         }
     }
 }
@@ -923,6 +969,7 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.limit = p.limit.filter(|_| p.filters.is_empty());
     request.metadata_cols = p.metadata;
     request.variant_requests.clone_from(&p.variant_requests);
+    request.variant_predicates.clone_from(&p.variant_predicates);
     request.metadata_cols.row_index |= p.row_id;
     request.mapping = match &p.mapping {
         // A pushdown that names no mapping takes the session's case rule.
@@ -1076,8 +1123,8 @@ impl FileScanSource {
             .ok_or_else(|| internal(format!("split of file {i} out of {}", self.files.len())))
     }
 
-    fn end_split(&self, current: &Current) {
-        record_split(&self.metrics, current);
+    fn end_split(&self, current: &Current, local: &FileScanLocal) {
+        record_split(&self.metrics, current, local.bad_records.as_deref());
     }
 
     /// The morsels the drivers of `ctx`'s executor claim: whole splits
@@ -1367,6 +1414,7 @@ impl FileScanSource {
         request: &ScanRequest,
         partition_filters: &[(usize, ScanFilter)],
         piece: MorselSplit,
+        ahead: Option<MetadataFuture>,
     ) -> Result<()> {
         let MorselSplit { file, range, split } = piece;
         // Stage 0: a filter that drops every row skips the piece unopened.
@@ -1393,13 +1441,13 @@ impl FileScanSource {
                 .units_pruned += 1;
             return Ok(());
         }
-        if let Some((f, _)) = &local.ahead
-            && *f == file
-            && let Some((_, fut)) = local.ahead.take()
-        {
+        // Held until the open below has it: a footer the cache has no room for is found only while
+        // someone holds it, and would be read a second time.
+        let _footer = match ahead {
             // The read's own error (if any) is reported by the open below.
-            drop(fut.await);
-        }
+            Some(fut) => fut.await.ok(),
+            None => None,
+        };
         let row_file = self.row_id.then(|| Buffer::from(RowFile::encode(&f)));
         let row_filter_start = local
             .row_filter
@@ -1469,9 +1517,16 @@ impl FileScanSource {
                 return Ok(None);
             }
             if let Some(cur) = local.current.as_mut() {
-                match cur.stream.next_batch().await? {
+                let next = cur.stream.next_batch().await?;
+                let file = self.file(cur.file)?;
+                if let Some(kept) = &local.bad_records {
+                    kept.extend(cur.stream.take_bad_records().into_iter().map(|mut r| {
+                        r.split = Some(file.display_path());
+                        r
+                    }))?;
+                }
+                match next {
                     Some(b) => {
-                        let file = self.file(cur.file)?;
                         let b = self.with_partition_columns(b, &cur.partition_values)?;
                         let b = local.rows.apply(b)?;
                         let b = match &cur.row_file {
@@ -1487,7 +1542,7 @@ impl FileScanSource {
                     }
                     None => {
                         if let Some(done) = local.current.take() {
-                            self.end_split(&done);
+                            self.end_split(&done, local);
                             if let Some(on) = done.stream.row_filter_measured() {
                                 local.row_filter = Some((done.file, on));
                             }
@@ -1500,8 +1555,11 @@ impl FileScanSource {
                 && let Some(piece) = g.morsels[m].get(next).copied()
             {
                 local.morsel = Some((m, next + 1));
+                // Taken first: reading ahead of the next file replaces it.
+                let ahead = local.ahead.take_if(|(f, _)| *f == piece.file);
+                let ahead = ahead.map(|(_, fut)| fut);
                 self.read_ahead(local, &g.partition_filters, &g.morsels[m], next);
-                self.open(local, &g.request, &g.partition_filters, piece)
+                self.open(local, &g.request, &g.partition_filters, piece, ahead)
                     .await?;
                 continue;
             }
@@ -1794,6 +1852,13 @@ impl Source for FileScanSource {
             position: None,
             totals: Arc::clone(&self.metrics),
             base: ctx.partition_base(),
+            bad_records: if self.format_options.str(krishiv_io::ON_BAD_RECORD)
+                == Some("dead_letter")
+            {
+                Some(super::dead_letters(ctx)?)
+            } else {
+                ctx.bad_records().cloned()
+            },
         }))
     }
 

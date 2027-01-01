@@ -55,8 +55,12 @@ def _source(reader: DataSourceReader, ddl: str = "a INT, b STRING") -> DataSourc
 
 def _read(spark: SparkSession, reader: DataSourceReader, ddl: str = "a INT, b STRING") -> list[tuple[Any, ...]]:
     _, read = ds._plan_and_read(spark, _source(reader, ddl), _schema(ddl), "t")
-    table = read()
-    return [tuple(r.values()) for r in table.to_pylist()]
+    return _rows(read())
+
+
+def _rows(planned: Any) -> list[tuple[Any, ...]]:
+    batches = [b for i in range(planned.count) for b in planned.open(i)]
+    return [tuple(r.values()) for b in batches for r in b.to_pylist()]
 
 
 class Rows(DataSourceReader):
@@ -176,7 +180,7 @@ def test_reader_shape_errors(spark: SparkSession) -> None:
             return [(1,)]
 
     with pytest.raises(PySparkRuntimeError):
-        ds._plan_and_read(spark, _source(ListRead()), schema, "t")[1]()
+        ds._plan_and_read(spark, _source(ListRead()), schema, "t")[1]().open(0)
 
 
 def test_pushdown_conf_is_read_and_tolerates_a_broken_session() -> None:
@@ -186,12 +190,6 @@ def test_pushdown_conf_is_read_and_tolerates_a_broken_session() -> None:
             raise RuntimeError("no conf")
 
     assert ds._pushdown_enabled(Broken()) is False  # ty: ignore[invalid-argument-type]
-
-
-def test_byte_limit(spark: SparkSession, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ds, "MAX_SOURCE_BYTES", 1)
-    with pytest.raises(PySparkRuntimeError):
-        _read(spark, Rows((1, "x")))
 
 
 def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,7 +217,7 @@ def test_load_read_callback_and_dropped_session(spark: SparkSession, monkeypatch
 
     entry = ds._Registered(Src, "src", 1)
     ds.load(spark, entry, {}, None)
-    assert seen["read"]().to_pylist() == [{"a": 1}]
+    assert _rows(seen["read"]()) == [(1,)]
     ds.load(spark, entry, {}, "a INT")
     assert ds._registry(spark) is ds._registry(spark)
     assert ds.registered(spark, "SRC") is None

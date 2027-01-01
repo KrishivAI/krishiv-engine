@@ -8,7 +8,7 @@ use std::sync::Arc;
 use krishiv_common::config::{
     Config, ConfigValue, IO_LOCAL_ALLOWED_ROOTS, IO_OBJECT_STORE_ALLOWED_PREFIXES,
 };
-use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, PathNotFound};
+use krishiv_common::error::{InternalError, KrishivError, KrishivInvalidConfigValue, PathNotFound};
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{StoreId, parse_object_url};
 
@@ -87,10 +87,17 @@ impl PathPrefixPolicy {
         let roots = roots
             .into_iter()
             .map(|r| {
-                std::fs::canonicalize(r.as_ref()).map_err(|_| {
+                std::fs::canonicalize(r.as_ref()).map_err(|e| {
                     KrishivError::from(PathNotFound {
                         path: krishiv_exec::files::file_display(r.as_ref()),
                     })
+                    // The reason (missing, or not permitted) for the operator.
+                    .with_cause(
+                        InternalError {
+                            message: e.to_string(),
+                        }
+                        .into(),
+                    )
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -244,7 +251,7 @@ fn config_list(config: &Config, entry: &krishiv_common::config::ConfigEntry) -> 
 /// # Errors
 /// `KRISHIV_INVALID_CONFIG_VALUE` naming the key for a root that is not an absolute path to
 /// an existing directory.
-pub(crate) fn allowed_roots(config: &Config) -> Result<Vec<PathBuf>, KrishivError> {
+pub fn allowed_roots(config: &Config) -> Result<Vec<PathBuf>, KrishivError> {
     config_list(config, &IO_LOCAL_ALLOWED_ROOTS)
         .into_iter()
         .map(|root| {
@@ -296,7 +303,7 @@ fn parse_object_prefix(text: &str) -> Option<ObjectPrefix> {
 
 /// `path` with the symbolic links of its longest existing prefix resolved
 /// (the rest does not exist yet, so it holds no links).
-pub(crate) fn resolve_links(path: &Path) -> Option<PathBuf> {
+pub fn resolve_links(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut rest = Vec::new();
     loop {
@@ -343,6 +350,11 @@ pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether one of two places is the other or lies inside it. Both must have their links resolved.
+pub fn overlap(a: &Path, b: &Path) -> bool {
+    a.ancestors().any(|p| same_place(p, b)) || b.ancestors().any(|p| same_place(p, a))
 }
 
 /// Whether `e` says the entry is not there: missing, or below a file.
@@ -440,6 +452,21 @@ mod tests {
             assert!(!plain_absolute(Path::new(r"\\.\COM1")));
             assert!(!plain_absolute(Path::new(r"C:\data\..\x")));
         }
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_resolved_keeps_the_reason() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let missing = tmp.path().join("missing");
+        let reason = std::fs::canonicalize(&missing)
+            .expect_err("missing")
+            .to_string();
+        let e = PathPrefixPolicy::new([&missing], Arc::new(AllowAll)).expect_err("no such root");
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::PathNotFound
+        );
+        assert!(e.cause().is_some_and(|c| c.to_string().contains(&reason)));
     }
 
     /// An allowed root admits the files under it in every spelling a local path takes on this

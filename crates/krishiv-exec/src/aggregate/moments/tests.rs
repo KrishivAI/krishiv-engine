@@ -982,3 +982,70 @@ fn merging_an_empty_buffer_keeps_the_other_side_from_spark_43() {
         );
     }
 }
+
+/// Spark 4.2 finishes an aggregation through a merge into an empty buffer, so
+/// a mean too large to square makes the variance NaN; a window frame and 4.3
+/// keep the updated `0.0`.
+#[test]
+fn an_overflowing_mean_is_nan_only_after_a_4_2_final_merge() {
+    for (spark_4_3, in_phases, nan) in [
+        (false, true, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut a = acc(&VarSamp, false, 1).moment_rules(MomentRules {
+            legacy_nan: false,
+            spark_4_3,
+        });
+        if in_phases {
+            a = a.in_phases();
+        }
+        a.update(
+            &[0, 0],
+            &[doubles(&some(&[1e308, 1e308]))],
+            &Weights::Const(1),
+        )
+        .unwrap();
+        let v = a.evaluate(&[0]).unwrap();
+        let v = v.as_primitive::<Float64Type>().value(0);
+        assert_eq!(v.is_nan(), nan, "{spark_4_3} {in_phases}: {v}");
+        assert!(nan || v == 0.0, "{v}");
+    }
+}
+
+/// `F.product` as Spark 4.2.0 returns it (`aggregate/Product.scala`, v4.2.0): NULLs are skipped, no value is
+/// NULL, and the first value keeps its bits (`1.0 * -0.0` is `-0.0`).
+#[test]
+fn product_multiplies_the_non_null_values() {
+    let f = AggregateFunction::Product;
+    let run = |xs: &[Option<f64>]| global(&f, false, xs, &[]);
+    assert_eq!(run(&[Some(2.0), Some(3.0), None, Some(-1.0)]), Some(-6.0));
+    assert_eq!(run(&[None, None]), None);
+    assert_eq!(run(&[]), None);
+    assert_eq!(
+        run(&some(&[-0.0, 2.0])).map(f64::to_bits),
+        Some((-0.0_f64).to_bits())
+    );
+    assert!(run(&some(&[f64::NAN, 0.0])).unwrap().is_nan());
+}
+
+/// A merge of partial states multiplies them, and an empty state on either side changes nothing.
+#[test]
+fn product_merges_partial_states() {
+    let f = AggregateFunction::Product;
+    let part = |xs: &[f64]| {
+        let mut a = acc(&f, false, 1);
+        a.update(
+            &vec![0; xs.len()],
+            &columns(&f, &some(xs), &[]),
+            &Weights::Const(1),
+        )
+        .unwrap();
+        a.state(&[0]).unwrap()
+    };
+    let mut total = acc(&f, false, 1);
+    for state in [part(&[]), part(&[2.0, 3.0]), part(&[]), part(&[-1.0])] {
+        total.merge(&[0], &state).unwrap();
+    }
+    assert_eq!(value(&total, 0), Some(-6.0));
+}

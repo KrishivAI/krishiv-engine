@@ -21,7 +21,8 @@
 //! `HF_TOKEN` as a bearer header, `fs.hf.endpoint` for the host; with an
 //! endpoint override a token is sent only when the same per-read options
 //! carry it, and only over https or to a loopback host). Both are
-//! byte-range reads and `HEAD` only; no listing or globs. Anything else with a scheme is
+//! byte-range reads and `HEAD` only; no listing or globs. `hdfs://host[:port]/key` is read and written
+//! through the `hdfs` feature, in embedded sessions only (see `stores/hdfs.rs`). Anything else with a scheme is
 //! `KRISHIV_UNSUPPORTED_FEATURE`, as are paths that smuggle credentials in
 //! the URL itself (user info): like the rest of the engine, this layer only
 //! accepts credentials from configuration, never from paths (plans stay
@@ -131,8 +132,8 @@ use crate::credentials::{CredentialCache, two_credential_sources};
 use crate::error::store_failed;
 use crate::error::{Result, unsupported};
 use crate::{
-    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StoreId, StorePolicy,
-    StoreSettings,
+    CacheScope, CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, StagedStore, StoreId,
+    StorePolicy, StoreSettings,
 };
 #[cfg(feature = "cloud")]
 use crate::{RefreshingProvider, RefreshingStore};
@@ -217,8 +218,12 @@ pub enum ObjectScheme {
     /// ranges. The "bucket" is the authority (`host[:port]`).
     Http,
     /// `hf://datasets/<org>/<name>[@revision]/<path>`: a Krishiv extension
-    /// over the Hugging Face `resolve` endpoint (read-only, ranges).
+    /// over the Hugging Face `resolve` and tree endpoints. Read-only, except
+    /// through [`StoreRegistry::staged_write`].
     HuggingFace,
+    /// `hdfs://namenode[:port]/<path>` or `hdfs://<name service>/<path>` (feature `hdfs`,
+    /// embedded sessions only). The "bucket" is the authority.
+    Hdfs,
 }
 
 impl fmt::Display for ObjectScheme {
@@ -229,6 +234,7 @@ impl fmt::Display for ObjectScheme {
             Self::Azure => f.write_str("abfss"),
             Self::Http => f.write_str("https"),
             Self::HuggingFace => f.write_str("hf"),
+            Self::Hdfs => f.write_str("hdfs"),
         }
     }
 }
@@ -309,6 +315,7 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
         "abfs" | "abfss" | "az" => ObjectScheme::Azure,
         "https" | "http" => ObjectScheme::Http,
         "hf" => ObjectScheme::HuggingFace,
+        "hdfs" => ObjectScheme::Hdfs,
         _ => {
             return Err(unsupported(format!("paths with the scheme {scheme}")));
         }
@@ -329,10 +336,19 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
         None => (rest, ""),
     };
     if authority.is_empty() {
+        if kind == ObjectScheme::Hdfs {
+            return Err(unsupported(
+                "hdfs paths without a namenode or name service (write hdfs://<host>/<path>)",
+            ));
+        }
         return Err(unsupported(format!("{scheme} paths without a bucket")));
     }
     let (bucket, account, host) = match kind {
-        ObjectScheme::S3 | ObjectScheme::Gcs | ObjectScheme::Http | ObjectScheme::HuggingFace => {
+        ObjectScheme::S3
+        | ObjectScheme::Gcs
+        | ObjectScheme::Http
+        | ObjectScheme::HuggingFace
+        | ObjectScheme::Hdfs => {
             if authority.contains('@') {
                 return Err(unsupported("paths with credentials".to_owned()));
             }
@@ -365,7 +381,7 @@ pub fn parse_object_url(text: &str) -> Result<ParsedUrl> {
             StoreId::new(format!("abfss://{bucket}@{}", AzureHost::store_host(host)))
         }
         (ObjectScheme::Azure, _, _) => StoreId::new(format!("abfss://{bucket}")),
-        (ObjectScheme::Http | ObjectScheme::HuggingFace, _, _) => {
+        (ObjectScheme::Http | ObjectScheme::HuggingFace | ObjectScheme::Hdfs, _, _) => {
             StoreId::new(format!("{lower}://{bucket}"))
         }
     };
@@ -518,19 +534,14 @@ fn parse_hf(scheme: &str, rest: &str) -> Result<ParsedUrl> {
             && t.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
-    // `@~parquet` and its long form `@refs%2Fconvert%2Fparquet` (the `%2F` keeps the slashes inside one segment).
-    let converted = revision.starts_with('~')
-        || revision
-            .to_ascii_lowercase()
-            .starts_with("refs%2fconvert%2f");
-    if converted {
-        return Err(unsupported(format!(
-            "{scheme} converted-Parquet revisions (the branch is not readable; \
-             name a file of the dataset's own branch, tag or commit: \
-             hf://datasets/<org>/<name>[@revision]/<path to a file>)"
-        )));
-    }
-    if !plain(org) || !plain(name) || !plain(revision) {
+    // `@~parquet`, the Hub's generated Parquet branch, and its long form `@refs%2Fconvert%2Fparquet`
+    // (the `%2F` keeps the slashes inside one segment).
+    let revision = if revision.eq_ignore_ascii_case("refs%2fconvert%2fparquet") {
+        "~parquet"
+    } else {
+        revision
+    };
+    if !plain(org) || !plain(name) || !(revision == "~parquet" || plain(revision)) {
         return Err(unsupported(format!(
             "{scheme} paths other than hf://datasets/<org>/<name>[@revision]/<path>"
         )));
@@ -555,38 +566,6 @@ fn parse_hf(scheme: &str, rest: &str) -> Result<ParsedUrl> {
     })
 }
 
-/// Refuses an `hf://` read path that does not name one file: the Hugging Face store has no
-/// listing, so a directory (an empty path or one ending in `/`) or a glob cannot be expanded.
-/// Other schemes pass unchanged.
-///
-/// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` naming how to write the path, for an `hf://` directory or glob.
-pub fn check_hf_file_path(path: &str) -> Result<()> {
-    let Some(rest) = path
-        .split_once("://")
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("hf"))
-        .map(|(_, rest)| rest)
-    else {
-        return Ok(());
-    };
-    let is_glob = rest.contains(['*', '?', '[', '{']);
-    // `datasets/<org>/<name>[@rev]/<path>`: no path, or a path ending in `/`, is a directory.
-    let is_dir = rest.ends_with('/')
-        || rest
-            .splitn(4, '/')
-            .nth(3)
-            .is_none_or(|file| file.split('/').all(|seg| seg.is_empty() || seg == "."));
-    if is_glob || is_dir {
-        let what = if is_glob { "a glob" } else { "a directory" };
-        return Err(unsupported(format!(
-            "hf:// reading {what} ({path}): hf:// reads only named files and has no listing; \
-             name each file, e.g. hf://datasets/<org>/<name>[@revision]/data/train.parquet, \
-             or pass several paths"
-        )));
-    }
-    Ok(())
-}
-
 /// Builds cloud object stores from the session configuration, one per
 /// bucket or container (see the module docs), with per-read `fs.*` option
 /// overrides. Scoped to its owner: it holds one settings snapshot and caches stores only for
@@ -606,6 +585,9 @@ pub struct StoreRegistry {
     /// The hash of every `fs.*` setting of [`Self::config`], computed once:
     /// `None` when there is none.
     settings_hash: std::sync::OnceLock<Option<u64>>,
+    /// Whether `hdfs://` stores may be built (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
     /// The HTTP clients the S3, GCS, Azure and https stores connect through, when shared
     /// (see [`Self::with_http_clients`]); else each store builds its own.
     clients: Option<SharedHttpClients>,
@@ -619,7 +601,31 @@ type ReleaseHook = Arc<dyn Fn(&StoreId) + Send + Sync>;
 struct ScopeEntry {
     scope: CredentialScope,
     nonce: String,
-    cache: Arc<CredentialCache>,
+    auth: ScopeAuth,
+}
+
+/// How a scope's requests are authorised.
+enum ScopeAuth {
+    /// Signed here with the scope's credentials.
+    #[cfg_attr(
+        not(feature = "cloud"),
+        expect(dead_code, reason = "only the S3 client reads it")
+    )]
+    Credentials(Arc<CredentialCache>),
+    /// Signed by a remote service.
+    #[cfg(feature = "remote-signing")]
+    Signer(Arc<dyn RemoteSigner>),
+}
+
+impl ScopeAuth {
+    #[cfg(feature = "cloud")]
+    fn cache(&self) -> Option<&Arc<CredentialCache>> {
+        match self {
+            Self::Credentials(cache) => Some(cache),
+            #[cfg(feature = "remote-signing")]
+            Self::Signer(_) => None,
+        }
+    }
 }
 
 /// A process-unique, unguessable-enough suffix for a scoped store id: the `IoScheduler` is
@@ -657,6 +663,8 @@ impl StoreRegistry {
             release: Mutex::new(Vec::new()),
             settings_hash: std::sync::OnceLock::new(),
             cache_scope: CacheScope::Isolated,
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
             clients: None,
         }
     }
@@ -668,6 +676,17 @@ impl StoreRegistry {
     #[must_use]
     pub fn with_http_clients(mut self, clients: SharedHttpClients) -> Self {
         self.clients = Some(clients);
+        self
+    }
+
+    /// Lets this registry build `hdfs://` stores. Only for a registry of an embedded, single-user
+    /// session: the HDFS client opens its own connections, to addresses the namenode names, which
+    /// no egress policy sees (ADR 0080). Without this call `hdfs://` is refused, so a server is
+    /// safe whatever its egress settings say.
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
         self
     }
 
@@ -711,7 +730,24 @@ impl StoreRegistry {
         self.scopes.push(ScopeEntry {
             scope,
             nonce: scope_nonce(),
-            cache,
+            auth: ScopeAuth::Credentials(cache),
+        });
+        self
+    }
+
+    /// Has `signer` sign the requests of the S3 stores under `scope`, which then hold no
+    /// storage key.
+    #[cfg(feature = "remote-signing")]
+    #[must_use]
+    pub fn with_remote_signer(
+        mut self,
+        scope: CredentialScope,
+        signer: Arc<dyn RemoteSigner>,
+    ) -> Self {
+        self.scopes.push(ScopeEntry {
+            scope,
+            nonce: scope_nonce(),
+            auth: ScopeAuth::Signer(signer),
         });
         self
     }
@@ -785,11 +821,15 @@ impl StoreRegistry {
         {
             return Ok(store);
         }
+        #[cfg(feature = "hdfs")]
+        if url.scheme == ObjectScheme::Hdfs && !self.local_hdfs {
+            return Err(unsupported(hdfs::EMBEDDED_ONLY));
+        }
         let store = build(
             self.config.as_ref(),
             options,
             url,
-            scoped.map(|e| &e.cache),
+            scoped.map(|e| &e.auth),
             self.clients.as_ref(),
         )?;
         if scoped.is_some() {
@@ -832,6 +872,13 @@ impl StoreRegistry {
                 if let Some(hash) = self.settings_hash() {
                     key.push_str(&format!("#cfg:{hash:016x}"));
                 }
+                // An HDFS client also reads settings outside `fs.*` (`dfs.ha.*`, ...).
+                #[cfg(feature = "hdfs")]
+                if url.scheme == ObjectScheme::Hdfs
+                    && let Some(hash) = self.hash_settings(hdfs::is_client_setting)
+                {
+                    key.push_str(&format!("#hdfs:{hash:016x}"));
+                }
                 // One scheduler serves many principals (an engine runtime): a principal's
                 // registration must never replace another's, whose block-cache scope differs.
                 if let CacheScope::Principal(p) = &self.cache_scope {
@@ -848,26 +895,31 @@ impl StoreRegistry {
 
     /// The hash of every `fs.*` setting this registry builds from, or `None` without one.
     fn settings_hash(&self) -> Option<u64> {
-        *self.settings_hash.get_or_init(|| {
-            let mut settings: Vec<(String, OptionValue)> = self
-                .config
-                .keys()
-                .into_iter()
-                .filter(|k| is_store_option(k))
-                .filter_map(|k| self.config.get(&k).map(|v| (k, v)))
-                .collect();
-            if settings.is_empty() {
-                return None;
-            }
-            settings.sort_by(|a, b| {
-                a.0.to_ascii_lowercase()
-                    .cmp(&b.0.to_ascii_lowercase())
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            let relevant: Vec<(&str, &OptionValue)> =
-                settings.iter().map(|(k, v)| (k.as_str(), v)).collect();
-            Some(options_hash(&relevant))
-        })
+        *self
+            .settings_hash
+            .get_or_init(|| self.hash_settings(is_store_option))
+    }
+
+    /// The hash of the settings `wanted` selects, or `None` without one.
+    fn hash_settings(&self, wanted: impl Fn(&str) -> bool) -> Option<u64> {
+        let mut settings: Vec<(String, OptionValue)> = self
+            .config
+            .keys()
+            .into_iter()
+            .filter(|k| wanted(k))
+            .filter_map(|k| self.config.get(&k).map(|v| (k, v)))
+            .collect();
+        if settings.is_empty() {
+            return None;
+        }
+        settings.sort_by(|a, b| {
+            a.0.to_ascii_lowercase()
+                .cmp(&b.0.to_ascii_lowercase())
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let relevant: Vec<(&str, &OptionValue)> =
+            settings.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        Some(options_hash(&relevant))
     }
 
     /// Parses `text` and builds its store: the id to register it under, the store, the key within
@@ -891,6 +943,10 @@ impl StoreRegistry {
     ) -> Result<OpenedStore> {
         let url = parse_object_url(text)?;
         let store = self.store_with_options(&url, options)?;
+        #[cfg(feature = "cloud")]
+        let place = place_of(self.config.as_ref(), options, &url)?;
+        #[cfg(not(feature = "cloud"))]
+        let place = StorePlace::default();
         Ok(OpenedStore {
             id: self.id_of(&url, self.scope_for(&url), options),
             store,
@@ -898,7 +954,47 @@ impl StoreRegistry {
             display: url.display,
             policy: policy_for(url.scheme),
             scope: self.cache_scope.clone(),
+            place,
         })
+    }
+
+    /// The store that stages the writes of one job to `text` until it is published: `Some` for
+    /// `hf://`, where one job is one commit, and `None` for every other store.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_with_options`](Self::open_with_options); and for `hf://`, a revision that is not
+    /// an existing branch.
+    pub async fn staged_write(
+        &self,
+        text: &str,
+        options: &BTreeMap<String, OptionValue>,
+    ) -> Result<Option<Arc<dyn StagedStore>>> {
+        // Only `hf://` stages. Every other target, local paths included, is not opened here.
+        let is_hf = text
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hf"));
+        if !is_hf {
+            return Ok(None);
+        }
+        // Opening first gives the same validation, endpoint and egress checks as a read.
+        self.open_with_options(text, options)?;
+        let url = parse_object_url(text)?;
+        #[cfg(feature = "cloud")]
+        if url.scheme == ObjectScheme::HuggingFace {
+            if url.revision.as_deref() == Some("~parquet") {
+                return Err(unsupported("writing to the converted Parquet of hf://"));
+            }
+            let egress = self.clients.as_ref().filter(|c| c.enforces_egress());
+            let (store, write) = hf_store(&*self.config, options, &url, egress)?;
+            let store = store
+                .staged(write.plain, write.endpoint, write.name)
+                .await
+                .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+            return Ok(Some(Arc::new(store)));
+        }
+        let _ = url;
+        Ok(None)
     }
 }
 
@@ -979,6 +1075,56 @@ pub struct OpenedStore {
     pub policy: StorePolicy,
     /// Whose credentials the store reads with: the block-cache scope to register it under (E15).
     pub scope: CacheScope,
+    /// The configured region and endpoint, for per-location usage.
+    pub place: StorePlace,
+}
+
+/// What a store's configuration says about where it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorePlace {
+    /// The configured region; `None` when none is, even if the client assumes one.
+    pub region: Option<String>,
+    /// The store talks to an endpoint of its own, not the cloud's.
+    pub custom_endpoint: bool,
+}
+
+/// The place of the store [`StoreRegistry::store_with_options`] builds for `url`.
+#[cfg(feature = "cloud")]
+fn place_of(
+    config: &dyn StoreSettings,
+    options: &BTreeMap<String, OptionValue>,
+    url: &ParsedUrl,
+) -> Result<StorePlace> {
+    use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
+    if url.scheme != ObjectScheme::S3 {
+        return Ok(StorePlace::default());
+    }
+    let builder = s3_endpoint_region(AmazonS3Builder::from_env(), config, options)?;
+    Ok(StorePlace {
+        region: builder.get_config_value(&AmazonS3ConfigKey::Region),
+        custom_endpoint: builder
+            .get_config_value(&AmazonS3ConfigKey::Endpoint)
+            .is_some(),
+    })
+}
+
+/// Applies the `fs.s3a.*` endpoint and region settings to `builder`.
+#[cfg(feature = "cloud")]
+fn s3_endpoint_region(
+    mut builder: object_store::aws::AmazonS3Builder,
+    config: &dyn StoreSettings,
+    options: &BTreeMap<String, OptionValue>,
+) -> Result<object_store::aws::AmazonS3Builder> {
+    if let Some(endpoint) = text(config, options, S3_ENDPOINT)? {
+        builder = builder.with_allow_http(allows_http(Some(&endpoint)));
+        builder = builder.with_endpoint(endpoint);
+    }
+    if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
+        builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
+    } else if let Some(region) = text(config, options, S3_REGION)? {
+        builder = builder.with_region(checked_region(S3_REGION, region)?);
+    }
+    Ok(builder)
 }
 
 impl fmt::Debug for OpenedStore {
@@ -1000,8 +1146,9 @@ fn policy_for(scheme: ObjectScheme) -> StorePolicy {
         ObjectScheme::S3 => StorePolicy::S3,
         ObjectScheme::Gcs => StorePolicy::GCS,
         ObjectScheme::Azure => StorePolicy::AZURE,
-        // A plain web server publishes no per-prefix budget.
-        ObjectScheme::Http | ObjectScheme::HuggingFace => StorePolicy::UNPACED,
+        // A plain web server publishes no per-prefix budget; an HDFS namenode answers for the whole cluster, with
+        // its own back-off.
+        ObjectScheme::Http | ObjectScheme::HuggingFace | ObjectScheme::Hdfs => StorePolicy::UNPACED,
     }
 }
 
@@ -1023,7 +1170,7 @@ fn build(
     config: &dyn StoreSettings,
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
-    scope: Option<&Arc<CredentialCache>>,
+    scope: Option<&ScopeAuth>,
     clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
     // Configuration errors keep their class; only builder failures become
@@ -1056,20 +1203,28 @@ fn build(
         ObjectScheme::S3 => path_style_access(config, options)?,
         _ => None,
     };
+    let cache = scope.and_then(ScopeAuth::cache);
+    // Only an S3 request can be signed remotely.
+    if scope.is_some() && cache.is_none() && !matches!(url.scheme, ObjectScheme::S3) {
+        return Err(unsupported("remote signing of a location that is not S3"));
+    }
     match url.scheme {
         ObjectScheme::S3 => s3_store(config, options, url, path_style, scope, clients),
-        ObjectScheme::Gcs => gcs_store(config, options, url, scope, clients),
-        ObjectScheme::Azure => azure::azure_store(config, options, url, scope, clients),
+        ObjectScheme::Gcs => gcs_store(config, options, url, cache, clients),
+        ObjectScheme::Azure => azure::azure_store(config, options, url, cache, clients),
         ObjectScheme::Http => http_store(url, clients),
         // The token is a default header, which the shared clients' fingerprint does not see:
         // this store builds its own client, a policy client when the cache enforces the egress
         // policy (built uncached: default headers are never shared).
-        ObjectScheme::HuggingFace => hf_store(
-            config,
-            options,
-            url,
-            clients.filter(|c| c.enforces_egress()),
-        ),
+        ObjectScheme::HuggingFace => {
+            let egress = clients.filter(|c| c.enforces_egress());
+            let (store, _) = hf_store(config, options, url, egress)?;
+            Ok(Arc::new(store))
+        }
+        #[cfg(feature = "hdfs")]
+        ObjectScheme::Hdfs => hdfs::hdfs_store(config, options, url, clients),
+        #[cfg(not(feature = "hdfs"))]
+        ObjectScheme::Hdfs => Err(hdfs_not_built(url)),
     }
 }
 
@@ -1085,16 +1240,20 @@ fn hf_store(
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
     egress: Option<&SharedHttpClients>,
-) -> Result<Arc<dyn ObjectStore>> {
+) -> Result<(crate::hf::HfStore, HfWrite)> {
+    use crate::hf::HfStore;
+    use object_store::client::{HttpConnector, ReqwestConnector};
     use object_store::http::HttpBuilder;
     let endpoint =
         text(config, options, HF_ENDPOINT)?.unwrap_or_else(|| "https://huggingface.co".to_owned());
     let endpoint = endpoint.trim_end_matches('/');
-    let base = format!(
-        "{endpoint}/datasets/{}/resolve/{}",
-        url.bucket,
-        url.revision.as_deref().unwrap_or("main")
-    );
+    let revision = match url.revision.as_deref().unwrap_or("main") {
+        "~parquet" => "refs%2Fconvert%2Fparquet",
+        other => other,
+    };
+    let resolve = format!("{endpoint}/datasets/{}/resolve", url.bucket);
+    let api = format!("{endpoint}/api/datasets/{}", url.bucket);
+    let revision = revision.to_owned();
     // A token goes only to the default host, or, with an endpoint override, only when the same per-read
     // options carry the token: `fs.*` keys can be changed by clients (`SET`), so a session endpoint is as
     // caller-controlled as a per-read one, and neither may collect the server's `HF_TOKEN` or a session
@@ -1134,16 +1293,47 @@ fn hf_store(
         headers.insert(http::header::AUTHORIZATION, value);
         client = client.with_default_headers(headers);
     }
-    let mut builder = HttpBuilder::new()
-        .with_url(base)
-        .with_client_options(client);
-    if let Some(clients) = egress {
-        builder = builder.with_http_connector(clients.data_only());
+    let listing = match egress {
+        Some(clients) => clients.data_only().connect(&client),
+        None => ReqwestConnector::default().connect(&client),
     }
-    builder
-        .build()
-        .map(|s| Arc::new(s) as Arc<dyn ObjectStore>)
-        .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
+    .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+    let http = |base: String| {
+        let mut builder = HttpBuilder::new()
+            .with_url(base)
+            .with_client_options(client.clone());
+        if let Some(clients) = egress {
+            builder = builder.with_http_connector(clients.data_only());
+        }
+        builder
+            .build()
+            .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
+    };
+    let files = http(format!("{resolve}/{revision}"))?;
+    let commits = http(resolve)?;
+    // Upload URLs carry their own authorization: a second client without the token.
+    let plain = object_store::ClientOptions::new().with_allow_http(allows_http(Some(endpoint)));
+    let plain = match egress {
+        Some(clients) => clients.data_only().connect(&plain),
+        None => ReqwestConnector::default().connect(&plain),
+    }
+    .map_err(|e| store_failed(&url.display, 1, &e.to_string()))?;
+    let write = HfWrite {
+        plain,
+        endpoint: url::Url::parse(endpoint)
+            .map_err(|_| invalid_option(HF_ENDPOINT, "expected a URL"))?,
+        name: url.bucket.trim_start_matches("datasets/").to_owned(),
+    };
+    let store = HfStore::new(Arc::new(files), Arc::new(commits), listing, api, revision);
+    Ok((store, write))
+}
+
+/// What staging a write to an `hf://` store needs besides the store.
+#[cfg(feature = "cloud")]
+struct HfWrite {
+    plain: object_store::client::HttpClient,
+    endpoint: url::Url,
+    name: String,
 }
 
 /// Whether `endpoint` (`http://host[:port][/...]`) names a loopback host.
@@ -1197,6 +1387,15 @@ fn http_store(
         .map_err(|e| store_failed(&url.display, 1, &e.to_string()))
 }
 
+/// The refusal of an `hdfs://` path by a build without the `hdfs` feature.
+#[cfg(not(feature = "hdfs"))]
+fn hdfs_not_built(url: &ParsedUrl) -> krishiv_common::error::KrishivError {
+    unsupported(format!(
+        "hdfs paths are not enabled in this build (enable the `hdfs` feature): {}",
+        url.display
+    ))
+}
+
 /// Without the `cloud` feature there are no builders: cloud URLs parse (so
 /// plans still qualify paths) but no store is built.
 #[cfg(not(feature = "cloud"))]
@@ -1204,9 +1403,12 @@ fn build(
     _config: &dyn StoreSettings,
     _options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
-    _scope: Option<&Arc<CredentialCache>>,
+    _scope: Option<&ScopeAuth>,
     _clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
+    if url.scheme == ObjectScheme::Hdfs {
+        return Err(hdfs_not_built(url));
+    }
     Err(unsupported(format!(
         "cloud object stores are not enabled in this build (enable the `cloud` feature): {}",
         url.display
@@ -1567,18 +1769,26 @@ fn s3_store(
     options: &BTreeMap<String, OptionValue>,
     url: &ParsedUrl,
     path_style: Option<bool>,
-    scope: Option<&Arc<CredentialCache>>,
+    scope: Option<&ScopeAuth>,
     clients: Option<&SharedHttpClients>,
 ) -> Result<Arc<dyn ObjectStore>> {
     use object_store::aws::{AmazonS3Builder, AwsCredential};
     let mut builder = AmazonS3Builder::from_env().with_bucket_name(&url.bucket);
-    if let Some(endpoint) = text(config, options, S3_ENDPOINT)? {
-        builder = builder.with_allow_http(allows_http(Some(&endpoint)));
-        builder = builder.with_endpoint(endpoint);
-    }
+    builder = s3_endpoint_region(builder, config, options)?;
     // Under a credential scope the source is the only credential: session keys do not apply.
-    let provider = scope.map(|c| RefreshingProvider::<AwsCredential>::from_cache(Arc::clone(c)));
-    if let Some(provider) = &provider {
+    let provider = scope
+        .and_then(ScopeAuth::cache)
+        .map(|c| RefreshingProvider::<AwsCredential>::from_cache(Arc::clone(c)));
+    #[cfg(feature = "remote-signing")]
+    let signer = match scope {
+        Some(ScopeAuth::Signer(signer)) => Some(signer),
+        _ => None,
+    };
+    #[cfg(not(feature = "remote-signing"))]
+    let signer: Option<()> = None;
+    if signer.is_some() {
+        builder = builder.with_skip_signature(true);
+    } else if let Some(provider) = &provider {
         builder = builder.with_credentials(Arc::new(provider.clone()));
     } else {
         if let Some(key) = cred(config, options, S3_ACCESS_KEY)? {
@@ -1591,11 +1801,6 @@ fn s3_store(
             builder = builder.with_token(token.expose_secret());
         }
     }
-    if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
-        builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
-    } else if let Some(region) = text(config, options, S3_REGION)? {
-        builder = builder.with_region(checked_region(S3_REGION, region)?);
-    }
     if let Some(path_style) = path_style {
         builder = builder.with_virtual_hosted_style_request(!path_style);
     }
@@ -1603,7 +1808,22 @@ fn s3_store(
         builder = builder.with_http_connector(clients.clone());
     }
     let failed = |e: object_store::Error| store_failed(&url.display, 1, &e.to_string());
-    if provider.is_none() && instance_role::applies(&builder) {
+    #[cfg(feature = "remote-signing")]
+    if let Some(signer) = signer {
+        let inner: Arc<dyn object_store::client::HttpConnector> = match clients {
+            Some(clients) => Arc::new(clients.data_only()),
+            None => Arc::new(object_store::client::ReqwestConnector::default()),
+        };
+        // The region object_store itself signs for: the settings, else `AWS_REGION`.
+        let signing_region =
+            builder.get_config_value(&object_store::aws::AmazonS3ConfigKey::Region);
+        builder = builder.with_http_connector(remote_signing::SigningConnector {
+            inner,
+            signer: Arc::clone(signer),
+            region: signing_region.unwrap_or_else(|| "us-east-1".to_owned()),
+        });
+    }
+    if signer.is_none() && provider.is_none() && instance_role::applies(&builder) {
         let role =
             instance_role::InstanceRole::new(&builder, &url.bucket, clients).map_err(failed)?;
         builder = builder.with_credentials(Arc::new(role));
@@ -1672,7 +1892,13 @@ fn gcs_store(
 
 #[cfg(feature = "cloud")]
 mod azure;
+#[cfg(feature = "hdfs")]
+pub(crate) mod hdfs;
 #[cfg(feature = "cloud")]
 mod instance_role;
+#[cfg(feature = "remote-signing")]
+mod remote_signing;
+#[cfg(feature = "remote-signing")]
+pub use remote_signing::{RemoteSigner, SignRequest, SignedRequest};
 #[cfg(test)]
 mod tests;

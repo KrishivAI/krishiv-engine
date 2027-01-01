@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         legacy_identifier_clause: bits & 128 != 0,
         max_buckets: krishiv_sql::DEFAULT_MAX_BUCKETS,
         single_character_pipe_operator: true,
+        stream_relations: rest.first().is_some_and(|b| b & 2 != 0),
         consecutive_string_literals: rest.first().is_some_and(|b| b & 1 != 0),
         case_sensitive: rest.first().is_some_and(|b| b & 2 != 0),
         view_schema_binding: rest.first().is_some_and(|b| b & 4 != 0),
@@ -53,6 +54,13 @@ fuzz_target!(|data: &[u8]| {
         spark_3_5_grammar: rest.get(1).is_some_and(|b| b & 32 != 0),
         temporal_join: rest.get(1).is_some_and(|b| b & 64 != 0),
         lookup_join: rest.get(1).is_some_and(|b| b & 128 != 0),
+        ansi_relation_precedence: rest.get(2).is_some_and(|b| b & 1 != 0),
+        table_constraints: rest.get(2).is_some_and(|b| b & 2 != 0),
+        operator_pipe_syntax: rest.get(2).is_none_or(|b| b & 4 == 0),
+        named_function_arguments: rest.get(2).is_none_or(|b| b & 8 == 0),
+        spark_4_1_grammar: rest.get(2).is_none_or(|b| b & 16 == 0),
+        delta_grammar: rest.get(2).is_some_and(|b| b & 32 != 0),
+        adjacent_quoted_literals: rest.get(2).is_some_and(|b| b & 64 != 0),
     };
     match parse_query(&sql, &options) {
         Ok(q) => {

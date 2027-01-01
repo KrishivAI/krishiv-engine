@@ -27,26 +27,36 @@ use crate::cache::SnapshotLease;
 use crate::cache::Substituted;
 use crate::column::Column;
 use crate::run_site::DF_SOURCE;
-use crate::session::{QueryEnv, RecordBatchStream, Session, WriteTarget, read_files, typed_paths};
+use crate::session::{
+    QueryEnv, RecordBatchStream, Session, WholeRefusal, WriteTarget, read_files, typed_paths,
+};
 
 pub(crate) mod checkpoint;
 mod fill_stream;
 mod generators;
 mod geo_gate;
+mod input_files;
+mod keeping;
 mod observe;
 mod python_relations;
+mod refreshing;
 pub use observe::ObservedSink;
 pub(crate) use observe::{Observers, PendingObservations, deliver};
 mod boxed;
+mod changes;
 mod count;
 mod metadata;
 mod methods;
+mod pairs;
 mod pivot;
+mod relist;
 pub(crate) mod show;
 mod stat;
+mod subquery;
 mod summary;
 mod temp_view;
 mod traced;
+mod trial;
 
 pub(crate) use fill_stream::{CacheFill, FillKind};
 
@@ -187,7 +197,7 @@ pub(crate) struct Analysis {
     pub(crate) unrun: AtomicBool,
     /// The warnings of the physical plan a run of this analysis was planned into, for
     /// [`DataFrame::warnings`]: unset until a run was planned.
-    ran: OnceLock<Vec<String>>,
+    ran: Arc<OnceLock<Vec<String>>>,
 }
 
 impl Analysis {
@@ -264,6 +274,10 @@ pub struct DataFrame {
     /// row-level command's find query, a script's intermediate result): its rows never reach a
     /// caller, so a resource group's result caps do not apply ([`Self::internal`]).
     internal: bool,
+    /// Where the runs of a table write's frame leave their `system.queries` row id ([`count::WriteRow`]).
+    write_row: Option<count::RowSlot>,
+    /// Whether the frame recomputes a materialized view ([`Self::refreshing`]).
+    refreshing: bool,
 }
 
 impl fmt::Debug for DataFrame {
@@ -295,6 +309,8 @@ impl DataFrame {
             statement_spans: false,
             keep: Vec::new(),
             internal: false,
+            write_row: None,
+            refreshing: false,
         }
     }
 
@@ -353,6 +369,8 @@ impl DataFrame {
             statement_spans: false,
             keep: self.keep.clone(),
             internal: self.internal,
+            write_row: None,
+            refreshing: self.refreshing,
         }
     }
 
@@ -907,26 +925,21 @@ impl DataFrame {
 
     /// The analysis to run with: the cached one while the configuration, the
     /// temporary tables and the session's functions are unchanged, no cache
-    /// invalidation ran since and no files are read (by path or through a file view), else a fresh one,
+    /// invalidation ran since, no files are read (by path or through a file view) and it listed no
+    /// table's files (`QueryCatalog::has_listed_files`), else a fresh one,
     /// which lists them again. A run ([`Self::action_analysis`]) also takes, once, an analysis
     /// that read files but has not run yet.
     pub(crate) async fn analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(false, false).await
-    }
-
-    /// [`Self::analysis`] whose read denials write no audit record (P3 PR-14d): the
-    /// caller answers a denial with an analysis of its own, which is audited. A success is
-    /// the frame's ordinary analysis and is kept as one.
-    pub(crate) async fn trial_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        self.analysis_with(true, false).await
+        self.analysis_with(false, false, None).await
     }
 
     /// `run`: the analysis is for a run of the query, which may take an unrun analysis that
-    /// read files ([`Analysis::unrun`]).
+    /// read files ([`Analysis::unrun`]). `whole`: where a trial leaves a definer view's failure.
     async fn analysis_with(
         &self,
         quiet_denials: bool,
         run: bool,
+        whole: Option<&WholeRefusal>,
     ) -> Result<Arc<Analysis>, KrishivError> {
         let cached = self
             .analysis
@@ -939,8 +952,14 @@ impl DataFrame {
         if let Some(statement) = cached.as_ref().map(|a| &a.env).or(self.statement.as_ref()) {
             env.copy_text_from(statement);
             env.statement_class = statement.statement_class;
+            env.command_rows = statement.command_rows;
             env.row = Arc::clone(&statement.row);
+            // Its reads are this analysis' own (SN3 review finding 1); the write targets stay.
+            env.used = Arc::new(statement.used.carrying_writes());
             env.sample_salt = statement.sample_salt;
+        }
+        if let Some(row) = &self.write_row {
+            env.row = Arc::clone(row);
         }
         // A first analysis as another frame's statement: its errors carry
         // that statement's SQL span.
@@ -950,6 +969,7 @@ impl DataFrame {
         };
         if let Some(a) = cached
             && !a.env.catalog.has_bound_scans()
+            && !a.env.catalog.has_listed_files()
             && a.is_current(&env)
             // Files are listed again by every run but the first (taken last, so only a reuse
             // spends it).
@@ -959,6 +979,9 @@ impl DataFrame {
             return Ok(a);
         }
         env.set_quiet_denials(quiet_denials, &self.session.state.policy);
+        if let Some(slot) = whole {
+            env.leave_refusal_in(slot);
+        }
         // A fresh analysis of a SQL statement's frame (an action after `sql`) asks the policy
         // for that statement: its class and query id reach a provider's questions (ADR 0049).
         let context = match (
@@ -986,7 +1009,7 @@ impl DataFrame {
     /// class. A first analysis that fails is left to the caller, as before:
     /// inside `sql` its refusal handler records it.
     pub(crate) async fn action_analysis(&self) -> Result<Arc<Analysis>, KrishivError> {
-        let error = match self.analysis_with(false, true).await {
+        let error = match self.analysis_with(false, true, None).await {
             Ok(a) => return Ok(a),
             Err(error) => error,
         };
@@ -1039,9 +1062,11 @@ impl DataFrame {
         }
         // A checkpoint the plan runs first is execution, not planning: the clock starts after it.
         let plan = self.plan_with_checkpoints().await?;
+        let plan = self.plan_over_frozen_reads(&plan, &env)?;
         let began = std::time::Instant::now();
         let (analyzed, through_views, policy_version) =
             self.session.analyze_in_keyed(&plan, &env, text).await?;
+        env.used.note_reads(&analyzed.securables);
         // Analysis-only paths (DESCRIBE QUERY, `schema`) never reach `open_files`: refuse a
         // time-travel clause they would otherwise describe as the current table.
         env.catalog.check_reference_options(analyzed.plan.root())?;
@@ -1060,7 +1085,7 @@ impl DataFrame {
             analyzed: Arc::new(analyzed),
             policy_version,
             unrun: AtomicBool::new(!run),
-            ran: OnceLock::new(),
+            ran: Arc::default(),
         });
         *self.analysis.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&analysis));
         Ok(analysis)
@@ -1087,6 +1112,7 @@ impl DataFrame {
         &self,
         text: &krishiv_common::redact::RedactedSql,
         class: &'static str,
+        command_rows: bool,
     ) {
         let mut cached = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(a) = cached.as_ref()
@@ -1095,12 +1121,37 @@ impl DataFrame {
             let mut env = QueryEnv::clone(&a.env);
             env.set_text(text);
             env.statement_class = Some(class);
+            env.command_rows = command_rows;
             *cached = Some(Arc::new(Analysis {
                 env: Arc::new(env),
                 analyzed: Arc::clone(&a.analyzed),
                 policy_version: a.policy_version,
                 unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
-                ran: a.ran.clone(),
+                ran: Arc::clone(&a.ran),
+            }));
+        }
+    }
+
+    /// [`Self::with_statement`] for the result of a command that committed outside any query: the frame's
+    /// executions also report the writes and the commit of `used`.
+    pub(crate) fn with_commit(
+        &self,
+        text: &krishiv_common::redact::RedactedSql,
+        class: &'static str,
+        used: &crate::events::StatementUses,
+    ) {
+        let mut cached = self.analysis.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = cached.as_ref() {
+            let mut env = QueryEnv::clone(&a.env);
+            env.set_text(text);
+            env.statement_class = Some(class);
+            env.used = Arc::new(used.carrying_writes());
+            *cached = Some(Arc::new(Analysis {
+                env: Arc::new(env),
+                analyzed: Arc::clone(&a.analyzed),
+                policy_version: a.policy_version,
+                unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
+                ran: Arc::clone(&a.ran),
             }));
         }
     }
@@ -1218,6 +1269,10 @@ impl DataFrame {
         &self,
         a: &Arc<Analysis>,
     ) -> Result<(Option<AnalyzedPlan>, SnapshotLease), KrishivError> {
+        // A cached subplan may hold other versions of its tables than the pinned ones.
+        if crate::cache::reads_pinned() {
+            return self.pin_substituted(a, &a.analyzed, None);
+        }
         let sub = self.session.state.cache.substitute(&a.analyzed);
         self.pin_substituted(a, &a.analyzed, sub)
     }
@@ -1264,10 +1319,9 @@ impl DataFrame {
         // planned must not fail it, nor free memory it still reads.
         let mut lease = SnapshotLease::pin(&a.env.catalog, cache, sub.tables);
         lease.scans = sub.scans;
-        let plan = AnalyzedPlan {
-            plan: krishiv_plan::Plan::try_new(sub.plan)?,
-            ..analyzed.clone()
-        };
+        let plan = analyzed
+            .clone()
+            .with_plan(krishiv_plan::Plan::try_new(sub.plan)?);
         Ok((Some(plan), lease))
     }
 
@@ -1283,22 +1337,34 @@ impl DataFrame {
         a: &Arc<Analysis>,
         reads: bool,
     ) -> Result<(crate::session::Planned, CacheFill), KrishivError> {
-        self.session.register_pending_caches().await;
-        self.session.fill_registered_subtrees(&a.analyzed).await;
+        if !self.refreshing {
+            self.session.register_pending_caches().await;
+            self.session.fill_registered_subtrees(&a.analyzed).await;
+        }
         let key = crate::cache::key_of(a.analyzed.plan.root(), &a.analyzed);
         let hit = self.session.state.cache.lookup(&key).is_some();
         let mut lease = SnapshotLease::default();
-        let planned = match self.cache_substituted(a) {
-            Ok((owned, held)) => {
+        let substituted = (!self.refreshing).then(|| self.cache_substituted(a));
+        let planned = match substituted {
+            None => self.session.physical_refresh(&a.analyzed, &a.env).await,
+            Some(Ok((owned, held))) => {
                 lease = held;
                 let analyzed = owned.as_ref().unwrap_or(&a.analyzed);
-                if reads {
+                let planned = if reads {
                     self.session.physical_read(analyzed, &a.env).await
                 } else {
                     self.session.physical(analyzed, &a.env).await
+                };
+                // Planning a substituted plan records its shape; the query's shape is the one
+                // as analyzed, so a cached and an uncached run fall in one group.
+                if owned.is_some() && !a.env.command_rows {
+                    a.env
+                        .planning
+                        .set_shape(krishiv_plan::plan_shape_hash(&a.analyzed.plan));
                 }
+                planned
             }
-            Err(error) => Err(error),
+            Some(Err(error)) => Err(error),
         };
         let physical = match planned {
             Ok((_, physical)) => physical,
@@ -1316,7 +1382,7 @@ impl DataFrame {
         };
         // A second run of the analysis plans into the same warnings: the first ones stay.
         let _ = a.ran.set(physical.warnings().to_vec());
-        let claim = if hit {
+        let claim = if hit || self.refreshing || crate::cache::reads_pinned() {
             None
         } else {
             self.session.state.cache.claim_fill(&key)
@@ -1344,6 +1410,8 @@ impl DataFrame {
                     generation: a.env.cache_generation,
                     cap: a.env.cache_cap,
                     claim,
+                    // Planned above: what its scans read.
+                    reads: a.env.used.identities().into(),
                     tables: {
                         let cased = a.env.analysis.conf.case_sensitive;
                         let mut tables = crate::cache::read_tables(a.analyzed.plan.root(), cased);
@@ -1663,9 +1731,12 @@ impl DataFrame {
             sort_by: None,
             bucket_table: false,
             skip_duplicate_check: false,
+            refuse_empty_schema: false,
             format_set: false,
             replace_under: None,
             overwrite_dynamic: None,
+            bad_records: None,
+            table: None,
         }
     }
 
@@ -1920,7 +1991,8 @@ fn exprs(cols: impl IntoIterator<Item = impl Into<Column>>) -> Vec<Arc<Expr>> {
 
 mod reader;
 pub use reader::DataFrameReader;
-#[cfg(feature = "streaming")]
 pub(crate) use reader::parse_schema_ddl;
 mod writer;
 pub use writer::{DataFrameWriter, DataFrameWriterV2};
+mod merge;
+pub use merge::{MergeIntoWriter, WhenMatched, WhenNotMatched, WhenNotMatchedBySource};

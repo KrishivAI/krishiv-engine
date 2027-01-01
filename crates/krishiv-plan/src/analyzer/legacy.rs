@@ -383,13 +383,13 @@ fn substitute_body(
             if Arc::ptr_eq(&next, input) {
                 Arc::clone(plan)
             } else {
-                Arc::new(LogicalPlan {
-                    node: PlanNode::WithCte {
+                Arc::new(
+                    LogicalPlan::new(PlanNode::WithCte {
                         input: next,
                         ctes: ctes.clone(),
-                    },
-                    origin: plan.origin,
-                })
+                    })
+                    .with_origin(plan.origin),
+                )
             }
         }
         _ => {

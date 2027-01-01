@@ -563,6 +563,7 @@ fn missing_tools_are_reported_never_silent() {
         ("zizmor", "zizmor"),
         ("deny", "cargo-deny"),
         ("machete", "cargo-machete"),
+        ("workspace-hack", "cargo-hakari"),
         ("nextest", "cargo-nextest"),
         ("python-quality", "uv"),
         ("python-tests", "uv"),
@@ -580,16 +581,31 @@ fn missing_tools_are_reported_never_silent() {
 }
 
 #[test]
+fn a_hakari_config_change_checks_the_generated_hack_crate() {
+    let steps = make_plan(&detect(&[".config/hakari.toml"]), &opts(&[]), true);
+    assert_eq!(skip_reason(&steps, "workspace-hack"), None);
+}
+
+#[test]
 fn missing_tools_name_the_setup_fix() {
     let ch = detect(&["crates/exec/Cargo.toml"]);
     let steps = make_plan(&ch, &opts(&[]), false);
-    for id in ["deny", "machete", "nextest", "diff-coverage"] {
+    for id in [
+        "deny",
+        "machete",
+        "workspace-hack",
+        "nextest",
+        "diff-coverage",
+    ] {
         let why = skip_reason(&steps, id).unwrap_or_else(|| panic!("{id} ran"));
         assert_eq!(
             why,
             match id {
                 "deny" => "not installed: cargo-deny (run `cargo xtask setup --install`)",
                 "machete" => "not installed: cargo-machete (run `cargo xtask setup --install`)",
+                "workspace-hack" => {
+                    "not installed: cargo-hakari (run `cargo xtask setup --install`)"
+                }
                 "nextest" => "not installed: cargo-nextest (run `cargo xtask setup --install`)",
                 _ => "not installed: cargo-llvm-cov (run `cargo xtask setup --install`)",
             },
@@ -1356,6 +1372,15 @@ fn python_wheel_tests_follow_python_and_the_bindings_crate() {
     assert_eq!(cmds[0].args[0], "-c");
     let script = &cmds[0].args[1];
     assert!(script.contains("mktemp -d"), "{script}");
+    assert!(
+        script.contains(r#"uv venv -q --python "${UV_PYTHON:-3.12}""#),
+        "{script}"
+    );
+    assert!(script.contains(" pandas numpy;"), "{script}");
+    assert!(
+        script.contains("--only-binary :all: --constraint python/ci-interop-constraints.txt"),
+        "{script}"
+    );
     assert!(script.contains("maturin develop"), "{script}");
     assert!(script.contains("/bin/pytest"), "{script}");
     let fast = make_plan(&detect(&["python/krishiv/a.py"]), &opts(&["--fast"]), true);

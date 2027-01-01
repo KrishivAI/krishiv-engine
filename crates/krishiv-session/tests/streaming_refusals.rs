@@ -173,7 +173,9 @@ impl ForeachWriter for NoRows {
         Ok(())
     }
 
-    fn close(&mut self, _error: Option<&str>) {}
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Runs one SQL statement.
@@ -525,4 +527,161 @@ fn a_denied_batch_write_is_told_once() {
         assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
     });
     assert_eq!(policy.0.load(Ordering::SeqCst), 1);
+}
+
+/// `DataStreamReader.name` and the query evolution settings as Spark 4.2.0 runs them (F-12).
+#[test]
+fn source_names_and_query_evolution() {
+    const SOURCE: &str = "spark.sql.streaming.queryEvolution.enableSourceEvolution";
+    const SINK: &str = "spark.sql.streaming.queryEvolution.enableSinkEvolution";
+    let session = Session::new().unwrap();
+    let class = |e: KrishivError| e.error_class().name().to_owned();
+    let named = |name: &str| session.read_stream().format("rate").name(name);
+    assert_eq!(
+        class(named("a").load().unwrap_err()),
+        "STREAMING_QUERY_EVOLUTION_ERROR.SOURCE_NAMING_NOT_SUPPORTED"
+    );
+    for invalid in ["", "a-b"] {
+        assert_eq!(
+            class(named(invalid).load().unwrap_err()),
+            "STREAMING_QUERY_EVOLUTION_ERROR.INVALID_SOURCE_NAME"
+        );
+    }
+    assert_eq!(
+        class(named("a").format("nope").load().unwrap_err()),
+        "DATA_SOURCE_NOT_FOUND"
+    );
+
+    block_on(async {
+        // Spark ignores a name on a table stream while source evolution is off.
+        session
+            .sql("CREATE TEMPORARY VIEW v AS SELECT 1 AS a")
+            .await
+            .unwrap();
+        let e = session
+            .read_stream()
+            .name("a")
+            .table("v")
+            .await
+            .unwrap_err();
+        let unnamed = session.read_stream().table("v").await.unwrap_err();
+        assert_eq!(e.to_string(), unnamed.to_string());
+
+        for setting in [SOURCE, SINK] {
+            session.conf().set(setting, "true").unwrap();
+            let stream = session.read_stream().format("rate").load().unwrap();
+            let e = stream
+                .write_stream()
+                .format("noop")
+                .start()
+                .await
+                .unwrap_err();
+            assert_eq!(class(e), ACCEPTED, "{setting}");
+            session.conf().set(setting, "false").unwrap();
+        }
+        session.conf().set(SOURCE, "true").unwrap();
+        assert_eq!(class(named("a").load().unwrap_err()), ACCEPTED);
+    });
+}
+
+/// A stream of the `rate` source in `session`.
+fn rate(session: &Session) -> DataFrame {
+    session.read_stream().format("rate").load().unwrap()
+}
+
+/// The class of a start that must be refused, with nothing left running.
+async fn refused(
+    session: &Session,
+    writer: krishiv_session::DataStreamWriter,
+    what: &str,
+) -> String {
+    let answer = writer.start().await;
+    let class = match answer {
+        Ok(_) => "started".to_owned(),
+        Err(e) => e.error_class().name().to_owned(),
+    };
+    assert!(session.streams().active().is_empty(), "{what} left a query");
+    class
+}
+
+#[test]
+fn a_read_only_session_starts_no_streaming_query() {
+    const REFUSED: &str = "KRISHIV_MCP_STATEMENT_NOT_ALLOWED";
+    block_on(async {
+        let full = session().await.unwrap();
+        let session = full.new_read_only_session_with_profile(full.spark_profile());
+        for format in ["noop", "console"] {
+            let writer = rate(&session).write_stream().format(format);
+            assert_eq!(refused(&session, writer, format).await, REFUSED, "{format}");
+        }
+        let writer = rate(&session)
+            .write_stream()
+            .format("memory")
+            .query_name("m");
+        assert_eq!(refused(&session, writer, "memory").await, REFUSED);
+        let writer = rate(&session).write_stream().foreach_batch(|_, _| Ok(()));
+        assert_eq!(refused(&session, writer, "foreachBatch").await, REFUSED);
+        let e = session
+            .read_stream()
+            .format("socket")
+            .option("host", "127.0.0.1")
+            .option("port", "9")
+            .load()
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), REFUSED);
+    });
+}
+
+#[test]
+fn a_session_without_paths_runs_no_callback_view_socket_or_checkpoint() {
+    const REFUSED: &str = "KRISHIV_SESSION_MODE_NOT_ALLOWED";
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().to_str().unwrap();
+    block_on(async {
+        let full = session().await.unwrap();
+        let session = full.new_no_paths_session_with_profile(full.spark_profile());
+        let writer = rate(&session)
+            .write_stream()
+            .format("memory")
+            .query_name("m");
+        assert_eq!(refused(&session, writer, "memory").await, REFUSED);
+        assert!(
+            session.table("m").collect().await.is_err(),
+            "no view is left"
+        );
+        let writer = rate(&session).write_stream().foreach_batch(|_, _| Ok(()));
+        assert_eq!(refused(&session, writer, "foreachBatch").await, REFUSED);
+        let writer = rate(&session)
+            .write_stream()
+            .format("noop")
+            .option("checkpointLocation", dir);
+        assert_eq!(refused(&session, writer, "checkpoint").await, REFUSED);
+        let files = session.read_stream().format("text").load_path(dir).unwrap();
+        let writer = files.write_stream().format("noop");
+        assert_eq!(refused(&session, writer, "file source").await, REFUSED);
+        let e = session
+            .read_stream()
+            .format("socket")
+            .option("host", "127.0.0.1")
+            .option("port", "9")
+            .load()
+            .unwrap_err();
+        assert_eq!(e.error_class().name(), REFUSED);
+    });
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_memory_query_with_a_reserved_view_name_never_starts() {
+    const RESERVED: [&str; 2] = ["__krishiv_snapshot_a", "__KRISHIV_cache_a"];
+    block_on(async {
+        let session = session().await.unwrap();
+        for name in RESERVED {
+            let writer = rate(&session)
+                .write_stream()
+                .format("memory")
+                .query_name(name);
+            assert_ne!(refused(&session, writer, name).await, "started", "{name}");
+        }
+    });
 }

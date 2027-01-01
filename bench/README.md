@@ -77,9 +77,10 @@ returns all rows, `teardown()`; optional `begin_measure()/end_measure()` bracket
   line protocol until the Python facade can execute queries. Tables are Parquet views registered at `setup()`; `timed_run` reports
   runner-side seconds, `run` dumps the result to Parquet (outside the timed region) and returns the rows for correctness checks.
   Build (always `dist` at the shipped x86-64-v3 level; the runner refuses to start on a CPU without it), with branch alignment on x86-64:
-  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile.
+  `cargo xtask pgo runner` on x86-64 Linux: `RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries'` plus the checked-in PGO profile of the shipped builds (`-Cprofile-use=... -C llvm-args=-pgso=false`, from `cargo xtask pgo use`), then `cargo build --profile dist --locked --target x86_64-unknown-linux-gnu -p krishiv-cli -p krishiv-bench-runner --features krishiv-cli/<the release features>` (the profile applies only to that invocation's crate ids; it checks them with `cargo xtask pgo check-ids`) and a copy to `target/dist/`. The same command line without the profile flags gives the unprofiled build (an A/B of PGO itself); on arm64: `-C target-cpu=neoverse-n1`, no alignment flag, no profile; on macOS arm64 a plain `cargo build --profile dist`, the level the Mac binaries and wheels ship at.
   The alignment flag keeps jumps off 32-byte boundaries: on Intel cores with the JCC erratum (the laptop) four plain builds of one commit spread 2.9% in user cycles on six scan-bound TPC-H queries from code placement alone, and two aligned builds agree to 0.01%; on Ice Lake and Zen 2 it was neutral (research `gap-ledger.md` §4 item 11). Shipped binaries do not use it yet.
   The result's engine `config` records `build_profile`, `target_cpu`, `branch_align` and `pgo` (`use`, `generate` or `off`; from `krishiv-bench-runner --build-info`). Override the path with `$KRISHIV_BENCH_RUNNER`.
+  A runner that reports another CPU level (for example `target-cpu=default`, a plain `cargo build`) is refused: `reproduce` exits before it takes the bench lock, and every other command at the runner's `setup()`. A `default` runner is about 1.14x slower over TPC-H (research study 28; q04 1.59x), so its timings are not the product's. `KRISHIV_BENCH_ANY_BUILD=1` lets one run anyway, for a run that compares build levels; `bisect` builds its runners at the shipped level. A host no binary ships for (Windows, FreeBSD, macOS x86_64, other CPUs) is not judged. The `krishiv-connect` server binary is not checked: build it at the same level by hand, or its timings carry the same 1.14x.
 - `polars` (lazy `scan_parquet` + `SQLContext`), `datafusion` (datafusion-python, fair spill pool), `spark-local` (Spark 4.2 `local[N]`, AQE on,
   `shuffle.partitions` = cores) and `sail` (pysail Spark Connect server on loopback, pinned pyspark client): used by `reproduce`, hosted by
   `worker.py` (one process session per engine). Versions are pinned in `pyproject.toml`/`uv.lock`; Java 21 must be on `PATH` for Spark.
@@ -203,6 +204,9 @@ on generated TPC-H-shaped data, is `crates/krishiv-bench-runner/tests/spill_oper
 RUSTFLAGS='-C target-cpu=x86-64-v3 -C force-frame-pointers=yes' CARGO_PROFILE_DIST_STRIP=none \
   CARGO_PROFILE_DIST_DEBUG=line-tables-only cargo build --profile dist -p krishiv-bench-runner
 uv run krishiv-bench ledger --suite tpch --sf 10 --dataset tpch-duckdb --runner ../target/dist/krishiv-bench-runner
+```
+For the PGO release runner of the gate, `cargo xtask pgo runner --keep-symbols` builds it with symbols, line tables and frame pointers (a plain `pgo runner` is stripped and `ledger` refuses it).
+```bash
 uv run krishiv-bench ledger --suite clickbench --queries q01,q02 --previous <earlier ledger>.json
 ```
 Needs `perf` and permission to use it: `perf record -g --call-graph fp -k CLOCK_MONOTONIC` requires `kernel.perf_event_paranoid` of 1 or lower (some distributions default to 3 or 4) or `CAP_PERFMON`/root. Without it the runner never prints `READY` and each query is reported as a Krishiv failure. Per query: Krishiv on a plain process (3 `PROFILE` runs, the 2nd is the wall
@@ -314,6 +318,17 @@ lists flags, a join table, a scan table, the operators with the most time and bo
 
 Operator seconds are summed over threads in both engines; the Krishiv run has detailed metrics on, so use `abba` for
 timings. DuckDB's estimated cardinalities appear in its tree; Krishiv's profile has no per-operator estimates yet.
+
+### Two builds: which ClickBench plans changed
+
+```bash
+uv run krishiv-bench explain-diff --suite clickbench --base-runner <main runner> --runner <dev/0.5 runner>
+```
+
+Runs `EXPLAIN` (not the query) for the 43 queries on both runners and writes
+`$KRISHIV_DATA/results/explain-diff/<ts>_clickbench_plans.md`: per query `changed`, `unchanged` or `not compared`,
+with expression and plan ids ignored. Report only. It holds no query or plan text, so it can be uploaded. Both
+runners must be at the shipped build level; give both the same `--threads` and `--memory-limit`.
 
 ## Time by operator kind against DuckDB (`gapdiff`)
 
@@ -560,8 +575,13 @@ The harness test checks that every twin a case names is listed here and that eac
 
 ## Reference engines, two methods (`reproduce`, P2-T156)
 ```bash
+uv run krishiv-datasets tpch --sf 10      # once: the data
+RUSTFLAGS='-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries' \
+  cargo build --profile dist -p krishiv-bench-runner      # once: Krishiv's runner
 uv run krishiv-bench reproduce --suite tpch --sf 10 --reps 3        # tpch | tpcds | clickbench; --engines, --methods ours,theirs
 ```
+For TPC-H, `reproduce` reads `tpch-duckdb/sf<N>` when it exists, else `tpch/sf<N>`; `--dataset` names another one.
+
 Every engine runs in its own worker process (12 threads, 32 GiB where the engine has a knob; recorded per engine). Correctness first:
 each engine's rows are compared with DuckDB's (and Krishiv's); a mismatch, error or timeout is recorded for that query and never timed.
 * `ours`: `--reps` blocks, each engine in list order then reversed (`2 * reps` samples), medians, bootstrap CIs, geomean of ratios to DuckDB.
@@ -711,6 +731,48 @@ The report never prints "all agree" if any check was skipped: skipped checks are
 - **Nexmark**: simplified Python generator (person/auction/bid, default 2/6/92% mix, hot-key skew) producing batch Parquet. E05/E08 may need
   the reference generator or a Rust port (planned in P2); this one is for smoke/relative use.
 - **Zipf**: `gen.sh zipf --rows R --keys K --alpha A` (alpha 0.8–1.5 supported; any alpha > 0); bounded Zipf by inverse CDF, key 0 hottest; tested in `tests/test_zipf.py`.
+
+## Streaming Nexmark (`krishiv-nexmark`)
+
+Events per second of each Nexmark query (q0-q23) over a Kafka backlog. The method is our own: one engine at a time,
+`local[2]` in a container capped at 4 CPUs and 8 GiB, a Kafka input and output topic of 2 partitions, the same
+backlog replayed for every query, the first 40% of it as warm-up and the next 40% timed. Only Spark Structured
+Streaming runs today; the Krishiv leg is not written yet.
+
+```sh
+export KRISHIV_DATA=$HOME/krishiv-data
+docker compose -f baselines/docker-compose.yml --profile nexmark up -d nexmark-kafka nexmark-spark   # wait about 20 s
+uv run krishiv-nexmark                          # all queries, 2,000,000 events (200 s of event time)
+uv run krishiv-nexmark --queries 5,7 --events 300000
+docker compose -f baselines/docker-compose.yml --profile nexmark stop nexmark-kafka nexmark-spark
+```
+
+* **Data**: `$KRISHIV_DATA/nexmark/v1/e<events>_r<rate>_s<seed>/` (`events.jsonl`, `side_input.csv`,
+  `manifest.json`), from a seeded generator with 1 person to 3 auctions to 46 bids. Each backlog has an input topic
+  of its own, named by the checksum of its events. A topic with only part of its backlog (an interrupted load, or
+  records past Kafka's retention) is refused: recreate the `nexmark-kafka` container.
+* **Queries**: `queries/nexmark/spark/qNN.sql`, adapted from
+  [nexmark/nexmark](https://github.com/nexmark/nexmark) (Apache-2.0) at commit
+  `6b3646c3baec701f1fa74baf938d235f742e5d3c`. A `-- modified:` header says how a query differs from the original; the
+  result carries that text. q4, q6, q9 and q19 are not run; the result file gives the reason for each.
+* **Reading a result**: `events_per_second` is per query. Where the sink is Kafka, `output_rows` is recorded too: a
+  windowed query with 0 rows did not close a window, either because the backlog is too short (10 s windows need well
+  over 10 s of event time) or because the engine does not emit that query form.
+
+## Large SQL programs (LARGE-PROGRAM)
+
+How planning time and memory grow with the number of views. The program is generated from a seed: `views/10` tables,
+views in chains 10 to 50 deep, each joining the view before it with 1 to 7 tables. It needs the `krishiv` wheel under
+test.
+
+```bash
+uv run --with <krishiv wheel> python -m krishiv_bench.large_program measure --steps 100,1000,10000 --out large.json
+uv run python -m krishiv_bench.large_program dbt --views 1000 out/large_dbt   # the same program as a dbt project, in a new or empty folder
+```
+
+The JSON has the seconds and the cumulative peak RSS of table creation, view creation (parse and analysis) and
+`EXPLAIN` of every chain's last view (parse, analysis, optimize) per size, the log-log slope of each phase's time, and
+the phases whose slope is above 1.15. Parse alone is not timed apart. Timed runs take the bench lock like any other.
 
 ## Query provenance / license
 * **TPC-H / TPC-DS**: the query texts in `queries/` were not generated by us with `qgen` / `dsqgen`. They were exported
@@ -931,3 +993,100 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 * **JSON**: `<entry>.json` is the entry's result in the board's form (`template.json` plus date, machine, load time,
   data size, `result`). The combined metric of the page (load time and data size weighted in) is not computed.
 * The exit code is 1 when an entry's `benchmark.sh` failed, an entry was missing or a try has no time.
+
+## File formats (`krishiv-io-bench`, BENCH-IO)
+
+Scan and write of Parquet, ORC, CSV, JSON, XML, text, Avro, Excel, protobuf and Vortex on `krishiv-connect`,
+`spark-connect`, `duckdb` and `polars`. Krishiv reads and writes Vortex only in a build with `--features vortex`
+(not a default feature, and not in `full`): without it the two Krishiv Vortex cases fail.
+
+```bash
+export KRISHIV_BENCH_SERVER=<path to a dist build of krishiv>
+docker compose -f baselines/docker-compose.yml up -d spark   # only for spark-connect
+uv run krishiv-io-bench --rows 1000000 --iterations 3        # --engines, --formats, --ops, --warmup
+docker compose -f baselines/docker-compose.yml stop spark
+```
+
+- **Data:** one seeded table in `$KRISHIV_DATA/io-bench/v1/<rows>/`, one `input.<format>` each (`input.xlsx` for
+  Excel), written by pyarrow, DuckDB, Polars, protobuf or the standard library, so every engine scans the same bytes.
+  A run writes only the inputs that are missing, and stops when `input.parquet` has another number of rows. Excel holds at most 1,048,575 rows. Vortex inputs use DuckDB's
+  `vortex` extension, which DuckDB downloads on first use.
+- **Cases:** `scan` reads the input and computes one summary row over all columns; `write` reads the Parquet input and
+  writes the format.
+- **Correctness:** every run is compared with the source's summary. A written output is read back by a library outside
+  the engine under test; Spark in its container writes inside the container, so Spark reads its own output back and no
+  size is recorded. Vortex output is read back with DuckDB's extension, also when DuckDB wrote it. Avro output is read back with
+  DuckDB's `avro` extension, so DuckDB's own Avro write is not run. A case with a wrong
+  answer is `wrong` and has no time. The command exits non-zero when a case is `wrong` or `failed`.
+- **Status:** `unsupported` (the harness has no API of the engine for the format) or `failed` with the engine's error.
+  The plain `apache/spark:4.2.0` image has no Avro, protobuf, Vortex or S3 module; add
+  `-f baselines/docker-compose.io-files.yml` to the `up` command for them.
+- **Recorded:** `$KRISHIV_DATA/results/<time>_io_<rows>.json` and `.md`: median seconds, rows and MB per second,
+  CPU-seconds, peak memory, engine configs and the load average. Engines take turns, in an order rotated by iteration.
+  Peak memory of DuckDB and Polars is that of the harness process, which hosts them; Krishiv's is its server's.
+
+**Object storage** (`--object-files N`): each engine scans `N` Parquet files under a prefix of the compose MinIO.
+Krishiv needs a build with the features `server,connect,cloud`; without `cloud` it rejects the S3 URLs.
+`scan-cold` is the first read of a new prefix and `scan-warm` the next read of the same prefix; each iteration uploads
+its own prefix and removes it afterwards. Spark's scan needs the S3A packages of `docker-compose.io-files.yml`, so run
+it apart from the table formats and ClickBench, whose Spark server does not have them.
+
+**ClickBench on Iceberg** (`--clickbench-rows N`, `--clickbench <hits.parquet>` if it is not under `$KRISHIV_DATA`):
+the Spark engines load the first `N` rows into an Iceberg table each and run the 43 queries. Every result is compared
+with DuckDB's over the same rows. It needs the `io-iceberg` services and the Krishiv build of the table formats below.
+
+```bash
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-files.yml up -d spark minio
+uv run krishiv-io-bench --rows 100000 --object-files 100
+```
+
+Not covered: Hudi (no Krishiv writer yet), Paimon and Lance (no connector).
+
+**Table formats** (`--tables delta,iceberg`): each engine builds its own table from the same Parquet input and runs
+`write`, `append`, `delete`, `scan`, `merge` and `compaction` in order. After each step the engine reads the table back
+and the answer is compared with the one DuckDB computes from the source. A failed or wrong step fails the steps after
+it. A step's rows per second counts the rows it writes or reads; `delete` and `merge` count the rows of the table they
+start from. A compaction that rewrites no file fails.
+
+- Delta: a path table with deletion vectors; compaction is `OPTIMIZE`.
+- Iceberg: a table of an Iceberg REST catalog (Apache's fixture, warehouse on the compose MinIO) with the default table
+  properties, so `DELETE` and `MERGE` are copy-on-write; compaction is `CALL ... rewrite_data_files` with `rewrite-all`. The Spark side
+  is 4.1, as Iceberg 1.12.0 has no runtime for 4.2. The tables of a run stay in the MinIO bucket `krishiv-io-bench`.
+
+The two formats need different Spark servers, so run one format at a time. Krishiv needs a build with the features
+`delta,iceberg,catalog-iceberg-rest`:
+
+```bash
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-tables.yml up -d spark
+uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables delta
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-iceberg.yml up -d spark minio iceberg-rest
+uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables iceberg
+```
+
+## Connectors (`krishiv-connect-bench`, BENCH-CONNECT)
+
+A JDBC batch write into PostgreSQL and a Kafka stream into Parquet files on `krishiv-connect` and `spark-connect`,
+each output compared with what the generated rows must give.
+
+```bash
+export KRISHIV_BENCH_SERVER=<a build of krishiv from source with --features server,connect,jdbc>
+cd baselines
+docker compose -p krishiv-bench -f docker-compose.yml -f docker-compose.io-connect.yml --profile kafka up -d \
+  spark kafka postgres    # recreates the bench Spark container with the Kafka and PostgreSQL packages
+cd .. && uv run krishiv-connect-bench --rows 100000 --rate 1000 --seconds 30   # --engines, --connectors
+docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/docker-compose.io-connect.yml \
+  --profile kafka stop spark kafka postgres
+```
+
+- `jdbc write`: a new table, read back with `psql`. The `krishiv-connect` server runs on the host: it writes to the
+  port the compose file publishes (`$POSTGRES_PORT`, 19432), with `krishiv.io.egress.allowedCidrs=127.0.0.0/8`, and
+  the harness calls `save("")`, as the Connect server asks every `save()` for a path.
+- `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
+  send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
+  and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
+  appear twice after the kill, so only the distinct rows are compared there.
+- Not measured, with the reason in the report: Kafka on `krishiv-connect` (no streaming over Spark Connect), and the
+  other connectors no Spark Connect session reaches.
+- The run holds `$KRISHIV_DATA/.bench.lock`: `recovery` kills the shared Spark container. `krishiv-bench run` and
+  `nested-check` with `--engine spark-connect` take it too, as do `minimize --reference spark-connect` and the other
+  benchmarks that use it. The lock is in one data root: runs that share the Spark container must share `$KRISHIV_DATA`.

@@ -6,6 +6,8 @@
 //! [`guard::Guard`] (P3-T002).
 
 #![forbid(unsafe_code)]
+// A future over a whole query is deeper than the default limit.
+#![recursion_limit = "256"]
 
 use std::io;
 use std::net::SocketAddr;
@@ -36,8 +38,11 @@ pub mod drain;
 pub mod embed;
 pub mod guard;
 pub mod internal;
+#[cfg(feature = "mcp-http")]
+pub mod mcp_http;
 pub mod pages;
 pub mod readiness;
+mod serve;
 mod streams;
 #[cfg(feature = "tls")]
 pub mod tls;

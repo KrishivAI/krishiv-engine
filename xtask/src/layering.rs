@@ -20,6 +20,25 @@ pub struct LayerMap {
     /// purpose.
     #[serde(default)]
     pub forbidden: BTreeMap<String, BTreeSet<String>>,
+    /// External packages whose own dependencies the `forbidden` rules do not
+    /// follow: a client of another system's wire protocol, whose use of a
+    /// banned serialization library says nothing about ours. The package
+    /// itself, and every other path to a banned one, is still checked.
+    #[serde(default)]
+    pub opaque: BTreeSet<String>,
+    /// The cargo-hakari crate and the members that do without it.
+    #[serde(default, rename = "workspace-hack")]
+    pub workspace_hack: Option<WorkspaceHack>,
+}
+
+/// `[workspace-hack]` in `layers.toml`: the crate that unifies the features of third-party packages.
+#[derive(Debug, Deserialize)]
+pub struct WorkspaceHack {
+    /// Package name of the hack crate.
+    pub package: String,
+    /// Members that do not depend on it.
+    #[serde(default)]
+    pub exempt: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,11 +137,48 @@ pub fn check(metadata_json: &str, map: &LayerMap) -> Result<Vec<String>, String>
                 "[forbidden] names `{name}`, which is not a crate in [layers]"
             ));
         } else if let Some(pkg) = members.get(name.as_str()) {
-            errors.extend(forbidden_paths(&md, &pkg.id, banned)?);
+            errors.extend(forbidden_paths(&md, &pkg.id, banned, &map.opaque)?);
         }
+    }
+    if let Some(hack) = &map.workspace_hack {
+        errors.extend(hack_errors(&members, hack));
     }
     errors.sort();
     Ok(errors)
+}
+
+/// Every member needs the hack crate as a dev-dependency, or its own test builds pick other features than the
+/// workspace build and compile the shared packages again. A normal or build dependency would change what ships.
+fn hack_errors(members: &HashMap<&str, &Package>, hack: &WorkspaceHack) -> Vec<String> {
+    let package = hack.package.as_str();
+    if !members.contains_key(package) {
+        return vec![format!(
+            "[workspace-hack] names `{package}`, which is not a workspace member"
+        )];
+    }
+    let mut errors = Vec::new();
+    for (name, pkg) in members {
+        if *name == package {
+            continue;
+        }
+        let (dev, other): (Vec<_>, Vec<_>) = pkg
+            .dependencies
+            .iter()
+            .filter(|d| d.name == package)
+            .partition(|d| d.kind.as_deref() == Some("dev"));
+        if !other.is_empty() {
+            errors.push(format!(
+                "`{name}` may depend on `{package}` only under [dev-dependencies]: elsewhere it changes the \
+                 features of what ships"
+            ));
+        } else if dev.is_empty() && !hack.exempt.contains(*name) {
+            errors.push(format!(
+                "`{name}` needs `{package} = {{ path = \"../{package}\" }}` under [dev-dependencies] \
+                 (or an entry in [workspace-hack] exempt, xtask/layers.toml)"
+            ));
+        }
+    }
+    errors
 }
 
 /// Walks the resolve graph from `root` over normal and build edges and
@@ -131,6 +187,7 @@ fn forbidden_paths(
     md: &Metadata,
     root: &str,
     banned: &BTreeSet<String>,
+    opaque: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let resolve = md.resolve.as_ref().ok_or(
         "forbidden-dependency rules need the resolve graph; run cargo metadata without --no-deps",
@@ -173,7 +230,9 @@ fn forbidden_paths(
                     path.join(" -> ")
                 ));
             }
-            queue.push_back(&dep.pkg);
+            if !opaque.contains(&name(&dep.pkg)) {
+                queue.push_back(&dep.pkg);
+            }
         }
     }
     Ok(errors)

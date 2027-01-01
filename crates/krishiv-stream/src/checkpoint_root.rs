@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_common::error::{InternalError, KrishivError, KrishivObjectStoreCreateNotExclusive};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
@@ -48,12 +48,75 @@ impl CheckpointRoot {
             .fold(self.root.clone(), Path::join)
     }
 
+    /// Checks that the store refuses a second create of one file, which is all that keeps two
+    /// coordinators from both owning a checkpoint. A store that ignores the condition answers
+    /// every create with success, so [`Self::create`] could never tell. Creates one probe file in
+    /// the root twice, then deletes it.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_CREATE_NOT_EXCLUSIVE` when the store has no conditional create or
+    /// ignores it; the store's error for a failed write.
+    pub async fn require_exclusive_create(&self) -> Result<(), KrishivError> {
+        // Unique, so another query's probe never answers for this one. The dot hides the file.
+        let rel = format!(".create-probe-{}", uuid::Uuid::new_v4().simple());
+        let path = self.path(&rel);
+        let first = self.probe(&path, b"1").await;
+        let answer = match first {
+            // `object_store` retries a create after a 5xx: the first may have landed.
+            Ok(()) | Err(object_store::Error::AlreadyExists { .. }) => {
+                let second = self.probe(&path, b"2").await;
+                // A file left behind is harmless; a store that forbids deletes can still commit.
+                let _ = self.store.delete(&path).await;
+                second
+            }
+            Err(e) => Err(e),
+        };
+        let answer = match answer {
+            Err(object_store::Error::AlreadyExists { .. }) => return Ok(()),
+            Ok(()) => "accepted",
+            Err(
+                object_store::Error::NotImplemented { .. }
+                | object_store::Error::NotSupported { .. },
+            ) => "not supported",
+            Err(e) => return Err(store_error("create", &rel, &e)),
+        };
+        Err(KrishivObjectStoreCreateNotExclusive {
+            location: format!("the checkpoint location {}", self.location()),
+            answer: answer.to_owned(),
+        }
+        .into())
+    }
+
+    async fn probe(&self, path: &Path, payload: &'static [u8]) -> object_store::Result<()> {
+        let opts = PutOptions {
+            mode: PutMode::Create,
+            ..PutOptions::default()
+        };
+        self.store
+            .put_opts(path, Bytes::from_static(payload).into(), opts)
+            .await
+            .map(drop)
+    }
+
     /// Creates `rel` with `bytes` if absent (S0 §5.1, D6).
     ///
     /// # Errors
     /// `CONCURRENT_STREAM_LOG_UPDATE` when the file exists with other bytes; the store's error
     /// (after its retries) for a failed write or read-back.
     pub async fn create(&self, rel: &str, bytes: Vec<u8>) -> Result<(), KrishivError> {
+        if self.create_if_free(rel, bytes).await? {
+            Ok(())
+        } else {
+            Err(concurrent_update(rel))
+        }
+    }
+
+    /// As [`create`](Self::create), with `false` when the file exists with other bytes: for a
+    /// caller that may take another name.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back.
+    pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
         let path = self.path(rel);
         let mine = Bytes::from(bytes);
         let opts = PutOptions {
@@ -61,7 +124,7 @@ impl CheckpointRoot {
             ..PutOptions::default()
         };
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
                     .store
@@ -71,13 +134,20 @@ impl CheckpointRoot {
                     .bytes()
                     .await
                     .map_err(|e| store_error("read back", rel, &e))?;
-                if is_own_create(&mine, &found) {
-                    Ok(())
-                } else {
-                    Err(concurrent_update(rel))
-                }
+                Ok(is_own_create(&mine, &found))
             }
             Err(e) => Err(store_error("create", rel, &e)),
+        }
+    }
+
+    /// Deletes `rel`; a file that is already gone is no error.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn delete(&self, rel: &str) -> Result<(), KrishivError> {
+        match self.store.delete(&self.path(rel)).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(store_error("delete", rel, &e)),
         }
     }
 
@@ -97,7 +167,7 @@ impl CheckpointRoot {
         }
     }
 
-    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
+    /// The names of the files directly in the directory `rel` (`epochs`), in no order.
     /// Subdirectories are not listed; [`CheckpointStore::list`] does.
     ///
     /// # Errors
@@ -113,6 +183,25 @@ impl CheckpointRoot {
             .into_iter()
             .filter_map(|m| m.location.filename().map(str::to_owned))
             .collect())
+    }
+
+    /// The names in the directory `rel` that sort after `after`, in no order: a store that lists
+    /// in key order skips the earlier ones.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_after(&self, rel: &str, after: &str) -> Result<Vec<String>, KrishivError> {
+        let dir = self.path(rel);
+        let after = dir.clone().join(after);
+        self.store
+            .list_with_offset(Some(&dir), &after)
+            .try_filter_map(|m| {
+                let name = m.location.filename().map(str::to_owned);
+                std::future::ready(Ok(name))
+            })
+            .try_collect()
+            .await
+            .map_err(|e| store_error("list", rel, &e))
     }
 }
 
@@ -186,4 +275,4 @@ fn store_error(op: &str, rel: &str, e: &object_store::Error) -> KrishivError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

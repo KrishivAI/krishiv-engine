@@ -19,12 +19,17 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::future::BoxFuture;
-use krishiv_exec::planner::{RewriteTransform, RowLevelOperation, RowLevelTable, TableProvider};
+use krishiv_common::error::KrishivError;
+use krishiv_exec::planner::{
+    RewriteBatch, RewriteTransform, RowLevelCapabilities, RowLevelOperation, RowLevelProblem,
+    RowLevelTable, RowLevelWrite, TableProvider,
+};
 use krishiv_exec::{
-    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Source,
-    TaskContext,
+    FilterPushdown, GlobalState, LocalState, PushedFilter, ScanPushdown, ScanPushdowns, Sink,
+    Source, TaskContext,
 };
 use krishiv_io::{ColumnPath, FilterId};
+use krishiv_memory::{ConsumerHandle, Reservation};
 use krishiv_types::batch::Batch;
 
 use crate::session::internal;
@@ -34,11 +39,11 @@ pub(super) fn key_name(i: usize) -> String {
     format!("__krishiv_rewrite_key_{i}")
 }
 
-/// A column computed from a top-level column of the rows read.
+/// A column computed from top-level columns of the rows read.
 #[derive(Debug, Clone)]
 pub(super) struct KeyColumn {
     pub(super) name: String,
-    pub(super) source: String,
+    pub(super) sources: Vec<String>,
     pub(super) transform: Arc<dyn RewriteTransform>,
 }
 
@@ -50,6 +55,42 @@ pub(super) struct GroupTarget {
     pub(super) tasks: usize,
     /// The computed columns, after the table's and the row id's.
     pub(super) keys: Vec<KeyColumn>,
+}
+
+/// The table of one group of a rewrite: `table`, but its group writer stages into `batch`.
+/// Only a group's own query uses it, so what the trait asks for `DELETE`, `UPDATE` and `MERGE`
+/// (`merge_on_read`, `delete_where`, ...) keeps its defaults.
+#[derive(Debug)]
+pub(super) struct GroupTable {
+    pub(super) table: Arc<dyn RowLevelTable>,
+    pub(super) batch: Arc<dyn RewriteBatch>,
+    pub(super) group: usize,
+}
+
+impl RowLevelTable for GroupTable {
+    fn capabilities(&self) -> RowLevelCapabilities {
+        self.table.capabilities()
+    }
+
+    fn scan(&self) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.table.scan()
+    }
+
+    fn scan_files(&self, files: &[Vec<u8>]) -> Result<Arc<dyn ScanPushdown>, KrishivError> {
+        self.table.scan_files(files)
+    }
+
+    fn rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>, KrishivError> {
+        self.table.rewriter(request)
+    }
+
+    fn group_rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>, KrishivError> {
+        self.batch.group_sink(self.group, request)
+    }
+
+    fn error(&self, op: RowLevelOperation, problem: &RowLevelProblem<'_>) -> Option<KrishivError> {
+        self.table.error(op, problem)
+    }
 }
 
 impl TableProvider for GroupTarget {
@@ -65,15 +106,19 @@ impl TableProvider for GroupTarget {
         })
     }
 
+    fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
+        self.table.identity()
+    }
+
     fn row_level(&self, op: RowLevelOperation) -> Option<Arc<dyn RowLevelTable>> {
         (op == RowLevelOperation::Delete).then(|| Arc::clone(&self.table))
     }
 }
 
 /// `inner`, whose sources run at most `tasks` drivers.
-struct CappedScan {
-    inner: Arc<dyn ScanPushdown>,
-    tasks: usize,
+pub(in crate::table_commands) struct CappedScan {
+    pub(in crate::table_commands) inner: Arc<dyn ScanPushdown>,
+    pub(in crate::table_commands) tasks: usize,
 }
 
 impl ScanPushdown for CappedScan {
@@ -238,11 +283,13 @@ impl ScanPushdown for KeyedScan {
             .cloned()
             .collect();
         for key in wanted.iter().filter_map(key_of) {
-            let source = ColumnPath::new(key.source.clone());
-            if !read.contains(&source) {
-                // The whole column takes the place of any part of it the query reads.
-                read.retain(|c| c.0.first() != Some(&key.source));
-                read.push(source);
+            for name in &key.sources {
+                let source = ColumnPath::new(name.clone());
+                if !read.contains(&source) {
+                    // The whole column takes the place of any part of it the query reads.
+                    read.retain(|c| c.0.first() != Some(name));
+                    read.push(source);
+                }
             }
         }
         pushdowns.projection = Some(read);
@@ -259,7 +306,12 @@ impl ScanPushdown for KeyedScan {
             let top = c.0.first().map(String::as_str).unwrap_or_default();
             if let Some(key) = key_of(c) {
                 fields.push(Arc::new(key.field()));
-                columns.push(Output::Key(at(&key.source)?, Arc::clone(&key.transform)));
+                let sources = key
+                    .sources
+                    .iter()
+                    .map(|s| at(s))
+                    .collect::<Result<_, _>>()?;
+                columns.push(Output::Key(sources, Arc::clone(&key.transform)));
             } else {
                 let i = at(top)?;
                 if !columns
@@ -279,10 +331,10 @@ impl ScanPushdown for KeyedScan {
     }
 }
 
-/// An output column of [`Keyed`]: one read, or a transform of one read.
+/// An output column of [`Keyed`]: one read, or a transform of some read.
 enum Output {
     Read(usize),
-    Key(usize, Arc<dyn RewriteTransform>),
+    Key(Vec<usize>, Arc<dyn RewriteTransform>),
 }
 
 /// A source whose batches get the computed columns.
@@ -292,23 +344,45 @@ struct Keyed {
     schema: SchemaRef,
 }
 
+/// A driver's state: the read's, and the memory of the keys while they are computed.
+struct KeyedLocal {
+    inner: LocalState,
+    memory: Reservation,
+}
+
 impl Keyed {
-    fn add(&self, batch: Batch) -> krishiv_exec::Result<Batch> {
+    /// `batch` with the computed columns. `memory` holds what the transforms allocate until the
+    /// batch is done; from then on it is downstream's to count, as every batch of a scan is.
+    async fn add(&self, batch: Batch, memory: &mut Reservation) -> krishiv_exec::Result<Batch> {
         if !batch.is_unweighted() {
             return Err(internal("a rewrite reads rows of weight 1".to_owned()));
         }
         let split = batch.split();
         let (data, _) = batch.into_parts();
+        let sources_of = |sources: &[usize]| -> Vec<_> {
+            sources
+                .iter()
+                .map(|i| Arc::clone(data.column(*i)))
+                .collect()
+        };
+        let need = self.columns.iter().fold(0_usize, |n, c| match c {
+            Output::Read(_) => n,
+            Output::Key(sources, transform) => {
+                n.saturating_add(transform.memory_bytes(&sources_of(sources)))
+            }
+        });
+        memory.grow(need).await?;
         let columns = self
             .columns
             .iter()
             .map(|c| match c {
                 Output::Read(i) => Ok(Arc::clone(data.column(*i))),
-                Output::Key(i, transform) => transform.apply(data.column(*i)),
+                Output::Key(sources, transform) => transform.apply(&sources_of(sources)),
             })
             .collect::<krishiv_exec::Result<Vec<_>>>()?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns)
             .map_err(|e| internal(format!("a rewrite's sort keys: {e}")))?;
+        memory.shrink(usize::MAX);
         Ok(Batch::new(data).with_split(split))
     }
 }
@@ -343,7 +417,12 @@ impl Source for Keyed {
         ctx: &TaskContext,
         global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
-        self.inner.local_state(ctx, global)
+        let consumer =
+            ConsumerHandle::register(Arc::clone(ctx.query().pool()), "rewrite-keys", None);
+        Ok(Box::new(KeyedLocal {
+            inner: self.inner.local_state(ctx, global)?,
+            memory: consumer.reservation(),
+        }))
     }
 
     fn get_data<'a>(
@@ -352,19 +431,102 @@ impl Source for Keyed {
         global: &'a GlobalState,
     ) -> BoxFuture<'a, krishiv_exec::Result<Option<Batch>>> {
         Box::pin(async move {
-            self.inner
-                .get_data(local, global)
-                .await?
-                .map(|b| self.add(b))
-                .transpose()
+            let local = local
+                .downcast_mut::<KeyedLocal>()
+                .ok_or_else(|| internal("wrong local state for a rewrite's read".to_owned()))?;
+            match self.inner.get_data(&mut local.inner, global).await? {
+                Some(b) => Ok(Some(self.add(b, &mut local.memory).await?)),
+                None => Ok(None),
+            }
         })
     }
 
     fn morsels_claimed(&self, local: &LocalState) -> u64 {
-        self.inner.morsels_claimed(local)
+        local
+            .downcast_ref::<KeyedLocal>()
+            .map_or(0, |l| self.inner.morsels_claimed(&l.inner))
     }
 
     fn extra_metrics(&self) -> krishiv_exec::ExtraMetrics {
         self.inner.extra_metrics()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use arrow_array::{ArrayRef, Int64Array};
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+
+    use super::*;
+
+    const KEYS: usize = 48 << 20;
+
+    /// A key that takes [`KEYS`] bytes and sees whether they fit beside it.
+    #[derive(Debug)]
+    struct Wide {
+        pool: Arc<dyn MemoryPool>,
+        applied: AtomicUsize,
+    }
+
+    impl RewriteTransform for Wide {
+        fn data_type(&self) -> krishiv_types::DataType {
+            krishiv_types::DataType::Long
+        }
+
+        fn memory_bytes(&self, _: &[ArrayRef]) -> usize {
+            KEYS
+        }
+
+        fn apply(&self, columns: &[ArrayRef]) -> krishiv_exec::Result<ArrayRef> {
+            assert!(!fits(&self.pool), "reserved while the keys are computed");
+            self.applied.fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::clone(&columns[0]))
+        }
+    }
+
+    /// Whether another consumer of `pool` gets [`KEYS`] bytes.
+    fn fits(pool: &Arc<dyn MemoryPool>) -> bool {
+        let consumer = ConsumerHandle::register(Arc::clone(pool), "sort", None);
+        consumer.reservation().try_grow(KEYS).is_ok()
+    }
+
+    /// The sort above reserves a batch before it asks for the next one: the memory the keys took
+    /// has to be free by then.
+    #[test]
+    fn the_memory_of_the_keys_is_free_once_the_batch_is_returned() {
+        let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
+            limit: Some(64 << 20),
+            resident_guard: false,
+            ..MemoryConfig::default()
+        });
+        let ids = Arc::new(Schema::new(vec![Field::new(
+            "id",
+            arrow_schema::DataType::Int64,
+            true,
+        )]));
+        let wide = Arc::new(Wide {
+            pool: Arc::clone(&pool),
+            applied: AtomicUsize::new(0),
+        });
+        let transform: Arc<dyn RewriteTransform> = Arc::clone(&wide) as _;
+        let keyed = Keyed {
+            inner: krishiv_exec::testing::Batches::new(Arc::clone(&ids), Vec::new()),
+            columns: vec![Output::Key(vec![0], transform)],
+            schema: Arc::clone(&ids),
+        };
+        let consumer = ConsumerHandle::register(Arc::clone(&pool), "rewrite-keys", None);
+        let mut memory = consumer.reservation();
+        for _ in 0..2 {
+            let data =
+                RecordBatch::try_new(Arc::clone(&ids), vec![Arc::new(Int64Array::from(vec![1]))])
+                    .unwrap();
+            let out = futures::executor::block_on(keyed.add(Batch::new(data), &mut memory));
+            assert_eq!(out.unwrap().num_rows(), 1);
+            assert_eq!(memory.size(), 0);
+            assert!(fits(&pool), "free for the sort");
+        }
+        assert_eq!(wide.applied.load(Ordering::Relaxed), 2);
     }
 }

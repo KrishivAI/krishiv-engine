@@ -429,6 +429,9 @@ impl<'a> Estimator<'a> {
         let mut reads_ctes = matches!(p.node, PlanNode::CteRef(_) | PlanNode::WithCte { .. });
         est.from_statistics = match &p.node {
             PlanNode::Scan(_) | PlanNode::CteRef(_) => est.from_statistics,
+            // Leaves estimated by default: a recursive CTE's reference (Spark's `UnionLoopRef`
+            // is `defaultSizeInBytes`, `cteOperators.scala:86`) and an unresolved read.
+            PlanNode::UnionLoopRef { .. } | PlanNode::Read(_) => false,
             _ => {
                 let mut all = true;
                 p.for_each_child(&mut |c| {
@@ -739,6 +742,10 @@ impl<'a> Estimator<'a> {
                     .extend(states.iter().map(|c| (c.id, AttrStats::guess(rows))));
                 out
             }
+            // Spark's `OneRowRelation`: `maxRows = Some(1)` and `sizeInBytes = 1`
+            // (`basicLogicalOperators.scala:2152-2154`; its `computeStats` sets no row count):
+            // so an inline table, an `Expand` over it, is one row per `VALUES` row.
+            PlanNode::OneRowRelation => RelStats::unknown(1.0, ids()),
             // `range(start, end, step)`: its values are known exactly (QA-2).
             PlanNode::Range {
                 start,
@@ -927,6 +934,7 @@ impl<'a> Estimator<'a> {
                     } else {
                         StatSource::Guess
                     },
+                    avg_width: s.avg_width,
                 };
                 (c.id, col)
             })
@@ -962,8 +970,11 @@ fn union(
                 max: Some(f64::NEG_INFINITY),
                 range_estimated: false,
                 source: StatSource::Provided,
+                avg_width: None,
             };
             let mut nulls = 0.0;
+            // The row-weighted mean width; unknown when an input's is.
+            let (mut width_sum, mut width_rows, mut width_known) = (0.0, 0.0, true);
             for (est, ids) in ests.iter().zip(positions) {
                 match ids.get(j).and_then(|id| est.cols.get(id)) {
                     Some(a) => {
@@ -973,8 +984,16 @@ fn union(
                         c.max = c.max.zip(a.max).map(|(x, y)| x.max(y));
                         c.range_estimated |= a.range_estimated;
                         c.source = c.source.min(a.source);
+                        match a.avg_width {
+                            Some(w) => {
+                                width_sum += w * est.rows;
+                                width_rows += est.rows;
+                            }
+                            None => width_known = false,
+                        }
                     }
                     None => {
+                        width_known = false;
                         c.ndv = c.ndv.max(est.rows);
                         c.min = None;
                         c.max = None;
@@ -983,6 +1002,7 @@ fn union(
                 }
             }
             c.ndv = cap(c.ndv, rows);
+            c.avg_width = (width_known && width_rows > 0.0).then(|| width_sum / width_rows);
             c.null_frac = if rows > 0.0 {
                 (nulls / rows).clamp(0.0, 1.0)
             } else {
@@ -1107,6 +1127,7 @@ fn expand(est: RelStats, projections: &[Vec<Arc<Expr>>], output: &[BoundColumn])
                 } else {
                     StatSource::Guess
                 },
+                avg_width: bounds.and_then(|c| c.avg_width),
             },
         );
     }
@@ -1264,6 +1285,8 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
     let mut cols: AttrMap<AttrStats> = Default::default();
     if n > 0 {
         let last = start + (n - 1) * step;
+        // Spark's `Range.computeStats`: no bounds where the element count is not a valid Long.
+        let bounded = i64::try_from(n).is_ok();
         let (lo, hi) = if step > 0 {
             (start, last)
         } else {
@@ -1274,10 +1297,11 @@ fn range_stats(start: i64, end: i64, step: i64, id: AttrId) -> RelStats {
             AttrStats {
                 ndv: rows,
                 null_frac: 0.0,
-                min: Some(lo as f64),
-                max: Some(hi as f64),
+                min: bounded.then_some(lo as f64),
+                max: bounded.then_some(hi as f64),
                 range_estimated: false,
                 source: StatSource::Provided,
+                avg_width: None,
             },
         );
     } else {

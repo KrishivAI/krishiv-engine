@@ -6,7 +6,29 @@
 use std::time::Duration;
 
 use super::MIB;
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &DELTA_LOG_THREADS,
+    &DELTA_SNAPSHOT_CACHE_MAX_BYTES,
+    &LANCE_METADATA_CACHE_MAX_BYTES,
+    &DELTA_MAX_COMMIT_ATTEMPTS,
+    &DELTA_OWN_COMMIT,
+    &WRITE_COMMIT_RETRY_TIMEOUT,
+    &WRITE_IDEMPOTENCY_KEY,
+    &CATALOG_MAX_METADATA_BYTES,
+    &CATALOG_MAX_COLUMNS,
+    &ICEBERG_MANIFEST_CACHE_BYTES,
+    &CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE,
+    &CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE,
+    &CATALOG_VENDED_DEFAULT_TTL,
+    &CATALOG_VENDED_MAX_ENTRIES,
+    &CATALOG_REQUEST_TIMEOUT,
+    &ICEBERG_WRITE_MAX_OPEN_FILES,
+    &ICEBERG_COMMIT_MAX_INTERVENING,
+    &ICEBERG_WRITE_STATISTICS_ENABLED,
+];
 
 /// Threads of the process-wide pool that runs Delta kernel calls.
 pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
@@ -19,6 +41,7 @@ pub static DELTA_LOG_THREADS: ConfigEntry = ConfigEntry {
           measured by the `delta.log_pool.wait_ms` metric). Read when the pool first starts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -35,6 +58,7 @@ pub static DELTA_SNAPSHOT_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           files are listed again by each query. Read when the runtime starts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -49,6 +73,7 @@ pub static LANCE_METADATA_CACHE_MAX_BYTES: ConfigEntry = ConfigEntry {
           the next one reads less. Read when the runtime starts.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -64,8 +89,25 @@ pub static DELTA_MAX_COMMIT_ATTEMPTS: ConfigEntry = ConfigEntry {
           `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.databricks.delta.maxCommitAttempts"),
+};
+
+/// Experimental: Krishiv's own Delta commit path for every table.
+pub static DELTA_OWN_COMMIT: ConfigEntry = ConfigEntry {
+    key: "krishiv.experimental.delta.ownCommit",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Experimental: write the commits of every Delta table with Krishiv's own commit path. \
+          Off, only tables whose protocol the kernel library cannot write (writer versions 3 to \
+          6, and tables with CHECK constraints, generated or identity columns in their \
+          protocol) use it. Commits that change a table's columns do not use it.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Longest time a Delta commit retries.
@@ -78,6 +120,7 @@ pub static WRITE_COMMIT_RETRY_TIMEOUT: ConfigEntry = ConfigEntry {
           `DELTA_MAX_COMMIT_RETRIES_EXCEEDED`; delta-spark has no such bound.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -95,12 +138,13 @@ pub static WRITE_IDEMPOTENCY_KEY: ConfigEntry = ConfigEntry {
           deduplicated across statements. Set it per logical write: while it is set on a session, \
           every later write to the same table with the same key writes nothing. A key lasts as long \
           as the commit that holds it (Delta `txn` retention, Iceberg snapshot expiry, the \
-          commit log). Iceberg's writer honours the key, but no SQL or DataFrame write reaches it \
-          yet. A directory without a commit log refuses a key. UPDATE, DELETE and MERGE refuse a key set \
-          on the session (row-level writes do not take one yet). A writer from before this \
+          commit log). A directory without a commit log refuses a key. UPDATE, DELETE and MERGE take \
+          the session's key too: a repeated statement changes nothing and reports zero rows. They \
+          refuse a key on a table whose commits cannot record one. A writer from before this \
           setting drops the keys of a commit-log checkpoint it writes.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -118,6 +162,7 @@ pub static CATALOG_MAX_METADATA_BYTES: ConfigEntry = ConfigEntry {
           default; raise this key for such a table.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -132,6 +177,7 @@ pub static CATALOG_MAX_COLUMNS: ConfigEntry = ConfigEntry {
           fails the load with `KRISHIV_CATALOG_LIMIT_EXCEEDED`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -148,6 +194,7 @@ pub static ICEBERG_MANIFEST_CACHE_BYTES: ConfigEntry = ConfigEntry {
           registration, shared by every table opened through it; 0 disables it.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -167,6 +214,7 @@ pub static CATALOG_DELEGATION_MAX_EXCHANGES_PER_MINUTE: ConfigEntry = ConfigEntr
           exchanges and the catalog's ceiling is twice the value.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -184,6 +232,7 @@ pub static CATALOG_DELEGATION_MAX_DISTINCT_EXCHANGES_PER_MINUTE: ConfigEntry = C
           `unity` catalog applies the ceiling to each of its two token sources.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -202,6 +251,7 @@ pub static CATALOG_VENDED_DEFAULT_TTL: ConfigEntry = ConfigEntry {
           `0s` refuses startup when a catalog has `storage = vended`.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -220,6 +270,7 @@ pub static CATALOG_VENDED_MAX_ENTRIES: ConfigEntry = ConfigEntry {
           while no new answer is fetched, an expired credential can stay in memory.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -234,6 +285,7 @@ pub static CATALOG_REQUEST_TIMEOUT: ConfigEntry = ConfigEntry {
           `KRISHIV_CATALOG_FAILURE` naming the catalog. Redirects from a catalog are never followed.",
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
+    group: ConfigGroup::CatalogConnection,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -250,6 +302,7 @@ pub static ICEBERG_WRITE_MAX_OPEN_FILES: ConfigEntry = ConfigEntry {
           planned.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: None,
 };
@@ -271,6 +324,7 @@ pub static ICEBERG_COMMIT_MAX_INTERVENING: ConfigEntry = ConfigEntry {
           this has no effect.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };
@@ -292,6 +346,7 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
           is measured. Read when the write is planned.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.0",
     spark_alias: None,
 };

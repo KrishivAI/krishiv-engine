@@ -4,7 +4,39 @@
 
 use std::borrow::Cow;
 
-use crate::config::{ConfigEntry, ConfigValue, Scope, SettableBy, ValueType};
+use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
+
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &ANSI_ENABLED,
+    &SESSION_TIME_ZONE,
+    &IO_TEXT_TIME_NANOS,
+    &TIME_TYPE,
+    &VARIANT_PUSH_INTO_SCAN,
+    &IO_TEXT_INFER_TIME,
+    &IO_TEXT_COMPRESSION_SUFFIXES,
+    &IO_TEXT_JAVA_CHARSETS,
+    &IO_JSON_EXACT_STRINGS,
+    &IO_JSON_SORT_KEYS,
+    &IO_JSON_SURROGATES,
+    &IO_PARQUET_INFER_EMPTY_FILES,
+    &IO_PARQUET_VARIANT_ANNOTATE,
+    &IO_PARQUET_VARIANT_SHRED,
+    &IO_PARQUET_VARIANT_INFER,
+    &IO_PARQUET_VARIANT_FORCED,
+    &IO_PARQUET_VARIANT_MAX_WIDTH,
+    &IO_PARQUET_VARIANT_MAX_DEPTH,
+    &IO_PARQUET_VARIANT_FIELD_STATISTICS,
+    &IO_PARQUET_IGNORE_VARIANT_ANNOTATION,
+    &IO_TEXT_SECOND_OFFSETS,
+    &SQL_PATH_ENABLED,
+    &SCHEMA_LEVEL_COLLATIONS_ENABLED,
+    &TIME_TRAVEL_AT_SYNTAX_ENABLED,
+    &SQL_DEFAULT_PATH,
+    &STORE_ASSIGNMENT_POLICY,
+    &CTE_PRECEDENCE_POLICY,
+    &MAP_KEY_DEDUP_POLICY,
+];
 
 /// ANSI SQL mode (Spark 4 default: on).
 pub static ANSI_ENABLED: ConfigEntry = ConfigEntry {
@@ -15,6 +47,7 @@ pub static ANSI_ENABLED: ConfigEntry = ConfigEntry {
           errors instead of returning NULL.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.ansi.enabled"),
 };
@@ -28,6 +61,7 @@ pub static SESSION_TIME_ZONE: ConfigEntry = ConfigEntry {
           When unset, the local system time zone is used, as in Spark.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.session.timeZone"),
 };
@@ -42,6 +76,7 @@ pub static IO_TEXT_TIME_NANOS: ConfigEntry = ConfigEntry {
           sets it from its Spark profile: `true` under the 4.3 profile, `false` under older ones.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -58,6 +93,7 @@ pub static TIME_TYPE: ConfigEntry = ConfigEntry {
           ...) are `UNSUPPORTED_TIME_TYPE`; CSV and JSON inference gives no `TIME`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: Some("spark.sql.timeType.enabled"),
 };
@@ -73,6 +109,7 @@ pub static VARIANT_PUSH_INTO_SCAN: ConfigEntry = ConfigEntry {
           profiles before 4.1. A value that is not a Boolean is `INVALID_CONF_VALUE`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.pushVariantIntoScan"),
 };
@@ -89,6 +126,7 @@ pub static IO_TEXT_INFER_TIME: ConfigEntry = ConfigEntry {
           session's Spark profile directly.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -106,6 +144,7 @@ pub static IO_TEXT_COMPRESSION_SUFFIXES: ConfigEntry = ConfigEntry {
           Spark profile.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -122,6 +161,7 @@ pub static IO_TEXT_JAVA_CHARSETS: ConfigEntry = ConfigEntry {
           on under any profile.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -139,8 +179,24 @@ pub static IO_JSON_EXACT_STRINGS: ConfigEntry = ConfigEntry {
           3.5 has no switch for. Spark's `spark.sql.json.enableExactStringParsing`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: Some("spark.sql.json.enableExactStringParsing"),
+};
+
+/// Whether the JSON writer's `sortKeys` option takes effect.
+pub static IO_JSON_SORT_KEYS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.json.sortKeys",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(true)),
+    doc: "Whether the JSON write option `sortKeys` sorts columns, struct fields and map keys \
+          (Spark 4.2 and later), or is ignored (Spark before 4.2). The session sets it from its \
+          Spark profile: `false` under profiles before 4.2.",
+    scope: Scope::Session,
+    settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
 };
 
 /// Whether JSON reads take encoded surrogates.
@@ -154,6 +210,7 @@ pub static IO_JSON_SURROGATES: ConfigEntry = ConfigEntry {
           later). The session sets it from its Spark profile: `true` under profiles before 4.2.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -169,6 +226,7 @@ pub static IO_PARQUET_INFER_EMPTY_FILES: ConfigEntry = ConfigEntry {
           file. The session sets it from its Spark profile: `true` under profiles before 4.3.",
     scope: Scope::Session,
     settable_by: SettableBy::Admin,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: None,
 };
@@ -187,6 +245,7 @@ pub static IO_PARQUET_VARIANT_ANNOTATE: ConfigEntry = ConfigEntry {
           `spark.sql.parquet.variant.annotateLogicalType.enabled`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.parquet.variant.annotateLogicalType.enabled"),
 };
@@ -202,6 +261,7 @@ pub static IO_PARQUET_VARIANT_SHRED: ConfigEntry = ConfigEntry {
           `spark.sql.variant.writeShredding.enabled`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.writeShredding.enabled"),
 };
@@ -216,6 +276,7 @@ pub static IO_PARQUET_VARIANT_INFER: ConfigEntry = ConfigEntry {
           Spark's `spark.sql.variant.inferShreddingSchema`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.inferShreddingSchema"),
 };
@@ -230,6 +291,7 @@ pub static IO_PARQUET_VARIANT_FORCED: ConfigEntry = ConfigEntry {
           per file; empty infers. Spark's `spark.sql.variant.forceShreddingSchemaForTest`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.forceShreddingSchemaForTest"),
 };
@@ -244,6 +306,7 @@ pub static IO_PARQUET_VARIANT_MAX_WIDTH: ConfigEntry = ConfigEntry {
           `spark.sql.variant.shredding.maxSchemaWidth`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.shredding.maxSchemaWidth"),
 };
@@ -257,6 +320,7 @@ pub static IO_PARQUET_VARIANT_MAX_DEPTH: ConfigEntry = ConfigEntry {
           is nested deeper stays in `value`. Spark's `spark.sql.variant.shredding.maxSchemaDepth`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.variant.shredding.maxSchemaDepth"),
 };
@@ -272,6 +336,7 @@ pub static IO_PARQUET_VARIANT_FIELD_STATISTICS: ConfigEntry = ConfigEntry {
           profile: `true` from 4.3.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };
@@ -289,6 +354,7 @@ pub static IO_PARQUET_IGNORE_VARIANT_ANNOTATION: ConfigEntry = ConfigEntry {
           name is ignored. Spark's `spark.sql.parquet.ignoreVariantAnnotation`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.parquet.ignoreVariantAnnotation"),
 };
@@ -307,6 +373,7 @@ pub static IO_TEXT_SECOND_OFFSETS: ConfigEntry = ConfigEntry {
           `false` under 3.5. Spark's `spark.sql.files.supportSecondOffsetFormat`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.3.1",
     spark_alias: Some("spark.sql.files.supportSecondOffsetFormat"),
 };
@@ -319,6 +386,7 @@ pub static SQL_PATH_ENABLED: ConfigEntry = ConfigEntry {
     doc: "Whether `SET PATH` (the SQL standard routine and relation search path) is enabled.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.path.enabled"),
 };
@@ -335,6 +403,7 @@ pub static SCHEMA_LEVEL_COLLATIONS_ENABLED: ConfigEntry = ConfigEntry {
           (Spark gives their strings the schema's collation; Krishiv does not apply it).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.collation.schemaLevel.enabled"),
 };
@@ -351,6 +420,7 @@ pub static TIME_TRAVEL_AT_SYNTAX_ENABLED: ConfigEntry = ConfigEntry {
           `UNSUPPORTED_FEATURE.TIME_TRAVEL_AT_SYNTAX` at parse time (Spark 4.3).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.2.0",
     spark_alias: Some("spark.sql.timeTravel.atSyntax.enabled"),
 };
@@ -364,6 +434,7 @@ pub static SQL_DEFAULT_PATH: ConfigEntry = ConfigEntry {
           Empty means `system.builtin, system.session, current_schema`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.defaultPath"),
 };
@@ -376,6 +447,7 @@ pub static STORE_ASSIGNMENT_POLICY: ConfigEntry = ConfigEntry {
     doc: "Type coercion rules when inserting a value into a column of a different type.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.storeAssignmentPolicy"),
 };
@@ -390,6 +462,7 @@ pub static CTE_PRECEDENCE_POLICY: ConfigEntry = ConfigEntry {
           CORRECTED lets inner definitions shadow outer ones.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.legacy.ctePrecedencePolicy"),
 };
@@ -404,6 +477,7 @@ pub static MAP_KEY_DEDUP_POLICY: ConfigEntry = ConfigEntry {
           `LAST_WIN` keeps the value inserted last.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.1.0",
     spark_alias: Some("spark.sql.mapKeyDedupPolicy"),
 };

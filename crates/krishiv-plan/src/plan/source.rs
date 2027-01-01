@@ -55,7 +55,8 @@ pub enum ReadSource {
     /// to a [`Scan`] with the Arrow schema's columns.
     Local(crate::LocalRelation),
     /// A table read through a connector registered with the experimental
-    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`).
+    /// connector SDK (`krishiv-connector-sdk`, `krishiv.experimental.connectorSdk`),
+    /// or a stream read through a source registered on the engine runtime.
     /// Local only in 0.4: the plan codec refuses it
     /// (`KRISHIV_CONNECTOR_UNAVAILABLE`).
     #[non_exhaustive]
@@ -184,6 +185,22 @@ impl crate::LogicalPlan {
             _ => std::ops::ControlFlow::Continue(()),
         })
         .is_break()
+    }
+
+    /// Calls `f` with the source of every read in this plan, subqueries included, each distinct
+    /// read once. In an analyzed plan the views are inlined, so their reads are among them.
+    pub fn for_each_source(&self, f: &mut dyn FnMut(&ReadSource)) {
+        let _ = visit_distinct(Node::Plan(self), |n| {
+            if let Node::Plan(p) = n {
+                match &p.node {
+                    crate::PlanNode::Read(source) => f(source),
+                    crate::PlanNode::Scan(scan) => f(&scan.source),
+                    crate::PlanNode::StreamScan(scan) => f(&scan.source),
+                    _ => {}
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
     }
 }
 

@@ -37,7 +37,8 @@ pub enum IvmOp {
         /// The version this refresh reads up to (inclusive).
         to: Option<TableVersion>,
     },
-    /// A constant relation (`VALUES`, `range`, a `SELECT` without `FROM`): its rows at epoch 0, an empty Δ at every
+    /// A constant relation (`VALUES`, `range`, a `SELECT` without `FROM`, a deterministic Python table
+    /// function in `FROM`; see [`is_constant_relation`]): its rows at epoch 0, an empty Δ at every
     /// later epoch.
     Constant,
     /// A stateless operator applied to its inputs' Δ unchanged: deterministic filter and project, `UNION ALL`,
@@ -56,8 +57,34 @@ pub enum IvmOp {
     IncAggregate,
     /// Weight count per row, emitting on zero crossings (`SELECT DISTINCT`, `UNION`, DISTINCT aggregate arguments).
     IncDistinct,
-    /// Recomputes every touched group from its stored input multiset; `of` is the analysed aggregate.
+    /// Recomputes every touched group from its stored input multiset; `of` is the analysed aggregate, or the
+    /// analysed window, whose groups are its partitions (one output row per input row).
     RecomputeGroups(RecomputeCause),
+    /// Keeps the rows of a global sort in order and emits the changes of the range `[offset, offset + limit)`; `of` is
+    /// the analysed `Sort`, whose order the optimizer's `ivm::total_order` made total.
+    TopN {
+        /// The rows skipped from the start of the order.
+        offset: u64,
+        /// The rows kept after them; `None` keeps the rest.
+        limit: Option<u64>,
+    },
+    /// Keeps both sides of an as-of join in match order and emits the left rows whose match changed; `of` is the
+    /// analysed as-of join and the inputs are its left Δ, then its right Δ.
+    DeltaAsOf,
+    /// Keeps both sides of an inner or cross join with no equality key and joins each Δ with the other side; `of` is
+    /// the join and the inputs are its left Δ, then its right Δ.
+    DeltaThetaJoin,
+    /// Keeps, per row of an outer, semi, anti or existence join's preserved side, how many rows of the other side
+    /// match it, and emits a row's output when that count leaves or reaches zero; `of` is the join and the inputs
+    /// are its two [`Arrange`](Self::Arrange)d sides, left then right. A join with no equality arranges both sides
+    /// by no key.
+    DeltaMatchJoin,
+    /// Keeps the rows of each round of a recursive CTE and applies the recursive term to each
+    /// round's changes; `of` is the `UnionLoop`, the inputs are the anchor's Δ, then the term's.
+    DeltaLoop,
+    /// The changes of the round before, read inside the recursive term; `of` is the
+    /// `UnionLoopRef`, with no inputs.
+    LoopDelta,
     /// Maintains a `PRIMARY KEY` MV's serving index (M5, design §2.1); reserved in M1, never built before M5.
     ServeIndex {
         /// The output columns of the key, from `IncrementalPlan::output_key()`.
@@ -78,6 +105,12 @@ impl IvmOp {
             Self::IncAggregate => "IncAggregate",
             Self::IncDistinct => "IncDistinct",
             Self::RecomputeGroups(_) => "RecomputeGroups",
+            Self::TopN { .. } => "TopN",
+            Self::DeltaAsOf => "DeltaAsOf",
+            Self::DeltaThetaJoin => "DeltaThetaJoin",
+            Self::DeltaMatchJoin => "DeltaMatchJoin",
+            Self::DeltaLoop => "DeltaLoop",
+            Self::LoopDelta => "LoopDelta",
             Self::ServeIndex { .. } => "ServeIndex",
         }
     }
@@ -91,9 +124,29 @@ impl IvmOp {
                 | Self::IncAggregate
                 | Self::IncDistinct
                 | Self::RecomputeGroups(_)
+                | Self::TopN { .. }
+                | Self::DeltaAsOf
+                | Self::DeltaThetaJoin
+                | Self::DeltaMatchJoin
+                | Self::DeltaLoop
                 | Self::ServeIndex { .. }
         )
     }
+}
+
+/// Whether a join of `kind` is maintained by [`IvmOp::DeltaMatchJoin`]: its output depends on whether a row has a
+/// match. A [`JoinKind::Single`] is not one: it raises on a second match, which a match count does not do.
+#[must_use]
+pub fn counts_matches(kind: JoinKind) -> bool {
+    matches!(
+        kind,
+        JoinKind::LeftOuter
+            | JoinKind::RightOuter
+            | JoinKind::FullOuter
+            | JoinKind::LeftSemi
+            | JoinKind::LeftAnti
+            | JoinKind::Existence(_)
+    )
 }
 
 /// One node of ΔQ.
@@ -104,6 +157,25 @@ pub struct IvmPlan {
     inputs: Vec<IvmPlan>,
 }
 
+/// Whether `node` is a relation whose rows never change: it reads no table and gives the same rows every time.
+///
+/// A Python table function in a `FROM` is one when its handler is declared deterministic. With a `LATERAL` input or a
+/// `TABLE` argument it is not: one handler instance sees many rows, so a change of one input row can change the rows
+/// of the others. The arguments are expressions the caller checks as it checks any other node's.
+#[must_use]
+pub fn is_constant_relation(node: &PlanNode) -> bool {
+    match node {
+        PlanNode::OneRowRelation | PlanNode::InlineTable { .. } | PlanNode::Range { .. } => true,
+        PlanNode::PythonTableFunction {
+            table_arg: None,
+            lateral: None,
+            udf,
+            ..
+        } => udf.deterministic,
+        _ => false,
+    }
+}
+
 impl IvmPlan {
     /// A node of `op` maintaining `of` over the Δ plans `inputs`.
     ///
@@ -112,8 +184,12 @@ impl IvmPlan {
     /// inputs, a `Constant` of anything but a constant relation or with inputs, a `Linear` over a node design §2
     /// does not call linear or whose input count differs from `of`'s child count, a `DeltaJoin` of anything but an
     /// inner or cross join, with fewer than two inputs or an input that is not an `Arrange`, an aggregate operator
-    /// over a non-aggregate, a unary operator with other than one input, or a `ServeIndex` below another node (it is
-    /// only ever the root).
+    /// over a non-aggregate, a `TopN` over anything but a global sort, a `DeltaAsOf` of anything but an as-of join of
+    /// two inputs, a `DeltaThetaJoin` of anything but an inner or cross join of two inputs, a
+    /// `DeltaMatchJoin` of anything but an outer, semi, anti or existence join of two `Arrange` inputs, a
+    /// `DeltaLoop` of anything but a recursive CTE of two inputs, a `LoopDelta` of anything but
+    /// its reference or with inputs, a unary operator with other than one input, or a
+    /// `ServeIndex` below another node (it is only ever the root).
     pub fn try_new(
         op: IvmOp,
         of: Arc<LogicalPlan>,
@@ -137,13 +213,7 @@ impl IvmPlan {
         }
         match &op {
             IvmOp::Constant => {
-                if !matches!(
-                    of.node,
-                    PlanNode::OneRowRelation
-                        | PlanNode::InlineTable { .. }
-                        | PlanNode::Range { .. }
-                ) || !inputs.is_empty()
-                {
+                if !is_constant_relation(&of.node) || !inputs.is_empty() {
                     return Err(shape(
                         "Constant maintains a constant relation and has no inputs",
                     ));
@@ -188,6 +258,64 @@ impl IvmPlan {
                 {
                     return Err(shape("every DeltaJoin input is an Arrange"));
                 }
+            }
+            IvmOp::TopN { .. } => {
+                if !matches!(of.node, PlanNode::Sort { global: true, .. }) {
+                    return Err(shape("TopN maintains a global sort"));
+                }
+                unary(op.name())?;
+            }
+            IvmOp::DeltaAsOf => {
+                if !matches!(of.node, PlanNode::AsOfJoin { .. }) || inputs.len() != 2 {
+                    return Err(shape("DeltaAsOf maintains an as-of join of two inputs"));
+                }
+            }
+            IvmOp::DeltaThetaJoin => {
+                let inner = matches!(
+                    of.node,
+                    PlanNode::Join {
+                        kind: JoinKind::Inner | JoinKind::Cross,
+                        ..
+                    }
+                );
+                if !inner || inputs.len() != 2 {
+                    return Err(shape(
+                        "DeltaThetaJoin maintains an inner or cross join of two inputs",
+                    ));
+                }
+            }
+            IvmOp::DeltaMatchJoin => {
+                let counted =
+                    matches!(&of.node, PlanNode::Join { kind, .. } if counts_matches(*kind));
+                if !counted || inputs.len() != 2 {
+                    return Err(shape(
+                        "DeltaMatchJoin maintains an outer, semi, anti or existence join of two inputs",
+                    ));
+                }
+                if inputs
+                    .iter()
+                    .any(|i| !matches!(i.op, IvmOp::Arrange { .. }))
+                {
+                    return Err(shape("every DeltaMatchJoin input is an Arrange"));
+                }
+            }
+            IvmOp::DeltaLoop => {
+                if !matches!(of.node, PlanNode::UnionLoop { .. }) || inputs.len() != 2 {
+                    return Err(shape("DeltaLoop maintains a recursive CTE of two inputs"));
+                }
+            }
+            IvmOp::LoopDelta => {
+                if !matches!(of.node, PlanNode::UnionLoopRef { .. }) || !inputs.is_empty() {
+                    return Err(shape(
+                        "LoopDelta reads a recursive CTE's reference and has no inputs",
+                    ));
+                }
+            }
+            IvmOp::RecomputeGroups(RecomputeCause::WindowPartition) => {
+                if !matches!(of.node, PlanNode::Window { .. }) {
+                    return Err(shape("a window_partition recompute maintains a window"));
+                }
+                unary(op.name())?;
             }
             IvmOp::IncAggregate | IvmOp::RecomputeGroups(_) => {
                 if !matches!(of.node, PlanNode::Aggregate { .. }) {
@@ -319,10 +447,21 @@ impl Display for IvmPlan {
                     f.write_str("]")?;
                 }
                 IvmOp::RecomputeGroups(cause) => write!(f, " ({})", cause.as_str())?,
+                IvmOp::TopN { offset, limit } => {
+                    write!(f, " offset={offset}")?;
+                    if let Some(limit) = limit {
+                        write!(f, " limit={limit}")?;
+                    }
+                }
                 IvmOp::ServeIndex { pk } => write!(f, " pk={pk:?}")?,
                 IvmOp::Constant
                 | IvmOp::Linear
                 | IvmOp::DeltaJoin
+                | IvmOp::DeltaAsOf
+                | IvmOp::DeltaThetaJoin
+                | IvmOp::DeltaMatchJoin
+                | IvmOp::DeltaLoop
+                | IvmOp::LoopDelta
                 | IvmOp::IncAggregate
                 | IvmOp::IncDistinct => {}
             }

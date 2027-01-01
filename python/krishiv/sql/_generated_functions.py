@@ -14,18 +14,23 @@ from krishiv.sql._function_support import (
     _at_least,
     _call,
     _cols,
+    _cols_or_list,
     _deprecated,
     _int_or_col,
     _lit,
+    _lit_or_list,
     _named,
     _num_or_col,
     _one_of,
     _opt,
     _opts,
     _random_int,
+    _schema,
+    _struct_schema,
     _unsupported,
 )
 from krishiv.sql.column import Column
+from krishiv.sql.types import DataType, StructType
 
 __all__ = [
     "abs",
@@ -608,14 +613,18 @@ def approx_count_distinct(col: ColumnOrName, rsd: Column | float | None = None) 
     return _call("approx_count_distinct", _named(col, "col"), *_opt(_lit, rsd, "rsd"))
 
 
-def approx_percentile(col: ColumnOrName, percentage: Column | float, accuracy: Column | int = 10000) -> Column:
+def approx_percentile(
+    col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int = 10000
+) -> Column:
     """Calls the registry function ``approx_percentile``."""
-    return _call("approx_percentile", _named(col, "col"), _lit(percentage, "percentage"), _lit(accuracy, "accuracy"))
+    return _call(
+        "approx_percentile", _named(col, "col"), _lit_or_list(percentage, "percentage"), _lit(accuracy, "accuracy")
+    )
 
 
-def array(*cols: ColumnOrName) -> Column:
+def array(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column:
     """Calls the registry function ``array``."""
-    return _call("array", *_cols(cols))
+    return _call("array", *_cols_or_list(cols))
 
 
 def array_agg(col: ColumnOrName) -> Column:
@@ -1002,9 +1011,9 @@ def crc32(col: ColumnOrName) -> Column:
     return _call("crc32", _named(col, "col"))
 
 
-def create_map(*cols: ColumnOrName) -> Column:
+def create_map(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column:
     """Calls the registry function ``map``."""
-    return _call("map", *_cols(cols))
+    return _call("map", *_cols_or_list(cols))
 
 
 def csc(col: ColumnOrName) -> Column:
@@ -1252,9 +1261,9 @@ def from_csv(col: ColumnOrName, schema: Column | str, options: dict[str, str] | 
     return _call("from_csv", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
 
 
-def from_json(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:
+def from_json(col: ColumnOrName, schema: DataType | Column | str, options: dict[str, str] | None = None) -> Column:
     """Calls the registry function ``from_json``."""
-    return _call("from_json", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
+    return _call("from_json", _named(col, "col"), _schema(schema, "schema"), *_opt(_opts, options, "options"))
 
 
 def from_unixtime(timestamp: ColumnOrName, format: str = "yyyy-MM-dd HH:mm:ss") -> Column:
@@ -1267,9 +1276,9 @@ def from_utc_timestamp(timestamp: ColumnOrName, tz: Column | str) -> Column:
     return _call("from_utc_timestamp", _named(timestamp, "timestamp"), _lit(tz, "tz"))
 
 
-def from_xml(col: ColumnOrName, schema: Column | str, options: dict[str, str] | None = None) -> Column:
+def from_xml(col: ColumnOrName, schema: StructType | Column | str, options: dict[str, str] | None = None) -> Column:
     """Calls the registry function ``from_xml``."""
-    return _call("from_xml", _named(col, "col"), _lit(schema, "schema"), *_opt(_opts, options, "options"))
+    return _call("from_xml", _named(col, "col"), _struct_schema(schema, "schema"), *_opt(_opts, options, "options"))
 
 
 def get(col: ColumnOrName, index: ColumnOrName | int) -> Column:
@@ -1741,9 +1750,9 @@ def make_valid_utf8(str: ColumnOrName) -> Column:
     return _call("make_valid_utf8", _named(str, "str"))
 
 
-def map_concat(*cols: ColumnOrName) -> Column:
+def map_concat(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column:
     """Calls the registry function ``map_concat``."""
-    return _call("map_concat", *_cols(cols))
+    return _call("map_concat", *_cols_or_list(cols))
 
 
 def map_contains_key(col: ColumnOrName, value: Any) -> Column:
@@ -1956,14 +1965,20 @@ def percent_rank() -> Column:
     return _call("percent_rank")
 
 
-def percentile(col: ColumnOrName, percentage: Column | float, frequency: Column | int = 1) -> Column:
+def percentile(
+    col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], frequency: Column | int = 1
+) -> Column:
     """Calls the registry function ``percentile``."""
-    return _call("percentile", _named(col, "col"), _lit(percentage, "percentage"), _lit(frequency, "frequency"))
+    return _call("percentile", _named(col, "col"), _lit_or_list(percentage, "percentage"), _lit(frequency, "frequency"))
 
 
-def percentile_approx(col: ColumnOrName, percentage: Column | float, accuracy: Column | int = 10000) -> Column:
+def percentile_approx(
+    col: ColumnOrName, percentage: Column | float | list[float] | tuple[float, ...], accuracy: Column | int = 10000
+) -> Column:
     """Calls the registry function ``percentile_approx``."""
-    return _call("percentile_approx", _named(col, "col"), _lit(percentage, "percentage"), _lit(accuracy, "accuracy"))
+    return _call(
+        "percentile_approx", _named(col, "col"), _lit_or_list(percentage, "percentage"), _lit(accuracy, "accuracy")
+    )
 
 
 def pi() -> Column:
@@ -2411,9 +2426,9 @@ def string_agg(col: ColumnOrName, delimiter: Column | str | None = None) -> Colu
     return _call("string_agg", _named(col, "col"), *_opt(_lit, delimiter, "delimiter"))
 
 
-def struct(*cols: ColumnOrName) -> Column:
+def struct(*cols: ColumnOrName | list[ColumnOrName] | set[ColumnOrName]) -> Column:
     """Calls the registry function ``struct``."""
-    return _call("struct", *_cols(cols))
+    return _call("struct", *_cols_or_list(cols))
 
 
 def substr(str: ColumnOrName, pos: ColumnOrName, len: ColumnOrName | None = None) -> Column:

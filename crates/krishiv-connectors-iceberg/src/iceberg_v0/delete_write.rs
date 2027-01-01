@@ -36,7 +36,12 @@
 //!   settings are the data files' (`write.parquet.*`) with each
 //!   `write.delete.parquet.*` key overriding its data key, as Java's
 //!   `Parquet.DeleteWriteBuilder` reads them (recalled, unverified). No
-//!   `split_offsets` (as Krishiv's data files).
+//!   `split_offsets` (as Krishiv's data files). A table that asks for Avro
+//!   ([`WriteFormat::of_deletes`]) gets Avro files, whose header says
+//!   `delete-type: position` and whose entry has no bounds, as Java's: such a
+//!   file is not file-scoped and applies by its partition. One that asks for
+//!   ORC gets ORC files, with `delete-type` in their footer and the bounds a
+//!   Parquet one has.
 //!
 //! Both are encoded in memory before they are written (a DV is a few bytes
 //! per run of positions, a position delete file a few bytes per position);
@@ -54,12 +59,11 @@ use iceberg::spec::{
     Struct, TableMetadata, Type,
 };
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
-use krishiv_io::parquet::ParquetFormat;
-use krishiv_io::{FileFormat as _, IoContext};
+use krishiv_io::IoContext;
 use roaring::RoaringTreemap;
 
-use super::storage::from_iceberg;
-use super::write::parquet_options;
+use super::storage::{delete_or_warn, from_iceberg};
+use super::write_format::WriteFormat;
 use crate::plan::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, PartitionValue, encode_dv};
 
 /// Java's `StandardBlobTypes.DV_V1`.
@@ -250,18 +254,6 @@ pub(crate) fn dv_file(
         .map_err(|e| internal(format!("the DV of {data} in {puffin}: {e}")))
 }
 
-/// The Parquet properties of a position delete file: the data files'
-/// `write.parquet.*`, each overridden by its `write.delete.parquet.*` key.
-fn delete_properties(props: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut out = props.clone();
-    for (k, v) in props {
-        if let Some(rest) = k.strip_prefix("write.delete.parquet.") {
-            out.insert(format!("write.parquet.{rest}"), v.clone());
-        }
-    }
-    out
-}
-
 /// The schema of a position delete file: `file_path` and `pos` under their
 /// reserved ids, both required.
 fn position_delete_schema() -> Arc<Schema> {
@@ -279,7 +271,7 @@ fn position_delete_schema() -> Arc<Schema> {
 
 /// What [`write_position_deletes`] writes through.
 pub(crate) struct DeleteTarget<'a> {
-    /// The table's I/O (the Parquet encoder).
+    /// The table's I/O (the encoder).
     pub(crate) io: &'a IoContext,
     /// The table's file access (the file written).
     pub(crate) file_io: &'a FileIO,
@@ -296,72 +288,130 @@ pub(crate) struct DeleteTarget<'a> {
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a Parquet property Krishiv cannot
 /// write; a position over the long range; the encoder's and the store's
 /// errors.
-pub(crate) async fn write_position_deletes(
+pub(super) async fn write_position_deletes(
     t: &DeleteTarget<'_>,
+    format: &WriteFormat,
     location: &str,
     data: &str,
     spec_id: i32,
     partition: Struct,
     positions: &RoaringTreemap,
 ) -> Result<DataFile, KrishivError> {
-    let (Some(min), Some(max)) = (positions.min(), positions.max()) else {
+    write_deletes_as(
+        t,
+        format,
+        location,
+        spec_id,
+        partition,
+        &[(data, positions)],
+    )
+    .await
+}
+
+/// As [`write_position_deletes`], in Parquet for several data files of one partition:
+/// `deletes` has one entry a data file, sorted by path, none of them empty.
+/// With more than one data file the entry has no bounds of the path and the
+/// position (Java's `PositionDeleteWriter`): they would claim a range of
+/// paths, where one path is what makes the file file-scoped.
+///
+/// # Errors
+/// As [`write_position_deletes`].
+pub(crate) async fn write_position_deletes_of(
+    t: &DeleteTarget<'_>,
+    location: &str,
+    spec_id: i32,
+    partition: Struct,
+    deletes: &[(&str, &RoaringTreemap)],
+) -> Result<DataFile, KrishivError> {
+    let format = WriteFormat::parquet_deletes(t.metadata.properties())?;
+    write_deletes_as(t, &format, location, spec_id, partition, deletes).await
+}
+
+async fn write_deletes_as(
+    t: &DeleteTarget<'_>,
+    format: &WriteFormat,
+    location: &str,
+    spec_id: i32,
+    partition: Struct,
+    deletes: &[(&str, &RoaringTreemap)],
+) -> Result<DataFile, KrishivError> {
+    if deletes.is_empty() || deletes.iter().any(|(_, p)| p.is_empty()) {
         return Err(internal(format!(
-            "an empty position delete file for {data}"
+            "an empty position delete file {location}"
         )));
-    };
-    let pos = |p: u64| {
-        i64::try_from(p).map_err(|_| internal(format!("position {p} of {data} is not a long")))
-    };
-    let (min, max) = (pos(min)?, pos(max)?);
-    let options = parquet_options(&delete_properties(t.metadata.properties()))?;
+    }
+    if !deletes.is_sorted_by(|a, b| a.0 < b.0) {
+        return Err(internal(format!(
+            "the data files of position delete file {location} are not sorted"
+        )));
+    }
+    let records = deletes
+        .iter()
+        .fold(0_u64, |n, (_, p)| n.saturating_add(p.len()));
     let schema = position_delete_schema();
-    let mut encoder = ParquetFormat
-        .writer(
+    let mut encoder = format
+        .encoder(
             t.io,
-            Arc::clone(&schema),
-            &options.with_write_seed(location.to_owned()),
+            &schema,
+            location.to_owned(),
+            &[("delete-type", "position")],
+            location,
         )
-        .await
-        .map_err(|e| e.into_error(location))?;
+        .await?;
     let mut bytes: Vec<u8> = Vec::new();
-    let mut chunk: Vec<i64> =
-        Vec::with_capacity(BATCH_ROWS.min(usize::try_from(positions.len()).unwrap_or(BATCH_ROWS)));
-    let mut iter = positions.iter().peekable();
-    while iter.peek().is_some() {
-        chunk.clear();
-        for p in iter.by_ref().take(BATCH_ROWS) {
-            chunk.push(pos(p)?);
-        }
-        let paths: ArrayRef = Arc::new(StringArray::from(vec![data; chunk.len()]));
-        let values: ArrayRef = Arc::new(Int64Array::from(chunk.clone()));
-        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![paths, values])
-            .map_err(|e| internal(format!("a position delete batch: {e}")))?;
-        encoder.write(&batch).map_err(|e| e.into_error(location))?;
-        while let Some(b) = encoder.take_bytes() {
-            bytes.extend_from_slice(&b);
+    // In a block: the iterator's borrowing closure must not live across the
+    // upload's await, or the future is not `Send` for every lifetime.
+    {
+        let mut iter = deletes
+            .iter()
+            .flat_map(|(data, positions)| positions.iter().map(move |p| (*data, p)))
+            .peekable();
+        while iter.peek().is_some() {
+            let (paths, chunk): (Vec<&str>, Vec<i64>) = iter
+                .by_ref()
+                .take(BATCH_ROWS)
+                .map(|(data, p)| Ok((data, long_position(p, data)?)))
+                .collect::<Result<_, KrishivError>>()?;
+            let paths: ArrayRef = Arc::new(StringArray::from(paths));
+            let values: ArrayRef = Arc::new(Int64Array::from(chunk));
+            let batch = RecordBatch::try_new(Arc::clone(&schema), vec![paths, values])
+                .map_err(|e| internal(format!("a position delete batch: {e}")))?;
+            encoder.write(&batch).map_err(|e| e.into_error(location))?;
+            while let Some(b) = encoder.take_bytes() {
+                bytes.extend_from_slice(&b);
+            }
         }
     }
     let done = encoder.finish().map_err(|e| e.into_error(location))?;
     bytes.extend_from_slice(&done.tail);
     let size = put(t.file_io, t.io.scheduler().runtime(), location, bytes).await?;
-    let bounds = |p: i64| {
-        HashMap::from([
-            (DELETE_FILE_PATH_ID, Datum::string(data)),
-            (DELETE_FILE_POS_ID, Datum::long(p)),
-        ])
+    let bounds = |p: Option<u64>| -> Result<HashMap<i32, Datum>, KrishivError> {
+        let ([(data, _)], Some(p), true) = (deletes, p, format.has_metrics()) else {
+            return Ok(HashMap::new());
+        };
+        Ok(HashMap::from([
+            (DELETE_FILE_PATH_ID, Datum::string(*data)),
+            (DELETE_FILE_POS_ID, Datum::long(long_position(p, data)?)),
+        ]))
     };
+    let first = deletes.first().map(|(_, p)| *p);
     let mut b = DataFileBuilder::default();
     b.content(DataContentType::PositionDeletes)
         .file_path(location.to_owned())
-        .file_format(DataFileFormat::Parquet)
+        .file_format(format.data_file_format())
         .partition(partition)
         .partition_spec_id(spec_id)
-        .record_count(positions.len())
+        .record_count(records)
         .file_size_in_bytes(size)
-        .lower_bounds(bounds(min))
-        .upper_bounds(bounds(max));
+        .lower_bounds(bounds(first.and_then(RoaringTreemap::min))?)
+        .upper_bounds(bounds(first.and_then(RoaringTreemap::max))?);
     b.build()
         .map_err(|e| internal(format!("position delete file {location}: {e}")))
+}
+
+/// The position `p` of the data file `data` as Iceberg's long.
+fn long_position(p: u64, data: &str) -> Result<i64, KrishivError> {
+    i64::try_from(p).map_err(|_| internal(format!("position {p} of {data} is not a long")))
 }
 
 /// Writes `bytes` at `location` through the table's file access, on `io_rt`
@@ -430,10 +480,13 @@ impl Drop for Pending {
             return;
         };
         let (io, location) = (self.io.clone(), std::mem::take(&mut self.location));
+        // A statement that is cancelled is not ended while its write and delete run.
+        let kept = krishiv_exec::kept();
         self.rt.spawn(async move {
+            let _kept = kept;
             // Best effort: a file left behind is in no manifest.
             let _ = task.await;
-            let _ = io.delete(&location).await;
+            delete_or_warn(&io, &location).await;
         });
     }
 }
@@ -503,26 +556,6 @@ mod tests {
         assert!(
             text.contains(r#""referenced-data-file":"s3://b/a \"q\"\\x/é""#),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn delete_parquet_keys_override_data_keys() {
-        let props = HashMap::from([
-            (
-                "write.parquet.compression-codec".to_owned(),
-                "gzip".to_owned(),
-            ),
-            (
-                "write.delete.parquet.compression-codec".to_owned(),
-                "zstd".to_owned(),
-            ),
-        ]);
-        assert_eq!(
-            delete_properties(&props)
-                .get("write.parquet.compression-codec")
-                .map(String::as_str),
-            Some("zstd")
         );
     }
 }

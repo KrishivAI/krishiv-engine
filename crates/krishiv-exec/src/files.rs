@@ -42,17 +42,18 @@ use arrow_schema::{FieldRef, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_common::config::Config;
 use krishiv_common::error::{
-    CannotMergeIncompatibleDataType, CannotMergeSchemas, ErrorClass,
-    FailedReadFileUnsupportedFileSystem, InvalidEmptyLocation, KrishivError,
-    KrishivUnsupportedFeature, PathNotFound, UnableToInferSchema,
+    CannotMergeIncompatibleDataType, CannotMergeSchemas, FailedReadFileUnsupportedFileSystem,
+    InvalidEmptyLocation, KrishivError, KrishivUnsupportedFeature, PathNotFound,
+    UnableToInferSchema,
 };
 use krishiv_common::secret::OptionValue;
 use krishiv_io::{
-    FileFormat, FileRef, FormatOptions, FormatRegistry, IoContext, IoScheduler, Segment, StoreId,
-    StoreRegistry, is_spark_file_source, parse_object_url, parse_segment, partition_columns,
-    register, register_with_options,
+    FileFormat, FileRef, FormatOptions, FormatRegistry, Held, IoContext, IoScheduler, Segment,
+    StoreId, StoreRegistry, is_spark_file_source, parse_object_url, parse_segment,
+    partition_columns, register, register_with_options,
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
 use krishiv_types::{DataType, StructType};
 use object_store::ObjectMeta;
 use object_store::path::{Path, PathPart};
@@ -62,13 +63,17 @@ use crate::operators::PathRoots;
 use crate::operators::spark_dir_text;
 use crate::ordered::in_order;
 
+mod descriptor;
 mod inference;
+mod left_out;
 mod local_url;
 mod nanos_pin;
 mod path_filters;
+mod sink_log;
 mod user_schema;
 mod windows_path;
-use inference::scanned_files;
+use inference::{merge_file_schemas, no_duplicate_columns, scanned_files};
+use left_out::{LeftOut, committed_file_missing, gave_up, may_pass};
 pub use local_url::{file_display, file_url, native_path};
 use user_schema::{UserPartitions, check_user_schema, user_schema_columns};
 
@@ -342,6 +347,15 @@ fn spark_root(at: &LocatedPath) -> Option<(StoreId, Path, String)> {
     Some((at.store.clone(), at.path.clone(), root))
 }
 
+impl FileListing {
+    /// The URIs of the listed files (Spark's `inputFiles`), in listing order. No file is opened.
+    pub fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files
+            .iter()
+            .map(|f| crate::operators::file_scan::spark_file_uri(f, &self.path_roots))
+    }
+}
+
 impl fmt::Debug for FileListing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileListing")
@@ -369,6 +383,8 @@ pub struct FileReads {
     session: Arc<Config>,
     /// The session's Spark release has the nanosecond timestamp types (4.3 on).
     nanos_types_known: bool,
+    /// See [`FileReads::with_confined_local`].
+    confined_local: bool,
     listed: Mutex<Vec<(ReadKey, Arc<FileListing>)>>,
 }
 
@@ -397,6 +413,7 @@ impl FileReads {
             paths,
             session,
             nanos_types_known: true,
+            confined_local: false,
             listed: Mutex::new(Vec::new()),
         }
     }
@@ -528,6 +545,10 @@ impl FileReads {
         // (`recursiveFileLookup` keeps reading every directory, as before.)
         mode.skip_foreign_dirs = known.is_some() && mode.base.is_none() && !mode.recursive;
         mode.skip_all_dirs = mode.skip_foreign_dirs && !partitioned;
+        // Spark reads a sink log only for one path that is no glob.
+        mode.sink_log = !partitioned
+            && matches!(paths, [p] if p.as_plain().is_some_and(|t| !krishiv_io::partition::glob::has_glob(&local_text(t))))
+            && self.honours_sink_logs();
         // Spark checks the paths before the format.
         let mut listed: Vec<Listed> = Vec::new();
         let mut roots: Vec<(StoreId, Path, String)> = Vec::new();
@@ -744,14 +765,18 @@ impl FileReads {
                 };
                 merged = Some(match merged {
                     None => one,
-                    Some(m) => merge_schemas(&m, &one, case_sensitive)?,
+                    Some(m) => merge_file_schemas(format.name(), &m, &one, case_sensitive)?,
                 });
             }
-            merged.ok_or_else(|| {
+            let merged = merged.ok_or_else(|| {
                 KrishivError::from(UnableToInferSchema {
                     format: display_name(format.name()),
                 })
-            })?
+            })?;
+            if format.name() == "vortex" {
+                no_duplicate_columns(&merged, case_sensitive)?;
+            }
+            merged
         } else {
             match krishiv_io::infer_schema_cached(
                 format.as_ref(),
@@ -845,8 +870,6 @@ impl FileReads {
         let Some(text) = p.as_plain() else {
             return Err(unsupported("paths with credentials".to_owned()));
         };
-        // `hf://` has no listing: a directory or a glob is refused with how to name files.
-        krishiv_io::check_hf_file_path(text)?;
         // On Windows a local path is read in the locator's form before the glob check and the prefix
         // split: `C:\data\*.csv` lists `C:/data` (a `\` is a separator, not a glob escape), and a
         // verbatim path (`\\?\C:\x`, what `canonicalize` returns) is no glob, its `?` being part of
@@ -868,8 +891,11 @@ impl FileReads {
         };
         // A log that appears while a read lists is not the reader's conflict: list again.
         let mut tries = 0;
+        let mut before: Option<String> = None;
         loop {
             let mut files = Vec::new();
+            // Each try counts the files it leaves out from the start.
+            let mode = &mode.with_left_out(Arc::default());
             let at = match &named {
                 Some(at) => self
                     .list_path(at, mode, missing_is_empty, &mut files)
@@ -878,13 +904,16 @@ impl FileReads {
                 None => self.list_glob(text, options, mode, &mut files).await,
             };
             match at {
-                Err(e)
-                    if e.error_class() == ErrorClass::KrishivConcurrentCommit
-                        && tries < READ_RELISTS =>
-                {
-                    tries += 1;
+                Ok(at) => {
+                    mode.left_out.warn(&at);
+                    return Ok((files, spark_root(&at)));
                 }
-                other => return Ok((files, spark_root(&other?))),
+                Err(e) if !may_pass(&e) => return Err(e),
+                Err(e) if tries < READ_RELISTS => {
+                    tries += 1;
+                    before = Some(e.to_string());
+                }
+                Err(e) => return Err(gave_up(text, before.as_deref(), e)),
             }
         }
     }
@@ -971,7 +1000,6 @@ impl FileReads {
                 }
             }
         }
-        let mut found = 0_usize;
         for meta in self.io.list(&at.store, &at.path).await? {
             let below: Vec<String> = meta
                 .location
@@ -987,11 +1015,13 @@ impl FileReads {
                     .collect();
                 let rel = all[(*root_depth).min(all.len())..].join("/");
                 if !files.contains_key(&rel) {
+                    let names: Vec<&str> = below.iter().map(String::as_str).collect();
+                    if mode.reads(&names) && (1..=names.len()).any(|n| glob.matches(&names[..n])) {
+                        mode.left_out.add(&meta.location);
+                    }
                     continue;
                 }
-                if expected.contains(&all) {
-                    found += 1;
-                }
+                expected.remove(&all);
             }
             // The file and each directory above it are candidates; a hidden name (`_krishiv_log`,
             // `.staging`) is never a root of its own, and nothing below one is a candidate.
@@ -1019,12 +1049,12 @@ impl FileReads {
             }
             .into());
         }
-        if found < expected.len() {
-            return Err(krishiv_common::error::KrishivConcurrentCommit {
-                root: at.display.clone(),
-                version: "the version this read started at".to_owned(),
-            }
-            .into());
+        if let Some(first) = expected.first() {
+            return Err(committed_file_missing(
+                &at,
+                &first[base..].join("/"),
+                expected.len(),
+            ));
         }
         if matched.is_empty() {
             return Err(PathNotFound {
@@ -1032,6 +1062,7 @@ impl FileReads {
             }
             .into());
         }
+        let under_log = outer.is_some();
         let inner = ListMode {
             recursive: mode.recursive,
             base: mode.base.clone(),
@@ -1039,6 +1070,14 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            ignore_missing: mode.ignore_missing,
+            sink_log: false,
+            // Under one log the listing above counted the files of every match already.
+            left_out: if under_log {
+                Arc::default()
+            } else {
+                Arc::clone(&mode.left_out)
+            },
         };
         let mut dirs = Vec::new();
         for (names, (path, file)) in matched {
@@ -1096,7 +1135,10 @@ impl FileReads {
             logged: None,
             skip_foreign_dirs: false,
             skip_all_dirs: false,
+            sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
+            ignore_missing: self.ignores_missing_files(options),
+            left_out: Arc::default(),
         })
     }
 
@@ -1236,12 +1278,6 @@ impl FileReads {
         if let Some(meta) = self.io.head(&at.store, &at.path).await? {
             return Self::named_file(at, mode, &meta, out);
         }
-        // `hf://` cannot be asked whether a directory exists (the store has no listing, and the
-        // probe answers 403 with an HTML page): a named file that is not there is not found.
-        let hf = at
-            .display
-            .get(..5)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("hf://"));
         // A catalog table whose location is not made yet (an external
         // table's first write makes it) holds no rows.
         let not_found = || {
@@ -1253,9 +1289,6 @@ impl FileReads {
             }
             .into())
         };
-        if hf {
-            return not_found();
-        }
         let base = at.path.parts().count();
         // A directory with a commit log shows only the files committed there.
         // Boxed: the listing future sits on deep recursion paths (nested
@@ -1278,12 +1311,26 @@ impl FileReads {
         let listed = match Box::pin(self.io.list_directory(&at.store, &at.path)).await? {
             Some(listed) => listed,
             // It went after its log was read: the check of the committed files below reports that.
-            None if committed.is_some() => Vec::new(),
+            None if committed.is_some() => Held::default(),
             None => return not_found(),
         };
-        let mut seen = 0;
-        let mut seen_inherited = 0;
+        // The output of Spark's streaming file sink: the files its log lists.
+        let sunk = match (&committed, &inherited) {
+            (None, None) if mode.sink_log => {
+                Box::pin(self.sink_log_files(at, &listed, mode.ignore_missing)).await?
+            }
+            _ => None,
+        };
+        // The listed files of the log that are there, as it names them.
+        let mut seen: HashSet<&str> = HashSet::new();
         let first_out = out.len();
+        let left_out = |meta: &ObjectMeta| {
+            let below: Vec<_> = meta.location.parts().skip(base).collect();
+            let names: Vec<&str> = below.iter().map(AsRef::as_ref).collect();
+            if mode.reads(&names) {
+                mode.left_out.add(&meta.location);
+            }
+        };
         let mut foreign_dir = false;
         let mut nested_partitions = false;
         for meta in listed {
@@ -1302,10 +1349,11 @@ impl FileReads {
                     .map(AsRef::as_ref)
                     .collect::<Vec<_>>()
                     .join("/");
-                if !files.contains_key(&rel) {
+                let Some((rel, _)) = files.get_key_value(&rel) else {
+                    left_out(&meta);
                     continue;
-                }
-                seen += 1;
+                };
+                seen.insert(rel);
             } else if let Some((root_base, files)) = &inherited {
                 // Below a logged directory a glob matched: only its committed files.
                 let rel = meta
@@ -1315,10 +1363,20 @@ impl FileReads {
                     .map(|p| p.as_ref().to_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                if !files.contains_key(&rel) {
+                let Some((rel, _)) = files.get_key_value(&rel) else {
+                    left_out(&meta);
+                    continue;
+                };
+                seen.insert(rel);
+            } else if let Some(files) = &sunk {
+                let rel = below
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !files.contains(&rel) {
                     continue;
                 }
-                seen_inherited += 1;
             }
             let dirs = below.len().saturating_sub(1);
             let names: Vec<String> = below[..dirs]
@@ -1364,32 +1422,28 @@ impl FileReads {
             }
             .into());
         }
-        let missing = match (&committed, &inherited) {
-            (Some(files), _) => seen < files.len(),
-            // The root's snapshot lists the files of this directory too: one that is gone (a
-            // concurrent overwrite deleted it) must not shrink the read silently.
+        // A committed file that is gone (another tool or a concurrent overwrite deleted it) must not
+        // shrink the read silently. The root's snapshot lists the files of a directory below it too.
+        let mut prefix = String::new();
+        let logged = match (&committed, &inherited) {
+            (Some(files), _) => Some(files),
             (None, Some((root_base, files))) => {
-                let mut prefix = at
-                    .path
-                    .parts()
-                    .skip(*root_base)
-                    .map(|p| p.as_ref().to_owned())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                if !prefix.is_empty() {
+                for part in at.path.parts().skip(*root_base) {
+                    prefix.push_str(part.as_ref());
                     prefix.push('/');
                 }
-                seen_inherited < files.keys().filter(|k| k.starts_with(&prefix)).count()
+                Some(files.as_ref())
             }
-            (None, None) => false,
+            (None, None) => None,
         };
-        if missing {
-            // A committed file is gone (a concurrent overwrite deleted it).
-            return Err(krishiv_common::error::KrishivConcurrentCommit {
-                root: at.display.clone(),
-                version: "the version this read started at".to_owned(),
-            }
-            .into());
+        let mut missing = logged
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .filter_map(|rel| Some((rel, rel.strip_prefix(&prefix)?)))
+            .filter(|(rel, _)| !seen.contains(rel.as_str()))
+            .map(|(_, below)| below);
+        if let Some(first) = missing.next() {
+            return Err(committed_file_missing(at, first, 1 + missing.count()));
         }
         Ok(())
     }
@@ -1404,22 +1458,25 @@ impl FileReads {
 /// caused by `CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE` naming that column's types
 /// (Spark's `SchemaMergeUtils`).
 fn merge_schemas(a: &SchemaRef, b: &SchemaRef, case_sensitive: bool) -> Result<SchemaRef> {
-    let refused = |x: &FieldRef, y: &FieldRef| {
-        let sql = |s: &SchemaRef| {
-            let t = arrow_schema::DataType::Struct(s.fields().clone());
-            sql_type(&arrow_schema::Field::new("s", t, true))
-        };
-        KrishivError::from(CannotMergeSchemas {
-            left: sql(a),
-            right: sql(b),
-        })
-        .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
-    };
+    let refused = |x: &FieldRef, y: &FieldRef| schemas_refused(a, b, x, y);
     let fields = merge_fields(a.fields(), b.fields(), case_sensitive, &refused)?;
     Ok(Arc::new(arrow_schema::Schema::new_with_metadata(
         fields,
         a.metadata().clone(),
     )))
+}
+
+/// `CANNOT_MERGE_SCHEMAS` for `a` and `b`, caused by the types of their columns `x` and `y`.
+fn schemas_refused(a: &SchemaRef, b: &SchemaRef, x: &FieldRef, y: &FieldRef) -> KrishivError {
+    let sql = |s: &SchemaRef| {
+        let t = arrow_schema::DataType::Struct(s.fields().clone());
+        sql_type(&arrow_schema::Field::new("s", t, true))
+    };
+    KrishivError::from(CannotMergeSchemas {
+        left: sql(a),
+        right: sql(b),
+    })
+    .with_cause(merge_refusal(x, x.data_type(), y, y.data_type()).into())
 }
 
 /// The merged columns of `a` and `b`. `refused` words the error of a column
@@ -1457,6 +1514,9 @@ fn merge_fields(
 fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<FieldRef> {
     use arrow_schema::DataType as Arrow;
     let nullable = a.is_nullable() || b.is_nullable();
+    if let Some(wider) = wider_interval(a, b) {
+        return Ok(Arc::new(wider.with_nullable(nullable)));
+    }
     let data_type = match (a.data_type(), b.data_type()) {
         // TIMESTAMP(p) and TIMESTAMP_NTZ(p) share one Arrow type and differ in field metadata;
         // Spark 4.3 merges only equal precisions (`StructType.mergeInternal`, no widening case).
@@ -1509,6 +1569,44 @@ fn wider_decimal(
     (s == t).then(|| if p >= q { x.clone() } else { y.clone() })
 }
 
+/// Column `a` retyped to the interval range covering both ranges, when `a` and `b` are
+/// year-month intervals or both day-time intervals (Spark's `StructType.mergeInternal`).
+/// Each family has one Arrow type, so the ranges differ only in field metadata.
+fn wider_interval(a: &FieldRef, b: &FieldRef) -> Option<arrow_schema::Field> {
+    if a.data_type() != b.data_type() {
+        return None;
+    }
+    let merged = match (
+        DataType::from_arrow_field(a).ok()?,
+        DataType::from_arrow_field(b).ok()?,
+    ) {
+        (
+            DataType::YearMonthInterval { start, end },
+            DataType::YearMonthInterval { start: s, end: e },
+        ) => DataType::YearMonthInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        (
+            DataType::DayTimeInterval { start, end },
+            DataType::DayTimeInterval { start: s, end: e },
+        ) => DataType::DayTimeInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        _ => return None,
+    };
+    let tagged = merged.to_arrow_field(a.name(), a.is_nullable());
+    let mut metadata = a.metadata().clone();
+    metadata.remove(SPARK_TYPE_METADATA_KEY);
+    for (key, value) in tagged.metadata() {
+        metadata.insert(key.clone(), value.clone());
+    }
+    let mut field = tagged;
+    field.set_metadata(metadata);
+    Some(field)
+}
+
 /// The precision of a TIMESTAMP(p) / TIMESTAMP_NTZ(p) field (`None` for any other field).
 fn nanos_precision(f: &FieldRef) -> Option<u8> {
     match DataType::from_arrow_field(f) {
@@ -1550,6 +1648,7 @@ type Listed = (FileRef, Vec<Segment>);
 /// How a read lists files: `recursiveFileLookup` (every file below the
 /// paths, no partition discovery) and `basePath` (where partition discovery
 /// starts).
+#[derive(Clone)]
 struct ListMode {
     recursive: bool,
     base: Option<LocatedPath>,
@@ -1568,6 +1667,32 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// `ignoreMissingFiles`: a file a commit log lists that is gone is left out.
+    ignore_missing: bool,
+    /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
+    sink_log: bool,
+    /// The data files this listing leaves out because the commit log does not list them.
+    left_out: Arc<LeftOut>,
+}
+
+impl ListMode {
+    /// This mode with the files it leaves out noted in `left_out`.
+    fn with_left_out(&self, left_out: Arc<LeftOut>) -> Self {
+        Self {
+            left_out,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a read without a commit log would read the file at `names` (the parts below the
+    /// path read): neither hidden nor metadata, and in no directory this mode skips.
+    fn reads(&self, names: &[&str]) -> bool {
+        let dirs = &names[..names.len().saturating_sub(1)];
+        names.last().is_some_and(|n| is_data_path(n))
+            && !names.iter().any(|n| hidden(n))
+            && !(self.skip_all_dirs && !dirs.is_empty())
+            && (self.recursive || dirs.iter().all(|d| parse_segment(d).is_some()))
+    }
 }
 
 /// The partition columns of a permanent table and the partitions its
@@ -1791,6 +1916,14 @@ impl FileSchemaResolver for FileReads {
             listing_columns(&listing)
         })
     }
+
+    fn read_descriptor<'a>(
+        &'a self,
+        path: &'a str,
+        qualified: &'a OptionValue,
+    ) -> BoxFuture<'a, Result<Vec<u8>, KrishivError>> {
+        Box::pin(self.descriptor(path, qualified))
+    }
 }
 
 /// The error Spark raises for a `` format.`location` `` on `http` or `https`: `FAILED_READ_FILE.UNSUPPORTED_FILE_SYSTEM`
@@ -1835,6 +1968,7 @@ fn display_name(format: &str) -> String {
         "json" => "JSON".to_owned(),
         "csv" => "CSV".to_owned(),
         "text" => "Text".to_owned(),
+        "vortex" => "Vortex".to_owned(),
         other => other.to_owned(),
     }
 }
