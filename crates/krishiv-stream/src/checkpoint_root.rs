@@ -74,14 +74,7 @@ impl SyncFound for krishiv_io::BeneathStore {
     }
 
     fn is_final(&self, e: &object_store::Error) -> bool {
-        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
-        while let Some(e) = next {
-            if e.is::<krishiv_io::SyncFailed>() {
-                return true;
-            }
-            next = e.source();
-        }
-        false
+        Self::is_final_error(e)
     }
 }
 

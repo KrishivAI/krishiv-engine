@@ -6,13 +6,13 @@
 //! never pass for the right one. The store is the anchored local one over `faults/disk.rs`, which knows what is on
 //! disk; time is real.
 
-#![cfg(feature = "test-store")]
+// `faults/disk.rs` finds the name of a synced file as Linux shows it.
+#![cfg(all(feature = "test-store", target_os = "linux"))]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
-#[cfg(target_os = "linux")]
 #[path = "faults/disk.rs"]
 mod disk;
 #[path = "faults/store.rs"]
@@ -509,7 +509,6 @@ fn apply(rows: &mut Rows, operator: u32, g: u32, write: &Write) {
 // ---- T10: local files, power loss and failed syncs ----
 
 /// A query on `disk`, in a checkpoint location of which three directories do not exist yet.
-#[cfg(target_os = "linux")]
 fn on_disk(disk: &Arc<disk::Disk>, store: &'static str, seed: u64) -> Query {
     let (root, power, disk) = (disk.path("a/b/c/q"), disk.power(), Arc::clone(disk));
     let of = Arc::clone(&disk);
@@ -527,7 +526,6 @@ fn on_disk(disk: &Arc<disk::Disk>, store: &'static str, seed: u64) -> Query {
 }
 
 /// The most syncs that a start with `epochs` epochs makes, the first one or one that restores.
-#[cfg(target_os = "linux")]
 fn syncs_of(store: &'static str, epochs: u64, large: usize) -> u64 {
     let disk = Arc::new(disk::Disk::new());
     let mut query = on_disk(&disk, store, 1);
@@ -548,7 +546,6 @@ fn syncs_of(store: &'static str, epochs: u64, large: usize) -> u64 {
 
 /// The power fails before any one sync, so in the middle of a request: every retained checkpoint is still whole and
 /// starts a query. Between two requests there is nothing to lose, because an answered request is on disk.
-#[cfg(target_os = "linux")]
 #[expect(
     clippy::print_stdout,
     reason = "how the starts ended belongs in the test's output"
@@ -592,7 +589,6 @@ fn power_losses(store: &'static str, large: usize, seeds: Range<u64>) {
 
 /// Any one sync fails, then the power: the start ends with an error or waits, and no checkpoint it made is lost, also
 /// not after a restart, one more checkpoint and a second power loss.
-#[cfg(target_os = "linux")]
 #[expect(
     clippy::print_stdout,
     reason = "how the starts ended belongs in the test's output"
@@ -661,23 +657,19 @@ fn failed_syncs(store: &'static str, large: usize, shard: u64, of: u64, ends_exp
     }
 }
 
-#[cfg(target_os = "linux")]
 fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint(store: &'static str) {
     power_losses(store, 0, 300..312);
 }
 
 /// Over the 10 MiB at which SlateDB's writer changes to an upload in parts.
-#[cfg(target_os = "linux")]
 const LARGE_ROW: usize = 11 << 20;
 
-#[cfg(target_os = "linux")]
 fn a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint(store: &'static str) {
     power_losses(store, LARGE_ROW, 320..326);
 }
 
 /// The first start makes the directories of the checkpoint location and ends at one of its first syncs. The next start
 /// finds them and has to sync them: how many of its first checkpoints a power loss takes.
-#[cfg(target_os = "linux")]
 fn lost_below_unsynced_directories(store: &'static str, trust: bool) -> u32 {
     let mut lost = 0;
     for nth in 1..=syncs_of(store, 1, 0).min(12) {
@@ -698,7 +690,6 @@ fn lost_below_unsynced_directories(store: &'static str, trust: bool) -> u32 {
     lost
 }
 
-#[cfg(target_os = "linux")]
 fn directories_of_a_start_that_died_before_their_sync_are_synced_by_the_next(store: &'static str) {
     assert_eq!(lost_below_unsynced_directories(store, false), 0, "{store}");
     // The control: without that sync the same power loss does take checkpoints.

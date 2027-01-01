@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Error;
-use std::os::fd::AsRawFd as _;
-use std::path::{Component, Path as DirPath};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Component, Path as DirPath, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,15 +61,13 @@ impl Disk {
             .collect();
         let syncs = Arc::new(AtomicU64::new(0));
         let count = Arc::clone(&syncs);
+        let below = dir.clone();
         let hook = move |file: &File| {
             if count.fetch_add(1, Ordering::Relaxed) + 1 != nth {
                 return Ok(());
             }
-            let name = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
-            say(&format!(
-                "{SYNC_FAILED}{}",
-                name.unwrap_or_default().display()
-            ));
+            let name = path_of(file, &below).unwrap_or_default();
+            say(&format!("{SYNC_FAILED}{}", name.display()));
             Err(Error::other(INJECTED))
         };
         let anchored = BeneathStore::anchor(&dir.join(ROOT))
@@ -112,6 +110,26 @@ impl Disk {
             self.syncs.load(Ordering::Relaxed)
         ));
     }
+}
+
+/// Where the open `file` is below `dir`; `None` for a directory above it.
+fn path_of(file: &File, dir: &DirPath) -> Option<PathBuf> {
+    let wanted = file.metadata().ok()?;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let Ok(found) = entry.metadata() else {
+                continue;
+            };
+            if (found.dev(), found.ino()) == (wanted.dev(), wanted.ino()) {
+                return Some(entry.path());
+            }
+            if found.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    None
 }
 
 /// What a process said, and whether it ended well.

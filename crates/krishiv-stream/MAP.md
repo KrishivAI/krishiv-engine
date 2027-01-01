@@ -75,7 +75,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `EntryHeader` (token, generation, epoch and their maxima), `EntryBody` (`Start`, `Checkpoint`, `Fence`, `Sealed`).
   A slot is created once and never rewritten. A fence and a seal stay at format 1, so the build they stop can read them.
 - `checkpoint_level.rs`: `CHECKPOINT_LEVEL`, one number for the formats of all files under the checkpoint location, in
-  every start entry and generation record; a test fails when a format version rises without a new level.
+  every start entry and generation record; a test fails when a format version rises without a new level. Level 3 has the
+  formats of level 2 and says that every file on a local disk was synced (`SYNCED_LEVEL`).
 - `log_view.rs` (+ `log_view/tests.rs`): `LogView`, what a listing of the log says: head, next start, checkpoint
   candidates newest first, and when the hint is not enough (`needs_whole_log`).
 - `source_log.rs` (+ `source_log/tests.rs`): `sources/<id>/<n>`, a file source's batches (`SourceLog`); dense, a taken

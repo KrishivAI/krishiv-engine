@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use super::operator::{entry, on_disk};
 use super::*;
+use crate::checkpoint_level::SYNCED_LEVEL;
 
 /// `ran(&[1])` by a build of `level`.
 async fn ran_at(level: u16) -> Arc<InMemory> {
@@ -49,19 +50,21 @@ async fn a_start_syncs_the_directories_it_found_files_in() {
 
 #[tokio::test]
 async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
-    let store = ran_at(1).await;
-    let (synced, log) = on_disk(&store);
-    start(&log, &config(), &Fake::default()).await.unwrap();
-    let got = synced.take();
-    let (files, dirs) = got.split_at(got.len() - DIRS.len());
-    assert_eq!(dirs, DIRS, "the names after the bytes");
-    for file in [&entry(0), &entry(1), "q/metadata", "q/generations/0"] {
-        assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+    for level in 1..SYNCED_LEVEL {
+        let store = ran_at(level).await;
+        let (synced, log) = on_disk(&store);
+        start(&log, &config(), &Fake::default()).await.unwrap();
+        let got = synced.take();
+        let (files, dirs) = got.split_at(got.len() - DIRS.len());
+        assert_eq!(dirs, DIRS, "level {level}: the names after the bytes");
+        for file in [&entry(0), &entry(1), "q/metadata", "q/generations/0"] {
+            assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+        }
+        // The next start finds a generation of this level.
+        let (synced, log) = on_disk(&store);
+        start(&log, &config(), &Fake::default()).await.unwrap();
+        assert_eq!(synced.take(), DIRS, "level {level}");
     }
-    // The next start finds a generation of this level.
-    let (synced, log) = on_disk(&store);
-    start(&log, &config(), &Fake::default()).await.unwrap();
-    assert_eq!(synced.take(), DIRS);
 }
 
 #[tokio::test]

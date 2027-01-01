@@ -107,6 +107,34 @@ async fn an_update_needs_the_file_that_was_read() {
     assert_eq!(f.files(), 0);
 }
 
+/// A removal between the check of an update and its rename would come back as the updated file.
+#[tokio::test]
+async fn a_removal_waits_for_an_update_that_is_under_way() {
+    for by_name in [false, true] {
+        let (f, s) = fixture();
+        write(&s, &f.at, "1".to_owned(), PutMode::Create)
+            .await
+            .unwrap();
+        // What an update holds.
+        let held = std::fs::File::open(f.base.join("t")).unwrap();
+        held.lock().unwrap();
+        let (other, at) = (open(&f.base), f.at.clone());
+        let removal = tokio::spawn(async move {
+            if by_name {
+                other.remove_file(&at).await.map(drop)
+            } else {
+                other.delete(&at).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!removal.is_finished(), "{by_name}");
+        assert_eq!(f.body(), b"1");
+        drop(held);
+        removal.await.unwrap().unwrap();
+        assert_eq!(f.files(), 0);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_update_of_many_is_lost() {
     let (f, s) = fixture();
