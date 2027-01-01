@@ -118,7 +118,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `test-store`): `QueryState` (with a checkpoint location the store of its checkpoint, before the first one that of
   `krishiv.state.store`; another setting than the checkpoint's store, or a store this build lacks, is refused; memory
   only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named is `Anchored`,
-  in a store that never looks it up by name again), `StateClaim` (instances and memory reserved before
+  in a store that never looks it up by name again, or `Unprotected` where that does not exist (Windows), which refuses
+  state with every store; `OwnDirectory` is the engine's own), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `check_formats` reads the versions inside the state files before the start writes;
   `definition_warning` the text a Spark-API restart warns with when an operator's definition changed, for the run

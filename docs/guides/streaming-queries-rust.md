@@ -110,6 +110,10 @@ and the same rows, so the sink still has to accept a repeated batch.
 - If a query of the same location still runs in this process, the new start stops it first. Set
   `spark.sql.streaming.stopActiveRunOnRestart` to `false` to refuse the new start instead
   (`KRISHIV_STREAM_QUERY_ID_ACTIVE`).
+- On Windows, a query that keeps state (an aggregation, for example) is refused with a local folder as its location
+  (`KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED`): Krishiv cannot yet protect such a folder there against a folder in it
+  being swapped for a link. Use a location on object storage, or run the query on Linux or macOS. Queries without state
+  take a local folder on Windows too.
 - The user needs the right to create and modify files at the location, as for any other write. The right is checked at
   the start and again while the query runs.
 

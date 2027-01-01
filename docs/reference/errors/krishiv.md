@@ -1716,6 +1716,14 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: it keeps state, and its checkpoint location <location> is a folder on this machine. On Windows, Krishiv cannot yet make sure that the files of the state stay inside that folder. Use a checkpoint location on object storage, or run the query on Linux or macOS.
+~~~
+
 ## KRISHIV_STATE_SLOTS_EXHAUSTED
 
 SQLSTATE `54000`.

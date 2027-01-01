@@ -19,7 +19,8 @@ use krishiv_common::config::{
     STATE_MAX_INSTANCES_PER_WORKER, STATE_STORE, STREAM_RESTORE_ON_DEFINITION_CHANGE,
 };
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivStateStoreMismatch, KrishivUnsupportedFeature,
+    InternalError, KrishivError, KrishivStateLocalCheckpointUnsupported, KrishivStateStoreMismatch,
+    KrishivUnsupportedFeature,
 };
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
@@ -61,8 +62,12 @@ const FORMATS_AT_ONCE: usize = 32;
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
-    /// A directory of this machine that exists, opened by its name: only for a directory of the engine's own.
-    Directory(PathBuf),
+    /// A directory of the engine's own on this machine, which exists. It is opened by its name. Never for a directory
+    /// that a user named: that is [`Anchored`](Self::Anchored) or [`Unprotected`](Self::Unprotected).
+    OwnDirectory(PathBuf),
+    /// A directory of this machine that a user named, where no store can be anchored (Windows). State is refused
+    /// there: if a folder in it were swapped for a link, the state's files would be written and deleted elsewhere.
+    Unprotected(PathBuf),
     /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
     /// Whoever builds it promises that a completed write is on disk, the file and its directories.
     Anchored {
@@ -106,7 +111,8 @@ impl fmt::Debug for CheckpointLocation {
     /// Without the location's address: it may hold credentials.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            Self::OwnDirectory(path) => f.debug_tuple("OwnDirectory").field(path).finish(),
+            Self::Unprotected(path) => f.debug_tuple("Unprotected").field(path).finish(),
             Self::Anchored { dir, .. } => f.debug_tuple("Anchored").field(dir).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
@@ -148,9 +154,11 @@ impl QueryState {
     /// place outside krishiv-state that names the stores.
     ///
     /// # Errors
-    /// `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than the location has;
+    /// `KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED` for an [unprotected](CheckpointLocation::Unprotected)
+    /// location, with every store; `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than
+    /// the location has;
     /// `KRISHIV_UNSUPPORTED_FEATURE` when this build lacks the store or the location cannot be
-    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first two come before
+    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first three come before
     /// anything is opened.
     pub fn choose(
         location: Option<&CheckpointLocation>,
@@ -163,6 +171,12 @@ impl QueryState {
                 inner: Inner::Stateless,
             }),
             None => Ok(Self::memory()),
+            Some(CheckpointLocation::Unprotected(dir)) => {
+                Err(KrishivStateLocalCheckpointUnsupported {
+                    location: format!("`{}`", dir.display()),
+                }
+                .into())
+            }
             Some(location) => match store_for(config, recorded)? {
                 SLATEDB => Self::slate_at(location, config),
                 other => Err(no_store(other, recorded)),
@@ -174,7 +188,13 @@ impl QueryState {
     fn slate_at(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
         Ok(Self::slatedb(match location {
-            CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::OwnDirectory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::Unprotected(_) => {
+                return Err(InternalError {
+                    message: "an unprotected checkpoint location got a state store".to_owned(),
+                }
+                .into());
+            }
             CheckpointLocation::Anchored { store, dir, sync } => SlateDbBackend::new(
                 StateStore::anchored(Arc::clone(store), dir.clone())
                     .with_synced_reads(Arc::new(StateSync(Arc::clone(sync)))),
