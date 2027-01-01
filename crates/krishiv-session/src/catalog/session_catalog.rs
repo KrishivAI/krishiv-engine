@@ -97,30 +97,56 @@ impl SessionCatalog {
         }
     }
 
-    /// Hands each temporary table over a client's source, and each view's pin of one, to
-    /// `host` ([`TableProvider::rebound`](krishiv_exec::TableProvider::rebound)). The global
-    /// temporary views are shared with other sessions and keep theirs.
+    /// Hands each temporary table over a source, and each view's pin of one, to `host`
+    /// ([`TableProvider::rebound`](krishiv_exec::TableProvider::rebound)). Entries of one table stay entries
+    /// of one table, so views over one load keep sharing its partitions. The global temporary views are
+    /// shared with other sessions and keep theirs. The tables' own code runs with no lock held, since it may
+    /// ask this catalog; an entry replaced meanwhile stays as it is.
     pub(crate) fn rebind_sources(&self, host: &dyn std::any::Any) {
-        // Dropped after the lock: an old table may release what it holds elsewhere.
-        let mut replaced = Vec::new();
-        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
-        for (_, entry) in tables.values_mut() {
-            if let TempTable::Provider {
+        // Dropped after the lock, as are the replaced entries: an old table may release what it holds
+        // elsewhere.
+        let entries: Vec<(String, Arc<TempTable>)> = self
+            .tables
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(key, (_, entry))| (key.clone(), Arc::clone(entry)))
+            .collect();
+        // By the address of the old table, which `entries` keeps alive.
+        let mut by_table = std::collections::HashMap::new();
+        let mut rebound = Vec::new();
+        for (key, old) in &entries {
+            let TempTable::Provider {
                 columns,
                 table,
-                code: SourceCode::Client,
-            } = &**entry
-                && let Some(table) = table.rebound(host)
-            {
-                let rebound = Arc::new(TempTable::Provider {
+                code: code @ (SourceCode::Client | SourceCode::Embedder),
+            } = &**old
+            else {
+                continue;
+            };
+            let new = by_table
+                .entry(Arc::as_ptr(table).cast::<()>())
+                .or_insert_with(|| table.rebound(host));
+            if let Some(new) = new {
+                let new = Arc::new(TempTable::Provider {
                     columns: columns.clone(),
-                    table,
-                    code: SourceCode::Client,
+                    table: Arc::clone(new),
+                    code: *code,
                 });
-                replaced.push(std::mem::replace(entry, rebound));
+                rebound.push((key, old, new));
             }
         }
-        if !replaced.is_empty() {
+        let mut changed = false;
+        let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
+        for (key, old, new) in rebound {
+            if let Some((_, entry)) = tables.get_mut(key)
+                && Arc::ptr_eq(entry, old)
+            {
+                *entry = new;
+                changed = true;
+            }
+        }
+        if changed {
             self.epoch.fetch_add(1, Ordering::AcqRel);
         }
         drop(tables);

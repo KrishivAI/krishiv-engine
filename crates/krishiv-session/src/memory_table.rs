@@ -658,6 +658,84 @@ mod tests {
         assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    /// A source that moves to a host, which is the session that asks: moving it reads that session's catalog,
+    /// as a source's own code may.
+    struct AsksItsHost(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl PartitionedSource for AsksItsHost {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Err(internal("planned by the old host".to_owned()))
+        }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PartitionedSource>> {
+            let session = host.downcast_ref::<Session>()?;
+            assert_eq!(session.temp_table_names().len(), 3);
+            Some(Arc::new(CountedPlans(Arc::clone(&self.0))))
+        }
+    }
+
+    /// The entry of `name`: its table and whose code it is.
+    fn entry(session: &Session, name: &str) -> (Arc<dyn TableProvider>, SourceCode) {
+        match &*session.state.catalog.get(name, false).expect(name) {
+            TempTable::Provider { table, code, .. } => (Arc::clone(table), *code),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    /// Two names of one table still share its one plan, a program's own source moves too and stays the
+    /// program's, and a source may use the session while it moves.
+    #[test]
+    fn rebinding_keeps_shared_tables_shared_and_takes_an_embedders_source() {
+        let session = Session::builder().build().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", ArrowType::Int32, true)]));
+        let plans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = || -> Arc<dyn PartitionedSource> { Arc::new(AsksItsHost(Arc::clone(&plans))) };
+        let client = session
+            .source_table(
+                "demo",
+                Arc::clone(&schema),
+                SourceRead::Partitions(source()),
+                None,
+                SourceCode::Client,
+            )
+            .unwrap();
+        let TempTable::Provider { columns, table, .. } = &client else {
+            panic!("{client:?}");
+        };
+        let same = TempTable::Provider {
+            columns: columns.clone(),
+            table: Arc::clone(table),
+            code: SourceCode::Client,
+        };
+        session.state.catalog.put("first", client, false);
+        session.state.catalog.put("second", same, false);
+        session
+            .register_planned_source(
+                "program",
+                "demo",
+                schema,
+                SourceRead::Partitions(source()),
+                None,
+            )
+            .unwrap();
+
+        session.rebind_sources(&session);
+
+        let (first, code) = entry(&session, "first");
+        assert_eq!(code, SourceCode::Client);
+        let (second, _) = entry(&session, "second");
+        for table in [&first, &second] {
+            let scan = table.scan().unwrap();
+            scan.build(ScanPushdowns::default()).unwrap();
+        }
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (program, code) = entry(&session, "program");
+        assert_eq!(code, SourceCode::Embedder);
+        let scan = program.scan().unwrap();
+        scan.build(ScanPushdowns::default()).unwrap();
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     /// A source whose first plan fails.
     struct FailsOnce(Arc<std::sync::atomic::AtomicUsize>);
 

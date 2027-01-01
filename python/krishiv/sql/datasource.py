@@ -36,6 +36,7 @@ How it runs here:
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import io
 import pickle
@@ -509,25 +510,24 @@ def _read_partitions(reader: DataSourceReader) -> list[InputPartition]:
     return partitions or [InputPartition(None)]
 
 
-def _batches_of(pa: Any, output: Any, schema: StructType, session: SparkSession, source: DataSource) -> Iterator[Any]:
+def _batches_of(pa: Any, output: Any, schema: StructType, source: DataSource) -> Iterator[Any]:
     """``reader.read``'s output as Arrow batches of the declared schema (Spark's ``records_to_arrow_batches``:
     the first element decides between the Arrow path, which only checks the schema, and the row path)."""
     from itertools import chain, islice
 
-    from krishiv.sql import _convert, _rowconv
+    from krishiv.sql import _rowconv
     from krishiv.sql.row import Row
-    from krishiv.sql.session import _pa_schema, _session_zone
+    from krishiv.sql.session import _pa_schema
 
     arrow_schema = _pa_schema(schema, pa)
     names = schema.fieldNames()
     width = len(names)
     position = {name: i for i, name in enumerate(names)}
-    zone = lambda: _convert.session_zone(_session_zone(session))  # noqa: E731
 
     def flush(rows: list[tuple[Any, ...]]) -> Any:
         columns = []
         for i, field in enumerate(schema.fields):
-            values = [_rowconv.convert(r[i], field.dataType, zone) for r in rows]
+            values = [_rowconv.convert(r[i], field.dataType, None) for r in rows]
             columns.append(pa.array(values, type=_rowconv.pa_type(field.dataType, pa)))
         if not columns:
             # No array carries a length, so a batch without columns would lose its rows.
@@ -619,11 +619,23 @@ def _thaw(frozen: tuple[bytes, list[Any]]) -> Any:
     return _Thawed(io.BytesIO(data), shared).load()
 
 
-def _alive(ref: weakref.ref[SparkSession]) -> SparkSession:
-    session = ref()
-    if session is None:
-        raise PySparkRuntimeError(errorClass="NO_ACTIVE_SESSION", messageParameters={})
-    return session
+class _Settings:
+    """The setting a source's reads take from the session that loaded it. What the engine keeps of a source lives in
+    the native catalog, which the session owns, so the session is held weakly. A global temporary view may outlive that
+    session: its reads then go on with the last value seen."""
+
+    def __init__(self, session: SparkSession) -> None:
+        self._session = weakref.ref(session)
+        self._pushdown = False
+        self.pushdown()
+
+    def pushdown(self) -> bool:
+        """``spark.sql.python.filterPushdown.enabled``."""
+        # A stopped session may refuse the question: the last value stays.
+        with contextlib.suppress(Exception):
+            if (session := self._session()) is not None:
+                self._pushdown = str(session.conf.get(PUSHDOWN_CONF, "false")).lower() == "true"
+        return self._pushdown
 
 
 class _PlannedRead:
@@ -636,19 +648,15 @@ class _PlannedRead:
         reader: tuple[bytes, list[Any]],
         partitions: list[tuple[bytes, list[Any]]],
         schema: StructType,
-        session: SparkSession,
     ) -> None:
         self.count = len(partitions)
         self._pa = pa
         self._reader = reader
         self._partitions = partitions
         self._schema = schema
-        # The engine keeps this object in the native catalog, which the session owns.
-        self._session = weakref.ref(session)
 
     def open(self, index: int) -> Iterator[Any]:
         """The batches of partition ``index``."""
-        session = _alive(self._session)
         reader, source = _thaw(self._reader)
         output = reader.read(_thaw(self._partitions[index]))
         if not isinstance(output, Iterator):
@@ -658,11 +666,11 @@ class _PlannedRead:
                 name=source.name(),
                 supported_types="iterator",
             )
-        return _batches_of(self._pa, output, self._schema, session, source)
+        return _batches_of(self._pa, output, self._schema, source)
 
 
 def _plan_and_read(
-    session: SparkSession,
+    settings: _Settings,
     source: DataSource,
     schema: StructType,
     label: str,
@@ -682,7 +690,7 @@ def _plan_and_read(
     offered = filters or []
     pushed = [False] * len(offered)
     # One planning call uses one setting: the caller's reading when it made one.
-    pushdown_on = _pushdown_enabled(session) if pushdown is None else pushdown
+    pushdown_on = settings.pushdown() if pushdown is None else pushdown
 
     def initialize() -> DataSourceReader:
         reader = source.reader(schema)
@@ -722,7 +730,7 @@ def _plan_and_read(
 
     reader, frozen = _guard("initialize", "reader", initialize_and_freeze)
     partitions = _guard("generate", "read partitions", lambda: [_freeze(p) for p in _read_partitions(reader)])
-    planned = _PlannedRead(pa, frozen, partitions, schema, session)
+    planned = _PlannedRead(pa, frozen, partitions, schema)
     return pushed, lambda: planned
 
 
@@ -755,13 +763,6 @@ def _filter_of(spec: tuple[Any, ...]) -> Filter:
     return made
 
 
-def _pushdown_enabled(session: SparkSession) -> bool:
-    try:
-        return str(session.conf.get(PUSHDOWN_CONF, "false")).lower() == "true"
-    except Exception:
-        return False
-
-
 def load(session: SparkSession, entry: _Registered, options: dict[str, str], user_schema: Any) -> DataFrame:
     """``spark.read.format(name).load()`` over a registered Python source."""
     from krishiv.sql import _convert
@@ -775,20 +776,18 @@ def load(session: SparkSession, entry: _Registered, options: dict[str, str], use
     else:
         schema = _struct_of(_guard("create", "instance", source.schema))
     empty = pa.Table.from_batches([], schema=_pa_schema(schema, pa))
-    # The callback lives in the native catalog, which the session owns: hold the session weakly.
-    ref = weakref.ref(session)
+    settings = _Settings(session)
 
     def read() -> Any:
-        return _plan_and_read(_alive(ref), source, schema, entry.name)[1]()
+        return _plan_and_read(settings, source, schema, entry.name)[1]()
 
     def plan(specs: list[tuple[Any, ...]]) -> tuple[list[bool], Any | None]:
-        owner = _alive(ref)
-        enabled = _pushdown_enabled(owner)
+        enabled = settings.pushdown()
         if not enabled:
             # Nothing is offered (Spark raises DATA_SOURCE_PUSHDOWN_DISABLED at the action, not at explain()).
             # None: the read without filters, whose partitions stay those of the load.
             return [False] * len(specs), None
-        return _plan_and_read(owner, source, schema, entry.name, [_filter_of(spec) for spec in specs], enabled)
+        return _plan_and_read(settings, source, schema, entry.name, [_filter_of(spec) for spec in specs], enabled)
 
     native = session._native.register_python_source(entry.name, empty, read, plan)
     return DataFrame(native, session)

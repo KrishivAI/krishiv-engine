@@ -336,6 +336,38 @@ def test_a_read_view_over_a_source_does_not_keep_the_session() -> None:
     assert ref() is None
 
 
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_global_view_over_a_source_is_read_after_its_session_ended(read_first: bool) -> None:
+    class Lasting(DataSource):
+        def schema(self) -> str:
+            return "v INT"
+
+        def reader(self, schema: Any) -> DataSourceReader:
+            class R(DataSourceReader):
+                def read(self, partition: InputPartition) -> Any:
+                    yield (7,)
+
+            return R()
+
+    first = SparkSession.builder.create()
+    first.dataSource.register(Lasting)
+    view = f"outlives_{read_first}".lower()
+    first.read.format("Lasting").load().createOrReplaceGlobalTempView(view)
+    other = first.newSession()
+    query = f"SELECT v FROM global_temp.{view}"
+    expected = [(7,)]
+    try:
+        if read_first:
+            assert rows(other.sql(query)) == expected
+        ref = weakref.ref(first)
+        del first
+        gc.collect()
+        assert ref() is None
+        assert rows(other.sql(query)) == expected
+    finally:
+        other.catalog.dropGlobalTempView(view)
+
+
 def test_reregistering_a_name_replaces_the_class(spark: SparkSession) -> None:
     spark.dataSource.register(Fixed)
 

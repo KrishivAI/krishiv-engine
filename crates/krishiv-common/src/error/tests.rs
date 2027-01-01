@@ -934,6 +934,33 @@ fn a_redacted_value_leaves_every_parameter_and_the_message() {
 }
 
 #[test]
+fn several_values_are_hidden_together_and_in_the_cause() {
+    let with = |text: &str| -> KrishivError {
+        InvalidConfValueTimeZone {
+            conf_name: "k".to_owned(),
+            conf_value: text.to_owned(),
+        }
+        .into()
+    };
+    // "abcd" and "cdef" overlap: hiding one after the other would leave "ef".
+    let hidden = with("x abcdef y")
+        .with_cause(with("cdef!"))
+        .with_values_redacted(&["abcd", "", "cdef"]);
+    assert_eq!(
+        hidden.message_parameters()[0],
+        ("confValue", "x *********(redacted) y".to_owned())
+    );
+    let mut source = std::error::Error::source(&hidden);
+    let mut causes = 0;
+    while let Some(cause) = source {
+        causes += 1;
+        assert!(!cause.to_string().contains("cdef"), "{cause}");
+        source = cause.source();
+    }
+    assert_eq!(causes, 1);
+}
+
+#[test]
 fn a_redacted_value_inside_the_key_keeps_the_key() {
     // `SET krishiv.foo.token = o`: the value is part of the key, which stays readable.
     let key = "krishiv.foo.token";

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connect::translate::{DataSourceRead, PythonDataSource};
 use krishiv_session::{PythonSourceIdentity, SourceGuard, SourceLoad, SourcePlanner, SourceRead};
 use krishiv_sql::ParserOptions;
@@ -120,6 +120,54 @@ pub struct SourceSpec {
     pub spill_dir: PathBuf,
     /// The most bytes one partition may keep there.
     pub max_spill_bytes: u64,
+    /// The secrets among the options; the errors of the source's code must not show them.
+    pub secrets: SourceSecrets,
+}
+
+/// The secrets a source was given in its options, hidden in every error its code raises: a Python exception
+/// may quote one without the label a redactor would know it by, and the error reaches the query history,
+/// which other principals may read.
+#[derive(Clone, Default)]
+pub struct SourceSecrets(Arc<[SecretString]>);
+
+impl std::fmt::Debug for SourceSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceSecrets").field(&self.0.len()).finish()
+    }
+}
+
+impl SourceSecrets {
+    /// The secret texts of `options`, each also as Python's `repr` writes it.
+    fn of<'a>(options: impl Iterator<Item = &'a OptionValue>) -> Self {
+        let mut texts = Vec::new();
+        for secret in options.flat_map(OptionValue::secret_texts) {
+            let text = secret.expose_secret();
+            let repr = text
+                .replace('\\', "\\\\")
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t");
+            // `repr` escapes a single quote only in a text that has both kinds.
+            let quoted = repr.replace('\'', "\\'");
+            for form in [repr, quoted] {
+                if form != text {
+                    texts.push(SecretString::new(form));
+                }
+            }
+            texts.push(secret);
+        }
+        Self(texts.into())
+    }
+
+    /// `error` without the secrets.
+    #[must_use]
+    pub fn hide(&self, error: KrishivError) -> KrishivError {
+        if self.0.is_empty() {
+            return error;
+        }
+        let values: Vec<&str> = self.0.iter().map(SecretString::expose_secret).collect();
+        error.with_values_redacted(&values)
+    }
 }
 
 impl std::fmt::Debug for SourceSpec {
@@ -176,7 +224,8 @@ pub(crate) async fn load(
         .schema
         .as_ref()
         .map(|schema| crate::analyze::types::to_ddl(schema, session.spark_profile().name_rule()));
-    let spec = spec(entry, options.clone(), read.schema.clone());
+    let mut spec = spec(entry, options.clone(), read.schema.clone());
+    spec.secrets = SourceSecrets::of(read.options.iter().map(|(_, value)| value));
     let (registered, loaded) = entry
         .python()
         .load_source(session, &read.name, spec)
@@ -248,6 +297,7 @@ fn spec(
         max_spill_bytes: set("krishiv.spill.maxBytes")
             .and_then(|value| value.parse().ok())
             .unwrap_or(spill.max_bytes),
+        secrets: SourceSecrets::default(),
     }
 }
 
@@ -269,7 +319,7 @@ pub(crate) mod pool {
     };
     use krishiv_udf_pool::{SessionUdfs, SourceClass, SourceInstance, SourceReadLimits};
 
-    use super::{LoadedSource, SourceSpec};
+    use super::{LoadedSource, SourceSecrets, SourceSpec};
 
     /// Constructs `class` on a worker as `spec` asks.
     pub(crate) async fn load(
@@ -281,7 +331,8 @@ pub(crate) mod pool {
             .create(&spec.options, spec.schema.as_ref(), move |text| {
                 parse_datatype_string(text, &parser)
             })
-            .await?;
+            .await
+            .map_err(|e| spec.secrets.hide(e))?;
         let schema = instance.arrow_schema();
         let source = Arc::new(PoolSource {
             instance,
@@ -291,6 +342,7 @@ pub(crate) mod pool {
                 max_spill_bytes: spec.max_spill_bytes,
             },
             pushdown: spec.pushdown,
+            secrets: spec.secrets,
         });
         let planner = spec
             .pushdown
@@ -307,14 +359,21 @@ pub(crate) mod pool {
         instance: SourceInstance,
         limits: SourceReadLimits,
         pushdown: bool,
+        secrets: SourceSecrets,
     }
 
     impl PoolSource {
         /// The planned read; dropping the future stops the worker that plans it.
         async fn planned(self, filters: Vec<SourceFilter>) -> Result<PoolPlanned, KrishivError> {
+            let read = self
+                .instance
+                .plan(&filters, self.pushdown)
+                .await
+                .map_err(|e| self.secrets.hide(e))?;
             Ok(PoolPlanned {
-                read: self.instance.plan(&filters, self.pushdown).await?,
+                read,
                 limits: self.limits,
+                secrets: self.secrets,
             })
         }
 
@@ -377,6 +436,7 @@ pub(crate) mod pool {
     struct PoolPlanned {
         read: krishiv_udf_pool::SourceRead,
         limits: SourceReadLimits,
+        secrets: SourceSecrets,
     }
 
     impl PlannedPartitions for PoolPlanned {
@@ -385,23 +445,28 @@ pub(crate) mod pool {
         }
 
         fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
-            let batches = self.read.open(partition, self.limits.clone())?;
-            Ok(Box::new(block_on_stream(batches)))
+            Ok(self.open_stoppable(partition)?.0)
         }
 
         fn open_stoppable(
             &self,
             partition: usize,
         ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
-            let batches = self.read.open(partition, self.limits.clone())?;
+            let batches = self
+                .read
+                .open(partition, self.limits.clone())
+                .map_err(|e| self.secrets.hide(e))?;
             let stop = batches.canceller().map(|c| Box::new(c) as ReadStop);
-            Ok((Box::new(block_on_stream(batches)), stop))
+            let secrets = self.secrets.clone();
+            let batches = block_on_stream(batches).map(move |b| b.map_err(|e| secrets.hide(e)));
+            Ok((Box::new(batches), stop))
         }
 
         fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PlannedPartitions>> {
             Some(Arc::new(Self {
                 read: self.read.for_session(host.downcast_ref::<SessionUdfs>()?),
                 limits: self.limits.clone(),
+                secrets: self.secrets.clone(),
             }))
         }
     }
@@ -459,11 +524,33 @@ mod tests {
             max_records_per_batch: 10,
             spill_dir: PathBuf::from("/hidden-dir"),
             max_spill_bytes: 1,
+            secrets: SourceSecrets::default(),
         };
         let shown = format!("{spec:?}");
         assert!(
             shown.contains("key") && !shown.contains("hidden"),
             "{shown}"
         );
+    }
+    #[test]
+    fn a_secret_is_hidden_in_each_form_python_shows_it_in() {
+        let options = [
+            OptionValue::from_user("password", "a\\b'\"\nc"),
+            OptionValue::from_user("url", "https://user:p%40w@db/x"),
+            OptionValue::from_user("mode", "fast"),
+        ];
+        let secrets = SourceSecrets::of(options.iter());
+        for shown in ["a\\b'\"\nc", r#"a\\b\'"\nc"#, "p%40w", "p@w"] {
+            let error: KrishivError = KrishivUnsupportedFeature {
+                feature: format!("<{shown}> fast"),
+            }
+            .into();
+            let text = secrets.hide(error).to_string();
+            assert!(
+                text.contains("<*********(redacted)> fast"),
+                "{shown}: {text}"
+            );
+        }
+        assert!(!format!("{secrets:?}").contains("p@w"));
     }
 }

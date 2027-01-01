@@ -414,6 +414,24 @@ impl KrishivError {
         self
     }
 
+    /// This error with every occurrence of each of `values` in its message parameters, and in those of its
+    /// causes, replaced by [`crate::redact::REDACTED`] and the messages rendered again: for an error of client
+    /// code that was given secrets and may quote one without a label. Values that overlap in the text are
+    /// hidden together. The class, the SQLSTATE and the query contexts are kept; an empty value is skipped.
+    #[must_use]
+    pub fn with_values_redacted(mut self, values: &[&str]) -> Self {
+        for (_, text) in &mut self.parameters {
+            if values.iter().any(|v| !v.is_empty() && text.contains(v)) {
+                *text = redact_all_outside_key(text, values, "");
+            }
+        }
+        self.message = template::render(self.class.message_template(), &self.parameters);
+        self.cause = self
+            .cause
+            .map(|cause| Arc::new(KrishivError::clone(&cause).with_values_redacted(values)));
+        self
+    }
+
     /// The same error caused by `cause` (replacing any earlier cause).
     #[must_use]
     pub fn with_cause(mut self, cause: KrishivError) -> Self {
@@ -576,6 +594,12 @@ mod tests;
 /// that straddles a key's edge is replaced, key text included, so the value
 /// never stays readable.
 fn redact_outside_key(text: &str, value: &str, key: &str) -> String {
+    redact_all_outside_key(text, &[value], key)
+}
+
+/// [`redact_outside_key`] for several values at once, so that one of them cannot break up another that
+/// overlaps it and leave the rest readable. Empty values are skipped.
+fn redact_all_outside_key(text: &str, values: &[&str], key: &str) -> String {
     let all = |needle: &str| -> Vec<usize> {
         let mut found = Vec::new();
         let mut from = 0;
@@ -587,10 +611,12 @@ fn redact_outside_key(text: &str, value: &str, key: &str) -> String {
     };
     let keys = if key.is_empty() { Vec::new() } else { all(key) };
     let mut hidden = vec![false; text.len()];
-    for at in all(value) {
-        let end = at + value.len();
-        if !keys.iter().any(|&k| k <= at && end <= k + key.len()) {
-            hidden[at..end].iter_mut().for_each(|h| *h = true);
+    for value in values.iter().filter(|v| !v.is_empty()) {
+        for at in all(value) {
+            let end = at + value.len();
+            if !keys.iter().any(|&k| k <= at && end <= k + key.len()) {
+                hidden[at..end].iter_mut().for_each(|h| *h = true);
+            }
         }
     }
     let mut out = String::with_capacity(text.len());

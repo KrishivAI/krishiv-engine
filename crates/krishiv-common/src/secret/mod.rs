@@ -344,6 +344,31 @@ impl OptionValue {
         })
     }
 
+    /// The secret texts in the value, for hiding them in an error of code that was given it: an inline
+    /// secret, or each credential of a URL, as written and percent-decoded. Empty for a plain value and for
+    /// a reference.
+    #[must_use]
+    pub fn secret_texts(&self) -> Vec<SecretString> {
+        match self {
+            Self::Plain(_) | Self::Secret(SecretValue::Reference { .. }) => Vec::new(),
+            Self::Secret(SecretValue::Inline(secret)) => vec![secret.clone()],
+            Self::Url(url) => {
+                let mut texts = Vec::new();
+                for part in url.parts() {
+                    if let UrlPart::Secret(secret) = part {
+                        let decoded =
+                            SecretString::new(classify::percent_decoded(secret.expose_secret()));
+                        if decoded != *secret {
+                            texts.push(decoded);
+                        }
+                        texts.push(secret.clone());
+                    }
+                }
+                texts
+            }
+        }
+    }
+
     /// The value, when it is not secret.
     #[must_use]
     pub fn as_plain(&self) -> Option<&str> {

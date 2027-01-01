@@ -275,6 +275,49 @@ async fn credentials_written_in_options_reach_the_source() {
     }
 }
 
+/// A source whose code quotes a credential in what it raises: the client and the query history, which other
+/// principals read, see it masked. At every step that runs the class's code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_in_what_a_source_raises_is_masked() {
+    let Some(py) = python() else { return };
+    let run = start(Some(&py)).await;
+    let options = [
+        ("token", "qz'7\"x-abc"),
+        ("url", "https://user:hx%40yy@db/x"),
+    ];
+    let raise = "raise ValueError('boom', self.options['token'], self.options['url'].split(':')[2][:7], 'hx@yy')";
+    let in_read = format!(
+        "def fails(self, partition):\n            {raise}\n            yield\n        R.read = fails\n        {READER}"
+    );
+    let bodies = [
+        ("leak_schema", source("v1", raise, READER)),
+        ("leak_reader", source("v1", DECLARED, raise)),
+        ("leak_read", source("v1", DECLARED, &in_read)),
+    ];
+    let clean = |text: &str, at: &str| {
+        for secret in ["qz", "x-abc", "hx%40yy", "hx@yy"] {
+            assert!(!text.contains(secret), "{at} shows {secret}: {text}");
+        }
+    };
+    for (name, body) in &bodies {
+        register_ok(&run, &py, name, body).await;
+        let status = execute(&run.channel, read(name, None, &options, &[]), ADMIN)
+            .await
+            .expect_err(name);
+        let message = status.message();
+        assert!(message.contains("boom"), "{name}: {message}");
+        assert!(message.contains("(redacted)"), "{name}: {message}");
+        clean(&format!("{status:?}"), name);
+    }
+    let errors = "select error_message from system.queries where error_message is not null";
+    let rows = execute(&run.channel, sql(errors), ADMIN)
+        .await
+        .expect("history");
+    let shown = json_rows(&rows).1.concat();
+    assert!(shown.contains("boom"), "{shown}");
+    clean(&shown, "the history");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_schema_is_the_sources_or_the_users() {
     let Some(py) = python() else { return };
