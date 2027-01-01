@@ -87,6 +87,11 @@ impl Reader {
         &*self.files
     }
 
+    /// The same, for tasks that outlive a borrow.
+    pub(crate) fn shared_files(&self) -> &Arc<dyn StateFiles> {
+        &self.files
+    }
+
     /// The open file of `entry`.
     pub(super) async fn open(&self, entry: &FileEntry) -> Result<Arc<DataFile>, StoreError> {
         match self.cache().get(&entry.name, OPEN_FILE) {

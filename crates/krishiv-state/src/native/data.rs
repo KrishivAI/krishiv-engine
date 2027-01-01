@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt, TryFutureExt};
 use futures::stream::{self, BoxStream, StreamExt};
+use tokio::sync::Semaphore;
 
 use super::budget::Budget;
 use super::files::{StateFiles, StoreError};
@@ -25,6 +26,8 @@ use crate::verify::VerifyDepth;
 pub(crate) struct Data {
     reader: Reader,
     limits: OutputLimits,
+    /// One permit for each level-0 file that may be built at once.
+    builds: Arc<Semaphore>,
     /// Learnt by [`pick`](DataFiles::pick) and [`behind`](DataFiles::behind), one of which every seal calls.
     windows: Arc<Mutex<Windowed>>,
 }
@@ -39,6 +42,7 @@ impl Data {
         Self {
             reader: Reader::new(files, budget),
             limits,
+            builds: Arc::new(Semaphore::new(output::BUILDS)),
             windows: Arc::default(),
         }
     }
@@ -63,12 +67,13 @@ impl DataFiles for Data {
         async move {
             let windows = lock(&self.windows).slots();
             output::write(
-                self.reader.files(),
+                self.reader.shared_files(),
                 &names,
                 at,
-                &part,
+                part,
                 &windows,
                 self.limits,
+                &self.builds,
             )
             .await
         }

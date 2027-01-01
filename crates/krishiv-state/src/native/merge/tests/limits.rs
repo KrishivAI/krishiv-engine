@@ -2,6 +2,8 @@
 //! Stores that reach the limits of the design: many files, many cuts, large rows, and other users with the rest of the
 //! pool. `KRISHIV_STATE_FULL=1` runs them at full size, which takes many minutes and up to 3 GiB.
 
+use tokio::sync::Semaphore;
+
 use super::*;
 use crate::native::files::StateFiles;
 use crate::native::output::write;
@@ -114,7 +116,9 @@ fn separate_cuts(
         ..OutputLimits::default()
     };
     let (names, windows) = (store.names(), Arc::default());
-    let written = write(&*store.files, &names, stamp, &part, &windows, limits);
+    let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&store.files);
+    let builds = Arc::new(Semaphore::new(1));
+    let written = write(&files, &names, stamp, part, &windows, limits, &builds);
     let [file] = <[_; 1]>::try_from(block_on(written).unwrap()).unwrap();
     Arc::new(file)
 }

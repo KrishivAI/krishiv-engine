@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
-use futures::executor::block_on;
 use futures::stream::TryStreamExt;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
@@ -21,7 +20,7 @@ use super::data::Data;
 use super::file::reader::{DataFile, read};
 use super::merge;
 use super::output::OutputLimits;
-use super::testing::MemFiles;
+use super::testing::{MemFiles, block_on};
 use super::types::{
     Cut, CutStamp, DataFiles, FileEntry, Fragment, LAST_PART, MergeJob, NextName, Stamp, Valid,
     Version,
