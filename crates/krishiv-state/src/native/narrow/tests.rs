@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use futures::future::join_all;
 use futures::stream::{StreamExt, TryStreamExt};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::stream::EpochId;
@@ -473,4 +474,39 @@ fn all_memory_goes_back_with_the_store() {
     let pool = Arc::clone(&store.pool);
     drop(store);
     assert_eq!(pool.reserved(), 0);
+}
+
+#[test]
+fn equal_reads_at_the_same_time_ask_for_every_part_once() {
+    // The cache has no room for most parts.
+    let store = Store::new(64 * MIB);
+    let (version, model) = store.overlapping(6);
+    let keys: Vec<&[u8]> = model.keys().map(|k| &k[..]).collect();
+    let values: Vec<_> = model.values().cloned().map(Some).collect();
+    store.files.slow_read.store(3, Ordering::Relaxed);
+    let asked = || {
+        store.reader.cache().clear();
+        let mut reads = std::mem::take(&mut *store.files.reads.lock().unwrap());
+        reads.sort_by_key(|(name, at)| (name.clone(), at.start, at.end));
+        reads
+    };
+    asked();
+
+    assert!(block_on(store.reader.get(&version, &keys)).unwrap() == values);
+    let once = asked();
+    let gets = (0..20).map(|_| store.reader.get(&version, &keys));
+    for got in block_on(join_all(gets)) {
+        assert!(got.unwrap() == values);
+    }
+    assert_eq!(asked(), once);
+
+    let rows = pairs(&model);
+    assert!(store.scan(&version).unwrap() == rows);
+    let once = asked();
+    let scan = || store.data.scan(Arc::clone(&version), all());
+    let scans = (0..20).map(|_| scan().try_collect::<Vec<_>>());
+    for got in block_on(join_all(scans)) {
+        assert!(got.unwrap() == rows);
+    }
+    assert_eq!(asked(), once);
 }

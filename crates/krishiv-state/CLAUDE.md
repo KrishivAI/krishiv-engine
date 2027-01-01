@@ -50,7 +50,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
   reader, blocks, filter and index; `output.rs`: rows to files of a limited size, those of a commit or spill in even
   pieces, two at once per store; `read.rs` `Reader`: point reads and the
-  requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
+  requests, joined and at most 16 at once (`read/flight.rs`: the requests that are out, which all readers of the same
+  part share); `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
   two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
   `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
