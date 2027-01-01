@@ -29,9 +29,9 @@ use super::table::IcebergTable;
 use crate::plan::VersionSpec;
 
 /// A catalog without tables that stages one: it exists once its first snapshot is committed.
-struct Staging {
-    env: Arc<Env>,
-    root: PathBuf,
+pub(super) struct Staging {
+    pub(super) env: Arc<Env>,
+    pub(super) root: PathBuf,
     clock: Arc<TestClock>,
     staged: Mutex<Option<Arc<Hadoop>>>,
 }
@@ -43,10 +43,33 @@ impl std::fmt::Debug for Staging {
 }
 
 impl Staging {
+    pub(super) fn new() -> Arc<Self> {
+        // Any table: only its warehouse is used.
+        let (env, served, _) = serve(
+            &metadata("(id bigint, v string) USING iceberg", None),
+            now_ms(),
+        );
+        Arc::new(Self {
+            env,
+            root: served.root().to_owned(),
+            clock: Arc::new(TestClock {
+                now: AtomicI64::new(now_ms()),
+                waits: Mutex::new(Vec::new()),
+                max_jitter: AtomicBool::new(false),
+            }),
+            staged: Mutex::new(None),
+        })
+    }
+
+    /// The table a call staged last, committed or not.
+    pub(super) fn staged(&self) -> Option<Arc<Hadoop>> {
+        self.staged.lock().unwrap().clone()
+    }
+
     /// The table, when a commit made it.
-    fn created(&self) -> Option<Arc<Hadoop>> {
-        let staged = self.staged.lock().unwrap().clone();
-        staged.filter(|t| t.metadata().current_snapshot().is_some())
+    pub(super) fn created(&self) -> Option<Arc<Hadoop>> {
+        self.staged()
+            .filter(|t| t.metadata().current_snapshot().is_some())
     }
 
     async fn load(&self, catalog: &Arc<Hadoop>) -> Result<IcebergTable, KrishivError> {
@@ -213,7 +236,7 @@ fn partitions(dir: &std::path::Path, depth: usize) -> Vec<(Vec<(String, String)>
     clippy::unwrap_in_result,
     reason = "test helper: `None` is a scenario without a source, any error a test failure"
 )]
-fn source(setup: &[Value], ns: &str, root: &std::path::Path) -> Option<ProcedureSource> {
+pub(super) fn source(setup: &[Value], ns: &str, root: &std::path::Path) -> Option<ProcedureSource> {
     let mut made: Option<ProcedureSource> = None;
     for line in setup.iter().map(|l| l.as_str().unwrap()) {
         if line.starts_with("CREATE VIEW spark_catalog.$n.src ") {
@@ -329,7 +352,7 @@ fn not_the_procedures(name: &str, call: usize) -> bool {
 }
 
 /// The error text of a golden in this test's folders.
-fn expected_error(message: &str, ns: &str) -> String {
+pub(super) fn expected_error(message: &str, ns: &str) -> String {
     let message = match message.strip_prefix("task failed: ") {
         Some(rest) => rest.split_once(": ").unwrap().1,
         None => message,
@@ -342,7 +365,12 @@ fn expected_error(message: &str, ns: &str) -> String {
         .to_owned()
 }
 
-fn context(sql: &str, args: &[V], made: Option<&ProcedureSource>, ns: &str) -> ProcedureContext {
+pub(super) fn context(
+    sql: &str,
+    args: &[V],
+    made: Option<&ProcedureSource>,
+    ns: &str,
+) -> ProcedureContext {
     let catalog = sql
         .strip_prefix("CALL ")
         .unwrap()
@@ -365,21 +393,7 @@ fn context(sql: &str, args: &[V], made: Option<&ProcedureSource>, ns: &str) -> P
 
 fn scenario(name: &str, golden: &Value, report: &mut Vec<String>) {
     let ns = golden["namespace"].as_str().unwrap();
-    // Any table: only its warehouse is used.
-    let (env, served, _) = serve(
-        &metadata("(id bigint, v string) USING iceberg", None),
-        now_ms(),
-    );
-    let tables = Arc::new(Staging {
-        env: Arc::clone(&env),
-        root: served.root().to_owned(),
-        clock: Arc::new(TestClock {
-            now: AtomicI64::new(now_ms()),
-            waits: Mutex::new(Vec::new()),
-            max_jitter: AtomicBool::new(false),
-        }),
-        staged: Mutex::new(None),
-    });
+    let tables = Staging::new();
     let made = source(golden["setup"].as_array().unwrap(), ns, &tables.root);
     let p = procedure("snapshot", Arc::clone(&tables) as Arc<dyn ProcedureTables>).unwrap();
     let mut diverged = false;
@@ -417,7 +431,7 @@ fn scenario(name: &str, golden: &Value, report: &mut Vec<String>) {
                 None => Ok(&call["rows"]),
             },
         };
-        match (env.rt.block_on(p.call(&ctx, args)), want) {
+        match (tables.env.rt.block_on(p.call(&ctx, args)), want) {
             (Ok(batch), Ok(want)) => {
                 let got = result_rows(&batch);
                 if got != *want {
@@ -455,7 +469,7 @@ fn scenario(name: &str, golden: &Value, report: &mut Vec<String>) {
     }
 }
 
-fn compare_table(
+pub(super) fn compare_table(
     name: &str,
     after: &Value,
     tables: &Staging,

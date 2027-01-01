@@ -386,6 +386,12 @@
     ],
     "sqlState" : "22000"
   },
+  "KRISHIV_ICEBERG_MIGRATE_NOT_RESTORED" : {
+    "message" : [
+      "The migration of <table> failed: <message>. The table could not get its old name back and is now <backup>: <reason>. Rename it back before running the migration again."
+    ],
+    "sqlState" : "55000"
+  },
   "KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED" : {
     "message" : [
       "Cannot remove orphan files under <location>: table <otherTable> is stored there."

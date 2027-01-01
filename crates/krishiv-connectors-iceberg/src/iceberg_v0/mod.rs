@@ -128,6 +128,8 @@ mod metadata_tables_tests;
 #[cfg(test)]
 mod metastore_commit_tests;
 #[cfg(test)]
+mod migrate_golden_tests;
+#[cfg(test)]
 mod mor_fault_tests;
 #[cfg(test)]
 mod mor_sink_tests;

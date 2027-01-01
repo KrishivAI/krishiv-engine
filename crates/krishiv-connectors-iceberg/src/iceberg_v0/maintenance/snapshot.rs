@@ -39,7 +39,7 @@ const NOT_COPIED: [&str; 8] = [
     "write.data.path",
 ];
 
-/// The table a catalog stages for `snapshot`.
+/// The table a catalog stages for `snapshot` and `migrate`.
 ///
 /// The catalog adds what it gives every new table (`write.parquet.compression-codec=zstd` unless set) and takes
 /// `format-version` out of the properties, where it always is.
@@ -72,14 +72,30 @@ pub(super) fn location(args: &[ProcedureValue]) -> Option<String> {
 }
 
 fn call_properties(args: &[ProcedureValue]) -> &[(String, String)] {
-    match args.get(3) {
+    string_map(args.get(3))
+}
+
+/// A map argument; empty for one that is not given.
+pub(super) fn string_map(arg: Option<&ProcedureValue>) -> &[(String, String)] {
+    match arg {
         Some(ProcedureValue::StringMap(m)) => m,
         _ => &[],
     }
 }
 
+/// The `parallelism` argument, 1 when it is not given.
+pub(super) fn parallelism(arg: Option<&ProcedureValue>) -> Result<usize, KrishivError> {
+    match arg {
+        Some(ProcedureValue::Long(n)) => usize::try_from(*n)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| argument("Parallelism should be larger than 0")),
+        _ => Ok(1),
+    }
+}
+
 /// A table name argument; an empty one is refused.
-fn table_argument<'a>(
+pub(super) fn table_argument<'a>(
     args: &'a [ProcedureValue],
     at: usize,
     name: &str,
@@ -100,15 +116,9 @@ pub(super) async fn run(
 ) -> Result<i64, KrishivError> {
     let source_name = table_argument(args, 0, "source_table")?;
     let table = table_argument(args, 1, "table")?;
-    let source = checked_source(ctx, source_name)?;
+    let source = checked_source(ctx, source_name, "snapshot")?;
     check_destination(ctx, table, source)?;
-    let parallelism = match args.get(4) {
-        Some(ProcedureValue::Long(n)) => usize::try_from(*n)
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| argument("Parallelism should be larger than 0"))?,
-        _ => 1,
-    };
+    let parallelism = parallelism(args.get(4))?;
     let location = location(args).filter(|l| !l.is_empty());
     if let Some(at) = &location {
         check_location(at, &source.location)?;
@@ -120,14 +130,7 @@ pub(super) async fn run(
     let meta = committer.load(true).await?;
     // The catalog may have chosen the location, and a table inside the source's folder would mix their files.
     check_location(meta.location(), &source.location)?;
-    // The imported files carry no field ids: a mapping with other ids than the schema's reads every column as NULL.
-    if let Some(ours) = own_mapping
-        && ours != mapping_json(meta.current_schema())
-    {
-        return Err(argument(format!(
-            "Cannot snapshot {source_name}: the catalog gave the new table {table} other field ids than its name mapping"
-        )));
-    }
+    check_mapping(own_mapping, meta.current_schema(), "snapshot", source_name)?;
     let target = Target {
         registered: &staged.registered,
         table: committer.as_ref(),
@@ -147,10 +150,27 @@ pub(super) async fn run(
     Ok(added.files)
 }
 
-/// The source table, when it is one a snapshot can be made of.
-fn checked_source<'a>(
+/// Refuses a table whose field ids are not those of the name mapping made for it. The imported files carry no field
+/// ids: a mapping with other ids than the schema's reads every column as NULL.
+pub(super) fn check_mapping(
+    own: Option<String>,
+    schema: &iceberg::spec::Schema,
+    verb: &str,
+    source: &str,
+) -> Result<(), KrishivError> {
+    if own.is_some_and(|own| own != mapping_json(schema)) {
+        return Err(argument(format!(
+            "Cannot {verb} {source}: the catalog gave the new table other field ids than its name mapping"
+        )));
+    }
+    Ok(())
+}
+
+/// The source table, when it is one whose files a new table can take; `verb` is the procedure's.
+pub(super) fn checked_source<'a>(
     ctx: &'a ProcedureContext,
     written: &str,
+    verb: &str,
 ) -> Result<&'a ProcedureSource, KrishivError> {
     let Some(source) = &ctx.source else {
         return Err(argument(match &ctx.absent_source {
@@ -164,7 +184,7 @@ fn checked_source<'a>(
     };
     let Some(provider) = &source.provider else {
         return Err(argument(format!(
-            "Cannot snapshot '{}': it is a view, not a table",
+            "Cannot {verb} '{}': it is a view, not a table",
             source.name
         )));
     };
@@ -298,12 +318,6 @@ fn new_table(
     location: Option<String>,
     call: &[(String, String)],
 ) -> (NewTable, Option<String>) {
-    let columns: Vec<TableColumn> = source
-        .columns
-        .iter()
-        // `CHAR` and `VARCHAR` become `STRING`: Iceberg has neither.
-        .map(|c| TableColumn::new(c.name.clone(), c.data_type.as_nullable(), true))
-        .collect();
     let mut properties: BTreeMap<String, String> = source
         .properties
         .iter()
@@ -311,10 +325,26 @@ fn new_table(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     properties.extend(call.iter().cloned());
-    properties.remove("provider");
-    properties.remove("location");
     properties.insert("gc.enabled".to_owned(), "false".to_owned());
     properties.insert("snapshot".to_owned(), "true".to_owned());
+    with_source_columns(source, location, properties)
+}
+
+/// The table with the columns and partitioning of `source`, format version 2 unless `properties` say another, and its
+/// name mapping when `properties` bring none.
+pub(super) fn with_source_columns(
+    source: &ProcedureSource,
+    location: Option<String>,
+    mut properties: BTreeMap<String, String>,
+) -> (NewTable, Option<String>) {
+    let columns: Vec<TableColumn> = source
+        .columns
+        .iter()
+        // `CHAR` and `VARCHAR` become `STRING`: Iceberg has neither.
+        .map(|c| TableColumn::new(c.name.clone(), c.data_type.as_nullable(), true))
+        .collect();
+    properties.remove("provider");
+    properties.remove("location");
     properties
         .entry("format-version".to_owned())
         .or_insert_with(|| "2".to_owned());

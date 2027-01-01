@@ -8,6 +8,8 @@
 //! `compute_table_stats` (`table_stats.rs`) in the session;
 //! the procedures that move `main` or a branch, and `ancestors_of`, change refs only (`refs.rs`);
 //! `register_table` makes a table from an existing metadata file (`register.rs`);
+//! `snapshot` makes a table over a session catalog table's files (`snapshot.rs`), and `migrate`
+//! replaces such a table in place (`migrate.rs`), refused where the catalog holds none;
 //! `cherrypick_snapshot` and `publish_changes` do so too, or copy the snapshot (`cherrypick.rs`);
 //! a name outside this build is refused.
 
@@ -36,6 +38,7 @@ pub(crate) mod cherrypick;
 pub(crate) mod convert_deletes;
 pub(crate) mod curve;
 pub(crate) mod expire;
+pub(crate) mod migrate;
 pub(crate) mod orphans;
 pub(crate) mod paths;
 pub(crate) mod refs;
@@ -126,7 +129,13 @@ pub trait ProcedureTables: fmt::Debug + Send + Sync {
         table: snapshot::NewTable,
     ) -> BoxFuture<'a, Result<IcebergTable, KrishivError>> {
         let _ = (name, table);
-        Box::pin(async { Err(unsupported("snapshot")) })
+        Box::pin(async { Err(unsupported("staging a new Iceberg table")) })
+    }
+
+    /// How `migrate` sets the catalog's own file tables aside; `None` when the catalog holds Iceberg tables only, so
+    /// that `migrate` is refused as Spark refuses it outside the session catalog.
+    fn migration(&self) -> Option<Arc<dyn migrate::MigrateTables>> {
+        None
     }
 }
 
@@ -406,9 +415,9 @@ fn identifier_argument<'a>(v: &'a ProcedureValue, name: &str) -> Result<&'a str,
     Err(KrishivIcebergProcedureArgument { message }.into())
 }
 
-/// The answer of `migrate`, which replaces a table of the session catalog in place. Every catalog
-/// that offers these procedures is an Iceberg catalog of its own, where Spark refuses the call
-/// before it reads the other arguments or looks the table up.
+/// The answer of `migrate`, which replaces a table of the session catalog in place, for a table of
+/// another catalog: Spark refuses the call before it reads the other arguments or looks the table
+/// up. A catalog without [`ProcedureTables::migration`] answers every call so.
 fn refuse_migrate(args: &[ProcedureValue], catalog: &str) -> KrishivError {
     let message = match args.first() {
         Some(ProcedureValue::String(table)) if !table.is_empty() => format!(
@@ -501,6 +510,7 @@ impl Procedure for Maintenance {
         let at = match self.name {
             "add_files" => 1,
             "snapshot" => 0,
+            "migrate" if self.tables.migration().is_some() => 0,
             _ => return None,
         };
         match args.get(at) {
@@ -510,9 +520,11 @@ impl Procedure for Maintenance {
     }
 
     fn new_location(&self, args: &[ProcedureValue]) -> Option<String> {
-        (self.name == "snapshot")
-            .then(|| snapshot::location(args))
-            .flatten()
+        match self.name {
+            "snapshot" => snapshot::location(args),
+            "migrate" if self.tables.migration().is_some() => migrate::location(args),
+            _ => None,
+        }
     }
 
     fn table(&self, args: &[ProcedureValue]) -> Option<String> {
@@ -540,7 +552,12 @@ impl Procedure for Maintenance {
                 );
             }
             if self.name == "migrate" {
-                return Err(refuse_migrate(&args, &ctx.catalog));
+                let files = migrate::run(self.tables.as_ref(), ctx, &args).await?;
+                return batch(
+                    self.name,
+                    vec![Field::new("migrated_files_count", DataType::Int64, false)],
+                    vec![Arc::new(Int64Array::from(vec![files]))],
+                );
             }
             let table = table_argument(self.name, &args)?;
             match self.name {

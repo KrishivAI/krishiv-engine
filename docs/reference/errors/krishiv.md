@@ -508,6 +508,14 @@ SQLSTATE `22000`.
 The Iceberg metadata file <path> cannot be used: it <reason>. The catalog names this file as the table's current metadata. If the file is damaged, restore it or point the catalog at an earlier metadata file of the table.
 ~~~
 
+## KRISHIV_ICEBERG_MIGRATE_NOT_RESTORED
+
+SQLSTATE `55000`.
+
+~~~text
+The migration of <table> failed: <message>. The table could not get its old name back and is now <backup>: <reason>. Rename it back before running the migration again.
+~~~
+
 ## KRISHIV_ICEBERG_ORPHAN_LOCATION_SHARED
 
 SQLSTATE `55000`.
