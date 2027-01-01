@@ -10,7 +10,6 @@ use arrow_schema::SchemaRef;
 use krishiv_memory::{ConsumerHandle, MemoryError, Reservation};
 use krishiv_types::batch::Batch;
 
-use super::accumulator::STATE_BATCH_BYTES;
 use super::table::{AggCore, AggTable};
 use super::{AggregateOutput, AggregateSpec};
 use crate::context::TaskContext;
@@ -142,10 +141,10 @@ impl PartialAggregate {
         Ok(())
     }
 
-    /// The next chunk of the table being emitted, if any. A chunk past [`STATE_BATCH_BYTES`] is one large sketch: its
-    /// copy is reserved while it is built.
+    /// The next chunk of the table being emitted, if any. The copy of count-min sketches is reserved before it is
+    /// built, in the table's reservation: what folding kept for it ([`AggTable::copy_headroom`]) is there already.
     fn drain_one(l: &mut Local) -> Result<Drained> {
-        let Some((table, _, next)) = l.draining.as_mut() else {
+        let Some((table, reservation, next)) = l.draining.as_mut() else {
             return Ok(Drained::Empty);
         };
         let (start, len) = (*next, table.len());
@@ -156,11 +155,14 @@ impl PartialAggregate {
         // Large sketches cut the chunk by bytes: its rows are written beside the table.
         ids.truncate(table.state_prefix(&ids));
         let need = table.copy_bound(&ids);
-        let mut room = l.consumer.reservation();
-        if need > STATE_BATCH_BYTES
-            && let Err(e) = room.try_grow(need)
-        {
-            return Ok(Drained::Refused(need, e));
+        if need > 0 {
+            let want = table.memory_size().saturating_add(need);
+            let missing = want.saturating_sub(reservation.size());
+            if missing > 0
+                && let Err(e) = reservation.try_grow(missing)
+            {
+                return Ok(Drained::Refused(missing, e));
+            }
         }
         let end = start + ids.len();
         *next = end;
@@ -264,7 +266,11 @@ impl Operator for PartialAggregate {
         }
         let p = l.table.prepare(input, false)?;
         let want = l.table.projected(&p);
-        let need = want.saturating_sub(l.reservation.size());
+        // Room to emit one batch of count-min sketches is kept from the first row on: `finish` cannot ask for it.
+        let headroom = l.table.copy_headroom();
+        let need = want
+            .saturating_add(headroom)
+            .saturating_sub(l.reservation.size());
         let fits = want <= l.cap && (need == 0 || l.reservation.try_grow(need).is_ok());
         if !fits {
             if !l.table.not_worth_spilling() {
@@ -281,7 +287,7 @@ impl Operator for PartialAggregate {
             }
         }
         l.table.apply(&p)?;
-        let keep = l.table.memory_size();
+        let keep = l.table.memory_size().saturating_add(headroom);
         // A fold that outgrew its projection (an aggregate UDF reports its
         // size only after it folds) is charged now, or the table flushes.
         let over = keep.saturating_sub(l.reservation.size());

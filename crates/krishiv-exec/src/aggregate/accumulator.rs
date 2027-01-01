@@ -1750,12 +1750,42 @@ impl Accumulator {
 
 /// The bound bytes of one batch of partial states ([`state_prefix`]): a batch of large sketches is cut well before
 /// the 2 GiB a `binary` column's 32-bit offsets hold, and before its unreserved bytes outgrow the merge's headroom.
+/// A batch of count-min sketches is cut at [`COPY_BATCH_BYTES`].
 pub(crate) const STATE_BATCH_BYTES: usize = 64 << 20;
 
+/// The bound bytes of one batch of count-min sketches: every copy of them is reserved ([`copy_bound`]), so a batch is
+/// small enough for the spill-scratch floor of a full pool (512 KiB by default) to fund several at once.
+pub(crate) const COPY_BATCH_BYTES: usize = 128 << 10;
+
+/// Whether `accs` hold a count-min sketch, whose copies are reserved one batch at a time.
+fn reserves_copies(accs: &[Accumulator]) -> bool {
+    accs.iter().any(|a| matches!(a.kind, Kind::CountMin(_)))
+}
+
+/// Where [`state_prefix`] cuts a batch of the states of `accs`.
+pub(crate) fn batch_cap(accs: &[Accumulator]) -> usize {
+    if reserves_copies(accs) {
+        COPY_BATCH_BYTES
+    } else {
+        STATE_BATCH_BYTES
+    }
+}
+
+/// The most [`copy_bound`] gives for one batch cut at [`batch_cap`]: one sketch, or several small ones.
+pub(crate) fn copy_headroom(accs: &[Accumulator]) -> usize {
+    if !reserves_copies(accs) {
+        return 0;
+    }
+    accs.iter()
+        .map(|a| a.state_bound(0))
+        .fold(0, usize::saturating_add)
+        .max(COPY_BATCH_BYTES)
+}
+
 /// The bytes that writing groups `ids` takes beyond what `accs` hold ([`Accumulator::output_bound`]), summed. A batch
-/// cut by [`state_prefix`] passes [`STATE_BATCH_BYTES`] only as one group larger than that alone.
+/// cut by [`state_prefix`] passes [`COPY_BATCH_BYTES`] only as one group larger than that alone.
 pub(crate) fn copy_bound(accs: &[Accumulator], ids: impl Iterator<Item = u32>) -> usize {
-    if !accs.iter().any(|a| matches!(a.kind, Kind::CountMin(_))) {
+    if !reserves_copies(accs) {
         return 0;
     }
     ids.map(|g| {
@@ -1764,6 +1794,20 @@ pub(crate) fn copy_bound(accs: &[Accumulator], ids: impl Iterator<Item = u32>) -
             .fold(0, usize::saturating_add)
     })
     .fold(0, usize::saturating_add)
+}
+
+/// Whether `accs` hold a state that one group can make large ([`Accumulator::state_bound`] is above 0).
+pub(crate) fn holds_large_states(accs: &[Accumulator]) -> bool {
+    accs.iter().any(|a| {
+        matches!(
+            a.kind,
+            Kind::ThetaSketch(_)
+                | Kind::CountMin(_)
+                | Kind::KllSketch(_)
+                | Kind::ApproxTopK(_)
+                | Kind::TupleSketch(_)
+        )
+    })
 }
 
 /// How many of `ids`, from the front, join a batch of partial states that already holds `used` bound bytes
@@ -1775,16 +1819,7 @@ pub(crate) fn state_prefix(
     used: &mut usize,
     cap: usize,
 ) -> usize {
-    if !accs.iter().any(|a| {
-        matches!(
-            a.kind,
-            Kind::ThetaSketch(_)
-                | Kind::CountMin(_)
-                | Kind::KllSketch(_)
-                | Kind::ApproxTopK(_)
-                | Kind::TupleSketch(_)
-        )
-    }) {
+    if !holds_large_states(accs) {
         return ids.len();
     }
     for (n, &g) in ids.iter().enumerate() {

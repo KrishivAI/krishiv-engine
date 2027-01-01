@@ -1,36 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
-//! One count-min sketch larger than a batch of partial states may be
-//! (64 MiB), in a grouped table: writing it copies its counters, and the copy
-//! is reserved wherever it is made (a finished table read from memory, the
-//! disk phase, the partial phase). A limit that holds the counters but not
-//! their copy refuses the query; a larger one gives the sketch.
+//! Large count-min sketches in a grouped table, one below and one above the
+//! 64 MiB other states are batched at: writing one copies its counters, and the
+//! copy is reserved wherever it is made (a finished table read from memory,
+//! the merge of the drivers' tables, the disk phase, the partial phase). A
+//! limit that holds the counters but not their copy refuses the query; a
+//! larger one gives the sketch.
 
 use super::*;
 
-/// The counters of the one row: 8 bytes each, 80 MB.
-const WIDTH: u32 = 10_000_000;
-/// The bytes of the table's counters, and of each copy.
-const SKETCH: usize = 8 * WIDTH as usize;
+/// The counters of the one row, 8 bytes each: 16 MB and 80 MB.
+const WIDTHS: [u32; 2] = [2_000_000, 10_000_000];
+
+/// The bytes of the counters of a sketch of `width`, and of each copy.
+fn bytes(width: u32) -> usize {
+    8 * width as usize
+}
+
 /// Holds the counters, not a copy of them.
-const ONE: usize = SKETCH + SKETCH / 2;
+fn one(width: u32) -> usize {
+    bytes(width) * 3 / 2
+}
+
 /// Holds the counters and a compressed write of them (twice the frame and a
 /// little over twice its largest buffer: 4.02 sketches), 5.02 in all, but not
 /// the copy that is written as well, which makes it 6.02.
-const NO_COPY: usize = 5 * SKETCH + SKETCH / 2;
-/// Holds every copy a phase makes at once.
-const ENOUGH: usize = 7 * SKETCH;
-
-/// One row: key 1, value 5.
-fn input() -> (SchemaRef, Vec<Vec<ArrayRef>>) {
-    let s = schema(vec![("k", DataType::Int64), ("v", DataType::Int64)]);
-    let rows = vec![vec![i64s(&[Some(1)]), i64s(&[Some(5)])]];
-    (s, rows)
+fn no_copy(width: u32) -> usize {
+    bytes(width) * 11 / 2
 }
 
-fn sketch_spec(s: &SchemaRef) -> AggregateSpec {
+/// Holds every copy a phase makes at once.
+fn enough(width: u32) -> usize {
+    7 * bytes(width)
+}
+
+/// One row: key 1, value 5.
+fn row() -> Vec<ArrayRef> {
+    vec![i64s(&[Some(1)]), i64s(&[Some(5)])]
+}
+
+fn input() -> (SchemaRef, Vec<Vec<ArrayRef>>) {
+    let s = schema(vec![("k", DataType::Int64), ("v", DataType::Int64)]);
+    (s, vec![row()])
+}
+
+fn sketch_spec(s: &SchemaRef, width: u32) -> AggregateSpec {
     let f = AggregateFunction::CountMinSketch {
         depth: 1,
-        width: WIDTH,
+        width,
         seed: 1,
     };
     let sketch = AggregateExpr::new(f, 1, DataType::Int64, "sketch".to_owned());
@@ -74,38 +90,80 @@ fn opts(limit: usize) -> Opts {
     }
 }
 
+/// Every width on both table layouts.
+fn cases() -> impl Iterator<Item = (u32, bool)> {
+    WIDTHS
+        .into_iter()
+        .flat_map(|w| [false, true].map(|rows| (w, rows)))
+}
+
 /// A finished table read from memory: the driver asks for the copy before it
 /// builds it.
 #[tokio::test]
 async fn the_output_of_a_large_sketch_is_reserved() {
     let (s, b) = input();
-    for rows_layout in [false, true] {
+    for (width, rows_layout) in cases() {
         let run = |limit| {
-            let plan = node(scan(&s, b.clone()), sketch_spec(&s));
+            let plan = node(scan(&s, b.clone()), sketch_spec(&s, width));
             exec_with(plan, opts(limit), rows_layout)
         };
-        refused(run(ONE).await.map(|_| ()), "output");
-        let (out, _) = run(ENOUGH).await.unwrap();
-        assert!(sketch_len(&out) >= SKETCH);
+        refused(run(one(width)).await.map(|_| ()), "output");
+        let (out, _) = run(enough(width)).await.unwrap();
+        assert!(sketch_len(&out) >= bytes(width));
     }
 }
 
-/// The same group written to disk, merged there and written out again: a
-/// limit with room for the write but not for the copy it writes refuses it, a
-/// larger one gives the sketch.
+/// Two drivers' sketches of one group, merged in memory: the states the merge
+/// builds are reserved first. Both tables and the merged one are three
+/// sketches, the two copies of a state make it five.
+#[tokio::test]
+async fn the_merge_of_large_sketches_is_reserved() {
+    let (s, _) = input();
+    let b = vec![row(), row()];
+    for (width, rows_layout) in cases() {
+        let run = |limit| {
+            let sp = sketch_spec(&s, width);
+            finalize_batches(sp, &s, &b, 2, limit, false, None, rows_layout)
+        };
+        refused(run(4 * bytes(width)).await, "merge");
+        let out = run(enough(width)).await.unwrap();
+        assert!(sketch_len(&out) >= bytes(width));
+    }
+}
+
+/// The write of the group to disk: refused where the copy does not fit beside
+/// the counters and the write.
+#[tokio::test]
+async fn the_spill_of_a_large_sketch_is_reserved() {
+    let (s, b) = input();
+    for (width, rows_layout) in cases() {
+        for limit in [one(width), no_copy(width)] {
+            let (_dir, scope) = spill_dir();
+            let mut sp = sketch_spec(&s, width);
+            sp.spill = Some(scope);
+            let out = finalize_batches(sp, &s, &b, 1, limit, true, None, rows_layout).await;
+            refused(out, &format!("spill under {limit} bytes"));
+        }
+    }
+}
+
+/// The same group written to disk (with room for it), merged there and written
+/// out again: room for the write but not for the copy it writes refuses it,
+/// more gives the sketch.
 #[tokio::test]
 async fn a_large_sketch_goes_through_the_disk_phase() {
     let (s, b) = input();
-    for rows_layout in [false, true] {
-        for (limit, fits) in [(ONE, false), (NO_COPY, false), (ENOUGH, true)] {
+    for (width, rows_layout) in cases() {
+        for free in [Some(no_copy(width)), None] {
             let (_dir, scope) = spill_dir();
-            let mut sp = sketch_spec(&s);
+            let mut sp = sketch_spec(&s, width);
             sp.spill = Some(scope);
-            let out = finalize_batches(sp, &s, &b, 1, limit, true, rows_layout).await;
-            if fits {
-                assert!(sketch_len(&out.unwrap()) >= SKETCH);
+            let limit = enough(width);
+            let out = finalize_batches(sp, &s, &b, 1, limit, true, free, rows_layout).await;
+            if free.is_none() {
+                assert!(sketch_len(&out.unwrap()) >= bytes(width));
             } else {
-                refused(out, &format!("disk phase under {limit} bytes"));
+                refused(out, "disk phase");
             }
         }
     }
@@ -115,16 +173,16 @@ async fn a_large_sketch_goes_through_the_disk_phase() {
 #[tokio::test]
 async fn the_partial_state_of_a_large_sketch_is_reserved() {
     let (s, b) = input();
-    for rows_layout in [false, true] {
+    for (width, rows_layout) in cases() {
         let run = |limit| {
-            let mut first = sketch_spec(&s);
+            let mut first = sketch_spec(&s, width);
             first.output = AggregateOutput::Partial;
             let partial = PartialAggregate::new(first, BypassPolicy::default(), Some(7)).unwrap();
             let plan = PartialNode::new(scan(&s, b.clone()), partial);
             exec_with(plan, opts(limit), rows_layout)
         };
-        refused(run(ONE).await.map(|_| ()), "partial state");
-        let (out, _) = run(ENOUGH).await.unwrap();
-        assert!(sketch_len(&out) >= SKETCH);
+        refused(run(one(width)).await.map(|_| ()), "partial state");
+        let (out, _) = run(enough(width)).await.unwrap();
+        assert!(sketch_len(&out) >= bytes(width));
     }
 }

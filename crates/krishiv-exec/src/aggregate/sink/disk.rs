@@ -71,7 +71,6 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{Reservation, SpillError, SpillFile, SpillReader, SpillWriter};
 use krishiv_types::batch::Batch;
 
-use super::super::accumulator::STATE_BATCH_BYTES;
 use super::super::table::Table;
 use super::admission::Admission;
 use super::output::cut_by_bytes;
@@ -303,11 +302,11 @@ impl DiskTask {
         let batches = chunks(&ids, size, table).flat_map(|c| cut_by_bytes(table, c));
         for chunk in batches.skip(*written) {
             s.query.check_cancelled()?;
-            // A batch past the cut is one large sketch: its copy is reserved
-            // with the table and the write's scratch, and a refusal stalls
-            // the task as a refused write does.
+            // The copy of count-min sketches is reserved with the table and
+            // the write's scratch, and a refusal stalls the task as a refused
+            // write does.
             let copy = table.copy_bound(chunk);
-            if copy > STATE_BATCH_BYTES {
+            if copy > 0 {
                 let want = table.memory_size().saturating_add(*io).saturating_add(copy);
                 if let Err(missing) = reserve_to(reservation, want) {
                     *emit = None;

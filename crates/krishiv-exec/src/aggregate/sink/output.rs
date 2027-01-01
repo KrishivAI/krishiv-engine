@@ -2,11 +2,11 @@
 //! Writing an aggregate's finished groups, and the memory a batch of them
 //! takes beside the table it is copied from.
 //!
-//! A batch of groups is cut at [`STATE_BATCH_BYTES`], which the operators'
-//! headroom is expected to absorb, but it always takes at least one group. A
-//! count-min sketch has no such bound (one group can hold as much as the query
-//! may use), and writing it copies its counters, so a batch past the cut is
-//! reserved before it is built.
+//! Writing a count-min sketch copies its counters, and one group can hold as
+//! much as the query may use. So every batch of them is reserved before it is
+//! built, whatever its size, and batches are cut small
+//! ([`COPY_BATCH_BYTES`](crate::aggregate::accumulator::COPY_BATCH_BYTES), at
+//! least one group): a query near its limit can still write small sketches.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,15 +16,13 @@ use krishiv_memory::{ConsumerHandle, Reservation, SpillError, SpillFile, SpillWr
 use krishiv_types::batch::Batch;
 
 use super::{InMemory, Piece, Spiller, bump, chunking, chunks, out_chunk};
-use crate::aggregate::accumulator::STATE_BATCH_BYTES;
 use crate::aggregate::table::Table;
 use crate::error::{Result, internal};
 
 impl Piece {
     /// What copying the groups at positions `range` out takes beside the
-    /// piece, held until the copy is built. Past [`STATE_BATCH_BYTES`] it is
-    /// asked for through arbitration (the unread chunks can spill); below, it
-    /// is held if the pool has it.
+    /// piece, held until the copy is built. It is asked for through
+    /// arbitration (the unread chunks can spill).
     pub(super) async fn room(
         &self,
         range: &Range<usize>,
@@ -32,7 +30,7 @@ impl Piece {
     ) -> Result<Reservation> {
         let need = self.table.copy_bound(&self.table.ids(range.clone()));
         let mut room = consumer.reservation();
-        if need > 0 && room.try_grow(need).is_err() && need > STATE_BATCH_BYTES {
+        if need > 0 {
             room.grow(need).await.map_err(KrishivError::from)?;
         }
         Ok(room)
@@ -41,9 +39,9 @@ impl Piece {
 
 impl Spiller {
     /// The memory for a copy of groups `ids` of `table` that is written to a
-    /// file (blocking work, so no arbitration): `None` up to
-    /// [`STATE_BATCH_BYTES`]. What it draws of a headroom lent to the writer
-    /// returns there.
+    /// file (blocking work, so no arbitration): `None` when it takes none. It
+    /// is freed once written, so it may use the pools' spill-scratch floor;
+    /// what it draws of a headroom lent to the writer returns there.
     pub(super) fn copy_room(
         &self,
         table: &Table,
@@ -57,10 +55,10 @@ impl Spiller {
         &self,
         need: usize,
     ) -> std::result::Result<Option<Reservation>, SpillError> {
-        if need <= STATE_BATCH_BYTES {
+        if need == 0 {
             return Ok(None);
         }
-        let mut room = self.consumer.reservation();
+        let mut room = self.consumer.reservation().for_spill_scratch();
         if let Some(cap) = self.lent_credit {
             room = room.releasing_to_credit_up_to(cap);
         }
@@ -105,8 +103,8 @@ impl Spiller {
     }
 }
 
-/// `ids` in batches of large sketches cut at [`STATE_BATCH_BYTES`], each of at
-/// least one group; whole for the other aggregates.
+/// `ids` in batches of large sketches cut by their bytes, each of at least one
+/// group; whole for the other aggregates.
 pub(super) fn cut_by_bytes<'a>(
     table: &'a Table,
     ids: &'a [u32],

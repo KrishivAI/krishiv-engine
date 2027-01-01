@@ -297,14 +297,18 @@ impl AggTable {
         super::accumulator::copy_bound(&self.accs, ids.iter().copied())
     }
 
+    /// The most [`copy_bound`](Self::copy_bound) gives for one batch of groups.
+    pub(crate) fn copy_headroom(&self) -> usize {
+        if self.core.keys() == 0 {
+            return 0;
+        }
+        super::accumulator::copy_headroom(&self.accs)
+    }
+
     /// How many of `ids`, from the front, one batch of partial states takes: at least one when `ids` is not empty.
     pub(crate) fn state_prefix(&self, ids: &[u32]) -> usize {
-        super::accumulator::state_prefix(
-            &self.accs,
-            ids,
-            &mut 0,
-            super::accumulator::STATE_BATCH_BYTES,
-        )
+        let cap = super::accumulator::batch_cap(&self.accs);
+        super::accumulator::state_prefix(&self.accs, ids, &mut 0, cap)
     }
 
     /// Encodes the keys of an input batch (`states`: a batch in the state
@@ -679,7 +683,7 @@ impl Table {
     }
 
     /// The ids of the groups at positions `range`, cut where their partial states pass
-    /// [`STATE_BATCH_BYTES`](super::accumulator::STATE_BATCH_BYTES): at least one group.
+    /// [`batch_cap`](super::accumulator::batch_cap): at least one group.
     pub(crate) fn state_ids(&self, range: Range<usize>) -> Vec<u32> {
         match self {
             Self::Keys(t) => {
@@ -696,12 +700,7 @@ impl Table {
     /// byte bound): at least one when `ids` is not empty.
     pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {
         match self {
-            Self::Keys(t) => super::accumulator::state_prefix(
-                &t.accs,
-                ids,
-                &mut 0,
-                super::accumulator::STATE_BATCH_BYTES,
-            ),
+            Self::Keys(t) => t.state_prefix(ids),
             Self::Rows(t) => t.state_cut(ids),
         }
     }

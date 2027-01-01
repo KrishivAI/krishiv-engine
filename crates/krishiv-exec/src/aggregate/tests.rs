@@ -455,11 +455,12 @@ async fn finalize_directly(
     spill_first: bool,
     rows_layout: bool,
 ) -> crate::Result<Vec<String>> {
-    let out = finalize_batches(sp, s, b, drivers, limit, spill_first, rows_layout).await?;
+    let out = finalize_batches(sp, s, b, drivers, limit, spill_first, None, rows_layout).await?;
     Ok(rows(&out))
 }
 
-/// [`finalize_directly`], as the batches read.
+/// [`finalize_directly`], as the batches read. `free`: what stays free of the
+/// query's limit once the spill (which must succeed) is done.
 async fn finalize_batches(
     sp: AggregateSpec,
     s: &SchemaRef,
@@ -467,6 +468,7 @@ async fn finalize_batches(
     drivers: usize,
     limit: usize,
     spill_first: bool,
+    free: Option<usize>,
     rows_layout: bool,
 ) -> crate::Result<Vec<Batch>> {
     let agg = HashAggregate::new(sp).unwrap();
@@ -500,7 +502,14 @@ async fn finalize_batches(
         agg.combine(l, &g).unwrap();
     }
     if spill_first {
-        agg.spill_global(&g, 1, &sink_ctx).await?;
+        let spilled = agg.spill_global(&g, 1, &sink_ctx).await;
+        assert!(free.is_none() || spilled.is_ok(), "the spill was refused");
+        spilled?;
+    }
+    let other = ctx(2, "other");
+    let mut held = other.consumer().reservation();
+    if let Some(free) = free {
+        held.try_grow(limit - root.reserved() - free).unwrap();
     }
     agg.finalize(&g, &sink_ctx).await?;
     let src = ctx(1, "src").with_dependency(Arc::clone(&g));

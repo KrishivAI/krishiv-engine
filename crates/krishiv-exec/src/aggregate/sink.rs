@@ -54,7 +54,7 @@ use held::{
     shrink_to, take_bytes,
 };
 use runs::tasks_of;
-pub(crate) use sorted_runs::SortedRuns;
+pub(crate) use sorted_runs::{SortedRuns, copies_large_groups};
 
 mod admission;
 mod chunking;
