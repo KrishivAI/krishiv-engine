@@ -511,6 +511,10 @@ fn plan_dict<'py>(py: Python<'py>, plan: &DeployPlan) -> PyResult<Bound<'py, PyD
         let schema = member.schema.clone().map(|s| DataType::Struct(s).json());
         row.set_item("schema", schema)?;
         row.set_item("downstream", member.downstream)?;
+        row.set_item("user_code", member.user_code)?;
+        row.set_item("auto_cdc", member.auto_cdc)?;
+        row.set_item("check_actions", member.check_actions.clone())?;
+        row.set_item("connections", member.connections.clone())?;
         members.append(row)?;
     }
     let dict = PyDict::new(py);
