@@ -108,7 +108,7 @@ CompactibleFileStreamLog = "CompactibleFileStreamLog"
 
 [default.extend-words]
 Rabit = "Rabit" # Lance's name for its RaBitQ quantizer codes
-ue = "ue" # table name in the table-constraint golden generator (UNIQUE ... ENFORCED)
+ue = "ue"       # table name in the table-constraint golden generator (UNIQUE ... ENFORCED)
 # Spark / Arrow / project vocabulary that looks like a typo.
 nd = "nd"                   # "nondeterministic" shorthand in the function-matrix generator
 unparseable = "unparseable" # key in committed function-matrix manifest

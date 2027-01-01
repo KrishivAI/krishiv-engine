@@ -153,7 +153,42 @@ pub fn unlisted(root: &Path) -> Result<Vec<String>, String> {
     if !root.join("Cargo.toml").exists() {
         return Ok(Vec::new());
     }
-    problems(&manifest(root)?)
+    let manifest = manifest(root)?;
+    let mut out = problems(&manifest)?;
+    for source in parse(&manifest)?.1 {
+        if let Source::Path(path) = source
+            && !stays_in_third_party(root, &path)
+        {
+            out.push(format!(
+                "Cargo.toml: [patch] source {path}: it is missing, or it or a symlink in it \
+                 leaves third_party/"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the patched copy at `path`, with every symlink in it, resolves inside `third_party/`.
+fn stays_in_third_party(root: &Path, path: &str) -> bool {
+    fn links_stay(dir: &Path, inside: &Path) -> std::io::Result<bool> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() && !entry.path().canonicalize()?.starts_with(inside) {
+                return Ok(false);
+            }
+            if kind.is_dir() && !links_stay(&entry.path(), inside)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let Ok(inside) = root.canonicalize().map(|r| r.join("third_party")) else {
+        return false;
+    };
+    root.join(path)
+        .canonicalize()
+        .is_ok_and(|dir| dir.starts_with(&inside) && links_stay(&dir, &inside).unwrap_or(false))
 }
 
 /// The patches past their end date today.
@@ -220,6 +255,22 @@ mod tests {
             .to_owned()
             + patch;
         assert!(found(&listed).is_empty(), "{:?}", found(&listed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_third_party_is_refused() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().expect("tempdir");
+        let at = |p: &str| root.path().join(p);
+        std::fs::create_dir_all(at("third_party/a")).expect("dir");
+        std::fs::create_dir_all(at("crates/a")).expect("dir");
+        assert!(stays_in_third_party(root.path(), "third_party/a"));
+        assert!(!stays_in_third_party(root.path(), "third_party/gone"));
+        symlink("../crates/a", at("third_party/out")).expect("link");
+        assert!(!stays_in_third_party(root.path(), "third_party/out"));
+        symlink("../../crates/a", at("third_party/a/src")).expect("link");
+        assert!(!stays_in_third_party(root.path(), "third_party/a"));
     }
 
     #[test]
