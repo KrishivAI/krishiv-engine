@@ -507,9 +507,13 @@ impl PipelineCatalog {
         first: Option<&FirstSent>,
     ) -> Result<Option<&RunRecord>, LifecycleRefused> {
         let (dropped, forgotten) = self.requests_dropped(pipeline_id);
-        // Before the run is looked up: the first send may find one, and a later send counts from here too.
-        let late = first.is_some_and(|first| forgotten > first.at(dropped));
-        let run = self.run_of_request(pipeline_id, writer)?;
+        let run = self.run_of_request(pipeline_id, writer);
+        // Noted also when the first send finds a run: a later send counts from here too. An id that was dropped before is
+        // one of the `dropped`, so it may be among the forgotten from the first of these on.
+        let used = matches!(run, Err(LifecycleRefused::RequestExpired(_)));
+        let from = if used { 0 } else { dropped };
+        let late = first.is_some_and(|first| forgotten > first.at(from));
+        let run = run?;
         if run.is_none() && late {
             return Err(LifecycleRefused::RequestExpired(writer.request_id.clone()));
         }
