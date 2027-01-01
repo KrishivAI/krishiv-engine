@@ -53,6 +53,7 @@ fn entry_with_roots() -> MvEntry {
         overwrite: true,
         source_rows: BTreeMap::new(),
         source_reads: BTreeMap::new(),
+        taken_over_at: Vec::new(),
     });
     e.state.abandoned_roots = vec![AbandonedRoot {
         query_id: "q-0".to_owned(),
@@ -163,7 +164,9 @@ fn abandoned_roots_keep_their_query_ids() {
 fn the_sources_of_a_pending_root_are_kept() {
     let mut e = entry_with_roots();
     let sources = e.state.source_reads.clone();
-    e.state.pending_root.as_mut().unwrap().source_reads = sources;
+    let pending = e.state.pending_root.as_mut().unwrap();
+    pending.taken_over_at = sources.values().cloned().collect();
+    pending.source_reads = sources;
     assert_eq!(MvEntry::decode(&e.encode().unwrap()).unwrap(), e);
 }
 

@@ -167,6 +167,10 @@ fn commits_after_the_pinned_version_do_not_count() {
     assert_eq!(changes(&env, 0).1, SourceChange::SchemaChanged);
     assert_eq!(up_to(&env, 0, to), (to, SourceChange::Appended));
     assert_eq!(up_to(&env, to, to), (to, SourceChange::Unchanged));
+    // A table created again at the same path can have got to the same version.
+    let read = env.mv.source_changes(to, Some(to), "another-id", None);
+    let read = env.rt.block_on(read).unwrap();
+    assert_eq!((read.head, read.change), (to, SourceChange::TableReplaced));
     // Another table is there by now; the log up to `to` is still that of this one.
     env.commit(&[metadata("another-id", &fields, &[], &mv_config())]);
     assert_eq!(changes(&env, 0).1, SourceChange::TableReplaced);

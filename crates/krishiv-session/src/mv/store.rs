@@ -193,6 +193,10 @@ pub struct PendingRoot {
     /// root; without a value none may.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_reads: BTreeMap<String, SourceMark>,
+    /// What the refreshes that took the root over found, where it differs from [`Self::source_reads`]: each of them
+    /// may have committed its versions, or left an epoch open at them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_over_at: Vec<SourceMark>,
 }
 
 /// A checkpoint root that was given up.

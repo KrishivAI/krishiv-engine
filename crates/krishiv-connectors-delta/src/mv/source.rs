@@ -89,7 +89,8 @@ impl DeltaMvTable {
         if !self.commit_present(since).await? {
             return done(SourceChange::HistoryExpired);
         }
-        if head <= since {
+        // The newest version's table id was compared above; a pinned version's is compared at `since`.
+        if head <= since && to.is_none() {
             return done(SourceChange::Unchanged);
         }
         let start = self.state_at(since).await?;

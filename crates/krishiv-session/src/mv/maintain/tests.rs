@@ -39,8 +39,13 @@ impl World {
     /// Two tables, `s (k, v)` and `d (k, name)`, with a change data feed: a view follows
     /// removed rows through it. Krishiv removes only whole partitions of such a table.
     pub(in crate::mv) fn new() -> Self {
+        Self::on(crate::EngineRuntime::builder())
+    }
+
+    /// The same on a runtime of the caller's.
+    pub(in crate::mv) fn on(runtime: crate::runtime::EngineRuntimeBuilder) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = crate::EngineRuntime::builder()
+        let runtime = runtime
             .config(
                 "spark.sql.warehouse.dir",
                 dir.path().join("wh").to_str().unwrap(),
@@ -647,5 +652,6 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         overwrite: true,
         source_rows: root.source_rows.clone(),
         source_reads: state.source_reads.clone(),
+        taken_over_at: Vec::new(),
     }
 }
