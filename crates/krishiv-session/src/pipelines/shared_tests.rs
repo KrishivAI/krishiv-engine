@@ -317,7 +317,10 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     let plan = plan.to_json();
     assert_eq!(keys(&plan), ["members", "pipeline_id", "version"]);
     let member = [
+        "auto_cdc",
         "change",
+        "check_actions",
+        "connections",
         "decision",
         "downstream",
         "effect",
@@ -325,6 +328,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "name",
         "refresh_reasons",
         "schema",
+        "user_code",
     ];
     assert_eq!(keys(&plan["members"][0]), member);
 
