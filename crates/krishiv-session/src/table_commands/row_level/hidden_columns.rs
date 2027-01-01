@@ -38,27 +38,46 @@ pub(in crate::table_commands) fn with_row_id(
 /// The lineage columns a rewrite selects right after the table's columns; none for a table
 /// without them. `alias` is the target's. `changed`: whether the statement writes the row with
 /// new values (`None`: it only moves rows). A row of a `MERGE` with no target row has both NULL,
-/// as the join gives them.
+/// as the join gives them. `repeats`: the rows hold some target rows more than once, as Spark's
+/// copy-on-write `MERGE` without a `MATCHED` clause writes one that several source rows match. The
+/// first copy is the row; the others are new rows (both NULL), since no two rows may share an id.
 pub(in crate::table_commands) fn carried(
     lineage: Option<RowLineage>,
     alias: &str,
     changed: Option<Column>,
+    repeats: bool,
 ) -> Result<Vec<Column>, KrishivError> {
     let Some(l) = lineage else {
         return Ok(Vec::new());
     };
     let own = |name: &str| crate::functions::expr(&format!("{}.{}", ident(alias), ident(name)));
-    let last_updated = match changed {
-        None => own(l.last_updated)?,
-        Some(changed) => {
-            let null = Column::new(krishiv_plan::Expr::literal(krishiv_plan::Literal::Null(
-                Some(DataType::Long),
-            )));
-            crate::functions::call_function("if", [changed, null, own(l.last_updated)?])
-        }
+    let null = || {
+        Column::new(krishiv_plan::Expr::literal(krishiv_plan::Literal::Null(
+            Some(DataType::Long),
+        )))
     };
+    let null_if =
+        |when: Column, value| crate::functions::call_function("if", [when, null(), value]);
+    let mut row_id = own(l.row_id)?;
+    let mut last_updated = own(l.last_updated)?;
+    if let Some(changed) = changed {
+        last_updated = null_if(changed, last_updated);
+    }
+    if repeats {
+        let (alias, file, position) = (
+            ident(alias),
+            ident(ROW_FILE_COLUMN),
+            ident(ROW_POSITION_COLUMN),
+        );
+        let again = crate::functions::expr(&format!(
+            "row_number() OVER (PARTITION BY {alias}.{file}, {alias}.{position} \
+             ORDER BY {alias}.{position}) > 1"
+        ))?;
+        row_id = null_if(again.clone(), row_id);
+        last_updated = null_if(again, last_updated);
+    }
     Ok(vec![
-        own(l.row_id)?.alias(l.row_id),
+        row_id.alias(l.row_id),
         last_updated.alias(l.last_updated),
     ])
 }

@@ -396,7 +396,7 @@ impl Session {
             .map(|c| named(&of_t(&c.name), &c.name))
             .collect::<Result<Vec<_>, _>>()?;
         // A compaction only moves rows.
-        select.extend(hidden_columns::carried(lineage, "t", None)?);
+        select.extend(hidden_columns::carried(lineage, "t", None, false)?);
         for (i, key) in keys.iter().enumerate() {
             let mut path = of_t(&key_name(i));
             if key.transform.is_none() {

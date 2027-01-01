@@ -84,6 +84,8 @@ pub(super) struct Checks<'a> {
     /// The name the target is read under in the find and rewrite queries.
     pub(super) target_alias: &'a str,
     pub(super) columns: &'a [TableColumn],
+    /// What a clause can read of the target: `columns`, then the hidden ones (`with_row_id`).
+    pub(super) target_columns: &'a [TableColumn],
     /// The columns the statement writes: `columns`, then those schema evolution adds.
     pub(super) evolved: &'a [TableColumn],
     pub(super) source_columns: &'a [String],
@@ -430,7 +432,10 @@ impl Checks<'_> {
                 )),
                 ClauseKind::NotMatchedBySource => Some((
                     self.target_alias,
-                    self.columns.iter().map(|c| c.name.as_str()).collect(),
+                    self.target_columns
+                        .iter()
+                        .map(|c| c.name.as_str())
+                        .collect(),
                 )),
             };
             let parse = |value: &MergeExpr| -> Result<krishiv_plan::Expr, KrishivError> {

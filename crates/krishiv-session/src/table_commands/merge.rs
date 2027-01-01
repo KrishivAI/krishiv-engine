@@ -491,6 +491,7 @@ impl Session {
             source_alias: &m.source_alias,
             target_alias: &m.target_alias,
             columns: &columns,
+            target_columns: &with_row_id,
             evolved: &evolved,
             source_columns: &source_columns,
             table: &table,
@@ -726,8 +727,13 @@ impl Session {
                     .collect(),
                 lit(false),
             );
-            let mut extra =
-                hidden_columns::carried(caps.row_lineage, &m.target_alias, Some(changed.clone()))?;
+            // Merge-on-read writes no row that only matches, so it repeats none.
+            let mut extra = hidden_columns::carried(
+                caps.row_lineage,
+                &m.target_alias,
+                Some(changed.clone()),
+                found.multiple > 0 && !merge_on_read,
+            )?;
             if merge_on_read {
                 let fires = first_of(
                     guards.iter().map(|g| (g.clone(), lit(true))).collect(),

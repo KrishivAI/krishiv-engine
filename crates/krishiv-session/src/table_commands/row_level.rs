@@ -482,7 +482,12 @@ impl Session {
                 select.push(value.alias(&c.name));
             }
             let changed = Some(crate::functions::lit(true));
-            select.extend(hidden_columns::carried(caps.row_lineage, alias, changed)?);
+            select.extend(hidden_columns::carried(
+                caps.row_lineage,
+                alias,
+                changed,
+                false,
+            )?);
             select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
             select.push(column_of(ROW_POSITION_COLUMN)?.alias(ROW_POSITION_COLUMN));
             select.push(
@@ -542,7 +547,12 @@ impl Session {
             RowLevelOperation::Delete => None,
             _ => Some(crate::functions::expr_with(&hit, parser)?),
         };
-        select.extend(hidden_columns::carried(caps.row_lineage, alias, changed)?);
+        select.extend(hidden_columns::carried(
+            caps.row_lineage,
+            alias,
+            changed,
+            false,
+        )?);
         let mut rewrite = self
             .hidden_frame(&part, part_entry, &with_row_id)
             .alias(alias);
@@ -960,6 +970,7 @@ impl Session {
                 table.capabilities().row_lineage,
                 alias,
                 Some(crate::functions::lit(true)),
+                false,
             )?);
         }
         select.push(column_of(ROW_FILE_COLUMN)?.alias(ROW_FILE_COLUMN));
