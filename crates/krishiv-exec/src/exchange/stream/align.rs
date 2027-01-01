@@ -24,7 +24,10 @@
 //!   values)`. The frame is `Idle` when no input is counted, `Paused` when a counted one is, else
 //!   `Active`. `i64::MIN` is "no value yet". A frame is queued only when value or state changed,
 //!   and only inside an epoch: a change between a barrier and the next `EpochStart` (an input's
-//!   `End` there) is held and queued right after that `EpochStart`.
+//!   `End` there) is held and queued right after that `EpochStart`. After a restart the inputs that
+//!   had ended are gone, and with them their last values:
+//!   [`with_ended_watermark`](EpochAligner::with_ended_watermark) gives the highest of them, which
+//!   counts as an ended input's.
 //! - **Epoch gaps**: the epoch after `Barrier(e)` is usually e+1, but a replay planned past a
 //!   damaged checkpoint skips the epochs of another branch, so any later epoch may start. Every
 //!   input must start the same one; the source checks it against the coordinator's plan.
@@ -78,6 +81,8 @@ pub struct EpochAligner {
     /// A barrier was queued; its inputs stay blocked until [`release`](Self::release).
     release_pending: bool,
     started: Option<EpochId>,
+    /// The highest last value of the inputs that ended before a restart.
+    ended_wm: i64,
     forwarded_wm: i64,
     emitted_wm: Option<(i64, InputState)>,
     /// The merged output is inside an epoch: its `EpochStart` was queued and its barrier not yet.
@@ -111,12 +116,21 @@ impl EpochAligner {
             last_barrier: None,
             release_pending: false,
             started: None,
+            ended_wm: i64::MIN,
             forwarded_wm: i64::MIN,
             emitted_wm: None,
             out_open: false,
             held_wm: false,
             finished: false,
         })
+    }
+
+    /// The same aligner, where `watermark_us` counts as the last value of an input that ended: only
+    /// while no input is counted (see the module docs).
+    #[must_use]
+    pub fn with_ended_watermark(mut self, watermark_us: i64) -> Self {
+        self.ended_wm = watermark_us;
+        self
     }
 
     /// The number of inputs.
@@ -325,7 +339,8 @@ impl EpochAligner {
             .filter(|v| !v.ended && v.state != InputState::Idle)
             .collect();
         let (value, state) = if counted.is_empty() {
-            let max = self.inputs.iter().map(|v| v.wm).max().unwrap_or(i64::MIN);
+            let values = self.inputs.iter().map(|v| v.wm);
+            let max = values.fold(self.ended_wm, i64::max);
             (max, InputState::Idle)
         } else {
             let min = counted.iter().map(|v| v.wm).min().unwrap_or(i64::MIN);

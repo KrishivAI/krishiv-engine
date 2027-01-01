@@ -10,14 +10,16 @@ use arrow_array::{Int64Array, RecordBatch, TimestampMicrosecondArray};
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use futures::future::{BoxFuture, pending};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{BarrierKind, InputState, StreamFrame, WatermarkFrame};
+use krishiv_exec::exchange::stream::{
+    BarrierKind, EpochAligner, InputState, StreamFrame, WatermarkFrame,
+};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, SplitId, WatermarkId};
 
 use super::source_tests::{clock, context, run_source_task, split};
 use super::{
     ContinuousControl, ContinuousSourceInput, ControlInput, SourceControl, WatermarkAssigner,
-    split_watermarks_of,
+    ended_watermark_of, split_watermarks_of,
 };
 use crate::ack::BarrierAck;
 use crate::coordinator::watermark::{TaskAck, WatermarkTracker};
@@ -225,7 +227,7 @@ fn seeds_are_used_by_the_task_that_reads_the_split() {
         (split("c"), (2 * S, Paused)),
         (split("other"), (S, Active)),
     ]);
-    let mut w = assigner(None).with_seeds(split("a").source, seeds, &BTreeMap::new());
+    let mut w = assigner(None).with_seeds(split("a").source, seeds, &BTreeMap::new(), 1);
     assign(&mut w, &["a", "b"]);
     assert_eq!(w.take_frame(), frame(19 * S, Active), "`b` stays idle");
     assign(&mut w, &["c"]);
@@ -257,11 +259,73 @@ fn only_the_ended_splits_of_the_source_count_at_a_start() {
         (source, vec![split("a").split]),
         (other.source, vec![other.split]),
     ]);
-    let mut w = assigner(None).with_seeds(source, seeds, &ended);
+    let mut w = assigner(None).with_seeds(source, seeds, &ended, 1);
     assign(&mut w, &["b"]);
     assert_eq!(w.take_frame(), frame(4 * S, Active));
     w.end_split(&split("b"));
     assert_eq!(w.take_frame(), frame(19 * S, Idle));
+}
+
+/// The watermark downstream of `tasks`, each of which sends its frame if it has one.
+fn merged(
+    aligner: &mut EpochAligner,
+    tasks: &mut [&mut WatermarkAssigner],
+) -> Option<(i64, InputState)> {
+    for (input, task) in tasks.iter_mut().enumerate() {
+        if let Some(frame) = task.take_frame() {
+            aligner
+                .accept(input, StreamFrame::Watermark(frame))
+                .unwrap();
+        }
+    }
+    let mut last = None;
+    while let Some((_, frame)) = aligner.pop() {
+        if let StreamFrame::Watermark(w) = frame {
+            last = Some((w.event_time_us, w.state));
+        }
+    }
+    last
+}
+
+/// `a` ended at 19 s before the stop, in a task of its own. The task of `b`, idle at 4 s, does not
+/// take that value over: `b` holds the watermark back again once it has rows, so they are not late.
+/// When all are idle or have ended, the value is 19 s, as without the stop.
+#[test]
+fn the_value_of_a_split_that_ended_does_not_move_another_task() {
+    let source = split("a").source;
+    let seeds = BTreeMap::from([
+        (split("a"), (19 * S, Idle)),
+        (split("b"), (4 * S, Idle)),
+        (split("c"), (5 * S, Active)),
+    ]);
+    let ended = BTreeMap::from([(source, vec![split("a").split])]);
+    let task = |names: &[&str]| {
+        let mut w = assigner(None).with_seeds(source, seeds.clone(), &ended, 3);
+        assign(&mut w, names);
+        w
+    };
+    let (mut none, mut b, mut c) = (task(&[]), task(&["b"]), task(&["c"]));
+    assert_eq!(b.watermark(), (ID, 4 * S, Idle));
+    let mut aligner = EpochAligner::new("test", 3)
+        .unwrap()
+        .with_ended_watermark(ended_watermark_of(source, &seeds, &ended));
+    for input in 0..3 {
+        aligner
+            .accept(input, StreamFrame::EpochStart(context(1)))
+            .unwrap();
+    }
+    let mut now = |tasks: &mut [&mut WatermarkAssigner]| merged(&mut aligner, tasks);
+    assert_eq!(now(&mut [&mut none, &mut b, &mut c]), Some((5 * S, Active)));
+    see(&mut b, "b", 7);
+    see(&mut c, "c", 19);
+    assert_eq!(
+        now(&mut [&mut none, &mut b, &mut c]),
+        Some((6 * S, Active)),
+        "`c` is at 18 s, and a row of `b` at 8 s is not late"
+    );
+    b.end_split(&split("b"));
+    c.end_split(&split("c"));
+    assert_eq!(now(&mut [&mut none, &mut b, &mut c]), Some((19 * S, Idle)));
 }
 
 #[test]
@@ -724,7 +788,7 @@ async fn a_restart_takes_each_split_up_at_its_own_watermark() {
     // One task reads both splits again. It repeats the value it stopped at, then sends the same.
     let seeded = || {
         assigner(None)
-            .with_seeds(split("a").source, seeds.clone(), &BTreeMap::new())
+            .with_seeds(split("a").source, seeds.clone(), &BTreeMap::new(), 1)
             .with_floor(at_checkpoint.global_ms() * 1_000)
     };
     let (again, second) = run(0, 2, &["a", "b"], seeded(), &after).await;
@@ -777,7 +841,7 @@ async fn a_restart_does_not_go_below_the_watermark_that_was_sent() {
     assert_eq!(seeds[&split("b")], (4 * S, Active));
 
     let start = assigner(None)
-        .with_seeds(split("a").source, seeds, &BTreeMap::new())
+        .with_seeds(split("a").source, seeds, &BTreeMap::new(), 1)
         .with_floor(tracker.global_ms() * 1_000);
     let after = [Row("b", 6), Row("b", 40), Barrier(&[]), Stop];
     let (frames, acks) = run(0, 3, &["a", "b"], start, &after).await;
@@ -811,7 +875,7 @@ async fn a_restart_keeps_the_value_of_a_split_that_ended() {
 
     let start = |seeds| {
         assigner(None)
-            .with_seeds(source, seeds, &in_manifest)
+            .with_seeds(source, seeds, &in_manifest, 1)
             .with_floor(4 * S)
     };
     let (_, acks) = run(0, 2, &["b"], start(first.clone()), &[Barrier(&[]), Stop]).await;

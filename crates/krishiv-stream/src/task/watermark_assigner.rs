@@ -27,12 +27,19 @@
 //! - The forwarded value can be above every split's (a split assigned late is behind it). The
 //!   manifest has the query's watermark, and
 //!   [`with_floor`](WatermarkAssigner::with_floor) starts there.
-//! - A split that ended can have the highest value, which the task sends once the others are idle
-//!   or ended. Its value stays in the acks and in the manifest, and
-//!   [`with_seeds`](WatermarkAssigner::with_seeds) takes it from there.
+//! - A split that ended can have the highest value, which counts once all others are idle or
+//!   ended. Its value stays in the acks and in the manifest. The only task of a source takes it
+//!   from there ([`with_seeds`](WatermarkAssigner::with_seeds)). One of several tasks must not:
+//!   its own split may be idle and far behind, and the value it sends never goes back, so the
+//!   split's next rows would be late. There the merge of the tasks' values takes it
+//!   ([`ended_watermark_of`], `EpochAligner::with_ended_watermark`).
 //!
 //! **Limits.** The event-time column has to be a column of the source's own batches. Hints of a
-//! source ([`SplitEvent::Watermark`](crate::SplitEvent::Watermark)) are not used.
+//! source ([`SplitEvent::Watermark`](crate::SplitEvent::Watermark)) are not used. With several
+//! tasks the manifest's watermark is the lowest of theirs, so after a start a task may send a
+//! lower value than it had sent before. A task's own value cannot be restored, because its splits
+//! may move to other tasks. This only delays what the watermark closes: no row is lost, and the
+//! query's watermark does not go back.
 //!
 //! [`SourceCut::split_watermarks`]: super::SourceCut::split_watermarks
 
@@ -104,22 +111,24 @@ impl WatermarkAssigner {
     /// `ended` are the checkpoint's ended splits
     /// ([`Manifest::ended_splits`](crate::Manifest::ended_splits)). No task reads them again; the
     /// highest value of those of `source`, which this task reads, counts as that of a split that
-    /// ended here.
+    /// ended here, but only when the source has one task (`tasks`); see the module docs.
     #[must_use]
     pub fn with_seeds(
         mut self,
         source: SourceId,
         mut seeds: BTreeMap<SourceSplit, (i64, InputState)>,
         ended: &BTreeMap<SourceId, Vec<SplitId>>,
+        tasks: usize,
     ) -> Self {
+        if tasks == 1 {
+            self.ended_us = ended_watermark_of(source, &seeds, ended);
+        }
         for split in ended.get(&source).into_iter().flatten() {
             let split = SourceSplit {
                 source,
                 split: split.clone(),
             };
-            if let Some((value, _)) = seeds.remove(&split) {
-                self.ended_us = self.ended_us.max(value);
-            }
+            seeds.remove(&split);
         }
         self.seeds = seeds;
         self
@@ -135,7 +144,8 @@ impl WatermarkAssigner {
     }
 
     /// The same assigner, where a split without rows for `after` no longer holds the watermark
-    /// back. Its next rows may be late.
+    /// back. Its next rows may be late. A read that starts after the limit has passed does not take
+    /// that back, even if it then waits for rows.
     #[must_use]
     pub fn with_idle_after(mut self, after: Duration) -> Self {
         self.idle_after = Some(after);
@@ -253,6 +263,25 @@ impl WatermarkAssigner {
         };
         self.forwarded = (self.forwarded.0.max(self.floor_us).max(value), state);
     }
+}
+
+/// The highest value of the splits of `source` that ended before a checkpoint (`i64::MIN` for none),
+/// from its [`split_watermarks`](crate::Manifest::split_watermarks) and
+/// [`ended_splits`](crate::Manifest::ended_splits). With several tasks it belongs in the aligner that
+/// merges their watermarks (see the module docs).
+#[must_use]
+pub fn ended_watermark_of(
+    source: SourceId,
+    split_watermarks: &BTreeMap<SourceSplit, (i64, InputState)>,
+    ended: &BTreeMap<SourceId, Vec<SplitId>>,
+) -> i64 {
+    let ended = ended.get(&source).into_iter().flatten();
+    ended
+        .filter_map(|split| {
+            let split = split.clone();
+            split_watermarks.get(&SourceSplit { source, split })
+        })
+        .fold(i64::MIN, |highest, (value, _)| highest.max(*value))
 }
 
 /// The value of each split in the acks of one epoch, for its manifest
