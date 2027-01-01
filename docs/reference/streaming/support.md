@@ -185,7 +185,7 @@ checkpoint that holds state is refused for a query that keeps none.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-26 raised, 139 never raised, 18 not applicable.
+28 raised, 137 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -221,8 +221,8 @@ checkpoint that holds state is refused for a query that keeps none.
 | `CHECKPOINT_FILE_CHECKSUM_VERIFICATION_FAILED` | 4.2.1, 4.3.0 | never raised |  |
 | `CONCURRENT_STREAM_LOG_UPDATE` | 4.2.1, 4.3.0 | raised |  |
 | `CONNECT_INVALID_PLAN.MULTIPLE_PATHS_NOT_SUPPORTED_FOR_STREAMING_SOURCE` | 4.2.1, 4.3.0 | never raised |  |
-| `CONNECT_INVALID_PLAN.STREAMING_QUERY_NOT_FOUND` | 4.2.1, 4.3.0 | never raised |  |
-| `CONNECT_INVALID_PLAN.STREAMING_QUERY_RUN_ID_MISMATCH` | 4.2.1, 4.3.0 | never raised |  |
+| `CONNECT_INVALID_PLAN.STREAMING_QUERY_NOT_FOUND` | 4.2.1, 4.3.0 | raised |  |
+| `CONNECT_INVALID_PLAN.STREAMING_QUERY_RUN_ID_MISMATCH` | 4.2.1, 4.3.0 | raised |  |
 | `DATA_SOURCE_MICRO_BATCH_SCAN_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_BUILD_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
 | `DATA_SOURCE_STREAMING_WRITE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
