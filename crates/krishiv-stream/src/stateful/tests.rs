@@ -1270,7 +1270,7 @@ async fn a_restart_refuses_another_time_or_output_mode() {
         let mut spec = checks_spec(&query);
         spec.processor.kind = kind;
         spec.processor.output_mode = output_mode;
-        spec.restore = restore.to_vec();
+        spec.restore = RestoreFrom::for_tests(restore);
         spec.callers = Arc::new(|| Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>));
         let operator = StatefulOperator::new(spec).unwrap();
         let local = operator.local_state(&context(0..KEY_GROUPS)).await?;
