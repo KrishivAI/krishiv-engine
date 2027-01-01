@@ -86,6 +86,7 @@ impl Session {
                 partitioned_by: Vec::new(),
                 cluster_by: Vec::new(),
                 bucket: None,
+                condition: None,
             };
             self.exec_save_as_table(
                 &DataFrame::new(self.clone(), plan),

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{
     BoxFuture, NameForm, PolicyVersion, RowColumnPolicy, TableIdent, TableMeta,
 };
@@ -87,7 +87,7 @@ impl CallerCatalog for Lake {
         &'a self,
         _: &'a CatalogCaller,
         _: &'a TableIdent,
-        _: Option<TableVersion>,
+        _: TableRead,
         _: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(std::future::ready(Ok(None)))

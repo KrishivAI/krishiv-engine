@@ -21,6 +21,7 @@ use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{DataFrame, Session};
 
+use super::dml_tests::run;
 use super::read_tests::{rows, session_with};
 use super::write_tests::{Fault, LEASE_LOST, catalog};
 use crate::iceberg_rest::test_server::Server;
@@ -307,4 +308,34 @@ fn a_start_that_cannot_write_the_table_is_refused_and_writes_nothing() {
     );
     assert_eq!(data_files(lake.path()), before);
     assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_start_into_a_branch_is_refused_and_leaves_main_alone() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut table = write_table(lake.path()).unwrap();
+    let head = table.metadata["current-snapshot-id"].clone();
+    table.metadata["refs"] = serde_json::json!({
+        "main": {"snapshot-id": head, "type": "branch"},
+        "b": {"snapshot-id": head, "type": "branch"},
+    });
+    table.metadata["properties"]["write.wap.enabled"] = "true".into();
+    let before = data_files(lake.path());
+    let (server, _state) = catalog(&table, &[]);
+    let s = session(&server, true);
+    let df = evens(&s);
+    let refused = |table: &str, options: &[(&str, &str)], why: &str| {
+        let e = start(&df, checkpoint.path(), table, options).err().unwrap();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{table}: {e}"
+        );
+        assert!(e.to_string().contains(why), "{table}: {e}");
+    };
+    refused("lake.db.t.branch_b", &[], "the branch b");
+    refused("lake.db.t", &[("Branch", "b")], "the option `branch`");
+    run(&s, "SET spark.wap.branch=b").unwrap();
+    refused("lake.db.t", &[], "spark.wap.branch");
+    assert_eq!(data_files(lake.path()), before);
 }
