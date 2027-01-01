@@ -181,6 +181,64 @@ fn units_decode_only_their_own_version() {
 }
 
 #[test]
+fn a_barrier_position_is_where_the_read_stopped() {
+    let split = SplitId::new("t-0");
+    // Each unit as (from, to, position).
+    let at = |units: &[(i64, i64, i64)]| {
+        let units: Vec<_> = units
+            .iter()
+            .map(|(from, to, at)| (unit(&split, 0, *from, *to), encode_offset(*at)))
+            .collect();
+        combined(&split, &units)
+    };
+    assert_eq!(at(&[(5, i64::MAX, 5)]).ok(), Some(5));
+    assert_eq!(at(&[(5, i64::MAX, 42)]).ok(), Some(42));
+    assert_eq!(at(&[(0, 10, 10), (10, 20, 20)]).ok(), Some(20));
+    assert_eq!(at(&[(0, 10, 4), (10, 20, 10)]).ok(), Some(4));
+    // The order they are listed in does not matter.
+    assert_eq!(at(&[(10, 20, 13), (0, 10, 10)]).ok(), Some(13));
+    // A replay's bounded unit, then the open-ended one after it.
+    assert_eq!(at(&[(0, 10, 10), (10, i64::MAX, 17)]).ok(), Some(17));
+}
+
+#[test]
+fn positions_that_give_no_single_offset_are_refused() {
+    let split = SplitId::new("t-0");
+    let at = |units: &[(i64, i64, i64)]| {
+        let units: Vec<_> = units
+            .iter()
+            .map(|(from, to, at)| (unit(&split, 0, *from, *to), encode_offset(*at)))
+            .collect();
+        combined(&split, &units)
+    };
+    assert_internal(
+        at(&[]),
+        "Kafka split t-0: no read unit gives the position",
+    );
+    for outside in [(5, 10, 4), (5, 10, 11)] {
+        assert_internal(
+            at(&[outside]),
+            "Kafka split t-0: a position lies outside its read unit",
+        );
+    }
+    for apart in [[(0, 10, 10), (11, 20, 11)], [(0, 10, 10), (9, 20, 9)]] {
+        assert_internal(
+            at(&apart),
+            "Kafka split t-0: the read units do not follow each other",
+        );
+    }
+    assert_internal(
+        at(&[(0, 10, 4), (10, 20, 11)]),
+        "Kafka split t-0: a read unit was read before the one it follows ended",
+    );
+    let other = [(unit(&SplitId::new("t-1"), 0, 0, 10), encode_offset(3))];
+    assert_internal(
+        combined(&split, &other),
+        "Kafka split t-0: a read unit of another split is among its own",
+    );
+}
+
+#[test]
 fn schema_follows_include_headers() {
     let plain = kafka_schema(false);
     let names: Vec<&str> = plain.fields().iter().map(|f| f.name().as_str()).collect();

@@ -905,12 +905,10 @@ impl StreamSource for KafkaSource {
 
     fn combine_positions(
         &self,
-        _split: SplitId,
-        _units: &[(ReadUnit, SourceOffset)],
+        split: SplitId,
+        units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset> {
-        Err(internal(
-            "the Kafka source does not run in the continuous profile yet",
-        ))
+        combined(&split, units).map(encode_offset)
     }
 
     fn committed<'a>(
@@ -1180,6 +1178,42 @@ fn decode_unit(unit: &ReadUnit) -> Result<(i64, i64)> {
         .map(|b| i64::from_le_bytes(*b));
     from.zip(to)
         .ok_or_else(|| internal("not a Kafka read unit"))
+}
+
+/// Where a split that was read in `units` goes on: the units follow each other, so everything before
+/// the first one not read to its end was read. A later unit read past its start would leave a hole
+/// that one offset cannot name, which is an error.
+fn combined(split: &SplitId, units: &[(ReadUnit, SourceOffset)]) -> Result<i64> {
+    let wrong = |what: &str| internal(&format!("Kafka split {}: {what}", split.as_str()));
+    let mut read = Vec::with_capacity(units.len());
+    for (unit, position) in units {
+        if unit.split != *split {
+            return Err(wrong("a read unit of another split is among its own"));
+        }
+        let (from, to) = decode_unit(unit)?;
+        let at = decode_offset(position)?;
+        if at < from || at > to {
+            return Err(wrong("a position lies outside its read unit"));
+        }
+        read.push((from, to, at));
+    }
+    read.sort_unstable();
+    let mut read = read.into_iter();
+    let (_, mut end, mut next) = read
+        .next()
+        .ok_or_else(|| wrong("no read unit gives the position"))?;
+    for (from, to, at) in read {
+        if from != end {
+            return Err(wrong("the read units do not follow each other"));
+        }
+        if next == end {
+            next = at;
+        } else if at != from {
+            return Err(wrong("a read unit was read before the one it follows ended"));
+        }
+        end = to;
+    }
+    Ok(next)
 }
 
 pub(crate) fn unknown_partition(e: &KrafkaError) -> bool {
