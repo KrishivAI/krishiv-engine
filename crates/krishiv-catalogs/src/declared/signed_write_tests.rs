@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::call_tests::{call, result_row};
 use super::tests::path;
-use super::vended_read_tests::{WRITER, ids, s3_table};
+use super::vended_read_tests::{WRITER, authorization, ids, s3_table};
 use super::vended_write_tests::{REWRITE, run, session};
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 use crate::s3_test_server::{S3Seen, S3Server, serve_s3};
@@ -105,11 +105,7 @@ fn catalog(s3: &S3Server, table: &WrittenTable, signing: Signing) -> Server {
                     return Reply::Json(403, "{}".into());
                 }
                 st.3 += 1;
-                let auth = format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIASIGNED{}/20130524/us-east-1/s3/aws4_request, \
-                     SignedHeaders=host, Signature={:064}",
-                    st.3, 0
-                );
+                let auth = authorization(&asked, &format!("AKIASIGNED{}", st.3));
                 let body =
                     json!({"uri": asked["uri"], "headers": {"Authorization": [auth]}}).to_string();
                 Reply::Raw(

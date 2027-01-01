@@ -704,6 +704,21 @@ fn vended_secrets_never_shown() {
     }
 }
 
+/// The `Authorization` value of `key_id` for a signing request, of its day and over all its headers.
+pub(super) fn authorization(asked: &serde_json::Value, key_id: &str) -> String {
+    let headers = asked["headers"].as_object().unwrap();
+    let day = &headers["x-amz-date"][0].as_str().unwrap()[..8];
+    let mut names: BTreeSet<&str> = headers.keys().map(String::as_str).collect();
+    names.insert("host");
+    let names: Vec<&str> = names.into_iter().collect();
+    format!(
+        "AWS4-HMAC-SHA256 Credential={key_id}/{day}/us-east-1/s3/aws4_request, \
+         SignedHeaders={}, Signature={:064}",
+        names.join(";"),
+        0
+    )
+}
+
 /// A catalog that answers `s3.remote-signing-enabled` with `signer` as its S3 signer: every storage request is
 /// signed by it, with the catalog's answer to `POST v1/aws/s3/sign`.
 fn signing_catalog(load: String, sign: u16) -> Server {
@@ -712,11 +727,7 @@ fn signing_catalog(load: String, sign: u16) -> Server {
         "/v1/namespaces/db/tables/t" => Reply::Json(200, load.clone()),
         "/v1/aws/s3/sign" => {
             let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
-            let auth = format!(
-                "AWS4-HMAC-SHA256 Credential=AKIASIGNED/20130524/us-east-1/s3/aws4_request, \
-                 SignedHeaders=host, Signature={:064}",
-                0
-            );
+            let auth = authorization(&asked, "AKIASIGNED");
             let answer = serde_json::json!({
                 "uri": asked["uri"],
                 "headers": {"Authorization": [auth]},
