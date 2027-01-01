@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reading the state of a streaming query as a table: Spark's `statestore` source over our own checkpoint.
+//! Reading the state of a streaming query as a table: Spark's `statestore` source over our own checkpoint, and its
+//! `state-metadata` source ([`read_metadata`]), which lists the stateful operators.
 //!
 //! [`StateRead::plan`] checks the options ([`GivenOptions`]), picks the batch and describes the table;
 //! [`StateRead::open`] reads one partition. A read writes nothing, claims no writer token and takes no instance of the
@@ -14,6 +15,7 @@
 //! - **Operators.** The deduplications. The other kinds are refused by name until their state can be shown in Spark's
 //!   schemas.
 
+mod metadata;
 mod options;
 mod rows;
 
@@ -36,7 +38,8 @@ use object_store::ObjectStore;
 use object_store::path::Path;
 
 pub use krishiv_state::SnapshotSource;
-pub use options::{GivenOptions, JoinSide, Mode, StateReadOptions};
+pub use metadata::{PREFIX_KEY_COLUMN, metadata_columns, metadata_schema, read_metadata};
+pub use options::{GivenOptions, JoinSide, Mode, StateReadOptions, check_metadata_options};
 
 use crate::checkpoint_file::{WriterId, refused_file};
 use crate::checkpoint_log::CheckpointLog;

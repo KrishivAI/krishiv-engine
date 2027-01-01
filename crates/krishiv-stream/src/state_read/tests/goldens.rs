@@ -213,3 +213,120 @@ async fn each_option_gets_sparks_answer() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The rows of `state-metadata` for the checkpoint in `folder`, with the metadata column.
+async fn metadata_rows(folder: &Folder) -> Vec<Value> {
+    let batch = read_metadata(root(&folder.store)).await.expect("the rows");
+    let batch = batch.record_batch();
+    let schema = batch.schema();
+    (0..batch.num_rows())
+        .map(|row| {
+            // `to_json` leaves a NULL out.
+            let cells = (schema.fields().iter().zip(batch.columns()))
+                .filter_map(|(f, c)| Some((f.name().clone(), json_cell(c, row)?)));
+            Value::Object(cells.collect())
+        })
+        .collect()
+}
+
+/// A checkpoint folder after three batches of a query with `operators`, in the order of their ids.
+async fn folder_of(operators: &[OperatorKind]) -> Folder {
+    let mut folder = Folder::new().await;
+    for epoch in 0..3 {
+        let mut m = manifest(epoch, stored(Keys::K, DedupKind::Keys), vec![], 2);
+        m.operators = (0..)
+            .zip(operators)
+            .map(|(ordinal, kind)| {
+                let mut operator = stored(Keys::K, DedupKind::Keys);
+                operator.ordinal = ordinal;
+                operator.descriptor.kind = *kind;
+                // Against the order of the ids: the rows do not follow the map.
+                (StateOperatorId(99 - ordinal), operator)
+            })
+            .collect();
+        m.state = m.operators.keys().map(|id| (*id, vec![])).collect();
+        folder.checkpoint(m).await;
+        folder.commit(epoch).await;
+    }
+    folder
+}
+
+#[tokio::test]
+async fn the_metadata_has_sparks_rows_for_each_operator() {
+    use OperatorKind::{
+        Dedupe, DedupeWithinWatermark, GlobalLimit, StateStoreSave, SymmetricHashJoin,
+    };
+    let recorded = |id: &str| {
+        let case = observed(id);
+        match case.get("metadata") {
+            Some(metadata) => metadata.clone(),
+            None => case,
+        }
+    };
+    for (id, operators) in [
+        ("rows-key", &[Dedupe][..]),
+        ("rows-within-key", &[DedupeWithinWatermark]),
+        ("rows-two", &[Dedupe, Dedupe]),
+        ("metadata-stateless", &[]),
+        ("metadata-aggregate", &[StateStoreSave]),
+        ("metadata-aggregate-no-key", &[StateStoreSave]),
+        ("metadata-window-aggregate", &[StateStoreSave]),
+        ("metadata-inner-join", &[SymmetricHashJoin]),
+        ("metadata-left-join", &[SymmetricHashJoin]),
+        ("metadata-limit", &[GlobalLimit]),
+        ("metadata-aggregate-after-dedup", &[StateStoreSave, Dedupe]),
+    ] {
+        let found = metadata_rows(&folder_of(operators).await).await;
+        assert_eq!(found, recorded_rows(&recorded(id)), "{id}");
+    }
+    // With the metadata column, as the query selects it.
+    let recorded = without_metadata(&recorded("metadata-stateless")["schema"]);
+    let mut columns = metadata_columns();
+    columns.push(field(PREFIX_KEY_COLUMN, DataType::Integer));
+    let found = columns.into_iter().map(|c| {
+        let data_type: Value = serde_json::from_str(&c.data_type().json()).expect("a type's JSON");
+        json!({"name": c.name(), "nullable": c.nullable(), "type": data_type})
+    });
+    assert_eq!(Value::from_iter(found), recorded);
+}
+
+#[tokio::test]
+async fn the_metadata_of_a_folder_without_a_batch_is_empty() {
+    let folder = Folder::new().await;
+    let before = folder.files().await;
+    assert_eq!(metadata_rows(&folder).await, Vec::<Value>::new());
+    assert_eq!(folder.files().await, before);
+}
+
+#[tokio::test]
+async fn an_operator_with_more_metadata_than_this_source_knows_is_refused() {
+    for kind in [
+        OperatorKind::SessionWindowStateStoreSave,
+        OperatorKind::TransformWithState,
+    ] {
+        let folder = folder_of(&[kind]).await;
+        let error = read_metadata(root(&folder.store)).await.expect_err("no");
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(error.to_string().contains(kind.spark_name()), "{error}");
+    }
+}
+
+#[test]
+fn the_metadata_source_checks_only_batch_id() {
+    let observed = observed("metadata-options");
+    for (text, recorded) in observed.as_object().expect("the options") {
+        // The other entries are queries.
+        let Ok(options) = serde_json::from_str::<BTreeMap<String, String>>(text) else {
+            continue;
+        };
+        let pairs = options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        let found = check_metadata_options(pairs).map_err(|e| e.to_string());
+        match recorded["error"]["message"].as_str() {
+            None => assert_eq!(found, Ok(()), "{text}"),
+            Some(message) => {
+                let found = found.expect_err(text);
+                assert!(found.contains(message), "{text}: {found}");
+            }
+        }
+    }
+}

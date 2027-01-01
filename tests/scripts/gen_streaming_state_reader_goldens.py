@@ -34,6 +34,28 @@ SHAPES = {
     "two": lambda F, s: s.dropDuplicates(["k", "t"]).dropDuplicates(["t"]),
 }
 
+# Queries that are not a deduplication, for `state-metadata` only.
+OPERATORS = {
+    "stateless": lambda F, s: s.where("k = 'a'"),
+    "aggregate": lambda F, s: s.groupBy("k").count(),
+    "aggregate-no-key": lambda F, s: s.groupBy().count(),
+    "window-aggregate": lambda F, s: s.groupBy(F.window("t", "10 seconds"), "k").count(),
+    "session-window": lambda F, s: s.groupBy(F.session_window("t", "10 seconds"), "k").count(),
+    "session-window-no-key": lambda F, s: s.groupBy(F.session_window("t", "10 seconds")).count(),
+    "inner-join": lambda F, s: joined(F, s, "inner"),
+    "left-join": lambda F, s: joined(F, s, "left_outer"),
+    "limit": lambda F, s: s.limit(3),
+    "aggregate-after-dedup": lambda F, s: s.dropDuplicates(["k", "t"]).groupBy(F.window("t", "10 seconds")).count(),
+}
+
+# The operators whose rows never become final.
+UPDATE = ("aggregate", "aggregate-no-key")
+
+
+def joined(F, s, how: str):
+    left, right = s.toDF("k", "t"), s.select(F.col("k").alias("k2"), F.col("t").alias("t2"))
+    return left.join(right, F.expr("k = k2 AND t2 BETWEEN t AND t + INTERVAL 5 SECONDS"), how)
+
 
 def case(fn):
     CASES[fn.__name__.replace("_", "-")] = fn
@@ -44,7 +66,7 @@ def timestamp(second: int) -> str:
     return f"2026-01-01T00:{second // 60:02d}:{second % 60:02d}Z"
 
 
-def feed(env, shape: str, steps=None) -> None:
+def feed(env, shape: str, steps=None, queries=SHAPES) -> None:
     """Runs `shape`, one micro-batch per step and no batch without data."""
     from pyspark.sql import functions as F
 
@@ -58,8 +80,9 @@ def feed(env, shape: str, steps=None) -> None:
         env.files += 1
         source = env.spark.readStream.schema(SCHEMA).json(str(env.input)).withWatermark("t", "10 seconds")
         query = (
-            SHAPES[shape](F, source)
+            queries[shape](F, source)
             .writeStream.format("noop")
+            .outputMode("update" if shape in UPDATE else "append")
             .option("checkpointLocation", env.ckpt)
             .trigger(availableNow=True)
             .start()
@@ -214,6 +237,43 @@ def columns_and_filters(env):
         "count": frame.count(),
         "no-partition-9": frame.where("partition_id = 9").count(),
     }
+
+
+@case
+def metadata_options(env):
+    """What `state-metadata` makes of its options, and a query over it."""
+    feed(env, "two")
+    sets = [{"batchId": b} for b in ("0", "2", "99", "-1", "x", "", "+1", " 1 ")]
+    sets += [{"BATCHID": "x"}, {"unknownOption": "x"}, {"operatorId": "x"}]
+    out = {json.dumps(given, sort_keys=True): read(env, "state-metadata", **given) for given in sets}
+    frame = env.spark.read.format("state-metadata").load(env.ckpt)
+    out["one-operator"] = [r[0] for r in frame.where("operatorId = 1").select("operatorName").collect()]
+    out["count"] = frame.count()
+    empty = env.work / "empty"
+    empty.mkdir()
+    for what, load in {
+        "no-path": lambda reader: reader.load(),
+        "two-paths": lambda reader: reader.load([str(empty), env.ckpt]),
+    }.items():
+        try:
+            out[f"collect-{what}"] = len(load(env.spark.read.format("state-metadata")).collect())
+        except Exception as exc:
+            out[f"collect-{what}"] = error_of(exc, str(env.work))
+    return out
+
+
+def operator_case(name: str):
+    def run(env):
+        feed(env, name, queries=OPERATORS)
+        return read(env, "state-metadata", extra=["_numColsPrefixKey"])
+
+    run.__name__ = "metadata_" + name.replace("-", "_")
+    run.__doc__ = f"The metadata of the query `{name}`."
+    return run
+
+
+for name in OPERATORS:
+    case(operator_case(name))
 
 
 if __name__ == "__main__":

@@ -253,6 +253,24 @@ impl Resolver<'_> {
         rel.widen = Some(Arc::new(Widen::Scan));
     }
 
+    /// `rel`, a scan of Spark's `state-metadata` source, with the metadata column of that source, which `*` leaves
+    /// out as it does `_metadata`.
+    fn with_prefix_key_column(&mut self, rel: &mut Rel) {
+        let attr = Attr {
+            col: BoundColumn {
+                id: self.fresh(),
+                name: "_numColsPrefixKey".to_owned(),
+                data_type: DataType::Integer,
+                nullable: true,
+            },
+            qual: no_qual(),
+            source: None,
+            duplicate: false,
+        };
+        rel.hidden = Arc::from(vec![attr]);
+        rel.widen = Some(Arc::new(Widen::Scan));
+    }
+
     /// The files of [`super::bind::Bindings::files`] entry `i`, read by
     /// `p`: a scan without a qualifier (Spark names neither the path nor
     /// the format), with fresh attributes.
@@ -285,6 +303,10 @@ impl Resolver<'_> {
         };
         let mut rel = self.make(p.origin, node, out, &[]);
         self.with_metadata_column(&mut rel, metadata, &no_qual());
+        if matches!(&bound.read, ReadSource::Files { format, .. } if format.eq_ignore_ascii_case("state-metadata"))
+        {
+            self.with_prefix_key_column(&mut rel);
+        }
         rel
     }
 

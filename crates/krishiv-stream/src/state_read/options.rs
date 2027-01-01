@@ -217,6 +217,22 @@ impl Given<'_> {
     }
 }
 
+/// Checks the options of the `state-metadata` source: `batchId` is a number. It changes nothing in what the source
+/// shows, as in Spark for every operator without state variables. Spark ignores the other options.
+///
+/// # Errors
+/// As for the `batchId` of a state read.
+pub fn check_metadata_options<'a>(
+    options: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let given = Given(
+        (options.into_iter())
+            .map(|(name, value)| (name.to_lowercase(), value))
+            .collect(),
+    );
+    given.number::<i64>("batchId").map(|_| ())
+}
+
 impl GivenOptions {
     /// Checks `options` as far as no checkpoint is needed. The path is not one of them: the caller resolved it
     /// (Spark asks for it first).

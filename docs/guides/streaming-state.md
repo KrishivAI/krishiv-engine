@@ -1,5 +1,5 @@
 ---
-description: "Read the state a streaming query keeps in its checkpoint as a table, with the statestore data source."
+description: "Read the state a streaming query keeps in its checkpoint as a table, with the statestore and state-metadata data sources."
 ---
 
 # Read streaming state as a table
@@ -37,6 +37,27 @@ The read changes nothing in the checkpoint, and the query may keep running meanw
 `joinSide`, `stateVarName`, `readRegisteredTimers` and `flattenCollectionTypes` are checked as in Spark. The first three
 apply to operators this source does not read yet, so on a deduplication they are errors.
 
+## List the stateful operators
+
+The `state-metadata` source has one row for each state store of a query. It tells which `operatorId` and `batchId` to
+read.
+
+```python
+spark.read.format("state-metadata").load("/checkpoints/orders").show()
+```
+
+| Column | Meaning |
+|---|---|
+| `operatorId` | The operator, for the option `operatorId`. |
+| `operatorName` | Spark's name of the operator, such as `dedupe` or `stateStoreSave`. |
+| `stateStoreName` | The store. A stream-stream join has four, any other operator has `default`. |
+| `numPartitions` | The number of values that `partition_id` can have. |
+| `minBatchId`, `maxBatchId` | The oldest and the newest committed batch. |
+| `operatorProperties` | Always NULL for the operators this source reads. |
+
+The hidden column `_numColsPrefixKey` can be selected by name. A folder without a checkpoint gives no rows. As in
+Spark, a missing path is an error only when the rows are read, not at `load`.
+
 ## Which batches can be read
 
 A batch can be read when it is committed and its checkpoint is still there. `krishiv.stream.minEpochsToRetain` says how
@@ -52,4 +73,5 @@ If the query removes the checkpoint while it is being read, the read fails rathe
 - An entry that has expired may still be shown until the query removes it.
 - The change feed (`readChangeFeed`) and reading from a snapshot (`snapshotStartBatchId`, `snapshotPartitionId`) are
   not supported. Their options are checked as in Spark, then the read is refused.
-- The `state-metadata` source is not available yet.
+- `state-metadata` refuses a query with a session window or `transformWithState`. With checkpoints less often than
+  batches, not every batch from `minBatchId` to `maxBatchId` can be read.

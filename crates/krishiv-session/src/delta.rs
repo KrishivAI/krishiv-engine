@@ -196,7 +196,7 @@ impl FileSchemaResolver for SessionFiles {
         }
         #[cfg(feature = "streaming")]
         if crate::state_source::handles(format) {
-            return Box::pin(self.state.columns(paths, options));
+            return Box::pin(self.state.columns(format, paths, options));
         }
         self.files.infer(format, paths, options)
     }
@@ -229,12 +229,7 @@ impl FileSchemaResolver for SessionFiles {
         }
         #[cfg(feature = "streaming")]
         if crate::state_source::handles(format) {
-            return Box::pin(async {
-                Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a user-specified schema on a read of streaming state".to_owned(),
-                }
-                .into())
-            });
+            return Box::pin(async move { Err(crate::state_source::schema_given(format)) });
         }
         self.files.with_schema(format, paths, options, schema)
     }

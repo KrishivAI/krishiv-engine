@@ -11,18 +11,21 @@ docker run --rm -u root -v "$PWD:/w" -w /w --entrypoint bash apache/spark:4.2.0@
    python3 tests/scripts/gen_streaming_state_reader_goldens.py --version 4.2.0'
 ```
 
-`crates/krishiv-stream/src/state_read/tests/goldens.rs` replays the `rows-*` cases of one operator and the `options`
-case. The `state-metadata` reads are recorded for the source that follows.
+`crates/krishiv-stream/src/state_read/tests/goldens.rs` replays the `rows-*` cases of one operator, the `options`
+case, and the `state-metadata` reads of every operator but the session window.
 
 ## What the file holds
 
-Every case runs a deduplication over three batches and reads its checkpoint with `format("statestore")` and
+Every case but `metadata-*` runs a deduplication over three batches and reads its checkpoint with `format("statestore")` and
 `format("state-metadata")`. Event times are seconds after 2026-01-01 00:00:00 UTC; the watermark delay is 10 seconds.
 
 - `rows-*`: the state after each batch, per shape of the key: `dropDuplicates` on a column, with the event time, on all
   columns and with a window; `dropDuplicatesWithinWatermark` on a column and on all columns; two operators in a chain.
 - `second-operator`, `options`, `paths`, `retention`, `columns-and-filters`: the options, the ways to give the path,
   the batches that retention removed, and a query over the source.
+- `metadata-options`: the options of `state-metadata` and queries over it.
+- `metadata-<operator>`: the same batches through a query without state, an aggregate, a session window, a join, a limit,
+  and an aggregate after a deduplication.
 
 Rows are written with `to_json`, which leaves a NULL field out.
 
@@ -41,3 +44,9 @@ Rows are written with `to_json`, which leaves a NULL field out.
 6. No path, and more than one path, is `STDS_REQUIRED_OPTION_UNSPECIFIED`. A schema given by the user is refused.
 7. `state-metadata` has one row per operator and store. Without a path `load()` succeeds and only a later action fails; a
    folder that is empty or does not exist gives no rows.
+8. `state-metadata` names a store `default`, except for a stream-stream join, which has two stores per side.
+   `numPartitions` is the configured number also for an operator without a key. `minBatchId` and `maxBatchId` are the
+   oldest and the newest entry of `commits/`.
+9. `state-metadata` reads `batchId` only when an action runs, and for these operators it changes nothing but that a text
+   that is not a number fails. The column `_numColsPrefixKey` is hidden: `*` leaves it out. It is 0, and for a session
+   window the number of its keys.

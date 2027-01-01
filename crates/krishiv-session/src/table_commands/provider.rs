@@ -91,6 +91,7 @@ pub(crate) const SHORT_NAMES: &[&str] = &[
     "binaryfile",
     "image",
     "statestore",
+    "state-metadata",
 ];
 
 /// The data source a `USING` provider names: a built-in class name or legacy alias maps to its short name

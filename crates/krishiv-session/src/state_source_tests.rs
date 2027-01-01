@@ -9,7 +9,6 @@ use super::*;
 use crate::Session;
 
 /// A join and an aggregate: no state this source shows yet.
-#[cfg(feature = "streaming-state")]
 const CHECKPOINT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fixtures/stream-state/current/checkpoint"
@@ -104,6 +103,64 @@ fn a_folder_without_a_checkpoint_has_no_batch_and_stays_empty() {
     let error = refused("statestore", &[path], &[]);
     assert_eq!(class(&error), "STDS_COMMITTED_BATCH_UNAVAILABLE", "{error}");
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+/// The rows of a query over the `state-metadata` of `paths`, as text.
+fn metadata(paths: &[&str], columns: &[&str]) -> Result<Vec<String>, KrishivError> {
+    let read = session().read().format("State-Metadata").load(paths);
+    let rows = block_on(read.select(columns.iter().copied()).collect())?;
+    Ok(rows.iter().map(|row| format!("{row:?}")).collect())
+}
+
+#[test]
+fn the_metadata_of_a_query_has_its_operators_and_a_hidden_column() {
+    let read = (session().read().format("state-metadata")).load([CHECKPOINT]);
+    let schema = block_on(read.schema()).unwrap();
+    let names: Vec<_> = schema
+        .fields()
+        .iter()
+        .map(|f| f.name().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "operatorId",
+            "operatorName",
+            "stateStoreName",
+            "numPartitions",
+            "minBatchId",
+            "maxBatchId",
+            "operatorProperties"
+        ]
+    );
+    let all = metadata(&[CHECKPOINT], &["*"]).unwrap();
+    // An aggregate, and the four stores of a join.
+    assert_eq!(all.len(), 5, "{all:?}");
+    assert!(!all.iter().any(|row| row.contains("_numColsPrefixKey")));
+    let prefixes = metadata(&[CHECKPOINT], &["_numColsPrefixKey", "operatorName"]).unwrap();
+    assert_eq!(prefixes.len(), 5, "{prefixes:?}");
+}
+
+#[test]
+fn a_metadata_read_fails_only_when_its_rows_are_read() {
+    for paths in [&[][..], &["/a", "/b"][..]] {
+        let read = session().read().format("state-metadata").load(paths);
+        block_on(read.schema()).unwrap();
+        let error = metadata(paths, &["*"]).unwrap_err();
+        assert_eq!(class(&error), "STDS_REQUIRED_OPTION_UNSPECIFIED", "{error}");
+    }
+    let folder = tempfile::tempdir().unwrap();
+    for path in [folder.path().to_owned(), folder.path().join("missing")] {
+        let rows = metadata(&[path.to_str().unwrap()], &["*"]).unwrap();
+        assert_eq!(rows, Vec::<String>::new(), "{path:?}");
+    }
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    let read = (session().read().format("state-metadata"))
+        .schema_ddl("a INT")
+        .unwrap();
+    let error = block_on(read.load([CHECKPOINT]).schema()).unwrap_err();
+    assert_eq!(class(&error), "_LEGACY_ERROR_TEMP_2242", "{error}");
+    assert!(error.to_string().contains("StateMetadataSource"), "{error}");
 }
 
 #[test]
