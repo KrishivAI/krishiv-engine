@@ -449,7 +449,7 @@ mod durable {
     /// entries each of the two sweeps removed and how many are left.
     async fn start(
         backend: &SlateDbBackend,
-        generation: u64,
+        generation: u32,
         saved: &Saved,
         ttl: Option<StateTtl>,
         keys: &[&str],

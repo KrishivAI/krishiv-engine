@@ -38,7 +38,7 @@ struct Run {
     inline: u64,
     task: Task,
     epoch: u64,
-    generation: u64,
+    generation: u32,
     now: Saved,
 }
 
@@ -49,7 +49,7 @@ impl Run {
         inline: u64,
         saved: &Saved,
         ttl: Option<StateTtl>,
-        generation: u64,
+        generation: u32,
     ) -> Result<Self> {
         let mut now = saved.clone();
         now.last_slot = now.last_slot.max(ROWS.0);
