@@ -314,7 +314,7 @@ pub(super) async fn start(
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut start = start_config(&config, started_at_ms);
     if let Some(flow) = &flow {
-        start.claim = flow.claim();
+        start.claim = flow.claim(&start.claim);
     }
     let sink_run = SinkRun {
         query_id: metadata.query_id,
