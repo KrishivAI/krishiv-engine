@@ -235,6 +235,23 @@ def main(argv=None) -> None:
     ab.add_argument("--memory-limit", default="12g", help="memory limit for both engines")
     ab.add_argument("--timeout", type=float, default=600, help="per-run timeout seconds")
     ab.add_argument("--runner", help=RUNNER_HELP)
+    iv = sub.add_parser(
+        "ivm", help="materialized view refreshes: from the changes against a recompute; needs a runner built with ivm"
+    )
+    iv.add_argument("--sf", type=float, default=1)
+    iv.add_argument("--dataset", default="tpch", help="TPC-H dataset dir under $KRISHIV_DATA")
+    iv.add_argument("--queries", help="comma list, e.g. q01,q05 (default: all 22)")
+    iv.add_argument(
+        "--rates",
+        help="comma list, shares of the orders a step changes (default 0.0001,0.001,0.01,0.1; 0.001 with --churn)",
+    )
+    iv.add_argument("--reps", type=int, default=3, help="steps per rate")
+    iv.add_argument("--churn", type=float, metavar="SECONDS", help="steps of the first rate for this long instead")
+    iv.add_argument("--check-every", type=int, default=20, help="with --churn: compare the rows every N steps")
+    iv.add_argument("--threads", type=int, default=8)
+    iv.add_argument("--memory-limit", default="12g")
+    iv.add_argument("--timeout", type=float, default=1800, help="per-statement timeout seconds (0 = none)")
+    iv.add_argument("--runner", help=RUNNER_HELP)
     ed = sub.add_parser(
         "explain-diff",
         help="Krishiv's executed plan beside DuckDB's EXPLAIN ANALYZE: join order, unpushed filters, row blow-ups",
@@ -591,6 +608,22 @@ def main(argv=None) -> None:
             reference_cache=not a.no_reference_cache,
             refresh_reference=a.refresh_reference,
             cold=a.cold,
+        )
+    elif a.cmd == "ivm":
+        from .ivm import RATES, run_ivm
+
+        run_ivm(
+            a.sf,
+            churn_s=a.churn,
+            rates=[float(r) for r in a.rates.split(",")] if a.rates else ([0.001] if a.churn else RATES),
+            reps=a.reps,
+            only=a.queries.split(",") if a.queries else None,
+            check_every=a.check_every,
+            dataset=a.dataset,
+            threads=a.threads,
+            memory_limit=a.memory_limit,
+            timeout_s=a.timeout,
+            runner=a.runner,
         )
     elif a.cmd == "explain-diff" and a.base_runner is not None:
         from .explain_diff import compare_builds
