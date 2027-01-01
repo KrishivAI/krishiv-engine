@@ -51,7 +51,7 @@ use crate::context::StreamTaskContext;
 use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::{Overlay, Span};
-use crate::late::memory::{new_bytes, split_bytes};
+use crate::late::memory::{check_measured, new_bytes, split_bytes};
 use crate::late::{EventTimeColumn, LateSplit, late_split_within};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -354,6 +354,7 @@ impl StreamAggregate {
         } else {
             EventTimeColumn::Timestamp(*column)
         };
+        check_measured(&batch.schema())?;
         let bytes = split_bytes(batch);
         let missing = bytes.saturating_sub(task.pinned.size());
         let split = late_split_within(batch, view, column, || {

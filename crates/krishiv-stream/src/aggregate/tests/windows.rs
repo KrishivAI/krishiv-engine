@@ -586,6 +586,30 @@ async fn a_batch_of_late_rows_only_is_not_paid_for() {
     assert_eq!(late_groups(&mut run, 2).await, (20_000, 20_000));
 }
 
+/// Many rows of a list view may read the same values, and a copy has them once a row: no memory is asked for it.
+#[tokio::test]
+async fn a_batch_with_a_list_view_is_refused_before_it_is_measured() {
+    let batch = with_lists(1_000, 1);
+    let item = Arc::new(Field::new_list_field(arrow_schema::DataType::Int64, true));
+    let views =
+        arrow_array::new_null_array(&arrow_schema::DataType::ListView(item), batch.num_rows());
+    let mut fields = batch.schema().fields().to_vec();
+    fields[3] = Arc::new(Field::new("l", views.data_type().clone(), true));
+    let mut columns = batch.columns().to_vec();
+    columns[3] = views;
+    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("a batch");
+    let mut run = Run::with(over_lists(&batch), Some(1 << 20), 0..KEY_GROUPS).await;
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    let error = (run.op)
+        .prefetch(0, &Batch::new(batch), 1 << 20, &mut run.local)
+        .await
+        .expect_err("a refusal");
+    assert!(error.to_string().contains("ListView"), "{error}");
+    let task = run.task();
+    assert!(task.split.is_none());
+    assert_eq!(task.pinned.size(), 0);
+}
+
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,
 /// and whether the query then restarts.
 type TimedEpochs = Vec<(Vec<(Option<i64>, u8)>, i64, bool, bool)>;
