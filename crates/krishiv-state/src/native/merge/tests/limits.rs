@@ -261,9 +261,11 @@ fn epochs_with_a_row_and_cuts_rewrite_the_old_file_below_them() {
     let files: Vec<_> = (version.files.iter())
         .map(|f| (f.at, f.level, f.rows, f.cuts, f.size, f.cuts_applied))
         .collect();
-    let old = version.files.iter().find(|f| f.at == at(1, 0));
-    let old = old.map(|f| (f.rows, f.cuts_applied.is_some(), f.level));
-    assert_eq!(old, Some((2, true, OLD)), "{files:#?}");
+    // The small files right after the old one went with it, so it is newer now, and still one file.
+    let old: Vec<_> = version.files.iter().filter(|f| f.level == OLD).collect();
+    assert_eq!(old.len(), 1, "{files:#?}");
+    assert!(old[0].at > at(1, 0) && old[0].rows > 2, "{files:#?}");
+    assert!(old[0].cuts_applied.is_some(), "{files:#?}");
 }
 
 #[test]

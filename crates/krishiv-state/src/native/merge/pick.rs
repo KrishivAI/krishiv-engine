@@ -34,6 +34,9 @@ pub(super) const CUT_ROOM: u64 = CUT_FILE_BYTES as u64 - (64 << 10);
 /// tenth of those files.
 const APPLIED_FROM: u64 = 64 << 20;
 const APPLIED_PART: u64 = 10;
+/// The most files of a job that applies cuts to more than one place. Together those after the first take at most
+/// [`APPLIED_FROM`]. So many because thousands of spills may leave a file each, and every job reads all the cuts.
+pub(super) const APPLIED_FILES: usize = 1_024;
 /// A seal waits once the cuts take this many times as much.
 pub(super) const APPLIED_LATE: u64 = 4;
 
@@ -364,18 +367,39 @@ impl Picker<'_> {
         (inputs.len() > 1).then(|| job(self.version, inputs, 0))?
     }
 
-    /// Rewrites the place whose cuts were applied the longest time ago.
+    /// Rewrites the place whose cuts were applied the longest time ago. Each such job reads all the cuts, so small
+    /// places right after it go with it. No run outside lies between them or ties with one of them.
     fn apply(&self) -> Option<MergeJob> {
         let newest = self.all.newest_cuts.as_ref()?;
-        let place = (self.all.places.iter())
-            .filter(|(_, runs)| !runs.iter().any(|run| run.busy))
-            .filter_map(|(at, runs)| {
-                let files = runs.iter().flat_map(|run| &run.files);
-                let applied = files.filter(|f| needs(f, newest)).map(|f| f.cuts_applied);
-                Some(((applied.min()?, *at), runs))
-            })
-            .min_by_key(|(age, _)| *age);
-        let (_, runs) = place?;
+        let needing = |runs: &[Run]| {
+            let files = runs.iter().flat_map(|run| &run.files);
+            files
+                .filter(|f| needs(f, newest))
+                .map(|f| f.cuts_applied)
+                .min()
+        };
+        let busy = |runs: &[Run]| runs.iter().any(|run| run.busy);
+        let (_, first) = (self.all.places.iter().enumerate())
+            .filter(|(_, (_, runs))| !busy(runs))
+            .filter_map(|(n, (_, runs))| Some((needing(runs)?, n)))
+            .min()?;
+        let mut places = self.all.places.get(first..)?.iter().map(|(_, runs)| runs);
+        let mut runs: Vec<&Run> = places.next()?.iter().collect();
+        // Files of windows are dropped whole later if they stay apart.
+        let windows = |runs: &[Run]| runs.iter().any(|run| run.kind == Kind::Windows);
+        let (mut files, mut bytes) = (runs.iter().map(|run| run.files.len()).sum::<usize>(), 0);
+        if !runs.iter().any(|run| run.kind == Kind::Windows) {
+            for next in places {
+                let own = || next.iter().flat_map(|run| &run.files);
+                files += own().count();
+                bytes += own().map(|f| f.size).sum::<u64>();
+                let fits = files <= APPLIED_FILES && bytes <= APPLIED_FROM;
+                if !fits || busy(next) || windows(next) || needing(next).is_none() {
+                    break;
+                }
+                runs.extend(next);
+            }
+        }
         let level = runs.iter().map(|run| run.level).max()?;
         let inputs = runs.iter().flat_map(|run| run.files.iter().cloned());
         job(self.version, inputs.collect(), level)

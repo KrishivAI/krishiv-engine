@@ -14,7 +14,7 @@ use super::super::data::Data;
 use super::super::file::reader::{DataFile, read};
 use super::super::testing::{MemFiles, block_on};
 use super::super::types::{CutStamp, DataFiles, Fragment, LAST_PART};
-use super::pick::{APPLIED_LATE, CUT_ROOM, HURRY, PLACES, PRESSED, STUCK, cut_size};
+use super::pick::{APPLIED_FILES, APPLIED_LATE, CUT_ROOM, HURRY, PLACES, PRESSED, STUCK, cut_size};
 use super::*;
 use crate::key::encode_key;
 use crate::snapshot::KeyGroup;
@@ -762,7 +762,7 @@ fn small_cut_files_are_joined_as_far_as_they_fit() {
 }
 
 #[test]
-fn many_cuts_are_applied_to_one_place_after_the_other() {
+fn many_cuts_are_applied_to_one_large_place_after_the_other_and_to_small_ones_at_once() {
     let store = Store::new();
     let rows = |n: u64| {
         [
@@ -773,10 +773,13 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
     let mut files: Vec<_> = (1..=3)
         .map(|n| store.file(at(n, 0), &rows(n), vec![]))
         .collect();
-    files[1] = Arc::new(FileEntry {
-        level: 3,
-        ..FileEntry::clone(&files[1])
-    });
+    for (n, file) in files.iter_mut().enumerate() {
+        *file = Arc::new(FileEntry {
+            level: if n == 1 { 3 } else { 0 },
+            size: 65 << 20,
+            ..FileEntry::clone(file)
+        });
+    }
     let full = (0..5).map(|n| {
         let file = cuts_of(&store, at(10 + u64::from(n), 0), n, n + 1);
         charged(&file, CUT_ROOM)
@@ -819,10 +822,51 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
         });
     }
     assert!(behind(&all, &Arc::default()));
+    // They are small now.
+    let before = store.scan(&all);
+    let job = pick(&all, &HashSet::new(), &Arc::default()).unwrap();
+    let places: Vec<_> = job.inputs.iter().map(|f| f.at).collect();
+    assert_eq!((places, job.level), (vec![at(3, 0), at(2, 0), at(1, 0)], 3));
+    all = store.run(&all, job);
+    assert!(!behind(&all, &Arc::default()));
+    assert_eq!(store.scan(&all), before);
+}
+
+#[test]
+fn cuts_are_applied_to_a_limited_number_of_places_that_follow_each_other() {
+    let store = Store::new();
+    let count = APPLIED_FILES as u64 + 8;
+    let places = (1..=count).map(|n| {
+        let user = format!("{n:06}");
+        let file = store.file(at(n, 0), &[(&user, Some("1")), ("b", Some("1"))], vec![]);
+        Arc::new(FileEntry {
+            level: 1,
+            ..FileEntry::clone(&file)
+        })
+    });
+    let places: Vec<_> = places.collect();
+    // So many that this comes before the merges of a level.
+    let cuts = (1..=5).map(|n| {
+        let file = cuts_of(&store, at(count + n, 0), 3, 4);
+        charged(&file, CUT_ROOM * APPLIED_LATE)
+    });
+    let all = version(places.iter().cloned().chain(cuts).collect(), vec![]);
+    let of = |busy: &HashSet<Arc<str>>| {
+        let job = pick(&all, busy, &Arc::default()).unwrap();
+        (job.inputs.iter().rev())
+            .map(|f| f.at.epoch.0)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        pick(&all, &HashSet::new(), &Arc::default()).unwrap().inputs[0].at,
-        at(1, 0)
+        of(&HashSet::new()),
+        (1..=APPLIED_FILES as u64).collect::<Vec<_>>()
     );
+    // A file that another merge has ends the row: without it the order would be lost.
+    let busy = HashSet::from([Arc::clone(&places[4].name)]);
+    assert_eq!(of(&busy), [1, 2, 3, 4]);
+    let before = store.scan(&all);
+    let job = pick(&all, &HashSet::new(), &Arc::default()).unwrap();
+    assert_eq!(store.scan(&store.run(&all, job)), before);
 }
 
 #[test]
@@ -854,12 +898,15 @@ fn cuts_in_files_with_rows_are_applied_too() {
     let before = store.scan(&all);
     assert!(!behind(&all, &WindowSlots::default()));
     let job = pick(&all, &HashSet::new(), &WindowSlots::default()).unwrap();
-    assert_eq!((job.inputs.len(), job.inputs[0].at), (1, at(1, 0)));
+    // All but the newest, which has no newer cuts.
+    assert_eq!((job.inputs.len(), job.inputs[4].at), (5, at(1, 0)));
     all = store.run(&all, job);
-    let file = all.files.iter().find(|f| f.at == at(1, 0)).unwrap();
-    assert_eq!((file.rows, file.cuts_applied), (1, Some(all.epoch)));
+    let file = all.files.iter().find(|f| f.at == at(5, 0)).unwrap();
+    assert_eq!(
+        (file.rows, file.cuts, file.cuts_applied),
+        (5, 0, Some(all.epoch))
+    );
     assert_eq!(store.scan(&all), before);
-    // The oldest of the others needs the cuts of the four after it, which take less than the limit.
     assert!(pick(&all, &HashSet::new(), &WindowSlots::default()).is_none());
 }
 

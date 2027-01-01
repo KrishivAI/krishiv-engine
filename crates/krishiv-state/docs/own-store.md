@@ -840,11 +840,14 @@ ours also had slower scans over many small runs than SlateDB. So reads are measu
     makes no cut file at all, and its cuts would otherwise grow without a limit. A file counts as long as an older file
     that overlaps it has not had its cuts applied. If these sizes together are more than 64 MiB, and more than a tenth
     of the bytes of those older files, a job rewrites the place whose files have the oldest "applied" epoch (section 4),
-    and of those the oldest: **all runs that tie there, alone**, even if it is only one. The output keeps its place and
-    its level, so the order rule always allows it. The next places follow, each once. After the last one no older file
-    needs these cuts, and they leave. If the cuts pass four times both numbers, the next `seal` waits for such jobs
-    until they are below that again. Each job rewrites one more place, and their number is finite, so this wait ends as
-  well. So each such rewrite is paid for by at least a tenth of its size in new cuts, and the number of files stays
+    and of those the oldest: **all runs that tie there**, even if it is only one. Each such job reads all the cuts, so
+    the places **directly after it** go with it if they need cuts too, are in no other job and have no files of windows:
+    together at most 1,024 files, and at most 64 MiB in those after the first. Nothing outside lies between them, and the
+    output gets their highest level, so the order rule always allows it. The next places follow, each once. After the last
+    one no older file needs these cuts, and they leave. If the cuts pass four times both numbers, the next `seal` waits
+    for such jobs until they are below that again. Each job rewrites at least one more place, and their number is
+    finite, so this wait ends as well.
+  So each such rewrite is paid for by at least a tenth of its size in new cuts, and the number of files stays
   bounded by the live rows, also if a query only deletes. After a rescale the factor can bring one such rewrite earlier
   than the bytes alone would. It happens once, because the cuts are gone after it.
 - **Whose memory.** A job runs in the 32 MiB of **its own store**, so a store has at most one job at a time, and two
