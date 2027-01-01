@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use arrow_array::ArrayRef;
+use arrow_cast::cast;
 use arrow_cast::display::array_value_to_string;
+use arrow_schema::DataType;
 use futures::FutureExt as _;
 use krishiv_exec::physical::{ScanId, ScanNode};
 use krishiv_exec::planner::TableProvider as _;
@@ -61,9 +64,17 @@ fn changes(o: &Oracle, columns: &[&str]) -> IcebergChanges {
 }
 
 fn add(rows: &mut Rows, data: &RecordBatch, weights: &Weights) {
+    // Arrow prints no time zone by name without its `chrono-tz` feature: an instant is its stored number.
+    let columns: Vec<ArrayRef> = data
+        .columns()
+        .iter()
+        .map(|c| match c.data_type() {
+            DataType::Timestamp(_, Some(_)) => cast(c, &DataType::Int64).unwrap(),
+            _ => Arc::clone(c),
+        })
+        .collect();
     for r in 0..data.num_rows() {
-        let key = data
-            .columns()
+        let key = columns
             .iter()
             .map(|c| array_value_to_string(c, r).unwrap())
             .collect();
@@ -205,10 +216,12 @@ fn no_column_still_counts_the_rows() {
     let ids = ids("pos_deletes");
     let count = |from, to| -> i64 { read(&o, &changes, from, to).values().sum() };
     let rows = |id| -> i64 { queried(&o, &["*"], id).values().sum() };
-    let (before, after) = (rows(ids[1]), rows(ids[2]));
-    assert!(after < before);
-    assert_eq!(count(None, ids[2]), after);
-    assert_eq!(count(Some(ids[1]), ids[2]), after - before);
+    // An insert of 20 rows, a delete of three, an update.
+    let counts = [rows(ids[0]), rows(ids[1]), rows(ids[2])];
+    assert_eq!(counts, [20, 17, 17]);
+    assert_eq!(count(None, ids[2]), 17);
+    assert_eq!(count(Some(ids[0]), ids[1]), -3);
+    assert_eq!(count(Some(ids[1]), ids[2]), 0);
 }
 
 #[test]
