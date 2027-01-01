@@ -230,6 +230,8 @@ mod derived_frame_text;
 mod deterministic_order;
 #[path = "distinct_constant_args.rs"]
 mod distinct_constant_args;
+#[path = "distinct_rewrite_output.rs"]
+mod distinct_rewrite_output;
 #[path = "distribute_by.rs"]
 mod distribute_by;
 #[path = "distribute_by_goldens.rs"]
