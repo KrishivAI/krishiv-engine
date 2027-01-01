@@ -455,7 +455,7 @@ mod tests {
             assert_eq!(refused(&frame), 0, "{compressor}");
         }
         // Whole streams that give four bytes less than the frame claims.
-        let sevens = [7; 1 << 20];
+        let sevens = vec![7; 1 << 20];
         let mut lz = vec![0, 7, 7 << 5];
         // 1 literal, and a match of 9 + 4112 * 255 + 6 bytes.
         lz.extend([255; 4112]);
@@ -472,7 +472,7 @@ mod tests {
         }
         assert_eq!(refused(&claims(1 << 28, 4, 8 << 10, &stream)), 0);
         // A whole stream that gives less than the frame claims.
-        let short = zstd::bulk::compress(&[7; 1 << 20], 1).unwrap();
+        let short = zstd::bulk::compress(&vec![7; 1 << 20], 1).unwrap();
         let stream = [&short[..], &[0; 8 << 10]].concat();
         let len = i32::try_from(stream.len()).unwrap();
         assert_eq!(refused(&claims(1 << 28, 4, len, &stream)), 0);

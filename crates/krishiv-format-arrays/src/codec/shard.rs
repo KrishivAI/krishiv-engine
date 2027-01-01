@@ -480,7 +480,7 @@ mod tests {
         let len = (1_u64 << 29) / size_of::<usize>() as u64;
         let e = shards(len).decode(&shard, &[len], 1 << 28);
         assert!(matches!(e, Err(FormatError::ChunkTooLarge { .. })), "{e:?}");
-        let table = 8 * size_of::<usize>();
+        let table = size_of::<[usize; 8]>();
         assert!(shards(8).decode(&shard, &[8], table - 1).is_err());
         let want = Elements::Variable {
             offsets: vec![0; 9],
@@ -508,7 +508,7 @@ mod tests {
         for n in [0_u64, 16, 0, 16] {
             shard.extend(n.to_le_bytes());
         }
-        let limit = 8 * size_of::<usize>() + 64;
+        let limit = size_of::<[usize; 8]>() + 64;
         for e in [
             c.decode(&shard, &[8], limit - 1),
             c.missing(&[8], limit - 1),

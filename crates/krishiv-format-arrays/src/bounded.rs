@@ -206,7 +206,7 @@ mod tests {
                 }
             })
             .collect();
-        for data in [&mixed[..], &[7; 100_000], b"abc", b""] {
+        for data in [&mixed[..], &vec![7; 100_000], b"abc", b""] {
             let size = data.len();
             let l = lz4_flex::block::compress(data);
             let s = snap::raw::Encoder::new().compress_vec(data).unwrap();
