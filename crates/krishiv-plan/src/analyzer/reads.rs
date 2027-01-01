@@ -62,10 +62,12 @@ pub(super) fn column_reads(
     for (name, securable) in &b.scans {
         by_name.entry(name.clone()).or_default().push(*securable);
     }
-    let (guarded, told_apart) = guarded_reads(b);
+    let guarded = guarded_reads(b);
     let mut walk = Walk {
+        // The policy's read of a column, counted as the query's, must not stand in for the question
+        // about the whole table.
+        unproven: guarded.values().any(|g| *g == Guard::Unclear),
         guarded,
-        unproven: !told_apart,
         ..Walk::default()
     };
     walk.refs.extend(hinted.0.iter().copied());
@@ -149,32 +151,39 @@ pub(super) fn hint_reads(plan: &LogicalPlan) -> (HashSet<u64>, bool) {
 /// several versions, each loaded on its own and each with its own restriction.
 pub(super) type VersionRead = (Vec<String>, Canonical, Option<Pin>);
 
+/// Whose the expressions are between a scan of a guarded table version and the barrier over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    /// Resolve's: every scan of the version is under a barrier of its own.
+    Resolve,
+    /// Resolve's or the query's: the version was bound both guarded and not (the catalog answered two loads of it
+    /// differently), and its scans cannot be told apart. What either would read counts as read.
+    Unclear,
+}
+
 /// The table versions Resolve puts a barrier of its own over, at every read: the policy answered a filter or masks for
 /// them, or their catalog restricts them. Bind refuses a scan of one that was resolved before, so the filters and
 /// projections between such a barrier and the scan are all Resolve's, and a barrier the plan came with never stands
-/// directly over the scan.
-///
-/// `false` when one version was bound both guarded and not (the catalog answered two loads of it differently): its
-/// scans cannot be told apart. Such a version is not in the set, since exempting its scans could hide a read of the
-/// query's. The caller must then also ask for whole rows: the policy's read of a column, counted as the query's, could
-/// otherwise stand in for the question about the whole table.
-fn guarded_reads(b: &Bindings) -> (HashSet<VersionRead>, bool) {
-    let mut guarded = HashSet::new();
+/// directly over the scan. A version that is also read unguarded is [`Guard::Unclear`].
+fn guarded_reads(b: &Bindings) -> HashMap<VersionRead, Guard> {
+    let mut guarded = HashMap::new();
     let mut open = b.open_scans.clone();
     for bound in b.tables.values() {
         if let BoundTable::Found { meta, securable } = bound {
             let read = (meta.ident.parts(), meta.canonical.clone(), meta.pin);
             if meta.restriction.is_some() || b.policies.contains_key(securable) {
-                guarded.insert(read);
+                guarded.insert(read, Guard::Resolve);
             } else {
                 open.insert(read);
             }
         }
     }
-    let bound = guarded.len();
-    guarded.retain(|read| !open.contains(read));
-    let told_apart = guarded.len() == bound;
-    (guarded, told_apart)
+    for (read, guard) in &mut guarded {
+        if open.contains(read) {
+            *guard = Guard::Unclear;
+        }
+    }
+    guarded
 }
 
 /// One scan of a table: its name parts and its columns (attribute id as seen from the root,
@@ -192,7 +201,7 @@ struct Walk {
     edges: Vec<(u64, u64)>,
     scans: Vec<Scan>,
     /// The table versions whose reads Resolve guards ([`guarded_reads`]).
-    guarded: HashSet<VersionRead>,
+    guarded: HashMap<VersionRead, Guard>,
     /// A node the walk does not prove: every read is whole rows.
     unproven: bool,
     /// Expressions visited, per offset (expressions are DAGs too).
@@ -399,10 +408,13 @@ impl Walk {
     /// query's: counted as reads, a filter on `id` would turn `count(*)` into a read of `id` alone, and a mask that
     /// looks at no column would hide that its column was asked for. Each projection keeps its input's columns by
     /// position, so a column read above is the same column read below; one that does not proves nothing.
+    ///
+    /// Under [`Guard::Unclear`] the columns are kept by position and the answer is `None`, so that the expressions
+    /// count too.
     fn guarded<'a>(&mut self, input: &'a LogicalPlan, off: u64) -> Option<&'a LogicalPlan> {
         let mut projections = Vec::new();
         let mut p = input;
-        loop {
+        let guard = loop {
             match &p.node {
                 PlanNode::Filter { input, .. } => p = input,
                 PlanNode::Project { input, .. } => {
@@ -416,15 +428,13 @@ impl Walk {
                         },
                     version,
                     ..
-                }) if Canonical::of_scan(time_travel.as_ref()).is_some_and(|canonical| {
-                    self.guarded.contains(&(name.clone(), canonical, *version))
-                }) =>
-                {
-                    break;
+                }) => {
+                    let canonical = Canonical::of_scan(time_travel.as_ref())?;
+                    break *self.guarded.get(&(name.clone(), canonical, *version))?;
                 }
                 _ => return None,
             }
-        }
+        };
         for (above, below) in projections {
             match (above.resolved_output(), below.resolved_output()) {
                 (Some(above), Some(below)) if above.len() == below.len() => {
@@ -435,7 +445,7 @@ impl Walk {
                 _ => self.unproven = true,
             }
         }
-        Some(p)
+        (guard == Guard::Resolve).then_some(p)
     }
 
     fn edge(&mut self, from: u64, to: u64, from_off: u64, to_off: u64) {

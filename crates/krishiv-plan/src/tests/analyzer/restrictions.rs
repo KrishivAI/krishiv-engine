@@ -110,10 +110,10 @@ fn a_warm_prefix_does_not_outlive_a_change_of_the_restriction() {
     assert!(seen[0].structurally_eq(&seen[3]));
 }
 
-/// Decides columns: every read is allowed but the column `a`.
-struct NotA;
+/// Decides columns: every read is allowed but the column `.0`.
+struct Not(&'static str);
 
-impl AccessPolicy for NotA {
+impl AccessPolicy for Not {
     fn version(&self) -> PolicyVersion {
         PolicyVersion(1)
     }
@@ -125,8 +125,8 @@ impl AccessPolicy for NotA {
         _: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
         let decision = match securable {
-            Securable::Column { column, .. } if column == "a" => AccessDecision::Deny {
-                reason: "not a".to_owned(),
+            Securable::Column { column, .. } if column == self.0 => AccessDecision::Deny {
+                reason: "not granted".to_owned(),
             },
             _ => AccessDecision::Allow,
         };
@@ -163,7 +163,7 @@ fn only_the_analyzers_own_barrier_hides_a_column_read() {
         if restricted {
             ctx = restrict(ctx, above(1));
         }
-        ctx.policy = Arc::new(NotA);
+        ctx.policy = Arc::new(Not("a"));
         let class = |p: LogicalPlan| class(&run(p.project(vec![c("c")]), &ctx));
         let of = format!("restricted {restricted}");
         assert_eq!(class(t()), "OK", "{of}");
@@ -375,8 +375,15 @@ fn one_version_answered_both_ways_is_asked_whole_and_by_column() {
     let filtered = barrier(before.clone().filter(gt(c("a"), int(1))));
     let hidden = || cross(of(t(), "c"), of(filtered.clone(), "c"));
     assert_eq!(class(hidden(), Arc::new(Only("c"))), REFUSED);
-    // Who may read the table but not `a` is refused for that filter's column.
-    assert_eq!(class(hidden(), Arc::new(NotA)), REFUSED);
+    // Each column is asked too, of who may read the table. Nothing of the catalog's looks at `b` (it
+    // masks it as NULL), so only the query can have read it.
+    let not_b = |p: LogicalPlan| class(p, Arc::new(Not("b")));
+    assert_eq!(not_b(cross(of(t(), "c"), of(before.clone(), "c"))), "OK");
+    // By its filter, under its own barrier.
+    let filtered = barrier(before.clone().filter(gt(c("b"), c("b"))));
+    assert_eq!(not_b(cross(of(t(), "c"), of(filtered, "c"))), REFUSED);
+    // By the output of the catalog's mask.
+    assert_eq!(not_b(cross(of(t(), "b"), of(before.clone(), "c"))), REFUSED);
     // Both run for who may read the table.
     let all: Arc<dyn AccessPolicy> = Arc::new(crate::analyzer::AllowAll);
     assert_eq!(class(counted(), Arc::clone(&all)), "OK");
