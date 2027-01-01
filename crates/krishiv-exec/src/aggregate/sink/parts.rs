@@ -31,6 +31,7 @@ use arrow_array::RecordBatch;
 use krishiv_common::error::KrishivError;
 use krishiv_memory::{ConsumerHandle, SpillError, SpillFile, SpillWriter};
 
+use super::output::cut_by_bytes;
 use super::{HEADROOM, Run, Spiller, Table, bump, chunks, writer_panicked};
 use crate::cores::ExtraCore;
 use crate::error::Result;
@@ -383,14 +384,14 @@ impl Spiller {
         for c in chunks(ids, chunk, table) {
             self.query.check_cancelled()?;
             // A chunk of large sketch states is cut by bytes, so its `binary` column stays under the offset limit.
-            let mut rest = c;
-            while !rest.is_empty() {
-                let n = table.state_cut(rest).clamp(1, rest.len());
-                let (now, later) = rest.split_at(n);
+            for now in cut_by_bytes(table, c) {
+                let _room = match self.copy_room(table, now) {
+                    Ok(room) => room,
+                    Err(e) => return Ok(Err(e)),
+                };
                 if let Err(e) = self.write_states(&mut w, state(now)?)? {
                     return Ok(Err(e));
                 }
-                rest = later;
             }
         }
         Ok(Ok(self.finish(w)?))

@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `CREATE MATERIALIZED VIEW` from SQL: what it stores, what it refuses, and what a failure leaves.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use arrow_array::RecordBatch;
 use krishiv_common::error::{ErrorClass, KrishivError};
 
 use super::*;
 use crate::mv::refresh::tests::sql;
+use crate::mv::store::{CheckRecord, MemoryMvStore, MvState, RefreshRecord, StoredMv};
+
+/// A session of its own process, as far as its catalog goes, over the warehouse in `dir` and the view records `store`.
+fn session_on(dir: &Path, store: Arc<dyn MvStore>) -> Session {
+    let runtime = crate::EngineRuntime::builder()
+        .config("spark.sql.warehouse.dir", dir.join("wh").to_str().unwrap())
+        .mv_store(store)
+        .build()
+        .unwrap();
+    Session::builder().runtime(runtime).build().unwrap()
+}
 
 struct World {
     dir: tempfile::TempDir,
@@ -16,14 +30,7 @@ impl World {
     /// A session with its own warehouse and the Delta table `src (a INT, b STRING)` of two rows.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = crate::EngineRuntime::builder()
-            .config(
-                "spark.sql.warehouse.dir",
-                dir.path().join("wh").to_str().unwrap(),
-            )
-            .build()
-            .unwrap();
-        let session = Session::builder().runtime(runtime).build().unwrap();
+        let session = session_on(dir.path(), Arc::new(MemoryMvStore::new()));
         let w = Self { dir, session };
         w.ok("CREATE TABLE src (a INT, b STRING) USING delta");
         w.ok("INSERT INTO src VALUES (1, 'x'), (2, 'y')");
@@ -270,6 +277,108 @@ fn a_dropped_view_leaves_no_record() {
     assert_eq!(w.ok("SELECT * FROM v WHERE a = 9"), 1);
 }
 
+/// A view over the files of `src`, which a session of another process can read too.
+fn create_over_path(w: &World) -> String {
+    let src = w.dir.path().join("wh").join("src");
+    format!(
+        "CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a FROM delta.`{}`",
+        src.display()
+    )
+}
+
+/// Two processes may share the view records and not the catalog. A record whose view has no table yet may be of a view
+/// the other one is creating, so a second `CREATE` of the name does not take it.
+#[test]
+fn a_view_without_a_table_keeps_its_name_in_another_runtime() {
+    let w = World::new();
+    let create = create_over_path(&w);
+    w.ok(&create);
+    let store = Arc::clone(&w.session.runtime().mvs.store);
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let place = w.dir.path().join("wh").join("v");
+    // As the first session left it right after it recorded the view.
+    std::fs::remove_dir_all(&place).unwrap();
+    let mut first = store.get(&name).unwrap().unwrap();
+    first.entry.table_id = None;
+    first.entry.state = MvState::default();
+    let written = store.replace(first.entry.clone(), first.revision).unwrap();
+    assert!(written.is_some());
+
+    let other = session_on(w.dir.path(), Arc::clone(&store));
+    let refused = sql(&other, &create).unwrap_err();
+    assert_eq!(refused.error_class(), ErrorClass::TableOrViewAlreadyExists);
+    assert_eq!(store.get(&name).unwrap().unwrap().entry, first.entry);
+    assert!(other.state.catalog.store.table("default", "v").is_none());
+    assert!(!place.exists());
+    // Its owner completes it, from either session.
+    sql(&other, "REFRESH MATERIALIZED VIEW v").unwrap();
+    assert_eq!(w.ok("SELECT * FROM v"), 2);
+}
+
+/// The record of a view whose table was there and is gone gives way to a new view, which starts without its history.
+#[test]
+fn a_record_whose_table_is_gone_gives_way_to_a_new_view() {
+    let w = World::new();
+    let create = create_over_path(&w);
+    w.ok(&create);
+    let store = Arc::clone(&w.session.runtime().mvs.store);
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let old = store.get(&name).unwrap().unwrap().entry;
+    std::fs::remove_dir_all(w.dir.path().join("wh").join("v")).unwrap();
+
+    let other = session_on(w.dir.path(), Arc::clone(&store));
+    sql(&other, &create).unwrap();
+    let new = store.get(&name).unwrap().unwrap().entry;
+    assert_ne!(new.id, old.id);
+    assert_eq!(store.history(&name).unwrap().len(), 1);
+}
+
+/// The warehouse may be written as `missing/../wh`: reads and writes fold that in the text, while the file system says
+/// there is no such directory. The live view of another session is not taken for one whose table is gone.
+#[test]
+fn a_live_view_keeps_its_name_however_the_warehouse_is_written() {
+    let w = World::new();
+    let create = create_over_path(&w);
+    w.ok(&create);
+    let store = Arc::clone(&w.session.runtime().mvs.store);
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let old = store.get(&name).unwrap().unwrap().entry;
+
+    let other = session_on(&w.dir.path().join("missing").join(".."), Arc::clone(&store));
+    let warehouse = other.warehouse_dir().unwrap();
+    assert!(
+        warehouse
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    );
+    // As another process does that looked for the directory just before the first one made it.
+    let location = crate::store::managed_location(&warehouse, "default", "v");
+    let entry = MvEntry {
+        id: "another".to_owned(),
+        ..old.clone()
+    };
+    let refused = other.record_new_view(entry, &location).unwrap_err();
+    assert_eq!(refused.error_class(), ErrorClass::TableOrViewAlreadyExists);
+    assert_eq!(
+        sql(&other, &create).unwrap_err().error_class(),
+        ErrorClass::LocationAlreadyExists
+    );
+    assert_eq!(store.get(&name).unwrap().unwrap().entry, old);
+    // The drop finds the record of a view by the same directory.
+    let table = crate::store::CatalogTable {
+        location,
+        ..w.session
+            .state
+            .catalog
+            .store
+            .table("default", "v")
+            .unwrap()
+            .as_ref()
+            .clone()
+    };
+    assert_eq!(views_in(store.as_ref(), &table).unwrap(), [name]);
+}
+
 #[test]
 fn a_dropped_schema_takes_the_records_of_its_views() {
     let w = World::new();
@@ -301,4 +410,92 @@ fn a_view_is_not_renamed() {
     // A table of files is, beside a view.
     w.ok("CREATE TABLE plain (a INT) USING parquet");
     w.ok("ALTER TABLE plain RENAME TO moved");
+}
+
+/// View records that cannot be listed while `down` is set.
+#[derive(Default)]
+struct Unlisted {
+    records: MemoryMvStore,
+    down: AtomicBool,
+}
+
+impl MvStore for Unlisted {
+    fn get(&self, name: &[String]) -> Result<Option<StoredMv>, KrishivError> {
+        self.records.get(name)
+    }
+
+    fn list(&self) -> Result<Vec<StoredMv>, KrishivError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(krishiv_common::error::InternalError {
+                message: "the view records are unavailable".to_owned(),
+            }
+            .into());
+        }
+        self.records.list()
+    }
+
+    fn create(&self, entry: MvEntry) -> Result<Option<u64>, KrishivError> {
+        self.records.create(entry)
+    }
+
+    fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
+        self.records.replace(entry, revision)
+    }
+
+    fn remove(&self, name: &[String]) -> Result<bool, KrishivError> {
+        self.records.remove(name)
+    }
+
+    fn record(
+        &self,
+        name: &[String],
+        id: &str,
+        record: RefreshRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        self.records.record(name, id, record, keep)
+    }
+
+    fn history(&self, name: &[String]) -> Result<Vec<RefreshRecord>, KrishivError> {
+        self.records.history(name)
+    }
+
+    fn record_check(
+        &self,
+        name: &[String],
+        id: &str,
+        record: CheckRecord,
+        keep: usize,
+    ) -> Result<(), KrishivError> {
+        self.records.record_check(name, id, record, keep)
+    }
+
+    fn checks(&self, name: &[String]) -> Result<Vec<CheckRecord>, KrishivError> {
+        self.records.checks(name)
+    }
+}
+
+/// A drop that fails because the view records cannot be read has removed nothing, also of a table that is no view.
+#[test]
+fn a_drop_that_cannot_read_the_view_records_removes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Unlisted::default());
+    let session = session_on(dir.path(), Arc::clone(&store) as Arc<dyn MvStore>);
+    let w = World { dir, session };
+    w.ok("CREATE SCHEMA s");
+    w.ok("CREATE TABLE plain (a INT) USING delta");
+    w.ok("INSERT INTO plain VALUES (1), (2)");
+    w.ok("CREATE TABLE s.plain (a INT) USING delta");
+    w.ok("INSERT INTO s.plain VALUES (3)");
+
+    store.down.store(true, Ordering::SeqCst);
+    assert_eq!(w.class("DROP TABLE plain"), ErrorClass::InternalError);
+    assert_eq!(w.class("DROP SCHEMA s CASCADE"), ErrorClass::InternalError);
+    assert_eq!(w.ok("SELECT * FROM plain"), 2);
+    assert_eq!(w.ok("SELECT * FROM s.plain"), 1);
+
+    store.down.store(false, Ordering::SeqCst);
+    w.ok("DROP TABLE plain");
+    w.ok("DROP SCHEMA s CASCADE");
+    w.assert_absent("plain");
 }

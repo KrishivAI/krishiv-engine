@@ -85,6 +85,7 @@ impl FormatRegistry {
         let _ = r.register(Arc::new(crate::text_format::TextFormat));
         let _ = r.register(Arc::new(crate::xml_format::XmlFormat));
         let _ = r.register(Arc::new(crate::binary_file::BinaryFileFormat));
+        let _ = r.register(Arc::new(crate::image_source::ImageFormat));
         // Not a Spark source: a Krishiv extension, read-only, in preview.
         let _ = r.register(Arc::new(crate::mcap::McapFormat));
         let _ = r.register(Arc::new(crate::orc::OrcFormat));
@@ -208,6 +209,7 @@ mod tests {
                 "binaryFile",
                 "csv",
                 "excel",
+                "image",
                 "json",
                 "libsvm",
                 "mcap",

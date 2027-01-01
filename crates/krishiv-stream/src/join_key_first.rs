@@ -9,6 +9,9 @@
 //! A side that can expire also keeps an [`ExpiryIndex`] with one entry per key, at the expiry of the key's first
 //! row. A row expires once `time + offset <= watermark`.
 //!
+//! The rows and the index are two states of the operator, in its one handle: the task owns the handle, passes it to
+//! every call, and commits it once at the barrier.
+//!
 //! A row without an event time must not be stored here: a null time meets no time bound, so the caller drops the row
 //! or emits it with nulls. On a side without a time bound the time only orders the rows, and any value will do.
 //!
@@ -23,8 +26,7 @@ use krishiv_state::wide::encode::sort_i64;
 use krishiv_state::wide::{
     BarrierReport, Expired, ExpiryIndex, OverlaySpill, Row, RowValue, WideKeyLimits, WideKeyState,
 };
-use krishiv_state::{KeyGroup, StateHandle, StateSnapshot};
-use krishiv_types::stream::EpochId;
+use krishiv_state::{KeyGroup, StateHandle, StateSlot};
 
 fn internal(message: &str) -> KrishivError {
     InternalError {
@@ -36,22 +38,14 @@ fn internal(message: &str) -> KrishivError {
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
 /// How the rows of a side expire.
+#[derive(Debug, Clone)]
 pub struct KeyFirstExpiry {
-    /// The state of the expiry index; it must not be the handle of the rows.
-    pub handle: Box<dyn StateHandle>,
+    /// The slot of the expiry index; it must not be the slot of the rows.
+    pub slot: StateSlot,
     /// The key groups this task owns.
     pub groups: Range<u32>,
     /// A row expires once its event time plus this offset, in microseconds, is at or below the watermark.
     pub offset: i64,
-}
-
-impl std::fmt::Debug for KeyFirstExpiry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyFirstExpiry")
-            .field("groups", &self.groups)
-            .field("offset", &self.offset)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Rows that expired without a match, on a preserved side. One key can come back in several chunks.
@@ -63,17 +57,6 @@ pub struct Evicted {
     pub key: Bytes,
     /// The unmatched rows, in event time order.
     pub rows: Vec<Row>,
-}
-
-/// The snapshots of one epoch.
-#[derive(Debug)]
-pub struct KeyFirstSnapshot {
-    /// The rows.
-    pub rows: StateSnapshot,
-    /// The expiry index, for a side that expires.
-    pub expiry: Option<StateSnapshot>,
-    /// The wide and hot keys seen in the epoch.
-    pub report: BarrierReport,
 }
 
 /// An eviction that has started and not finished.
@@ -103,11 +86,11 @@ pub struct KeyFirstSide {
 }
 
 impl KeyFirstSide {
-    /// A side over its row state. `preserved` is true when the join emits this side's unmatched rows with nulls.
+    /// A side whose rows are in `slot`. `preserved` is true when the join emits this side's unmatched rows with nulls.
     /// Without an `expiry`, rows are kept for ever.
     #[must_use]
     pub fn new(
-        rows: Box<dyn StateHandle>,
+        slot: StateSlot,
         expiry: Option<KeyFirstExpiry>,
         preserved: bool,
         limits: WideKeyLimits,
@@ -115,47 +98,59 @@ impl KeyFirstSide {
     ) -> Self {
         Self {
             expiry: expiry.map(|e| Expiry {
-                index: ExpiryIndex::with_spill(e.handle, e.groups, spill.clone()),
+                index: ExpiryIndex::with_spill(e.slot, e.groups, spill.clone()),
                 offset: e.offset,
             }),
-            rows: WideKeyState::with_spill(rows, limits, spill),
+            rows: WideKeyState::with_spill(slot, limits, spill),
             preserved,
             eviction: None,
         }
     }
 
     /// Loads the headers of `keys`. Every key must be loaded, once per epoch, before another call names it.
-    pub async fn load(&mut self, keys: &[(KeyGroup, &[u8])]) -> Result<()> {
-        self.rows.load_headers(keys).await
+    pub async fn load(
+        &mut self,
+        handle: &dyn StateHandle,
+        keys: &[(KeyGroup, &[u8])],
+    ) -> Result<()> {
+        self.rows.load_headers(handle, keys).await
     }
 
     /// Stores a row with event time `time` in microseconds.
-    pub fn store(&mut self, group: KeyGroup, key: &[u8], time: i64, payload: Bytes) -> Result<()> {
+    pub fn store(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        time: i64,
+        payload: Bytes,
+    ) -> Result<()> {
         self.check_no_eviction()?;
         let before = self.first_expiry(group, key)?;
         let value = RowValue {
             expiry: self.expiry.as_ref().map(|e| time.saturating_add(e.offset)),
             ..RowValue::new(payload)
         };
-        self.rows.append(group, key, &sort_i64(time), value)?;
-        self.move_entry(group, key, before)
+        self.rows
+            .append(handle, group, key, &sort_i64(time), value)?;
+        self.move_entry(handle, group, key, before)
     }
 
     /// Reads the rows of a key with event times in `from..=to`, about `budget` bytes at a time. Pass the returned
     /// cursor to read on; the read is over when there is none. A chunk can be empty and still have a cursor.
     pub async fn probe(
         &self,
+        handle: &dyn StateHandle,
         group: KeyGroup,
         key: &[u8],
-        from: Option<i64>,
-        to: Option<i64>,
+        (from, to): (Option<i64>, Option<i64>),
         cursor: Option<Bytes>,
         budget: usize,
     ) -> Result<(Vec<Row>, Option<Bytes>)> {
         let from = from.map(sort_i64);
         let (mut rows, next) = self
             .rows
-            .rows(group, key, from.as_deref(), cursor, budget)
+            .rows(handle, group, key, from.as_deref(), cursor, budget)
             .await?;
         let past_end = to.is_some_and(|to| {
             let to = sort_i64(to);
@@ -165,19 +160,31 @@ impl KeyFirstSide {
     }
 
     /// Records that a stored row found a match, so that it is not emitted with nulls when it expires.
-    pub fn mark_matched(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
+    pub fn mark_matched(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        row: &Row,
+    ) -> Result<()> {
         if !self.preserved || row.value.matched {
             return Ok(());
         }
-        self.rows.set_matched(group, key, row)
+        self.rows.set_matched(handle, group, key, row)
     }
 
     /// Removes a stored row, for example one that a left semi join has emitted.
-    pub fn delete(&mut self, group: KeyGroup, key: &[u8], row: &Row) -> Result<()> {
+    pub fn delete(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        row: &Row,
+    ) -> Result<()> {
         self.check_no_eviction()?;
         let before = self.first_expiry(group, key)?;
-        self.rows.delete(group, key, row)?;
-        self.move_entry(group, key, before)
+        self.rows.delete(handle, group, key, row)?;
+        self.move_entry(handle, group, key, before)
     }
 
     /// Goes on removing the rows that expired at `watermark` and returns the next unmatched ones of a preserved
@@ -187,6 +194,7 @@ impl KeyFirstSide {
     /// `limit` is the number of keys taken from the index at a time, `budget` the bytes read at a time.
     pub async fn evict_step(
         &mut self,
+        handle: &mut dyn StateHandle,
         watermark: i64,
         limit: usize,
         budget: usize,
@@ -222,12 +230,15 @@ impl KeyFirstSide {
         };
         loop {
             let Some(Expired { group, rest, .. }) = eviction.keys.front() else {
-                let taken = expiry.index.take_expired(last, limit.max(1)).await?;
+                let taken = expiry
+                    .index
+                    .take_expired(handle, last, limit.max(1))
+                    .await?;
                 if taken.is_empty() {
                     return Ok(None);
                 }
                 let keys: Vec<_> = taken.iter().map(|e| (e.group, e.rest.as_ref())).collect();
-                self.rows.load_headers(&keys).await?;
+                self.rows.load_headers(handle, &keys).await?;
                 eviction.keys = taken.into();
                 continue;
             };
@@ -235,7 +246,10 @@ impl KeyFirstSide {
             let mut unmatched = Vec::new();
             if self.preserved {
                 let cursor = eviction.cursor.take();
-                let (mut rows, next) = self.rows.rows(group, &key, None, cursor, budget).await?;
+                let (mut rows, next) = self
+                    .rows
+                    .rows(handle, group, &key, None, cursor, budget)
+                    .await?;
                 let past_end = truncate_from(&mut rows, |row| {
                     row.full_sort() >= eviction.bound.as_slice()
                 });
@@ -244,14 +258,16 @@ impl KeyFirstSide {
                 eviction.cursor = if past_end { None } else { next };
             }
             if eviction.cursor.is_none() {
-                self.rows.evict_below(group, &key, &eviction.bound).await?;
+                self.rows
+                    .evict_below(handle, group, &key, &eviction.bound)
+                    .await?;
                 let header = self.rows.header(group, &key)?;
                 if header.rows > 0 {
                     let next = header
                         .expiry
                         .filter(|next| *next > last)
                         .ok_or_else(|| internal("an expired stream join row was not evicted"))?;
-                    expiry.index.put(group, next, &key);
+                    expiry.index.put(handle, group, next, &key);
                 }
                 eviction.keys.pop_front();
             }
@@ -273,28 +289,29 @@ impl KeyFirstSide {
         self.rows.memory_bytes() + index
     }
 
-    /// Moves buffered writes out of memory when there are enough of them. Call it between batches.
-    pub async fn flush(&mut self) -> Result<()> {
-        self.rows.flush().await?;
+    /// With an [`OverlaySpill`], moves the epoch's writes to disk: call it, and flush the handle, when the task is
+    /// over its budget.
+    pub async fn spill(&mut self) -> Result<()> {
+        self.rows.spill().await?;
         match &mut self.expiry {
-            Some(e) => e.index.flush().await,
+            Some(e) => e.index.spill().await,
             None => Ok(()),
         }
     }
 
-    /// Commits the epoch's writes. Keys must be loaded again afterwards.
-    pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<KeyFirstSnapshot> {
+    /// Writes what the epoch still holds to `handle`, which the task then commits; [`Self::committed`] comes after
+    /// that. Keys must be loaded again afterwards. The report has the wide and hot keys seen in the epoch.
+    pub async fn barrier(&mut self, handle: &mut dyn StateHandle) -> Result<BarrierReport> {
         self.check_no_eviction()?;
-        let (rows, report) = self.rows.commit_epoch(epoch).await?;
-        let expiry = match &mut self.expiry {
-            Some(e) => Some(e.index.commit_epoch(epoch).await?),
-            None => None,
-        };
-        Ok(KeyFirstSnapshot {
-            rows,
-            expiry,
-            report,
-        })
+        self.rows.barrier(handle).await
+    }
+
+    /// Forgets the epoch's writes once the handle has committed them.
+    pub fn committed(&mut self) {
+        self.rows.committed();
+        if let Some(e) = &mut self.expiry {
+            e.index.committed();
+        }
     }
 
     /// Between two eviction steps some keys have no index entry, so nothing may change or be committed.
@@ -312,16 +329,22 @@ impl KeyFirstSide {
     }
 
     /// Moves the index entry of a key from `before` to the key's expiry now.
-    fn move_entry(&mut self, group: KeyGroup, key: &[u8], before: Option<i64>) -> Result<()> {
+    fn move_entry(
+        &mut self,
+        handle: &mut dyn StateHandle,
+        group: KeyGroup,
+        key: &[u8],
+        before: Option<i64>,
+    ) -> Result<()> {
         let after = self.first_expiry(group, key)?;
         if let Some(e) = &mut self.expiry
             && before != after
         {
             if let Some(before) = before {
-                e.index.delete(group, before, key);
+                e.index.delete(handle, group, before, key);
             }
             if let Some(after) = after {
-                e.index.put(group, after, key);
+                e.index.put(handle, group, after, key);
             }
         }
         Ok(())

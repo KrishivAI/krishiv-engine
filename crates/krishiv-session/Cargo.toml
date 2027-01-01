@@ -104,7 +104,7 @@ bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 arrow-select.workspace = true
-futures = { workspace = true, features = ["alloc", "executor"] }
+futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
@@ -115,6 +115,8 @@ wat.workspace = true
 # Cloud object stores (S3, GCS, Azure) via `krishiv-io/cloud`. Opt-in so the
 # default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-exec/cloud", "krishiv-io/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080).
+hdfs = ["cloud", "krishiv-io/hdfs"]
 # ICU collations (ADR 0043): UNICODE, en, sv, ... with _CI/_AI.
 collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", "krishiv-kernels/collations-icu"]
 # Server TLS for the listeners (`auth::ServerTls`: rustls on aws-lc-rs, reloadable certificate,
@@ -198,6 +200,10 @@ required-features = ["telemetry-logs"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "push_ingest"
+required-features = ["delta"]
 
 [[test]]
 name = "wasm_functions"

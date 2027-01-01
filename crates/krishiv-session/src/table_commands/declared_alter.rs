@@ -87,6 +87,18 @@ impl Session {
             krishiv_sql::StatementClass::Ddl,
         )
         .await?;
+        // Spark finds no table under the name of a view the catalog stores.
+        let found = self.declared_view_catalogs().catalog(catalog);
+        if let Some(views) = found.as_ref().and_then(|c| c.as_sql_views()) {
+            let form = krishiv_plan::analyzer::NameForm {
+                case_sensitive: statement.case_sensitive,
+                qualified: true,
+                temporary_only: false,
+            };
+            if views.load_view(&id, form).await?.is_some() {
+                return Err(not_found());
+            }
+        }
         let mut inputs = self.procedure_inputs();
         if view.confines() {
             inputs = crate::catalog::confined_inputs(

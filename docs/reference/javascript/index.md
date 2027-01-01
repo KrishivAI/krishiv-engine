@@ -320,6 +320,7 @@ readonly udf: UdfRegistration
 readonly pipelines: Pipelines
 read: Reader
 sql(text: string): DataFrame
+memoryUsage(): Promise<MemoryUsage | undefined>
 close(): Promise<void>
 static builder(): SessionBuilder
 ```
@@ -327,6 +328,7 @@ static builder(): SessionBuilder
 - `udf`: Registers JavaScript and TypeScript functions.
 - `pipelines`: Declarative pipelines: define, run and follow them.
 - `read`: A new reader, so the options of one read do not reach the next.
+- `memoryUsage`: The engine's own memory count, to read next to `process.memoryUsage()`: the engine allocates outside the V8 heap, so `heapUsed` does not include it. `undefined` in a remote session.
 
 ### `SessionBuilder`
 
@@ -4579,8 +4581,11 @@ zipWith(left: ColumnOrName, right: ColumnOrName, f: (l: Column, r: Column) => Co
 execute(sql: string, opts?: { signal?: AbortSignal }): Promise<ResultStream>
 setConf(key: string, value: string): Promise<void>
 getConf(key: string): Promise<string | undefined>
+memoryUsage(): Promise<MemoryUsage>
 close(): Promise<void>
 ```
+
+- `memoryUsage`: Only an engine in this process has a number to give; a remote backend leaves this out.
 
 ### `MemberPlan`
 
@@ -4595,6 +4600,10 @@ refreshReasons: string[]
 lints: string[]
 schema: unknown
 downstream: boolean
+userCode: boolean
+autoCdc: boolean
+checkActions: string[]
+connections: string[]
 ```
 
 - `change`: How the dataset differs from the deployed version.
@@ -4603,6 +4612,10 @@ downstream: boolean
 - `refreshReasons`: Why the next refresh is expected to recompute the dataset, if it is.
 - `schema`: The schema as Spark's schema JSON, `null` for a removed dataset.
 - `downstream`: Whether it is refreshed only because it reads a selected dataset.
+- `userCode`: Whether it runs a function or a data source a user wrote, directly or in a view it reads.
+- `autoCdc`: Whether an AUTO CDC flow writes it.
+- `checkActions`: The actions of the checks its table properties declare. The checks are not evaluated yet.
+- `connections`: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
 
 ### `MemberRun`
 
@@ -4612,9 +4625,26 @@ What a run did to one dataset.
 member: string
 status: string
 refreshId: string | null
+refreshKind: string | null
+refreshReasons: string[]
 errorClass: string | null
 downstream: boolean
 ```
+
+- `refreshKind`: What the refresh was: `initial`, `incremental` or `full`; `null` when the record does not say.
+- `refreshReasons`: Why, when it was not the first or an ordinary refresh, such as `full_refresh_requested`.
+
+### `MemoryUsage`
+
+The bytes the embedded engine's memory pool holds: what `krishiv.memory.limit` is checked against.
+
+```ts
+reservedBytes: number
+peakReservedBytes: number
+```
+
+- `reservedBytes`: Held now, by the queries still running or open.
+- `peakReservedBytes`: The highest `reservedBytes` has been since the session opened.
 
 ### `ObjectOptions`
 

@@ -8,19 +8,27 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use krishiv_types::stream::{EpochId, QueryId};
 
-use super::super::{SlateDbOptions, StateStore};
+use super::super::{
+    MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION, SlateDbOptions, StateStore,
+};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::encode_key;
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{StateSlot, encode_key};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 
 const DEPTHS: [VerifyDepth; 2] = [VerifyDepth::Structure, VerifyDepth::Full];
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
@@ -115,13 +123,13 @@ struct Fixture {
     backend: SlateDbBackend,
     snapshot: StateSnapshot,
     /// Kept open: closing the writer is not part of these tests.
-    _writer: Box<dyn StateHandle>,
+    writer: Box<dyn StateHandle>,
 }
 
 async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
     for g in 0..16 {
         let group = KeyGroup::new(g).unwrap_or_else(|| unreachable!());
-        let key = encode_key(group, format!("k{epoch}").as_bytes());
+        let key = encode_key(group, S, format!("k{epoch}").as_bytes());
         h.put(key, Bytes::from(vec![b'v'; 600]));
     }
     h.commit_epoch(EpochId(epoch))
@@ -138,7 +146,7 @@ async fn fixture() -> Fixture {
         &SlateDbOptions::default(),
     );
     let mut writer = backend
-        .open(&ns(), 1, 0..16, &[])
+        .open(&ns(), 1, 0..16, &slots(), None)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let snapshot = commit(&mut *writer, 1).await;
@@ -146,7 +154,7 @@ async fn fixture() -> Fixture {
         store,
         backend,
         snapshot,
-        _writer: writer,
+        writer,
     }
 }
 
@@ -245,6 +253,32 @@ async fn a_missing_file_is_named() {
     }
 }
 
+/// Lost state may be rebuilt, damaged state may not, so a file that is gone must not hide a damaged one.
+#[tokio::test(flavor = "multi_thread")]
+async fn damage_is_reported_before_a_missing_file() {
+    let mut f = fixture().await;
+    f.snapshot = commit(&mut *f.writer, 2).await;
+    let paths: Vec<_> = f.files().await.into_iter().map(|s| s.path).collect();
+    assert!(paths.len() > 1, "{paths:?}");
+    for (gone, cut) in [(0, paths.len() - 1), (paths.len() - 1, 0)] {
+        let (gone, cut) = (&paths[gone], &paths[cut]);
+        let (lost, whole) = (f.bytes(gone).await, f.bytes(cut).await);
+        f.remove(gone).await;
+        f.overwrite(cut, whole[..whole.len() / 2].to_vec()).await;
+        for depth in DEPTHS {
+            assert_damaged(f.verify(depth).await, cut.as_ref());
+        }
+        f.overwrite(cut, whole).await;
+        for depth in DEPTHS {
+            match f.verify(depth).await {
+                Err(VerifyError::Missing { file }) => assert_eq!(file, gone.to_string()),
+                other => panic!("{depth:?}: {other:?}"),
+            }
+        }
+        f.overwrite(gone, lost).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_file_is_damage_at_both_depths() {
     let f = fixture().await;
@@ -286,7 +320,13 @@ async fn the_files_of_the_instance_a_clone_came_from_are_checked() {
     let parent = f.files().await[0].path.clone();
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, std::slice::from_ref(&f.snapshot))
+        .open(
+            &ns(),
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&f.snapshot)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;
@@ -356,16 +396,18 @@ async fn a_snapshot_with_wrong_bytes_is_damage() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_foreign_or_newer_snapshot_never_falls_back() {
+async fn a_snapshot_of_a_foreign_backend_or_version_never_falls_back() {
     let mut f = fixture().await;
     let intact = f.snapshot.clone();
     for (backend, version) in [
         ("memory", SLATEDB_FORMAT_VERSION),
         (SLATEDB_BACKEND, SLATEDB_FORMAT_VERSION + 1),
+        (SLATEDB_BACKEND, MIN_SLATEDB_FORMAT_VERSION - 1),
     ] {
         f.snapshot = StateSnapshot::new(
             ns(),
             intact.groups.clone(),
+            intact.epoch,
             backend,
             version,
             &intact.handle,
@@ -387,7 +429,13 @@ async fn each_file_of_a_snapshot_can_be_read_alone() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     let mut clone = f
         .backend
-        .open(&ns(), 2, 0..16, std::slice::from_ref(&f.snapshot))
+        .open(
+            &ns(),
+            2,
+            0..16,
+            &slots(),
+            Restore::for_tests(std::slice::from_ref(&f.snapshot)),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     f.snapshot = commit(&mut *clone, 2).await;

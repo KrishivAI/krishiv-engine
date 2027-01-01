@@ -379,6 +379,9 @@ async fn run_generation(
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
             operators: stored_operators(assignment)?,
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             plan_features: run.plan_features.clone(),
         },
         start,
@@ -458,6 +461,7 @@ pub(crate) fn stored_operators(
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: operator.descriptor.clone(),
+                places: operator.layout.states.clone(),
                 ttl: None,
             },
         );

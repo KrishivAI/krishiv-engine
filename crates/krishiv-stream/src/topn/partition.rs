@@ -3,16 +3,15 @@
 //! One partition of a streaming top-N: the state entry of a row, the rank that decides which rows are kept, and the
 //! place a scan of the state has reached.
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{BufMut, Bytes};
 use krishiv_exec::Result;
 use krishiv_exec::window::RankLike;
 
 use super::corrupt;
+use crate::state_layout::StatePlace;
 
-/// The entry has no expiry stamp (the first byte of every stateful operator's value).
-const NO_TTL: u8 = 0x00;
-/// Bytes of an entry.
-const ENTRY_LEN: usize = 25;
+/// Bytes of an entry after the flag and the schema id.
+const ENTRY_LEN: usize = 24;
 /// The byte after the partition's prefix: the partition's header, or one of its rows. It also keeps the header's key
 /// from being a prefix of the rows' keys.
 pub(super) const TAG_HEADER: u8 = 0x00;
@@ -33,9 +32,8 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn encode(&self) -> Bytes {
-        let mut out = BytesMut::with_capacity(ENTRY_LEN);
-        out.put_u8(NO_TTL);
+    pub(super) fn encode(&self, place: StatePlace) -> Bytes {
+        let mut out = place.start_value(ENTRY_LEN);
         out.put_u32(self.partition);
         out.put_u32(self.order);
         out.put_i64(self.copies);
@@ -43,10 +41,10 @@ impl Entry {
         out.freeze()
     }
 
-    pub(super) fn decode(value: &[u8]) -> Result<Self> {
-        let parts = value.split_first().filter(|(ttl, _)| **ttl == NO_TTL);
-        let read = parts.and_then(|(_, rest)| {
-            let (partition, rest) = rest.split_first_chunk::<4>()?;
+    pub(super) fn decode(place: StatePlace, value: &[u8]) -> Result<Self> {
+        let value = place.read_value(value)?;
+        let read = (|| {
+            let (partition, rest) = value.split_first_chunk::<4>()?;
             let (order, rest) = rest.split_first_chunk::<4>()?;
             let (copies, rest) = rest.split_first_chunk::<8>()?;
             let (sent, rest) = rest.split_first_chunk::<8>()?;
@@ -56,7 +54,7 @@ impl Entry {
                 copies: i64::from_be_bytes(*copies),
                 sent: i64::from_be_bytes(*sent),
             })
-        });
+        })();
         read.ok_or_else(|| corrupt("an entry of a stream top-N is unreadable"))
     }
 

@@ -13,6 +13,7 @@ use krishiv_plan::{
 use krishiv_types::DataType;
 
 use super::support::{ctx, resolve};
+use crate::ivm_classify::class_of;
 
 fn udf(eval_type: PythonEvalType) -> PythonUdfRef {
     PythonUdfRef {
@@ -195,4 +196,20 @@ fn a_cte_over_a_nondeterministic_python_map_is_shared_not_inlined() {
     assert_eq!(cte_refs(&shared), 2, "{shared}");
     let inlined = twice_referenced_map(true);
     assert_eq!(cte_refs(&inlined), 0, "{inlined}");
+}
+
+/// A materialized view over any of the relation nodes refreshes in full, a deterministic grouped map too: no
+/// operator calls its function again for the touched groups only.
+#[test]
+fn a_view_over_a_python_relation_refreshes_in_full() {
+    let base = resolve("SELECT * FROM nation", &ctx());
+    let cols = base.root().resolved_output().unwrap();
+    for node in relations(base.root(), &cols) {
+        let plan = Plan::try_new(node).unwrap();
+        assert_eq!(
+            class_of(&plan, "a Python relation"),
+            "full: non_incremental_operator(python_udtf)",
+            "{plan}"
+        );
+    }
 }

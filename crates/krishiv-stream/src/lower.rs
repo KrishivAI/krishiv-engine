@@ -19,20 +19,17 @@ use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, StreamAggregatePlan, StreamSourcePlan, WorkerContext,
     stream_aggregate_rules, stream_operators, stream_operators_over,
 };
-use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
-use crate::aggregate::{
-    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, aggregate_state_name,
-};
+use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::definition::Definition;
@@ -43,6 +40,7 @@ use crate::recovery::StateAssignment;
 use crate::released::ReleasedThrough;
 use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
 
 /// The source a plan's leaf reads.
@@ -61,8 +59,10 @@ pub struct StageState {
     pub operator: StateOperatorId,
     /// Where its state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots it goes on from; empty when it starts without state.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states.
+    pub layout: OperatorLayout,
+    /// The checkpoint it goes on from; `None` for a new query.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// Makes a stage's operator, which opens its own state from what it is given.
@@ -296,7 +296,7 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = aggregate_state_name(&NormKeyEncoder::new(&key_types)?);
+    let state_name = StreamAggregate::state_name(&key_types)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
@@ -310,6 +310,7 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 output,
                 backend: state.backend,
+                layout: state.layout,
                 restore: state.restore,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
@@ -435,6 +436,7 @@ impl LoweredQuery {
                     Stage::Stateful((stage.build)(StageState {
                         operator: given.id,
                         backend: Arc::clone(backend),
+                        layout: given.layout.clone(),
                         restore: given.restore.clone(),
                     })?)
                 }

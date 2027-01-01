@@ -614,3 +614,33 @@ fn a_write_trims_its_row_tag_as_a_read_does() {
         1
     );
 }
+
+#[test]
+fn case_sensitivity_is_the_sessions_as_in_spark() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.xml");
+    std::fs::write(&file, "<ROWS><ROW><a>1</a></ROW><ROW><A>x</A></ROW></ROWS>").unwrap();
+    // Spark 4.2.0: the session setting decides; a read option of that name is ignored.
+    for (session, option, expected) in [
+        ("false", "true", &["a"][..]),
+        ("true", "false", &["A", "a"][..]),
+    ] {
+        let s = Session::new().unwrap();
+        block_on(s.sql(&format!("SET spark.sql.caseSensitive={session}"))).unwrap();
+        let r = s
+            .read()
+            .format("xml")
+            .option("rowTag", "ROW")
+            .option("spark.sql.caseSensitive", option);
+        let schema = block_on(r.load([file.to_str().unwrap()]).schema()).unwrap();
+        let names: Vec<_> = schema.fields().iter().map(|f| f.name().clone()).collect();
+        assert_eq!(names, expected, "caseSensitive={session}");
+        let ddl = strings(&s, "SELECT schema_of_xml('<r><a>1</a><A>x</A></r>')");
+        let merged = if session == "true" {
+            "STRUCT<A: STRING, a: BIGINT>"
+        } else {
+            "STRUCT<a: ARRAY<STRING>>"
+        };
+        assert_eq!(ddl, [merged]);
+    }
+}

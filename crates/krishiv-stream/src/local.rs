@@ -107,6 +107,8 @@ pub struct ManifestFacts {
     pub next_operator_id: u32,
     /// The operators that keep state, by id.
     pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The next state slot of the checkpoint.
+    pub next_state_slot: u32,
     /// The plan features a reader needs.
     pub plan_features: BTreeSet<String>,
 }
@@ -288,7 +290,9 @@ impl LocalQuery {
 }
 
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
-/// `Closed`, after the task and its sink writer are dropped.
+/// `Closed`, after the task and its sink writer are dropped. `TaskLost` goes out before the drop, which
+/// closes the task's side of its exchanges: a peer then fails because this task is gone, and the
+/// coordinator, which keeps the first failure, must have the cause by then.
 fn run_task(
     mut task: StreamTask<TaskInput, BarrierStep, TaskOutput>,
     query: Arc<QueryContext>,
@@ -297,7 +301,6 @@ fn run_task(
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        drop(task);
         let error = match ended {
             Ok(Ok(_times)) => None,
             Ok(Err(error)) => Some(error),
@@ -315,6 +318,7 @@ fn run_task(
                 error,
             });
         }
+        drop(task);
         let _ = events.unbounded_send(CoordinatorEvent::Closed {
             task: id,
             generation,
@@ -868,8 +872,8 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
-        let committed = self.batch_scoped().then_some(&self.sink_id);
         let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
             check_ack(ack, committed)?;
             for snapshot in &ack.state {
@@ -928,6 +932,7 @@ impl CheckpointWriter for LocalWriter {
             )]),
             operators: self.facts.operators.clone(),
             next_operator_id: self.facts.next_operator_id,
+            next_state_slot: self.facts.next_state_slot,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
             source_identities: closed.identities,

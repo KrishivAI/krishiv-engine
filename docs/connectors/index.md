@@ -26,10 +26,14 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | JDBC (PostgreSQL, MySQL, SQL Server) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | PostgreSQL upsert sink | no | written, not selectable yet | streaming | no | no | no | [PostgreSQL streaming sink](postgresql-streaming-sink.md) |
 | Kafka | no (from 0.4, `readStream` from Rust, preview) | no | from 0.4: micro-batch source | no | no | no | [Kafka](kafka.md) |
+| Apache Fluss | not yet | not yet | n/a | no | no | no | [Fluss](fluss.md) |
 | Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
 | Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
 | NATS JetStream | not yet | not yet | n/a | no | no | no | [NATS JetStream](nats.md) |
 | Redis Streams | not yet | not yet | n/a | no | no | no | [Redis Streams](redis-streams.md) |
+| MQTT | not yet | not yet | n/a | no | no | no | [MQTT](mqtt.md) |
+| Google Cloud Pub/Sub | not yet | not yet | n/a | no | no | no | [Pub/Sub](pubsub.md) |
+| RabbitMQ | not yet | not yet | n/a | no | no | no | [RabbitMQ](rabbitmq.md) |
 | Change data capture | no | no | n/a | no | no | no | [CDC](cdc.md) |
 
 ## Not available in 0.3
@@ -38,10 +42,14 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
 - **Kafka and CDC.** No artifact has them. From 0.4 a Rust program can read Kafka as a stream (source builds); the CDC
   crate has a PostgreSQL source that `readStream` does not reach yet. See [Kafka](kafka.md) and [CDC](cdc.md).
+- **Apache Fluss.** The connector's code exists, but no session can use it yet; see [Fluss](fluss.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
 - **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).
 - **NATS JetStream.** The connector's code exists, but no session can use it yet; see [NATS JetStream](nats.md).
 - **Redis Streams.** The connector's code exists, but no session can use it yet; see [Redis Streams](redis-streams.md).
+- **MQTT.** The connector's code exists, but no session can use it yet; see [MQTT](mqtt.md).
+- **Google Cloud Pub/Sub.** The connector's code exists, but no session can use it yet; see [Pub/Sub](pubsub.md).
+- **RabbitMQ.** The connector's code exists, but no session can use it yet; see [RabbitMQ](rabbitmq.md).
 - **Streaming** sources and sinks of any kind, including Python streaming data sources.
 - **Iceberg writes**, **Hive metastore**, **Unity Catalog**, **AWS Glue**: see their pages.
 

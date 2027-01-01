@@ -572,6 +572,112 @@ async fn analyze_refusals() {
     );
 }
 
+/// Review of #1782: a caller of the public `analyze_plan` may give its options an operation id. The id names
+/// the request's own statement once, also where the request translates a relation or compares two plans.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_takes_its_operation_id_once() {
+    let run = start().await;
+    let entry = run.entry();
+    let requests = [
+        Analyze::Schema(Box::new(areq::Schema {
+            plan: Some(range(3)),
+        })),
+        Analyze::SameSemantics(Box::new(areq::SameSemantics {
+            target_plan: Some(range(3)),
+            other_plan: Some(range(3)),
+        })),
+        Analyze::GetStorageLevel(Box::new(areq::GetStorageLevel {
+            relation: Some(sql_relation("SELECT 1 AS a")),
+        })),
+    ];
+    for (i, analyze) in requests.into_iter().enumerate() {
+        let request = pb::AnalyzePlanRequest {
+            session_id: SESSION.to_owned(),
+            analyze: Some(analyze),
+            ..Default::default()
+        };
+        let options = krishiv_session::QueryOptions::new()
+            .operation_id(format!("00112233-4455-6677-8899-aabbccdd000{i}"));
+        let limits = krishiv_connect_server::ExecuteLimits::default();
+        krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+            .await
+            .unwrap_or_else(|e| panic!("request {i}: {e}"));
+        let again =
+            krishiv_connect_server::analyze::analyze_plan(&entry, &request, &limits, &options)
+                .await
+                .expect_err("the id was used");
+        assert_eq!(
+            again.error_class().name(),
+            "INVALID_HANDLE.OPERATION_ABANDONED",
+            "request {i}"
+        );
+    }
+}
+
+/// Review of #1782: translating a catalog relation performs its operation, so an operation id that is
+/// malformed or used is refused before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analyze_plan_refuses_an_operation_id_before_a_catalog_operation_runs() {
+    let run = start().await;
+    let entry = run.entry();
+    let view = "CREATE TEMPORARY VIEW kept AS SELECT 1 AS a";
+    entry.session().sql(view).await.expect("the view");
+    let limits = krishiv_connect_server::ExecuteLimits::default();
+    let request = |analyze| pb::AnalyzePlanRequest {
+        session_id: SESSION.to_owned(),
+        analyze: Some(analyze),
+        ..Default::default()
+    };
+    let used = "00112233-4455-6677-8899-aabbccdd0010";
+    let first = request(Analyze::Schema(Box::new(areq::Schema {
+        plan: Some(range(3)),
+    })));
+    let options = krishiv_session::QueryOptions::new().operation_id(used);
+    krishiv_connect_server::analyze::analyze_plan(&entry, &first, &limits, &options)
+        .await
+        .expect("a fresh id");
+
+    let drop_view = pb::Relation {
+        rel_type: Some(RelType::Catalog(pb::Catalog {
+            cat_type: Some(pb::catalog::CatType::DropTempView(pb::DropTempView {
+                view_name: "kept".to_owned(),
+            })),
+        })),
+        ..Default::default()
+    };
+    let drop_view = request(Analyze::GetStorageLevel(Box::new(areq::GetStorageLevel {
+        relation: Some(drop_view),
+    })));
+    for (id, class) in [
+        ("not-an-id", "INVALID_HANDLE.FORMAT"),
+        (used, "INVALID_HANDLE.OPERATION_ABANDONED"),
+    ] {
+        let options = krishiv_session::QueryOptions::new().operation_id(id);
+        let refused =
+            krishiv_connect_server::analyze::analyze_plan(&entry, &drop_view, &limits, &options)
+                .await
+                .expect_err(id);
+        assert_eq!(refused.error_class().name(), class);
+        let read = entry.session().sql("SELECT a FROM kept").await;
+        assert!(read.is_ok(), "the view was dropped under {id}");
+    }
+    let fresh = "00112233-4455-6677-8899-aabbccdd0011";
+    let options = krishiv_session::QueryOptions::new().operation_id(fresh);
+    krishiv_connect_server::analyze::analyze_plan(&entry, &drop_view, &limits, &options)
+        .await
+        .expect("a fresh id");
+    let read = entry.session().sql("SELECT a FROM kept").await;
+    assert!(read.is_err(), "the operation runs under a fresh id");
+}
+
+fn sql_relation(query: &str) -> pb::Relation {
+    let relation = match sql(query).op_type {
+        Some(PlanOp::Root(relation)) => Some(*relation),
+        _ => None,
+    };
+    relation.expect("a plan of one relation")
+}
+
 // ----------------------------------------------------------------- Config
 
 async fn config(run: &Running, op: OpType) -> Result<pb::ConfigResponse, tonic::Status> {

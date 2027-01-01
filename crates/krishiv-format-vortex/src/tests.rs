@@ -13,7 +13,7 @@ use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use vortex_edition::EditionSessionExt;
-use vortex_edition::declarations::core::CORE_2026_08_3;
+use vortex_edition::declarations::core::CORE_2026_08_2;
 use vortex_file::WriteOptionsSessionExt;
 use vortex_io::runtime::BlockingRuntime;
 use vortex_io::runtime::current::CurrentThreadRuntime;
@@ -88,13 +88,16 @@ pub(crate) fn vortex_file(batch: &RecordBatch) -> Vec<u8> {
         .with::<LayoutSession>()
         .with::<RuntimeSession>()
         .with_handle(rt.handle());
-    vortex_temporal::initialize(&session);
     vortex_file::register_default_encodings(&session);
     for declaration in vortex_edition::EDITION_DECLARATIONS {
         session.register_edition(declaration).unwrap();
     }
-    session.enable_edition(CORE_2026_08_3).unwrap();
-    let array = vortex_arrow::convert::from_arrow_batch(batch, false).unwrap();
+    session.enable_edition(CORE_2026_08_2).unwrap();
+    let array = vortex_arrow::convert::from_arrow_batch(
+        &krishiv_arrow_bridge::record_batch_60_to_59(batch).unwrap(),
+        false,
+    )
+    .unwrap();
     let mut out = Vec::new();
     session
         .write_options()
