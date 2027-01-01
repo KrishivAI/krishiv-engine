@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Spark with the packages of `krishiv-io-bench`'s file and object-storage cases: Avro, protobuf, Vortex and S3A.
+# Fetched from Maven Central at start. The Vortex `all` jar: `--packages` resolves the thin one, which does not load.
+#   docker compose -f docker-compose.yml -f docker-compose.io-files.yml up -d spark minio
+services:
+  spark:
+    command:
+      - /opt/spark/sbin/start-connect-server.sh
+      - --wait
+      - --master
+      - local[*]
+      - --driver-memory
+      - ${SPARK_DRIVER_MEMORY:-8g}
+      - --packages
+      - org.apache.spark:spark-avro_2.13:4.2.0,org.apache.spark:spark-protobuf_2.13:4.2.0,org.apache.hadoop:hadoop-aws:3.5.0
+      - --jars
+      - https://repo1.maven.org/maven2/dev/vortex/vortex-spark-4.0_2.13/0.97.0/vortex-spark-4.0_2.13-0.97.0-all.jar
+      - --conf
+      - spark.jars.ivy=/tmp/ivy
+      - --conf
+      - spark.hadoop.fs.s3a.endpoint=http://minio:9000
+      - --conf
+      - spark.hadoop.fs.s3a.path.style.access=true
+      - --conf
+      - spark.hadoop.fs.s3a.connection.ssl.enabled=false
+      - --conf
+      - spark.hadoop.fs.s3a.access.key=krishiv
+      - --conf
+      - spark.hadoop.fs.s3a.secret.key=krishiv-bench-secret
+      - --conf
+      - spark.sql.shuffle.partitions=24
+      - --conf
+      - spark.local.dir=/tmp/spark
+      - --conf
+      - spark.connect.grpc.binding.port=15002
+      - --conf
+      - spark.connect.grpc.maxInboundMessageSize=268435456
