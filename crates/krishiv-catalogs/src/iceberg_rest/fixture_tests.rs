@@ -97,7 +97,7 @@ fn fixture_lists_and_loads_what_the_java_server_wrote() {
         "{t:?}"
     );
     assert!(t.metadata.get("schemas").is_some());
-    assert!(t.restrictions.is_none());
+    assert!(!t.restricted);
 
     assert!(client.load_table(&ns, "absent").unwrap().is_none());
     assert!(

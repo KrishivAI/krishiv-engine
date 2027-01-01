@@ -63,7 +63,16 @@ impl AccessPolicy for Recording {
 }
 
 fn analyze(policy: &Arc<Recording>, plan: LogicalPlan) {
-    let catalog = MemoryCatalog::new("spark_catalog")
+    analyze_under(policy, plan, None);
+}
+
+/// [`analyze`] with the catalog's `restriction` on `t`.
+fn analyze_under(
+    policy: &Arc<Recording>,
+    plan: LogicalPlan,
+    restriction: Option<crate::analyzer::ReadRestriction>,
+) {
+    let mut catalog = MemoryCatalog::new("spark_catalog")
         .with_table(
             &["default"],
             "t",
@@ -79,6 +88,9 @@ fn analyze(policy: &Arc<Recording>, plan: LogicalPlan) {
             vec![TableColumn::new("a".to_owned(), DataType::Integer, true)],
             None,
         );
+    if let Some(r) = restriction {
+        catalog = catalog.with_restriction(&["default"], "t", r);
+    }
     let mut ctx = context(catalog, ResolutionConf::default());
     ctx.policy = Arc::clone(policy) as Arc<dyn AccessPolicy>;
     let plan = Plan::try_new(plan).unwrap();
@@ -201,4 +213,43 @@ fn the_default_prefetch_does_nothing_and_every_policy_decides_everything() {
     block_on(crate::analyzer::AllowAll.prefetch(&principal, &items));
     assert!(crate::analyzer::AllowAll.decides(&table("t")));
     assert!(crate::analyzer::DenyAll.decides(&Securable::System("cluster".to_owned())));
+}
+
+/// What the column pass asks is what the query reads: not the columns a catalog's filter looks at,
+/// and always the column a mask stands for.
+#[test]
+fn a_restriction_neither_adds_nor_hides_a_column_to_ask() {
+    use crate::analyzer::{ColumnMask, PredicateOp, ReadRestriction, RowPredicate};
+    let asked = |plan: LogicalPlan| {
+        let policy = Arc::new(Recording {
+            column_level: true,
+            ..Recording::default()
+        });
+        let restriction = ReadRestriction {
+            row_filter: Some(RowPredicate::Compare {
+                op: PredicateOp::Gt,
+                column: "a".to_owned(),
+                value: crate::Literal::Integer(1),
+            }),
+            masks: [("b".to_owned(), ColumnMask::Null)].into(),
+        };
+        analyze_under(&policy, plan, Some(restriction));
+        let log = policy.log.lock().unwrap().clone();
+        log.into_iter()
+            .filter(|l| l.starts_with("check") && l.ends_with("Select"))
+            .collect::<Vec<_>>()
+    };
+    let t = || LogicalPlan::table(["default", "t"]);
+    let table = "check table `spark_catalog`.`default`.`t` Select";
+    let a = "check column `a` of table `spark_catalog`.`default`.`t` Select";
+    let b = "check column `b` of table `spark_catalog`.`default`.`t` Select";
+
+    let rows = t().aggregate(
+        vec![],
+        vec![super::dsl::f("count", vec![super::dsl::star()])],
+    );
+    assert_eq!(asked(rows), [table], "the filter's column is no read");
+    assert_eq!(asked(t().project(vec![c("b")])), [b], "a masked column");
+    assert_eq!(asked(t().project(vec![c("a")])), [a]);
+    assert_eq!(asked(t()), [a, b]);
 }

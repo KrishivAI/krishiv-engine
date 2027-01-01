@@ -89,6 +89,13 @@ fn protocol(what: &str) -> UnityError {
 }
 
 impl UnityClient {
+    /// Which of `caller`'s tokens this catalog answers: a part of every key under which an answer is
+    /// kept for a user.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn answers_for(&self, caller: &RestCaller) -> Option<[u8; 16]> {
+        self.tokens.answers_for(caller)
+    }
+
     /// A client named `name` (the Krishiv catalog's name, which errors carry) for `config`. Starts the HTTP thread;
     /// nothing connects until the first call.
     ///

@@ -711,12 +711,12 @@ fn read_restrictions_reach_only_the_caller_that_applies_them() {
     assert!(!e.to_string().contains("mask-alphanum"), "{e}");
     #[cfg(feature = "session")]
     {
-        let t = client
+        let (t, restrictions) = client
             .load_restricted_table_as(&super::RestCaller::server(), &ns(&["db"]), "t", None)
             .unwrap()
             .unwrap();
-        assert!(t.restrictions.is_some());
-        assert!(!format!("{t:?}").contains("mask-alphanum"));
+        assert!(t.restricted && restrictions.is_some());
+        assert!(!format!("{t:?} {restrictions:?}").contains("mask-alphanum"));
     }
 }
 

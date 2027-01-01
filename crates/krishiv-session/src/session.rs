@@ -1217,6 +1217,7 @@ impl Session {
             ),
             self.write_open,
         );
+        let credential = declared.credential();
         let catalog = Arc::new(QueryCatalog::new(
             Arc::clone(&self.state.catalog),
             Arc::clone(&self.state.cache),
@@ -1342,6 +1343,7 @@ impl Session {
             catalog,
             conf_version,
             catalog_epoch,
+            credential,
             variables_version: variables.version,
             policy_version: self.state.policy.version().0,
             text: None,

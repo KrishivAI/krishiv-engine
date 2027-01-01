@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`ServerIdentity`]: a catalog that answers every caller as the server.
+//! [`ServerIdentity`]: a catalog that answers every caller as the server; and which token a [`DeclaredView`] asks with.
 
 use super::*;
 
@@ -12,6 +12,14 @@ impl fmt::Debug for ServerIdentity {
         f.debug_tuple("ServerIdentity")
             .field(&self.0.name())
             .finish()
+    }
+}
+
+impl DeclaredView {
+    /// Which user token this view's catalogs are asked with: a fingerprint, `None` without one.
+    pub(crate) fn credential(&self) -> Option<[u8; 16]> {
+        let credential = self.inbound.as_ref()?.credential.as_ref()?;
+        Some(credential.token().fingerprint())
     }
 }
 

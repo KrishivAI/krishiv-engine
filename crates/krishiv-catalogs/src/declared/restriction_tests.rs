@@ -14,7 +14,9 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use krishiv_plan::analyzer::PolicyVersion;
-use krishiv_session::auth::{Role, RolePolicy};
+use krishiv_session::auth::{
+    CredentialKind, ExchangeClaims, InboundCredential, Method, Role, RolePolicy,
+};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::functions::expr;
@@ -24,7 +26,7 @@ use serde_json::{Value, json};
 use super::IcebergRestFactory;
 use super::read_tests::{pairs, rows, session, session_with};
 use super::tests::path;
-use super::write_tests::catalog;
+use super::write_tests::{catalog, fork};
 use crate::iceberg_rest::ACT_AS_USER;
 use crate::iceberg_rest::test_server::{Reply, Server, serve};
 
@@ -253,7 +255,7 @@ fn a_query_local_digest_holds_for_one_query() {
     let again = rows(&s, READ);
     assert_ne!(once, again, "the result cache kept a salted answer");
     // `CACHE TABLE` keeps nothing of it either.
-    let _ = run(&s, "CACHE TABLE lake.db.t");
+    run(&s, "CACHE TABLE lake.db.t").unwrap();
     assert_ne!(rows(&s, READ), rows(&s, READ));
     // One prepared frame, collected twice, is two queries.
     let df = block_on(s.sql(READ)).unwrap();
@@ -567,4 +569,137 @@ fn a_kept_frame_follows_a_changed_restriction() {
     assert_eq!(count(), 1);
     limited.store(false, Ordering::SeqCst);
     assert_eq!(count(), 3);
+}
+
+/// Two tokens of one user with the same claims, and a catalog that restricts by the token: neither the kept metadata
+/// nor a kept frame of one token answers the other.
+#[test]
+fn each_token_of_a_user_reads_by_its_own_restrictions() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let server = serve(move |r| match path(r) {
+        "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        TABLE if r.header("authorization") == Some("Bearer narrow-jwt") => {
+            load(&table, &json!({"required-row-filter": up_to(1)}))
+        }
+        TABLE => load(&table, &Value::Null),
+        _ => Reply::Json(
+            404,
+            r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
+        ),
+    });
+    let s = session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.allowInsecure", "true"),
+            ("krishiv.catalog.lake.auth", "delegated"),
+            ("krishiv.catalog.lake.delegation", "forward"),
+            ("krishiv.catalog.lake.audience", "krishiv"),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ],
+        &[("krishiv.resultCache.enabled", "true")],
+    )
+    .new_session_as(
+        Principal::new("ana", PrincipalKind::User),
+        Arc::new(RolePolicy::new(
+            Some(Role::Admin),
+            Role::Admin,
+            PolicyVersion(1),
+        )),
+    );
+    let sign_in = |token: &str| {
+        s.set_inbound_credential(
+            Method::Oidc,
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                krishiv_common::secret::SecretString::new(token),
+                ExchangeClaims::with_audiences(vec!["krishiv".to_owned()]),
+                std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+            )),
+        );
+    };
+    sign_in("wide-jwt");
+    let frame = block_on(s.sql(READ)).unwrap();
+    let count = || -> usize {
+        let batches = block_on(frame.collect()).unwrap();
+        batches.iter().map(RecordBatch::num_rows).sum()
+    };
+    assert_eq!((count(), rows(&s, READ).len()), (3, 3));
+    sign_in("narrow-jwt");
+    assert_eq!((count(), rows(&s, READ).len()), (1, 1));
+    sign_in("wide-jwt");
+    assert_eq!((count(), rows(&s, READ).len()), (3, 3));
+    // One load for each token: the answers are kept, apart.
+    let loads = server.seen().iter().filter(|r| path(r) == TABLE).count();
+    assert_eq!(loads, 2);
+}
+
+/// A session on `server`'s writable catalog `lake`.
+fn writer(server: &Server) -> Session {
+    session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        &[],
+    )
+}
+
+fn posts(server: &Server) -> usize {
+    server.seen().iter().filter(|r| r.method == "POST").count()
+}
+
+/// A change that starts from a kept answer without restrictions and loads the table again before its first commit
+/// sends nothing once the catalog has them.
+#[test]
+fn a_table_restricted_after_the_plan_takes_no_change() {
+    for sql in [
+        "ALTER TABLE lake.db.t DROP COLUMN name",
+        "CALL lake.system.rewrite_manifests('db.t')",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = write_table(dir.path()).unwrap();
+        let (server, lake) = catalog(&table, &[]);
+        let s = writer(&server);
+        assert_eq!(rows(&s, READ).len(), 3);
+        lake.lock().unwrap().restrictions = Some(json!({"required-row-filter": up_to(2)}));
+        refused(&s, sql);
+        assert_eq!(posts(&server), 0, "{sql}");
+    }
+}
+
+/// `rewrite_data_files` sends its first commit on the answer it was planned with (kept for 30 seconds, as for a read).
+/// When that conflicts, it reads the table again, and does not go on once the catalog has restrictions.
+#[test]
+fn a_rewrite_does_not_go_on_over_a_table_restricted_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, lake) = catalog(&table, &[]);
+    // One look at the table after the conflict, not four with waits between them.
+    lake.lock().unwrap().metadata["properties"]["commit.status-check.num-retries"] = json!("0");
+    let (other, moved) = fork(&lake);
+    run(
+        &writer(&other),
+        "INSERT INTO lake.db.t SELECT * FROM lake.db.t",
+    )
+    .unwrap();
+    let s = writer(&server);
+    assert_eq!(rows(&s, READ).len(), 3);
+    let after = moved.lock().unwrap().version();
+    {
+        let mut lake = lake.lock().unwrap();
+        lake.overtake(&moved.lock().unwrap());
+        lake.restrictions = Some(json!({"required-row-filter": up_to(2)}));
+    }
+    let sql = "CALL lake.system.rewrite_data_files(table => 'db.t', options => map('rewrite-all', 'true'))";
+    let text = run(&s, sql).map(|_| ()).unwrap_err().to_string();
+    assert!(text.contains("read restrictions"), "{text}");
+    silent(sql, &text);
+    assert_eq!(posts(&server), 1);
+    assert!(lake.lock().unwrap().version() == after);
 }

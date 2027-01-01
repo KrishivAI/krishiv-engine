@@ -55,6 +55,10 @@ impl Analysis {
             // the analysis' last call leaves them unequal, so no single later version matches both.
             && self.env.policy_version == env.policy_version
             && self.policy_version == env.policy_version
-            && env.catalogs_at(&self.analyzed.context.catalog_epochs, self.began.elapsed())
+            && env.catalogs_at(
+                &self.analyzed.context.catalog_epochs,
+                self.began.elapsed(),
+                self.env.credential,
+            )
     }
 }

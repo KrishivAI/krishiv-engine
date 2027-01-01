@@ -10,6 +10,11 @@
 //! through, read only if something above reads it. This over-approximates (a projected-away
 //! expression still counts), never under: a plan node this walk does not prove (an unresolved
 //! form) makes every table read whole rows.
+//!
+//! What a row policy or a catalog put under a [`PlanNode::SecurityBarrier`] is not the query's
+//! own read ([`Walk::guarded`]): a filter's column is not read by it, and a masked column is read
+//! when the query reads the mask's output, whatever the mask itself looks at.
+//!
 //! Each scan is its own appearance: one that reads no column (as `count(*)` does) reads whole
 //! rows and asks the table, whatever other appearances of the same table read. A subtree shared
 //! through `Shift` instances is one appearance (the union of what its instances read), so the
@@ -181,6 +186,10 @@ impl Walk {
             if !seen.insert((std::ptr::from_ref(p), off)) {
                 continue;
             }
+            if let PlanNode::SecurityBarrier { input, .. } = &p.node {
+                stack.push((self.guarded(input, off), off));
+                continue;
+            }
             let mut subplans: Vec<&LogicalPlan> = Vec::new();
             if let PlanNode::Project { exprs, .. } = &p.node {
                 for e in exprs {
@@ -337,6 +346,31 @@ impl Walk {
                 | PlanNode::TableFunction { .. } => self.unproven = true,
             }
             p.for_each_child(&mut |c| stack.push((c, off)));
+        }
+    }
+
+    /// The table read under a barrier, below the filters and projections that were put over it.
+    /// Their expressions are the policy's, not the query's: counted as reads, a filter on `id`
+    /// would turn `count(*)` into a read of `id` alone, and a mask that looks at no column would
+    /// hide that its column was asked for. Each projection keeps its input's columns by position,
+    /// so a column read above is the same column read below; one that does not proves nothing.
+    fn guarded<'a>(&mut self, mut p: &'a LogicalPlan, off: u64) -> &'a LogicalPlan {
+        loop {
+            match &p.node {
+                PlanNode::Filter { input, .. } => p = input,
+                PlanNode::Project { input, .. } => {
+                    match (p.resolved_output(), input.resolved_output()) {
+                        (Some(above), Some(below)) if above.len() == below.len() => {
+                            for (a, b) in above.iter().zip(&below) {
+                                self.edge(a.id.0, b.id.0, off, off);
+                            }
+                        }
+                        _ => self.unproven = true,
+                    }
+                    p = input;
+                }
+                _ => return p,
+            }
         }
     }
 

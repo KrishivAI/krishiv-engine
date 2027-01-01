@@ -614,6 +614,25 @@ fn caller_with(groups: &[&str], scope: &str, expires_in: i64) -> CatalogCaller {
     )
 }
 
+/// One user's tokens of two scopes are two users to the metadata cache: the catalog may answer each differently.
+#[test]
+fn delegated_metadata_cache_one_entry_per_scope() {
+    let server = delegated_server();
+    let catalog = delegated_catalog(&server);
+    let t = ident(&["db"], "t");
+    let loads = || {
+        let seen = server.seen();
+        seen.iter()
+            .filter(|s| path(s) == "/v1/namespaces/db/tables/t")
+            .count()
+    };
+    for (scope, expected) in [("read", 1), ("read", 1), ("read write", 2), ("read", 2)] {
+        let caller = caller_with(&[], scope, 3600);
+        assert!(load_as(&catalog, &caller, &t).unwrap().is_some());
+        assert_eq!(loads(), expected, "{scope}");
+    }
+}
+
 fn limited_catalog(server: &Server, distinct: usize) -> Arc<dyn CallerCatalog> {
     let token_endpoint = format!("{}/token", server.base);
     let pairs = [

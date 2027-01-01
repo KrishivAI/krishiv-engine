@@ -241,7 +241,7 @@ fn table(
         cache: Arc::clone(cache),
         key: (
             1,
-            IdentityKey::server("uc".to_owned()),
+            super::vended::cache_identity(&IdentityKey::server("uc".to_owned()), "uc", false, None),
             vec!["default".to_owned()],
             "marksheet".to_owned(),
             op,

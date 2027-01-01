@@ -123,7 +123,8 @@ as a string and a `fixed(n)` column as binary, masked or not.
 - The catalog is always asked for the reader, also in a view. A `SQL SECURITY DEFINER` view over a table that the
   catalog restricts for its reader is refused; any other view applies the reader's restrictions.
 - To get restrictions per user, the catalog must know the user: use `auth = delegated`, or `option.actAsUser = true`. Otherwise every session
-  reads with the restrictions of the server's identity.
+  reads with the restrictions of the server's identity. With `auth = delegated`, each token of a user (each scope, when tokens are
+  exchanged) gets the catalog's own answer; one is never used for another.
 - A changed restriction takes effect within 30 seconds, or at once after `REFRESH TABLE`; for a `DataFrame` the program keeps and runs
   again, within a minute. A query that already runs ends with the restrictions it began with.
 - Restrictions hold for what Krishiv returns. Someone who holds the storage credentials of the server, or who may run code in it, can still read the files.

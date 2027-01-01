@@ -264,15 +264,20 @@ pub struct LoadedTable {
     pub config: BTreeMap<String, SecretString>,
     /// `storage-credentials`.
     pub storage_credentials: Vec<StorageCredential>,
-    /// `read-restrictions`, when it imposes something (a row filter, or column projections): a read applies it or is
-    /// refused.
-    pub restrictions: Option<RawRestrictions>,
+    /// Whether `read-restrictions` is present and imposes something (a row filter, or column projections).
+    pub restricted: bool,
 }
 
-/// A `ReadRestrictions` value as the catalog sent it, not checked. `Debug` hides it: it is the catalog's rule, not
+/// A `ReadRestrictions` value that imposes something, as the catalog sent it, not checked. `Debug` hides it: it is the catalog's rule, not
 /// the reader's to see.
 #[derive(Clone)]
-pub struct RawRestrictions(pub(crate) Value);
+pub(crate) struct RawRestrictions(
+    #[cfg_attr(
+        not(feature = "session"),
+        expect(dead_code, reason = "only a declared catalog applies them")
+    )]
+    pub(crate) Value,
+);
 
 impl std::fmt::Debug for RawRestrictions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -300,6 +305,14 @@ fn restricts(v: Option<&Value>) -> bool {
 
 impl LoadedTable {
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
+        Self::with_restrictions(v).map(|(table, _)| table)
+    }
+
+    /// The table, and its `read-restrictions` when they impose something (`restricted`): a read applies them or is
+    /// refused.
+    pub(crate) fn with_restrictions(
+        v: Value,
+    ) -> Result<(Self, Option<RawRestrictions>), RestError> {
         let mut m = object(v, "the load-table result")?;
         let restrictions = m
             .remove("read-restrictions")
@@ -320,15 +333,16 @@ impl LoadedTable {
             .get("format-version")
             .and_then(Value::as_u64)
             .ok_or_else(|| protocol("the table metadata has no format-version"))?;
-        Ok(Self {
+        let table = Self {
             metadata_location: take_string(&mut m, "metadata-location", "the load-table result")?,
             location,
             format_version,
             config: secret_map(m.remove("config"), "the table config")?,
             storage_credentials: storage_credentials(m.remove("storage-credentials"))?,
             metadata,
-            restrictions,
-        })
+            restricted: restrictions.is_some(),
+        };
+        Ok((table, restrictions))
     }
 }
 
@@ -462,7 +476,7 @@ mod tests {
             "SK"
         );
         assert!(!format!("{t:?}").contains("SK"));
-        assert!(t.restrictions.is_none());
+        assert!(!t.restricted);
         assert!(LoadedTable::from_json(json!({"metadata": {"format-version": 2}})).is_err());
         assert!(LoadedTable::from_json(json!({"metadata-location": "x"})).is_err());
     }

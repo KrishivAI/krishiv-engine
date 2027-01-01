@@ -131,7 +131,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/result_cache.rs` the result cache of an engine runtime
 - `src/dataframe.rs` `DataFrameWriter` and `DataFrameWriterV2`
 - `src/observation.rs` + `src/dataframe/observe.rs` `Observation` and `DataFrame::observe`
-- `src/dataframe/analysis.rs` `Analysis`, the analysis a frame keeps, and when a later action may use it again (`is_current`: every version, and how long the catalogs' answers hold)
+- `src/dataframe/analysis.rs` `Analysis`, the analysis a frame keeps, and when a later action may use it again (`is_current`: every version, how long the catalogs' answers hold, and for those the same user token)
 - `src/dataframe/trial.rs` `DataFrame::trial_analysis` and `trial_analysis_for_record`: an analysis whose read denials write no audit record.
 - `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`

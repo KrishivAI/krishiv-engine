@@ -3,7 +3,7 @@
 //!
 //! - **Answers.** The vended part of a `loadTable` answer (its `storage-credentials`, the credential keys of its
 //!   `config`, the table location, when it was fetched) is kept in [`VendedCache`] per identity key and table: the
-//!   caller's on a `delegated` catalog, the catalog's otherwise, never shared across identity keys. The cache is one
+//!   caller's on a `delegated` catalog (with the token the catalog answered), the catalog's otherwise. The cache is one
 //!   per process, bounded by `krishiv.catalog.vended.maxEntries` (least recently used out first); an entry is dropped
 //!   at its answer's expiry (the earliest credential expiry, else fetched plus `krishiv.catalog.vendedDefaultTtl`),
 //!   on `REFRESH TABLE`, when its catalog is dropped, or on eviction. Not when the last session of its identity
@@ -66,8 +66,8 @@ pub(crate) enum VendedOp {
 }
 
 /// A vended-answer cache key: the catalog instance (two runtimes declaring a catalog of one name against different
-/// servers never share an answer), the identity, the namespace, the table as asked and the operation.
-pub(crate) type Key = (u64, IdentityKey, Vec<String>, String, VendedOp);
+/// servers never share an answer), the identity and its token, the namespace, the table as asked and the operation.
+pub(crate) type Key = (u64, CacheUser, Vec<String>, String, VendedOp);
 
 /// The vended part of one catalog answer (module docs). Holds secrets: its `Debug` shows none.
 pub(crate) struct VendedAnswer {
@@ -807,17 +807,35 @@ impl CredentialSource for VendedSource {
 /// `delegated` catalog, the server's otherwise (§3.5). The actor is left out: two agents of one
 /// person read as that person, so they share the entry. That is sound only while the platform never
 /// gives an actor fewer rights than its person; if it starts to, the actor belongs in this key.
+/// `credential` is the client's `answers_for`.
 pub(crate) fn cache_identity(
     identity: &IdentityKey,
     catalog: &str,
     delegated: bool,
-) -> IdentityKey {
+    credential: Option<[u8; 16]>,
+) -> CacheUser {
     if !delegated {
-        return IdentityKey::server(catalog);
+        return CacheUser {
+            identity: IdentityKey::server(catalog),
+            credential: None,
+        };
     }
-    let mut key = identity.clone();
-    key.actor = None;
-    key
+    let mut identity = identity.clone();
+    identity.actor = None;
+    CacheUser {
+        identity,
+        credential,
+    }
+}
+
+/// Whose answers an entry holds: the identity, and which of its tokens the catalog answered. One
+/// person's tokens may differ in what they allow (their scope), and the catalog may restrict a
+/// table's rows and columns, or its credentials, by the token.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CacheUser {
+    pub(crate) identity: IdentityKey,
+    /// `RestClient::answers_for`: a fingerprint, never the token.
+    pub(crate) credential: Option<[u8; 16]>,
 }
 
 /// The block-cache scope of a vended read (§4.4): every part length-prefixed, an absent part `-`.
