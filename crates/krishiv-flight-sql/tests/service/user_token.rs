@@ -56,6 +56,7 @@ impl CallerCatalog for Recording {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", DataType::Integer, true)],
                     version: None,
+                    identity: None,
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),
