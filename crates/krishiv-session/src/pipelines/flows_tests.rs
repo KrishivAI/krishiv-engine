@@ -1,4 +1,396 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Flows over a ready stream: no SQL text reads a stream of these tests' sources.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use arrow_array::{Int64Array, RecordBatch};
+use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
+use futures::executor::block_on;
+use krishiv_common::secret::OptionValue;
+use krishiv_plan::analyzer::{AccessDecision, DenyAll, Privilege, Securable};
+use krishiv_stream::sources::memory::MemorySource;
+use krishiv_types::stream::SourceId;
+use krishiv_types::{DataType, StructField, StructType};
+
 use super::*;
+use crate::EngineRuntime;
+use crate::pipelines::store::runs::tests::{abandon_in, finish_in, run_in, run_now};
+use crate::pipelines::{RunStatus, RunWriter};
+use crate::stream_sources::{BuiltStreamSource, StreamSourceDeps, StreamSourceFactory};
+
+const ALWAYS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
+
+/// A policy of short waits that gives up after `most` failures in a row.
+fn up_to(most: u32) -> Restarts {
+    Restarts {
+        most,
+        wait: Duration::from_millis(1),
+        steady: Duration::from_secs(3600),
+    }
+}
+
+/// `readStream.format("fake")`: one source for the whole test, one batch per row, which can be told to refuse builds.
+#[derive(Debug, Default)]
+struct Fake {
+    source: OnceLock<Arc<MemorySource>>,
+    /// The builds that were asked for.
+    builds: AtomicU32,
+    /// The next builds that fail.
+    failing: AtomicU32,
+}
+
+fn schema() -> SchemaRef {
+    let fields = vec![Field::new("a", ArrowType::Int64, true)];
+    Arc::new(Schema::new(fields))
+}
+
+fn add_to(source: &MemorySource, value: i64) {
+    let column = Arc::new(Int64Array::from(vec![value]));
+    let batch = RecordBatch::try_new(schema(), vec![column]).unwrap();
+    source.add(batch).unwrap();
+}
+
+impl Fake {
+    fn builds(&self) -> u32 {
+        self.builds.load(Ordering::SeqCst)
+    }
+
+    fn fail_next(&self, builds: u32) {
+        self.failing.store(builds, Ordering::SeqCst);
+    }
+
+    /// One more row for the queries over the source, which one of them has built.
+    fn add(&self, value: i64) {
+        add_to(self.source.get().unwrap(), value);
+    }
+}
+
+impl StreamSourceFactory for Fake {
+    fn name(&self) -> &str {
+        "fake"
+    }
+
+    fn schema(
+        &self,
+        _options: &BTreeMap<String, OptionValue>,
+        _user_schema: Option<&StructType>,
+    ) -> Result<StructType, KrishivError> {
+        let a = StructField::new("a", DataType::Long, true);
+        Ok(StructType::new([a]))
+    }
+
+    /// The first source holds the row 1.
+    fn build(
+        &self,
+        id: SourceId,
+        _options: &BTreeMap<String, OptionValue>,
+        _deps: &StreamSourceDeps,
+    ) -> Result<BuiltStreamSource, KrishivError> {
+        self.builds.fetch_add(1, Ordering::SeqCst);
+        let less = |left: u32| left.checked_sub(1);
+        let (set, get) = (Ordering::SeqCst, Ordering::SeqCst);
+        if self.failing.fetch_update(set, get, less).is_ok() {
+            return Err(internal("no source today".to_owned()));
+        }
+        let source = self.source.get_or_init(|| {
+            let source = MemorySource::new(id, schema());
+            add_to(&source, 1);
+            Arc::new(source)
+        });
+        let source = Arc::<MemorySource>::clone(source);
+        Ok(BuiltStreamSource::new(source, "Fake[rows]"))
+    }
+}
+
+/// A server with a run of its own copy of the pipeline `p`.
+struct Server {
+    session: Session,
+    fake: Arc<Fake>,
+}
+
+impl Server {
+    fn new() -> Self {
+        Self::with_writer(None)
+    }
+
+    fn with_writer(token: Option<u64>) -> Self {
+        let fake = Arc::new(Fake::default());
+        let source: Arc<dyn StreamSourceFactory> = Arc::<Fake>::clone(&fake);
+        let runtime = EngineRuntime::builder().stream_source(source).build();
+        let session = Session::builder().runtime(runtime.unwrap()).build();
+        let session = session.unwrap();
+        let writer = token.map(|token| RunWriter {
+            token,
+            scope: "p".to_owned(),
+            request_id: format!("q{token}"),
+        });
+        run_in(&session, writer);
+        Self { session, fake }
+    }
+
+    fn flow(&self, name: &str, checkpoint: &tempfile::TempDir) -> Flow {
+        Flow {
+            name: name.to_owned(),
+            query_name: name.to_owned(),
+            df: self.session.read_stream().format("fake").load().unwrap(),
+            target: Target::Sink {
+                format: "noop".to_owned(),
+                options: BTreeMap::new(),
+            },
+            checkpoint: checkpoint.path().display().to_string(),
+        }
+    }
+
+    fn triggered(&self, flows: Vec<Flow>) -> Result<(), KrishivError> {
+        block_on(run_triggered(flows, &self.session, &run_now(&self.session)))
+    }
+
+    /// The flow `f`, running.
+    fn running(&self, checkpoint: &tempfile::TempDir) -> Running {
+        let flows = vec![self.flow("f", checkpoint)];
+        let started = block_on(start_all(flows, &run_now(&self.session), ALWAYS));
+        started.unwrap().pop().unwrap()
+    }
+
+    fn keep(&self, one: &mut Running, restarts: Restarts) -> Result<(), KrishivError> {
+        let run = run_now(&self.session);
+        block_on(keep(one, &self.session, &run, restarts))
+    }
+
+    fn recorded(&self) -> FlowRun {
+        let run = run_now(&self.session);
+        assert_eq!(run.flows.len(), 1);
+        run.flows[0].clone()
+    }
+
+    fn active(&self) -> usize {
+        self.session.streams().active().len()
+    }
+}
+
+/// Waits until `done`, and fails the test when that takes a minute.
+fn until(done: impl Fn() -> bool) {
+    let from = Instant::now();
+    while !done() {
+        assert!(from.elapsed() < Duration::from_secs(60), "not in time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn says(error: &KrishivError, text: &str) {
+    let whole = format!("{error} {error:?}");
+    assert!(whole.contains(text), "{whole}");
+}
+
+#[test]
+fn a_triggered_run_reads_to_the_end_and_the_next_one_goes_on_from_there() {
+    let location = tempfile::tempdir().unwrap();
+    let first = Server::new();
+    first.triggered(vec![first.flow("f", &location)]).unwrap();
+    let before = first.recorded();
+    assert_eq!(before.start_slot, Some(0));
+    assert_eq!(before.entry, EntryWrite::Written);
+    assert!(!before.query_id.is_empty());
+    assert_eq!(first.active(), 0);
+
+    // Another server, whose source has the same row: nothing is left to read.
+    let second = Server::new();
+    second.triggered(vec![second.flow("f", &location)]).unwrap();
+    let after = second.recorded();
+    assert_eq!(after.query_id, before.query_id, "the same query goes on");
+    assert!(after.start_slot > before.start_slot);
+}
+
+#[test]
+fn a_triggered_run_ends_when_it_may_not_go_on() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let flow = server.flow("f", &location);
+    let run = run_now(&server.session);
+    finish_in(&server.session, RunStatus::Cancelled);
+    // The run was closed before its flow started, so the flow does not start.
+    block_on(run_triggered(vec![flow], &server.session, &run)).unwrap_err();
+    assert_eq!(server.active(), 0);
+}
+
+#[test]
+fn flows_that_started_are_stopped_when_the_next_one_does_not_start() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = Server::new();
+    let good = server.flow("f", &one);
+    let mut bad = server.flow("g", &two);
+    bad.target = Target::Sink {
+        format: "no_such_sink".to_owned(),
+        options: BTreeMap::new(),
+    };
+    let run = run_now(&server.session);
+    let started = block_on(start_all(vec![good, bad], &run, ALWAYS));
+    assert!(started.is_err());
+    assert_eq!(server.active(), 0);
+}
+
+#[test]
+fn a_flow_that_ended_starts_again_until_the_run_is_stopped() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let mut one = server.running(&location);
+    let builds = server.fake.builds();
+    server.fake.fail_next(2);
+    block_on(one.query.stop()).unwrap();
+    std::thread::scope(|scope| {
+        let kept = scope.spawn(|| server.keep(&mut one, up_to(3)));
+        // Two starts that fail, and one that does not.
+        until(|| server.fake.builds() == builds + 3 && server.active() == 1);
+        finish_in(&server.session, RunStatus::Cancelled);
+        kept.join().unwrap().unwrap();
+    });
+    assert_eq!(one.failures, 3);
+    block_on(stop_all(&[one]));
+    assert_eq!(server.active(), 0);
+}
+
+#[test]
+fn a_flow_that_never_starts_again_fails_the_run_with_its_own_error() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let mut one = server.running(&location);
+    let builds = server.fake.builds();
+    server.fake.fail_next(u32::MAX);
+    block_on(one.query.stop()).unwrap();
+    let error = server.keep(&mut one, up_to(2)).unwrap_err();
+    says(&error, "no source today");
+    assert_eq!(server.fake.builds(), builds + 2);
+}
+
+#[test]
+fn a_flow_that_is_stopped_from_outside_again_and_again_fails_the_run() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let mut one = server.running(&location);
+    block_on(one.query.stop()).unwrap();
+    let error = server.keep(&mut one, up_to(0)).unwrap_err();
+    says(&error, "the flow f was stopped again and again");
+}
+
+#[test]
+fn a_flow_that_ran_long_enough_counts_its_failures_from_one() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let mut one = server.running(&location);
+    one.failures = 1;
+    server.fake.fail_next(u32::MAX);
+    block_on(one.query.stop()).unwrap();
+    let builds = server.fake.builds();
+    let steady = Restarts {
+        steady: Duration::ZERO,
+        ..up_to(1)
+    };
+    server.keep(&mut one, steady).unwrap_err();
+    assert_eq!(server.fake.builds(), builds + 1, "one more start");
+}
+
+#[test]
+fn a_run_that_ends_during_the_wait_before_a_start_does_not_wait_for_it() {
+    let location = tempfile::tempdir().unwrap();
+    let server = Server::new();
+    let mut one = server.running(&location);
+    let builds = server.fake.builds();
+    block_on(one.query.stop()).unwrap();
+    let hour = Restarts {
+        wait: Duration::from_secs(3600),
+        ..up_to(5)
+    };
+    std::thread::scope(|scope| {
+        let kept = scope.spawn(|| server.keep(&mut one, hour));
+        // As another server does that took the catalog over.
+        abandon_in(&server.session);
+        until(|| kept.is_finished());
+        kept.join().unwrap().unwrap();
+    });
+    assert_eq!(server.fake.builds(), builds, "it did not start again");
+}
+
+#[test]
+fn a_flow_that_a_newer_run_took_over_does_not_start_again() {
+    let location = tempfile::tempdir().unwrap();
+    let old = Server::with_writer(Some(1));
+    let mut one = old.running(&location);
+    block_on(one.query.process_all_available()).unwrap();
+    let builds = old.fake.builds();
+
+    let newer = Server::with_writer(Some(2));
+    newer.triggered(vec![newer.flow("f", &location)]).unwrap();
+
+    // The older server finds out at its next epoch.
+    old.fake.add(2);
+    let error = old.keep(&mut one, up_to(5)).unwrap_err();
+    says(&error, "KRISHIV_STREAM_WRITER_FENCED");
+    assert_eq!(old.fake.builds(), builds);
+}
+
+#[test]
+fn the_flows_of_a_member_stop_together() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = Server::new();
+    let flows = vec![server.flow("f", &one), server.flow("g", &two)];
+    let run = run_now(&server.session);
+    let running = block_on(start_all(flows, &run, ALWAYS)).unwrap();
+    assert_eq!(server.active(), 2);
+    let streams = MemberFlows {
+        running,
+        restarts: up_to(0),
+    };
+    block_on(streams.stop());
+    assert_eq!(server.active(), 0);
+    let recorded = run_now(&server.session).flows;
+    let names: Vec<_> = recorded.iter().map(|flow| flow.flow.as_str()).collect();
+    assert_eq!(names, ["f", "g"]);
+}
+
+#[test]
+fn flows_start_from_nothing_at_first_and_after_a_start_that_was_not_finished() {
+    let known = |query_id: &str| {
+        Some(FlowRun {
+            flow: "f".to_owned(),
+            query_id: query_id.to_owned(),
+            checkpoint_root: "file:/c".to_owned(),
+            start_slot: None,
+            entry: EntryWrite::NotWritten,
+            checkpoint_enforced: false,
+            sinks: BTreeMap::new(),
+        })
+    };
+    let again = RefreshKind::Incremental;
+    assert!(from_nothing(RefreshKind::Initial, &[None]));
+    assert!(from_nothing(RefreshKind::Full, &[known("a")]));
+    assert!(from_nothing(again, &[known("a"), known("")]));
+    assert!(!from_nothing(again, &[known("a"), known("b")]));
+    // A flow that was added beside others leaves their rows and their checkpoints.
+    assert!(!from_nothing(again, &[known("a"), None]));
+    // The run failed at a later flow of the member's first refresh: the flows before it go on.
+    assert!(!from_nothing(RefreshKind::Initial, &[known("a")]));
+}
+
+#[test]
+fn a_flow_policy_allows_the_paths_below_its_folder_and_no_others() {
+    let folder = "file:/w/p/_krishiv_flows".to_owned();
+    let policy = OwnFolder::new(Arc::new(DenyAll), folder);
+    let server = Server::new();
+    let principal = &server.session.state.principal;
+    let allowed = |path: &str| {
+        let path = Securable::Path(OptionValue::Plain(path.to_owned()));
+        let decision = block_on(policy.check(principal, &path, Privilege::Modify));
+        matches!(decision.unwrap(), AccessDecision::Allow)
+    };
+    assert!(allowed("file:/w/p/_krishiv_flows/id/run"));
+    for other in [
+        "file:/w/p/_krishiv_flows/../q",
+        "file:/w/p/_krishiv_flows/id/../../q",
+        "file:/w/p/_krishiv_flows2/id",
+        "file:/w/p",
+        "file:/w/q/file:/w/p/_krishiv_flows/id",
+    ] {
+        assert!(!allowed(other), "{other}");
+    }
+}
