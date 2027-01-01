@@ -327,8 +327,10 @@ fn a_damaged_checkpoint_stops_the_start_unless_the_session_falls_back() {
                 ended.err()
             }
         };
-        let refused = refused.unwrap().to_string();
-        assert!(refused.contains("log/"), "{refused}");
+        let refused = refused.unwrap();
+        // The class is Spark's; the cause names the file.
+        let cause = std::error::Error::source(&refused).unwrap().to_string();
+        assert!(cause.contains("log/"), "{refused}: {cause}");
 
         s.conf()
             .set("krishiv.stream.recovery.onCorruptCheckpoint", "previous")?;
