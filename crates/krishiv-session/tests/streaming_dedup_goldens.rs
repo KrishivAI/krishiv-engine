@@ -375,6 +375,49 @@ fn a_query_restarted_before_every_step_emits_what_spark_emitted() {
     }
 }
 
+/// One row dated 2099 moves the watermark past every later row; `krishiv.stream.futureRows.maxAhead` keeps it out.
+#[test]
+fn a_row_far_in_the_future_does_not_move_the_watermark_past_the_limit() {
+    let replay = |conf: Value| {
+        let run = serde_json::json!({"shape": "dd_key_time_wm", "conf": conf});
+        let replay = Run::new(&run);
+        replay.steps.add(&[
+            serde_json::json!({"k": "a", "t": "2099-01-01 00:00:00", "v": "far"}),
+            serde_json::json!({"k": "b", "t": "2026-01-01 00:01:00", "v": "b1"}),
+        ]);
+        replay
+    };
+    let last = |conf: Value| {
+        let replay = replay(conf);
+        block_on(async {
+            let query = replay.start(Trigger::default(), None).await?;
+            query.process_all_available().await?;
+            let first: Vec<_> = replay.take().into_iter().flat_map(|b| b.1).collect();
+            assert_eq!(first.len(), 2);
+            let next = serde_json::json!({"k": "c", "t": "2026-01-01 00:01:05", "v": "c1"});
+            replay.steps.add(&[next]);
+            query.process_all_available().await?;
+            query.stop().await?;
+            Ok::<_, KrishivError>(replay.take().into_iter().flat_map(|b| b.1).count())
+        })
+        .unwrap()
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    // As in Spark without the limit: the third row is late.
+    assert_eq!(last(serde_json::json!({})), 0);
+    assert_eq!(last(serde_json::json!({ahead: "1h"})), 1);
+
+    // No query writes the table the rows would go to.
+    let side = replay(serde_json::json!({ahead: "1h", action: "side_output"}));
+    let error = block_on(side.start(Trigger::default(), None)).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    // Without a limit the action has no effect.
+    assert_eq!(last(serde_json::json!({action: "side_output"})), 0);
+}
+
 /// The three recorded chains with a windowed count: in append mode the count waits for S4. When it runs, move
 /// them into `shaped`.
 #[test]
