@@ -393,7 +393,7 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
             empty(&session, run, member).await?;
             for flow in &flows {
                 if let Target::AutoCdc(cdc) = &flow.target {
-                    cdc.create_auxiliary(&session, &flow.df, TABLE_FORMAT)
+                    cdc.create_auxiliary(&session, &flow.df, TABLE_FORMAT, &run.pipeline_id)
                         .await?;
                 }
             }

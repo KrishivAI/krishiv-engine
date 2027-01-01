@@ -1409,6 +1409,14 @@ async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
     let first = deploy(&f.session, f.request("p", graph.clone())).await;
     let customers = member(&first, "customers");
     assert!(customers.auto_cdc);
+    let flow = first.to_json()["members"][0]["auto_cdc_flow"].clone();
+    let helper = format!("{CATALOG}.default.__spark_autocdc_aux_state_customers");
+    let told = |key: &str| {
+        serde_json::json!({
+            "scd_type": 1, "helper_table": helper, "keys": [key], "sequence_by": "k",
+        })
+    };
+    assert_eq!(flow, told("k"));
     assert_eq!(customers.reads, vec![dataset("src")]);
     let schema = customers.schema.clone().unwrap();
     let names = schema.fields().iter().map(krishiv_types::StructField::name);
@@ -1424,6 +1432,18 @@ async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
     dry.dry_run = true;
     let changed = deploy(&f.session, dry).await;
     assert_ne!(changed.graph_fingerprint, first.graph_fingerprint);
+    assert_eq!(changed.to_json()["members"][0]["auto_cdc_flow"], told("v"));
+
+    // A removed member keeps saying what was deployed.
+    let removed = deploy(
+        &f.session,
+        f.request("p", vec![mv("other", "SELECT k FROM src")]),
+    )
+    .await;
+    let customers = member(&removed, "customers");
+    assert_eq!(customers.class, MemberClass::Removed);
+    assert_eq!(customers.auto_cdc_flow.as_ref().unwrap().keys, ["k"]);
+    assert_eq!(member(&removed, "other").auto_cdc_flow, None);
 }
 
 #[cfg(feature = "streaming")]

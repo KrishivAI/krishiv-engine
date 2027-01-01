@@ -93,6 +93,7 @@ The plan also says what a dataset runs and uses, so that a tool can decide on a 
 |---|---|
 | `user_code` | It runs a function or a data source a user wrote, directly or in a view it reads |
 | `auto_cdc` | An AUTO CDC flow writes it |
+| `auto_cdc_flow` | That flow: `scd_type` (1 or 2), `helper_table`, `keys` and the SQL text of `sequence_by` if it was given as text |
 | `check_actions` | The actions of the checks it declares: `warn`, `drop`, `fail`, `quarantine` |
 | `connections` | What it uses outside the catalog: the format of files read by path, the format of a sink, the scopes of secrets |
 
@@ -166,7 +167,8 @@ STORED AS SCD TYPE 1;
 - The target must be an Iceberg table of a declared catalog. It gets the column `__spark_autocdc_metadata`, as in
   Spark, and `SELECT *` shows it.
 - The deletes are kept in a second table, `__spark_autocdc_aux_state_<target>`, in the same namespace. The pipeline's
-  owner needs the right to create, read and modify it. It has no retention: it holds one row for each deleted key until
+  owner needs the right to create, read and modify it. Its table properties `krishiv.pipeline.id` and
+  `krishiv.pipeline.member` name the pipeline and the target. It has no retention: it holds one row for each deleted key until
   the key is written again. Dropping the pipeline leaves it; a full refresh makes it anew. If it is missing, run a full
   refresh.
 - Every batch merges into both tables and rewrites the data files it touches, so a longer trigger interval costs less.

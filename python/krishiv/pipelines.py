@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     QueryFunction = Callable[[], DataFrame]
 
 __all__ = [
+    "AutoCdcPlan",
     "MemberPlan",
     "MemberRun",
     "Pipeline",
@@ -595,6 +596,19 @@ def _unsupported_extension(path: Path) -> PySparkException:
 
 
 @dataclass(frozen=True)
+class AutoCdcPlan:
+    """The AUTO CDC flow that writes a member of a pipeline."""
+
+    #: 1 keeps the newest state of each key, 2 its history.
+    scd_type: int
+    #: The second table the flow makes and writes, beside the member.
+    helper_table: str
+    keys: list[str]
+    #: The SQL text that orders the changes of a key; ``None`` when it was not given as text.
+    sequence_by: str | None
+
+
+@dataclass(frozen=True)
 class MemberPlan:
     """What a run would do with one member of a pipeline."""
 
@@ -611,6 +625,8 @@ class MemberPlan:
     user_code: bool
     #: An AUTO CDC flow writes it.
     auto_cdc: bool
+    #: That flow; ``None`` without one, or when nothing is known of the member.
+    auto_cdc_flow: AutoCdcPlan | None
     #: The actions of the checks its table properties declare. The checks are not evaluated yet.
     check_actions: list[str]
     #: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
@@ -703,10 +719,17 @@ class RunRecord:
 
 
 def _plan(native: dict[str, Any]) -> PipelinePlan:
-    rows: list[dict[str, Any]] = [{**member, "schema": _schema(member["schema"])} for member in native["members"]]
+    rows: list[dict[str, Any]] = [
+        {**member, "schema": _schema(member["schema"]), "auto_cdc_flow": _auto_cdc(member["auto_cdc_flow"])}
+        for member in native["members"]
+    ]
     members = [MemberPlan(**row) for row in rows]
     fields: dict[str, Any] = {**native, "members": members}
     return PipelinePlan(**fields)
+
+
+def _auto_cdc(native: dict[str, Any] | None) -> AutoCdcPlan | None:
+    return None if native is None else AutoCdcPlan(**native)
 
 
 def _schema(json_text: str | None) -> StructType | None:

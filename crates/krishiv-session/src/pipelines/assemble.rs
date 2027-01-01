@@ -232,6 +232,7 @@ pub(super) fn plan(
                 downstream: downstream.contains(&member.name),
                 user_code: facts.user_code,
                 auto_cdc: facts.auto_cdc,
+                auto_cdc_flow: facts.auto_cdc_flow,
                 check_actions: facts.check_actions.into_iter().collect(),
                 connections: facts.connections.into_iter().collect(),
             }

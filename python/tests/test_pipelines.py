@@ -165,6 +165,7 @@ def test_a_plan_says_what_a_member_runs_and_reads(spark: SparkSession, tmp_path:
         f"AS SELECT id FROM parquet.`{files}`"
     )
     members = {member.name.split(".")[-1]: member for member in pipeline.dry_run().members}
+    assert all(member.auto_cdc_flow is None for member in members.values())
     fields = {
         name: (member.user_code, member.auto_cdc, member.check_actions, member.connections)
         for name, member in members.items()

@@ -19,7 +19,7 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::pipeline_graph::{AutoCdcSpec, NameScope, RunSelection, parse_name};
+use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, NameScope, RunSelection, ScdType, parse_name};
 use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
@@ -458,6 +458,20 @@ pub enum Effect {
     Keep,
 }
 
+/// What a plan says of the AUTO CDC flow that writes a member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AutoCdcPlan {
+    /// Whether the table keeps the newest state of each key or its history.
+    pub scd_type: ScdType,
+    /// The second table the flow makes and writes, in the member's namespace.
+    pub helper_table: DatasetName,
+    /// The key columns, as the flow names them.
+    pub keys: Vec<String>,
+    /// What orders the changes of a key.
+    pub sequence_by: CdcExpr,
+}
+
 /// The plan for one member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -490,6 +504,8 @@ pub struct MemberPlan {
     pub user_code: bool,
     /// Whether an AUTO CDC flow writes it.
     pub auto_cdc: bool,
+    /// That flow. `None` without one, and when nothing is known of the member: `auto_cdc` is then true.
+    pub auto_cdc_flow: Option<AutoCdcPlan>,
     /// The actions of the checks its table properties declare (`krishiv.check.<name>.action`),
     /// each once, in lower case. The checks are not evaluated yet, which a lint says.
     pub check_actions: Vec<String>,

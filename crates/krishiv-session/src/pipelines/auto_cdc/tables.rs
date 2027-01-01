@@ -26,30 +26,31 @@ use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
 use super::type2::{DELETED_BY, RECORD_START_AT};
 use super::{
-    CdcFlow, DELETE_SEQUENCE, METADATA, RESERVED_PREFIX, UPSERT_SEQUENCE, history_columns,
-    sequence_type, shape, typed,
+    CdcFlow, DELETE_SEQUENCE, METADATA, UPSERT_SEQUENCE, history_columns, sequence_type, shape,
+    typed,
 };
 use crate::catalog::quote_parts;
 use crate::dataframe::DataFrame;
 use crate::partitions::{internal, quote_identifier};
 use crate::pipeline_graph::ScdType;
+use crate::pipelines::deploy::TAG;
+use crate::pipelines::json::dotted;
+use crate::pipelines::plan_fields::helper_table;
 use crate::session::Session;
 
 const SCD_TYPE: &str = "pipelines.autocdc.scdType";
 const KEY_COLUMNS: &str = "pipelines.autocdc.keyColumnNames";
 const TRACKED_COLUMNS: &str = "pipelines.autocdc.trackHistoryColumnNames";
+/// The property that names the dataset a table belongs to, beside the one that names its pipeline.
+const MEMBER: &str = "krishiv.pipeline.member";
 /// The recorded forms of the types.
 const SCD1: &str = "SCD1";
 const SCD2: &str = "SCD2";
 
 /// The auxiliary table of `target`, in the target's namespace.
 pub(super) fn auxiliary_name(target: &[String]) -> Result<Vec<String>, KrishivError> {
-    let mut name = target.to_vec();
-    let last = name
-        .last_mut()
-        .ok_or_else(|| internal("the target of an AUTO CDC flow has no name".to_owned()))?;
-    *last = format!("{RESERVED_PREFIX}aux_state_{last}");
-    Ok(name)
+    helper_table(target)
+        .ok_or_else(|| internal("the target of an AUTO CDC flow has no name".to_owned()))
 }
 
 /// The columns a flow's tables are made of.
@@ -100,15 +101,25 @@ impl StateColumns {
         columns.iter().cloned().chain([last]).collect()
     }
 
-    /// The statement that makes the auxiliary table `table` in `format`, beside a target with the columns `target`.
-    pub(super) fn create(&self, table: &[String], format: &str, target: &Columns) -> String {
+    /// The statement that makes the auxiliary table `table` in `format`, for the dataset `target` of the
+    /// pipeline `pipeline_id`, a table with the columns `columns`.
+    pub(super) fn create(
+        &self,
+        table: &[String],
+        format: &str,
+        pipeline_id: &str,
+        target: &[String],
+        columns: &Columns,
+    ) -> String {
         let columns: Vec<String> = self
-            .columns(target)
+            .columns(columns)
             .iter()
             .map(|(name, data_type)| format!("{} {}", quote_identifier(name), data_type.sql()))
             .collect();
-        let properties: Vec<String> = self
-            .properties()
+        let mut properties = self.properties();
+        properties.insert(TAG, pipeline_id.to_owned());
+        properties.insert(MEMBER, dotted(target));
+        let properties: Vec<String> = properties
             .iter()
             .map(|(key, value)| format!("{} = {}", literal(key), literal(value)))
             .collect();
@@ -157,7 +168,8 @@ impl CdcFlow {
         })
     }
 
-    /// Makes the auxiliary table new, for a flow that starts from nothing. The target is there, emptied by the caller.
+    /// Makes the auxiliary table new, for a flow of the pipeline `pipeline_id` that starts from nothing. The
+    /// target is there, emptied by the caller.
     ///
     /// # Errors
     /// 42501 without the right to drop and create the table, and the errors of the catalog.
@@ -166,12 +178,16 @@ impl CdcFlow {
         session: &Session,
         source: &DataFrame,
         format: &str,
+        pipeline_id: &str,
     ) -> Result<(), KrishivError> {
-        let (target, _) = session.declared_properties(&self.target).await?;
-        let create =
-            self.state_columns(source)
-                .await?
-                .create(&self.auxiliary, format, &columns_of(target));
+        let (columns, _) = session.declared_properties(&self.target).await?;
+        let create = self.state_columns(source).await?.create(
+            &self.auxiliary,
+            format,
+            pipeline_id,
+            &self.target,
+            &columns_of(columns),
+        );
         let drop = format!("DROP TABLE IF EXISTS {}", quote_parts(&self.auxiliary));
         session.sql(&drop).await?.collect().await?;
         session.sql(&create).await?.collect().await?;
@@ -413,10 +429,17 @@ mod tests {
             DataType::Long,
         );
         assert_eq!(
-            state.create(&["c".to_owned(), "x.y".to_owned()], "iceberg", &Vec::new()),
+            state.create(
+                &["c".to_owned(), "x.y".to_owned()],
+                "iceberg",
+                "p1",
+                &["c".to_owned(), "it's.t".to_owned()],
+                &Vec::new(),
+            ),
             "CREATE TABLE `c`.`x.y` (`i``d` INT, `a'\"b` BIGINT, `__spark_autocdc_metadata` \
              STRUCT<deleteSequence: BIGINT, upsertSequence: BIGINT>) USING iceberg TBLPROPERTIES \
-             ('pipelines.autocdc.keyColumnNames' = '[\"i`d\",\"a\\'\\\\\"b\"]', \
+             ('krishiv.pipeline.id' = 'p1', 'krishiv.pipeline.member' = 'c.`it\\'s.t`', \
+             'pipelines.autocdc.keyColumnNames' = '[\"i`d\",\"a\\'\\\\\"b\"]', \
              'pipelines.autocdc.scdType' = 'SCD1')"
         );
     }
@@ -425,9 +448,16 @@ mod tests {
     fn the_statement_of_type_2_has_the_columns_of_the_target() {
         let target = columns(&[("a", DataType::Integer), ("__START_AT", DataType::Long)]);
         assert_eq!(
-            with_history(&["v", "w"]).create(&["t".to_owned()], "iceberg", &target),
-            "CREATE TABLE `t` (`a` INT, `__START_AT` BIGINT, `__spark_autocdc_deleted_by_batch_id` BIGINT) USING \
-             iceberg TBLPROPERTIES ('pipelines.autocdc.keyColumnNames' = '[\"a\"]', 'pipelines.autocdc.scdType' = \
+            with_history(&["v", "w"]).create(
+                &["h".to_owned()],
+                "iceberg",
+                "p1",
+                &["t".to_owned()],
+                &target
+            ),
+            "CREATE TABLE `h` (`a` INT, `__START_AT` BIGINT, `__spark_autocdc_deleted_by_batch_id` BIGINT) USING \
+             iceberg TBLPROPERTIES ('krishiv.pipeline.id' = 'p1', 'krishiv.pipeline.member' = 't', \
+             'pipelines.autocdc.keyColumnNames' = '[\"a\"]', 'pipelines.autocdc.scdType' = \
              'SCD2', 'pipelines.autocdc.trackHistoryColumnNames' = '[\"v\",\"w\"]')"
         );
     }

@@ -785,6 +785,8 @@ async fn dry_run(run: &Running, graph: &str) -> BTreeMap<String, serde_json::Val
 /// The four fields of a member, each of which must be there.
 fn fields(plan: &serde_json::Value) -> serde_json::Value {
     let field = |name: &str| plan.get(name).expect(name).clone();
+    let flow = field("auto_cdc_flow");
+    assert_eq!(flow.is_object(), field("auto_cdc") == true, "{flow}");
     serde_json::json!([
         field("user_code"),
         field("auto_cdc"),

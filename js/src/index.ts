@@ -5,7 +5,7 @@ export type { Cols, Operand } from "./dataframe.js";
 export type { ColumnOrName } from "./functions/support.js";
 export { Pipeline, Pipelines } from "./pipelines.js";
 export type {
-  MemberPlan, MemberRun, PipelineDefinition, PipelineEvent, PipelineKey, PipelinePlan, PipelineRun, PipelineRunOptions,
+  AutoCdcPlan, MemberPlan, MemberRun, PipelineDefinition, PipelineEvent, PipelineKey, PipelinePlan, PipelineRun, PipelineRunOptions,
   PipelineRunResult, PipelineSelection, PipelineStatus,
 } from "./pipelines.js";
 export { DataFrameWriter, DataFrameWriterV2 } from "./writer.js";

@@ -12,7 +12,11 @@ use krishiv_plan::{LogicalPlan, ReadSource};
 
 use super::analysis::graph_invalid;
 use super::record::{Member, StoredDefinition};
-use super::{DatasetName, Definition, MemberKind, MemberSpec};
+use super::{AutoCdcPlan, DatasetName, Definition, MemberKind, MemberSpec};
+use crate::pipeline_graph::AutoCdcSpec;
+
+/// The prefix Spark keeps for the columns and tables of AUTO CDC.
+pub(super) const RESERVED_PREFIX: &str = "__spark_autocdc_";
 
 const CHECK_PREFIX: &str = "krishiv.check.";
 /// What a check can do with a row that fails it.
@@ -30,6 +34,7 @@ pub(super) struct Facts {
     pub(super) reads: Vec<DatasetName>,
     pub(super) user_code: bool,
     pub(super) auto_cdc: bool,
+    pub(super) auto_cdc_flow: Option<AutoCdcPlan>,
     pub(super) check_actions: BTreeSet<String>,
     pub(super) connections: BTreeSet<String>,
 }
@@ -42,6 +47,7 @@ impl Facts {
             reads: Vec::new(),
             user_code: true,
             auto_cdc: true,
+            auto_cdc_flow: None,
             check_actions: BTreeSet::from([UNKNOWN.to_owned()]),
             connections: BTreeSet::from([UNKNOWN.to_owned()]),
         }
@@ -50,18 +56,22 @@ impl Facts {
     /// Of a member of the current deployment, as it was recorded.
     pub(super) fn recorded(member: &Member) -> Self {
         let kind = MemberKind::from(member.kind);
+        let spec = member
+            .source
+            .iter()
+            .chain(member.flows.iter().map(|flow| &flow.source))
+            .find_map(|definition| match definition {
+                StoredDefinition::Sql(_) | StoredDefinition::Connect { .. } => None,
+                StoredDefinition::AutoCdc(stored) => {
+                    Some(AutoCdcSpec::from(stored.as_ref().clone()))
+                }
+            });
         Self {
             kind,
             reads: Vec::new(),
             user_code: !member.client_code.is_empty(),
-            auto_cdc: member
-                .source
-                .iter()
-                .chain(member.flows.iter().map(|flow| &flow.source))
-                .any(|definition| match definition {
-                    StoredDefinition::Sql(_) | StoredDefinition::Connect { .. } => false,
-                    StoredDefinition::AutoCdc(_) => true,
-                }),
+            auto_cdc: spec.is_some(),
+            auto_cdc_flow: spec.and_then(|spec| auto_cdc_plan(&member.ident, &spec)),
             check_actions: check_actions(&member.options.table_properties),
             connections: sink(kind, member.sink_format.as_deref()),
         }
@@ -76,22 +86,41 @@ impl Facts {
         mut connections: BTreeSet<String>,
     ) -> Self {
         connections.append(&mut sink(member.kind, member.format.as_deref()));
+        let spec = member
+            .source
+            .iter()
+            .chain(member.flows.iter().map(|flow| &flow.source))
+            .find_map(|definition| match definition {
+                Definition::Sql(_) | Definition::Connect { .. } => None,
+                Definition::AutoCdc(spec) => Some(spec.as_ref()),
+            });
         Self {
             kind: member.kind,
             reads,
             user_code,
-            auto_cdc: member
-                .source
-                .iter()
-                .chain(member.flows.iter().map(|flow| &flow.source))
-                .any(|definition| match definition {
-                    Definition::Sql(_) | Definition::Connect { .. } => false,
-                    Definition::AutoCdc(_) => true,
-                }),
+            auto_cdc: spec.is_some(),
+            auto_cdc_flow: spec.and_then(|spec| auto_cdc_plan(&member.name, spec)),
             check_actions: check_actions(&member.table_properties),
             connections,
         }
     }
+}
+
+/// The helper table of an AUTO CDC flow into `target`, in the target's namespace; `None` for an empty name.
+pub(super) fn helper_table(target: &[String]) -> Option<DatasetName> {
+    let (last, namespace) = target.split_last()?;
+    let mut name = namespace.to_vec();
+    name.push(format!("{RESERVED_PREFIX}aux_state_{last}"));
+    Some(name)
+}
+
+fn auto_cdc_plan(target: &[String], spec: &AutoCdcSpec) -> Option<AutoCdcPlan> {
+    Some(AutoCdcPlan {
+        scd_type: spec.scd_type,
+        helper_table: helper_table(target)?,
+        keys: spec.keys.clone(),
+        sequence_by: spec.sequence_by.clone(),
+    })
 }
 
 /// The format a sink writes; a table or view writes nothing outside the catalog.

@@ -845,6 +845,7 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
     assert_eq!(keys(&plan), ["members", "pipeline_id", "version"]);
     let member = [
         "auto_cdc",
+        "auto_cdc_flow",
         "change",
         "check_actions",
         "connections",
