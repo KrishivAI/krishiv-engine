@@ -555,6 +555,12 @@ impl Encoder {
                 self.data_type(to);
                 self.tag(stable::cast_mode(*mode));
             }
+            ExprNode::WithMetadata { expr, metadata } => {
+                self.tag("with_metadata");
+                self.expr(expr, bias);
+                // The map keeps its order, so its `Debug` form is stable.
+                self.text(&format!("{metadata:?}"));
+            }
             ExprNode::StoredField { expr, comment } => {
                 self.tag("stored_field");
                 self.expr(expr, bias);
@@ -691,6 +697,16 @@ impl Encoder {
             }
             // A native UDF's version is the implementation's own: part of its definition.
             crate::FunctionId::Udf { version, .. } => self.num(u64::from(*version)),
+            // The digest is the definition; the version only tells registrations apart.
+            crate::FunctionId::WasmUdf {
+                version, digest, ..
+            } => {
+                if !self.fingerprint {
+                    self.num(u64::from(*version));
+                }
+                self.out.extend_from_slice(digest);
+                self.flag(f.deterministic);
+            }
             _ => self.num(0),
         }
         self.num(u64::from(f.kind.code()));

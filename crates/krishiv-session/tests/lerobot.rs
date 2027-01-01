@@ -315,3 +315,19 @@ fn a_store_option_is_authorized_before_the_metadata_is_read() {
         "{error}"
     );
 }
+
+#[test]
+fn a_read_keeps_its_references_and_is_expanded_inside_a_subquery() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v3(&s, &root);
+    let frames = read(&s, &root, "frames");
+    let selected = frames.clone().select([frames.col("frame_index")]);
+    let all = block_on(selected.collect()).unwrap();
+    let all: usize = all.iter().map(arrow_array::RecordBatch::num_rows).sum();
+    assert!(all > 0);
+    block_on(frames.create_or_replace_temp_view("frames")).unwrap();
+    let counted = strings(&s, "SELECT CAST((SELECT count(*) FROM frames) AS STRING)");
+    assert_eq!(counted, [all.to_string()]);
+}

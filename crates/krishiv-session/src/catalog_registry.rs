@@ -272,15 +272,15 @@ impl ScopedStores {
         cache_scope: krishiv_io::CacheScope,
         configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
     ) -> Arc<dyn PathLocator> {
-        let base = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
             .with_cache_scope(cache_scope);
         #[cfg(feature = "hdfs")]
-        let base = if self.local_hdfs {
-            base.with_local_hdfs()
+        let registry = if self.local_hdfs {
+            registry.with_local_hdfs()
         } else {
-            base
+            registry
         };
-        let registry = configure(base);
+        let registry = configure(registry);
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -885,6 +885,16 @@ impl CatalogSetup {
     pub fn setting(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.settings.push((key.into(), value.into()));
         self
+    }
+
+    /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
+    pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.settings
+            .iter()
+            .filter(|(key, _)| crate::catalog_decl::is_warehouse_key(key))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
     }
 
     /// The factory of one catalog type (a later one of the same type replaces it).

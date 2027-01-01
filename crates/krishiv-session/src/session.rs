@@ -62,6 +62,8 @@ use crate::sql_functions::{QueryFunctions, SqlFunctions};
 use crate::variables::SessionVariables;
 
 mod builtins_only;
+#[cfg(feature = "delta")]
+mod command_query;
 mod connectors;
 mod context;
 mod lifecycle;
@@ -157,6 +159,9 @@ pub(crate) struct SessionState {
     pub(crate) data_only: bool,
     /// A no-paths session's managed table directories.
     pub(crate) managed: Option<Arc<crate::grants::ManagedDirs>>,
+    /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
+    /// made from it for the same principal.
+    pub(crate) hides_history: bool,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -169,6 +174,7 @@ pub(crate) struct SessionState {
     /// The session's Python UDFs (P2-T059), shared with the registry above:
     /// plans name them by name and version only.
     pub(crate) python_udfs: Arc<crate::python_udfs::PythonUdfLibrary>,
+    pub(crate) wasm_udfs: Arc<crate::wasm_udfs::WasmUdfLibrary>,
     /// The runtime that evaluates them in this process (set by the Python
     /// facade); without one a plan calling a Python UDF fails to run.
     pub(crate) python_runtime: Mutex<Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>>,
@@ -451,6 +457,7 @@ impl SessionBuilder {
             mode: SessionMode::Full,
             data_only: false,
             managed: None,
+            hides_history: false,
         };
         // With declared catalogs an unknown default already stopped the runtime.
         let declared: Vec<String> = runtime
@@ -484,6 +491,7 @@ struct SessionParts {
     mode: SessionMode,
     data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
+    hides_history: bool,
 }
 
 impl Session {
@@ -526,6 +534,13 @@ impl Session {
     #[must_use]
     pub fn memory_reserved(&self) -> usize {
         self.state.memory.reserved()
+    }
+
+    /// The most bytes the session's memory pool has held at once since it was
+    /// built: the high-water mark of [`memory_reserved`](Self::memory_reserved).
+    #[must_use]
+    pub fn memory_peak_reserved(&self) -> usize {
+        self.state.memory.peak_reserved()
     }
 
     /// The runtime configuration. A read-only session's (ON-E1) refuses every `set` and `unset`
@@ -715,6 +730,12 @@ impl Session {
             Statement::AccessControl(a) => Box::pin(self.exec_access_control(&a, &env)).await,
             Statement::Undrop(u) => Box::pin(self.exec_undrop(&u, &env)).await,
             Statement::ShowDropped(s) => Box::pin(self.exec_show_dropped(&s, &env)).await,
+            #[cfg(feature = "delta")]
+            Statement::DeltaCommand(krishiv_sql::ast::DeltaCommand::Vacuum(v)) => {
+                Box::pin(self.exec_delta_vacuum(&v, &env)).await
+            }
+            // PR-D1.2 runs the rest (`DESCRIBE HISTORY` / `DETAIL`).
+            Statement::DeltaCommand(c) => Err(unsupported_statement(c.name())),
             Statement::AddResource(_) => Err(unsupported_statement("ADD JAR | FILE | ARCHIVE")),
             Statement::ListResource(_) => Err(unsupported_statement("LIST JAR | FILE | ARCHIVE")),
             Statement::Delete(d) => {
@@ -1419,6 +1440,7 @@ impl Session {
         crate::access::audit_read(self, env, r)?;
         #[cfg(feature = "delta")]
         let plan = &crate::delta::rewrite_table_changes(plan, &env.parser)?;
+        let plan = &crate::read_files_call::rewrite_calls(plan)?;
         // Temporary views over queries inline as subqueries, so the
         // analyzer sees one plan however the view was made.
         let next_source = || self.next_source_id();
@@ -1464,11 +1486,15 @@ impl Session {
                 file_format: Some(&file_format),
             }),
         )?;
+        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
             .err();
         let mut inlined = std::mem::take(&mut expansion.views);
+        let metrics = std::mem::take(&mut expansion.metrics);
         // What a definer view being created pins (review r10 M10).
         env.sql_functions.note_views(&expansion.reached);
         let mut keeps = std::mem::take(&mut expansion.keeps);
@@ -1649,20 +1675,11 @@ impl Session {
             }
         }
         // The view side table: where each view the query and its functions' bodies inlined landed.
-        inlined.extend(env.sql_functions.body_views());
+        view_table::record_views(&mut analyzed, env, inlined, metrics, views);
         keeps.extend(env.sql_functions.body_keeps());
-        analyzed.views = krishiv_plan::analyzer::views::locate_views(analyzed.plan.root(), inlined);
-        for view in views {
-            let securable = krishiv_plan::analyzer::Securable::View(view);
-            if !analyzed.securables.iter().any(|s| s.securable == securable) {
-                analyzed
-                    .securables
-                    .push(krishiv_plan::analyzer::SecurableUse {
-                        securable,
-                        privilege: env.analysis.mode.read_privilege(),
-                        columns: std::collections::BTreeSet::new(),
-                    });
-            }
+        // A read-only session makes no view, so an observation one carries is another session's.
+        if self.state.mode.reads_only() {
+            keeps.clear();
         }
         Ok(Some((analyzed, keeps)))
     }
@@ -1825,7 +1842,7 @@ impl Session {
             Some(QueryFold {
                 query: Arc::clone(&query),
                 state: Arc::clone(&self.state),
-                start: QueryStart::capture(&self.state, env, physical),
+                start: QueryStart::capture(&self.state, env, Some(physical)),
                 _io_memory: Some(env.io.bind_query_memory(Arc::clone(query.pool()))),
                 metrics_on,
                 _running: self.state.runtime.work.run(query.class()),
@@ -1957,6 +1974,7 @@ mod cache_commands;
 mod ran;
 mod search_path;
 mod tagging;
+mod view_table;
 pub(crate) use ran::{
     Ran, Substitution, as_evaluation, as_listed_script_statement, as_script_statement, command_row,
     command_statement, command_uses, evaluation_failed,

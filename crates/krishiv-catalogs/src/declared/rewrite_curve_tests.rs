@@ -122,6 +122,10 @@ struct Table {
 
 impl Table {
     fn new(golden: &Value, case: &Value) -> Self {
+        Self::with_config(golden, case, &[])
+    }
+
+    fn with_config(golden: &Value, case: &Value, config: &[(&str, &str)]) -> Self {
         let wanted = &golden["tables"][case["table"].as_str().unwrap()];
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
@@ -139,7 +143,7 @@ impl Table {
                 ("krishiv.catalog.lake.storage", "allowed-prefixes"),
                 ("krishiv.catalog.lake.option.write", "true"),
             ],
-            &[],
+            config,
         );
         sql(&s, "SET spark.sql.session.timeZone=UTC").unwrap();
         for values in wanted["inserts"].as_array().unwrap() {
@@ -293,4 +297,33 @@ fn every_recorded_curve_rewrite_is_sparks() {
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The keys of a curve count against the memory limit: wide text keys fail the call, and the
+/// table keeps its files.
+#[test]
+fn curve_keys_beyond_the_memory_limit_are_refused() {
+    let golden = json!({"tables": {"t": {
+        "columns": "id int, s string",
+        "inserts": ["(1, 'a'), (2, 'b')", "(3, 'c')"],
+    }}});
+    let t = Table::with_config(
+        &golden,
+        &json!({"table": "t"}),
+        &[("krishiv.memory.limit", "64m")],
+    );
+    let before = t.files();
+    let e = t
+        .rewrite(
+            "strategy => 'sort', sort_order => 'zorder(id, s)', options => map('rewrite-all', \
+             'true', 'var-length-contribution', '100000000', 'max-output-size', '100000000')",
+        )
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "UNABLE_TO_ACQUIRE_MEMORY", "{e}");
+    // The keys' own request: each row's two key columns, its interleaved key twice and a view.
+    // The sort after them asks for less, and only once they are allocated.
+    let row = 100_000_008_u64 + 2 * 100_000_000 + 16;
+    let of_keys = (1..=3).any(|rows| e.to_string().contains(&format!(" {} bytes", rows * row)));
+    assert!(of_keys, "{e}");
+    assert_eq!(t.files(), before);
 }

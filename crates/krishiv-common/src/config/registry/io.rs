@@ -7,6 +7,37 @@ use std::time::Duration;
 use super::MIB;
 use crate::config::{ConfigEntry, ConfigGroup, ConfigValue, Scope, SettableBy, ValueType};
 
+/// The entries of this file; a test checks that none is missing.
+pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
+    &IO_MAX_CONCURRENT_REQUESTS,
+    &IO_BLOCKING_THREADS,
+    &IO_COALESCE_BYTES,
+    &IO_COALESCE_WASTE_BYTES,
+    &IO_COALESCE_WASTE_DIVISOR,
+    &IO_MAX_REQUEST_BYTES,
+    &IO_PREFETCH_BYTES,
+    &IO_PARQUET_PAGE_INDEX_ENABLED,
+    &IO_PARQUET_BLOOM_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_CODE_FILTER_ENABLED,
+    &IO_PARQUET_DICTIONARY_FILTER_ENABLED,
+    &IO_LATE_MATERIALIZATION,
+    &IO_FOOTER_READ_BYTES,
+    &IO_METADATA_CACHE_BYTES,
+    &IO_CACHE_ENABLED,
+    &IO_CACHE_PATH,
+    &IO_LOCAL_ALLOWED_ROOTS,
+    &IO_OBJECT_STORE_ALLOWED_PREFIXES,
+    &IO_CACHE_DISK_BYTES,
+    &IO_CACHE_BLOCK_BYTES,
+    &IO_CACHE_MEMORY_BYTES,
+    &IO_MULTIPART_PART_BYTES,
+    &IO_MAX_RETRIES,
+    &IO_REQUEST_TIMEOUT,
+    &IO_CREDENTIALS_REFRESH_SKEW,
+    &BINARY_FILE_MAX_LENGTH,
+    &IO_IMAGE_MAX_PIXELS,
+];
+
 /// `krishiv.io.maxConcurrentRequests`.
 pub static IO_MAX_CONCURRENT_REQUESTS: ConfigEntry = ConfigEntry {
     key: "krishiv.io.maxConcurrentRequests",
@@ -402,4 +433,20 @@ pub static BINARY_FILE_MAX_LENGTH: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: Some("spark.sql.sources.binaryFile.maxLength"),
+};
+
+/// Most pixels of one image the `image` source decodes.
+pub static IO_IMAGE_MAX_PIXELS: ConfigEntry = ConfigEntry {
+    key: "krishiv.io.image.maxPixels",
+    value_type: ValueType::PositiveInt,
+    default: Some(ConfigValue::Int(1 << 26)),
+    doc: "The most pixels (width x height) of one image the `image` data source decodes: a larger \
+          image is a row with `-1` sizes and empty `data` (Spark has no limit and decodes it). \
+          Decoding reserves what the decoder will hold on the query's memory pool, which depends on \
+          the format: from about 6 bytes a pixel (8-bit) to 36 (a float RGBA TIFF, held twice).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    version_added: "0.4.0",
+    group: ConfigGroup::General,
+    spark_alias: None,
 };

@@ -115,13 +115,13 @@ fn a_projection_read_for_its_rows_alone_keeps_its_origin() {
         allow_missing_columns: false,
     });
     let origin = Origin::sql(SourceId(0), Span::new(3, 9)).with_plan_id(PlanId(7));
-    let placeholder = Arc::new(LogicalPlan {
-        node: PlanNode::Project {
+    let placeholder = Arc::new(
+        LogicalPlan::new(PlanNode::Project {
             input: union,
             exprs: vec![column(&b)],
-        },
-        origin,
-    });
+        })
+        .with_origin(origin),
+    );
     let root = plan(PlanNode::Aggregate {
         input: placeholder,
         grouping: Grouping::GroupBy(Vec::new()),

@@ -10,8 +10,7 @@ use object_store::{ObjectMeta, ObjectStore};
 
 use super::directories::without_markers;
 use super::pace::Direction;
-use super::refusal::is_refusal;
-use super::{Held, IoContext, Result, StoreId, store_failed, store_reason, transient};
+use super::{Held, IoContext, Result, StoreId, is_refusal, store_failed, store_reason, transient};
 use crate::error::request_error;
 
 /// The least a listing asks of the pool at once, so that it does not ask per object.

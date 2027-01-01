@@ -274,6 +274,26 @@ impl DeltaReads {
         Ok((at.store, url))
     }
 
+    /// An engine over the table `source` reads that outlives this query: its kernel calls end
+    /// with the returned token, not with the query's (a changelog subscription's).
+    pub(crate) fn long_lived_engine(
+        &self,
+        source: &ReadSource,
+    ) -> Result<(DeltaEngine, Arc<CancellationToken>), KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        let cancel = Arc::new(CancellationToken::new());
+        let engine = DeltaEngine::new(
+            self.io.clone(),
+            store,
+            root,
+            self.runtime.clone(),
+            DeltaLimits::from_config(&self.config),
+            Arc::clone(&cancel),
+            LogPool::process(&self.config),
+        )?;
+        Ok((engine, cancel))
+    }
+
     pub(super) fn engine(&self, store: StoreId, root: Url) -> Result<DeltaEngine, KrishivError> {
         self.start_watcher();
         DeltaEngine::new(
@@ -406,7 +426,13 @@ impl DeltaReads {
         }
         let label = name.clone().unwrap_or_else(|| hadoop_path(&root));
         let table = self.open(source, name).await?;
-        same_columns(&columns_of(&table)?, scanned, &label)
+        let columns = columns_of(&table)?;
+        // A plain read bound with a feed's columns: the query also reads the table as a feed,
+        // from where `FeedReads::record` does not look (a SQL function's body).
+        if bound_as_feed(&columns, scanned) {
+            return Err(super::table_changes::twice(&label));
+        }
+        same_columns(&columns, scanned, &label)
     }
 
     /// The columns of the table `source` reads (opening it, see [`Self::open`]).
@@ -653,6 +679,18 @@ impl DeltaReads {
 }
 
 /// The columns of `table`'s schema, nullability kept.
+/// Whether `scanned` is the log's columns `log` followed by a feed's three change columns.
+fn bound_as_feed(log: &[TableColumn], scanned: &arrow_schema::SchemaRef) -> bool {
+    const CHANGE: [&str; 3] = ["_change_type", "_commit_version", "_commit_timestamp"];
+    scanned.fields().len() == log.len() + CHANGE.len()
+        && scanned
+            .fields()
+            .iter()
+            .skip(log.len())
+            .zip(CHANGE)
+            .all(|(f, c)| f.name() == c)
+}
+
 /// `Ok` when the log's columns `log` are the analyzed ones `scanned` (names and types).
 fn same_columns(
     log: &[TableColumn],
@@ -673,7 +711,7 @@ fn same_columns(
     }
 }
 
-fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
+pub(crate) fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }
 

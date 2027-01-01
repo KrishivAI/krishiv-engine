@@ -507,7 +507,7 @@ mod tests {
         for (text, encoded) in [
             ("", ""),
             ("f", "Zg=="),
-            ("fo", "Zm8="),
+            ("go", "Z28="),
             ("foo", "Zm9v"),
             ("foobar", "Zm9vYmFy"),
         ] {

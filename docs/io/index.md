@@ -22,15 +22,15 @@ build checks that each registered format has a page here (`cargo xtask docs-io -
 | Avro | yes | yes | yes (blocks) | `snappy` | [Avro](avro.md) |
 | Text | yes | yes | yes, when uncompressed and not `wholetext` | none | [Text](text.md) |
 | Binary files | yes | no | no | none | [Binary files](binaryFile.md) |
-| ORC | yes | no | yes (stripes) | — | [ORC](orc.md) |
+| ORC | yes | yes | yes (stripes) | `zstd` | [ORC](orc.md) |
 | MCAP (preview) | yes | no | yes (chunks), when the summary has statistics, lists every channel and schema, and has usable chunk and message indexes (conditions under [MCAP filters and splits](mcap.md#filters-and-splits)) | none (read only) | [MCAP](mcap.md) |
+| Images | yes | no | no | none | [Images](image.md) |
 | XML | yes | yes | no | none | [XML](xml.md) |
-| Excel (Krishiv extension) | yes | no | no (a workbook is read whole) | n/a | [Excel](excel.md) |
+| Excel (Krishiv extension) | yes | yes | no (a workbook is read whole) | n/a | [Excel](excel.md) |
 | Vortex (only in a build with the `vortex` feature) | yes | yes | yes (row blocks) | none | [Vortex](vortex.md) |
 | LibSVM | yes | yes | yes, when uncompressed | none | [LibSVM](libsvm.md) |
 
-**Not available.** Spark's `image` source is recognised by name and refused with
-`KRISHIV_UNSUPPORTED_FEATURE`; an ORC write is refused the same way; any other name is `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)
+**Not available.** Any other format name is refused with `DATA_SOURCE_NOT_FOUND`. There is no Arrow IPC (Feather)
 reader in 0.3 (Arrow IPC and your own formats can be read through a [Python data source](../connectors/python-data-sources.md)).
 JDBC is in no artifact either: see [JDBC](../connectors/jdbc.md).
 

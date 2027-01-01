@@ -1289,3 +1289,34 @@ fn a_right_join_of_an_aggregate_under_a_join_is_a_fixed_point() {
         "{sql}"
     );
 }
+
+/// Seed 311549028983545650 of `random_queries_reach_the_lowest_operator`: join ordering turns
+/// `x4.c1 = x1.c0` into `x4.c0 = x4.c1`, a filter over the derived table `x4`. Tidying pushed it
+/// into the join of `x5` and `x6` as a new `=` key, after the last round that infers join filters,
+/// so only a second optimization added `isnotnull` on `x6.c`. The last round of join ordering now
+/// goes on from the tidied plan when its joins get a filter.
+#[test]
+fn a_join_key_that_tidying_makes_gets_its_filters() {
+    let sql = "SELECT x4.c1 AS c0, x4.c0 AS c1, x4.c0 + 1 AS c2 FROM (SELECT x2.c0 + 1 AS c0 FROM \
+               (SELECT x3.c + 1 AS c0, x3.c AS c1, x3.c AS c2 FROM t AS x3 \
+               WHERE coalesce(x3.c, 3) = -2) AS x2) AS x1 FULL JOIN (SELECT x6.c AS c0, x5.c AS c1 \
+               FROM t AS x5 CROSS JOIN t AS x6 WHERE x5.a < x6.c) AS x4 \
+               ON x1.c0 = x4.c0 AND NOT (x4.c0 <=> 3) WHERE x4.c1 = x1.c0";
+    let plan = support::resolve(sql, &support::ctx());
+    let optimized = optimize(&plan).unwrap();
+    let again = optimize(&optimized).unwrap();
+    assert!(
+        again.structurally_eq(&optimized),
+        "not a fixed point:\n{}\n{}",
+        optimized.root(),
+        again.root()
+    );
+    // How many rows `(0, 0, 1)` each data seed gives, from Spark 4.2.1 on the same rows.
+    for (seed, count) in [(0, 3), (12, 2), (14, 6), (311_549_028_983_545_650, 0)] {
+        let db = data::small(seed);
+        let got = eval::rows(&db, optimized.root());
+        assert_eq!(got, eval::rows(&db, plan.root()), "seed {seed}");
+        let want = vec![vec![V::int(0), V::int(0), V::int(1)]; count];
+        assert_eq!(got, want, "seed {seed}");
+    }
+}

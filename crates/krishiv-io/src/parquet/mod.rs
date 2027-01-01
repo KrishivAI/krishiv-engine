@@ -39,6 +39,7 @@
 
 mod bloom_probe;
 mod calendar;
+mod carrier;
 mod code_stage;
 mod collation;
 mod decode;
@@ -46,6 +47,7 @@ mod dict_probe;
 mod geo;
 mod index_guard;
 mod intervals;
+mod lzo;
 mod meta;
 mod page_stage;
 mod row_filter;
@@ -67,8 +69,8 @@ use parquet::file::properties::WriterPropertiesBuilder;
 
 pub use self::meta::ParquetMetadata;
 use self::meta::SchemaOptions;
-pub use self::write::SPARK_FILE_VERSION;
 use crate::error::{FormatError, FormatResult};
+pub use crate::format::SPARK_FILE_VERSION;
 use crate::format::{
     Capabilities, Decoder, Encoder, FileFormat, FileMetadata, Granularity, MetadataNeeds, ScanUnit,
     Splittable, UnitPlan,
@@ -260,7 +262,7 @@ static OPTIONS: OptionSchema = OptionSchema {
             default: OptionDefault::Str("TIMESTAMP_MICROS"),
             conf_fallback: Some("spark.sql.parquet.outputTimestampType"),
             metadata_key: false,
-            doc: "Write: physical type of timestamps (INT96 cannot be written).",
+            doc: "Write: physical type of timestamps. Spark's own default is INT96, whose columns have no minimum and maximum to skip data by.",
         },
         OptionSpec {
             name: IGNORE_VARIANT_ANNOTATION,
@@ -356,6 +358,23 @@ static OPTIONS: OptionSchema = OptionSchema {
             conf_fallback: Some("spark.sql.parquet.datetimeRebaseModeInWrite"),
             metadata_key: false,
             doc: "Write: calendar of DATE and TIMESTAMP values (only CORRECTED writes ancient values).",
+        },
+        OptionSpec {
+            name: "int96RebaseModeInWrite",
+            kind: OptionKind::Enum(REBASE_MODES),
+            default: OptionDefault::Str("CORRECTED"),
+            conf_fallback: Some("spark.sql.parquet.int96RebaseModeInWrite"),
+            metadata_key: false,
+            doc: "Write: calendar of TIMESTAMP values stored as INT96 (only CORRECTED writes ancient values).",
+        },
+        OptionSpec {
+            name: write::SESSION_TIME_ZONE,
+            kind: OptionKind::String,
+            default: OptionDefault::Str("UTC"),
+            // Its own conf: Spark takes it from the session only.
+            conf_fallback: Some(write::SESSION_TIME_ZONE),
+            metadata_key: false,
+            doc: "Write: the time zone a file written with a LEGACY rebase mode names in its footer.",
         },
     ],
 };
@@ -629,6 +648,12 @@ impl FileFormat for ParquetFormat {
     ) -> BoxFuture<'a, FormatResult<Box<dyn Decoder>>> {
         Box::pin(async move {
             let meta = downcast(m)?;
+            if let Some((meta, chunks)) =
+                lzo::remap(&meta, &units, &decode::read_leaves(&meta, req))?
+            {
+                let inner = decode::ParquetDecoder::new(&Arc::new(meta), &units, req, o)?;
+                return Ok(Box::new(lzo::LzoDecoder::new(inner, chunks)) as Box<dyn Decoder>);
+            }
             let d = decode::ParquetDecoder::new(&meta, &units, req, o)?;
             Ok(Box::new(d) as Box<dyn Decoder>)
         })
@@ -684,6 +709,8 @@ mod page_size_tests;
 mod store_reads_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod type_matrix_tests;
 #[cfg(test)]
 mod unknown_columns_tests;
 #[cfg(test)]

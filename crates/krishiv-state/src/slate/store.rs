@@ -62,11 +62,10 @@ impl StateStore {
                 ),
             }
             .into()),
-            // Writable, but the state backend has not been proven on it.
             ObjectScheme::Hdfs => Err(KrishivUnsupportedFeature {
                 feature: format!(
-                    "streaming state under {}: state on the {} scheme is not supported",
-                    url.display, url.scheme_text
+                    "streaming state under {}: the hdfs scheme cannot hold streaming state",
+                    url.display
                 ),
             }
             .into()),

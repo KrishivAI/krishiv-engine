@@ -46,6 +46,11 @@ use crate::options::{FormatOptions, OptionSchema};
 use crate::request::{ColumnPath, ScanRequest};
 use crate::stats::{ColumnStatistics, FileStatistics};
 
+/// The Spark version whose file conventions the writers follow: Spark's
+/// readers take the values of a file marked with it (or any version from
+/// 3.0) as proleptic Gregorian.
+pub const SPARK_FILE_VERSION: &str = "4.2.0";
+
 /// One file format (Parquet, CSV, Vortex, ...), implemented once.
 ///
 /// Every method that can fail returns a [`FormatError`]; the framework adds
@@ -220,6 +225,11 @@ impl MetadataNeeds {
 pub trait FileMetadata: Any + Send + Sync + fmt::Debug {
     /// The file-native schema.
     fn schema(&self) -> SchemaRef;
+    /// [`Self::schema`] with what the format knows about how each column is
+    /// stored, for resolving a table's types against the file's.
+    fn mapping_schema(&self) -> SchemaRef {
+        self.schema()
+    }
     /// Whole-file statistics.
     fn statistics(&self) -> FileStatistics;
     /// Heap bytes held, for the cache's byte bound.
@@ -503,6 +513,15 @@ pub trait Decoder: Send {
     /// not fit instead of over-committing, and keeps them reserved until it
     /// is asked for the next batch. Default: no.
     fn holds_batches(&self) -> bool {
+        false
+    }
+
+    /// Asked of a decoder that [holds batches](Self::holds_batches) when what it announces it will build
+    /// does not fit beside other streams' shares: drop the fetched bytes and ask for them again, so that
+    /// they and what is built on them are reserved in one request, made while this stream holds nothing.
+    /// Waiting with the bytes in hand, streams could fill the memory with files none of which can be
+    /// decoded. Returns whether it did; default: no.
+    fn give_back(&mut self) -> bool {
         false
     }
 

@@ -53,6 +53,7 @@ use krishiv_io::{
     partition_columns, register, register_with_options,
 };
 use krishiv_plan::analyzer::{FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_types::arrow::SPARK_TYPE_METADATA_KEY;
 use krishiv_types::{DataType, StructType};
 use object_store::ObjectMeta;
 use object_store::path::{Path, PathPart};
@@ -344,6 +345,15 @@ pub struct FileListing {
 fn spark_root(at: &LocatedPath) -> Option<(StoreId, Path, String)> {
     let root = parse_object_url(&at.display).ok()?.spark_root()?;
     Some((at.store.clone(), at.path.clone(), root))
+}
+
+impl FileListing {
+    /// The URIs of the listed files (Spark's `inputFiles`), in listing order. No file is opened.
+    pub fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files
+            .iter()
+            .map(|f| crate::operators::file_scan::spark_file_uri(f, &self.path_roots))
+    }
 }
 
 impl fmt::Debug for FileListing {
@@ -1060,6 +1070,7 @@ impl FileReads {
             skip_foreign_dirs: mode.skip_foreign_dirs,
             skip_all_dirs: mode.skip_all_dirs,
             ignore_invalid: mode.ignore_invalid,
+            ignore_missing: mode.ignore_missing,
             sink_log: false,
             // Under one log the listing above counted the files of every match already.
             left_out: if under_log {
@@ -1126,6 +1137,7 @@ impl FileReads {
             skip_all_dirs: false,
             sink_log: false,
             ignore_invalid: self.ignores_invalid_partition_paths(options),
+            ignore_missing: self.ignores_missing_files(options),
             left_out: Arc::default(),
         })
     }
@@ -1304,7 +1316,9 @@ impl FileReads {
         };
         // The output of Spark's streaming file sink: the files its log lists.
         let sunk = match (&committed, &inherited) {
-            (None, None) if mode.sink_log => Box::pin(self.sink_log_files(at, &listed)).await?,
+            (None, None) if mode.sink_log => {
+                Box::pin(self.sink_log_files(at, &listed, mode.ignore_missing)).await?
+            }
             _ => None,
         };
         // The listed files of the log that are there, as it names them.
@@ -1500,6 +1514,9 @@ fn merge_fields(
 fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<FieldRef> {
     use arrow_schema::DataType as Arrow;
     let nullable = a.is_nullable() || b.is_nullable();
+    if let Some(wider) = wider_interval(a, b) {
+        return Ok(Arc::new(wider.with_nullable(nullable)));
+    }
     let data_type = match (a.data_type(), b.data_type()) {
         // TIMESTAMP(p) and TIMESTAMP_NTZ(p) share one Arrow type and differ in field metadata;
         // Spark 4.3 merges only equal precisions (`StructType.mergeInternal`, no widening case).
@@ -1550,6 +1567,44 @@ fn wider_decimal(
     };
     let ((p, s), (q, t)) = (parts(x)?, parts(y)?);
     (s == t).then(|| if p >= q { x.clone() } else { y.clone() })
+}
+
+/// Column `a` retyped to the interval range covering both ranges, when `a` and `b` are
+/// year-month intervals or both day-time intervals (Spark's `StructType.mergeInternal`).
+/// Each family has one Arrow type, so the ranges differ only in field metadata.
+fn wider_interval(a: &FieldRef, b: &FieldRef) -> Option<arrow_schema::Field> {
+    if a.data_type() != b.data_type() {
+        return None;
+    }
+    let merged = match (
+        DataType::from_arrow_field(a).ok()?,
+        DataType::from_arrow_field(b).ok()?,
+    ) {
+        (
+            DataType::YearMonthInterval { start, end },
+            DataType::YearMonthInterval { start: s, end: e },
+        ) => DataType::YearMonthInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        (
+            DataType::DayTimeInterval { start, end },
+            DataType::DayTimeInterval { start: s, end: e },
+        ) => DataType::DayTimeInterval {
+            start: start.min(s),
+            end: end.max(e),
+        },
+        _ => return None,
+    };
+    let tagged = merged.to_arrow_field(a.name(), a.is_nullable());
+    let mut metadata = a.metadata().clone();
+    metadata.remove(SPARK_TYPE_METADATA_KEY);
+    for (key, value) in tagged.metadata() {
+        metadata.insert(key.clone(), value.clone());
+    }
+    let mut field = tagged;
+    field.set_metadata(metadata);
+    Some(field)
 }
 
 /// The precision of a TIMESTAMP(p) / TIMESTAMP_NTZ(p) field (`None` for any other field).
@@ -1612,6 +1667,8 @@ struct ListMode {
     /// `ignoreInvalidPartitionPaths`: a directory that is not `name=value` beside partition
     /// directories is skipped without `CONFLICTING_DIRECTORY_STRUCTURES` (Spark 4.2.0).
     ignore_invalid: bool,
+    /// `ignoreMissingFiles`: a file a commit log lists that is gone is left out.
+    ignore_missing: bool,
     /// The read is of one plain directory, whose `_spark_metadata` log (if any) lists its files.
     sink_log: bool,
     /// The data files this listing leaves out because the commit log does not list them.
