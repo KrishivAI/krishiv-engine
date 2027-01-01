@@ -115,7 +115,7 @@ impl CatalogFactory for ClockedFactory {
 
 /// An embedded session with the vended catalog `lake` on `server`, `fs.s3a.endpoint` pointing at `s3` and no S3
 /// key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     clocked_session(server, s3).0
 }
 

@@ -6,8 +6,10 @@
 //!   REST catalog takes it): its schema becomes the columns (Iceberg `doc` as the column comment),
 //!   the snapshot read becomes the version (the current snapshot, or the one an `AS OF` clause or a
 //!   name such as `t.branch_x` picks, `iceberg_read.rs`).
-//!   Read restrictions and server-side planning are refused by the client before anything is
-//!   returned.
+//!   Read restrictions are refused by the client before anything is returned, and so is server-side planning at
+//!   a catalog that does not offer it.
+//! - **Planned by the catalog** (`scan-planning-mode = server`). A read takes its files from the catalog's plan
+//!   (`table/plan.rs`) and no manifest is read; a write, a procedure or an `ALTER TABLE` is refused.
 //! - **Table `config`.** The reads use the server's store configuration, or (`storage = vended`) the vended
 //!   credential keys and the store options `allowConfigKeys` lists (`store_options.rs`); no other key reaches a store.
 //!   An `s3.endpoint` not listed is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2).
@@ -55,9 +57,11 @@ use krishiv_common::error::{
     KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature, SchemaNotFound,
     TableOrViewAlreadyExists,
 };
+use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
+use krishiv_connectors_iceberg::rest_plan::ServerPlan;
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
     RestCommitTransport, StagedTable, StorageRegistration, TransportFailure, TransportReply,
@@ -138,6 +142,10 @@ struct Loaded {
     metadata_location: String,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
+    /// The catalog plans the table's scans (`table/plan.rs`): its manifests are not to be read.
+    server_plan: bool,
+    /// The `token` of the answer's `config`, for the planning requests of a `server_plan` table.
+    table_token: Option<SecretString>,
     /// The signer the answer names, for a `signing` table.
     signer: SignerKeys,
     /// The host of the `s3.endpoint` the answer names (table or credential `config`) when `allowConfigKeys` does not
@@ -153,6 +161,7 @@ struct Loaded {
 
 mod create;
 mod ddl;
+mod plan;
 mod staged;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
@@ -266,15 +275,26 @@ impl RestCatalog {
         let vended = self.vended_access(caller, namespace, name, &loaded, VendedOp::Read);
         // Only the current version and the head of a branch write: their commits are based on this answer's metadata.
         let branch = write_branch(&meta, read);
-        let committer = (self.writes && is_writable(&meta, read)).then(|| RestCommitter {
+        let committer =
+            (self.writes && !loaded.server_plan && is_writable(&meta, read)).then(|| {
+                RestCommitter {
+                    client: Arc::clone(&self.client),
+                    caller: rest_caller(caller),
+                    namespace: namespace.to_vec(),
+                    table: name.to_owned(),
+                    relation: relation.clone(),
+                    cache: Arc::clone(&self.cache),
+                    epoch: Arc::clone(&self.epoch),
+                    staged: None,
+                }
+            });
+        let planner = loaded.server_plan.then(|| plan::Planner {
             client: Arc::clone(&self.client),
             caller: rest_caller(caller),
             namespace: namespace.to_vec(),
             table: name.to_owned(),
             relation: relation.clone(),
-            cache: Arc::clone(&self.cache),
-            epoch: Arc::clone(&self.epoch),
-            staged: None,
+            token: Arc::new(Mutex::new(loaded.table_token.clone())),
         });
         let vended_write = committer.as_ref().and_then(|_| {
             self.vended_access(caller, namespace, name, &loaded, VendedOp::ReadWrite)
@@ -282,6 +302,7 @@ impl RestCatalog {
         let signer = self.signer(caller, namespace, name, &loaded);
         let table = RestTable {
             relation,
+            planner,
             vended,
             vended_write,
             signer,
@@ -402,6 +423,10 @@ impl RestCatalog {
         };
         let signing = asks_for_signing(&found);
         let store_options = StoreOptions::new(&self.allow_config_keys, server, &found);
+        let server_plan = found.planned_by_server();
+        let table_token = server_plan
+            .then(|| crate::iceberg_rest::vended::table_token(&found.config))
+            .flatten();
         let config = |key| found.config.get(key).map(|v| v.expose_secret().to_owned());
         // The spec's names first, then the ones Iceberg used before them.
         let signer = SignerKeys {
@@ -422,6 +447,8 @@ impl RestCatalog {
             metadata,
             metadata_location,
             signing,
+            server_plan,
+            table_token,
             signer,
             store_endpoint,
             endpoint_warned: AtomicBool::new(false),
@@ -899,6 +926,11 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
+        if loaded.server_plan {
+            return Err(unsupported(format!(
+                "an Iceberg procedure or ALTER TABLE on the REST table {relation}, whose scans the catalog plans"
+            )));
+        }
         // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
         // write the table is refused before the work, not after it.
         let access = catalog.vended_access(
@@ -1158,6 +1190,8 @@ struct RestTable {
     vended_write: Option<VendedRead>,
     /// The catalog's signer, for a `signing` table with `storage = vended`.
     signer: Option<Arc<dyn RemoteSigner>>,
+    /// The catalog's planning calls, for a table whose scans it plans.
+    planner: Option<plan::Planner>,
     namespace: Vec<String>,
     name: String,
     loaded: Arc<Loaded>,
@@ -1291,6 +1325,12 @@ impl RestTable {
             if self.loaded.signing && self.signer.is_none() {
                 return Err(no_signer(&self.relation));
             }
+            if write && self.planner.is_some() {
+                return Err(unsupported(format!(
+                    "writing the Iceberg REST table {}, whose scans the catalog plans",
+                    self.relation
+                )));
+            }
             // SK3 E2: an endpoint `allowConfigKeys` does not list is not used; the store endpoint then comes from
             // fs.s3a.endpoint or the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
             if let Some(host) = &self.loaded.store_endpoint
@@ -1312,8 +1352,20 @@ impl RestTable {
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
             // storage request otherwise; never the server's own or ambient credentials.
             let access = self.vended_write.as_ref().filter(|_| write);
-            let paths = match access.or(self.vended.as_ref()) {
-                Some(v) if self.loaded.signing => {
+            // The catalog's plan first: it may bring the credentials the files are read with.
+            let mut planned = match &self.planner {
+                Some(p) => Some(p.plan(&self.loaded, &self.spec, &inputs.config).await?),
+                None => None,
+            };
+            let own_paths = match (&self.planner, &mut planned, &self.vended) {
+                (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
+                    p.paths(plan, v, &self.loaded, &inputs).await?
+                }
+                _ => None,
+            };
+            let paths = match (own_paths, access.or(self.vended.as_ref())) {
+                (Some(paths), _) => paths,
+                (None, Some(v)) if self.loaded.signing => {
                     if write {
                         let catalog = v.refetch.catalog();
                         check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
@@ -1321,8 +1373,8 @@ impl RestTable {
                     let signer = self.signer.clone();
                     signed_paths(v, signer, &self.loaded, &inputs, &self.relation)?
                 }
-                Some(v) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
-                None => Arc::clone(&inputs.paths),
+                (None, Some(v)) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
+                (None, None) => Arc::clone(&inputs.paths),
             };
             let registration = StorageRegistration::new(inputs.io.clone(), paths);
             let table = OpenTable {
@@ -1338,6 +1390,7 @@ impl RestTable {
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
                 pointer_store: None,
                 staged: None,
+                planned,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
@@ -1369,6 +1422,8 @@ pub(super) struct OpenTable {
     pub(super) pointer_store: Option<Arc<dyn PointerStore>>,
     /// The table a CTAS or REPLACE prepared, which this table's first commit creates or replaces.
     pub(super) staged: Option<Arc<StagedTable>>,
+    /// The files of `spec` as the catalog planned them; `None` to read the manifests.
+    pub(super) planned: Option<ServerPlan>,
 }
 
 /// The connector's provider of `table` read through `registration`, and the registration, which the caller keeps
@@ -1400,6 +1455,11 @@ pub(super) async fn open_iceberg(
         }
         if let Some(staged) = table.staged {
             opened = opened.with_staged(staged);
+        }
+        if let Some(planned) = table.planned {
+            let provider =
+                IcebergTableProvider::open_planned(&opened, &table.spec, planned, &config, slots)?;
+            return Ok((provider, registration));
         }
         let provider = match &branch {
             Some(b) => IcebergTableProvider::open_branch(&opened, b, &config, slots).await,
@@ -1604,6 +1664,15 @@ impl RestCommitTransport for RestCommitter {
             }
             .into());
         };
+        // The catalog may have taken the planning over since the write began: its next attempt would read the
+        // manifests. The commit loop sends nothing after this class of error; after a request whose answer was
+        // lost, the outcome is unknown and the files are kept.
+        if t.planned_by_server() {
+            return Err(unsupported(format!(
+                "writing the Iceberg REST table {}, whose scans the catalog plans",
+                self.relation
+            )));
+        }
         let body = serde_json::json!({
             "metadata-location": t.metadata_location,
             "metadata": t.metadata,

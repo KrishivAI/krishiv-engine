@@ -24,6 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `table.rs` `IcebergTable`
 - `view.rs` `IcebergViewMetadata`
 - `view_write.rs` `ViewDocument`, a view's next metadata document
+- `rest_plan.rs`, `plan/server_plan.rs`, `plan/single_value.rs` a scan planned by its REST catalog
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `replace.rs` `Replacement`, the requirements and updates of a REPLACE TABLE, as Iceberg's Java client sends them
 - `staged_commit.rs` `StagedTable`, a CTAS or REPLACE of a pointer catalog (SQL, Hive, Glue), committed once
@@ -128,6 +129,8 @@ result. Pending: a `MERGE` on Spark's `mor2`/`mor3` files. Concurrent writers: `
   and answers 409). A `commit_append` dropped or cancelled after its first request is an unknown outcome too: the
   caller (`sink.rs`'s finalize, whose guard is disarmed before the loop) must not delete the write's files. Only
   v2 → v3 is rebased; Java reuses manifests across any upgrade (a divergence toward refusal).
+- A load that fails with `KRISHIV_UNSUPPORTED_FEATURE` or `KRISHIV_CATALOG_TABLE_UNSUPPORTED` (the catalog took over
+  the table's scan planning, or restricts its reads) ends the commit loop: no probe, resend or rebase follows; state unknown (files kept) while a request is unresolved.
 - A catalog's refusal with a class (`CommitOutcome::Refused`: a 4xx with `krishiv_error_class`, not a
   `CommitFailedException`; ADR 0075 A point 8) is final: one look for the write's key, no resend and no rebase;
   `KRISHIV_ICEBERG_COMMIT_REFUSED`, or state unknown naming the class (files kept) once any request had an unknown

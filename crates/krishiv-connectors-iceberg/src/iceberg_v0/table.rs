@@ -285,6 +285,20 @@ impl IcebergMetadata {
         }
     }
 
+    /// Whether `read` has its snapshot's own schema rather than the table's current one, as a scan planning
+    /// request states it (`use-snapshot-schema`). Decided by the state read and not by how it was named: a query
+    /// pins a plain read to its snapshot id too. False for the current snapshot with the current schema.
+    #[must_use]
+    pub fn reads_snapshot_schema(&self, read: &TableSnapshot) -> bool {
+        let Some(id) = read.snapshot_id else {
+            return false;
+        };
+        let recorded = self.0.snapshot_by_id(id).and_then(|s| s.schema_id());
+        recorded == Some(read.schema_id)
+            && (self.current_snapshot_id() != Some(id)
+                || self.0.current_schema_id() != read.schema_id)
+    }
+
     /// Whether `name` is a branch of the table (and not a tag or nothing).
     fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?

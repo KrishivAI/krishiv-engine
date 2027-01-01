@@ -13,6 +13,7 @@ mod iceberg_v0;
 pub mod plan;
 pub mod pointer_store;
 pub mod rest_commit;
+pub mod rest_plan;
 
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
@@ -33,6 +34,7 @@ pub use iceberg_v0::view::IcebergViewMetadata;
 pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome, TableCreator};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
+pub use rest_plan::{PlanLimits, RestPlanTransport, ServerPlan};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]

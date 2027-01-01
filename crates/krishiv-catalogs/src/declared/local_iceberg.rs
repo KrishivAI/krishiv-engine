@@ -349,6 +349,7 @@ impl DeclaredTable for LocalTable {
                 committer: None,
                 pointer_store: self.committer.clone(),
                 staged: self.staged.clone(),
+                planned: None,
             };
             let (provider, registration) =
                 open_iceberg(table, registration, &inputs, self.what).await?;

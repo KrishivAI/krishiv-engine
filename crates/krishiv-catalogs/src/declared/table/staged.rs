@@ -176,6 +176,7 @@ impl RestCatalog {
         };
         let table = RestTable {
             relation,
+            planner: None,
             vended: access(VendedOp::Read),
             vended_write: access(VendedOp::ReadWrite),
             namespace: namespace.to_vec(),

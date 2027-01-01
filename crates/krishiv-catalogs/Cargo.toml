@@ -54,6 +54,7 @@ session = [
     "dep:flate2",
     "dep:libc",
     "dep:rustix",
+    "dep:uuid",
     "tokio/rt",
 ]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
@@ -146,6 +147,8 @@ picky-krb = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 # Gzip-compressed metadata files of the catalogs without a server (feature `session`).
 flate2 = { workspace = true, optional = true }
+# The `Idempotency-Key` of a scan planning request (REST spec: a UUIDv7).
+uuid = { workspace = true, optional = true, features = ["std", "v7"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
