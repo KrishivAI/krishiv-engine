@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod description;
 mod server_identity;
 mod session;
 mod sql_views;
@@ -63,6 +64,7 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
+pub use description::{PartitionField, PartitionTransform, TableDescription};
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 
@@ -377,6 +379,12 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
     }
+
+    /// What `DESCRIBE` and `SHOW` print of the table beyond its columns. `None` (the default)
+    /// for a table these commands do not reach yet.
+    fn description(&self) -> Option<TableDescription> {
+        None
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
@@ -553,6 +561,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
     /// [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
     fn writes_views(&self) -> bool {
         self.as_write().is_some()
+    }
+
+    /// Whether the catalog's tables give a [`TableDescription`], so that `DESCRIBE` and `SHOW` of a
+    /// missing one are `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is no.
+    fn describes_tables(&self) -> bool {
+        false
     }
 
     /// As `Catalog::epoch`.

@@ -560,6 +560,66 @@
   "ok": true
  },
  {
+  "sql": "DESCRIBE r.db.t d",
+  "schema": [
+   [
+    "info_name",
+    "string",
+    false
+   ],
+   [
+    "info_value",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "col_name",
+    "d"
+   ],
+   [
+    "data_type",
+    "date"
+   ],
+   [
+    "comment",
+    "NULL"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE EXTENDED r.db.t d",
+  "schema": [
+   [
+    "info_name",
+    "string",
+    false
+   ],
+   [
+    "info_value",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "col_name",
+    "d"
+   ],
+   [
+    "data_type",
+    "date"
+   ],
+   [
+    "comment",
+    "NULL"
+   ]
+  ],
+  "ok": true
+ },
+ {
   "sql": "SHOW TBLPROPERTIES r.db.t",
   "schema": [
    [

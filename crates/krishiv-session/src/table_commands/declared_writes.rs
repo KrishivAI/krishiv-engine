@@ -599,7 +599,7 @@ impl Session {
     }
 
     /// `TABLE_OR_VIEW_NOT_FOUND` for the declared name `parts`.
-    fn declared_not_found(&self, parts: &[String]) -> KrishivError {
+    pub(crate) fn declared_not_found(&self, parts: &[String]) -> KrishivError {
         TableOrViewNotFound {
             relation_name: krishiv_common::names::quote_parts(parts),
             search_path: self.search_path(),

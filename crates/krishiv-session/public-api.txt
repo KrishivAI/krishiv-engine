@@ -1053,6 +1053,23 @@ pub const krishiv_session::catalog_decl::SPARK_CATALOG_PREFIX: &str
 pub fn krishiv_session::catalog_decl::is_catalog_key(&str) -> bool
 pub fn krishiv_session::catalog_decl::is_declaration_key(&str) -> bool
 pub mod krishiv_session::catalog_registry
+pub enum krishiv_session::catalog_registry::PartitionTransform
+pub krishiv_session::catalog_registry::PartitionTransform::Bucket(u32)
+pub krishiv_session::catalog_registry::PartitionTransform::Days
+pub krishiv_session::catalog_registry::PartitionTransform::Hours
+pub krishiv_session::catalog_registry::PartitionTransform::Identity
+pub krishiv_session::catalog_registry::PartitionTransform::Months
+pub krishiv_session::catalog_registry::PartitionTransform::Truncate(u32)
+pub krishiv_session::catalog_registry::PartitionTransform::Years
+impl core::clone::Clone for krishiv_session::catalog_registry::PartitionTransform
+pub fn krishiv_session::catalog_registry::PartitionTransform::clone(&self) -> krishiv_session::catalog_registry::PartitionTransform
+impl core::cmp::Eq for krishiv_session::catalog_registry::PartitionTransform
+impl core::cmp::PartialEq for krishiv_session::catalog_registry::PartitionTransform
+pub fn krishiv_session::catalog_registry::PartitionTransform::eq(&self, &krishiv_session::catalog_registry::PartitionTransform) -> bool
+impl core::fmt::Debug for krishiv_session::catalog_registry::PartitionTransform
+pub fn krishiv_session::catalog_registry::PartitionTransform::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::catalog_registry::PartitionTransform
+impl core::marker::StructuralPartialEq for krishiv_session::catalog_registry::PartitionTransform
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::CatalogCaller
 pub krishiv_session::catalog_registry::CatalogCaller::credential: core::option::Option<krishiv_session::auth::InboundCredential>
 pub krishiv_session::catalog_registry::CatalogCaller::identity: krishiv_session::catalog_registry::IdentityKey
@@ -1139,6 +1156,20 @@ impl core::clone::Clone for krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::clone(&self) -> krishiv_session::catalog_registry::LoadedDeclared
 impl core::fmt::Debug for krishiv_session::catalog_registry::LoadedDeclared
 pub fn krishiv_session::catalog_registry::LoadedDeclared::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::catalog_registry::PartitionField
+pub krishiv_session::catalog_registry::PartitionField::column: alloc::string::String
+pub krishiv_session::catalog_registry::PartitionField::name: alloc::string::String
+pub krishiv_session::catalog_registry::PartitionField::transform: krishiv_session::catalog_registry::PartitionTransform
+impl krishiv_session::catalog_registry::PartitionField
+pub fn krishiv_session::catalog_registry::PartitionField::new(alloc::string::String, alloc::string::String, krishiv_session::catalog_registry::PartitionTransform) -> Self
+impl core::clone::Clone for krishiv_session::catalog_registry::PartitionField
+pub fn krishiv_session::catalog_registry::PartitionField::clone(&self) -> krishiv_session::catalog_registry::PartitionField
+impl core::cmp::Eq for krishiv_session::catalog_registry::PartitionField
+impl core::cmp::PartialEq for krishiv_session::catalog_registry::PartitionField
+pub fn krishiv_session::catalog_registry::PartitionField::eq(&self, &krishiv_session::catalog_registry::PartitionField) -> bool
+impl core::fmt::Debug for krishiv_session::catalog_registry::PartitionField
+pub fn krishiv_session::catalog_registry::PartitionField::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::catalog_registry::PartitionField
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::ScanInputs
 pub krishiv_session::catalog_registry::ScanInputs::config: alloc::sync::Arc<krishiv_common::config::Config>
 pub krishiv_session::catalog_registry::ScanInputs::io: krishiv_io::io::IoContext
@@ -1169,6 +1200,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) ->
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::ServerIdentity::describes_tables(&self) -> bool
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
@@ -1194,12 +1226,27 @@ impl krishiv_session::catalog_registry::CallerViews for krishiv_session::catalog
 pub fn krishiv_session::catalog_registry::ServerIdentity::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog_views::LoadedMetricView>, krishiv_common::error::KrishivError>>
+#[non_exhaustive] pub struct krishiv_session::catalog_registry::TableDescription
+pub krishiv_session::catalog_registry::TableDescription::comment: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::TableDescription::evolved_partitioning: bool
+pub krishiv_session::catalog_registry::TableDescription::location: alloc::string::String
+pub krishiv_session::catalog_registry::TableDescription::owner: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::TableDescription::partitioning: alloc::vec::Vec<krishiv_session::catalog_registry::PartitionField>
+pub krishiv_session::catalog_registry::TableDescription::properties: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub krishiv_session::catalog_registry::TableDescription::rows: u64
+impl core::clone::Clone for krishiv_session::catalog_registry::TableDescription
+pub fn krishiv_session::catalog_registry::TableDescription::clone(&self) -> krishiv_session::catalog_registry::TableDescription
+impl core::default::Default for krishiv_session::catalog_registry::TableDescription
+pub fn krishiv_session::catalog_registry::TableDescription::default() -> krishiv_session::catalog_registry::TableDescription
+impl core::fmt::Debug for krishiv_session::catalog_registry::TableDescription
+pub fn krishiv_session::catalog_registry::TableDescription::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub trait krishiv_session::catalog_registry::CallerCatalog: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::CallerCatalog::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::CallerCatalog::describes_tables(&self) -> bool
 pub fn krishiv_session::catalog_registry::CallerCatalog::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
@@ -1216,6 +1263,7 @@ pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) ->
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
 pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
+pub fn krishiv_session::catalog_registry::ServerIdentity::describes_tables(&self) -> bool
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
@@ -1272,6 +1320,7 @@ pub fn krishiv_session::catalog_registry::CatalogFactory::build(&self, &krishiv_
 pub fn krishiv_session::catalog_registry::CatalogFactory::kind(&self) -> krishiv_session::catalog_decl::CatalogType
 pub fn krishiv_session::catalog_registry::CatalogFactory::validate(&self, &krishiv_session::catalog_decl::CatalogDecl, &krishiv_session::catalog_registry::CatalogDeps) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub trait krishiv_session::catalog_registry::DeclaredTable: core::fmt::Debug + core::marker::Send + core::marker::Sync
+pub fn krishiv_session::catalog_registry::DeclaredTable::description(&self) -> core::option::Option<krishiv_session::catalog_registry::TableDescription>
 pub fn krishiv_session::catalog_registry::DeclaredTable::open(alloc::sync::Arc<Self>, krishiv_session::catalog_registry::ScanInputs) -> krishiv_plan::analyzer::catalog::BoxFuture<'static, core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::DeclaredTable::open_for_write(alloc::sync::Arc<Self>, krishiv_session::catalog_registry::ScanInputs) -> krishiv_plan::analyzer::catalog::BoxFuture<'static, core::result::Result<alloc::sync::Arc<dyn krishiv_exec::planner::table::TableProvider>, krishiv_common::error::KrishivError>>
 pub mod krishiv_session::egress

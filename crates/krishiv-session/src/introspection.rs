@@ -25,6 +25,7 @@ use crate::table_commands::TableName;
 use describe_json::describe_json;
 
 mod catalog_views;
+mod declared_table;
 mod describe_json;
 mod show_json;
 
@@ -467,6 +468,9 @@ impl Session {
             return self.show_as_json(show, kind, original).await;
         }
         if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
+        }
+        if let Some(done) = self.declared_table_show(&show.kind).await? {
             return Ok(done);
         }
         let store = &self.state.catalog.store;
@@ -1282,6 +1286,14 @@ impl Session {
                         &env,
                     )
                     .await?
+                {
+                    return Ok(done);
+                }
+                if !partitioned
+                    && !*as_json
+                    && let Some(done) = self
+                        .declared_table_describe(table, mode.as_ref(), column, &env)
+                        .await?
                 {
                     return Ok(done);
                 }
