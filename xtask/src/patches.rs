@@ -13,17 +13,50 @@ use crate::quarantine::days;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
-    git: String,
-    rev: String,
+    git: Option<String>,
+    rev: Option<String>,
+    path: Option<String>,
     upstream: String,
     until: String,
 }
 
-/// A patched source: repository and revision.
-type Source = (String, String);
+/// A patched source: a repository and a revision, or a copy of a published crate under
+/// `third_party/`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Git(String, String),
+    Path(String),
+}
+
+impl Source {
+    /// The source that the three fields name, if they name exactly one that is allowed.
+    fn new(git: Option<&str>, rev: Option<&str>, path: Option<&str>) -> Option<Self> {
+        match (git, rev, path) {
+            (Some(git), Some(rev), None) => Some(Self::Git(git.to_owned(), rev.to_owned())),
+            (None, None, Some(path))
+                if path.starts_with("third_party/") && !path.split('/').any(|p| p == "..") =>
+            {
+                Some(Self::Path(path.to_owned()))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Git(git, rev) => write!(f, "{git} {rev}"),
+            Self::Path(path) => f.write_str(path),
+        }
+    }
+}
+
+/// A list row, with the source it names.
+type Listed = (Source, Row);
 
 /// The listed rows and the sources the `[patch]` tables use.
-fn parse(manifest: &str) -> Result<(Vec<Row>, BTreeSet<Source>), String> {
+fn parse(manifest: &str) -> Result<(Vec<Listed>, BTreeSet<Source>), String> {
     let doc: toml::Table = toml::from_str(manifest).map_err(|e| format!("Cargo.toml: {e}"))?;
     let rows = doc
         .get("workspace")
@@ -32,7 +65,18 @@ fn parse(manifest: &str) -> Result<(Vec<Row>, BTreeSet<Source>), String> {
         .map(|p| Vec::<Row>::deserialize(p.clone()))
         .transpose()
         .map_err(|e| format!("Cargo.toml: [[workspace.metadata.patches]]: {e}"))?
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| {
+            Source::new(r.git.as_deref(), r.rev.as_deref(), r.path.as_deref())
+                .map(|source| (source, r))
+                .ok_or_else(|| {
+                    "Cargo.toml: [[workspace.metadata.patches]]: a row names `git` and `rev`, or a \
+                     `path` under third_party/"
+                        .to_owned()
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut used = BTreeSet::new();
     let tables = doc.get("patch").and_then(toml::Value::as_table);
     for (registry, table) in tables.into_iter().flatten() {
@@ -41,12 +85,13 @@ fn parse(manifest: &str) -> Result<(Vec<Row>, BTreeSet<Source>), String> {
         };
         for (name, dep) in table {
             let field = |k: &str| dep.get(k).and_then(toml::Value::as_str);
-            let (Some(git), Some(rev)) = (field("git"), field("rev")) else {
+            let Some(source) = Source::new(field("git"), field("rev"), field("path")) else {
                 return Err(format!(
-                    "Cargo.toml: [patch.{registry}] {name} must name a `git` repository and a `rev`"
+                    "Cargo.toml: [patch.{registry}] {name} must name a `git` repository and a `rev`, \
+                     or a `path` under third_party/"
                 ));
             };
-            used.insert((git.to_owned(), rev.to_owned()));
+            used.insert(source);
         }
     }
     Ok((rows, used))
@@ -57,31 +102,26 @@ fn problems(manifest: &str) -> Result<Vec<String>, String> {
     let (rows, used) = parse(manifest)?;
     let mut out = Vec::new();
     let mut listed = BTreeSet::new();
-    for row in &rows {
-        let source = (row.git.clone(), row.rev.clone());
-        if !used.contains(&source) {
+    for (source, row) in &rows {
+        if !used.contains(source) {
             out.push(format!(
-                "Cargo.toml: patch list row {} {} matches no [patch] entry: remove it",
-                row.git, row.rev
+                "Cargo.toml: patch list row {source} matches no [patch] entry: remove it"
             ));
         }
         if !row.upstream.starts_with("https://") {
             out.push(format!(
-                "Cargo.toml: patch list row {}: `upstream` must be the URL of the upstream change",
-                row.git
+                "Cargo.toml: patch list row {source}: `upstream` must be the URL of the upstream \
+                 change"
             ));
         }
         if let Err(e) = days(&row.until) {
-            out.push(format!(
-                "Cargo.toml: patch list row {}: `until`: {e}",
-                row.git
-            ));
+            out.push(format!("Cargo.toml: patch list row {source}: `until`: {e}"));
         }
-        listed.insert(source);
+        listed.insert(source.clone());
     }
-    for (git, rev) in used.difference(&listed) {
+    for source in used.difference(&listed) {
         out.push(format!(
-            "Cargo.toml: [patch] source {git} {rev} has no [[workspace.metadata.patches]] row"
+            "Cargo.toml: [patch] source {source} has no [[workspace.metadata.patches]] row"
         ));
     }
     Ok(out)
@@ -91,9 +131,9 @@ fn problems(manifest: &str) -> Result<Vec<String>, String> {
 fn expired_on(manifest: &str, today: i64) -> Result<Vec<String>, String> {
     let (rows, _) = parse(manifest)?;
     let mut out = Vec::new();
-    for row in rows {
+    for (source, row) in rows {
         if days(&row.until)? < today {
-            out.push(format!("{} (until {})", row.git, row.until));
+            out.push(format!("{source} (until {})", row.until));
         }
     }
     Ok(out)
@@ -164,9 +204,22 @@ mod tests {
     }
 
     #[test]
-    fn a_path_patch_is_refused() {
-        let m = "[patch.crates-io]\na = { path = \"../a\" }\n";
-        assert!(problems(m).is_err());
+    fn a_path_patch_outside_third_party_is_refused() {
+        for path in ["../a", "crates/a", "third_party/../../a"] {
+            let m = format!("[patch.crates-io]\na = {{ path = \"{path}\" }}\n");
+            assert!(problems(&m).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_third_party_copy_needs_a_row_too() {
+        let patch = "[patch.crates-io]\na = { path = \"third_party/a\" }\n";
+        assert_eq!(found(patch).len(), 1);
+        let listed = "[[workspace.metadata.patches]]\npath = \"third_party/a\"\n\
+                      upstream = \"https://example.org/a\"\nuntil = \"2027-01-31\"\n"
+            .to_owned()
+            + patch;
+        assert!(found(&listed).is_empty(), "{:?}", found(&listed));
     }
 
     #[test]
