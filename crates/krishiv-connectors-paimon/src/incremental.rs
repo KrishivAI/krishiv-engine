@@ -3,6 +3,8 @@
 //! difference between two of them. The rules and messages are paimon-spark 2.1.1's.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::path::Path;
 
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
@@ -158,15 +160,37 @@ pub(crate) fn millis(text: &str) -> Option<i64> {
         return None;
     }
     let local: DateTime = text.parse().ok()?;
-    // The host names the zone; its rules are the bundled database's (ADR 0028).
-    let zone = match resolve_zone(&krishiv_session::host::time_zone()).ok()? {
-        ZoneRef::Named(region) => TimeZone::clone(&region),
-        ZoneRef::Fixed(fixed) => {
-            TimeZone::fixed(Offset::from_seconds(fixed.offset_at_utc(0)).ok()?)
-        }
-    };
+    let zone = host_zone()?;
     let zoned = zone.to_ambiguous_timestamp(local);
     Some(zoned.compatible().ok()?.as_millisecond())
+}
+
+/// The host's zone. Where the host names it, its rules are the bundled database's (ADR 0028).
+fn host_zone() -> Option<TimeZone> {
+    let tz = std::env::var_os("TZ");
+    let localtime = Path::new("/etc/localtime");
+    if let Some(rules) = unnamed_zone(tz.as_deref(), localtime, Path::new("/etc/timezone")) {
+        return TimeZone::tzif("localtime", &rules).ok();
+    }
+    Some(
+        match resolve_zone(&krishiv_session::host::time_zone()).ok()? {
+            ZoneRef::Named(region) => TimeZone::clone(&region),
+            ZoneRef::Fixed(fixed) => {
+                TimeZone::fixed(Offset::from_seconds(fixed.offset_at_utc(0)).ok()?)
+            }
+        },
+    )
+}
+
+/// The content of `localtime` when it alone says which zone the host is in: `TZ` is unset, the
+/// file is a copy and not a link into the zone database, and no `timezone` file names it.
+fn unnamed_zone(tz: Option<&OsStr>, localtime: &Path, timezone: &Path) -> Option<Vec<u8>> {
+    let link = std::fs::read_link(localtime).ok();
+    let linked = link.is_some_and(|to| to.to_string_lossy().contains("zoneinfo/"));
+    if tz.is_some_and(|tz| !tz.is_empty()) || linked || timezone.exists() {
+        return None;
+    }
+    std::fs::read(localtime).ok()
 }
 
 /// The range of an incremental read, looked up in the table.
@@ -469,6 +493,19 @@ mod tests {
             seen.set(key, value);
         }
         seen.finish(false)
+    }
+
+    #[test]
+    fn a_copied_zone_file_is_read_when_nothing_names_the_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (copy, named) = (dir.path().join("localtime"), dir.path().join("timezone"));
+        std::fs::write(&copy, b"rules").unwrap();
+        let read = |tz: Option<&str>| unnamed_zone(tz.map(OsStr::new), &copy, &named);
+        assert_eq!(read(None), Some(b"rules".to_vec()));
+        assert_eq!(read(Some("")), Some(b"rules".to_vec()));
+        assert_eq!(read(Some("UTC")), None);
+        std::fs::write(&named, "Asia/Tokyo\n").unwrap();
+        assert_eq!(read(None), None);
     }
 
     #[test]
