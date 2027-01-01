@@ -226,6 +226,7 @@ fn fill(holder: &crate::TaskContext, left: usize) -> [Reservation; 2] {
 /// A spilling nested-loop join over one `Int64` column a side, and a query
 /// with a 1 MiB pool.
 struct Rig {
+    root: Arc<TreePool>,
     query: Arc<crate::QueryContext>,
     exec: Arc<dyn crate::Executor>,
     schema: Arc<Schema>,
@@ -264,6 +265,7 @@ impl Rig {
             crate::TokioExecutor::new(&crate::ExecutorConfig::default())
                 .unwrap_or_else(|e| panic!("{e}"));
         Self {
+            root,
             query,
             exec,
             schema,
@@ -477,6 +479,7 @@ fn round_during_finalize(moment: Unoffered) {
     let full = fill(&rig.ctx(9), 16 << 10);
 
     let mut other = Some(rig.ctx(2));
+    let (root, before) = (Arc::clone(&rig.root), rig.root.release_waits());
     let (done, asked) = std::sync::mpsc::channel();
     let handle = runtime.handle().clone();
     let build = global_ref::<BuildGlobal>(&g, "test").unwrap_or_else(|e| panic!("{e}"));
@@ -492,10 +495,14 @@ fn round_during_finalize(moment: Unoffered) {
             drop(wanted);
             let _ = done.send(outcome);
         });
-        // The round ends here only by failing: nothing is freed before this
-        // thread goes on. A round that has not failed by then waits.
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
-        while !request.is_finished() && std::time::Instant::now() < until {
+        // Nothing is freed before this thread goes on, so the request either
+        // fails or its round waits for the rows: go on once one is certain.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !request.is_finished() && root.release_waits() == before {
+            assert!(
+                std::time::Instant::now() < until,
+                "{moment:?}: the request neither failed nor waited"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }));

@@ -59,7 +59,8 @@ row wider than the target per driver still goes past it; the sort-merge and nest
 · `nested/build.rs` the nested-loop join's build sink, `nested/build/combined.rs` the hook of its ended drivers' rows.
 Build rows that go to disk are at every moment offered by a hook or counted as about to be released: `finalize` holds
 `ConsumerHandle::finishing` from before it withdraws the combined rows until it has written or kept them, the combined
-hook `spilling` from before it withdraws them. A gap in between fails another task's round although the write frees
+hook `spilling` from before it withdraws them. The transfer between the two consumers is no gap: a round plans only
+while no `MemoryPool::transfer` is under way (krishiv-memory `Shared::no_transfer`). A gap in between fails another task's round although the write frees
 its memory a moment later
 · `broadcast.rs`
 (P2-T177 unit 3) `BroadcastTables`, a worker resource (`WorkerContext::with_broadcasts`): a broadcast join over a cut

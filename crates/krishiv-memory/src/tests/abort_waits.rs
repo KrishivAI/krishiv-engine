@@ -496,6 +496,44 @@ async fn a_finalize_that_leaves_nothing_spillable_fails_the_wait_at_once() {
     drop(out.lock().take());
 }
 
+/// Rows about to be released move from one consumer to another, both marked
+/// as finishing (the nested-loop join's `finalize` takes its ended drivers'
+/// rows over): a round that plans between the two halves of the transfer
+/// waits for the finalize. It must not find both consumers empty and a full
+/// pool, and fail the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_in_the_middle_of_a_transfer_sees_the_rows_that_move() {
+    let (root, ha, a, out, hb) = finishing_case();
+    let hc = ConsumerHandle::register(Arc::clone(hb.pool()), "c", None);
+    let mut rows = out.lock().take().unwrap();
+    let (from, to) = (hb.finishing(), hc.finishing());
+    let (sent, request) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let shared = Arc::clone(&root.node().shared);
+    *sync::lock(&root.node().shared.probe.halfway) = Some(Box::new(move || {
+        let request = runtime.spawn(async move {
+            let granted = a.reserve_for(&ha, 2 * Q, || async {}).await;
+            (ha, granted)
+        });
+        // The round either plans from what it sees now, and fails, or is
+        // held up until the transfer ends.
+        while !request.is_finished() && shared.probe.blocked.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        sent.send(request).unwrap();
+    }));
+    rows.transfer_to(&hc).unwrap();
+    let request = request.recv().unwrap();
+    drop(from);
+    // The finalize ends: its rows are written and released.
+    drop(rows);
+    drop(to);
+    let (ha, granted) = request.await.unwrap();
+    granted.unwrap();
+    assert_eq!(ha.credit(), 2 * Q);
+    assert_eq!(root.stats().aborts, 0);
+}
+
 /// What a `SpillOnly` request waits for: another driver's spill write, or
 /// its holding cohort member.
 #[derive(Clone, Copy, Debug)]

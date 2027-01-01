@@ -271,6 +271,9 @@ enum Until {
     Change,
 }
 
+/// A consumer and the node it is registered on.
+type Placed = (Arc<Consumer>, Arc<Node>);
+
 /// The groups (queries, external pools) involved in a round and their fair
 /// shares.
 struct Plan {
@@ -410,7 +413,7 @@ impl Round {
     }
 
     /// Live consumers in `binding`'s subtree with their nodes.
-    fn consumers_within(&self, binding: &Node) -> Vec<(Arc<Consumer>, Arc<Node>)> {
+    fn consumers_within(&self, binding: &Node) -> Vec<Placed> {
         self.node
             .shared
             .consumers()
@@ -422,7 +425,16 @@ impl Round {
             .collect()
     }
 
-    fn plan(&self, binding: &Arc<Node>, consumers: &[(Arc<Consumer>, Arc<Node>)]) -> Plan {
+    /// The live consumers in `binding`'s subtree and the plan made from them,
+    /// read while no transfer moves bytes from one of them to another.
+    fn planned(&self, binding: &Arc<Node>) -> (Vec<Placed>, Plan) {
+        let _still = self.node.shared.no_transfer();
+        let consumers = self.consumers_within(binding);
+        let plan = self.plan(binding, &consumers);
+        (consumers, plan)
+    }
+
+    fn plan(&self, binding: &Arc<Node>, consumers: &[Placed]) -> Plan {
         let mut groups: Vec<Arc<Node>> = Vec::new();
         let candidates = consumers
             .iter()
@@ -553,8 +565,7 @@ impl Round {
                 Step::Short(b, need) => (b, need),
                 s => return Ok(s),
             };
-            let consumers = self.consumers_within(&binding);
-            let plan = self.plan(&binding, &consumers);
+            let (_, plan) = self.planned(&binding);
             let shortfall = binding.shortfall(need, self.class());
             if shortfall == 0 {
                 // Released since the refused attempt (the victim's release
@@ -641,8 +652,7 @@ impl Round {
                 Step::Short(b, need) => (b, need),
                 s => return Ok(Some(s)),
             };
-            let consumers = self.consumers_within(&binding);
-            let plan = self.plan(&binding, &consumers);
+            let (consumers, plan) = self.planned(&binding);
             let shortfall = binding
                 .shortfall(need, self.class())
                 .saturating_sub(plan.pending);
@@ -693,8 +703,7 @@ impl Round {
             Step::Short(b, need) => (b, need),
             s => return Ok(Some(s)),
         };
-        let consumers = self.consumers_within(&binding);
-        let plan = self.plan(&binding, &consumers);
+        let (consumers, plan) = self.planned(&binding);
         let shortfall = binding
             .shortfall(need, self.class())
             .saturating_sub(plan.pending);
@@ -737,7 +746,7 @@ impl Round {
     /// Asks victims to spill, best first, leaving out the consumers in `skip`.
     fn request_spills(
         &self,
-        consumers: &[(Arc<Consumer>, Arc<Node>)],
+        consumers: &[Placed],
         plan: &Plan,
         shortfall: usize,
         ask: Ask,
@@ -816,7 +825,7 @@ impl Round {
             // settled in between notified no one, so check it again now.
             if matches!(until, Until::Pending | Until::Change) {
                 let (binding, need) = short;
-                let plan = self.plan(&binding, &self.consumers_within(&binding));
+                let (_, plan) = self.planned(&binding);
                 let shortfall = binding.shortfall(need, self.class());
                 let covered = if until == Until::Pending {
                     plan.covered_by_pending(shortfall)
@@ -825,6 +834,9 @@ impl Round {
                 };
                 if !covered {
                     return Ok(Waited::TicketsDone);
+                }
+                if until == Until::Change {
+                    shared.stats.release_waits.fetch_add(1, Ordering::SeqCst);
                 }
             }
             if until_tickets_done && tickets.is_empty() {
