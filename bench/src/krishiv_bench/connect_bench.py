@@ -258,6 +258,10 @@ def sent_in(start: float, end: float) -> str:
     return f"unix_micros(sent) BETWEEN {int(start * 1e6)} AND {int(end * 1e6)}"
 
 
+def written_by(until: float) -> str:
+    return f"unix_micros(_metadata.file_modification_time) <= {int(until * 1e6)}"
+
+
 def ids_where(rows: Any, where: str) -> int:
     return rows.where(where).select("id").distinct().count()
 
@@ -267,7 +271,7 @@ def delays(spark: Any, sink: str, start: float, end: float, until: float) -> dic
     ``start`` to ``end``: startup and the rows sent around the stop are not the stream's delay. Only the files written
     up to ``until`` count, which are the stream's own and not those of the drain."""
     rows = spark.read.parquet(f"{sink}/out").where(sent_in(start, end))
-    rows = rows.where(f"unix_micros(_metadata.file_modification_time) <= {int(until * 1e6)}")
+    rows = rows.where(written_by(until))
     rows = rows.selectExpr("unix_micros(_metadata.file_modification_time) - unix_micros(sent) AS us")
     p50, p99 = rows.selectExpr("percentile(us, array(0.5, 0.99)) AS p").collect()[0][0]
     return {"delay_p50_s": p50 / 1e6, "delay_p99_s": p99 / 1e6}
@@ -432,6 +436,8 @@ def stream_case(
         sent, end = produced(queries[0], rate) - first, time.time()
         spans.append((start, end))
         check_running(queries)
+        with case.waited_for():  # a case that was given up goes no further: its queries and topic are cleaned up
+            pass
         # Counted after the window, by the times of the files: what is written during a count is in neither number.
         early = committed(driver.engine.spark, sink, start)
         # Half of the window as it was: a progress request that stalled made it longer.
@@ -487,7 +493,12 @@ def stream_case(
     ok = ok and moving
     ok = ok and completed > 0 and sent.where(f"id < {completed}").select("id").distinct().count() == completed
     ok = ok and not differing(stamped(got), stamped(sent))
-    if op == "delay" and moving:  # after the time of the case is taken: this is no part of it
+    if op == "delay" and ok:  # after the time of the case is taken: this is no part of it
+        # An interrupted batch of the producer sends on: such a row of the window can reach the topic after the count
+        # above, so the topic is asked again, now that it is complete.
+        window_rows = sent_in(*spans[0])
+        if ids_where(got.where(written_by(stopped)), window_rows) < ids_where(sent, window_rows):
+            raise RuntimeError("rows sent in the window came after the stream stopped: its delays would miss them")
         extra |= delays(spark, sink, *spans[0], stopped)
     sample = {"seconds": taken, "cpu_seconds": None, "peak_rss_bytes": None, "bytes": None, "rows": answer[0]}
     return sample | extra | {"status": "ok" if ok else "wrong", "answer": answer, "want": want}

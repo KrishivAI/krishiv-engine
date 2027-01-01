@@ -73,7 +73,7 @@ class Chain:
                 self.spark.selected.append(args[0])
                 if args[0].startswith("n > "):
                     return Chain(self.spark, source="repeated")
-                if args[0].startswith(("at ", "unix_micros(sent)")):
+                if args[0].startswith(("at ", "unix_micros(")):
                     return Chain(self.spark, self.sql, self.source)
                 if args[0].startswith("id < "):
                     self.spark.bound = int(args[0].removeprefix("id < "))
@@ -598,9 +598,16 @@ def test_a_server_that_stops_answering_in_the_window_ends_the_case(servers, monk
     monkeypatch.setattr(connect_bench, "CASE_LIMIT", 0.5)
     monkeypatch.setattr(connect_bench, "check_running", lambda _: release.wait())
     spark = FakeSpark()
+    before = set(threading.enumerate())
     with pytest.raises(TimeoutError, match="the case did not end"):
         connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
+    read = []
+    monkeypatch.setattr(connect_bench, "produced", lambda *_: read.append(True) or 0)
     release.set()
+    for thread in set(threading.enumerate()) - before:  # or it calls the stubs of the next test
+        thread.join(10)
+        assert not thread.is_alive()
+    assert read == []  # given up: it read no further progress
     assert servers[-2:] == ["drop bench-t", f"remove {connect_bench.SINK}/t"]
 
 
@@ -663,3 +670,21 @@ def test_the_delays_are_of_the_rows_the_stream_wrote():
     spark = FakeSpark()
     connect_bench.delays(spark, "/x", 0.0, 1.0, 2.0)
     assert "unix_micros(_metadata.file_modification_time) <= 2000000" in spark.selected
+
+
+@pytest.mark.parametrize(("own", "late"), [(10, False), (9, True)])
+def test_a_row_of_the_window_that_only_the_drain_wrote_gives_no_delay(servers, monkeypatch, own, late):
+    counts = iter((10, 10, own, 10))  # due and caught up before the stop; the stream's own and the topic's at the end
+    monkeypatch.setattr(connect_bench, "ids_where", lambda *_: next(counts))
+    monkeypatch.setattr(connect_bench, "has_output", lambda *_: True)
+    rows = iter((0, 100))
+    monkeypatch.setattr(connect_bench, "committed", lambda *_: next(rows))
+    monkeypatch.setattr(connect_bench.time, "sleep", lambda _: None)
+    sent = iter((1, 3, 3))
+    monkeypatch.setattr(connect_bench, "produced", lambda query, rate: next(sent) * rate)
+    case = (driver(spark=FakeSpark(rows=30)), "delay", 30, 10, 2.0, "s")
+    if late:
+        with pytest.raises(RuntimeError, match="after the stream stopped"):
+            connect_bench.kafka_case(*case)
+    else:
+        assert connect_bench.kafka_case(*case)["status"] == "ok"
