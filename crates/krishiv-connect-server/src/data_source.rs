@@ -433,7 +433,10 @@ mod tests {
             assert_eq!(option_text(&value).unwrap(), text, "{key}");
         }
         let error = option_text(&OptionValue::reference("scope", "key")).unwrap_err();
-        assert_eq!(error.error_class(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert_eq!(
+            error.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
+        );
     }
 
     #[test]
