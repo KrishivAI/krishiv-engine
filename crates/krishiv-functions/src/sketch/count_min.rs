@@ -163,61 +163,82 @@ impl Shape {
         }
     }
 
-    /// The serialized sketch of `total` values counted in `counters`.
+    /// The bytes of one serialized sketch of this shape.
     #[must_use]
-    pub fn serialize(&self, total: i64, counters: &[i64]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(
-            HEADER + 8 * (self.coefficients.len().saturating_add(counters.len())),
-        );
+    pub fn serialized_bytes(&self) -> usize {
+        self.cells()
+            .saturating_add(self.coefficients.len())
+            .saturating_mul(8)
+            .saturating_add(HEADER)
+    }
+
+    /// Appends the serialized sketch of `total` values counted in `counters` to `out`; without `counters` they are
+    /// all zero, and no vector of them is needed.
+    pub fn serialize_into(&self, total: i64, counters: Option<&[i64]>, out: &mut Vec<u8>) {
         out.extend_from_slice(&VERSION.to_be_bytes());
         out.extend_from_slice(&total.to_be_bytes());
         // A depth is at most `i32::MAX` (`java_int`).
         let depth = u32::try_from(self.coefficients.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&depth.to_be_bytes());
         out.extend_from_slice(&self.width.to_be_bytes());
-        for v in self.coefficients.iter().chain(counters) {
+        for v in &self.coefficients {
             out.extend_from_slice(&v.to_be_bytes());
         }
-        out
+        match counters {
+            Some(counters) => {
+                for v in counters {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            None => out.resize(out.len().saturating_add(self.cells().saturating_mul(8)), 0),
+        }
     }
 
-    /// Adds the serialized sketch `bytes` into `total` and `counters` (`mergeInPlace`). `false`, with nothing
-    /// changed, when `bytes` is not a sketch of this shape.
+    /// Reads the serialized sketch `bytes`; `None` when it is not a sketch of this shape. Nothing is allocated.
     #[must_use]
-    pub fn merge(&self, total: &mut i64, counters: &mut [i64], bytes: &[u8]) -> bool {
-        let prefix = HEADER.saturating_add(self.coefficients.len().saturating_mul(8));
-        let fits = prefix
-            .checked_add(counters.len().saturating_mul(8))
-            .is_some_and(|n| n == bytes.len());
+    pub fn read<'a>(&self, bytes: &'a [u8]) -> Option<Serialized<'a>> {
+        if bytes.len() != self.serialized_bytes() {
+            return None;
+        }
         // Everything but the total count (bytes 4 to 12) must match: version, depth, width, coefficients.
         let depth = u32::try_from(self.coefficients.len()).unwrap_or(u32::MAX);
         let header_ok = bytes.get(..4) == Some(&VERSION.to_be_bytes()[..])
             && bytes.get(12..16) == Some(&depth.to_be_bytes()[..])
             && bytes.get(16..20) == Some(&self.width.to_be_bytes()[..]);
-        if !fits || !header_ok {
-            return false;
+        if !header_ok {
+            return None;
         }
-        let Some(coefficients) = bytes.get(HEADER..prefix) else {
-            return false;
-        };
-        let (theirs, _) = coefficients.as_chunks::<8>();
-        if theirs.len() != self.coefficients.len()
-            || theirs
-                .iter()
-                .zip(&self.coefficients)
-                .any(|(b, c)| b != &c.to_be_bytes())
-        {
-            return false;
-        }
-        let Some(other) = bytes.get(4..12).and_then(|b| b.try_into().ok()) else {
-            return false;
-        };
-        *total = total.wrapping_add(i64::from_be_bytes(other));
-        let (cells, _) = bytes[prefix..].as_chunks::<8>();
-        for (c, b) in counters.iter_mut().zip(cells) {
+        let total = i64::from_be_bytes(bytes.get(4..12)?.try_into().ok()?);
+        let (values, _) = bytes.get(HEADER..)?.as_chunks::<8>();
+        let (theirs, counters) = values.split_at_checked(self.coefficients.len())?;
+        let same = theirs
+            .iter()
+            .zip(&self.coefficients)
+            .all(|(b, c)| b == &c.to_be_bytes());
+        same.then_some(Serialized { total, counters })
+    }
+}
+
+/// A serialized sketch whose shape was checked ([`Shape::read`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Serialized<'a> {
+    total: i64,
+    counters: &'a [[u8; 8]],
+}
+
+impl Serialized<'_> {
+    /// Whether this is the sketch of no value: adding it changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.total == 0 && self.counters.iter().all(|c| c == &[0; 8])
+    }
+
+    /// Adds this sketch into `total` and `counters`, a sketch of the same shape (`mergeInPlace`).
+    pub fn add_to(&self, total: &mut i64, counters: &mut [i64]) {
+        *total = total.wrapping_add(self.total);
+        for (c, b) in counters.iter_mut().zip(self.counters) {
             *c = c.wrapping_add(i64::from_be_bytes(*b));
         }
-        true
     }
 }
 
