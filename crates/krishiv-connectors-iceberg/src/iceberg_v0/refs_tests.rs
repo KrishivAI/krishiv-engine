@@ -983,7 +983,11 @@ fn a_planning_request_uses_the_names_of_the_snapshots_schema() {
     let evolved = evolved();
     // `c0` is called `was_c0` in the schema of snapshot 2, and `c1` is not in it.
     let mut renamed = serde_json::to_value(evolved.document()).unwrap();
-    renamed["schemas"][1]["fields"][1]["name"] = json!("was_c0");
+    let schemas = renamed["schemas"].as_array_mut().unwrap();
+    let written = schemas.iter_mut().find(|s| s["schema-id"] == json!(1));
+    let c0 = &mut written.unwrap()["fields"][1]["name"];
+    assert_eq!(*c0, json!("c0"));
+    *c0 = json!("was_c0");
     let renamed = IcebergMetadata::from_json(renamed).unwrap();
     let sent = |meta: &IcebergMetadata, version: &VersionSpec, column: &str| {
         let read = meta.resolve_read(version).unwrap();

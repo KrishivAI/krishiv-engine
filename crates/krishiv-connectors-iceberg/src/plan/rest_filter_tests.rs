@@ -223,7 +223,13 @@ fn a_column_is_called_what_the_snapshots_schema_calls_it() {
             entry(4, "wide", IcebergType::Int),
         ],
     );
-    let ask = |name: &str| named([&long(name, CmpOp::Eq, 7)], &read, &names);
+    let ask = |name: &str| {
+        named(
+            [&cmp(name, CmpOp::Eq, ScalarValue::Int32(7))],
+            &read,
+            &names,
+        )
+    };
     assert_eq!(
         ask("id"),
         Some(json!({"type": "eq", "term": "old", "value": 7}))
