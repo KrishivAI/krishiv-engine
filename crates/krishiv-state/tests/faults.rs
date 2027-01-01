@@ -55,12 +55,9 @@ struct Store {
     in_flight_per_handle: usize,
     /// Whether a full disk ends the epoch with an error that says so, as T8 asks.
     names_a_full_disk: bool,
-    /// Whether it uploads a file with a row of [`LARGE_ROW`] bytes in parts.
-    uploads_in_parts: bool,
+    /// The bytes of a row that makes it upload a file in parts, and the epochs until it does.
+    in_parts: (usize, u64),
 }
-
-/// Over the 10 MiB at which SlateDB's writer changes to an upload in parts.
-const LARGE_ROW: usize = 11 << 20;
 
 /// The one place that names the stores.
 fn stores() -> Vec<Store> {
@@ -73,7 +70,8 @@ fn stores() -> Vec<Store> {
             // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so
             // the commit waits, says nothing, and goes on when there is space.
             names_a_full_disk: false,
-            uploads_in_parts: true,
+            // Over the 10 MiB at which its writer changes to an upload in parts.
+            in_parts: (11 << 20, 3),
         },
         Store {
             name: "native",
@@ -81,8 +79,9 @@ fn stores() -> Vec<Store> {
             // Both handles share the write buffer, and the 32 MiB that merges work in.
             in_flight_per_handle: (MIN_WRITE_BUFFER_BYTES + (32 << 20)) / PARTS.len(),
             names_a_full_disk: true,
-            // Only a merge does, for a row that its memory has no room for; not in this state of the store.
-            uploads_in_parts: false,
+            // Only a merge does, for a row over the 16 MiB of its output in a small pool ([`native_in_a_small_pool`]);
+            // the first merge waits for eight files, one of each epoch.
+            in_parts: (17 << 20, 10),
         },
     ]
 }
@@ -93,9 +92,23 @@ fn store(name: &str) -> Store {
 }
 
 fn native(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
+    native_in(&MemoryConfig::default(), store, generation)
+}
+
+/// The pool has room for the write buffer and the reserves, but not for the 48 MiB more that a merge asks for.
+fn native_in_a_small_pool(store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
+    let small = MemoryConfig {
+        limit: Some(MIN_WRITE_BUFFER_BYTES + (88 << 20)),
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    };
+    native_in(&small, store, generation)
+}
+
+fn native_in(memory: &MemoryConfig, store: &Faulty, generation: u32) -> Arc<dyn StateBackend> {
     let objects = StateStore::for_tests(Arc::new(store.clone()));
     let files = PlainFiles::new(objects, Path::from("q"));
-    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let pool: Arc<dyn MemoryPool> = TreePool::new(memory);
     let options = NativeOptions {
         write_buffer_bytes: MIN_WRITE_BUFFER_BYTES,
         cache_bytes: 1 << 20,
@@ -631,13 +644,17 @@ fn one_failed_request_in_5_never_loses_an_epoch(store: Store) {
     clippy::print_stdout,
     reason = "how many steps there were belongs in the test's output"
 )]
-fn a_failed_step_of_an_upload_in_parts_never_loses_an_epoch(store: Store) {
+fn a_failed_step_of_an_upload_in_parts_never_loses_an_epoch(mut store: Store) {
+    if store.name == "native" {
+        store.backend = native_in_a_small_pool;
+    }
+    let (row, epochs) = store.in_parts;
     let run = |mode: Mode| {
         paused(async {
             let mut query = Query::new(store, 20);
-            query.bulk.one = LARGE_ROW;
+            query.bulk.one = row;
             query.objects.set(mode);
-            run_paced(&mut query, 3).await;
+            run_paced(&mut query, epochs).await;
             let seen = query.objects.seen();
             query.finish().await;
             seen
@@ -645,7 +662,7 @@ fn a_failed_step_of_an_upload_in_parts_never_loses_an_epoch(store: Store) {
     };
     let steps = run(Mode::Healthy).upload_steps;
     println!("{}: {steps} steps of uploads in parts", store.name);
-    assert_eq!(steps > 0, store.uploads_in_parts, "{}: {steps}", store.name);
+    assert!(steps >= 3, "{}: only {steps} steps", store.name);
     for nth in 1..=steps {
         for applied in [false, true] {
             let faults = run(Mode::UploadStep { nth, applied }).faults;
