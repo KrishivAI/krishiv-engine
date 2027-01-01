@@ -3,12 +3,12 @@
 
 use std::cell::Cell;
 
-use krishiv_common::secret::OptionValue;
+use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_plan::{Canonical, ReadSource, TimeTravel};
 use krishiv_types::DataType;
 
 use crate::encode::{flagged_schema_bytes, spark_type};
-use crate::encode_options::option;
+use crate::encode_options::{identity_url, option};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -46,8 +46,27 @@ pub(crate) fn write_branch(source: &ReadSource) -> Result<Option<String>> {
     }
 }
 
-pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb::ReadSource> {
+/// A read source; for an `identity` it is written only to be compared, so a credential is left
+/// out and a connector's source is taken by its name and options.
+pub(crate) fn read_source(
+    source: &ReadSource,
+    nested: &Cell<bool>,
+    identity: bool,
+) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
+    let option = |key: &str, value: &OptionValue| match value {
+        // No kind: never a value an encoded plan holds. A rotated credential is the same source.
+        OptionValue::Secret(SecretValue::Inline(_)) if identity => {
+            Ok(pb::OptionValue { kind: None })
+        }
+        OptionValue::Url(url) if identity => identity_url(key, url),
+        _ => option(key, value),
+    };
+    let schema_type = |s: &Option<krishiv_types::StructType>| {
+        s.as_ref()
+            .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
+            .transpose()
+    };
     let options = |options: &std::collections::BTreeMap<String, OptionValue>| {
         options
             .iter()
@@ -100,10 +119,7 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
                 .collect::<Result<_>>()?,
             options: options(o)?,
             // Written only when declared: a plan that infers keeps its bytes.
-            schema: schema
-                .as_ref()
-                .map(|s| spark_type(&DataType::Struct(s.clone()), nested))
-                .transpose()?,
+            schema: schema_type(schema)?,
         }),
         ReadSource::Local(l) => Kind::Local(pb::LocalSource {
             hash: l.relation().hash.as_bytes().to_vec(),
@@ -111,6 +127,18 @@ pub(crate) fn read_source(source: &ReadSource, nested: &Cell<bool>) -> Result<pb
             rows: l.rows(),
             batches: l.batches() as u64,
             bytes: l.bytes(),
+        }),
+        ReadSource::Connector {
+            name,
+            options: o,
+            user_schema,
+            ..
+        } if identity => Kind::Files(pb::FilesSource {
+            // `:` keeps it apart from a file format of the same name.
+            format: format!("connector:{name}"),
+            paths: Vec::new(),
+            options: options(o)?,
+            schema: schema_type(user_schema)?,
         }),
         ReadSource::Connector { name, .. } => {
             return Err(CodecError::ConnectorUnavailable {

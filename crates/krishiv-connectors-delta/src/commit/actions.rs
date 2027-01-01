@@ -70,7 +70,7 @@ use serde_json::{Value, json};
 
 use super::column_mapping::{self, FieldInfo, Mode};
 use super::protocol::{self, Protocol};
-use super::{PartitionValues, StagedCommit};
+use super::{PartitionValues, StagedCommit, StagedRemoves};
 use crate::features::{WRITABLE, table_operation, unsupported_for_write};
 use crate::optimize::plan::Cube;
 
@@ -221,6 +221,25 @@ pub struct TableActions {
     /// The cubes of the added files that liquid clustering wrote, by the path in the `add`: the
     /// kernel writes neither an `add`'s `tags` nor its `clusteringProvider`.
     pub(crate) cubes: HashMap<String, Cube>,
+    /// The commit puts the table back to an earlier version.
+    pub(crate) restore: Option<Restore>,
+}
+
+/// What a restore commits beside its removes. Krishiv's own path writes it, any other commit that
+/// lands first is a conflict, and the sink mark beside it does not answer for the write: it goes
+/// down with the table.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Restore {
+    /// Files added again: scan metadata rows of the version the table goes back to. Their `add`s
+    /// keep the statistics, tags, deletion vector and row ids they had there.
+    pub(crate) adds: Vec<StagedRemoves>,
+}
+
+impl Restore {
+    /// Whether any file is added again.
+    pub(crate) fn has_files(&self) -> bool {
+        self.adds.iter().any(|a| a.selection.contains(&true))
+    }
 }
 
 impl TableActions {
@@ -232,6 +251,7 @@ impl TableActions {
             && self.protocol.is_none()
             && self.cdc.is_empty()
             && self.cubes.is_empty()
+            && self.restore.is_none()
     }
 
     /// Whether the commit does more than add, remove and record changed data, so that it cannot
@@ -241,6 +261,7 @@ impl TableActions {
             || self.metadata.is_some()
             || self.protocol.is_some()
             || !self.cubes.is_empty()
+            || self.restore.is_some()
     }
 }
 
@@ -444,6 +465,7 @@ fn has_files(staged: &StagedCommit) -> bool {
             .chain(&staged.dv_updates)
             .any(|r| r.selection.iter().any(|s| *s))
         || !staged.dv_descriptors.is_empty()
+        || (staged.actions.restore.as_ref()).is_some_and(Restore::has_files)
 }
 
 /// What a commit path does with a metaData that turns In-Commit Timestamps on for an existing

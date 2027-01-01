@@ -50,7 +50,9 @@ use iceberg::spec::{
     SnapshotSummaryCollector, StatisticsFile, Summary, TableMetadata, UNASSIGNED_SEQUENCE_NUMBER,
 };
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivTimeTravelNotFound, KrishivUnsupportedFeature,
+};
 
 use super::data_file::check_partition;
 use super::filter::{
@@ -223,8 +225,16 @@ pub(crate) struct NewManifests {
     /// Table properties an overwrite puts back (design `0.4-M3-lake-mvs.md` §2.4, §3.1: a
     /// reverted property): every attempt adds `set-properties` for all of them, so a foreign
     /// change landing at any point before the request is applied is reverted too. Empty:
-    /// properties are kept.
+    /// properties are kept. A stream sink's writer fence is one of them, on an append too.
     pub(crate) properties: Vec<(String, String)>,
+    /// The snapshot whose files the branch goes back to (`mv_restore.rs`): every attempt's
+    /// snapshot has it as parent and lists its manifests, whatever the branch's head is.
+    pub(crate) restores: Option<i64>,
+    /// Whether [`Self::data_files`] and [`Self::delete_files`] belong to a caller that may commit
+    /// them again (a streaming epoch's, listed by its checkpoint; the snapshot of a replayed epoch
+    /// names the very same files): no outcome of this write then deletes them. Its manifests,
+    /// manifest lists and statistics files are cleaned up as ever.
+    pub(crate) keep_data_files: bool,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -257,6 +267,8 @@ impl NewManifests {
             schema: None,
             schema_last_column_id: None,
             properties: Vec::new(),
+            restores: None,
+            keep_data_files: false,
             attempts: 0,
         }
     }
@@ -442,6 +454,8 @@ pub(crate) async fn write_manifests_at(
         schema: None,
         schema_last_column_id: None,
         properties: Vec::new(),
+        restores: None,
+        keep_data_files: false,
         attempts: 0,
     })
 }
@@ -576,6 +590,15 @@ pub(crate) async fn prepare(
         })?),
         None => metadata.current_snapshot(),
     };
+    // A restore goes on from the snapshot it puts back, not from the branch's head.
+    let parent = match new.restores {
+        Some(id) => Some(metadata.snapshot_by_id(id).ok_or_else(|| {
+            KrishivError::from(KrishivTimeTravelNotFound {
+                message: format!("Cannot restore to unknown snapshot id: {id}"),
+            })
+        })?),
+        None => parent,
+    };
     // The totals continue the branch's own previous snapshot only.
     let previous = base_ref
         .is_some()
@@ -602,7 +625,7 @@ pub(crate) async fn prepare(
     let first_row_id = metadata.next_row_id();
     // Merging runs on the first attempt only (`merge.rs`); its properties are
     // read then and never again.
-    let merge = if new.attempts == 0 && new.replaces.is_none() {
+    let merge = if new.attempts == 0 && new.replaces.is_none() && new.restores.is_none() {
         Some(MergeConfig::from_properties(metadata.properties())?)
     } else {
         None
@@ -846,6 +869,16 @@ pub(crate) async fn prepare(
                 .unwrap_or_else(|| metadata.last_column_id()),
         });
     }
+    if new.restores.is_some() {
+        // The restored schema was checked against this base's partitioning and write order
+        // (`Validation::admit_layout`).
+        requirements.push(TableRequirement::DefaultSpecIdMatch {
+            default_spec_id: metadata.default_partition_spec_id(),
+        });
+        requirements.push(TableRequirement::DefaultSortOrderIdMatch {
+            default_sort_order_id: metadata.default_sort_order_id(),
+        });
+    }
     Ok(Attempt {
         requirements,
         updates,
@@ -917,6 +950,10 @@ async fn attempt_statistics_file(
 fn operation(new: &NewManifests) -> Operation {
     if new.replaces.is_some() {
         return Operation::Replace;
+    }
+    if new.restores.is_some() {
+        // Files leave the branch, and none is added.
+        return Operation::Overwrite;
     }
     if new.row_delta {
         // `BaseRowDelta.operation` (`BaseRowDelta.java:50-60`): removed

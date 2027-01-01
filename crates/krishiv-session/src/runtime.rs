@@ -143,6 +143,9 @@ pub struct EngineRuntime {
     /// The connectors' streaming sources, by `readStream` format.
     #[cfg(feature = "streaming")]
     pub(crate) stream_sources: crate::stream_sources::StreamSources,
+    /// The connectors' streaming sinks, by `writeStream` format.
+    #[cfg(feature = "streaming")]
+    pub(crate) stream_sinks: crate::stream_sinks::StreamSinks,
     /// Whether the runtime was built for one session that owns it (the
     /// default builder), or supplied by the host.
     private: bool,
@@ -240,6 +243,8 @@ pub struct EngineRuntimeBuilder {
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
     #[cfg(feature = "streaming")]
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
+    #[cfg(feature = "streaming")]
+    stream_sinks: Vec<Arc<dyn crate::stream_sinks::StreamSinkFactory>>,
     #[cfg(feature = "delta")]
     mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
@@ -315,6 +320,14 @@ impl EngineRuntimeBuilder {
         factory: Arc<dyn crate::stream_sources::StreamSourceFactory>,
     ) -> Self {
         self.stream_sources.push(factory);
+        self
+    }
+
+    /// Registers a connector's streaming sink ([`crate::stream_sinks`]): `writeStream.format`
+    /// finds it under its name in every session of the runtime.
+    #[cfg(feature = "streaming")]
+    pub fn stream_sink(mut self, factory: Arc<dyn crate::stream_sinks::StreamSinkFactory>) -> Self {
+        self.stream_sinks.push(factory);
         self
     }
 
@@ -412,6 +425,8 @@ impl EngineRuntime {
             sinks: Vec::new(),
             #[cfg(feature = "streaming")]
             stream_sources: Vec::new(),
+            #[cfg(feature = "streaming")]
+            stream_sinks: Vec::new(),
             #[cfg(feature = "delta")]
             mv_store: None,
         }
@@ -484,6 +499,8 @@ impl EngineRuntime {
             sinks,
             #[cfg(feature = "streaming")]
             stream_sources,
+            #[cfg(feature = "streaming")]
+            stream_sinks,
             #[cfg(feature = "delta")]
             mv_store,
         } = builder;
@@ -516,14 +533,18 @@ impl EngineRuntime {
         let egress = crate::egress::egress_policy(&config, |k| std::env::var(k).ok())?;
         let io = Self::io_scheduler(&config, &executor, &egress)?;
         #[cfg(feature = "streaming")]
-        let stream_sources = {
+        let (stream_sources, stream_sinks) = {
             let mode = catalogs.as_ref().map_or(
                 crate::catalog_decl::DeclMode::Embedded,
                 crate::catalog_registry::CatalogSetup::mode,
             );
             let mut deps = crate::stream_sources::StreamSourceDeps::new(mode, Arc::clone(&egress));
             deps.proxy = crate::egress::egress_proxy(&config);
-            crate::stream_sources::StreamSources::build(stream_sources, deps)?
+            let sinks = crate::stream_sinks::StreamSinks::build(stream_sinks, deps.clone())?;
+            (
+                crate::stream_sources::StreamSources::build(stream_sources, deps)?,
+                sinks,
+            )
         };
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
@@ -670,6 +691,8 @@ impl EngineRuntime {
             catalogs,
             #[cfg(feature = "streaming")]
             stream_sources,
+            #[cfg(feature = "streaming")]
+            stream_sinks,
             private,
             delta,
             #[cfg(feature = "delta")]

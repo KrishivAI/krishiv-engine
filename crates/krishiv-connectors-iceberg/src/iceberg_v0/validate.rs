@@ -101,9 +101,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
-use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
-use krishiv_common::error::KrishivError;
-use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
+use iceberg::spec::{FormatVersion, Operation, SchemaRef, Snapshot, TableMetadata};
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_exec::mv_table::{SINK_WRITER, SinkFence, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
@@ -202,6 +202,63 @@ pub(crate) struct PartitionSet {
     pub(crate) text: String,
 }
 
+/// A stream sink's mark on a branch, as a group of the sink is decided by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldMark {
+    /// The newest epoch whose mark the branch must hold.
+    pub(crate) committed_through: Option<u64>,
+    /// The epoch of the newest mark.
+    pub(crate) epoch: Option<u64>,
+    /// Whether the mark of `committed_through` is certainly lost: the branch was put back to an
+    /// older snapshot.
+    pub(crate) rolled_back: bool,
+}
+
+impl HeldMark {
+    /// Reads `mark` on `branch` of `m`.
+    ///
+    /// A mark below `committed_through` is a loss when the history is complete down to it, or to
+    /// its first snapshot when there is none. A history that ends at an expired snapshot says
+    /// nothing by itself: the mark may have been below. It is a loss all the same when a snapshot
+    /// with a mark is still in the table off that history and is newer than the history's oldest
+    /// one, because nothing below can be newer. One that is older may be below the gap, kept by a
+    /// tag.
+    pub(crate) fn on(
+        m: &TableMetadata,
+        branch: &str,
+        mark: &SinkMark,
+        committed_through: Option<u64>,
+    ) -> Self {
+        let history = ref_history(m, branch);
+        let epoch_of = |s: &Snapshot| {
+            let (of, epoch) = marked(&s.summary().additional_properties)?;
+            (of == *mark).then_some(epoch)
+        };
+        let known: Vec<&Snapshot> = history
+            .iter()
+            .filter_map(|id| m.snapshot_by_id(*id).map(AsRef::as_ref))
+            .collect();
+        let epoch = known.iter().find_map(|s| epoch_of(s));
+        // Format version 1 has no sequence numbers: all are 0, and the time decides.
+        let age = |s: &Snapshot| (s.sequence_number(), s.timestamp_ms());
+        let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
+            && (epoch.is_some()
+                || known.len() == history.len()
+                || known.last().is_none_or(|oldest| {
+                    m.snapshots().any(|s| {
+                        !history.contains(&s.snapshot_id())
+                            && epoch_of(s).is_some()
+                            && age(s) > age(oldest)
+                    })
+                }));
+        Self {
+            committed_through,
+            epoch,
+            rolled_back,
+        }
+    }
+}
+
 /// What one write validates on a rebase.
 #[derive(Debug, Clone)]
 pub(crate) struct Validation {
@@ -285,6 +342,16 @@ pub(crate) struct Validation {
     /// A picked snapshot (`maintenance/cherrypick.rs`): checked against each rebase's metadata
     /// in place of the checks above.
     pub(crate) cherry_pick: Option<super::maintenance::cherrypick::Pick>,
+    /// The writer token and generation of a stream sink's commit, checked against the table
+    /// property of its scope on every attempt's base ([`Self::admit_fence`]). `None`: no check.
+    pub(crate) fence: Option<SinkFence>,
+    /// What a stream sink's commit decided from its mark on the base. A rebase onto a table that
+    /// holds another mark, or has lost one since, is a conflict ([`Self::decision_changed`]), and
+    /// the caller decides again.
+    pub(crate) decided_from: Option<HeldMark>,
+    /// A restore: the snapshot put back and its schema, which every attempt's base must be able
+    /// to take ([`Self::admit_layout`]).
+    pub(crate) restoring: Option<(i64, SchemaRef)>,
 }
 
 impl Default for Validation {
@@ -321,7 +388,44 @@ impl Validation {
             load_first: false,
             writer: None,
             cherry_pick: None,
+            fence: None,
+            decided_from: None,
+            restoring: None,
         }
+    }
+
+    /// Whether the sink's mark on `branch` of `m` is no longer what the write was decided from.
+    pub(super) fn decision_changed(&self, m: &TableMetadata, branch: &str) -> bool {
+        match (&self.own_mark, &self.decided_from) {
+            (Some((mark, _)), Some(from)) => {
+                HeldMark::on(m, branch, mark, from.committed_through) != *from
+            }
+            _ => false,
+        }
+    }
+
+    /// Refuses a restore onto `m` when its default partitioning or write order uses a column
+    /// the restored schema lacks: the table's metadata would name a column that is not there.
+    pub(super) fn admit_layout(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        let Some((target, schema)) = &self.restoring else {
+            return Ok(());
+        };
+        let partition = m.default_partition_spec().fields().iter();
+        let sort = m.default_sort_order().fields.iter();
+        let lost = partition
+            .map(|f| f.source_id)
+            .chain(sort.map(|f| f.source_id))
+            .find(|id| schema.field_by_id(*id).is_none());
+        let Some(id) = lost else {
+            return Ok(());
+        };
+        Err(KrishivUnsupportedFeature {
+            feature: format!(
+                "restoring the Iceberg table {table} to snapshot {target}: its partitioning or \
+                 write order uses the column with id {id}, which was added later"
+            ),
+        }
+        .into())
     }
 
     /// The checks under a head whose current schema is `schema_id`: without the filter when the statement was planned
@@ -370,6 +474,15 @@ impl Validation {
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, s)| s)
+    }
+
+    /// Refuses a commit whose writer token or generation is below the one `m` stores for its
+    /// scope, or whose stored text cannot be read (`KRISHIV_SINK_WRITER_FENCED`).
+    pub(crate) fn admit_fence(&self, m: &TableMetadata, table: &str) -> Result<(), KrishivError> {
+        match &self.fence {
+            Some(f) => f.admit_text(table, m.properties().get(&f.property()).map(String::as_str)),
+            None => Ok(()),
+        }
     }
 
     /// Refuses the write when the sink's newest commit on `branch` of `m` is of a run outside
@@ -1168,7 +1281,7 @@ pub(crate) fn stored_writer(summary: &HashMap<String, String>) -> Option<StoredW
 }
 
 /// The MV mark and epoch a snapshot summary carries.
-fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
+pub(crate) fn marked(summary: &HashMap<String, String>) -> Option<(SinkMark, u64)> {
     SinkMark::from_iceberg_summary(|k| summary.get(k).map(String::as_str))
 }
 
@@ -1187,7 +1300,7 @@ pub(crate) fn ref_ancestry(m: &TableMetadata, branch: &str) -> HashSet<i64> {
 }
 
 /// [`ref_ancestry`], newest first.
-fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
+pub(crate) fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
     let head = snapshot_refs(m)
         .ok()
         .and_then(|refs| match refs.get(branch) {

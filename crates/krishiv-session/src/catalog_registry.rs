@@ -60,6 +60,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+#[cfg(feature = "streaming")]
+pub use crate::stream_target::{StreamSink, StreamTarget, StreamWrite};
 
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
@@ -360,6 +362,20 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// The table as the target of a streaming query, opened for writing as
+    /// [`open_for_write`](Self::open_for_write) does; `None` for a table no streaming query can write.
+    ///
+    /// # Errors
+    /// As [`open_for_write`](Self::open_for_write).
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        let _ = inputs;
+        Box::pin(async { Ok(None) })
     }
 }
 

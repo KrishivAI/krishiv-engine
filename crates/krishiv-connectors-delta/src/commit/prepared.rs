@@ -177,13 +177,16 @@ impl PreparedCommit {
             protocol,
             cdc,
             cubes,
+            restore,
         } = actions;
-        // Only a rearranging commit has cubes, and it is not prepared.
+        // Only a rearranging commit has cubes, and only a restore puts files back: neither is
+        // prepared.
         if sink.is_some()
             || !schema_ops.is_empty()
             || metadata.is_some()
             || protocol.is_some()
             || !cubes.is_empty()
+            || restore.is_some()
         {
             return Err(internal(
                 "a prepared Delta commit holds no sink mark and no metadata or protocol change",

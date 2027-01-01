@@ -92,6 +92,7 @@ fn config(state: &QueryState) -> StartConfig {
         sources: crate::source_ids::PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
+        txn_ids: Vec::new(),
     }
 }
 
