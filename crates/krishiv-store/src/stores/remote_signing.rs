@@ -70,7 +70,8 @@ pub struct SignedRequest {
     /// `authorization`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-security-token` are added;
     /// an echoed `host` of the request and `cache-control` are dropped, and any other header refuses
     /// the request. So does an answer without one well-formed Signature Version 4, here or in the URI,
-    /// that is of the day of the request's date and covers every `x-amz-*` header sent.
+    /// that is of the day of the request's date and covers every `x-amz-*` header sent
+    /// but `x-amz-content-sha256`, which S3 does not ask to be signed.
     pub headers: BTreeMap<String, Vec<String>>,
 }
 
@@ -219,11 +220,8 @@ fn header_signature(value: &str) -> Option<Signature> {
 
 /// The signature in the parameters added to a URI, if they presign it: all six, as S3 spells them,
 /// and well-formed.
-fn query_signature(added: &[&str]) -> Option<Signature> {
-    let added: Vec<_> = url::form_urlencoded::parse(added.join("&").as_bytes())
-        .into_owned()
-        .collect();
-    let param = |name| only(&added, name);
+fn query_signature(added: &[(String, String)]) -> Option<Signature> {
+    let param = |name| only(added, name);
     let (credential, headers) = (param("X-Amz-Credential")?, param("X-Amz-SignedHeaders")?);
     let signature = Signature::new(credential, headers, param("X-Amz-Signature")?)?;
     let expires: u32 = param("X-Amz-Expires")?.parse().ok()?;
@@ -234,9 +232,12 @@ fn query_signature(added: &[&str]) -> Option<Signature> {
 }
 
 /// Whether the request is signed as S3 asks, checked on the headers as they are sent: by one
-/// signature, in the `Authorization` header or the URI (`presigned`), of the day of the request's date
-/// and over every `x-amz-*` header. A store open to anonymous writes could take any other request.
-fn is_signed(headers: &mut http::HeaderMap, presigned: Option<Signature>) -> bool {
+/// signature, in the `Authorization` header or the parameters `added` to the URI, of the day of the
+/// request's date and over every `x-amz-*` header but the payload's hash, which S3 uses signed or not.
+/// A header and an added parameter of one name have one value: S3 refuses two. A store open to
+/// anonymous writes could take any other request.
+fn is_signed(headers: &mut http::HeaderMap, added: &[(String, String)]) -> bool {
+    let presigned = query_signature(added);
     let one = |headers: &http::HeaderMap, name: &str| {
         let mut values = headers.get_all(name).iter();
         match (values.next(), values.next()) {
@@ -261,19 +262,25 @@ fn is_signed(headers: &mut http::HeaderMap, presigned: Option<Signature>) -> boo
             }
         })
     };
+    let agrees = |(name, value): &(String, String)| {
+        let sent = headers.get_all(name.to_ascii_lowercase().as_str());
+        sent.iter().all(|sent| sent == value.as_str())
+    };
     signature.is_some_and(|signature| {
         let mut names = headers.keys().map(http::HeaderName::as_str);
-        names.all(|name| !name.starts_with("x-amz-") || signature.covers(name))
-    })
+        names.all(|name| {
+            !name.starts_with("x-amz-") || name == PAYLOAD_HEADER || signature.covers(name)
+        })
+    }) && added.iter().all(agrees)
 }
 
 /// The URI the signer answered with, if it is `original` with at most [`AUTH_PARAMS`] added (a
-/// presigned form), and the signature in them, if it is well-formed: the signature and the body go nowhere
-/// else, and a list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
+/// presigned form), and those parameters, decoded: the signature and the body go nowhere else, and a
+/// list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
 fn signed_uri(
     original: &http::Uri,
     signed: &str,
-) -> std::result::Result<(http::Uri, Option<Signature>), HttpError> {
+) -> std::result::Result<(http::Uri, Vec<(String, String)>), HttpError> {
     let signed: http::Uri = signed.parse().map_err(failed)?;
     if signed.scheme() != original.scheme()
         || signed.authority() != original.authority()
@@ -293,8 +300,10 @@ fn signed_uri(
             return Err(failed("the answer changes the query"));
         }
     }
-    let presigned = query_signature(&added);
-    Ok((signed, presigned))
+    let added = url::form_urlencoded::parse(added.join("&").as_bytes())
+        .into_owned()
+        .collect();
+    Ok((signed, added))
 }
 
 async fn sign(
@@ -339,7 +348,7 @@ async fn sign(
         })
         .await
         .map_err(failed)?;
-    let (uri, presigned) = signed_uri(&parts.uri, &signed.uri)?;
+    let (uri, added) = signed_uri(&parts.uri, &signed.uri)?;
     parts.uri = uri;
     for (name, values) in &signed.headers {
         let name: http::HeaderName = name.parse().map_err(failed)?;
@@ -369,7 +378,7 @@ async fn sign(
             parts.headers.append(name.clone(), value);
         }
     }
-    if !is_signed(&mut parts.headers, presigned) {
+    if !is_signed(&mut parts.headers, &added) {
         return Err(failed("the answer has no well-formed signature"));
     }
     Ok(HttpRequest::from_parts(parts, body))
@@ -559,16 +568,18 @@ mod tests {
     /// S3 refuses a request with an `x-amz-*` header that is not signed.
     #[tokio::test]
     async fn a_signature_covers_the_x_amz_headers_sent() {
-        for (part, other) in [
-            (";x-amz-date", ""),
-            (";x-amz-content-sha256", ""),
-            (";x-amz-date", ";x-amz-dates"),
-        ] {
+        for (part, other) in [(";x-amz-date", ""), (";x-amz-date", ";x-amz-dates")] {
             let value = SIGNED.replace(part, other);
             assert_ne!(value, SIGNED);
             let headers = [("authorization", value.as_str()), (DATE_HEADER, DATE)];
             assert!(!answered(Fixed(SAME, &headers)).await, "{value}");
         }
+        let value = SIGNED.replace(";x-amz-content-sha256", "");
+        assert_ne!(value, SIGNED);
+        let signed = [("authorization", value.as_str()), (DATE_HEADER, DATE)];
+        let headers = sent(Fixed(SAME, &signed)).await.unwrap();
+        assert_eq!(headers[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
+
         let token = ("x-amz-security-token", "t");
         let mut headers = vec![("authorization", SIGNED), (DATE_HEADER, DATE), token];
         assert!(!answered(Fixed(SAME, &headers)).await);
@@ -584,9 +595,40 @@ mod tests {
         let headers = sent(Fixed(PRESIGNED, &[])).await.unwrap();
         assert!(!headers.contains_key(DATE_HEADER) && !headers.contains_key(PAYLOAD_HEADER));
         let both = PRESIGNED.replace("=host", "=host%3Bx-amz-content-sha256%3Bx-amz-date");
-        let headers = sent(Fixed(&both, &[])).await.unwrap();
-        assert!(headers.contains_key(DATE_HEADER));
+        let headers = sent(Fixed(&both, &[(DATE_HEADER, DATE)])).await.unwrap();
+        assert_eq!(headers[DATE_HEADER], DATE);
         assert_eq!(headers[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
+    }
+
+    /// S3 refuses a header and a parameter of one name with two values.
+    #[tokio::test]
+    async fn a_header_and_a_parameter_with_two_values_are_refused() {
+        let all = "=host%3Bx-amz-content-sha256%3Bx-amz-date%3Bx-amz-security-token";
+        let all = PRESIGNED.replace("=host", all);
+        let token = |value: &str| format!("{all}&X-Amz-Security-Token={value}");
+        let hash = |value: &str| format!("{all}&X-Amz-Content-Sha256={value}");
+        let date = (DATE_HEADER, DATE);
+        let sent_token = ("x-amz-security-token", "a/b");
+        for (uri, headers, accepted) in [
+            (all.clone(), vec![date], true),
+            // The request's own date is now, the URI's is in 2013.
+            (all.clone(), vec![], false),
+            (all.clone(), vec![(DATE_HEADER, "20130524T000001Z")], false),
+            (token("a%2Fb"), vec![date, sent_token], true),
+            (token("b"), vec![date, sent_token], false),
+            (token("b"), vec![date], true),
+            (hash(UNSIGNED_PAYLOAD), vec![date], true),
+            (hash("0"), vec![date], false),
+            // A signature in the header covers the parameters too.
+            (
+                format!("{SAME}&X-Amz-Date=20130524T000001Z"),
+                vec![date, ("authorization", SIGNED)],
+                false,
+            ),
+        ] {
+            let taken = answered(Fixed(&uri, &headers)).await;
+            assert_eq!(taken, accepted, "{uri} {headers:?}");
+        }
     }
 
     /// Each part is needed once and in its form, in a header and in a presigned URI.
@@ -624,7 +666,7 @@ mod tests {
         }
 
         let original: http::Uri = SAME.parse().unwrap();
-        let signed = |uri: &str| signed_uri(&original, uri).unwrap().1.is_some();
+        let signed = |uri: &str| query_signature(&signed_uri(&original, uri).unwrap().1).is_some();
         assert!(signed(PRESIGNED));
         assert!(signed(&PRESIGNED.replace("%2F", "/")));
         assert!(signed(&PRESIGNED.replace("=host", "=host%3Brange")));
