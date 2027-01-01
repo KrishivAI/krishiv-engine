@@ -18,7 +18,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{
     DurationMicrosecondType, Int32Type, Int64Type, IntervalYearMonthType, TimestampNanosecondType,
 };
-use arrow_array::{Array, ArrayRef, LargeListArray, ListArray, MapArray, StructArray};
+use arrow_array::{
+    Array, ArrayRef, FixedSizeListArray, LargeListArray, ListArray, MapArray, StructArray,
+};
 use arrow_schema::{DataType, FieldRef, Fields, IntervalUnit, Schema, TimeUnit};
 use krishiv_types::DataType as SparkType;
 use parquet::basic::Type as PhysicalType;
@@ -142,93 +144,83 @@ pub(super) fn holds_interval(t: &DataType) -> bool {
 /// `ParquetToSparkSchemaConverter` types each leaf; [`as_intervals`] retypes
 /// the decoded nanoseconds. arrow-rs also decodes an `INT96` as nanoseconds,
 /// so each nanosecond leaf is checked against its own Parquet column: the
-/// Arrow leaves are the file's columns in the same depth-first order. When
-/// the counts differ (not expected), only top-level `INT64` columns are
-/// retyped.
+/// Arrow leaves are the file's columns in the same depth-first order
+/// ([`retype_leaves`]).
 pub(super) fn nanos_as_long(fields: Vec<FieldRef>, descr: &SchemaDescriptor) -> Vec<FieldRef> {
-    let retyped = retype_leaves(&fields, descr, |t, column| match t {
+    retype_leaves(&fields, descr, |t, column| match t {
         DataType::Timestamp(TimeUnit::Nanosecond, _)
             if column.physical_type() == PhysicalType::INT64 =>
         {
             Some(DataType::Int64)
         }
         _ => None,
-    });
-    if let Some(retyped) = retyped {
-        return retyped;
-    }
-    fields
-        .into_iter()
-        .map(|f| {
-            let top_int64 = descr.columns().iter().any(|c| {
-                c.path().parts().len() == 1
-                    && c.path().parts()[0] == *f.name()
-                    && c.physical_type() == PhysicalType::INT64
-            });
-            match f.data_type() {
-                DataType::Timestamp(TimeUnit::Nanosecond, _) if top_int64 => {
-                    Arc::new(f.as_ref().clone().with_data_type(DataType::Int64))
-                }
-                _ => f,
-            }
-        })
-        .collect()
+    })
 }
 
 /// `fields` with each leaf type replaced by what `retype` returns for it and
-/// its own Parquet column: the Arrow leaves are the file's columns in the same
-/// depth-first order. `None` when the counts differ.
+/// its own Parquet column: the Arrow leaves of a root are its columns in the
+/// same depth-first order. A root field the file lacks, or with another number
+/// of leaves, stays as it is, and the others are retyped all the same.
 pub(super) fn retype_leaves(
     fields: &[FieldRef],
     descr: &SchemaDescriptor,
     retype: impl Fn(&DataType, &ColumnDescriptor) -> Option<DataType>,
-) -> Option<Vec<FieldRef>> {
-    let leaves: usize = fields.iter().map(|f| leaf_count(f.data_type())).sum();
-    if leaves != descr.num_columns() {
-        return None;
+) -> Vec<FieldRef> {
+    let roots = descr.root_schema().get_fields();
+    let mut columns: Vec<Vec<&ColumnDescriptor>> = vec![Vec::new(); roots.len()];
+    for (j, column) in descr.columns().iter().enumerate() {
+        if let Some(root) = columns.get_mut(descr.get_column_root_idx(j)) {
+            root.push(column);
+        }
     }
+    // The fields are in the file's order, which may have roots the Arrow schema leaves out.
     let mut next = 0;
-    Some(
-        fields
-            .iter()
-            .map(|f| retype_field(f, descr, &mut next, &retype))
-            .collect(),
-    )
+    fields
+        .iter()
+        .map(|f| {
+            let at = (next..roots.len()).find(|i| roots[*i].name() == f.name());
+            let Some(at) = at else {
+                return Arc::clone(f);
+            };
+            next = at + 1;
+            if leaf_count(f.data_type()) != columns[at].len() {
+                return Arc::clone(f);
+            }
+            retype_field(f, &mut columns[at].iter().copied(), &retype)
+        })
+        .collect()
 }
 
 /// The number of leaf columns of `t` (a struct of no fields has none).
 fn leaf_count(t: &DataType) -> usize {
     match t {
         DataType::Struct(c) => c.iter().map(|f| leaf_count(f.data_type())).sum(),
-        DataType::List(e) | DataType::LargeList(e) | DataType::Map(e, _) => {
-            leaf_count(e.data_type())
-        }
+        DataType::List(e)
+        | DataType::LargeList(e)
+        | DataType::FixedSizeList(e, _)
+        | DataType::Map(e, _) => leaf_count(e.data_type()),
         _ => 1,
     }
 }
 
-/// `field` with its leaves retyped; `next` is the index of its first leaf
-/// column in `descr`, advanced past the field.
-fn retype_field(
+/// `field` with its leaves retyped; `columns` gives the Parquet column of each
+/// leaf, from the field's first on, and is advanced past the field.
+fn retype_field<'a>(
     field: &FieldRef,
-    descr: &SchemaDescriptor,
-    next: &mut usize,
+    columns: &mut dyn Iterator<Item = &'a ColumnDescriptor>,
     retype: &impl Fn(&DataType, &ColumnDescriptor) -> Option<DataType>,
 ) -> FieldRef {
-    let mut child = |f: &FieldRef| retype_field(f, descr, next, retype);
+    let mut child = |f: &FieldRef| retype_field(f, columns, retype);
     let dt = match field.data_type() {
         DataType::Struct(c) => DataType::Struct(c.iter().map(&mut child).collect()),
         DataType::List(e) => DataType::List(child(e)),
         DataType::LargeList(e) => DataType::LargeList(child(e)),
+        DataType::FixedSizeList(e, n) => DataType::FixedSizeList(child(e), *n),
         DataType::Map(e, sorted) => DataType::Map(child(e), *sorted),
-        t => {
-            let column = descr.columns().get(*next);
-            *next = next.saturating_add(1);
-            match column.and_then(|c| retype(t, c)) {
-                Some(t) => t,
-                None => return Arc::clone(field),
-            }
-        }
+        t => match columns.next().and_then(|c| retype(t, c)) {
+            Some(t) => t,
+            None => return Arc::clone(field),
+        },
     };
     if dt == *field.data_type() {
         return Arc::clone(field);
@@ -240,9 +232,10 @@ fn retype_field(
 fn holds_nanos(t: &DataType) -> bool {
     match t {
         DataType::Struct(f) => f.iter().any(|c| holds_nanos(c.data_type())),
-        DataType::List(e) | DataType::LargeList(e) | DataType::Map(e, _) => {
-            holds_nanos(e.data_type())
-        }
+        DataType::List(e)
+        | DataType::LargeList(e)
+        | DataType::FixedSizeList(e, _)
+        | DataType::Map(e, _) => holds_nanos(e.data_type()),
         t => matches!(t, DataType::Timestamp(TimeUnit::Nanosecond, _)),
     }
 }
@@ -307,6 +300,20 @@ pub(super) fn as_intervals(a: &ArrayRef, target: &DataType) -> FormatResult<Arra
                 .map_err(bad)?,
             )
         }
+        (DataType::FixedSizeList(..), DataType::FixedSizeList(to, n)) => {
+            let l = a.as_fixed_size_list();
+            let values = as_intervals(l.values(), to.data_type())?;
+            Arc::new(
+                FixedSizeListArray::try_new_with_length(
+                    Arc::clone(to),
+                    *n,
+                    values,
+                    l.nulls().cloned(),
+                    l.len(),
+                )
+                .map_err(bad)?,
+            )
+        }
         (DataType::Map(_, sorted), DataType::Map(to, _)) => {
             let m = a.as_map();
             let entries: ArrayRef = Arc::new(m.entries().clone());
@@ -349,8 +356,8 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_count_unlike_the_files_retypes_only_top_level_int64_columns() {
-        // Three Arrow leaves against two Parquet columns: only `a`, a top-level INT64, is retyped.
+    fn a_field_the_file_lacks_leaves_the_others_to_their_own_columns() {
+        // `c` is no column of the file and `b` is an INT96: only `a`, an INT64, is retyped.
         let d = descr("message m { optional int64 a (TIMESTAMP(NANOS,false)); optional int96 b; }");
         let fields = vec![
             field("a", nanos()),
@@ -396,5 +403,46 @@ mod tests {
         };
         assert_eq!(kv[1].data_type(), &nanos());
         assert!(!holds_nanos(&DataType::Int64));
+    }
+
+    /// A vector of structs has the columns of its structs: each leaf, and each column after it, is
+    /// retyped by its own column, and the decoded values follow.
+    #[test]
+    fn the_leaves_of_a_fixed_size_list_are_its_own_columns() {
+        use arrow_array::{
+            Array, ArrayRef, FixedSizeListArray, Int32Array, Int64Array, StructArray,
+            TimestampNanosecondArray,
+        };
+
+        let d = descr(
+            "message m {
+               optional group v (LIST) { repeated group list { optional group element {
+                 optional int32 i; optional int64 t (TIMESTAMP(NANOS,false)); } } }
+               optional int64 a (TIMESTAMP(NANOS,false));
+             }",
+        );
+        let pair = Fields::from(vec![field("i", DataType::Int32), field("t", nanos())]);
+        let item = field("element", DataType::Struct(pair.clone()));
+        let vector = DataType::FixedSizeList(Arc::clone(&item), 2);
+        assert!(holds_nanos(&vector));
+        let got = nanos_as_long(vec![field("v", vector), field("a", nanos())], &d);
+        assert_eq!(got[1].data_type(), &DataType::Int64);
+
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
+        let times: ArrayRef = Arc::new(TimestampNanosecondArray::from(vec![5, 6, 7, 8]));
+        let pairs = StructArray::new(pair, vec![ints, times], None);
+        let nulls = Some(vec![true, false].into());
+        let a: ArrayRef = Arc::new(FixedSizeListArray::new(item, 2, Arc::new(pairs), nulls));
+        let typed = super::as_intervals(&a, got[0].data_type()).unwrap();
+        assert_eq!(typed.data_type(), got[0].data_type());
+        assert!(typed.is_null(1));
+        let values = typed.as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+        let values = values
+            .values()
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .unwrap();
+        let want: ArrayRef = Arc::new(Int64Array::from(vec![5, 6, 7, 8]));
+        assert_eq!(values.column(1).as_ref(), want.as_ref());
     }
 }

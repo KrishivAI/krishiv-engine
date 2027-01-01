@@ -415,16 +415,13 @@ fn describe_checked(
     )
     .map_err(footer_error)?;
     let descr = meta.file_metadata().schema_descr();
-    let int96_typed = options
-        .int96_as_timestamp
-        .then(|| {
-            super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, column| {
-                (column.physical_type() == PhysicalType::INT96
-                    && matches!(t, DataType::Timestamp(_, None)))
-                .then(|| krishiv_types::DataType::Timestamp.to_arrow())
-            })
+    let int96_typed = options.int96_as_timestamp.then(|| {
+        super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, column| {
+            (column.physical_type() == PhysicalType::INT96
+                && matches!(t, DataType::Timestamp(_, None)))
+            .then(|| krishiv_types::DataType::Timestamp.to_arrow())
         })
-        .flatten();
+    });
     let hint: Vec<FieldRef> = int96_typed
         .as_deref()
         .unwrap_or(inferred.schema().fields())
@@ -432,14 +429,11 @@ fn describe_checked(
         .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
         .collect();
     // `binaryAsString` is for unannotated BINARY: a spatial value stays bytes, at any depth.
-    let spatial_kept = options
-        .binary_as_string
-        .then(|| {
-            super::intervals::retype_leaves(&hint, descr, |_, column| {
-                super::geo::is_spatial(column).then_some(DataType::BinaryView)
-            })
+    let spatial_kept = options.binary_as_string.then(|| {
+        super::intervals::retype_leaves(&hint, descr, |_, column| {
+            super::geo::is_spatial(column).then_some(DataType::BinaryView)
         })
-        .flatten();
+    });
     let hint = Arc::new(Schema::new_with_metadata(
         spatial_kept.unwrap_or(hint),
         inferred.schema().metadata().clone(),

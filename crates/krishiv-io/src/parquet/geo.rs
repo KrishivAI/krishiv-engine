@@ -29,9 +29,10 @@ use arrow_array::builder::BinaryViewBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use arrow_array::{
-    Array, ArrayRef, Int32Array, LargeListArray, ListArray, MapArray, RecordBatch, StructArray,
+    Array, ArrayRef, Int32Array, LargeListArray, ListArray, MapArray, OffsetSizeTrait, RecordBatch,
+    StructArray,
 };
-use arrow_buffer::NullBuffer;
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType as ArrowType, Field, FieldRef, Fields, Schema, SchemaRef};
 use krishiv_types::arrow::{
     SPARK_TYPE_METADATA_KEY, SPATIAL_SRID_FIELD, SPATIAL_WKB_FIELD, is_spatial_struct,
@@ -391,28 +392,29 @@ fn rebuilt_struct(
     convert: Convert<'_>,
     fail: fn(String) -> FormatError,
 ) -> FormatResult<StructArray> {
-    let whole = s.num_columns() == like.len();
     let (fields, columns): (Vec<FieldRef>, Vec<ArrayRef>) = s
         .fields()
         .iter()
         .zip(s.columns())
         .enumerate()
-        .map(|(i, (f, c))| {
-            let like = if whole {
-                like.get(i)
-            } else {
-                like.iter().find(|l| l.name() == f.name())
-            };
-            match like {
-                Some(like) => convert(f, c, like),
-                None => Ok((Arc::clone(f), Arc::clone(c))),
-            }
+        .map(|(i, (f, c))| match field_like(s, i, like) {
+            Some(like) => convert(f, c, like),
+            None => Ok((Arc::clone(f), Arc::clone(c))),
         })
         .collect::<FormatResult<Vec<_>>>()?
         .into_iter()
         .unzip();
     StructArray::try_new(fields.into(), columns, s.nulls().cloned())
         .map_err(|e| fail(e.to_string()))
+}
+
+/// The field of `like` for field `i` of `s`: by place when they have the same number, else by name.
+fn field_like<'a>(s: &StructArray, i: usize, like: &'a Fields) -> Option<&'a FieldRef> {
+    if s.num_columns() == like.len() {
+        return like.get(i);
+    }
+    let name = s.fields().get(i)?.name();
+    like.iter().find(|l| l.name() == name)
 }
 
 /// The WKB bytes of row `i` of a binary column, `None` for NULL.
@@ -523,7 +525,8 @@ fn wkb_field(f: &Field) -> FieldRef {
 /// `batch` with each spatial value of `spatial`, the schema of the write, replaced by its WKB.
 ///
 /// # Errors
-/// `WriteFailed` when a value is not the spatial struct.
+/// `WriteFailed` when a value is not the spatial struct, or has another SRID than its column: the
+/// file says one SRID for the column, so the value is refused, not relabelled.
 pub(super) fn to_stored(batch: &RecordBatch, spatial: &Schema) -> FormatResult<RecordBatch> {
     let schema = batch.schema();
     let (fields, columns): (Vec<FieldRef>, Vec<ArrayRef>) = schema
@@ -531,7 +534,10 @@ pub(super) fn to_stored(batch: &RecordBatch, spatial: &Schema) -> FormatResult<R
         .iter()
         .zip(batch.columns())
         .zip(spatial.fields())
-        .map(|((f, c), like)| stored_array(f, c, like))
+        .map(|((f, c), like)| {
+            check_srids(c, like, None)?;
+            stored_array(f, c, like)
+        })
         .collect::<FormatResult<Vec<_>>>()?
         .into_iter()
         .unzip();
@@ -543,15 +549,96 @@ pub(super) fn to_stored(batch: &RecordBatch, spatial: &Schema) -> FormatResult<R
     .map_err(|e| FormatError::WriteFailed(e.to_string()))
 }
 
-/// The column `a` of field `f`, and the field, with the spatial values of `like` as their WKB. The
-/// file says one SRID for the column, so a value of another one is refused, not relabelled.
-fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(FieldRef, ArrayRef)> {
+/// Refuses a spatial value of `a` with another SRID than its column in `like`. Only the values the
+/// write stores count: `visible` has the rows of `a` that no NULL parent hides and that are in a
+/// list or a map (`None`: all of them). What another row holds is a placeholder.
+fn check_srids(a: &ArrayRef, like: &Field, visible: Option<&NullBuffer>) -> FormatResult<()> {
     if !holds_spatial(like) {
-        return Ok((Arc::clone(f), Arc::clone(a)));
+        return Ok(());
     }
-    let Some(spatial) = Spatial::of(like) else {
-        return rebuilt(f, a, like, &stored_array, FormatError::WriteFailed);
+    let visible = NullBuffer::union(visible, a.nulls());
+    if let Some(spatial) = Spatial::of(like) {
+        return check_srid(a, like, spatial, visible.as_ref());
+    }
+    let fields = |s: &StructArray, like: &Fields, visible: Option<&NullBuffer>| {
+        (0..s.num_columns()).try_for_each(|i| match field_like(s, i, like) {
+            Some(like) => check_srids(s.column(i), like, visible),
+            None => Ok(()),
+        })
     };
+    match (a.data_type(), like.data_type()) {
+        (ArrowType::Struct(_), ArrowType::Struct(like)) => {
+            fields(a.as_struct(), like, visible.as_ref())
+        }
+        (ArrowType::List(_), ArrowType::List(like)) => {
+            let l = a.as_list::<i32>();
+            let elements = elements(l.offsets(), l.values().len(), visible.as_ref());
+            check_srids(l.values(), like, Some(&elements))
+        }
+        (ArrowType::LargeList(_), ArrowType::LargeList(like)) => {
+            let l = a.as_list::<i64>();
+            let elements = elements(l.offsets(), l.values().len(), visible.as_ref());
+            check_srids(l.values(), like, Some(&elements))
+        }
+        (ArrowType::Map(..), ArrowType::Map(like, _)) => {
+            let ArrowType::Struct(like) = like.data_type() else {
+                return Ok(());
+            };
+            let m = a.as_map();
+            let elements = elements(m.offsets(), m.entries().len(), visible.as_ref());
+            fields(m.entries(), like, Some(&elements))
+        }
+        // Another shape: [`stored_array`] refuses it.
+        _ => Ok(()),
+    }
+}
+
+/// Which of the `len` elements behind `offsets` are in a visible row.
+fn elements<O: OffsetSizeTrait>(
+    offsets: &OffsetBuffer<O>,
+    len: usize,
+    visible: Option<&NullBuffer>,
+) -> NullBuffer {
+    let mut out = BooleanBufferBuilder::new(len);
+    for (i, w) in offsets.windows(2).enumerate() {
+        if let [start, end] = w
+            && visible.is_none_or(|v| v.is_valid(i))
+        {
+            out.append_n(start.as_usize().saturating_sub(out.len()), false);
+            out.append_n(end.as_usize().saturating_sub(out.len()), true);
+        }
+    }
+    out.append_n(len.saturating_sub(out.len()), false);
+    NullBuffer::new(out.finish())
+}
+
+/// [`check_srids`] of the spatial column `a`.
+fn check_srid(
+    a: &ArrayRef,
+    like: &Field,
+    spatial: Spatial,
+    visible: Option<&NullBuffer>,
+) -> FormatResult<()> {
+    let (wkb, srids) = spatial_parts(a)?;
+    for i in 0..a.len() {
+        if visible.is_some_and(|v| v.is_null(i)) || wkb.is_null(i) {
+            continue;
+        }
+        let srid = srids.is_valid(i).then(|| srids.value(i));
+        if srid != Some(spatial.srid) {
+            return Err(FormatError::WriteFailed(format!(
+                "a value with SRID {} in the column {} of type {}",
+                srid.map_or_else(|| "NULL".to_owned(), |s| s.to_string()),
+                like.name(),
+                spatial.data_type().sql()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The WKB and the SRIDs of the spatial column `a`.
+fn spatial_parts(a: &ArrayRef) -> FormatResult<(&ArrayRef, &Int32Array)> {
     let bad = |what: &str| FormatError::WriteFailed(what.to_owned());
     let s = a
         .as_struct_opt()
@@ -563,21 +650,22 @@ fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(Field
         .column_by_name(SPATIAL_SRID_FIELD)
         .and_then(|c| c.as_primitive_opt::<Int32Type>())
         .ok_or_else(|| bad("a spatial struct without an SRID"))?;
-    for i in (0..s.len()).filter(|i| s.is_valid(*i) && wkb.is_valid(*i)) {
-        let srid = srids.is_valid(i).then(|| srids.value(i));
-        if srid != Some(spatial.srid) {
-            return Err(FormatError::WriteFailed(format!(
-                "a value with SRID {} in the column {} of type {}",
-                srid.map_or_else(|| "NULL".to_owned(), |s| s.to_string()),
-                like.name(),
-                spatial.data_type().sql()
-            )));
-        }
+    Ok((wkb, srids))
+}
+
+/// The column `a` of field `f`, and the field, with the spatial values of `like` as their WKB.
+fn stored_array(f: &FieldRef, a: &ArrayRef, like: &Field) -> FormatResult<(FieldRef, ArrayRef)> {
+    if !holds_spatial(like) {
+        return Ok((Arc::clone(f), Arc::clone(a)));
     }
+    if Spatial::of(like).is_none() {
+        return rebuilt(f, a, like, &stored_array, FormatError::WriteFailed);
+    }
+    let (wkb, _) = spatial_parts(a)?;
     let data = wkb
         .to_data()
         .into_builder()
-        .nulls(NullBuffer::union(wkb.nulls(), s.nulls()))
+        .nulls(NullBuffer::union(wkb.nulls(), a.nulls()))
         .build()
         .map_err(|e| FormatError::WriteFailed(e.to_string()))?;
     Ok((wkb_field(like), arrow_array::make_array(data)))
@@ -822,5 +910,168 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A row the file does not store is not checked: an element under a NULL struct, in a NULL list, or
+    /// outside a sliced list or map. The stored rows beside it are.
+    #[test]
+    fn the_srid_of_a_value_the_file_does_not_store_is_not_checked() {
+        let f = spatial("g", &GEOMETRY, true);
+        let ArrowType::Struct(parts) = f.data_type().clone() else {
+            unreachable!("a spatial field is a struct")
+        };
+        let point: &[u8] = &[1, 1, 0, 0, 0];
+        let values = |srids: Vec<i32>| -> ArrayRef {
+            let n = srids.len();
+            let columns: Vec<ArrayRef> = vec![
+                Arc::new(Int32Array::from(srids)),
+                Arc::new(arrow_array::BinaryViewArray::from(vec![point; n])),
+            ];
+            Arc::new(StructArray::new(parts.clone(), columns, None))
+        };
+        let write = |a: ArrayRef| {
+            let f = Field::new("c", a.data_type().clone(), true);
+            let schema = Arc::new(Schema::new(vec![f]));
+            let batch = RecordBatch::try_new(Arc::clone(&schema), vec![a]).unwrap();
+            to_stored(&batch, &schema)
+        };
+        let under = |srids, valid: Vec<bool>| -> ArrayRef {
+            let fields = Fields::from(vec![f.clone()]);
+            Arc::new(StructArray::new(
+                fields,
+                vec![values(srids)],
+                Some(valid.into()),
+            ))
+        };
+        let list = |srids, lengths: [usize; 3], valid: Vec<bool>| -> ArrayRef {
+            Arc::new(ListArray::new(
+                Arc::new(f.clone()),
+                OffsetBuffer::from_lengths(lengths),
+                values(srids),
+                Some(valid.into()),
+            ))
+        };
+        let map = |srids: Vec<i32>, lengths: [usize; 3]| -> ArrayRef {
+            let keys = Int32Array::from_iter_values(0..i32::try_from(srids.len()).unwrap());
+            let fields = Fields::from(vec![
+                Field::new("key", ArrowType::Int32, false),
+                f.clone().with_name("value"),
+            ]);
+            let entries = StructArray::new(fields, vec![Arc::new(keys), values(srids)], None);
+            let e = Field::new("key_value", entries.data_type().clone(), false);
+            let offsets = OffsetBuffer::from_lengths(lengths);
+            Arc::new(MapArray::new(Arc::new(e), offsets, entries, None, false))
+        };
+
+        write(under(vec![0, 3857], vec![false, true])).unwrap();
+        write(under(vec![0, 3857], vec![true, true])).unwrap_err();
+
+        write(list(
+            vec![3857, 0, 3857],
+            [1, 1, 1],
+            vec![true, false, true],
+        ))
+        .unwrap();
+        write(list(vec![3857, 0, 3857], [1, 1, 1], vec![true; 3])).unwrap_err();
+        let l = list(vec![0, 3857, 3857, 0], [1, 2, 1], vec![true; 3]);
+        write(l.slice(1, 1)).unwrap();
+        write(l.slice(0, 2)).unwrap_err();
+        write(l.slice(1, 2)).unwrap_err();
+
+        let m = map(vec![0, 3857, 3857, 0], [1, 2, 1]);
+        write(m.slice(1, 1)).unwrap();
+        write(m.slice(0, 2)).unwrap_err();
+
+        // A NULL struct around the list hides its elements too.
+        let outer = |valid: Vec<bool>| -> ArrayRef {
+            let l = list(vec![0, 3857, 3857], [1, 1, 1], vec![true; 3]);
+            let field = Field::new("l", l.data_type().clone(), true);
+            Arc::new(StructArray::new(
+                vec![field].into(),
+                vec![l],
+                Some(valid.into()),
+            ))
+        };
+        write(outer(vec![false, true, true])).unwrap();
+        write(outer(vec![true; 3])).unwrap_err();
+    }
+
+    /// `binaryAsString` leaves a spatial column binary beside a vector of structs, whose several leaves
+    /// are under one fixed-size list, and inside a struct with one.
+    #[test]
+    fn binary_as_string_keeps_a_spatial_column_beside_a_vector_of_structs() {
+        use crate::format::{Encoder as _, FileFormat as _};
+        use crate::{MetadataNeeds, ScanRequest};
+
+        let env = super::super::tests::Env::new();
+        let o = env.options(&[("spark.sql.parquet.binaryAsString", "true")]);
+        let pair = Fields::from(vec![
+            Field::new("x", ArrowType::Int32, true),
+            Field::new("y", ArrowType::Int32, true),
+        ]);
+        let xs: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
+        let pairs = StructArray::new(pair.clone(), vec![Arc::clone(&xs), xs], None);
+        let item = Arc::new(Field::new("item", ArrowType::Struct(pair), true));
+        let vectors: ArrayRef = Arc::new(arrow_array::FixedSizeListArray::new(
+            item,
+            2,
+            Arc::new(pairs),
+            None,
+        ));
+        let mut point = vec![1, 1, 0, 0, 0];
+        point.extend([1.0_f64, 2.0].iter().flat_map(|v| v.to_le_bytes()));
+        let wkb: ArrayRef = Arc::new(arrow_array::BinaryViewArray::from(vec![
+            Some(point.as_slice()),
+            None,
+        ]));
+        let g = spatial_column(
+            &wkb,
+            Spatial {
+                geography: false,
+                srid: 3857,
+            },
+        )
+        .unwrap();
+        let v = Field::new("v", vectors.data_type().clone(), true);
+        let inner = Fields::from(vec![v.clone(), spatial("g", &GEOMETRY, true)]);
+        let s = StructArray::new(
+            inner.clone(),
+            vec![Arc::clone(&vectors), Arc::clone(&g)],
+            None,
+        );
+        let schema = Arc::new(Schema::new(vec![
+            v,
+            spatial("g", &GEOMETRY, true),
+            Field::new("s", ArrowType::Struct(inner), true),
+            Field::new("b", ArrowType::BinaryView, true),
+        ]));
+        let b: ArrayRef = Arc::new(arrow_array::BinaryViewArray::from(vec![b"hi".as_ref(); 2]));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![vectors, g, Arc::new(s), b]);
+        let batch = batch.unwrap();
+        let mut encoder =
+            super::super::ParquetFormat::encoder_with(&schema, &env.options(&[]), |p| p).unwrap();
+        encoder.write(&batch).unwrap();
+        let mut bytes = Vec::new();
+        while let Some(b) = encoder.take_bytes() {
+            bytes.extend_from_slice(&b);
+        }
+        bytes.extend_from_slice(&encoder.finish().unwrap().tail);
+        let file = env.put("vectors.parquet", bytes);
+        let meta = env
+            .rt
+            .block_on(env.io.read_metadata(
+                &super::super::ParquetFormat,
+                &file,
+                MetadataNeeds::default(),
+                &o,
+            ))
+            .unwrap();
+        let out = env
+            .scan(&file, &ScanRequest::all(meta.schema()), &o)
+            .unwrap();
+        assert_eq!(out[0].column(1).as_ref(), batch.column(1).as_ref());
+        let s = out[0].column(2).as_struct();
+        assert_eq!(s.column(1).as_ref(), batch.column(1).as_ref());
+        assert_eq!(out[0].column(3).data_type(), &ArrowType::Utf8View);
     }
 }
