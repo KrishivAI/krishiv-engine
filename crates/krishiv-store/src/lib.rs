@@ -76,6 +76,8 @@ pub use staged::StagedStore;
 pub use stores::hdfs::{
     HDFS_CONF_DIR, HDFS_KERBEROS_CACHE, HDFS_KERBEROS_KEYTAB, HDFS_KERBEROS_PRINCIPAL, HDFS_USER,
 };
+#[cfg(feature = "cloud")]
+pub use stores::s3_endpoint_is_set;
 pub use stores::{
     AZURE_ACCOUNT_KEY, AZURE_ACCOUNT_NAME, AZURE_AUTH_TYPE, AZURE_ENDPOINT,
     AZURE_OAUTH_ACCESS_TOKEN, AZURE_OAUTH_CLIENT_ENDPOINT, AZURE_OAUTH_CLIENT_ID,

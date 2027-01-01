@@ -78,6 +78,8 @@ enum Vend {
     /// A `MANAGED` table on a server with `server.managed-table.use-delta-api-only`: `temporary-table-credentials`
     /// answers 400 `INVALID_ARGUMENT`, the Delta REST API's table `credentials` answers an S3 key for the location.
     ManagedDeltaApiOnly,
+    /// [`Self::NoExpiry`] with the `external_location_settings` of S3-compatible storage (v0.8.0).
+    S3Compatible,
     /// No credential at all (UC's `file:` answer).
     Nothing,
 }
@@ -128,6 +130,15 @@ fn uc_server_as(
                     format!(
                         r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "vended-secret",
                             "session_token": "vended-session"}}, "url": "{location}"}}"#
+                    ),
+                ),
+                Vend::S3Compatible => Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "vended-secret",
+                            "session_token": "vended-session"}}, "url": "{location}", "external_location_settings":
+                            {{"s3_compatible": {{"endpoint": "http://minio.invalid:9000", "region": "us-east-1",
+                            "path_style_access": true}}}}}}"#
                     ),
                 ),
                 Vend::ManagedDeltaApiOnly => Reply::Json(
@@ -593,4 +604,25 @@ fn vended_answers_are_not_shared_across_delegated_unity_users() {
 #[test]
 fn a_managed_tables_vended_answers_are_not_shared_across_delegated_unity_users() {
     delegated_users_get_their_own_vended_answers(true);
+}
+
+/// Unity Catalog 0.8.0 marks a key of S3-compatible storage, which must not go to AWS: with no endpoint in the
+/// server's settings the read is refused and says what to set; with one, that endpoint is read, never the catalog's.
+#[test]
+fn a_key_of_s3_compatible_storage_needs_an_endpoint_in_the_settings() {
+    let (server, _) = uc_server(LOCATION, Some("id-1"), Vend::S3Compatible);
+    let (s, _) = session(&server, None);
+    let e = run(&s, QUERY).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, _) = uc_server(LOCATION, Some("id-1"), Vend::S3Compatible);
+    let (s, _) = session(&server, Some(&s3));
+    assert!(!ids(&s).is_empty());
 }

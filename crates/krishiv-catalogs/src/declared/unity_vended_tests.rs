@@ -44,6 +44,7 @@ fn answer_of(
         credential,
         expiration_time_ms: expiry,
         url: url.map(str::to_owned),
+        store_endpoint: None,
     }
 }
 

@@ -1102,10 +1102,33 @@ fn place_of(
     let builder = s3_endpoint_region(AmazonS3Builder::from_env(), config, options)?;
     Ok(StorePlace {
         region: builder.get_config_value(&AmazonS3ConfigKey::Region),
-        custom_endpoint: builder
-            .get_config_value(&AmazonS3ConfigKey::Endpoint)
-            .is_some(),
+        custom_endpoint: has_endpoint(&builder),
     })
+}
+
+/// Whether `builder` talks to an endpoint of its own: `fs.s3a.endpoint` or the process's `AWS_ENDPOINT_URL_S3`,
+/// `AWS_ENDPOINT_URL` or `AWS_ENDPOINT`.
+#[cfg(feature = "cloud")]
+fn has_endpoint(builder: &object_store::aws::AmazonS3Builder) -> bool {
+    use object_store::aws::AmazonS3ConfigKey;
+    [AmazonS3ConfigKey::S3Endpoint, AmazonS3ConfigKey::Endpoint]
+        .iter()
+        .any(|key| builder.get_config_value(key).is_some())
+}
+
+/// Whether the S3 stores built from `config` talk to an endpoint set by the server (`fs.s3a.endpoint` or the
+/// process's `AWS_ENDPOINT*` variables), not to AWS.
+///
+/// # Errors
+/// `KRISHIV_INVALID_CONFIG_VALUE` for an endpoint or region setting that is not usable.
+#[cfg(feature = "cloud")]
+pub fn s3_endpoint_is_set(config: &dyn StoreSettings) -> Result<bool> {
+    let builder = object_store::aws::AmazonS3Builder::from_env();
+    Ok(has_endpoint(&s3_endpoint_region(
+        builder,
+        config,
+        &BTreeMap::new(),
+    )?))
 }
 
 /// Applies the `fs.s3a.*` endpoint and region settings to `builder`.

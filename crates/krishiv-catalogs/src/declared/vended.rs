@@ -84,6 +84,9 @@ pub(crate) struct VendedAnswer {
     /// when a read opens the table, which may be after a `REFRESH TABLE`, and is then kept nowhere
     /// ([`VendedCache::put_if_newer`]). 0 for a refresh's answer, which [`VendedCache::publish`] checks instead.
     drops: u64,
+    /// The endpoint of the S3-compatible storage the credentials are for, when the catalog says so (Unity Catalog
+    /// 0.8.0). Never used as an endpoint: without one in the server's settings the access is refused.
+    store_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for VendedAnswer {
@@ -129,6 +132,7 @@ impl VendedAnswer {
         Self {
             table_token: None,
             drops: 0,
+            store_endpoint: None,
             credentials: credentials
                 .into_iter()
                 .map(|c| StorageCredential {
@@ -144,6 +148,13 @@ impl VendedAnswer {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             },
         }
+    }
+
+    /// This answer, for storage at `endpoint` when the catalog names one.
+    #[cfg(feature = "unity-session")]
+    pub(crate) fn on_store_endpoint(mut self, endpoint: Option<String>) -> Self {
+        self.store_endpoint = endpoint;
+        self
     }
 
     /// This answer as received after every other one (tests of a held answer that won a race).
@@ -927,6 +938,20 @@ impl VendedRead {
             return Ok(None);
         }
         let refuse = |rule| refused(table.refetch.catalog(), relation, rule);
+        #[cfg(feature = "unity-session")]
+        if let Some(endpoint) = &answer.store_endpoint
+            && !krishiv_store::s3_endpoint_is_set(&**config)?
+        {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                catalog = table.refetch.catalog(),
+                table = relation,
+                catalog_endpoint_host = krishiv_store::egress::host_of(endpoint.trim()),
+                "the catalog vends keys for S3-compatible storage; set its endpoint in fs.s3a.endpoint, Krishiv \
+                 takes none from a catalog"
+            );
+            return Err(refuse(LocationRule::StoreEndpointNotSet));
+        }
         let scopes = table.scopes(&answer, metadata_location)?;
         let mut sources = Vec::new();
         let mut prefixes = Vec::new();

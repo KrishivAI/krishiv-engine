@@ -22,7 +22,7 @@ pub mod config;
 pub mod credentials;
 pub mod error;
 #[cfg(test)]
-mod fixture_tests;
+pub(crate) mod fixture_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
