@@ -27,25 +27,29 @@ query = (
     .format("memory")
     .queryName("counts")
     .option("checkpointLocation", checkpoint)
+    # Slow enough that the first progress entry is still among the 100 kept when it is read.
+    .trigger(processingTime="100 milliseconds")
     .start()
 )
 deadline = time.monotonic() + 60
 while True:
     rows = spark.sql("SELECT k, n, total FROM counts").collect()
-    if len(rows) == 3 and all(row.n > seen for row in rows):
+    if len(rows) == 3 and all(row.n > seen for row in rows) and query.recentProgress:
         break
     assert query.exception() is None, query.exception()
     assert time.monotonic() < deadline, rows
     time.sleep(0.05)
+first_batch = query.recentProgress[0]["batchId"]
 query.stop()
 # Group k holds k, k + 3, k + 6 and so on. A run that lost the state would sum later values only.
 for row in rows:
     assert row.total == row.n * row.k + 3 * (row.n * (row.n - 1) // 2), rows
-print(max(row.n for row in rows))
+print(max(row.n for row in rows), first_batch)
 """
 
 
-def _run(checkpoint: Path, seen: int) -> int:
+def _run(checkpoint: Path, seen: int) -> tuple[int, int]:
+    """The highest count and the first batch id of one run."""
     run = subprocess.run(
         [sys.executable, "-c", _SCRIPT, str(checkpoint), str(seen)],
         capture_output=True,
@@ -54,11 +58,18 @@ def _run(checkpoint: Path, seen: int) -> int:
         check=False,
     )
     assert run.returncode == 0, run.stderr
-    return int(run.stdout.strip())
+    count, first_batch = run.stdout.split()
+    return int(count), int(first_batch)
 
 
 def test_counts_go_on_after_a_restart(tmp_path: Path) -> None:
     checkpoint = tmp_path / "checkpoint"
-    first = _run(checkpoint, 3)
+    count, first_batch = _run(checkpoint, 3)
+    assert first_batch == 0
+    markers = (checkpoint / "commits").iterdir()
+    committed = max(int(m.name.removesuffix(".json")) for m in markers if m.name[0].isdigit())
     # More than the first run counted, so the second run has both its state and new rows.
-    assert _run(checkpoint, first) > first
+    again, resumed = _run(checkpoint, count)
+    assert again > count
+    # A run that ignored the checkpoint would begin at batch 0 again.
+    assert resumed == committed + 1

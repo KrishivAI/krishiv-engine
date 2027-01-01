@@ -1061,12 +1061,15 @@ impl Session {
         // Limit: the state store opens its directory by name, while the checkpoint's own files go
         // through the anchored root below, so a link put in the path after this check is followed
         // for state files.
-        let place = match checked.at.display.strip_prefix("file:") {
-            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
-            None => krishiv_stream::recovery::CheckpointLocation::Remote {
+        let place = if checked.at.display.starts_with("file:") {
+            // `file:/C:/x` must become `C:/x`, which stripping the prefix alone does not do.
+            let dir = krishiv_exec::files::native_path(&checked.at.display);
+            krishiv_stream::recovery::CheckpointLocation::Directory(dir)
+        } else {
+            krishiv_stream::recovery::CheckpointLocation::Remote {
                 registry: self.scoped_stores(&self.state.conf.query_snapshot().0),
                 url: Box::new(parse_object_url(text)?),
-            },
+            }
         };
         #[cfg(unix)]
         if let Some(anchored) = self.anchor(&checked)? {
