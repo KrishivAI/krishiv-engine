@@ -431,7 +431,8 @@ RunRecord.trigger: str
 RunRecord.triggered_by: str
 RunRecord.version: int
 __all__
-__all__ = ['MemberPlan', 'MemberRun', 'Pipeline', 'PipelineEvent', 'PipelinePlan', 'PipelineRun', 'PipelineStatus', 'Pipelines', 'RunRecord', 'append_flow', 'create_auto_cdc_flow', 'create_sink', 'create_streaming_table', 'materialized_view', 'table', 'temporary_view']
+__all__ = ['AutoCdcPlan', 'MemberPlan', 'MemberRun', 'Pipeline', 'PipelineEvent', 'PipelinePlan', 'PipelineRun', 'PipelineStatus', 'Pipelines', 'RunRecord', 'append_flow', 'create_auto_cdc_flow', 'create_sink', 'create_streaming_table', 'materialized_view', 'table', 'temporary_view']
+class AutoCdcPlan()
 class MemberPlan()
 class MemberRun()
 class Pipeline()
