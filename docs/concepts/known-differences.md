@@ -1056,8 +1056,8 @@ the server restarts.
 ## ORC files
 
 On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
-ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``) and
+writes (`df.write.orc` and `format("orc").save`) work; [ORC](../io/orc.md) lists the differences from Spark.
 
 ## Window pandas UDFs in an embedded session
 
