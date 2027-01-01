@@ -383,6 +383,8 @@ pub(crate) struct SessionView {
     pub(crate) running: Box<dyn Fn() -> HashMap<u64, i64> + Send + Sync>,
     /// The runtime's streaming queries, for `system.streams`.
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The runtime's push ingest calls, for `system.ingest_streams`.
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
 }
 
 impl Default for SessionView {
@@ -391,6 +393,7 @@ impl Default for SessionView {
             registry: Arc::default(),
             running: Box::new(HashMap::new),
             streams: Arc::default(),
+            ingest_streams: Arc::default(),
         }
     }
 }
