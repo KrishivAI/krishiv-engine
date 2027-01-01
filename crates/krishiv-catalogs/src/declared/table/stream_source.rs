@@ -153,7 +153,9 @@ impl Reloaded {
     /// The paths of a read, as a scan's: the signer's or the vended credentials of this answer,
     /// else the session's own.
     async fn paths(&self, loaded: &Loaded) -> Result<Arc<dyn PathLocator>, KrishivError> {
-        let StreamReload { catalog, caller } = &self.from;
+        let StreamReload {
+            catalog, caller, ..
+        } = &self.from;
         let signer = catalog.signer(caller, &self.namespace, &self.name, loaded);
         if loaded.signing && signer.is_none() {
             return Err(no_signer(&self.relation));

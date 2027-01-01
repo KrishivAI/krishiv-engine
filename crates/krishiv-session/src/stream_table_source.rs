@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn option_keys_are_in_lower_case_and_values_as_written() {
         let runner: StreamScanRunner = Arc::new(|_| {
-            Box::pin(async { Ok(Box::pin(futures::stream::empty()) as BoxStream<_>) })
+            Box::pin(async { Ok(Box::pin(futures::stream::empty()) as BoxStream<'_, _>) })
         });
         let written = BTreeMap::from([("Stream-From-Timestamp".to_owned(), "As Is".to_owned())]);
         let read = StreamRead::new(SourceId(0), written, runner);
