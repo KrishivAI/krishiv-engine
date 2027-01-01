@@ -61,7 +61,7 @@ pub struct SchemaVersion {
 }
 
 /// The version this build writes.
-pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 8 };
+pub const SCHEMA_VERSION: SchemaVersion = SchemaVersion { major: 1, minor: 9 };
 
 /// Who and what a query event is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +77,8 @@ pub struct QueryRef {
     pub delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub acting_app: Option<String>,
     /// `krishiv.compute.id`: what the usage is billed to.
     pub compute_id: String,
     /// The W3C trace id, if the request carried one.
@@ -256,6 +258,8 @@ pub struct UsageRecord {
     pub delegated_by: Option<String>,
     /// The agent or token that acted for the principal, as the platform named it, if any (MCP-E3).
     pub actor: Option<String>,
+    /// The app whose session it is, if any (DP-E1).
+    pub acting_app: Option<String>,
     /// The session.
     pub session_id: String,
     /// What the usage is billed to.
@@ -563,6 +567,7 @@ impl UsageRecord {
             "principal": self.principal,
             "delegated_by": self.delegated_by,
             "actor": self.actor,
+            "acting_app": self.acting_app,
             "session_id": self.session_id,
             "compute_id": self.compute_id,
             "workload_class": self.workload_class,
@@ -619,6 +624,7 @@ impl QueryEvent {
                 "principal": self.query.principal,
                 "delegated_by": self.query.delegated_by,
                 "actor": self.query.actor,
+                "acting_app": self.query.acting_app,
                 "compute_id": self.query.compute_id,
                 "trace_id": self.query.trace_id,
                 "client_trace_id": self.query.client_trace_id,
@@ -1197,6 +1203,7 @@ impl EventBus {
             principal: row.principal.clone(),
             delegated_by: row.delegated_by.clone(),
             actor: row.actor.clone(),
+            acting_app: row.acting_app.clone(),
             compute_id: self.compute_id.clone(),
             trace_id: row.trace_id.clone(),
             client_trace_id: row.client_trace_id.clone(),
@@ -1228,6 +1235,7 @@ impl EventBus {
             principal: row.principal.clone(),
             delegated_by: row.delegated_by.clone(),
             actor: row.actor.clone(),
+            acting_app: row.acting_app.clone(),
             session_id: row.session_id.clone(),
             compute_id: self.compute_id.clone(),
             workload_class: row.workload_class.map(str::to_owned),

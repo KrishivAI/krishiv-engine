@@ -32,6 +32,7 @@ krishiv-ext-guest = 1
 krishiv-kernels = 2
 krishiv-functions = 2
 krishiv-io = 2
+krishiv-format-arrays = 2
 krishiv-aws = 2
 krishiv-format-vortex = 2
 krishiv-sql = 3
