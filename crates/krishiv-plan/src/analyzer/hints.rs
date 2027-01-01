@@ -73,6 +73,8 @@ pub(super) fn single_partition(root: &Arc<LogicalPlan>) -> bool {
             | PlanNode::ColumnNames { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::Generate { input, .. }
+            | PlanNode::EventTimeWatermark { input, .. }
+            | PlanNode::StreamDeduplicate { input, .. }
             | PlanNode::CollectMetrics { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Shift { input, .. }

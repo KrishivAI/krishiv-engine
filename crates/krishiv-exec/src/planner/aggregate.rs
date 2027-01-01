@@ -33,8 +33,28 @@ use crate::aggregate::{
 };
 use crate::error::Result;
 use crate::physical::{
-    AggregatePlan, PhysNode, ProjectItemPlan, aggregate_node, aggregate_spec, merge_of,
+    AggregatePlan, OperatorId, PhysNode, ProjectItemPlan, StreamAggregatePlan, aggregate_node,
+    aggregate_spec, merge_of,
 };
+
+/// The id of a stateful operator above `input` when it reads a stream, else
+/// `None`: one above the greatest id below it, from 1 (0 is the serving-index
+/// slot of an incremental view).
+pub(super) fn next_stream_operator(input: &PhysNode) -> Option<OperatorId> {
+    let mut greatest = 0;
+    let mut streaming = false;
+    let mut pending = vec![input];
+    while let Some(node) = pending.pop() {
+        match node {
+            PhysNode::StreamSource(_) => streaming = true,
+            PhysNode::StreamIncAggregate(a) => greatest = greatest.max(a.operator_id.0),
+            PhysNode::StreamDedup(d) => greatest = greatest.max(d.operator_id.0),
+            _ => {}
+        }
+        pending.extend(node.children());
+    }
+    streaming.then(|| OperatorId(greatest + 1))
+}
 
 /// One aggregate call of the output expressions.
 struct Call {
@@ -175,7 +195,12 @@ impl Planner<'_> {
         };
         // Sort aggregation (design `P3-sortagg-morsel-runs.md` §1): a
         // candidate only; the scan proves its key ranges at run time.
-        let sorted_key = self.sorted_runs_candidate(&input, &single);
+        // A streaming aggregate has none: it reads no file ranges.
+        let stream_id = next_stream_operator(&input.node);
+        let sorted_key = match stream_id {
+            Some(_) => None,
+            None => self.sorted_runs_candidate(&input, &single),
+        };
         // The mark goes on the final aggregate only: when the two phases are
         // fused, that is the breaker whose `sorted_*` metrics say whether the
         // scan proved its ranges (unfused, the partial's sink prints them;
@@ -186,14 +211,24 @@ impl Planner<'_> {
         }
         // What the aggregation holds, all its phases together.
         let memory = match logical {
-            Some((node, from)) => Some(self.aggregate_memory(node, from, &input, &single)?),
-            None => None,
+            // A stream has no row count to estimate from.
+            Some((node, from)) if stream_id.is_none() => {
+                Some(self.aggregate_memory(node, from, &input, &single)?)
+            }
+            _ => None,
         };
         // Phases where rows must move (design P2-T174 §2.1): each task's
         // partial states cross the exchange instead of its rows.
         // Instantiation fuses the phases back into one aggregation on one
         // worker.
-        let (input, plan) = if input.placement.satisfies(required) {
+        let (input, plan) = if stream_id.is_some() {
+            // One stateful operator: its state is the partial states, and its
+            // rows reach the task owning their key group, not a partition.
+            if single.distinct.iter().any(|d| *d) {
+                return Err(unsupported("a DISTINCT aggregate of a streaming query"));
+            }
+            (input, single)
+        } else if input.placement.satisfies(required) {
             (
                 input,
                 AggregatePlan {
@@ -262,15 +297,30 @@ impl Planner<'_> {
         // groups, which the producer above would drop anyway.
         let sites = super::runtime_filter::kept(&input.sites, &layout[..k]);
         let placement = input.placement.clone().restrict(&layout);
+        let child = Box::new(input.node);
+        let (name, node) = match stream_id {
+            Some(operator_id) => (
+                "StreamIncAggregate",
+                PhysNode::StreamIncAggregate(StreamAggregatePlan {
+                    input: child,
+                    operator_id,
+                    aggregate: plan,
+                }),
+            ),
+            None => (
+                "HashAggregate",
+                PhysNode::Aggregate {
+                    input: child,
+                    aggregate: plan,
+                },
+            ),
+        };
         let agg = Planned {
             ordering: Vec::new(),
-            node: PhysNode::Aggregate {
-                input: Box::new(input.node),
-                aggregate: plan,
-            },
+            node,
             schema,
             layout,
-            explain: super::explain::ExplainNode::new("HashAggregate", detail, vec![input.explain])
+            explain: super::explain::ExplainNode::new(name, detail, vec![input.explain])
                 .with_facts(super::NodeFacts {
                     memory,
                     ..Default::default()
@@ -577,7 +627,7 @@ fn scan_column(node: &PhysNode, column: usize) -> bool {
 
 /// `e` with aggregate calls and computed grouping keys replaced by the
 /// columns holding them.
-fn replace(
+pub(super) fn replace(
     e: &Arc<Expr>,
     keys: &HashMap<String, BoundColumn>,
     calls: &HashMap<&str, BoundColumn>,

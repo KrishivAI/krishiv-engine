@@ -409,3 +409,64 @@ async fn a_failed_sweep_is_reported_and_tried_again_a_period_later() {
     assert_eq!(seen, ["failed", "swept", "superseded"]);
     assert_eq!(clock.now(), start + 2 * SWEEP_PERIOD);
 }
+
+/// A clock whose sleeps never end.
+#[derive(Debug)]
+struct Stuck;
+
+impl Clock for Stuck {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep_until(
+        &self,
+        _: Instant,
+    ) -> Result<krishiv_memory::BoxFuture<'static, ()>, MemoryError> {
+        Ok(Box::pin(std::future::pending()))
+    }
+}
+
+#[tokio::test]
+async fn a_run_sweeps_next_to_its_epochs_and_not_again_at_its_end() {
+    let s = setup(4);
+    land(&s.store, 10, 4, &[b"a"]).await;
+    s.hold(10, 10);
+    let run = RunSweep::new(Some(s.sweeper.clone()), &Stuck, &|warning| {
+        panic!("{warning}")
+    });
+    // The epochs give way once, which is when the sweep runs.
+    assert_eq!(run.beside(tokio::task::yield_now().map(|()| 7)).await, 7);
+    assert_eq!(s.backend.sweeps.lock().unwrap().len(), 1);
+    run.last().await;
+    assert_eq!(s.backend.sweeps.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_too_short_for_a_sweep_makes_one_at_its_end() {
+    let s = setup(4);
+    let run = RunSweep::new(Some(s.sweeper.clone()), &Stuck, &|warning| {
+        panic!("{warning}")
+    });
+    run.beside(async {}).await;
+    assert!(s.backend.sweeps.lock().unwrap().is_empty());
+    land(&s.store, 10, 4, &[b"a"]).await;
+    s.hold(10, 10);
+    run.last().await;
+    assert_eq!(s.backend.sweeps.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_sweep_is_a_warning_and_the_epochs_go_on() {
+    let s = setup(4);
+    land(&s.store, 10, 4, &[b"a"]).await;
+    s.hold(10, 10);
+    *s.backend.fail.lock().unwrap() = true;
+    let warnings = Mutex::new(Vec::new());
+    let warn = |message: &str| warnings.lock().unwrap().push(message.to_owned());
+    let run = RunSweep::new(Some(s.sweeper.clone()), &Stuck, &warn);
+    assert_eq!(run.beside(tokio::task::yield_now().map(|()| 7)).await, 7);
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("old state was not removed: "));
+}

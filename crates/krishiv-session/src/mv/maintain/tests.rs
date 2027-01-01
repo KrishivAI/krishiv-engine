@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Views kept up to date from their sources' changes: after each refresh the view holds what its query gives,
+//! and the entry says which state the next refresh goes on from.
+
+use arrow_array::RecordBatch;
+use arrow_cast::display::{ArrayFormatter, FormatOptions};
+
+use super::STATE_DIR;
+use crate::mv::refresh::tests::sql;
+use crate::mv::store::{MvEntry, MvState, PendingRoot, RootRef};
+use crate::session::Session;
+
+/// The rows as text, so that the batch layout and nullability of the schema do not count.
+fn texts(batches: &[RecordBatch]) -> Vec<Vec<String>> {
+    let options = FormatOptions::new().with_null("NULL");
+    let mut rows = Vec::new();
+    for batch in batches {
+        let columns: Vec<_> = batch
+            .columns()
+            .iter()
+            .map(|column| ArrayFormatter::try_new(column, &options).unwrap())
+            .collect();
+        for row in 0..batch.num_rows() {
+            rows.push(columns.iter().map(|c| c.value(row).to_string()).collect());
+        }
+    }
+    rows
+}
+
+struct World {
+    dir: tempfile::TempDir,
+    session: Session,
+}
+
+impl World {
+    /// Two tables, `s (k, v)` and `d (k, name)`, with a change data feed: a view follows
+    /// removed rows through it. Krishiv removes only whole partitions of such a table.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = crate::EngineRuntime::builder()
+            .config(
+                "spark.sql.warehouse.dir",
+                dir.path().join("wh").to_str().unwrap(),
+            )
+            .build()
+            .unwrap();
+        let session = Session::builder().runtime(runtime).build().unwrap();
+        let w = Self { dir, session };
+        w.ok(&format!(
+            "CREATE TABLE s (k INT, v INT) USING delta PARTITIONED BY (k) {FEED}"
+        ));
+        w.ok("INSERT INTO s VALUES (1, 10), (1, 11), (2, 20)");
+        w.ok(&format!(
+            "CREATE TABLE d (k INT, name STRING) USING delta {FEED}"
+        ));
+        w.ok("INSERT INTO d VALUES (1, 'one'), (2, 'two')");
+        w
+    }
+
+    fn ok(&self, text: &str) -> Vec<RecordBatch> {
+        sql(&self.session, text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    fn create(&self, clauses: &str, query: &str) {
+        self.ok(&format!("CREATE MATERIALIZED VIEW v {clauses} AS {query}"));
+    }
+
+    /// Refreshes `v`, compares it with `query`, and returns the reasons in the history: none is incremental.
+    fn refresh(&self, query: &str) -> Vec<String> {
+        self.ok("REFRESH MATERIALIZED VIEW v");
+        self.assert_holds(query);
+        let store = &self.session.runtime().mvs.store;
+        let name = self.session.mv_name(&["v".to_owned()]);
+        store.history(&name).unwrap().pop().unwrap().reasons
+    }
+
+    fn assert_holds(&self, query: &str) {
+        let sorted = |query: &str| {
+            let rows = self.ok(&format!("SELECT * FROM ({query}) ORDER BY ALL"));
+            texts(&rows)
+        };
+        assert_eq!(sorted("SELECT * FROM v"), sorted(query));
+    }
+
+    fn state(&self) -> MvState {
+        let mut state = None;
+        self.edit(|entry| state = Some(entry.state.clone()));
+        state.unwrap()
+    }
+
+    fn edit(&self, edit: impl FnOnce(&mut MvEntry)) {
+        let store = &self.session.runtime().mvs.store;
+        let name = self.session.mv_name(&["v".to_owned()]);
+        let mut stored = store.get(&name).unwrap().unwrap();
+        edit(&mut stored.entry);
+        let saved = store.replace(stored.entry, stored.revision).unwrap();
+        assert!(saved.is_some());
+    }
+}
+
+fn root(state: &MvState) -> &RootRef {
+    state.root.as_ref().expect("the refresh saved its state")
+}
+
+const FEED: &str = "TBLPROPERTIES (delta.enableChangeDataFeed = true)";
+const GROUPED: &str = "SELECT k, count(*) AS n, sum(v) AS total FROM s GROUP BY k";
+
+#[test]
+fn a_grouped_view_follows_its_source() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.assert_holds(GROUPED);
+    let first = w.state();
+    let folder = w.dir.path().join("wh/v").join(STATE_DIR);
+    assert!(folder.join(&root(&first).query_id).is_dir());
+    assert!(first.pending_root.is_none());
+
+    for change in [
+        "INSERT INTO s VALUES (2, 21), (3, 30)",
+        "DELETE FROM s WHERE k = 2",
+        "INSERT INTO s VALUES (2, 5)",
+        "DELETE FROM s WHERE k = 1",
+    ] {
+        w.ok(change);
+        assert_eq!(w.refresh(GROUPED), [""; 0], "{change}");
+    }
+    let last = w.state();
+    assert_eq!(root(&last).query_id, root(&first).query_id);
+    assert!(root(&last).epoch > root(&first).epoch);
+    assert_eq!(w.refresh(GROUPED), ["no_source_change"]);
+}
+
+#[test]
+fn other_shapes_follow_their_sources() {
+    for query in [
+        "SELECT k, v * 2 AS twice FROM s WHERE v > 10",
+        "SELECT count(*) AS n, sum(v) AS total FROM s",
+        "SELECT s.k, d.name, s.v FROM s JOIN d ON s.k = d.k",
+    ] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", query);
+        w.assert_holds(query);
+        for change in [
+            "INSERT INTO s VALUES (2, 21), (3, 30)",
+            "INSERT INTO d VALUES (3, 'three')",
+            "DELETE FROM s WHERE k = 1",
+            "DELETE FROM s WHERE k >= 2",
+        ] {
+            w.ok(change);
+            let read = !change.contains(" d ") || query.contains(" d ");
+            let reasons: &[&str] = if read { &[] } else { &["no_source_change"] };
+            assert_eq!(w.refresh(query), reasons, "{query}: {change}");
+        }
+    }
+}
+
+/// Without a change data feed only added rows can be followed; the view is right all the same.
+#[test]
+fn rows_removed_without_a_change_data_feed_are_recomputed() {
+    let w = World::new();
+    let query = "SELECT k, count(*) AS n, sum(v) AS total FROM p GROUP BY k";
+    w.ok("CREATE TABLE p (k INT, v INT) USING delta");
+    w.ok("INSERT INTO p VALUES (1, 10), (1, 11), (2, 20)");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO p VALUES (1, 12)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("UPDATE p SET v = v + 1 WHERE k = 1");
+    assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
+    w.ok("INSERT INTO p VALUES (1, 13)");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+#[test]
+fn an_always_incremental_view_refreshes() {
+    let w = World::new();
+    w.create("INCREMENTAL ALWAYS", GROUPED);
+    w.ok("INSERT INTO s VALUES (1, 12)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+#[test]
+fn a_full_refresh_starts_new_state() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let first = w.state();
+    w.ok("INSERT INTO s VALUES (1, 12)");
+    w.ok("REFRESH MATERIALIZED VIEW v FULL");
+    w.assert_holds(GROUPED);
+    let second = w.state();
+    assert_ne!(root(&second).query_id, root(&first).query_id);
+    assert_eq!(second.abandoned_roots[0].query_id, root(&first).query_id);
+    w.ok("INSERT INTO s VALUES (1, 13)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+#[test]
+fn a_source_that_was_created_again_is_read_from_its_start() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("DROP TABLE s");
+    w.ok("CREATE TABLE s (k INT, v INT) USING delta");
+    w.ok("INSERT INTO s VALUES (7, 70)");
+    let reasons = w.refresh(GROUPED);
+    assert!(!reasons.is_empty(), "the old state was used");
+    w.ok("INSERT INTO s VALUES (7, 71)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// The process ended between the table's commit and the entry's.
+#[test]
+fn a_commit_that_was_not_recorded_is_adopted() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let done = w.state();
+    w.edit(|entry| {
+        entry.state = MvState {
+            pending_root: Some(pending(root(&done), &done)),
+            ..MvState::default()
+        };
+    });
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(root(&w.state()).query_id, root(&done).query_id);
+}
+
+/// The process ended before the first epoch.
+#[test]
+fn a_root_without_a_commit_is_taken_over() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let done = w.state();
+    let query_id = uuid::Uuid::new_v4().to_string();
+    let folder = w.dir.path().join("wh/v").join(STATE_DIR).join(&query_id);
+    let new = RootRef {
+        location: folder.to_str().unwrap().to_owned(),
+        query_id,
+        epoch: 0,
+    };
+    w.edit(|entry| {
+        entry.state.root = None;
+        entry.state.pending_root = Some(pending(&new, &done));
+    });
+    // The state's commit is a foreign one now.
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    assert_eq!(root(&w.state()).query_id, new.query_id);
+}
+
+/// The process ended after an incremental commit.
+#[test]
+fn an_incremental_commit_that_was_not_recorded_is_not_applied_twice() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let before = w.state();
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    w.edit(|entry| entry.state = before);
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// Changes a refresh cannot evaluate do not block the view once the source is corrected.
+#[test]
+fn a_failed_refresh_does_not_block_the_view() {
+    let query = "SELECT k, 100 / v AS share FROM s";
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO s VALUES (9, 0)");
+    let failed = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert_eq!(failed.error_class().name(), "DIVIDE_BY_ZERO");
+    assert!(w.state().root.is_none());
+    w.ok("DELETE FROM s WHERE k = 9");
+    assert_eq!(w.refresh(query), ["missing_operator_state"]);
+    w.ok("INSERT INTO s VALUES (9, 1)");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
+    PendingRoot {
+        location: root.location.clone(),
+        query_id: root.query_id.clone(),
+        def_fp: state.plan_fp.clone().unwrap(),
+        deployment_version: None,
+        reasons: vec!["initial_refresh".to_owned()],
+        overwrite: true,
+    }
+}

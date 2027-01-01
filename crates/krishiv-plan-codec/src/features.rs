@@ -208,6 +208,7 @@ registry! {
     (stream_limit_v1, StreamLimitV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamLimit` node: the first rows of an append-only stream over the query's life, their count kept in state (0.4 P4-T034)."),
     (stream_source, StreamSource, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSource` node: a streaming query's source (`readStream`), its format or table, options and columns (0.4 DS-2)."),
     (stream_topn_v1, StreamTopnV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamTopN` node: the rows of each partition of a stream whose rank is at most a limit, kept in state (0.4 P4-T034)."),
+    (stream_watermark_v1, StreamWatermarkV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWatermark` node: the event time of a stream and how far its watermark stays behind it (`withWatermark`, 0.4 S1)."),
     (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
@@ -644,6 +645,7 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::StreamSource(_) => Some(Feature::StreamSource),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
             PhysNode::StreamLimit(_) => Some(Feature::StreamLimitV1),
+            PhysNode::StreamWatermark(_) => Some(Feature::StreamWatermarkV1),
             PhysNode::StreamTopN(_) => Some(Feature::StreamTopnV1),
             PhysNode::StreamLookupJoin(_) => Some(Feature::LookupJoinV1),
             PhysNode::StreamWindow(_) => Some(Feature::StreamWindowV1),
@@ -1131,6 +1133,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::StreamSymmetricJoin(_)
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
+        | PhysNode::StreamWatermark(_)
         | PhysNode::StreamTopN(_)
         | PhysNode::StreamDistinct(_) => {}
         PhysNode::PythonMap { udf, .. }
@@ -1452,6 +1455,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::StreamDistinct(_)
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
+        | PhysNode::StreamWatermark(_)
         | PhysNode::StreamTopN(_)
         | PhysNode::StreamWindow(_)
         | PhysNode::StreamSource(_)

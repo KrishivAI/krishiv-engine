@@ -3,9 +3,25 @@
 
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
+mod choose;
+#[cfg(feature = "delta")]
+pub(crate) mod create;
+#[cfg(feature = "delta")]
 mod data_time;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+mod maintain;
+#[cfg(feature = "delta")]
+#[cfg_attr(
+    not(any(test, feature = "streaming-state")),
+    expect(dead_code, reason = "only a build with durable state saves any")
+)]
+mod pending;
+#[cfg(feature = "delta")]
+mod plan_reasons;
 #[cfg(feature = "delta")]
 mod refresh;
+#[cfg(feature = "delta")]
+mod refresher;
 pub mod store;
 
 #[cfg(feature = "delta")]
