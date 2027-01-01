@@ -401,7 +401,7 @@ fn definition_fp(definition: &Lowered, plan_fp: Fp128) -> Fp128 {
     let Some(spec) = &definition.cdc else {
         return plan_fp;
     };
-    let mut parts = vec![hex(&plan_fp), format!("{:?}", spec.scd_type)];
+    let mut parts = vec![hex(plan_fp), format!("{:?}", spec.scd_type)];
     parts.extend(spec.keys.iter().map(|key| key.to_lowercase()));
     text_fingerprint(&parts)
 }

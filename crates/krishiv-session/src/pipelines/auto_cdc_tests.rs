@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use arrow_array::cast::AsArray as _;
 use serde::Deserialize;
 
 use super::*;

@@ -262,6 +262,7 @@ impl Cluster {
             close_timeout: Duration::from_secs(10),
             previous: None,
             cancel_grace_period: Duration::from_secs(30),
+            replay: None,
             released: crate::ReleasedThrough::default(),
             destructive_hold_back: false,
         };

@@ -90,7 +90,7 @@ impl StreamSourceFactory for Fake {
         self.builds.fetch_add(1, Ordering::SeqCst);
         let less = |left: u32| left.checked_sub(1);
         let (set, get) = (Ordering::SeqCst, Ordering::SeqCst);
-        if self.failing.fetch_update(set, get, less).is_ok() {
+        if self.failing.try_update(set, get, less).is_ok() {
             return Err(internal("no source today".to_owned()));
         }
         let source = self.source.get_or_init(|| {
