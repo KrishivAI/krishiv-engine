@@ -49,8 +49,8 @@ use krishiv_exec::planner::{
     TableIdentity, TablePartitioning, TableProvider, WriteClustering, WriteMode, WriteRequest,
 };
 use krishiv_exec::{
-    FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown,
-    ScanPushdowns, Sink, Source, TakeRows,
+    Executor, FileScan, FilterPushdown, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
+    ScanPushdown, ScanPushdowns, Sink, Source, TakeRows,
 };
 use krishiv_io::parquet::ParquetFormat;
 use krishiv_io::split::{FilePartition, SplitConfig};
@@ -952,6 +952,7 @@ impl TableProvider for IcebergTableProvider {
         &self,
         ref_name: &str,
         pool: Arc<dyn MemoryPool>,
+        executor: Arc<dyn Executor>,
     ) -> krishiv_exec::Result<Option<MvTarget>> {
         let (Some(_), Some(source)) = (self.write.as_ref(), self.source.as_ref()) else {
             return Ok(None);
@@ -960,7 +961,7 @@ impl TableProvider for IcebergTableProvider {
         let sink = source.table.mv_sink(ref_name, pool)?;
         Ok(sink.map(|sink| MvTarget {
             table_id,
-            sink: Arc::new(sink),
+            sink: Arc::new(sink.with_executor(executor)),
         }))
     }
 

@@ -142,6 +142,18 @@ fn head(lake: &Mutex<Lake>) -> i64 {
         .unwrap()
 }
 
+/// The versions of its sources that the newest commit to a view's table says it read.
+fn read_by(lake: &Mutex<Lake>) -> String {
+    let current = head(lake);
+    let lake = lake.lock().unwrap();
+    let snapshots = lake.metadata["snapshots"].as_array().unwrap();
+    let newest = snapshots.iter().find(|s| s["snapshot-id"] == current);
+    newest.unwrap()["summary"]["krishiv.mv.source-versions"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[test]
 fn a_view_follows_every_change_of_its_source_and_equals_its_query() {
     let w = World::new(&[("t", QUERY)]);
@@ -341,8 +353,8 @@ fn the_statement_for_a_view_of_the_session_does_not_know_a_pipelines_view() {
 }
 
 /// Another writer commits to `t` after this run did and before `u` reads it. What `u` reads and the version that the
-/// next refresh goes on from have to be one snapshot: `u` is refreshed from the changes up to the run's own commit,
-/// or the run fails and the next one reads the table as it is.
+/// next refresh goes on from have to be one snapshot: a view with state reads `t` as the run committed it, and its
+/// commit says so; one without state can only read `t` as it is, so the run fails and the next one reads it.
 #[test]
 fn a_write_between_two_views_of_a_run_is_not_read_as_the_runs_own() {
     let maintained = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
@@ -356,14 +368,26 @@ fn a_write_between_two_views_of_a_run_is_not_read_as_the_runs_own() {
         let before = head(&w.u);
         w.t.lock().unwrap().then(&[Fault::FollowedByAnother]);
         let ran = w.try_run("u", false);
-        if first_run {
+        if second == recomputed {
             let refused = ran.unwrap_err().to_string();
             assert!(refused.contains("run the pipeline again"), "{refused}");
             assert_eq!(head(&w.u), before, "nothing was committed to u");
         } else {
-            assert_eq!(ran.unwrap(), incremental());
+            let (kind, added) = if first_run {
+                ((RefreshKind::Initial, Vec::new()), &[][..])
+            } else {
+                (incremental(), &[(4, "D!")][..])
+            };
+            assert_eq!(ran.unwrap(), kind);
             let held = rows(&w.session, "SELECT id, name FROM lake.db.u");
-            assert_eq!(held, pairs(&[(3, "C!"), (4, "D!")]));
+            assert_eq!(held, pairs(&[&[(3, "C!")], added].concat()));
+            // The other writer's snapshot is the head now; the run's own is the one before it.
+            let own = head(&w.t) ^ 1;
+            assert!(
+                read_by(&w.u).contains(&format!("@{own}\"")),
+                "{}",
+                read_by(&w.u)
+            );
         }
         w.sql("INSERT INTO lake.db.src VALUES (5, 'e')");
         w.run("u");
