@@ -68,6 +68,55 @@ impl SpillStats {
     }
 }
 
+/// What a consumer can be marked as doing; a consumer can hold several marks,
+/// and each more than once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Mark {
+    /// A spill write in progress ([`SpillWriting`]): the memory is about to
+    /// be released, so rounds wait for it before they fail a request.
+    Writing,
+    /// A cohort seat holding memory the member frees on its own
+    /// ([`ConsumerHandle::join_cohort`], [`crate::SeatState::Holding`]):
+    /// rounds wait for it, as for a spill write, before they fail a request
+    /// or abort a query.
+    Holding,
+    /// A breaker's finalize in progress ([`Finishing`]): the memory becomes
+    /// spillable (or is released) when it ends, so rounds wait for it, then
+    /// spill, before they fail a request.
+    Finishing,
+    /// Inside an arbitration round of its own (or queued for one): its
+    /// credit then waits on that round and is not counted as in flight.
+    Waiting,
+}
+
+impl Mark {
+    /// Each count has 16 bits of the word. Guards and seats of one consumer
+    /// are a few per driver or spill job, far below that.
+    const fn shift(self) -> u32 {
+        16 * self as u32
+    }
+
+    const fn one(self) -> u64 {
+        1 << self.shift()
+    }
+}
+
+/// The marks of a consumer at one moment ([`GrantCredit::marks`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Marks(u64);
+
+impl Marks {
+    /// How often the consumer is marked as `mark`.
+    pub(crate) const fn count(self, mark: Mark) -> u64 {
+        (self.0 >> mark.shift()) & 0xffff
+    }
+
+    /// Whether the consumer is marked as `mark`.
+    pub(crate) const fn has(self, mark: Mark) -> bool {
+        self.count(mark) > 0
+    }
+}
+
 /// A consumer's grant credit: bytes reserved in the pool for it and not yet
 /// held by a reservation, and the driver's grant not yet settled. Its
 /// [`ConsumerHandle`] owns it; the pool reads it
@@ -79,19 +128,14 @@ pub struct GrantCredit {
     /// Bytes granted by [`crate::SpillOwner::reserve_for`] whose retry has
     /// not ended yet ([`ConsumerHandle::settle_grant`]).
     unsettled: AtomicUsize,
-    /// Spill writes of this consumer in progress ([`SpillWriting`]): its
-    /// memory is about to be released, so rounds wait for it before they
-    /// fail a request.
-    writing: AtomicUsize,
-    /// Cohort seats of this consumer holding memory the member frees on its
-    /// own ([`ConsumerHandle::join_cohort`], [`crate::SeatState::Holding`]):
-    /// rounds wait for it, as for a spill write, before they fail a request
-    /// or abort a query.
-    holding: AtomicUsize,
-    /// Breaker finalizes of this consumer in progress ([`Finishing`]): its
-    /// memory becomes spillable (or is released) when they end, so rounds
-    /// wait for them, then spill, before they fail a request.
-    finishing: AtomicUsize,
+    /// What the consumer is doing that frees its memory, or keeps it from
+    /// doing so: the counts of [`Mark`], all in one word, so that a round
+    /// reads them at one moment ([`GrantCredit::marks`]). Read one after the
+    /// other, a consumer going from one to the next could show none.
+    marks: AtomicU64,
+    /// Run after each read of `marks`.
+    #[cfg(all(test, not(loom)))]
+    after_read: crate::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// The pool tree whose waiting rounds re-plan when a grant settles.
     shared: OnceLock<Weak<Shared>>,
 }
@@ -107,29 +151,40 @@ impl GrantCredit {
         self.unsettled.load(Ordering::Acquire)
     }
 
-    /// Whether a spill write of the consumer is in progress.
-    pub(crate) fn writing(&self) -> bool {
-        self.writing.load(Ordering::Acquire) > 0
+    /// The consumer's marks, all read at one moment.
+    pub(crate) fn marks(&self) -> Marks {
+        let marks = Marks(self.marks.load(Ordering::Acquire));
+        #[cfg(all(test, not(loom)))]
+        if let Some(f) = crate::sync::lock(&self.after_read).as_mut() {
+            f();
+        }
+        marks
     }
 
-    /// Whether a cohort seat of the consumer holds.
-    pub(crate) fn holding(&self) -> bool {
-        self.holding.load(Ordering::Acquire) > 0
+    /// Adds one to the count of `mark`.
+    pub(crate) fn mark(&self, mark: Mark) {
+        self.marks.fetch_add(mark.one(), Ordering::AcqRel);
     }
 
-    /// Whether a finalize of the consumer is in progress ([`Finishing`]).
-    pub(crate) fn finishing(&self) -> bool {
-        self.finishing.load(Ordering::Acquire) > 0
+    /// Takes one from the count of `mark`, after a [`mark`](Self::mark).
+    pub(crate) fn unmark(&self, mark: Mark) {
+        self.marks.fetch_sub(mark.one(), Ordering::AcqRel);
+    }
+
+    /// Runs `f` after each read of the marks (`None`: nothing any more).
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn after_read(&self, f: Option<Box<dyn FnMut() + Send>>) {
+        *crate::sync::lock(&self.after_read) = f;
     }
 
     /// A seat of the consumer starts (`true`) or stops holding; stopping
     /// wakes the rounds waiting for it, which re-plan.
     pub(crate) fn seat_holding(&self, holds: bool) {
         if holds {
-            self.holding.fetch_add(1, Ordering::AcqRel);
+            self.mark(Mark::Holding);
             return;
         }
-        self.holding.fetch_sub(1, Ordering::AcqRel);
+        self.unmark(Mark::Holding);
         if let Some(shared) = self.shared.get().and_then(Weak::upgrade) {
             shared.release.released();
         }
@@ -144,12 +199,14 @@ impl GrantCredit {
 
 impl fmt::Debug for GrantCredit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let marks = self.marks();
         f.debug_struct("GrantCredit")
             .field("bytes", &self.bytes())
             .field("unsettled", &self.unsettled())
-            .field("writing", &self.writing.load(Ordering::Acquire))
-            .field("holding", &self.holding.load(Ordering::Acquire))
-            .field("finishing", &self.finishing.load(Ordering::Acquire))
+            .field("writing", &marks.count(Mark::Writing))
+            .field("holding", &marks.count(Mark::Holding))
+            .field("finishing", &marks.count(Mark::Finishing))
+            .field("waiting", &marks.count(Mark::Waiting))
             .finish_non_exhaustive()
     }
 }
@@ -161,7 +218,7 @@ pub struct SpillWriting(Arc<GrantCredit>);
 
 impl Drop for SpillWriting {
     fn drop(&mut self) {
-        self.0.writing.fetch_sub(1, Ordering::AcqRel);
+        self.0.unmark(Mark::Writing);
         if let Some(shared) = self.0.shared.get().and_then(Weak::upgrade) {
             shared.release.released();
         }
@@ -176,7 +233,7 @@ pub struct Finishing(Arc<GrantCredit>);
 
 impl Drop for Finishing {
     fn drop(&mut self) {
-        self.0.finishing.fetch_sub(1, Ordering::AcqRel);
+        self.0.unmark(Mark::Finishing);
         if let Some(shared) = self.0.shared.get().and_then(Weak::upgrade) {
             shared.release.released();
         }
@@ -319,7 +376,7 @@ impl ConsumerHandle {
     /// drivers would wait for each other until the deadline.
     #[must_use]
     pub fn spilling(&self) -> SpillWriting {
-        self.credit.writing.fetch_add(1, Ordering::AcqRel);
+        self.credit.mark(Mark::Writing);
         SpillWriting(Arc::clone(&self.credit))
     }
 
@@ -337,7 +394,7 @@ impl ConsumerHandle {
     /// for nothing.
     #[must_use]
     pub fn finishing(&self) -> Finishing {
-        self.credit.finishing.fetch_add(1, Ordering::AcqRel);
+        self.credit.mark(Mark::Finishing);
         Finishing(Arc::clone(&self.credit))
     }
 
@@ -345,7 +402,7 @@ impl ConsumerHandle {
     /// (for tests: an operator's spill write runs under one).
     #[doc(hidden)]
     pub fn is_spilling(&self) -> bool {
-        self.credit.writing()
+        self.credit.marks().has(Mark::Writing)
     }
 
     /// A seat of this consumer in the query's cohort `name` (`None` outside
@@ -412,6 +469,12 @@ impl ConsumerHandle {
     pub(crate) fn shrank(&self, bytes: usize) {
         self.held.fetch_sub(bytes, Ordering::Relaxed);
         self.spill_stats.held.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// The grant credit and marks the pool reads.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn grant_credit(&self) -> &GrantCredit {
+        &self.credit
     }
 
     /// Takes up to `max` bytes of credit.

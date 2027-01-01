@@ -1056,14 +1056,8 @@ the server restarts.
 ## ORC files
 
 On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``) and
-writes (`df.write.orc` and `format("orc").save`) work; [ORC](../io/orc.md) lists the differences from Spark.
-
-## Window pandas UDFs in an embedded session
-
-A grouped-aggregate pandas UDF used as a window function (`agg_udf("v").over(window)`, where `agg_udf` is a
-`pandas_udf(.., GROUPED_AGG)`) is not
-supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs it.
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads and writes work; the [ORC page](../io/orc.md) lists the
+differences from Spark.
 
 ## `krishiv server` (Spark Connect)
 
@@ -1111,6 +1105,9 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   one does. Running operations never wait on it. Spark has no such cap. A server refuses to start with a cap below one
   operation's worst case (`KRISHIV_INVALID_CONFIG_VALUE`). There is no per-principal share yet, so one principal's
   open operations can hold the whole cap.
+- **One result inside a `foreachBatch` function has a size limit**: a Spark Connect client's function gets
+  `RESOURCE_EXHAUSTED` for a query whose encoded result is over a quarter of `krishiv.connect.maxResponseBytes`
+  (256 MiB by default), and that query stops. Writes from the function's `DataFrame` have no such limit.
 - **Column metadata travels in the `schema` response only**: Spark 4.3 also writes each field's user metadata into
   the Arrow schema of every result batch (`SPARK::metadata::json`); Krishiv's batches carry none.
 - **ReleaseExecute without a release type** fails with `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SET`; Spark throws
@@ -1719,7 +1716,7 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 - **When both operands of a division raise**, the error class can differ from Spark's. For
   `cast(s as int) % (a / b)` Spark reports `DIVIDE_BY_ZERO` and Krishiv `CAST_INVALID_INPUT`; for `(a/b) % cast(s as int)`
   the reverse. Both fail. A NULL divisor behaves as Spark.
-- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested or NULL values** (QA3-22) work on 0.3.2 and main, and
+- **`first`, `last`, `any_value`, `max_by` and `min_by` over nested or NULL values** work on 0.3.2 and main, and
   `dropDuplicates(subset)` keeps every column of each retained row, as Spark does. VARIANT values were not run.
 - **`mode(col)` when several values are equally frequent.** For numbers (decimals included), strings, booleans,
   dates, timestamps, structs and arrays Krishiv picks as Spark does in window frames, and in a `GROUP BY` of fewer
@@ -1744,20 +1741,26 @@ Each line is a difference checked against Spark 4.3.0, with the workaround that 
 
   `mode(col, true)` and `mode() WITHIN GROUP (ORDER BY col)` pick by value and have no such case.
 - **`mode` over a struct or array that holds a `FLOAT` or `DOUBLE`** is refused with an error that names the type.
-- **Two columns of one name in `createDataFrame` over Spark Connect** (FX1-1) are an `INTERNAL_ERROR`; this blocks
-  `describe` and `summary` of a column named `summary`. Rename the column.
-- **`explode(map)` and `inline` over Spark Connect** (QA1-6) returned an empty `Row()` on the 0.3.2 release wheel. They
+- **Two columns of one name in `createDataFrame`** are refused in an embedded Python session with
+  `KRISHIV_UNSUPPORTED_FEATURE`. Over Spark Connect on main both
+  columns are kept (0.3.0 failed with `INTERNAL_ERROR`). Rename the column.
+- **`describe` and `summary` of a column named `summary`** are refused, embedded and over Spark Connect.
+- **`explode(map)` and `inline` over Spark Connect** returned an empty `Row()` on the 0.3.2 release wheel. They
   return the right rows on main.
-- **zstd-compressed or UTF-16 CSV and JSON files** (S4-R-2, S4-R-3) are refused with a clear error; decompress or
-  re-encode to UTF-8 first. **A zero-byte Parquet file** (S4-R-6) is skipped by every read. Under profiles before 4.3 (`inference.rs:35-36`), schema inference fails with `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` when the zero-byte file is the first file inferred, or under `mergeSchema`, as Spark 4.2 does. Under the 4.3 profile it is skipped there too.
-- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** (S2-1) were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory (QA2-24).
-- **Inference time of a JSON file** (QA2-13): schema inference reads the file; a day of GH Archive
+- **UTF-16 CSV and JSON files** are read with the option `multiLine` set to `true`, and refused without it. 0.3.0
+  refused them, and zstd-compressed files too; main reads UTF-16, and zstd under the profiles
+  [above](#zstandard-text-files-under-the-spark-35-and-40-profiles). **A zero-byte Parquet file** is skipped by every read. Under profiles before 4.3, schema inference fails with `FAILED_READ_FILE.CANNOT_READ_FILE_FOOTER` when the zero-byte file is the first file inferred, or under `mergeSchema`, as Spark 4.2 does. Under the 4.3 profile it is skipped there too.
+- **Read options `pathGlobFilter`, `modifiedBefore` and `modifiedAfter`** were accepted and ignored by the 0.3.0 file readers, so every file was read. 0.3.2 and main honour them. A static `mode("overwrite")` keeps hidden files in the directory.
+- **Inference time of a JSON file**: schema inference reads the file; a day of GH Archive
   took 12 minutes. Pass a schema.
-- **Python UDTFs over Spark Connect** (R1-D-11): not reachable; use `mapInPandas`, `mapInArrow` or a UDF.
-- **Choosing the Spark 3.5 profile on a server** (S4M-3): set `krishiv server --spark-profile 3.5` or
+- **Python UDTFs** run over Spark Connect on main. Refused there: `df.asTable()` as an argument (use SQL's
+  `TABLE(..)`), a [`VARIANT` argument](#variant-inputs-to-python-functions) and a left outer `lateralJoin` with a
+  condition ([coverage page](../reference/connect/coverage.md)). An embedded Python session refuses `F.udtf`; use
+  `mapInPandas`, `mapInArrow` or a UDF there.
+- **Choosing the Spark 3.5 profile on a server**: set `krishiv server --spark-profile 3.5` or
   `krishiv.connect.sparkProfile=3.5` to run every session as Spark 3.5. Under the default `auto`, a PySpark 3.5 client gets
   Spark 3.5 behaviour with ANSI mode off.
-- **Two ASOF JOIN examples over a DST zone** (S2-6) are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+- **Two ASOF JOIN examples over a DST zone** are refused (`KRISHIV_UNSUPPORTED_FEATURE`).
 - **A Spark Connect as-of join on a string compared to a date or timestamp without ANSI mode** is refused with
   `KRISHIV_UNSUPPORTED_FEATURE` (implicit string casts are refused engine-wide outside ANSI mode), also where Spark
   raises an analysis error such as `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` on `date_sub`.
@@ -1776,7 +1779,7 @@ Each line names what does not work and what to use instead.
   `NOT_IMPLEMENTED`. Make the module importable by the Python process itself. For a server, see
   [Python artifacts in server mode](#python-artifacts-in-server-mode). (`addTag` works; see
   [Tags and global views](#tags-and-global-views).)
-- **The XML and JDBC readers and writers** raise an error. Exchange data through Parquet, CSV or JSON files.
+- **The JDBC reader and writer** raise an error. Exchange data through Parquet, CSV or JSON files; main also reads and writes XML.
 - **`spark.tvf.collations()` and `spark.tvf.python_worker_logs()`** fail at the first action: the engine does not have
   these two table functions, in SQL either.
 - **`df.inputFiles()`** lists the files of file reads and file-backed tables, those of a subquery included (Spark

@@ -501,7 +501,7 @@ fn parquet_settings_from_the_table_properties() {
         ("write.parquet.compression-codec", "foo"),
         ("write.parquet.row-group-size-bytes", "big"),
         ("write.target-file-size-bytes", "1.5"),
-        ("write.format.default", "orc"),
+        ("write.format.default", "puffin"),
     ] {
         let m = table(&env, &format!("t_{value}"), &[], &[(key, value)]);
         let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
