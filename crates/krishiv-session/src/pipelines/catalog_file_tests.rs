@@ -146,6 +146,7 @@ pub(in crate::pipelines) fn image(id: &str, versions: u64) -> PipelineImage {
         unchanged_deploys: [(sent(Some("d-1"), None), 1), (sent(None, Some("q-1")), 1)].into(),
         dropped_requests: ["q-0".to_owned(), "q-9".to_owned()].into(),
         forgotten_requests: 3,
+        forgotten_but_named: BTreeSet::from(["q-1".to_owned()]),
     }
 }
 

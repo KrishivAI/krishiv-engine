@@ -149,7 +149,8 @@ pub(crate) enum DeployRefused {
     },
 }
 
-/// How many deploy ids of unchanged deploys a pipeline keeps.
+/// How many unchanged deploys a pipeline remembers, the newest: as many with a deploy id, and as many that only a start
+/// names. Older ones whose run is still queued come on top.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
 /// How many display names a pipeline can have.
@@ -275,20 +276,38 @@ impl PipelineCatalog {
         };
         let unchanged = &mut pipeline.unchanged_deploys;
         unchanged.push_back((names.clone(), version));
-        if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
-            // A start whose run still waits keeps its entry: it says which graph that run is for.
-            let runs = &pipeline.runs;
-            let waits = |writer: &RunWriter| {
-                runs.iter().any(|run| {
-                    run.status == RunStatus::Queued && run.writer.as_ref() == Some(writer)
-                })
-            };
-            let oldest = unchanged
-                .iter()
-                .position(|(names, _)| !names.writer.as_ref().is_some_and(waits));
-            let given_up = oldest.and_then(|at| unchanged.remove(at));
-            self.drop_starts(pipeline_id, given_up.and_then(|(names, _)| names.writer));
+        // Counted apart: a start without a deploy id takes no place of a deploy id.
+        let with_id = |names: &DeployNames| names.deploy_id.is_some();
+        let ids = unchanged.iter().filter(|(names, _)| with_id(names)).count();
+        let mut over_ids = ids.saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        let mut over_starts = (unchanged.len() - ids).saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        if over_ids == 0 && over_starts == 0 {
+            return;
         }
+        // The newest stay. An older one stays only while the run of its start waits: it says which graph that run is for.
+        let waiting: BTreeSet<&str> = pipeline
+            .runs
+            .iter()
+            .filter(|run| run.status == RunStatus::Queued)
+            .filter_map(|run| Some(run.writer.as_ref()?.request_id.as_str()))
+            .collect();
+        let mut given_up = Vec::new();
+        unchanged.retain(|(names, _)| {
+            let writer = names.writer.as_ref();
+            let over = if with_id(names) {
+                &mut over_ids
+            } else {
+                &mut over_starts
+            };
+            let newest = *over == 0;
+            *over = over.saturating_sub(1);
+            let stays = newest || writer.is_some_and(|by| waiting.contains(&*by.request_id));
+            if !stays {
+                given_up.extend(writer.cloned());
+            }
+            stays
+        });
+        self.drop_starts(pipeline_id, given_up);
     }
 
     /// The recorded runs of a pipeline, oldest first.

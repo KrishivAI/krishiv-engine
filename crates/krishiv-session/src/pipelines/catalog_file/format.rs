@@ -133,6 +133,8 @@ pub(super) struct PipelineRecord {
     dropped_requests: Vec<String>,
     /// How many ids `dropped_requests` gave up; never less than in an older record.
     forgotten_requests: u64,
+    /// The forgotten ids that a kept version or unchanged deploy still names.
+    forgotten_but_named: BTreeSet<String>,
     /// The open runs, and the closed ones that do not fill a file yet.
     pub(super) runs: Vec<NumberedRun>,
     /// The files of the other closed runs.
@@ -213,6 +215,7 @@ impl PipelineRecord {
                 .collect(),
             dropped_requests: image.dropped_requests.iter().cloned().collect(),
             forgotten_requests: image.forgotten_requests,
+            forgotten_but_named: image.forgotten_but_named.clone(),
             runs,
             run_files,
         }
@@ -273,6 +276,7 @@ impl PipelineRecord {
                 .collect(),
             dropped_requests: self.dropped_requests.into(),
             forgotten_requests: self.forgotten_requests,
+            forgotten_but_named: self.forgotten_but_named,
         }
     }
 }

@@ -49,10 +49,11 @@ use super::{
 use super::{GetDiagnosticBundleRequest, GetDiagnosticBundleResponse};
 use super::{
     GetPipelineRequest, GetPipelineResponse, GetPipelineRunRequest, GetPipelineRunResponse,
-    ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
-    PausePipelineRequest, PausePipelineResponse, ResumePipelineRequest, ResumePipelineResponse,
-    RunPipelineRequest, RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
-    TransferPipelineRequest, TransferPipelineResponse,
+    ListPipelineRootsRequest, ListPipelineRootsResponse, ListPipelineRunsRequest,
+    ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse, PausePipelineRequest,
+    PausePipelineResponse, ResumePipelineRequest, ResumePipelineResponse, RunPipelineRequest,
+    RunPipelineResponse, StopPipelineRequest, StopPipelineResponse, TransferPipelineRequest,
+    TransferPipelineResponse,
 };
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
@@ -623,6 +624,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<GetPipelineRunResponse>> {
         let call = call.clone();
         async move { self.do_get_pipeline_run(&call, &request).await }.boxed()
+    }
+
+    fn list_pipeline_roots(
+        &self,
+        call: &Call,
+        request: ListPipelineRootsRequest,
+    ) -> BoxFuture<'_, AdminResult<ListPipelineRootsResponse>> {
+        let call = call.clone();
+        async move { self.do_list_pipeline_roots(&call, &request).await }.boxed()
     }
 
     fn run_pipeline(

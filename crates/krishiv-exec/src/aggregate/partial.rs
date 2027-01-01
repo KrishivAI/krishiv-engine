@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_schema::SchemaRef;
-use krishiv_memory::{ConsumerHandle, Reservation};
+use krishiv_memory::{ConsumerHandle, MemoryError, Reservation};
 use krishiv_types::batch::Batch;
 
 use super::table::{AggCore, AggTable};
@@ -141,22 +141,56 @@ impl PartialAggregate {
         Ok(())
     }
 
-    /// The next chunk of the table being emitted, if any.
-    fn drain_one(l: &mut Local) -> Result<Option<Batch>> {
-        let Some((table, _, next)) = l.draining.as_mut() else {
-            return Ok(None);
+    /// The next chunk of the table being emitted, if any. The copy of count-min sketches is reserved before it is
+    /// built, in the table's reservation: what folding kept for it ([`AggTable::copy_headroom`]) is there already.
+    fn drain_one(l: &mut Local) -> Result<Drained> {
+        let Some((table, reservation, next)) = l.draining.as_mut() else {
+            return Ok(Drained::Empty);
         };
         let (start, len) = (*next, table.len());
         let end = (start + l.batch_size).min(len);
-        *next = end;
-        let ids: Vec<u32> = (start..end)
+        let mut ids: Vec<u32> = (start..end)
             .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
             .collect();
+        // Large sketches cut the chunk by bytes: its rows are written beside the table.
+        ids.truncate(table.state_prefix(&ids));
+        let need = table.copy_bound(&ids);
+        if need > 0 {
+            let want = table.memory_size().saturating_add(need);
+            let missing = want.saturating_sub(reservation.size());
+            if missing > 0
+                && let Err(e) = reservation.try_grow(missing)
+            {
+                return Ok(Drained::Refused(missing, e));
+            }
+        }
+        let end = start + ids.len();
+        *next = end;
         let out = (start < end).then(|| table.state_batch(&ids)).transpose()?;
         if end >= len {
             l.draining = None;
         }
-        Ok(out.map(Batch::new))
+        Ok(out.map_or(Drained::Empty, |b| Drained::Batch(Batch::new(b))))
+    }
+}
+
+/// What a step of emitting a table gave.
+enum Drained {
+    Batch(Batch),
+    /// No table is being emitted.
+    Empty,
+    /// The pool refused the chunk's copy, this many bytes: nothing was emitted.
+    Refused(usize, MemoryError),
+}
+
+impl Drained {
+    /// For `finish`, which cannot ask the driver for memory.
+    fn into_batch(self) -> Result<Option<Batch>> {
+        match self {
+            Self::Batch(b) => Ok(Some(b)),
+            Self::Empty => Ok(None),
+            Self::Refused(_, e) => Err(e.into()),
+        }
     }
 }
 
@@ -208,8 +242,10 @@ impl Operator for PartialAggregate {
 
     fn execute(&self, input: &Batch, l: &mut LocalState) -> Result<OperatorOutput> {
         let l = downcast(l)?;
-        if let Some(b) = Self::drain_one(l)? {
-            return Ok(OperatorOutput::HaveMoreOutput(b));
+        match Self::drain_one(l)? {
+            Drained::Batch(b) => return Ok(OperatorOutput::HaveMoreOutput(b)),
+            Drained::Refused(bytes, _) => return Ok(OperatorOutput::NeedMemory { bytes }),
+            Drained::Empty => {}
         }
         if self.core.spec.require_unit_weights && !super::sink::unit_weights(input.weights()) {
             return Err(super::unsupported(
@@ -230,14 +266,20 @@ impl Operator for PartialAggregate {
         }
         let p = l.table.prepare(input, false)?;
         let want = l.table.projected(&p);
-        let need = want.saturating_sub(l.reservation.size());
+        // Room to emit one batch of count-min sketches is kept from the first row on: `finish` cannot ask for it.
+        let headroom = l.table.copy_headroom();
+        let need = want
+            .saturating_add(headroom)
+            .saturating_sub(l.reservation.size());
         let fits = want <= l.cap && (need == 0 || l.reservation.try_grow(need).is_ok());
         if !fits {
             if !l.table.not_worth_spilling() {
                 // Flush instead of growing; the input is retried after.
                 self.start_drain(l)?;
-                if let Some(b) = Self::drain_one(l)? {
-                    return Ok(OperatorOutput::HaveMoreOutput(b));
+                match Self::drain_one(l)? {
+                    Drained::Batch(b) => return Ok(OperatorOutput::HaveMoreOutput(b)),
+                    Drained::Refused(bytes, _) => return Ok(OperatorOutput::NeedMemory { bytes }),
+                    Drained::Empty => {}
                 }
             }
             if need > 0 && l.reservation.try_grow(need).is_err() {
@@ -245,7 +287,7 @@ impl Operator for PartialAggregate {
             }
         }
         l.table.apply(&p)?;
-        let keep = l.table.memory_size();
+        let keep = l.table.memory_size().saturating_add(headroom);
         // A fold that outgrew its projection (an aggregate UDF reports its
         // size only after it folds) is charged now, or the table flushes.
         let over = keep.saturating_sub(l.reservation.size());
@@ -271,18 +313,22 @@ impl Operator for PartialAggregate {
 
     fn finish(&self, l: &mut LocalState) -> Result<Option<Batch>> {
         let l = downcast(l)?;
-        if let Some(b) = Self::drain_one(l)? {
+        if let Some(b) = Self::drain_one(l)?.into_batch()? {
             return Ok(Some(b));
         }
         if !l.finished && l.table.len() > 0 {
-            // A global aggregate's group exists with no input: reserve what its state builds.
-            let need = l.table.memory_size().saturating_sub(l.reservation.size());
+            // A global aggregate's group exists with no input, and its state is written beside the table: reserve
+            // what that builds.
+            let need = l
+                .table
+                .size_with_output()
+                .saturating_sub(l.reservation.size());
             if need > 0 {
                 l.reservation.try_grow(need)?;
             }
             l.finished = true;
             self.start_drain(l)?;
-            return Self::drain_one(l);
+            return Self::drain_one(l)?.into_batch();
         }
         Ok(None)
     }
