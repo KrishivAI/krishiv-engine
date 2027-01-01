@@ -781,6 +781,7 @@ async fn run(args: Args) -> Res<()> {
     let counters = soak.counters();
     let store = StateStore::for_tests(Arc::new(soak));
     let mut admin = None;
+    let pool = TreePool::new(&MemoryConfig::default());
     // One backend for each query, as the native store wants it.
     let [q5, q8]: [Arc<dyn StateBackend>; 2] = match args.backend {
         Backend::Memory => [
@@ -797,7 +798,7 @@ async fn run(args: Args) -> Res<()> {
             [Arc::clone(&slate), slate]
         }
         Backend::Native => {
-            let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+            let pool: Arc<dyn MemoryPool> = pool.clone();
             // The roots tell the requests of the queries apart (`Counters::counts_of`).
             let open = |query: &str| -> Res<Arc<dyn StateBackend>> {
                 let root = Path::from_iter([ROOT, "state", query]);
@@ -906,7 +907,20 @@ async fn run(args: Args) -> Res<()> {
     if let Some(hour) = hours.values_mut().next_back() {
         (hour.objects, hour.bytes) = live(&local).await;
     }
-    let report = summary(&args, &hours, error.as_deref());
+    let mut report = summary(&args, &hours, error.as_deref());
+    if matches!(args.backend, Backend::Native) {
+        let _ = write!(
+            report,
+            "\n## Range reads of data files\n\nBlock cache {} MiB per query; one memory pool for both, limit {:?} bytes, \
+             at most {} reserved, {:?}. The reads of \
+             merges count too, mostly as `again`.\n\n{}",
+            NativeOptions::default().cache_bytes >> 20,
+            pool.effective_limit(),
+            pool.peak_reserved(),
+            pool.stats(),
+            counters.reads.table()
+        );
+    }
     fs::write(args.out.join("summary.md"), &report).map_err(text)?;
     println!("{report}");
     error.map_or(Ok(()), Err)
