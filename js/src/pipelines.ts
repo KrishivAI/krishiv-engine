@@ -47,6 +47,17 @@ export interface PipelineEvent {
   message: string;
 }
 
+/** The AUTO CDC flow that writes a dataset. */
+export interface AutoCdcPlan {
+  /** 1 keeps the newest state of each key, 2 its history. */
+  scdType: number;
+  /** The second table the flow makes and writes, beside the dataset. */
+  helperTable: string;
+  keys: string[];
+  /** The SQL text that orders the changes of a key, `null` when it was not given as text. */
+  sequenceBy: string | null;
+}
+
 /** What a run does, or would do, to one dataset. */
 export interface MemberPlan {
   name: string;
@@ -67,6 +78,8 @@ export interface MemberPlan {
   userCode: boolean;
   /** Whether an AUTO CDC flow writes it. */
   autoCdc: boolean;
+  /** That flow, `null` without one or when nothing is known of the dataset. */
+  autoCdcFlow: AutoCdcPlan | null;
   /** The actions of the checks its table properties declare. The checks are not evaluated yet. */
   checkActions: string[];
   /** What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets. */
@@ -138,10 +151,11 @@ export interface PipelineStatus {
 }
 
 /* The engine's JSON (`crates/krishiv-session/src/pipelines/json.rs`). */
+interface AutoCdcPlanJson { scd_type: number; helper_table: string; keys: string[]; sequence_by: string | null }
 interface MemberPlanJson {
   name: string; change: string; decision: string | null; effect: string; refresh_reasons: string[];
   lints: string[]; schema: unknown; downstream: boolean; user_code: boolean; auto_cdc: boolean;
-  check_actions: string[]; connections: string[];
+  auto_cdc_flow: AutoCdcPlanJson | null; check_actions: string[]; connections: string[];
 }
 interface PlanJson { pipeline_id: string | null; version: number | null; members: MemberPlanJson[] }
 interface MemberRunJson {
@@ -175,6 +189,12 @@ function planOf(j: PlanJson): PipelinePlan {
       downstream: m.downstream,
       userCode: m.user_code,
       autoCdc: m.auto_cdc,
+      autoCdcFlow: m.auto_cdc_flow && {
+        scdType: m.auto_cdc_flow.scd_type,
+        helperTable: m.auto_cdc_flow.helper_table,
+        keys: m.auto_cdc_flow.keys,
+        sequenceBy: m.auto_cdc_flow.sequence_by,
+      },
       checkActions: m.check_actions,
       connections: m.connections,
     })),

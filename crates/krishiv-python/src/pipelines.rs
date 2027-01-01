@@ -18,13 +18,13 @@ use krishiv_common::error::{
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_session::Session;
 use krishiv_session::pipeline_graph::{
-    DefinitionLanguage, FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable, GraphTableKind,
-    GraphView, NameScope, PipelineGraphBuilder, PipelineSpec, PipelineStart, RunSelection,
-    SourceLocation, SpecError, parse_name, parse_schema, register_sql,
+    CdcExpr, DefinitionLanguage, FlowQuery, GraphFlow, GraphName, GraphSink, GraphTable,
+    GraphTableKind, GraphView, NameScope, PipelineGraphBuilder, PipelineSpec, PipelineStart,
+    RunSelection, ScdType, SourceLocation, SpecError, parse_name, parse_schema, register_sql,
 };
 use krishiv_session::pipelines::{
-    Decision, DeployPlan, PipelineKey, PipelineRun, PipelineStatus, RefreshKind, RunEvent,
-    RunRecord,
+    AutoCdcPlan, Decision, DeployPlan, PipelineKey, PipelineRun, PipelineStatus, RefreshKind,
+    RunEvent, RunRecord,
 };
 use krishiv_types::{DataType, StructType};
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -498,6 +498,23 @@ fn spec_error(py: Python<'_>, error: SpecError) -> PyErr {
     }
 }
 
+fn auto_cdc_dict<'py>(py: Python<'py>, flow: &AutoCdcPlan) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    let scd_type = match flow.scd_type {
+        ScdType::Type1 => 1,
+        ScdType::Type2 => 2,
+    };
+    dict.set_item("scd_type", scd_type)?;
+    dict.set_item("helper_table", shown(&flow.helper_table))?;
+    dict.set_item("keys", flow.keys.clone())?;
+    let sequence_by = match &flow.sequence_by {
+        CdcExpr::Sql(text) => Some(text.as_str()),
+        CdcExpr::Connect { .. } => None,
+    };
+    dict.set_item("sequence_by", sequence_by)?;
+    Ok(dict)
+}
+
 fn plan_dict<'py>(py: Python<'py>, plan: &DeployPlan) -> PyResult<Bound<'py, PyDict>> {
     let members = PyList::empty(py);
     for member in &plan.members {
@@ -513,6 +530,11 @@ fn plan_dict<'py>(py: Python<'py>, plan: &DeployPlan) -> PyResult<Bound<'py, PyD
         row.set_item("downstream", member.downstream)?;
         row.set_item("user_code", member.user_code)?;
         row.set_item("auto_cdc", member.auto_cdc)?;
+        let flow = member.auto_cdc_flow.as_ref();
+        row.set_item(
+            "auto_cdc_flow",
+            flow.map(|f| auto_cdc_dict(py, f)).transpose()?,
+        )?;
         row.set_item("check_actions", member.check_actions.clone())?;
         row.set_item("connections", member.connections.clone())?;
         members.append(row)?;

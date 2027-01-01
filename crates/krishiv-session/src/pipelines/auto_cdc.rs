@@ -33,6 +33,7 @@ use krishiv_plan::analyzer::orderable;
 use krishiv_types::DataType;
 
 use super::analysis::{METADATA, same_name};
+use super::plan_fields::RESERVED_PREFIX;
 use crate::catalog::quote_parts;
 use crate::column::Column;
 use crate::dataframe::{DataFrame, JoinType};
@@ -46,8 +47,6 @@ use crate::table_commands::{ClauseKind, MergeFrameAction, MergeFrameClause, Merg
 
 pub(crate) mod tables;
 
-/// The prefix Spark keeps for its own columns and tables.
-pub(super) const RESERVED_PREFIX: &str = "__spark_autocdc_";
 pub(super) const DELETE_SEQUENCE: &str = "deleteSequence";
 pub(super) const UPSERT_SEQUENCE: &str = "upsertSequence";
 

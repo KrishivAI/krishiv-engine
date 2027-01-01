@@ -43,7 +43,8 @@ Paths are relative to this crate.
   sequences and null keys; keep one row per key; drop what the stored tombstone is newer than; merge the auxiliary table, then the target.
   Applying a batch again changes nothing, so no batch id is stored; batches must come one at a time. `supported` refuses
   type 2, case-sensitive names and a Connect expression that is not a column or SQL text. `auto_cdc/tables.rs` makes the
-  auxiliary table `__spark_autocdc_aux_state_<target>` and checks both tables (`AUTOCDC_INVALID_STATE.*`) before a
+  auxiliary table `__spark_autocdc_aux_state_<target>` (named by `plan_fields::helper_table`, which the plan's
+  `auto_cdc_flow` uses too; tagged with `krishiv.pipeline.id` and `.member`) and checks both tables (`AUTOCDC_INVALID_STATE.*`) before a
   resumed flow starts. The member's schema has the metadata column from the deploy on.
 - `src/pipelines/record/auto_cdc.rs` `StoredAutoCdc`, the stored form of an AUTO CDC flow's definition; a changed field changes
   the deployment record.

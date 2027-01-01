@@ -20,27 +20,26 @@ use krishiv_common::error::{
 };
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
-use super::{
-    DELETE_SEQUENCE, METADATA, RESERVED_PREFIX, Type1, UPSERT_SEQUENCE, sequence_type, shape, typed,
-};
+use super::{DELETE_SEQUENCE, METADATA, Type1, UPSERT_SEQUENCE, sequence_type, shape, typed};
 use crate::catalog::quote_parts;
 use crate::dataframe::DataFrame;
 use crate::partitions::{internal, quote_identifier};
+use crate::pipelines::deploy::TAG;
+use crate::pipelines::json::dotted;
+use crate::pipelines::plan_fields::helper_table;
 use crate::session::Session;
 
 const SCD_TYPE: &str = "pipelines.autocdc.scdType";
 const KEY_COLUMNS: &str = "pipelines.autocdc.keyColumnNames";
+/// The property that names the dataset a table belongs to, beside the one that names its pipeline.
+const MEMBER: &str = "krishiv.pipeline.member";
 /// The recorded form of type 1.
 const SCD1: &str = "SCD1";
 
 /// The auxiliary table of `target`, in the target's namespace.
 pub(super) fn auxiliary_name(target: &[String]) -> Result<Vec<String>, KrishivError> {
-    let mut name = target.to_vec();
-    let last = name
-        .last_mut()
-        .ok_or_else(|| internal("the target of an AUTO CDC flow has no name".to_owned()))?;
-    *last = format!("{RESERVED_PREFIX}aux_state_{last}");
-    Ok(name)
+    helper_table(target)
+        .ok_or_else(|| internal("the target of an AUTO CDC flow has no name".to_owned()))
 }
 
 /// The columns a flow's tables are made of.
@@ -68,8 +67,15 @@ impl StateColumns {
         ])
     }
 
-    /// The statement that makes the auxiliary table `table` in `format`.
-    pub(super) fn create(&self, table: &[String], format: &str) -> String {
+    /// The statement that makes the auxiliary table `table` in `format`, for the dataset `target` of the
+    /// pipeline `pipeline_id`.
+    pub(super) fn create(
+        &self,
+        table: &[String],
+        format: &str,
+        pipeline_id: &str,
+        target: &[String],
+    ) -> String {
         let metadata = (METADATA.to_owned(), self.metadata());
         let columns: Vec<String> = self
             .keys
@@ -77,8 +83,10 @@ impl StateColumns {
             .chain([&metadata])
             .map(|(name, data_type)| format!("{} {}", quote_identifier(name), data_type.sql()))
             .collect();
-        let properties: Vec<String> = self
-            .properties()
+        let mut properties = self.properties();
+        properties.insert(TAG, pipeline_id.to_owned());
+        properties.insert(MEMBER, dotted(target));
+        let properties: Vec<String> = properties
             .iter()
             .map(|(key, value)| format!("{} = {}", literal(key), literal(value)))
             .collect();
@@ -119,7 +127,8 @@ impl Type1 {
         Ok(StateColumns { keys, sequence })
     }
 
-    /// Makes the auxiliary table new, for a flow that starts from nothing. The target is emptied by the caller.
+    /// Makes the auxiliary table new, for a flow of the pipeline `pipeline_id` that starts from nothing. The
+    /// target is emptied by the caller.
     ///
     /// # Errors
     /// 42501 without the right to drop and create the table, and the errors of the catalog.
@@ -128,11 +137,14 @@ impl Type1 {
         session: &Session,
         source: &DataFrame,
         format: &str,
+        pipeline_id: &str,
     ) -> Result<(), KrishivError> {
-        let create = self
-            .state_columns(source)
-            .await?
-            .create(&self.auxiliary, format);
+        let create = self.state_columns(source).await?.create(
+            &self.auxiliary,
+            format,
+            pipeline_id,
+            &self.target,
+        );
         let drop = format!("DROP TABLE IF EXISTS {}", quote_parts(&self.auxiliary));
         session.sql(&drop).await?.collect().await?;
         session.sql(&create).await?.collect().await?;
@@ -338,10 +350,16 @@ mod tests {
             DataType::Long,
         );
         assert_eq!(
-            state.create(&["c".to_owned(), "x.y".to_owned()], "iceberg"),
+            state.create(
+                &["c".to_owned(), "x.y".to_owned()],
+                "iceberg",
+                "p1",
+                &["c".to_owned(), "it's.t".to_owned()]
+            ),
             "CREATE TABLE `c`.`x.y` (`i``d` INT, `a'\"b` BIGINT, `__spark_autocdc_metadata` \
              STRUCT<deleteSequence: BIGINT, upsertSequence: BIGINT>) USING iceberg TBLPROPERTIES \
-             ('pipelines.autocdc.keyColumnNames' = '[\"i`d\",\"a\\'\\\\\"b\"]', \
+             ('krishiv.pipeline.id' = 'p1', 'krishiv.pipeline.member' = 'c.`it\\'s.t`', \
+             'pipelines.autocdc.keyColumnNames' = '[\"i`d\",\"a\\'\\\\\"b\"]', \
              'pipelines.autocdc.scdType' = 'SCD1')"
         );
     }

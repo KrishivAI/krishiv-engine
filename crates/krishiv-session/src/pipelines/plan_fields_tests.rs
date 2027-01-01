@@ -10,9 +10,10 @@ use krishiv_plan::{FunctionId, LogicalPlan, PlanNode, ReadSource};
 
 use super::{CHECKS_NOT_EVALUATED, Facts, connections};
 use crate::Session;
+use crate::pipeline_graph::{CdcExpr, ScdType};
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::{
-    Definition, DeployPlan, FlowSpec, MemberClass, MemberKind, MemberPlan, MemberSpec,
+    AutoCdcPlan, Definition, DeployPlan, FlowSpec, MemberClass, MemberKind, MemberPlan, MemberSpec,
 };
 
 const INVALID: &str = "KRISHIV_PIPELINE_GRAPH_INVALID";
@@ -50,6 +51,28 @@ fn sink(name: &str, format: &str, query: &str) -> MemberSpec {
         Definition::Sql(query.to_owned()),
     )];
     member
+}
+
+#[test]
+fn a_sequence_sent_as_an_expression_has_no_text_and_an_unknown_member_no_flow() {
+    let plan = AutoCdcPlan {
+        scd_type: ScdType::Type2,
+        helper_table: vec!["c".to_owned(), "x.y".to_owned()],
+        keys: vec!["id".to_owned()],
+        sequence_by: CdcExpr::Connect {
+            expression: vec![1],
+            spark_version: "4.3".to_owned(),
+        },
+    };
+    assert_eq!(
+        plan.to_json(),
+        serde_json::json!({
+            "scd_type": 2, "helper_table": "c.`x.y`", "keys": ["id"], "sequence_by": null,
+        })
+    );
+    let unknown = Facts::unknown();
+    assert!(unknown.auto_cdc);
+    assert_eq!(unknown.auto_cdc_flow, None);
 }
 
 #[tokio::test]

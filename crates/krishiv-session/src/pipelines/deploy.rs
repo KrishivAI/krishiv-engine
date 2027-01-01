@@ -52,7 +52,7 @@ use crate::store::CatalogStore as _;
 /// The object the first run writes under a pipeline's storage.
 pub(super) const MARKER: &str = "_krishiv_pipeline";
 /// The table property that names the pipeline a table belongs to.
-const TAG: &str = "krishiv.pipeline.id";
+pub(super) const TAG: &str = "krishiv.pipeline.id";
 /// Shown on a member whose table existed before the pipeline.
 const ADOPTED: &str = "a table with this name exists; the first run replaces its rows";
 

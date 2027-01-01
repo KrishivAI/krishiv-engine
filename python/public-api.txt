@@ -354,7 +354,12 @@ def open_stream(location: str, *, table: str, stream_id: str, schema: pa.Schema,
 @overload def table(query_function: QueryFunction) -> None
 @overload def temporary_view(*, query_function: None=None, name: str | None=None, comment: str | None=None, spark_conf: dict[str, str] | None=None) -> Callable[[QueryFunction], None]
 @overload def temporary_view(query_function: QueryFunction) -> None
+AutoCdcPlan.helper_table: str
+AutoCdcPlan.keys: list[str]
+AutoCdcPlan.scd_type: int
+AutoCdcPlan.sequence_by: str | None
 MemberPlan.auto_cdc: bool
+MemberPlan.auto_cdc_flow: AutoCdcPlan | None
 MemberPlan.change: str
 MemberPlan.check_actions: list[str]
 MemberPlan.connections: list[str]
