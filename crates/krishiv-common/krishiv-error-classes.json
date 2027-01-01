@@ -1511,6 +1511,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_KEYS_EMPTY" : {
+    "message" : [
+      "requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition."
+    ],
+    "sqlState" : "22023"
+  },
   "KRISHIV_STREAM_KEY_HASH_MISMATCH" : {
     "message" : [
       "The streaming query refused to start: checkpoint <file> keeps its state under version <found> of the key hash, and the stateful operators of this query need version <needed>. The key types of the query's aggregates, joins or deduplications changed since the checkpoint was written. Start the query with the plan that wrote the checkpoint, or with a new checkpoint location."
