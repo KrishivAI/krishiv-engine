@@ -395,6 +395,57 @@ fn a_restricted_table_takes_only_appends_of_other_rows() {
     assert_eq!(rows(&s, READ), pairs(&[(0, "xxx"), (1, "x"), (2, "x")]));
 }
 
+/// A `MERGE` copies no row of a restricted source into a table without the restrictions.
+#[test]
+fn a_restricted_table_is_no_source_of_a_merge() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (limited, lake) = catalog(&write_table(from.path()).unwrap(), &[]);
+    lake.lock().unwrap().restrictions = Some(json!({
+        "required-row-filter": up_to(2),
+        "required-column-projections": masked("mask-alphanum"),
+    }));
+    let (open, _) = catalog(&write_table(to.path()).unwrap(), &[]);
+    let s = session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", limited.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.own.type", "iceberg-rest"),
+            ("krishiv.catalog.own.uri", open.base.as_str()),
+            ("krishiv.catalog.own.storage", "allowed-prefixes"),
+            ("krishiv.catalog.own.option.write", "true"),
+        ],
+        &[],
+    );
+    let merge = |source: &str| {
+        format!(
+            "MERGE INTO own.db.t t USING {source} s ON t.id = s.id \
+             WHEN MATCHED THEN UPDATE SET name = s.name WHEN NOT MATCHED THEN INSERT *"
+        )
+    };
+    let all = pairs(&[(1, "a"), (2, "b"), (3, "c")]);
+    for source in [
+        "lake.db.t",
+        "(SELECT id, name FROM lake.db.t WHERE id = 1)",
+        "(SELECT max(id) AS id, 'n' AS name FROM lake.db.t)",
+    ] {
+        let sql = merge(source);
+        let e = run(&s, &sql).map(|_| ()).expect_err(&sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+        silent(&sql, &e.to_string());
+        assert_eq!(rows(&s, "SELECT id, name FROM own.db.t"), all);
+    }
+    assert!(open.seen().iter().all(|r| r.method != "POST"));
+    // The same statement from rows of its own goes through: the source is what was refused.
+    run(&s, &merge("(SELECT 4L AS id, 'd' AS name)")).unwrap();
+    assert!(open.seen().iter().any(|r| r.method == "POST"));
+}
+
 /// A restriction Krishiv does not apply refuses the read, and nothing else is read instead.
 #[test]
 fn a_restriction_that_is_not_applied_refuses_the_read() {
