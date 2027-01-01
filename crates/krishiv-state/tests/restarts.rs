@@ -811,38 +811,61 @@ fn power_losses(store: &'static str, large: usize, seeds: Range<u64>) {
     reason = "how the starts ended belongs in the test's output"
 )]
 fn failed_syncs(store: &'static str, large: usize, tries: u64) {
-    let mut ends: BTreeMap<&str, u32> = BTreeMap::new();
     let syncs = syncs_of(store, 3, large);
-    // Up to `tries` of them, evenly spread.
-    for nth in (1..=syncs).step_by(usize::try_from(syncs.div_ceil(tries)).unwrap_or(1)) {
-        let disk = Arc::new(disk::Disk::new());
-        let mut query = on_disk(&disk, store, nth);
-        query.large = large;
-        query.process(if large > 0 { epochs_before(store) } else { 2 }, None);
-        disk.fail_sync(nth);
-        let end = query.start(3, None);
-        let failed = disk.sync_failed();
-        let name = match &end {
-            End::Done => "done",
-            End::Failed(e) => {
-                assert!(failed, "{store}: sync {nth}: {e}");
-                "failed"
+    // Up to `tries` of them, evenly spread. Each has a disk of its own, and most of its time is a wait: a few at once.
+    let step = syncs.div_ceil(tries);
+    let next = AtomicU64::new(0);
+    let worker = || {
+        let mut ends = Vec::new();
+        loop {
+            let nth = 1 + next.fetch_add(1, Ordering::Relaxed) * step;
+            if nth > syncs {
+                return ends;
             }
-            End::Stuck => "stuck",
-            End::Killed => panic!("{store}: nothing kills here"),
-        };
-        if failed {
-            *ends.entry(name).or_default() += 1;
+            ends.extend(a_start_with_a_failed_sync(store, large, nth));
         }
-        disk.lose_power();
-        query.verify_all();
-        query.process(1, None);
-        disk.lose_power();
-        query.verify_all();
-        query.process(1, None);
+    };
+    let ended: Vec<&str> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(worker)).collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut ends: BTreeMap<&str, u32> = BTreeMap::new();
+    for name in &ended {
+        *ends.entry(name).or_default() += 1;
     }
     println!("{store}: starts with a failed sync, of {syncs}, ended {ends:?}");
-    assert!(ends.values().sum::<u32>() >= 20, "{store}: {ends:?}");
+    assert!(ended.len() >= 20, "{store}: {ends:?}");
+}
+
+/// How a start ended whose `nth` sync failed, if it came to that sync. Every checkpoint is whole after it.
+#[cfg(target_os = "linux")]
+fn a_start_with_a_failed_sync(store: &'static str, large: usize, nth: u64) -> Option<&'static str> {
+    let disk = Arc::new(disk::Disk::new());
+    let mut query = on_disk(&disk, store, nth);
+    query.large = large;
+    query.process(if large > 0 { epochs_before(store) } else { 2 }, None);
+    disk.fail_sync(nth);
+    let end = query.start(3, None);
+    let failed = disk.sync_failed();
+    let name = match &end {
+        End::Done => "done",
+        End::Failed(e) => {
+            assert!(failed, "{store}: sync {nth}: {e}");
+            "failed"
+        }
+        End::Stuck => "stuck",
+        End::Killed => panic!("{store}: nothing kills here"),
+    };
+    disk.lose_power();
+    query.verify_all();
+    query.process(1, None);
+    disk.lose_power();
+    query.verify_all();
+    query.process(1, None);
+    failed.then_some(name)
 }
 
 #[cfg(target_os = "linux")]
