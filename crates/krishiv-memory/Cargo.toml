@@ -31,12 +31,15 @@ libc.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 criterion.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "test-util"] }
 zstd.workspace = true
+
+# Not under `--cfg loom`: it brings in hyper-util, which does not compile with it.
+[target.'cfg(not(loom))'.dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = { workspace = true, features = ["futures"] }

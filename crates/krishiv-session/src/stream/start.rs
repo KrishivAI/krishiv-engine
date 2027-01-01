@@ -17,7 +17,7 @@ use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::delivery::{SINK_DELIVERY_OPTION, requested_delivery, requested_delivery_key};
-use krishiv_stream::guarantee::{Guarantee, effective, resolve, source_may_lose};
+use krishiv_stream::guarantee::{self, Guarantee, effective, resolve};
 use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sink::Delivery;
 use krishiv_stream::sinks::console::ConsoleSink;
@@ -126,11 +126,11 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         check_exactly_once(&analysis.analyzed.plan, &request.trigger, asked_by)?;
     }
     let mut facts = None;
-    let mut may_lose = false;
+    let mut source_facts = guarantee::SourceFacts::default();
     let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
         let (binding, found, description) = source(&session, scan)?;
         facts = Some((found, description));
-        may_lose = source_may_lose(&*binding.source);
+        source_facts = guarantee::SourceFacts::of(&*binding.source);
         Ok(binding)
     })?;
     let (facts, described) =
@@ -177,7 +177,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         Some(table) => (table_sink(table), Delivery::ExactlyOnce),
         None => sink(&session, &request, &schema, exactly_once, restoring)?,
     };
-    let guarantee = resolve(requested, &effective([may_lose], delivery))
+    let guarantee = resolve(requested, &effective([source_facts], delivery))
         .map_err(|unmet| unmet.into_error(asked_by))?;
     let plan_identity = match &request.target {
         // A replay writes the same rows only from the same plan.
