@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, LocalBoxFuture};
 use futures::stream::TryStreamExt;
 use krishiv_common::error::{InternalError, KrishivError};
+use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
@@ -26,6 +27,7 @@ use krishiv_stream::coordinator::cut::NoDataRule;
 use krishiv_stream::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use krishiv_stream::coordinator::log_position::LogPosition;
 use krishiv_stream::coordinator::retention::Retention;
 use krishiv_stream::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
 use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
@@ -126,12 +128,15 @@ fn model(epoch: Option<EpochId>) -> Rows {
     rows.into_iter().map(|(id, v)| (key_of(id), v)).collect()
 }
 
+/// More epochs than a process needs for its first checkpoint after a fall-back.
+const MAX_EPOCHS: u64 = 50;
+
 /// What one process is told to do.
 #[derive(Debug, Clone)]
 pub(crate) struct Job {
     /// The number of this process, from 1.
     pub(crate) process: u8,
-    /// How many epochs it runs.
+    /// How many epochs it runs; more if it fell back and has no checkpoint of its own by then.
     pub(crate) epochs: u64,
     /// `krishiv.stream.minEpochsToRetain`.
     pub(crate) retain: u32,
@@ -141,6 +146,8 @@ pub(crate) struct Job {
     pub(crate) sweep_aside: bool,
     /// The full check the start owes ends only after the last epoch. Until then the rows are not read.
     pub(crate) late_check: bool,
+    /// The log has checkpoints whose state manifest is damaged, also if the start does not fall back.
+    pub(crate) damaged: bool,
 }
 
 impl Job {
@@ -152,6 +159,7 @@ impl Job {
             verify: VerifyDepth::Structure,
             sweep_aside: false,
             late_check: false,
+            damaged: false,
         }
     }
 }
@@ -183,7 +191,11 @@ fn operator() -> OperatorDescriptor {
 
 struct Worker {
     open: OpenState,
+    /// The newest epoch that is committed.
     last: Option<EpochId>,
+    /// The newest epoch whose rows are written. Like the real operators it commits nothing at an `EpochOnly` barrier,
+    /// which the epochs that a start repeats have.
+    written: Option<EpochId>,
 }
 
 impl Worker {
@@ -230,6 +242,15 @@ impl Worker {
         }
     }
 
+    /// Writes one epoch that gets no checkpoint.
+    fn epoch_only(&mut self, epoch: EpochId) {
+        let handles = self.open.handles.get_mut(&OPERATOR).unwrap();
+        for (p, handle) in (0..PARTITIONS).zip(handles) {
+            Self::write(&mut **handle, &key_group_range(p, PARTITIONS), epoch);
+        }
+        self.written = Some(epoch);
+    }
+
     /// Writes, commits and releases one epoch.
     async fn epoch(
         &mut self,
@@ -244,6 +265,7 @@ impl Worker {
             snapshots.push(released.commit(&mut **handle, epoch).await?);
         }
         self.last = Some(epoch);
+        self.written = Some(epoch);
         Ok(snapshots)
     }
 }
@@ -262,7 +284,12 @@ struct Io {
 impl CoordinatorIo for Io {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
-            let SourceControl::StartEpoch { context, units, .. } = msg else {
+            let SourceControl::StartEpoch {
+                context,
+                units,
+                kind,
+            } = msg
+            else {
                 return Ok(());
             };
             let epoch = context.epoch;
@@ -277,7 +304,13 @@ impl CoordinatorIo for Io {
             if self.reads {
                 worker.check().await?;
             }
-            let state = worker.epoch(epoch, &self.released).await?;
+            let state = match kind {
+                BarrierKind::Checkpoint => worker.epoch(epoch, &self.released).await?,
+                BarrierKind::EpochOnly => {
+                    worker.epoch_only(epoch);
+                    Vec::new()
+                }
+            };
             let ack = BarrierAck {
                 epoch,
                 generation: self.generation,
@@ -565,7 +598,15 @@ async fn late_check(
 
 /// Starts the query on `store` and runs it as `job` says. A process whose epoch fails does not end at once: it
 /// writes, commits, seals, releases and sweeps what it still can.
-pub(crate) async fn run(
+pub(crate) fn run(
+    inner: Arc<object_store::memory::InMemory>,
+    gate: Arc<Gate>,
+    job: Job,
+) -> LocalBoxFuture<'static, Result<Done, KrishivError>> {
+    Box::pin(process(inner, gate, job))
+}
+
+async fn process(
     inner: Arc<object_store::memory::InMemory>,
     gate: Arc<Gate>,
     job: Job,
@@ -594,8 +635,10 @@ pub(crate) async fn run(
         created_at_ms: 1_765_000_000_000,
     };
     log.open_metadata(metadata).await?;
-    let started = start(&log, &start_config(&state, job.verify), &checks).await?;
-    let open = checks.open(&started).await?;
+    let config = start_config(&state, job.verify);
+    let started = within("the start", Box::pin(start(&log, &config, &checks))).await?;
+    let damaged = job.damaged || started.fall_back.is_some();
+    let open = within("the open", checks.open(&started)).await?;
     let ledger = SinkLedger::open(&log, &started, QUERY, BTreeMap::new(), Some(1)).await?;
     let durable = started.restored.as_ref().map(|m| m.epoch);
     let resume = resume(&log, &root, &started, ledger.committed()).await?;
@@ -610,6 +653,7 @@ pub(crate) async fn run(
         worker: tokio::sync::Mutex::new(Worker {
             open,
             last: durable,
+            written: durable,
         }),
         acks,
         inbox: tokio::sync::Mutex::new(inbox),
@@ -653,18 +697,24 @@ pub(crate) async fn run(
         epochs.log_position(),
     );
     let mut aside = None;
-    for n in 1..=job.epochs {
+    for n in 1..=MAX_EPOCHS {
+        // After a fall-back it first repeats the epochs of the runs before, without a checkpoint.
+        let repeats = started.fall_back.is_some() && io.worker.lock().await.last == durable;
+        if n > job.epochs && !repeats {
+            break;
+        }
         let now = 1_000_000 * i64::from(started.generation) + i64::try_from(n).unwrap();
-        match epochs.run_epoch(now, &[]).await {
+        match within(&format!("epoch {n} of the run"), epochs.run_epoch(now, &[])).await {
             Ok(EpochOutcome::Ran(_)) => {}
             Ok(other) => panic!("the source always has rows: {other:?}"),
             Err(e) => {
                 let mut worker = io.worker.lock().await;
-                let next = EpochId(worker.last.map_or(0, |e| e.0 + 1));
+                let next = EpochId(worker.written.map_or(0, |e| e.0 + 1));
                 if let Ok(snapshots) = worker.epoch(next, &released).await {
                     let _sealed = io.state.seal(next, snapshots).await;
                 }
-                let _swept = ended(&sweeper).await;
+                drop(worker);
+                sweep_after_failure(&sweeper, &epochs.log_position()).await;
                 return Err(e);
             }
         }
@@ -674,7 +724,7 @@ pub(crate) async fn run(
                 aside = Some(sweep);
             }
         } else if n == 2 {
-            swept(&log, ended(&sweeper).await, &started, false).await?;
+            swept(&log, ended(&sweeper).await, &started, damaged, false).await?;
         }
     }
     if let Some(sweep) = aside {
@@ -686,9 +736,11 @@ pub(crate) async fn run(
     let found_damage =
         job.late_check && late_check(&log, &started, &*backend, last.map(|e| e.0)).await?;
     if !job.late_check {
-        io.worker.lock().await.check().await?;
+        let worker = io.worker.lock().await;
+        within("the last read", worker.check()).await?;
+        drop(worker);
         if !job.sweep_aside {
-            swept(&log, ended(&sweeper).await, &started, true).await?;
+            swept(&log, ended(&sweeper).await, &started, damaged, true).await?;
         }
     }
     Ok(Done {
@@ -700,9 +752,26 @@ pub(crate) async fn run(
 /// On the paused clock this passes at once when nothing can go on.
 pub(crate) const HANGS: Duration = Duration::from_secs(1 << 20);
 
+/// Names the step of a process that hangs: each has less time than the whole process.
+async fn within<T>(step: &str, work: impl Future<Output = T>) -> T {
+    (tokio::time::timeout(HANGS / 16, work).await).unwrap_or_else(|_| panic!("{step} hangs"))
+}
+
+/// The sweep of a run that failed. If the run failed while it made a checkpoint, the sweep waits for that one for ever
+/// (`LogPosition::settled`), and whoever runs it drops it with the run.
+async fn sweep_after_failure(sweeper: &Sweeper, position: &LogPosition) {
+    let swept = tokio::time::timeout(Duration::from_secs(3_600), sweeper.sweep()).await;
+    if swept.is_err() {
+        let (begun, held) = (position.begun(), position.held());
+        assert!(
+            held.is_some_and(|h| h.newest < begun),
+            "a sweep hangs with {held:?} and entry {begun} begun"
+        );
+    }
+}
+
 async fn ended(sweeper: &Sweeper) -> SweepOutcome {
-    (tokio::time::timeout(HANGS, sweeper.sweep()).await)
-        .unwrap_or_else(|_| panic!("a sweep hangs: {sweeper:?}"))
+    within(&format!("the sweep of {sweeper:?}"), sweeper.sweep()).await
 }
 
 /// The sweep of a process that nobody replaced ends and removes all it wants to. Before the first checkpoint of its own
@@ -711,6 +780,7 @@ async fn swept(
     log: &CheckpointLog,
     outcome: SweepOutcome,
     started: &Started,
+    damaged: bool,
     last: bool,
 ) -> Result<(), KrishivError> {
     let own = started.generation;
@@ -719,10 +789,21 @@ async fn swept(
             assert_eq!(report.failed, 0, "{:?}", report.first_failure);
             Ok(())
         }
+        // A later process that fell back removed a checkpoint that this one still counts as its own.
+        SweepOutcome::Failed(e)
+            if format!("{e:?}").contains("/m/")
+                && format!("{e:?}").contains("is missing")
+                && log.newest_generation().await? > Some(own) =>
+        {
+            Ok(())
+        }
         // The damaged checkpoint counts until the retention lets it go. Nobody knows which files it names, so nothing goes.
-        SweepOutcome::Failed(e) if started.fall_back.is_some() => {
+        SweepOutcome::Failed(e) if damaged => {
             let text = format!("{e:?}");
-            assert!(text.contains("/m/") && text.contains("damaged"), "{text}");
+            assert!(
+                text.contains("/m/") && text.contains("damaged"),
+                "generation {own}: {text}"
+            );
             Ok(())
         }
         SweepOutcome::Failed(e) => Err(e),

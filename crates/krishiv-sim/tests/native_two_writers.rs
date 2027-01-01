@@ -22,6 +22,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::stream::TryStreamExt;
 use gate::{Gate, Side, Stop};
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_state::{StateBackend, VerifyDepth};
 use krishiv_stream::generation::{EndReason, GenerationEnd, VerifyOutcome};
 use krishiv_stream::log_view::LogView;
@@ -99,6 +100,16 @@ async fn damage(store: &InMemory, checkpoint: &Manifest) {
     store.put(path, half.into()).await.unwrap();
 }
 
+/// Whether `old` and `new` stopped each other: a replaced run learns that it was replaced only at its next log entry, and
+/// may create an epoch record before it (ADR 0085). The newer run then finds the name taken and fails too. A driver
+/// may restart it (`WriterClaim::name_taken`); here `check` is the next start.
+fn stopped_each_other(old: &KrishivError, new: &KrishivError) -> bool {
+    let taken = |e: &KrishivError, dir: &str| {
+        e.error_class() == ErrorClass::ConcurrentStreamLogUpdate && format!("{e:?}").contains(dir)
+    };
+    (taken(old, "log/") && taken(new, "epochs/")) || (taken(old, "epochs/") && taken(new, "log/"))
+}
+
 /// What the two processes left behind: every checkpoint from the newest one's limit on is whole, save those `damaged`,
 /// and a third process with a larger retention starts at the newest and finds the right rows.
 async fn check(store: &Arc<InMemory>, damaged: &BTreeSet<u64>, case: &str) {
@@ -113,6 +124,7 @@ async fn check(store: &Arc<InMemory>, damaged: &BTreeSet<u64>, case: &str) {
     }
     let mut third = Job::new(9, 2, 7);
     third.verify = VerifyDepth::Full;
+    third.damaged = !damaged.is_empty();
     let done = run(Arc::clone(store), Gate::new(None), third).await;
     let done = done.unwrap_or_else(|e| panic!("{case}: the third process failed: {e:?}"));
     assert_eq!(
@@ -145,11 +157,10 @@ async fn duel(base: &InMemory, takeover: Takeover, old_at: Stop, new_at: Option<
     let case = format!("old {old_at:?}, new {new_at:?}, {takeover:?}");
     let store = Arc::new(base.fork());
     let old_gate = Gate::new(Some(old_at));
-    let mut old = Box::pin(run(
-        Arc::clone(&store),
-        Arc::clone(&old_gate),
-        Job::new(2, 4, 3),
-    ));
+    let mut job = Job::new(2, 4, 3);
+    // It may start only once it wakes.
+    job.damaged = takeover.damaged > 0;
+    let mut old = Box::pin(run(Arc::clone(&store), Arc::clone(&old_gate), job));
     if let Some(ended) = old_gate.run(old.as_mut()).await {
         ended.unwrap_or_else(|e| panic!("{case}: the old process failed alone: {e:?}"));
         return Outcome {
@@ -198,10 +209,12 @@ async fn duel(base: &InMemory, takeover: Takeover, old_at: Stop, new_at: Option<
     } else {
         new_gate.wake();
         let new = new.await;
-        assert!(
-            old.is_ok() || new.is_ok(),
-            "{case}: both failed, {old:?} and {new:?}"
-        );
+        if let (Err(old), Err(new)) = (&old, &new) {
+            assert!(
+                stopped_each_other(old, new),
+                "{case}: both failed, {old:?} and {new:?}"
+            );
+        }
         new.is_ok_and(|new| new.fell_back)
     };
     check(&store, &damaged, &case).await;
@@ -399,7 +412,8 @@ fn a_late_full_check_finds_damage_while_an_old_process_wakes() {
                 };
                 log.create_end(last, &end).await.unwrap();
                 let damaged = damage_data(&store).await;
-                let mut job = Job::new(3, 4, 1);
+                // With a retention of 1 the check holds only the checkpoint it reads, and there is none to fall back to.
+                let mut job = Job::new(3, 4, 2);
                 job.late_check = true;
                 let new = run(Arc::clone(&store), Gate::new(None), job).await;
                 let new = new.unwrap_or_else(|e| panic!("{case}: {e:?}"));
