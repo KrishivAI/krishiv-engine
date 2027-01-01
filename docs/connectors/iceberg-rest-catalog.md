@@ -53,7 +53,7 @@ several people use, declare the catalog as in [Let the catalog decide who may re
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
 
-### Exchange tokens with Keycloak
+## Exchange tokens with Keycloak
 
 Keycloak exchanges a token only for a client that logs in on the same request, and takes no actor token:
 
