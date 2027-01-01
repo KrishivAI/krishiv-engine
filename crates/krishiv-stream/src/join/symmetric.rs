@@ -37,8 +37,7 @@ use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, WatermarkView};
 
 use super::bounds::{JoinSide, JoinStateBounds, SideBound, key_first_expiry, state_watermark};
 use super::layout::{
-    Buckets, JoinMeta, KeyFirstMeta, MatchedRows, NULL_TIME, RowKey, expired_buckets, marker_key,
-    probe_scan,
+    Buckets, JoinMeta, KeyFirstMeta, MatchedRows, NULL_TIME, RowKey, marker_key, probe_scan,
 };
 use super::overlay::{Overlay, Span};
 use crate::context::StreamTaskContext;

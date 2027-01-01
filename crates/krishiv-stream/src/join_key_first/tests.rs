@@ -49,6 +49,10 @@ impl Task {
         self.side.delete(self.handle.as_mut(), group, key, row)
     }
 
+    fn next_seq(&self, group: KeyGroup, key: &[u8]) -> Result<u64> {
+        self.side.next_seq(group, key)
+    }
+
     fn unload_headers(&mut self) {
         self.side.unload_headers(self.handle.as_mut());
     }

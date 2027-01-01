@@ -61,7 +61,7 @@ impl QueryCatalog {
             _ => return Some("this kind of source".to_owned()),
         };
         let followed = !crate::system::is_system_table(name)
-            && !self.is_declared_scan(name, scan.version)
+            && !self.is_declared_scan(scan)
             && match self.loaded_for(name).as_deref() {
                 Some(TempTable::Memory { .. }) => true,
                 Some(TempTable::Files { source, .. }) => is_plain_files(source),
