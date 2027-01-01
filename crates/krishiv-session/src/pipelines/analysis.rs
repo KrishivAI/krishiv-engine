@@ -675,10 +675,6 @@ pub(super) fn cdc_flows(member: &MemberSpec) -> impl Iterator<Item = &AutoCdcSpe
     })
 }
 
-fn is_cdc(member: &MemberSpec) -> bool {
-    cdc_flows(member).next().is_some()
-}
-
 /// The schema of `member`: the declared one, which every flow must fit, else the columns of its
 /// flows together.
 fn member_schema(
