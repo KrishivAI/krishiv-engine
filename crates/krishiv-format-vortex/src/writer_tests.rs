@@ -194,6 +194,20 @@ fn struct_validity_is_counted_until_the_file_ends() {
     assert!(e.buffered_bytes() >= validity, "{}", e.buffered_bytes());
 }
 
+/// A nullable struct without a null is kept all the same, an array a batch.
+#[test]
+fn struct_validity_is_counted_without_nulls() {
+    let child: ArrayRef = Arc::new(Int8Array::from(vec![1]));
+    let field = Arc::new(Field::new("i", DataType::Int8, true));
+    let s = StructArray::new(vec![field].into(), vec![child], None);
+    let row = nullable(&[("s", Arc::new(s))]);
+    let mut e = VortexEncoder::new(&row.schema(), false).unwrap();
+    for _ in 0..1000 {
+        e.write(&row).unwrap();
+    }
+    assert!(e.buffered_bytes() >= 1000 * 256, "{}", e.buffered_bytes());
+}
+
 /// Rows too few to leave the first layout are counted all the same.
 #[test]
 fn rows_still_being_gathered_count_as_held() {
@@ -272,8 +286,10 @@ fn boolean_columns_do_not_hold_the_file_in_memory() {
     let file = encode(&batches[0].schema(), &batches).unwrap();
     let size = file.bytes.len();
     assert!(size > 20 << 20, "{size}");
+    // The validity of `nested`: 256 bytes for each block of rows written.
+    let validity = BATCHES * ROWS.div_ceil(8192) * 256;
     // What the buffers of three columns hold; at the default, 8 MB more.
-    let held = file.peak - allowance(3, &batches);
+    let held = file.peak - allowance(3, &batches) - validity;
     assert!(held < 12 << 20, "held {held} of {size}");
 }
 

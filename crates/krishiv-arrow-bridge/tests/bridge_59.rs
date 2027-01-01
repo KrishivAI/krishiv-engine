@@ -553,7 +553,7 @@ fn an_owned_batch_holds_only_its_rows() {
 
     let big = vec![7_u8; 1 << 20];
     let bytes = BinaryArray::from(vec![big.as_slice(), b"x"]);
-    let long = "a string too long for a view".repeat(1000);
+    let long = "a string too long for a view".repeat(10_000);
     let text = StringViewArray::from(vec![long.as_str(), "another string past twelve"]);
     let field = Arc::new(arrow_schema::Field::new(
         "t",
@@ -573,4 +573,38 @@ fn an_owned_batch_holds_only_its_rows() {
         // A new block for long views is a few KiB; the source had 1 MiB.
         assert!(held < 64 << 10, "{held}");
     }
+}
+
+/// Views that share a value share its copy.
+#[test]
+fn shared_views_are_copied_once() {
+    use arrow_array::{RecordBatch, StringViewArray};
+    use arrow_array_59::Array as _;
+
+    let long = "x".repeat(1 << 16);
+    let one = StringViewArray::from(vec![long.as_str()]);
+    let views = vec![one.views()[0]; 1000];
+    let buffers = one.data_buffers().to_vec();
+    let shared = StringViewArray::new(views.into(), buffers, None);
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(shared) as _)]).unwrap();
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    assert!(owned.column(0).get_array_memory_size() < 2 << 16);
+    assert_eq!(owned.num_rows(), 1000);
+}
+
+/// A dictionary's values are copied, not shared with the source.
+#[test]
+fn a_dictionary_owns_its_values() {
+    use arrow_array::types::Int32Type;
+    use arrow_array::{DictionaryArray, RecordBatch, StringArray};
+    use arrow_array_59::Array as _;
+
+    let values = StringArray::from(vec!["a", "b"]);
+    let source = values.values().as_ptr();
+    let keys = arrow_array::Int32Array::from(vec![1, 0]);
+    let column = DictionaryArray::<Int32Type>::new(keys, Arc::new(values));
+    let batch = RecordBatch::try_from_iter([("d", Arc::new(column) as _)]).unwrap();
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    let data = owned.column(0).to_data();
+    assert_ne!(data.child_data()[0].buffers()[1].as_ptr(), source);
 }

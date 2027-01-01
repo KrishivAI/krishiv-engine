@@ -145,8 +145,15 @@ impl LayoutStrategy for CountedLeaf {
     }
 }
 
-/// The rows two repartition layouts hold before a row block (8192 rows) leaves.
-const HELD_ROWS: u64 = 2 * 8192;
+/// Rows of a row block. A batch goes to Vortex in slices of at most this many,
+/// each with buffers of its own: what Vortex keeps of a batch keeps all of it.
+const BLOCK_ROWS: usize = 8192;
+
+/// The rows two repartition layouts hold before a row block leaves.
+const HELD_ROWS: u64 = 2 * BLOCK_ROWS as u64;
+
+/// What a batch's constant validity array of one struct column takes.
+const VALIDITY_ARRAY_BYTES: u64 = 256;
 
 /// The newest batches, enough of them to cover [`HELD_ROWS`], and the bytes of
 /// all input. An average over the file would not bound what is held: wide
@@ -185,16 +192,23 @@ impl Recent {
 }
 
 /// The bytes of the validity of the structs in `array`, which Vortex collects
-/// until the file ends.
-fn struct_validity(array: &StoredArray) -> u64 {
+/// until the file ends: for a `nullable` struct an array per batch, also when
+/// the batch has no null.
+fn struct_validity(array: &StoredArray, nullable: bool) -> u64 {
     let Some(columns) = array.as_any().downcast_ref::<StoredStruct>() else {
         return 0;
     };
-    let own = array.nulls().map_or(0, |_| array.len().div_ceil(8) as u64);
+    let bitmap = array.nulls().map_or(0, |_| array.len().div_ceil(8) as u64);
+    let own = if nullable {
+        VALIDITY_ARRAY_BYTES.saturating_add(bitmap)
+    } else {
+        0
+    };
     columns
         .columns()
         .iter()
-        .map(struct_validity)
+        .zip(columns.fields())
+        .map(|(column, field)| struct_validity(column, field.is_nullable()))
         .fold(own, u64::saturating_add)
 }
 
@@ -321,8 +335,9 @@ impl VortexEncoder {
             .map(krishiv_arrow_bridge::arrow59::Array::get_array_memory_size);
         self.recent
             .push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
-        for column in batch.columns() {
-            self.validity = self.validity.saturating_add(struct_validity(column));
+        for (column, field) in batch.columns().iter().zip(self.schema.fields()) {
+            let validity = struct_validity(column, field.is_nullable());
+            self.validity = self.validity.saturating_add(validity);
         }
         let (session, schema) = (&self.session, &self.schema);
         let chunk = caught(|| session.arrow().from_arrow_record_batch(batch, schema))
@@ -381,11 +396,12 @@ impl VortexEncoder {
 impl Encoder for VortexEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
         self.alive()?;
-        if batch.num_rows() == 0 {
-            return Ok(());
+        let rows = batch.num_rows();
+        for start in (0..rows).step_by(BLOCK_ROWS) {
+            let pushed = self.push(&batch.slice(start, BLOCK_ROWS.min(rows - start)));
+            self.or_dead(pushed)?;
         }
-        let pushed = self.push(batch);
-        self.or_dead(pushed)
+        Ok(())
     }
 
     fn take_bytes(&mut self) -> Option<Bytes> {

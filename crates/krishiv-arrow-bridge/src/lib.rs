@@ -335,34 +335,106 @@ fn own(data: &arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> {
     let mut copy = arrow_data_59::transform::MutableArrayData::new(vec![data], false, data.len());
     copy.try_extend(0, 0, data.len())
         .map_err(|e| arrow_error("60 to 59", "copy a column", e))?;
-    own_views(copy.freeze())
+    own_shared(copy.freeze())
 }
 
-/// `data` with the bytes of its string and binary views copied too: the copy
-/// above shares them.
+/// `data` with what the copy above shares copied too: the bytes of its string
+/// and binary views, and the values of its dictionaries.
 #[cfg(feature = "arrow-59")]
-fn own_views(data: arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> {
-    use arrow_array_59::{Array as _, BinaryViewArray, StringViewArray};
+fn own_shared(data: arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> {
+    use arrow_array_59::types::{BinaryViewType, StringViewType};
     use arrow_schema_59::DataType as T;
-    match data.data_type() {
-        T::Utf8View => {
-            let views = StringViewArray::from(data);
-            Ok(views.iter().collect::<StringViewArray>().to_data())
-        }
-        T::BinaryView => {
-            let views = BinaryViewArray::from(data);
-            Ok(views.iter().collect::<BinaryViewArray>().to_data())
-        }
-        _ if data.child_data().is_empty() => Ok(data),
-        _ => {
-            let children = data.child_data().iter().cloned().map(own_views);
-            let children = children.collect::<Result<Vec<_>>>()?;
-            data.into_builder()
-                .child_data(children)
-                .build()
-                .map_err(|e| arrow_error("60 to 59", "rebuild a column", e))
+    let copy_child: fn(arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData> =
+        match data.data_type() {
+            T::Utf8View => return own_views::<StringViewType>(data),
+            T::BinaryView => return own_views::<BinaryViewType>(data),
+            T::Dictionary(..) => |values| own(&values),
+            _ => own_shared,
+        };
+    if data.child_data().is_empty() {
+        return Ok(data);
+    }
+    let children = data.child_data().iter().cloned().map(copy_child);
+    let children = children.collect::<Result<Vec<_>>>()?;
+    data.into_builder()
+        .child_data(children)
+        .build()
+        .map_err(|e| arrow_error("60 to 59", "rebuild a column", e))
+}
+
+/// The views of `data` over buffers of their own. Each source buffer gives one
+/// buffer of the ranges some view reads, each range once: views that share a
+/// value still share its bytes.
+#[cfg(feature = "arrow-59")]
+fn own_views<T: arrow_array_59::types::ByteViewType>(
+    data: arrow_data_59::ArrayData,
+) -> Result<arrow_data_59::ArrayData> {
+    use arrow_array_59::{Array as _, GenericByteViewArray};
+    use arrow_data_59::{ByteView, MAX_INLINE_VIEW_LEN};
+    let array = GenericByteViewArray::<T>::from(data);
+    let sources = array.data_buffers();
+    let internal = || arrow_error("60 to 59", "copy views", "a view outside its buffer");
+    // The valid view of row `i` that reads a buffer.
+    let long = |i: usize, view: u128| {
+        let view = array.is_valid(i).then(|| ByteView::from(view))?;
+        (view.length > MAX_INLINE_VIEW_LEN).then_some(view)
+    };
+    let mut ranges = vec![Vec::new(); sources.len()];
+    for (i, &view) in array.views().iter().enumerate() {
+        if let Some(view) = long(i, view) {
+            let list = ranges
+                .get_mut(view.buffer_index as usize)
+                .ok_or_else(internal)?;
+            let end = view.offset.checked_add(view.length).ok_or_else(internal)?;
+            list.push((view.offset, end));
         }
     }
+    // Empty, of the type of the source's buffers (arrow-data exports none).
+    let mut buffers = sources.to_vec();
+    buffers.clear();
+    // By source buffer: the new buffer, and (old start, old end, new start) of each range.
+    let mut moved = Vec::with_capacity(sources.len());
+    for (source, mut list) in sources.iter().zip(ranges) {
+        list.sort_unstable();
+        let mut kept: Vec<(u32, u32, u32)> = Vec::new();
+        for (start, end) in list {
+            match kept.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => kept.push((start, end, 0)),
+            }
+        }
+        let mut bytes = Vec::new();
+        for (start, end, new) in &mut kept {
+            *new = u32::try_from(bytes.len()).map_err(|_| internal())?;
+            let range = *start as usize..*end as usize;
+            bytes.extend_from_slice(source.get(range).ok_or_else(internal)?);
+        }
+        let buffer = u32::try_from(buffers.len()).map_err(|_| internal())?;
+        if !kept.is_empty() {
+            bytes.shrink_to_fit();
+            buffers.push(bytes.into());
+        }
+        moved.push((buffer, kept));
+    }
+    let mut views = Vec::with_capacity(array.len());
+    for (i, &view) in array.views().iter().enumerate() {
+        views.push(match long(i, view) {
+            Some(mut view) => {
+                let (buffer, kept) = moved.get(view.buffer_index as usize).ok_or_else(internal)?;
+                let after = kept.partition_point(|range| range.0 <= view.offset);
+                let range = after.checked_sub(1).and_then(|at| kept.get(at));
+                let (start, _, new) = range.ok_or_else(internal)?;
+                view.buffer_index = *buffer;
+                view.offset = new + (view.offset - start);
+                view.as_u128()
+            }
+            None if array.is_valid(i) => view,
+            None => 0,
+        });
+    }
+    GenericByteViewArray::<T>::try_new(views.into(), buffers, array.nulls().cloned())
+        .map(|copy| copy.to_data())
+        .map_err(|e| arrow_error("60 to 59", "copy views", e))
 }
 
 #[cfg(test)]
