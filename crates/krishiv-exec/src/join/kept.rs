@@ -43,8 +43,9 @@ impl HashJoin {
     /// Runs `input` into this join's build, as the query `query`, whose pool holds the table's memory.
     ///
     /// # Errors
-    /// The input's error; `UNABLE_TO_ACQUIRE_MEMORY` when the table does not fit; `INTERNAL_ERROR` for a join that
-    /// can spill, publishes runtime filters or returns rows of its build side by their matches.
+    /// The input's error; `UNABLE_TO_ACQUIRE_MEMORY` or `KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY` when the table does not
+    /// fit (the refused task's error, or that of another task of the query the refusal aborted); `INTERNAL_ERROR` for a
+    /// join that can spill, publishes runtime filters or returns rows of its build side by their matches.
     pub async fn keep_build(
         &self,
         input: Arc<dyn ExecNode>,

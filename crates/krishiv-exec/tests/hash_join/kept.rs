@@ -113,9 +113,12 @@ async fn a_build_that_does_not_fit_fails_and_gives_its_memory_back() {
     let root = root_with_floor(2 * MIB, 0);
     let case = case(JoinType::Inner, 1, false, false);
     let error = keep(&case, &build, &root).await.unwrap_err();
-    assert_eq!(
-        error.error_class(),
-        ErrorClass::KrishivQueryAbortedOutOfMemory,
+    // The refused task reports the refusal, which aborts the query; the other one, if it ends first, the abort.
+    assert!(
+        matches!(
+            error.error_class(),
+            ErrorClass::UnableToAcquireMemory | ErrorClass::KrishivQueryAbortedOutOfMemory
+        ),
         "{error}"
     );
     assert_released(&root);
