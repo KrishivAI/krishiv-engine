@@ -54,7 +54,7 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); `kafka` with the `kafka` feature, once [registered](../connectors/kafka.md) | every other source, and tables; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
 | Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
-| Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch`; `to_table` into [an Iceberg table](#write-an-iceberg-table); with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partition_by` |
+| Sink | `memory`, `console`, `noop`, `foreach`, `foreach_batch`; `to_table` into [an Iceberg table](#write-an-iceberg-table); with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md); with the feature `kafka` also `kafka`, once [registered](../connectors/kafka.md) | files, every other table, and any sink with `partition_by` |
 | Trigger | processing time, once, available now | continuous |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 

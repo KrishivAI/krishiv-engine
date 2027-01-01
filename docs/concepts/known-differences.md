@@ -1802,7 +1802,7 @@ Each line names what does not work and what to use instead.
   topic once that has grown past the stored offset. With the source option `failOnDataLoss` set to `false` Krishiv
   warns and continues. When the broker gives no topic ids, Krishiv compares offsets only too, and does not notice a
   recreated topic that has already grown past the stored offset.
-- **Kafka** is a streaming source only: `spark.read.format("kafka")` and `writeStream.format("kafka")` fail. Two
+- **Kafka** is a streaming source and sink only: `spark.read.format("kafka")` and `df.write.format("kafka")` fail. Two
   options of Spark's source do less: with `minPartitions` and `maxRecordsPerPartition` the ranges of one partition are
   still read by one task. Client settings given as secret references are refused, and a `krishiv server` refuses
   the client options that name files on its disk and the `AWS_MSK_IAM` sign-in, which would use the server's own AWS
