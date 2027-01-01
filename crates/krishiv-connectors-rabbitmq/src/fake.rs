@@ -73,7 +73,7 @@ struct Log {
     next: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct State {
     pub(crate) queues: BTreeMap<String, VecDeque<Message>>,
     /// The queue behind each named exchange.
@@ -89,11 +89,20 @@ pub(crate) struct State {
     faults: VecDeque<(Kind, Fault)>,
     /// Goes up when every connection has to end.
     cuts: u64,
-    /// Once the next request of this kind is answered, the stream is another one with these messages.
-    swap: Option<(Kind, String, i64, Vec<Bytes>)>,
+    /// What happens once requests are answered, in this order: each waits for one request of its kind.
+    after: VecDeque<(Kind, Then)>,
 }
 
+type Then = Box<dyn FnOnce(&mut State) + Send>;
+
 impl State {
+    /// Drops the first chunks of `stream`.
+    pub(crate) fn trim(&mut self, stream: &str, chunks: usize) {
+        if let Some(log) = self.streams.get_mut(stream) {
+            log.chunks.drain(..chunks);
+        }
+    }
+
     fn fault_at(&mut self, kind: Kind) -> Option<Fault> {
         let at = self.faults.iter().position(|(of, _)| *of == kind)?;
         self.faults.remove(at).map(|(_, fault)| fault)
@@ -275,9 +284,18 @@ impl Fake {
         append(&mut self.state(), stream, time, messages);
     }
 
+    /// Runs `then` once the next request of this kind is answered, after everything that was set up before.
+    pub(crate) fn after(&self, kind: Kind, then: impl FnOnce(&mut State) + Send + 'static) {
+        self.state().after.push_back((kind, Box::new(then)));
+    }
+
     /// Once the next request of this kind is answered, the stream is another one with these messages.
     pub(crate) fn swap_after(&self, kind: Kind, stream: &str, time: i64, messages: Vec<Bytes>) {
-        self.state().swap = Some((kind, stream.to_owned(), time, messages));
+        let stream = stream.to_owned();
+        self.after(kind, move |state| {
+            state.streams.remove(&stream);
+            append(state, &stream, time, &messages);
+        });
     }
 
     /// Adds a tracking chunk, which uses up an offset.
@@ -296,9 +314,7 @@ impl Fake {
 
     /// Drops the first chunks, as retention does.
     pub(crate) fn trim(&self, stream: &str, chunks: usize) {
-        if let Some(log) = self.state().streams.get_mut(stream) {
-            log.chunks.drain(..chunks);
-        }
+        self.state().trim(stream, chunks);
     }
 }
 
@@ -752,11 +768,13 @@ impl StreamSession {
         let login = matches!(request, Request::SaslAuthenticate { .. });
         let close = matches!(request, Request::Close { .. });
         let (code, answer) = self.answer(request);
-        let swap = lock(&self.state).swap.take_if(|(of, ..)| Some(*of) == kind);
-        if let Some((_, stream, time, messages)) = swap {
-            lock(&self.state).streams.remove(&stream);
-            append(&mut lock(&self.state), &stream, time, &messages);
+        let mut state = lock(&self.state);
+        if state.after.front().is_some_and(|(of, _)| Some(*of) == kind)
+            && let Some((_, then)) = state.after.pop_front()
+        {
+            then(&mut state);
         }
+        drop(state);
         self.out
             .push(stream::Frame::Answer(number, key, code, answer));
         if login && code == response::OK {

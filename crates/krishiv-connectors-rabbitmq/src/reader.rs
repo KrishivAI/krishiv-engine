@@ -112,7 +112,7 @@ impl StreamReader {
                 && connections != self.checked
             {
                 self.shared
-                    .check(&self.stream, self.position, Some(seen))
+                    .check(&self.stream, self.position, Some(seen), true)
                     .await?;
                 self.checked = connections;
             }

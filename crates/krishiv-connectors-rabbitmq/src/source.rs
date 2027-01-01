@@ -178,15 +178,17 @@ impl Shared {
     /// the query had seen.
     async fn end(&self, split: &str, from: Position, restored: Option<Seen>) -> Result<u64> {
         let seen = lock(&self.seen).get(split).copied().or(restored);
-        self.check(split, from, seen).await
+        self.check(split, from, seen, false).await
     }
 
     /// The end of the stream `split`, which has to be the one that the query read up to `from` and saw `seen` of.
+    /// With `received` a read has messages from `from` on that only this call can vouch for.
     pub(crate) async fn check(
         &self,
         split: &str,
         from: Position,
         seen: Option<Seen>,
+        received: bool,
     ) -> Result<u64> {
         let (_, mut end, mut time) = self.bounds(split).await?;
         let replica = !self.options.advertised;
@@ -210,12 +212,15 @@ impl Shared {
                 (_, end, time) = self.bounds(split).await?;
             }
         }
+        let mut removed = false;
         let replaced = match seen {
             Some((seen, time)) if end >= seen => {
                 let mut attempt = 0;
                 loop {
-                    if let Some(other) = self.replaced(split, seen, time).await? {
-                        break other;
+                    if let Some(found) = self.recorded(split, seen, time).await? {
+                        // A stream created again that has dropped the message already looks like this, too.
+                        removed = matches!(found, Recorded::Removed) && received && from.0 < seen;
+                        break matches!(found, Recorded::Other);
                     }
                     // The broker asked does not have the message: a replica behind the one that gave the end.
                     let since = *lock(&self.behind)
@@ -235,6 +240,10 @@ impl Shared {
             // So this is a new stream with the old name.
             let available = format!("the stream was created again and ends at {end}");
             self.data_loss(split, &from.0.to_string(), &available)?;
+        } else if removed {
+            let available =
+                "the stream no longer has the message that tells whether it is the same one";
+            self.data_loss(split, &from.0.to_string(), available)?;
         }
         // The stream has caught up, or the loss is accepted: a later lag gets its own time. Kept until here, because
         // an earlier call may have been given up while it waited.
@@ -246,11 +255,11 @@ impl Shared {
         Ok(end)
     }
 
-    /// Whether the chunk that ended at `end`, written at `time`, is another one now; `None` when the broker asked does
-    /// not have it.
-    async fn replaced(&self, split: &str, end: u64, time: i64) -> Result<Option<bool>> {
+    /// What became of the chunk that ended at `end`, written at `time`; `None` when the broker asked does not have it
+    /// yet.
+    async fn recorded(&self, split: &str, end: u64, time: i64) -> Result<Option<Recorded>> {
         let Some(last) = end.checked_sub(1) else {
-            return Ok(Some(false));
+            return Ok(Some(Recorded::Same));
         };
         let (chunk, stats) = peek(
             &self.broker,
@@ -260,13 +269,23 @@ impl Shared {
         )
         .await
         .map_err(|e| client_error("look at a message of a stream", &e))?;
-        // A chunk that begins after `last`, or a stream that begins after it with no message left, says nothing: the
-        // broker may have removed the old one.
+        // A chunk that begins after `last`, or a stream that begins after it with no message left: the broker has
+        // removed the chunk.
         Ok(match chunk {
-            Some(c) => Some(c.first <= last && (c.next != end || c.time != time)),
-            None => (stats.first > last).then_some(false),
+            Some(c) if c.first > last => Some(Recorded::Removed),
+            Some(c) if c.next == end && c.time == time => Some(Recorded::Same),
+            Some(_) => Some(Recorded::Other),
+            None => (stats.first > last).then_some(Recorded::Removed),
         })
     }
+}
+
+/// The chunk that a query has seen, as the stream has it now.
+enum Recorded {
+    Same,
+    Other,
+    /// Retention has dropped it, so it says nothing about the stream.
+    Removed,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -371,9 +390,10 @@ impl RabbitmqStreamSource {
                 .shared
                 .resolve("startingOffsets", split.as_str(), start)
                 .await?;
-            // A stream that was empty at the first question and has the position now is asked again: without a message
-            // the checkpoint would not tell which stream the position is from.
-            if position.0 == 0 || time.is_some() {
+            // A stream that had no message at the first question and has the position only now is asked again: without a
+            // message the checkpoint would not tell which stream the position is from. A stream that only has chunks of
+            // the broker left keeps its positions, and is not waited on.
+            if position.0 <= end || time.is_some() {
                 break (position, end, time);
             }
         };

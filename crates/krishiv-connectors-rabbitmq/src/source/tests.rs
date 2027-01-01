@@ -688,9 +688,55 @@ async fn a_stream_created_again_as_the_replay_subscribes_is_lost_data() {
         .unwrap();
     let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
     let mut reader = restarted.reader(unit).await.unwrap();
+    // After the third subscription: a look before the read has its two answered by then, and the read is the third.
+    fake.after(Kind::Subscribe, |_| {});
+    fake.after(Kind::Subscribe, |_| {});
     fake.swap_after(Kind::Subscribe, "orders", 9, vec![record("c"), record("d")]);
     let error = reader.next().await.unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+}
+
+#[tokio::test]
+async fn a_replay_that_cannot_tell_which_stream_it_read_is_lost_data() {
+    let fake = orders().await;
+    add(&fake, "orders", 1, &["a", "b"]);
+    let first = source(&fake, &[ORDERS]);
+    let end = cut(&first, &at(0)).await;
+    let restarted = source(&fake, &[ORDERS]);
+    let split = SplitId::new("orders");
+    let units = restarted
+        .read_units(
+            split.clone(),
+            at(0)[&split].clone(),
+            Some(end[&split].clone()),
+        )
+        .await
+        .unwrap();
+    let [unit] = <[ReadUnit; 1]>::try_from(units).unwrap();
+    let mut reader = restarted.reader(unit).await.unwrap();
+    // The read gets the messages of another stream, which has dropped them when the read looks.
+    fake.delete("orders");
+    add(&fake, "orders", 9, &["c", "d"]);
+    add(&fake, "orders", 9, &["e"]);
+    fake.after(Kind::Subscribe, |_| {});
+    fake.after(Kind::Subscribe, |state| state.trim("orders", 1));
+    let error = reader.next().await.unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+}
+
+#[tokio::test]
+async fn a_start_of_a_stream_with_only_chunks_of_the_broker_does_not_wait() {
+    let fake = orders().await;
+    fake.track("orders", 1);
+    fake.track("orders", 2);
+    fake.trim("orders", 1);
+    let latest = source(&fake, &[ORDERS]);
+    let start = tokio::time::timeout(std::time::Duration::from_secs(10), starts(&latest))
+        .await
+        .expect("the start is found")
+        .unwrap();
+    let (position, seen) = Position::decode_seen(&start[&SplitId::new("orders")]).unwrap();
+    assert_eq!((position, seen), (Position(1), None));
 }
 
 #[tokio::test]
