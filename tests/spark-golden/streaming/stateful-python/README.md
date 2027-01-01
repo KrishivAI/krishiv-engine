@@ -78,6 +78,15 @@ with pandas 2 it is None.
 25. **Late is event time `<=` the previous batch's watermark**: the first batch that has a new watermark still takes rows below
     it. A row without an event time is never late.
 
+## Time to live (`tws-ttl`)
+
+26. **A value lives for its variable's duration after the last write**; a read does not extend it. Each list element and map
+    entry has its own life, and an expired one is left out of a list or map that still has others.
+27. **A map entry that is removed and put back goes at the expiry of the removed one**, before its own duration is over;
+    one written over without `removeKey` does not. The cause is in the source: `MapStateImplWithTTL.removeKey` leaves the
+    entry of the expiry index, and the sweep at the end of a batch deletes what the index names without reading the value.
+    Krishiv does the same.
+
 ## What the cases do not show
 
 - Late rows with a processing-time mode or timeout: the rule for them (rule 23) is read from the source, not run.
