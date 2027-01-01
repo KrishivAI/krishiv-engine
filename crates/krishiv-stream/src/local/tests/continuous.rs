@@ -40,15 +40,6 @@ fn memory_sink(tables: &MemoryTables) -> Arc<dyn StreamSink> {
     Arc::new(MemorySink::open(tables, "t", sink_id(), OutputMode::Append, None).unwrap())
 }
 
-/// Waits until `done`; fails the test after a time no run needs.
-async fn until(what: &str, done: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !done() {
-        assert!(std::time::Instant::now() < deadline, "never: {what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 #[tokio::test]
 async fn rows_reach_the_sink_while_the_tasks_keep_reading() {
     let setup = Setup::new();

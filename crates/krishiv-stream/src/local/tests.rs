@@ -218,6 +218,15 @@ pub(crate) fn runtime() -> (Arc<QueryContext>, Arc<dyn Executor>) {
     (query, executor)
 }
 
+/// Waits until `done`; fails the test after a time no run needs.
+pub(crate) async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 pub(crate) fn sink_id() -> SinkId {
     SinkId::default_single()
 }

@@ -2,6 +2,7 @@
 //! Whole runs of a stateless query over an object-store checkpoint: a first run, a restart, a
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
+mod continuous;
 mod stateful;
 mod watermark;
 

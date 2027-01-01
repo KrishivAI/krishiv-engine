@@ -207,25 +207,31 @@ impl Process {
         run.parallelism = tasks;
         run.key_group_ranges = tasks;
         run.start.state_backends = self.state.names();
-        let schema = rows(&[]).schema();
-        let out = Arc::clone(&schema);
-        run.lowered = run.lowered.then(
-            StatefulStage {
-                name: "RunningSum",
-                descriptor: descriptor(),
-                build: Arc::new(move |state| {
-                    Ok(Arc::new(RunningSum {
-                        state,
-                        schema: Arc::clone(&out),
-                    }) as Arc<dyn StreamStateOp>)
-                }),
-            },
-            schema,
-        );
+        let run = with_sum(run);
         run_query(run, &self.checks(), &Env::default(), |_| {})
             .await
             .map(|_| ())
     }
+}
+
+/// `run` with the running sum above its projection.
+pub(super) fn with_sum(mut run: QueryRun) -> QueryRun {
+    let schema = rows(&[]).schema();
+    let out = Arc::clone(&schema);
+    run.lowered = run.lowered.then(
+        StatefulStage {
+            name: "RunningSum",
+            descriptor: descriptor(),
+            build: Arc::new(move |state| {
+                Ok(Arc::new(RunningSum {
+                    state,
+                    schema: Arc::clone(&out),
+                }) as Arc<dyn StreamStateOp>)
+            }),
+        },
+        schema,
+    );
+    run
 }
 
 async fn newest_manifest(query: &Query) -> Manifest {
