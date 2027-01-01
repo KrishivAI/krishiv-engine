@@ -10,8 +10,12 @@ use super::*;
 use crate::json::push_json_string;
 use crate::rescued::{RescuedData, RescuedObject};
 
-/// The columns with nothing to rescue, by name.
+/// What a reader checks for rescued data, and the columns with nothing to
+/// rescue, by name.
 pub(crate) struct Unrescued {
+    /// The columns the reader gives, each with all of its members, then the
+    /// ones that are only checked.
+    pub(crate) checked: Fields,
     /// Never unknown and never read from the record: the partition columns,
     /// the corrupt-record column and columns of a type the reader lacks.
     pub(crate) known: Vec<String>,
@@ -27,6 +31,57 @@ pub(super) struct Rescue {
     unrescued: Unrescued,
     /// Where the rescued data goes, when it is read.
     slot: Option<usize>,
+    /// Per column the reader gives, what it keeps of the checked value.
+    cuts: Vec<Cut>,
+}
+
+/// What is kept of a checked value. No array is built of the rest, so its
+/// type, its nullability and its values cannot fail the read.
+enum Cut {
+    All,
+    /// The members at these positions, in this order.
+    Members(Vec<(usize, Cut)>),
+    Items(Box<Cut>),
+}
+
+impl Cut {
+    fn new(checked: &DataType, read: &DataType) -> Self {
+        if checked == read {
+            return Self::All;
+        }
+        match (checked, read) {
+            (DataType::Struct(from), DataType::Struct(to)) => Self::Members(
+                (to.iter())
+                    .filter_map(|f| {
+                        let (i, whole) = from.find(f.name())?;
+                        Some((i, Self::new(whole.data_type(), f.data_type())))
+                    })
+                    .collect(),
+            ),
+            (
+                DataType::List(from) | DataType::LargeList(from),
+                DataType::List(to) | DataType::LargeList(to),
+            ) => Self::Items(Box::new(Self::new(from.data_type(), to.data_type()))),
+            _ => Self::All,
+        }
+    }
+
+    fn apply(&self, value: V) -> V {
+        match (self, value) {
+            (Self::Members(members), V::Struct(mut values)) => V::Struct(
+                (members.iter())
+                    .map(|(i, cut)| {
+                        (values.get_mut(*i))
+                            .map_or(V::Null, |v| cut.apply(std::mem::replace(v, V::Null)))
+                    })
+                    .collect(),
+            ),
+            (Self::Items(cut), V::List(items)) => {
+                V::List(items.into_iter().map(|v| cut.apply(v)).collect())
+            }
+            (_, value) => value,
+        }
+    }
 }
 
 /// Where a name of the record belongs.
@@ -115,11 +170,15 @@ impl Rescue {
         fields: &Fields,
     ) -> Self {
         let slot = fields.iter().position(|f| f.name() == settings.column());
+        let cuts = (fields.iter().zip(&unrescued.checked))
+            .map(|(read, checked)| Cut::new(checked.data_type(), read.data_type()))
+            .collect();
         Self {
             settings,
             exact,
             unrescued,
             slot,
+            cuts,
         }
     }
 
@@ -128,9 +187,9 @@ impl Rescue {
         &self,
         reading: &Reading<'_>,
         doc: &str,
-        fields: &Fields,
         root: &Elem,
     ) -> Result<V, KrishivError> {
+        let fields = &self.unrescued.checked;
         let names = Names::new(fields, self.exact, self.slot, &self.unrescued.known);
         let (mut values, mut lost) = self.row(reading, doc, fields, &names, root)?;
         for name in &self.unrescued.unreadable {
@@ -141,7 +200,8 @@ impl Rescue {
                 .finish_record(self.settings.path())
                 .map_or(V::Null, |text| V::Leaf(Val::Text(text)));
         }
-        Ok(V::Struct(values))
+        let kept = (self.cuts.iter().zip(values)).map(|(cut, v)| cut.apply(v));
+        Ok(V::Struct(kept.collect()))
     }
 
     fn row(
@@ -236,7 +296,11 @@ impl Rescue {
                 set(
                     &mut lost,
                     i,
-                    array(elements.iter().map(|c| whole(o, c)).collect()),
+                    array(
+                        (elements.iter())
+                            .map(|c| self.whole(o, c, Some(f.data_type())))
+                            .collect(),
+                    ),
                 );
             }
             set(
@@ -252,7 +316,7 @@ impl Rescue {
             }
         }
         for (name, elements) in unknown {
-            if let Some(text) = group(o, &elements) {
+            if let Some(text) = self.group(o, &elements, None) {
                 object.add(name, text);
             }
         }
@@ -281,7 +345,7 @@ impl Rescue {
         if failed {
             return Ok(Item {
                 value: V::Null,
-                lost: whole(reading.o, e),
+                lost: self.whole(reading.o, e, Some(field.data_type())),
                 failed,
             });
         }
@@ -299,6 +363,71 @@ impl Rescue {
             lost: attributes.finish(),
             failed,
         })
+    }
+
+    /// The elements of one name: a repeated one is an array. `dt` is the type
+    /// they are read as, if any.
+    fn group(&self, o: &Opts, elements: &[&Elem], dt: Option<&DataType>) -> Option<String> {
+        let dt = match dt {
+            Some(DataType::List(f) | DataType::LargeList(f)) => Some(f.data_type()),
+            other => other,
+        };
+        match elements {
+            [one] => self.whole(o, one, dt),
+            many => array(many.iter().map(|e| self.whole(o, e, dt)).collect()),
+        }
+    }
+
+    /// An element with everything the reader looks at in it: its text, or an
+    /// object of its attributes, text and children. `excludeAttribute` drops
+    /// the attributes, but not those of an element read as a map (`dt`), which
+    /// are entries of it.
+    fn whole(&self, o: &Opts, e: &Elem, dt: Option<&DataType>) -> Option<String> {
+        let attrs: &[_] = if o.exclude_attribute && !matches!(dt, Some(DataType::Map(..))) {
+            &[]
+        } else {
+            &e.attrs
+        };
+        if attrs.is_empty() && e.children.is_empty() {
+            return text(o, &e.text);
+        }
+        let null = || "null".to_owned();
+        let mut object = RescuedObject::default();
+        for (k, v) in attrs {
+            object.add(&attribute(o, k), text(o, v).unwrap_or_else(null));
+        }
+        if !e.text.trim().is_empty() {
+            object.add(&o.value_tag, text(o, &e.text).unwrap_or_else(null));
+        }
+        let mut groups: Vec<(&str, Vec<&Elem>)> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for c in &e.children {
+            let name = bare(o, &c.name);
+            let i = *at.entry(name).or_insert_with(|| {
+                groups.push((name, Vec::new()));
+                groups.len() - 1
+            });
+            if let Some((_, group)) = groups.get_mut(i) {
+                group.push(c);
+            }
+        }
+        // The types of the members tell which of them are maps.
+        let members = match dt {
+            Some(DataType::Struct(fields)) if o.exclude_attribute => {
+                Some((fields, Names::new(fields, self.exact, None, &[])))
+            }
+            _ => None,
+        };
+        for (name, elements) in groups {
+            let dt = members.as_ref().and_then(|(fields, names)| {
+                let Place::Field(i) = names.place(name) else {
+                    return None;
+                };
+                fields.get(i).map(|f| f.data_type())
+            });
+            object.add(name, self.group(o, &elements, dt).unwrap_or_else(null));
+        }
+        object.finish()
     }
 }
 
@@ -335,45 +464,4 @@ fn text(o: &Opts, raw: &str) -> Option<String> {
     let mut out = String::with_capacity(raw.len() + 2);
     push_json_string(raw, &mut out);
     Some(out)
-}
-
-/// The elements of one name: a repeated one is an array.
-fn group(o: &Opts, elements: &[&Elem]) -> Option<String> {
-    match elements {
-        [one] => whole(o, one),
-        many => array(many.iter().map(|e| whole(o, e)).collect()),
-    }
-}
-
-/// An element with everything in it: its text, or an object of its
-/// attributes, text and children.
-fn whole(o: &Opts, e: &Elem) -> Option<String> {
-    let attrs: &[_] = if o.exclude_attribute { &[] } else { &e.attrs };
-    if attrs.is_empty() && e.children.is_empty() {
-        return text(o, &e.text);
-    }
-    let null = || "null".to_owned();
-    let mut object = RescuedObject::default();
-    for (k, v) in attrs {
-        object.add(&attribute(o, k), text(o, v).unwrap_or_else(null));
-    }
-    if !e.text.trim().is_empty() {
-        object.add(&o.value_tag, text(o, &e.text).unwrap_or_else(null));
-    }
-    let mut groups: Vec<(&str, Vec<&Elem>)> = Vec::new();
-    let mut at: HashMap<&str, usize> = HashMap::new();
-    for c in &e.children {
-        let name = bare(o, &c.name);
-        let i = *at.entry(name).or_insert_with(|| {
-            groups.push((name, Vec::new()));
-            groups.len() - 1
-        });
-        if let Some((_, group)) = groups.get_mut(i) {
-            group.push(c);
-        }
-    }
-    for (name, elements) in groups {
-        object.add(name, group(o, &elements).unwrap_or_else(null));
-    }
-    object.finish()
 }

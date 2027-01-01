@@ -1544,7 +1544,7 @@ impl XmlReader {
     }
 
     /// Rescues what the fields have no place for (`rescue.rs`). `exact`: names match by case;
-    /// `unrescued`: the columns with nothing to rescue.
+    /// `unrescued`: what is checked, and the columns with nothing to rescue.
     pub(crate) fn with_rescued(
         mut self,
         settings: crate::rescued::RescuedData,
@@ -1616,7 +1616,7 @@ impl XmlReader {
                     let (doc, fields) =
                         (docs.value(i), self.read_fields.as_ref().unwrap_or(fields));
                     match &self.rescue {
-                        Some(rescue) => rescue.record(&reading, doc, fields, &root)?,
+                        Some(rescue) => rescue.record(&reading, doc, &root)?,
                         None => {
                             let corrupt = Some(parsed.corrupt_column.as_str());
                             reading.row(doc, fields, &root, corrupt, &mut bad)?

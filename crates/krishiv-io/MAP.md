@@ -66,7 +66,7 @@ Paths are relative to this crate.
   malformed record follows the reader's mode and is not rescued. With `with_unknown_fields_error` on as well, that
   failure comes first. What is rescued never depends on the projection: a member that is not read, of a column that is, is
   known and still checked (JSON `pruned`, XML `Unrescued`), and nothing of a column with a type the reader lacks is
-  rescued. An attribute that `excludeAttribute` drops is not rescued. Limits: with `avroSchema`, fields only the writer knew are not seen; a struct whose members
+  rescued. What is only checked builds no array (XML `Cut`), so its type and nullability cannot fail the read. An attribute that `excludeAttribute` drops is not rescued; those of a map are read, and rescued with it. Limits: with `avroSchema`, fields only the writer knew are not seen; a struct whose members
   were all lost reads as a struct of NULLs; extracting a Variant field from a column with lost parts is refused;
   `take` passes no partition columns, so they count as unknown there.
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it (Java parses per type; on vectorized readers only decimals written at the column's scale, since Spark shows unscaled digits there but filters on the value; date shapes other than `yyyy-MM-dd` refused); a field marked `krishiv.partition_value` makes `constant_column` read its values so; unpinned readings are refused

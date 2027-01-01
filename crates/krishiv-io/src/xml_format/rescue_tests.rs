@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::config::Config;
@@ -326,9 +326,13 @@ fn the_file_path_is_the_last_member() {
 
 /// `s.a` and the rescued data of a table with `s struct<a: bigint, b: b>`.
 fn member(data: &str, b: DataType) -> Rows {
+    member_of(data, Field::new("b", b, true))
+}
+
+fn member_of(data: &str, b: Field) -> Rows {
     let s = DataType::Struct(Fields::from(vec![
         Field::new("a", DataType::Int64, true),
-        Field::new("b", b, true),
+        b,
     ]));
     let mut req = typed("s", s);
     req.projection = vec![ColumnPath::nested(["s", "a"]), ColumnPath::new(COL)];
@@ -378,5 +382,64 @@ fn excluded_attributes_are_neither_read_nor_rescued() {
     assert_eq!(
         read(data, &o, &all("_id bigint, n bigint")).expect("read"),
         rows(&[&["-", "2", r#"{"u":"3","w":{"d":"4"}}"#]])
+    );
+}
+
+/// `excludeAttribute` leaves the attributes of a map in, so one that does not
+/// convert is rescued: of a column, of a list's item and of a member.
+#[test]
+fn excluded_attributes_of_a_map_are_read_and_rescued() {
+    let entries = Fields::from(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Int64, true),
+    ]);
+    let entries = Field::new("entries", DataType::Struct(entries), false);
+    let map = DataType::Map(Arc::new(entries), false);
+    let list = |t| DataType::List(Arc::new(Field::new("item", t, true)));
+    let row = DataType::Struct(Fields::from(vec![
+        Field::new("m", map.clone(), true),
+        Field::new("b", DataType::Int64, true),
+    ]));
+    let o = on(&[("excludeAttribute", "true")]);
+    let check = |data: &str, dt: DataType, want: &str| {
+        let got = batches(data, &o, &typed("c", dt)).expect("read");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].column(0).null_count(), 1, "{data}");
+        assert_eq!(rows_of(&[got[0].project(&[1]).unwrap()]), rows(&[&[want]]));
+    };
+    let bad = r#"<r><c k="bad"/></r>"#;
+    check(bad, map.clone(), r#"{"c":{"_k":"bad"}}"#);
+    check(bad, list(map), r#"{"c":[{"_k":"bad"}]}"#);
+    // The struct converts, its map does not: only the map is NULL.
+    let data = r#"<r><c z="1"><m k="bad"/><b y="2">3</b></c></r>"#;
+    let got = batches(data, &o, &typed("c", list(row))).expect("read");
+    assert_eq!(
+        rows_of(&[got[0].project(&[1]).unwrap()]),
+        rows(&[&[r#"{"c":[{"m":{"_k":"bad"},"b":"3"}]}"#]])
+    );
+}
+
+/// What is only checked does not fail the read: a member or column that is
+/// declared not null, or of a type no array is built of.
+#[test]
+fn a_member_that_is_not_read_cannot_fail_the_read() {
+    let data = "<R><r><s><a>1</a></s></r><r><s><a>1</a><b>x</b></s></r></R>";
+    assert_eq!(
+        member_of(data, Field::new("b", DataType::Int64, false)),
+        rows(&[&["1", "-"], &["1", r#"{"s":{"b":"x"}}"#]])
+    );
+    let item = Arc::new(Field::new("item", DataType::Int64, true));
+    assert_eq!(
+        member(data, DataType::LargeList(item)),
+        rows(&[&["1", "-"], &["1", r#"{"s":{"b":["x"]}}"#]])
+    );
+    let schema = Schema::new(vec![
+        Field::new("n", DataType::Int64, false),
+        Field::new(COL, DataType::Utf8View, true),
+    ]);
+    let req = ScanRequest::new(Arc::new(schema), vec![ColumnPath::new(COL)]);
+    assert_eq!(
+        got("<R><r><n>x</n></r><r/></R>", &req),
+        rows(&[&[r#"{"n":"x"}"#], &["-"]])
     );
 }
