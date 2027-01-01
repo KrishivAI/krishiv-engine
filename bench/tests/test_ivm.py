@@ -119,3 +119,11 @@ def test_a_run_without_the_gate_rate_is_not_judged():
     gate = {"equal": True, "recomputed": {}, "share": None, "pass": False}
     assert ivm._verdict(gate) == "not judged: no step at 0.1%"
     assert ivm._verdict({**gate, "share": 0.5}) == "FAIL"
+
+
+def test_only_the_state_of_the_refreshed_views_counts(tmp_path: Path):
+    for view, size in (("q01_changes", 3), ("q01_full", 50)):
+        state = tmp_path / "db" / view / "_krishiv_state" / "1" / "state"
+        state.mkdir(parents=True)
+        (state / "x").write_bytes(b"1" * size)
+    assert ivm.state_bytes(tmp_path) == 3

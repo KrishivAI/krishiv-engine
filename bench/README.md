@@ -415,7 +415,7 @@ uv run krishiv-bench ivm --sf 1 --churn 86400 --rates 0.001 --runner $R   # one 
 - Cost gates, per view: at 0.1% the refresh takes at most 5% of the recompute; from 0.1% to 10% its time grows at most twice as
   fast as the change.
 - Churn gates: the rows are equal at every check (`--check-every`, default 20 steps), and from the second to the last quarter of
-  the run the p99 refresh time grows at most 1.5 times and the saved state at most 1.25 times.
+  the run the p99 refresh time grows at most 1.5 times and the saved state of the refreshed views at most 1.25 times.
 - The cost rule that turns a large refresh into a recompute is off (`krishiv.ivm.recomputeThreshold.*Percent=100`). The deletes
   and inserts themselves are not timed. Krishiv deletes only whole partitions of a table with a change feed, so `orders` and
   `lineitem` are partitioned by the step that deletes the row.

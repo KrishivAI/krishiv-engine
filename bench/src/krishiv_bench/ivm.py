@@ -287,8 +287,12 @@ def _churn_steps(
 
 
 def state_bytes(warehouse: Path) -> int:
-    """The bytes of the saved operator state of all views."""
-    return sum(tree_bytes(d) for d in warehouse.rglob("state") if d.is_dir())
+    """The bytes of the saved operator state of the views refreshed from the changes.
+
+    The recomputed twins do not count: each recompute starts a new state and the replaced one stays for 14 days.
+    """
+    views = (d for d in warehouse.rglob("*_changes") if d.is_dir())
+    return sum(tree_bytes(d) for view in views for d in view.rglob("state") if d.is_dir())
 
 
 def _ms(seconds: float) -> str:
