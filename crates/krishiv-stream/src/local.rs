@@ -32,8 +32,8 @@ use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::{Clock, Reservation};
 use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit,
-    SplitId, TaskId,
+    EpochId, EpochRecord, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset,
+    SourceSplit, SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
@@ -919,8 +919,8 @@ impl LocalIo {
 
     /// Takes the end offsets out of an epoch record, and asks the sources what they hold now: both go
     /// into the manifest of that epoch. The loop does this through
-    /// [`CheckpointStore::put_if_absent`]; a restart calls it for the stored record it replays,
-    /// which is not written again.
+    /// [`CheckpointStore::put_if_absent`]; a restart calls [`LocalIo::remember`] for the stored record
+    /// it replays, which is not written again.
     ///
     /// # Errors
     /// Bytes that are not a record of the epoch `path` names, a record without end offsets of a
@@ -933,7 +933,16 @@ impl LocalIo {
             .map(EpochId)
             .filter(|epoch| record_path(*epoch) == path)
             .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
-        let record = decode_record(epoch, bytes)?.body;
+        self.remember(&decode_record(epoch, bytes)?.body).await
+    }
+
+    /// [`LocalIo::remember_record`] for a record that is read already.
+    ///
+    /// # Errors
+    /// A record without end offsets of a profile other than the continuous one, or the source's own
+    /// error when it cannot be asked.
+    pub(crate) async fn remember(&self, record: &EpochRecord) -> Result<(), KrishivError> {
+        let epoch = record.context.epoch;
         if record.end_offsets.is_none() && record.profile != ProfileKind::Continuous {
             return Err(internal(format!(
                 "the record of epoch {} has no end offsets",
@@ -941,7 +950,7 @@ impl LocalIo {
             )));
         }
         let closed = ClosedEpoch {
-            ends: record.end_offsets,
+            ends: record.end_offsets.clone(),
             identities: self.sources.identities().await?,
             high_water: self.sources.high_water().await?,
         };

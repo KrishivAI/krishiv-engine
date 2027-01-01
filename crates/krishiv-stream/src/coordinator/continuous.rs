@@ -105,8 +105,9 @@ pub trait EpochHooks: Send + Sync {
 
     /// `epoch` is over, with the rows its tasks read and wrote: it is committed, or what ends it
     /// without a commit of its own (a checkpoint inside an open commit group is durable, an epoch
-    /// without a checkpoint is aligned). Told once per epoch this loop ran.
-    fn ended(&self, epoch: EpochId, rows: EpochRows);
+    /// without a checkpoint is aligned). `checkpoint` tells which. Told once per epoch this loop
+    /// ran.
+    fn ended(&self, epoch: EpochId, rows: EpochRows, checkpoint: bool);
 
     /// The run ends with a refusal, and the epochs before it could not be finished for `failure`.
     fn unfinished(&self, failure: &KrishivError);
@@ -488,9 +489,9 @@ impl<'a> ContinuousLoop<'a> {
     }
 
     /// Tells the hooks that `epoch` is over, once.
-    fn ended(&mut self, epoch: EpochId) {
+    fn ended(&mut self, epoch: EpochId, checkpoint: bool) {
         if let (Some(hooks), Some(rows)) = (self.hooks, self.rows.remove(&epoch)) {
-            hooks.ended(epoch, rows);
+            hooks.ended(epoch, rows, checkpoint);
         }
     }
 
@@ -1129,7 +1130,7 @@ impl<'a> ContinuousLoop<'a> {
             self.core
                 .push_manifest(epoch, self.watermarks.manifest_values(), ends)?;
         } else {
-            self.ended(epoch);
+            self.ended(epoch, false);
         }
         self.core.prune_handovers(epoch);
         self.forget()
@@ -1151,14 +1152,14 @@ impl<'a> ContinuousLoop<'a> {
                     self.uncommitted += 1;
                     self.to_commit.push_back(epoch);
                 } else {
-                    self.ended(epoch);
+                    self.ended(epoch, true);
                     let _cancelled = self.core.release(epoch).await?;
                 }
             }
             WriteKind::Commit => {
                 self.core.tracker.committed(epoch)?;
                 self.uncommitted = self.uncommitted.saturating_sub(1);
-                self.ended(epoch);
+                self.ended(epoch, true);
                 if self.core.source_committed(epoch).await?.is_none() {
                     return Ok(());
                 }

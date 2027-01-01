@@ -29,7 +29,7 @@ impl Query {
     }
 
     /// Reads what there is with a watermark `delay_ms` behind.
-    async fn run_watermark(&self, delay_ms: i64) {
+    pub(super) async fn run_watermark(&self, delay_ms: i64) {
         let mut run = self.run(any_sink(), StreamTrigger::AvailableNow);
         let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&self.source);
         run.lowered = lowered(watermark(0, leaf(), delay_ms), source, vec![0]).unwrap();

@@ -13,7 +13,7 @@ use krishiv_plan::analyzer::{OutputMode, StreamingRules, check_streaming};
 use krishiv_stream::sinks::foreach::ForeachWriter;
 
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
-use krishiv_stream::trigger::StreamTrigger as Trigger;
+use krishiv_stream::trigger::{MODE_OPTION, RunTrigger, StreamTrigger as Trigger, TRIGGERED_KIND};
 
 use crate::stream::{Request, StreamingQuery, Target, legacy_continuous, real_time, start_failed};
 use crate::{DataFrame, Session};
@@ -31,7 +31,8 @@ pub struct DataStreamWriter {
     partition_by: Vec<String>,
     clustered: bool,
     options: Options,
-    trigger: Trigger,
+    /// As the user set it: without one `krishiv.mode` chooses.
+    trigger: Option<Trigger>,
     /// The function of `foreach` or `foreach_batch`, which takes the place of the format.
     function: Option<Target>,
 }
@@ -46,7 +47,7 @@ impl DataStreamWriter {
             partition_by: Vec::new(),
             clustered: false,
             options: Options::new(),
-            trigger: Trigger::default(),
+            trigger: None,
             function: None,
         }
     }
@@ -154,6 +155,9 @@ impl DataStreamWriter {
     /// When the query runs its batches. The default is `ProcessingTime` with interval 0: the next batch starts as
     /// soon as the last one ended.
     ///
+    /// Without a trigger the option `krishiv.mode` can ask for `continuous`, `epoch-batched` or `triggered`; with a
+    /// trigger that runs the query another way the start fails.
+    ///
     /// ```
     /// # let s = krishiv_session::Session::new()?;
     /// let ticks = s.read_stream().format("rate").load()?;
@@ -161,7 +165,7 @@ impl DataStreamWriter {
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     pub fn trigger(mut self, trigger: Trigger) -> Self {
-        self.trigger = trigger;
+        self.trigger = Some(trigger);
         self
     }
 
@@ -300,6 +304,13 @@ impl DataStreamWriter {
             return Err(WriteStreamNotAllowed {}.into());
         }
         let mode = OutputMode::parse(&self.mode)?;
+        let trigger = RunTrigger::choose(
+            self.trigger,
+            option(&self.options, MODE_OPTION)
+                .map(ToString::to_string)
+                .as_deref(),
+            session.conf().get(TRIGGERED_KIND).as_deref(),
+        )?;
         if self.clustered {
             return Err(super::unsupported(
                 "`clusterBy` of a streaming query".to_owned(),
@@ -318,7 +329,7 @@ impl DataStreamWriter {
             return Err(LegacyErrorTemp1197 { operation: sink }.into());
         }
         if matches!(self.function, Some(Target::ForeachBatch(_)))
-            && matches!(self.trigger, Trigger::Continuous { .. })
+            && matches!(trigger, RunTrigger::Spark(Trigger::Continuous { .. }))
         {
             return Err(LegacyErrorTemp1195 { source: sink }.into());
         }
@@ -354,11 +365,11 @@ impl DataStreamWriter {
         }
         let profile = session.state.conf.profile();
         // Spark looks at the sink, the interval and the settings before it looks for a checkpoint location.
-        let real_time = matches!(self.trigger, Trigger::RealTime { .. });
+        let real_time = matches!(trigger, RunTrigger::Spark(Trigger::RealTime { .. }));
         if real_time {
             real_time::check_sink(&session, &sink)?;
             let settings = session.state.conf.explicit_entries().into_iter().collect();
-            self.trigger.check_at_start(&settings)?;
+            trigger.check_at_start(&settings)?;
             real_time::check_conf(profile, &settings)?;
         }
         // These sinks take a temporary checkpoint folder.
@@ -395,7 +406,7 @@ impl DataStreamWriter {
             real_time::check_async(profile, &self.options)?;
             real_time::check_async_use(&session, root, &sink, sink_evolution, &self.options)?;
         }
-        if matches!(self.trigger, Trigger::Continuous { .. })
+        if matches!(trigger, RunTrigger::Spark(Trigger::Continuous { .. }))
             && legacy_continuous::takes_continuous_writes(&sink)
         {
             if rules.unsupported_operations {
@@ -411,7 +422,7 @@ impl DataStreamWriter {
             }
         }
         // Spark starts a continuous query into files, which then ends. A session with limits writes no checkpoint for it.
-        if let Trigger::Continuous { interval_ms } = self.trigger
+        if let RunTrigger::Spark(Trigger::Continuous { interval_ms }) = trigger
             && self.function.is_none()
             && is_file_format(&sink)
             && !session.state.mode.restricted()
@@ -453,7 +464,7 @@ impl DataStreamWriter {
             mode,
             target,
             options: self.options,
-            trigger: self.trigger,
+            trigger,
             checkpoint,
         };
         let df = self.df;

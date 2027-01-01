@@ -35,7 +35,7 @@ use krishiv_stream::recovery::{
     instance_budget,
 };
 use krishiv_stream::source_ids::PlanSources;
-use krishiv_stream::trigger::StreamTrigger;
+use krishiv_stream::trigger::RunTrigger;
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
@@ -77,7 +77,7 @@ pub(super) struct Starting {
     pub(super) limit: ReadLimit,
     pub(super) sink: SinkFactory,
     pub(super) guarantee: DeliveryGuarantee,
-    pub(super) trigger: StreamTrigger,
+    pub(super) trigger: RunTrigger,
     /// The plan's text, for `explain()`.
     pub(super) plan: String,
     pub(super) checkpoint: Checkpoint,
@@ -369,7 +369,7 @@ pub(super) async fn start(
             launch: launch.clone(),
             rights,
             reported,
-            real_time: matches!(trigger, StreamTrigger::RealTime { .. }),
+            real_time: trigger.continuous(),
         };
         let started = Cell::new(false);
         let on_started = |cancel: LocalCancel| {

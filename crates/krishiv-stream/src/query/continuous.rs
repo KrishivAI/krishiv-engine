@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The continuous side of a run (S4 §4): a real-time trigger over the same recovery, tasks and end
-//! record as the other triggers, with [`ContinuousLoop`] in place of the epoch-batched loop.
+//! The continuous side of a run (S4 §4): a real-time trigger or `krishiv.mode=continuous` over the
+//! same recovery, tasks and end record as the other triggers, with [`ContinuousLoop`] in place of
+//! the epoch-batched loop.
 //!
-//! An epoch of a real-time trigger is a checkpoint. Every epoch reports its progress when it is
-//! over (S4 §7); the run is never idle.
+//! An epoch of a real-time trigger is a checkpoint; `krishiv.mode=continuous` also has epochs
+//! without one. Every checkpoint epoch reports its progress when it is over, with the epochs since
+//! the checkpoint before it counted in (S4 §7); the run is never idle.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -11,9 +13,9 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_types::stream::{EpochId, ProfileKind};
+use krishiv_types::stream::EpochId;
 
-use super::{QueryRun, Stored, unsupported};
+use super::{QueryRun, unsupported};
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::continuous::{ContinuousLoop, EpochHooks};
 use crate::coordinator::drive::{DriveEnd, DriverEnv, Progress};
@@ -22,8 +24,6 @@ use crate::coordinator::run::{EpochOutcome, EpochRows, LoopConfig, Resume};
 use crate::coordinator::watermark::WatermarkTracker;
 use crate::local::LocalIo;
 use crate::manifest::Manifest;
-use crate::record::EpochCut;
-use crate::recovery::Started;
 use crate::trigger::{ContinuousParity, Profile};
 
 /// Refuses what a continuous run does not do yet, before anything is written.
@@ -34,45 +34,22 @@ pub(super) fn check_run(run: &QueryRun, profile: Profile) -> Result<(), KrishivE
     if spark == ContinuousParity::LegacyContinuous {
         return Err(unsupported("a continuous trigger"));
     }
+    let name = match spark {
+        ContinuousParity::Krishiv => "`krishiv.mode=continuous`",
+        ContinuousParity::RealTime | ContinuousParity::LegacyContinuous => "a real-time trigger",
+    };
     if !run.lowered.delays_ms().is_empty() && run.lowered.source_watermark().is_none() {
-        return Err(unsupported(
-            "a real-time trigger with more than one event-time watermark or with one that is not \
-             directly on a column of the source",
-        ));
+        return Err(unsupported(&format!(
+            "{name} with more than one event-time watermark or with one that is not directly on a \
+             column of the source"
+        )));
     }
     if !run.sink.delivery().allowed_in_continuous() {
-        return Err(unsupported("a real-time trigger with foreachBatch"));
+        return Err(unsupported(&format!(
+            "{name} with foreachBatch, which needs whole batches (`krishiv.mode=epoch-batched`)"
+        )));
     }
     Ok(())
-}
-
-/// Refuses a restart that changes between a real-time trigger and another one: the epochs of one
-/// have cut files where the epochs of the other have end offsets in their records.
-pub(super) fn check_profile(stored: &Stored, profile: Profile) -> Result<(), KrishivError> {
-    let now = profile.kind() == ProfileKind::Continuous;
-    let changed = stored
-        .records
-        .iter()
-        .any(|(record, _)| (record.profile == ProfileKind::Continuous) != now);
-    match (changed, now) {
-        (false, _) => Ok(()),
-        (true, true) => Err(unsupported(
-            "a real-time trigger on a checkpoint that another kind of trigger wrote",
-        )),
-        (true, false) => Err(unsupported(
-            "a trigger that is not real-time on a checkpoint that a real-time trigger wrote",
-        )),
-    }
-}
-
-/// The cuts of the epochs that `started` replays.
-pub(super) fn cuts(started: &Started) -> Vec<EpochCut> {
-    let replayed = started.replay.chain.iter();
-    replayed
-        .filter_map(|epoch| started.replay_files.cuts.get(epoch))
-        // The plan of the replay refused an unreadable cut.
-        .filter_map(|cut| cut.as_ref().ok().cloned())
-        .collect()
 }
 
 /// The cadence of a run whose trigger fixes its epochs and checkpoints; the rest is the settings'.
@@ -124,7 +101,7 @@ pub(super) async fn run_epochs(
     } = epochs;
     let hooks = Hooks {
         env,
-        started: Mutex::default(),
+        open: Mutex::default(),
     };
     let mut run = ContinuousLoop::new(io, io, config, &cadence, watermarks, EpochId::FIRST)
         .with_hooks(&hooks)
@@ -161,13 +138,20 @@ pub(super) async fn run_epochs(
 /// The loop's epochs as the driver's environment hears of them.
 struct Hooks<'a> {
     env: &'a dyn DriverEnv,
-    /// When each epoch that is not over started.
-    started: Mutex<BTreeMap<EpochId, i64>>,
+    /// The epochs whose progress is not reported.
+    open: Mutex<BTreeMap<EpochId, OpenEpoch>>,
+}
+
+/// An epoch that is running, or that ended without a checkpoint and waits for the next one.
+struct OpenEpoch {
+    started_ms: i64,
+    /// Its rows, once it ended without a checkpoint.
+    rows: Option<EpochRows>,
 }
 
 impl Hooks<'_> {
-    fn started(&self) -> MutexGuard<'_, BTreeMap<EpochId, i64>> {
-        self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    fn open(&self) -> MutexGuard<'_, BTreeMap<EpochId, OpenEpoch>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -179,12 +163,41 @@ impl EpochHooks for Hooks<'_> {
     fn begun(&self, epoch: EpochId) {
         self.env.tick();
         let now = self.env.now_ms();
-        let _new = self.started().insert(epoch, now);
+        let _new = self.open().insert(
+            epoch,
+            OpenEpoch {
+                started_ms: now,
+                rows: None,
+            },
+        );
     }
 
-    fn ended(&self, epoch: EpochId, rows: EpochRows) {
+    fn ended(&self, epoch: EpochId, mut rows: EpochRows, checkpoint: bool) {
         let ended_ms = self.env.now_ms();
-        let started_ms = self.started().remove(&epoch).unwrap_or(ended_ms);
+        let mut started_ms = ended_ms;
+        {
+            let mut open = self.open();
+            if !checkpoint {
+                if let Some(ended) = open.get_mut(&epoch) {
+                    ended.rows = Some(rows);
+                }
+                return;
+            }
+            if let Some(ended) = open.remove(&epoch) {
+                started_ms = ended.started_ms;
+            }
+            // Only the epochs before it: a later one can end before this one's commit. An earlier
+            // checkpoint whose commit is still out has no rows here and reports itself.
+            open.retain(|id, before| {
+                let Some(more) = before.rows.filter(|_| *id < epoch) else {
+                    return true;
+                };
+                rows.rows_in += more.rows_in;
+                rows.rows_out += more.rows_out;
+                started_ms = started_ms.min(before.started_ms);
+                false
+            });
+        }
         self.env.progress(Progress::Epoch {
             epoch,
             started_ms,

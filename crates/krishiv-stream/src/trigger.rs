@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Spark's trigger surface and the profile a run takes from it (S4 §1, ADR 0015 §2):
 //! [`StreamTrigger`] is the trigger as the user gave it, [`Profile`] what the coordinator runs.
-//! A `writeStream` with no trigger is `ProcessingTime(0)`, as in Spark (observable batch ids);
-//! the continuous default of ADR 0015 is the SQL DDL path's, which builds a [`Profile`] itself.
+//! A `writeStream` with no trigger is `ProcessingTime(0)`, as in Spark (observable batch ids).
+//! [`RunTrigger`] is what a run is given: a Spark trigger, or `krishiv.mode=continuous`, which has
+//! none.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use krishiv_common::error::{
-    InvalidStreamingRealTimeModeTriggerInterval, KrishivError, KrishivStreamRealTimeBatchDuration,
-    LegacyErrorTemp3262,
+    InvalidStreamingRealTimeModeTriggerInterval, KrishivError, KrishivInvalidConfigValue,
+    KrishivStreamModeConflict, KrishivStreamRealTimeBatchDuration, LegacyErrorTemp3262,
 };
 use krishiv_types::stream::ProfileKind;
+
+use crate::coordinator::cadence::{self, Cadence};
 
 /// Microseconds in a day: Spark counts a trigger's days as 24 hours.
 const MICROS_PER_DAY: i64 = 86_400_000_000;
@@ -48,6 +51,18 @@ impl Default for StreamTrigger {
 }
 
 impl StreamTrigger {
+    /// The trigger's name in Spark's API.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ProcessingTime { .. } => "Trigger.ProcessingTime",
+            Self::Once => "Trigger.Once",
+            Self::AvailableNow => "Trigger.AvailableNow",
+            Self::Continuous { .. } => "Trigger.Continuous",
+            Self::RealTime { .. } => "Trigger.RealTime",
+        }
+    }
+
     /// `Trigger.RealTime(batch_duration_ms)`: Spark's construction check
     /// `require(batchDurationMs > 0, "the batch duration should not be negative")`, raised by the
     /// `trigger(realTime=...)` call itself, with that text even for 0 (Spark 4.2.0 run, GOLD-S
@@ -150,6 +165,150 @@ fn spark_time_ms(value: &str) -> Option<i64> {
         _ => return None,
     };
     Some(ms)
+}
+
+/// The option of a `writeStream` that names its profile (S4 §1).
+pub const MODE_OPTION: &str = "krishiv.mode";
+
+/// The setting that says what `krishiv.mode=triggered` runs without a trigger.
+pub const TRIGGERED_KIND: &str = "krishiv.stream.triggeredKind";
+
+/// What starts a run's epochs: a Spark trigger, or none for `krishiv.mode=continuous` (S4 §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunTrigger {
+    /// A Spark trigger, with Spark's rules.
+    Spark(StreamTrigger),
+    /// `krishiv.mode=continuous` without a trigger: epochs and checkpoints by
+    /// `krishiv.stream.epochInterval` and `krishiv.checkpointInterval`, and no Spark refusals.
+    Continuous,
+}
+
+impl From<StreamTrigger> for RunTrigger {
+    fn from(trigger: StreamTrigger) -> Self {
+        Self::Spark(trigger)
+    }
+}
+
+impl Default for RunTrigger {
+    fn default() -> Self {
+        Self::Spark(StreamTrigger::default())
+    }
+}
+
+impl RunTrigger {
+    /// The trigger of a query whose user set `explicit`, or none, and `mode` as its
+    /// [`MODE_OPTION`]. `triggered_kind` is [`TRIGGERED_KIND`]'s value, read only for
+    /// `triggered` without a trigger.
+    ///
+    /// # Errors
+    /// `KRISHIV_STREAM_MODE_CONFLICT` for a trigger of another profile than `mode`,
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a `mode` or a `triggered_kind` that does not exist.
+    pub fn choose(
+        explicit: Option<StreamTrigger>,
+        mode: Option<&str>,
+        triggered_kind: Option<&str>,
+    ) -> Result<Self, KrishivError> {
+        let Some(text) = mode else {
+            return Ok(explicit.unwrap_or_default().into());
+        };
+        let mode = match text.to_ascii_lowercase().as_str() {
+            "continuous" => ProfileKind::Continuous,
+            "epoch-batched" => ProfileKind::EpochBatched,
+            "triggered" => ProfileKind::Triggered,
+            _ => {
+                return Err(invalid(
+                    MODE_OPTION,
+                    text,
+                    "use 'continuous', 'epoch-batched' or 'triggered'",
+                ));
+            }
+        };
+        if let Some(trigger) = explicit {
+            return if Profile::of_trigger(trigger, Duration::ZERO).kind() == mode {
+                Ok(trigger.into())
+            } else {
+                Err(KrishivStreamModeConflict {
+                    mode: text.to_owned(),
+                    trigger: trigger.name().to_owned(),
+                }
+                .into())
+            };
+        }
+        match mode {
+            ProfileKind::Continuous => Ok(Self::Continuous),
+            ProfileKind::EpochBatched => Ok(Self::default()),
+            ProfileKind::Triggered => match triggered_kind {
+                None => Ok(StreamTrigger::AvailableNow.into()),
+                Some(kind) if kind.eq_ignore_ascii_case("availableNow") => {
+                    Ok(StreamTrigger::AvailableNow.into())
+                }
+                Some(kind) if kind.eq_ignore_ascii_case("once") => Ok(StreamTrigger::Once.into()),
+                Some(kind) => Err(invalid(
+                    TRIGGERED_KIND,
+                    kind,
+                    "use 'availableNow' or 'once'",
+                )),
+            },
+        }
+    }
+
+    /// [`StreamTrigger::check_at_start`]; `krishiv.mode=continuous` has nothing to check.
+    ///
+    /// # Errors
+    /// Those of [`StreamTrigger::check_at_start`].
+    pub fn check_at_start(self, settings: &BTreeMap<String, String>) -> Result<(), KrishivError> {
+        match self {
+            Self::Spark(trigger) => trigger.check_at_start(settings),
+            Self::Continuous => Ok(()),
+        }
+    }
+
+    /// Whether the run ends by itself, at the offsets that exist when it starts.
+    #[must_use]
+    pub fn bounded(self) -> bool {
+        matches!(
+            self,
+            Self::Spark(StreamTrigger::Once | StreamTrigger::AvailableNow)
+        )
+    }
+
+    /// Whether records flow as they come, so the query has no micro-batches.
+    #[must_use]
+    pub fn continuous(self) -> bool {
+        matches!(
+            self,
+            Self::Continuous
+                | Self::Spark(StreamTrigger::RealTime { .. } | StreamTrigger::Continuous { .. })
+        )
+    }
+
+    /// The profile of the run, with the intervals of `settings` for `krishiv.mode=continuous`.
+    ///
+    /// # Errors
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for an interval setting that is not valid.
+    pub fn profile(self, settings: &BTreeMap<String, String>) -> Result<Profile, KrishivError> {
+        match self {
+            // The floor only sizes a legacy continuous trigger, which no run takes yet.
+            Self::Spark(trigger) => Ok(Profile::of_trigger(trigger, Duration::ZERO)),
+            Self::Continuous => {
+                let cadence = Cadence::from_conf(settings, cadence::Profile::Continuous)?;
+                Ok(Profile::Continuous {
+                    epoch_interval: cadence.epoch_interval,
+                    checkpoint_interval: cadence.checkpoint_interval,
+                    spark: ContinuousParity::Krishiv,
+                })
+            }
+        }
+    }
+}
+
+fn invalid(key: &str, value: &str, reason: &str) -> KrishivError {
+    KrishivInvalidConfigValue {
+        value: format!("'{value}'"),
+        key: format!("\"{key}\""),
+        reason: reason.to_owned(),
+    }
+    .into()
 }
 
 /// Which kind of triggered run (S4 §3).

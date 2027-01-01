@@ -60,9 +60,10 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `marker.rs` the commit marker
 - `coordinator/data_time.rs` a stream's data time; `coordinator/facts.rs` what each epoch hands to `CoordinatorIo`
 - `released.rs` the newest epoch the coordinator released
-- `trigger.rs` Spark's triggers and the profile each one runs
+- `trigger.rs` Spark's triggers, `krishiv.mode`, and the profile each one runs
 - `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
-  the session's only entry; `query/continuous.rs` its real-time side
+  the session's only entry; `query/continuous.rs` its continuous side (a real-time trigger, `krishiv.mode=continuous`);
+  `query/switch.rs` a restart under another profile
 - `definition.rs` the definition hashes of the lowered operators, which a checkpoint stores
 - `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,

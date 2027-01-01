@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Restarts under another profile than the run before them (S4 §5, T12): what the last run left is
+//! replayed as it was recorded, and the state and the watermark go on.
+
+use krishiv_types::stream::WatermarkId;
+
+use super::continuous::{
+    Reports, Seen, continuous, die_after_a_cut, keep, real_time, run_until, with_plan,
+};
+use super::stateful::{Process, newest_manifest, with_sum};
+use super::watermark::{SECOND_US, timed};
+use super::*;
+use crate::local::tests::until;
+use crate::lower::tests::watermark;
+
+/// The record of the failed batch says where it ended; the continuous loop ends it there too.
+#[tokio::test]
+async fn a_continuous_run_replays_a_failed_batch() {
+    for mode in ["real time", "krishiv.mode"] {
+        let query = Query::new();
+        let calls = Arc::new(Calls::default());
+        calls.fail.store(true, Ordering::SeqCst);
+        query.source.add(rows(&[1, 2])).unwrap();
+        query.available_now(calls.sink()).await.unwrap_err();
+        assert_eq!(query.end(0).await.last_manifest, None);
+
+        query.source.add(rows(&[3])).unwrap();
+        let seen = Seen::default();
+        let run = match mode {
+            "real time" => real_time(&query, keep(&seen)),
+            _ => continuous(&query, keep(&seen), "50ms"),
+        };
+        let env = Reports::default();
+        let done = || env.rows_read() == 3;
+        run_until(run, &env, "all rows", done, LocalCancel::stop)
+            .await
+            .unwrap();
+        let mut seen = seen.lock().unwrap().clone();
+        seen.sort_unstable();
+        assert_eq!(seen[..2], [(0, 1), (0, 2)], "{mode}");
+        assert_eq!(seen.len(), 3, "{mode}: {seen:?}");
+        assert!(seen[2].0 > 0 && seen[2].1 == 3, "{mode}: {seen:?}");
+    }
+}
+
+/// The cut says where the epoch ended. Its record asks for no checkpoint under `krishiv.mode`, but
+/// a run that ends after it has to keep and commit its rows.
+#[tokio::test]
+async fn a_bounded_run_replays_a_continuous_epoch_to_its_cut_and_commits_it() {
+    for (mode, trigger) in [
+        ("real time", StreamTrigger::AvailableNow),
+        ("krishiv.mode", StreamTrigger::AvailableNow),
+        ("krishiv.mode", StreamTrigger::Once),
+    ] {
+        let query = Query::new();
+        let seen = Seen::default();
+        query.source.add(rows(&[1])).unwrap();
+        let run = match mode {
+            "real time" => real_time(&query, keep(&seen)),
+            _ => continuous(&query, keep(&seen), "60s"),
+        };
+        let open = die_after_a_cut(&query, run, &seen).await;
+
+        let once = matches!(trigger, StreamTrigger::Once);
+        let run = query.run(keep(&seen), trigger);
+        let end = run_query(run, &Checks, &Env::default(), |_| {}).await;
+        assert_eq!(end.unwrap(), DriveEnd::Terminated, "{mode}");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen[0], (open.0, 2), "{mode}: {seen:?}");
+        if once {
+            // The replay is the one epoch of the run.
+            assert_eq!(seen.len(), 1, "{seen:?}");
+        } else {
+            assert_eq!(seen.len(), 2, "{mode}: {seen:?}");
+            assert!(seen[1].0 > open.0 && seen[1].1 == 3, "{mode}: {seen:?}");
+        }
+        let durable = EpochId(query.end(1).await.last_manifest.unwrap());
+        assert!(durable >= open, "{mode}");
+        let (committed, _) = newest_marker(&query.root, Some(durable)).await.unwrap();
+        assert_eq!(committed, Some(durable), "{mode}");
+    }
+}
+
+/// The manifest of a batch has no watermark per split: a split starts at the query's, so an old row
+/// does not take the watermark back.
+#[tokio::test]
+async fn a_continuous_run_goes_on_from_the_watermark_of_a_batch() {
+    let query = timed();
+    let value = 90 * SECOND_US;
+    query.add_seconds(&[100, 40]);
+    query.run_watermark(10_000).await;
+    let before = query.views().await.len();
+    assert!(newest_manifest(&query).await.split_watermarks.is_empty());
+
+    query.add_seconds(&[50]);
+    let env = Reports::default();
+    let run = with_plan(&query, watermark(0, leaf(), 10_000));
+    let done = || env.rows_read() == 1;
+    run_until(run, &env, "the old row", done, LocalCancel::stop)
+        .await
+        .unwrap();
+    assert_eq!(query.views().await[before].for_eviction_us, value);
+    let manifest = newest_manifest(&query).await;
+    assert_eq!(manifest.watermarks[&WatermarkId(0)], value);
+    let splits: Vec<i64> = (manifest.split_watermarks.values())
+        .map(|(split, _)| *split)
+        .collect();
+    assert_eq!(splits, [value]);
+}
+
+/// Fails at the first row while `fail` is set, before the row counts as given.
+struct Failing {
+    seen: Arc<Mutex<Vec<i64>>>,
+    fail: bool,
+}
+
+impl ForeachWriter for Failing {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, batch: &RecordBatch, row: usize) -> Result<(), String> {
+        if self.fail {
+            return Err("the writer failed".to_owned());
+        }
+        let total = values(&[batch.slice(row, 1)])[0];
+        self.seen.lock().unwrap().push(total);
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Leg {
+    Spark(StreamTrigger),
+    RealTime,
+    Continuous,
+}
+
+/// A running sum over the query in one task, as `leg` runs it.
+fn sum_run(query: &Query, process: &Process, leg: Leg, sink: Arc<dyn StreamSink>) -> QueryRun {
+    let run = match leg {
+        Leg::Spark(trigger) => query.run(sink, trigger),
+        Leg::RealTime => real_time(query, sink),
+        Leg::Continuous => continuous(query, sink, "50ms"),
+    };
+    let mut run = with_sum(run);
+    run.parallelism = 1;
+    run.key_group_ranges = 1;
+    run.start.state_backends = process.state.names();
+    run
+}
+
+/// Every run of the cycle takes over a run of another profile that failed in the middle of an
+/// epoch. A row lost or read twice into the state would change the total.
+#[tokio::test]
+async fn one_checkpoint_goes_through_every_trigger_with_a_failure_in_each() {
+    let query = Query::new();
+    let process = Process::new();
+    let failing = |seen: &Arc<Mutex<Vec<i64>>>, fail: bool| -> Arc<dyn StreamSink> {
+        let seen = Arc::clone(seen);
+        let writer = move || -> Box<dyn ForeachWriter> {
+            Box::new(Failing {
+                seen: Arc::clone(&seen),
+                fail,
+            })
+        };
+        Arc::new(ForeachSink::new(sink_id(), Arc::new(writer)))
+    };
+    let mut total = 1;
+    query.source.add(rows(&[1])).unwrap();
+    for (at, leg) in [
+        Leg::Spark(StreamTrigger::ProcessingTime { interval_ms: 0 }),
+        Leg::RealTime,
+        Leg::Spark(StreamTrigger::AvailableNow),
+        Leg::Continuous,
+        Leg::Spark(StreamTrigger::Once),
+        Leg::Spark(StreamTrigger::ProcessingTime { interval_ms: 0 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seen = Arc::default();
+        let run = sum_run(&query, &process, leg, failing(&seen, false));
+        let (checks, env) = (process.checks(), Env::default());
+        let canceller = Mutex::new(None);
+        let started = |cancel| *canceller.lock().unwrap() = Some(cancel);
+        let (ended, ()) = tokio::join!(run_query(run, &checks, &env, started), async {
+            until("the total", || seen.lock().unwrap().last() == Some(&total)).await;
+            canceller.lock().unwrap().as_ref().expect("started").stop();
+        });
+        ended.unwrap_or_else(|e| panic!("run {at} ({leg:?}): {e}"));
+
+        let row = 10_i64.pow(u32::try_from(at).unwrap() + 1);
+        query.source.add(rows(&[row])).unwrap();
+        total += row;
+        let run = sum_run(&query, &process, leg, failing(&seen, true));
+        let failed = run_query(run, &process.checks(), &Env::default(), |_| {}).await;
+        let error = failed.unwrap_err().to_string();
+        assert!(error.contains("the writer failed"), "{leg:?}: {error}");
+    }
+}

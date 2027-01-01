@@ -5,7 +5,9 @@
 //! The order is S0 §5.4's: the metadata file, the generation and the checks of
 //! [`recovery::start`], the sink's staged leftovers, the tasks, the open group of the restored
 //! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says. A
-//! real-time trigger runs the continuous loop instead of the epoch-batched one (`query/continuous.rs`).
+//! real-time trigger and `krishiv.mode=continuous` run the continuous loop instead of the
+//! epoch-batched one (`query/continuous.rs`); a restart may change between the two
+//! (`query/switch.rs`).
 //! Whatever ends the run after its generation began, `generations/<g>.end` records it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,9 +48,10 @@ use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::task::Stage;
-use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
+use crate::trigger::{ContinuousParity, Profile, RunTrigger, TriggeredKind};
 
 mod continuous;
+mod switch;
 #[cfg(test)]
 mod tests;
 
@@ -144,8 +147,8 @@ pub struct QueryRun {
     pub sink: Arc<dyn StreamSink>,
     /// The sink's id in the checkpoint.
     pub sink_id: SinkId,
-    /// Spark's trigger as given.
-    pub trigger: StreamTrigger,
+    /// Spark's trigger as given, or `krishiv.mode=continuous`.
+    pub trigger: RunTrigger,
     /// The source as the driver reports it.
     pub source: SourceFacts,
     /// How much one epoch reads.
@@ -192,10 +195,10 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a legacy continuous trigger, a real-time trigger with
-/// `foreachBatch`, with a watermark that is not on the source's own column or with the checkpoint
-/// of another kind of trigger, a bounded trigger with a source that refuses it, a start that would fall back past a damaged checkpoint, or
-/// state in more than one task or partition.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a legacy continuous trigger, a continuous run (a real-time
+/// trigger or `krishiv.mode=continuous`) with `foreachBatch` or with a watermark that is not on the
+/// source's own column, a bounded trigger with a source that refuses it, a start that would fall
+/// back past a damaged checkpoint, or state in more than one task or partition.
 pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
     checks: &C,
@@ -203,14 +206,9 @@ pub async fn run_query<C: RunState + Sync>(
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
     run.trigger.check_at_start(&run.settings)?;
-    // The floor only sizes a legacy continuous trigger, refused here.
-    let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
+    let profile = run.trigger.profile(&run.settings)?;
     continuous::check_run(&run, profile)?;
-    let bounded = matches!(
-        run.trigger,
-        StreamTrigger::Once | StreamTrigger::AvailableNow
-    );
-    if bounded && run.lowered.source().refuses_bounded_triggers() {
+    if run.trigger.bounded() && run.lowered.source().refuses_bounded_triggers() {
         return Err(unsupported(&format!(
             "Trigger.AvailableNow or Trigger.Once with the source {}, whose messages are still at the broker when the query starts",
             run.source.name
@@ -318,8 +316,9 @@ async fn run_generation(
             started.depth
         ));
     }
-    let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
-    continuous::check_profile(&stored, profile)?;
+    let mut stored =
+        Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
+    let cuts = switch::switch(&mut stored, started, profile.kind());
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));
@@ -423,6 +422,11 @@ async fn run_generation(
         let batched =
             |trigger| Cadence::from_conf(&settings, cadence::Profile::EpochBatched { trigger });
         let cadence = match profile {
+            // The settings' own intervals, and epochs that adapt.
+            Profile::Continuous {
+                spark: ContinuousParity::Krishiv,
+                ..
+            } => Cadence::from_conf(&settings, cadence::Profile::Continuous)?,
             Profile::Continuous {
                 epoch_interval,
                 checkpoint_interval,
@@ -466,10 +470,7 @@ async fn run_generation(
                 config,
                 cadence,
                 retention,
-                resume: Resume {
-                    cuts: continuous::cuts(started),
-                    ..resume
-                },
+                resume: Resume { cuts, ..resume },
                 restored,
                 watermarks,
             };
@@ -589,8 +590,8 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
 
 /// The checkpoint files a restart continues from.
 pub(crate) struct Stored {
-    /// The records from the open group on, oldest first, with their file bytes.
-    records: Vec<(EpochRecord, Vec<u8>)>,
+    /// The records from the open group on, oldest first.
+    records: Vec<EpochRecord>,
     /// The newest closed group.
     pub(crate) committed: Option<EpochId>,
     /// The groups above it whose marker file is damaged: committed again, their files left as they are.
@@ -634,7 +635,7 @@ impl Stored {
             else {
                 continue;
             };
-            records.push((decode_record(EpochId(epoch), &bytes)?.body, bytes));
+            records.push(decode_record(EpochId(epoch), &bytes)?.body);
         }
         Ok(Self {
             records,
@@ -648,14 +649,14 @@ impl Stored {
         let mut epochs = self
             .records
             .iter()
-            .map(|(record, _)| record.context.epoch)
+            .map(|record| record.context.epoch)
             .filter(|epoch| durable.is_none_or(|d| *epoch > d));
         let first = epochs.next()?;
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
     pub(crate) fn newest(&self) -> Option<&EpochRecord> {
-        self.records.last().map(|(record, _)| record)
+        self.records.last()
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
@@ -685,15 +686,13 @@ impl Stored {
         for group in &self.damaged {
             io.keep_damaged_marker(&marker_path(*group));
         }
-        for (record, bytes) in &self.records {
-            let epoch = record.context.epoch;
-            if durable.is_none_or(|d| epoch > d) {
-                io.remember_record(&crate::record::record_path(epoch), bytes)
-                    .await?;
+        for record in &self.records {
+            if durable.is_none_or(|d| record.context.epoch > d) {
+                io.remember(record).await?;
             }
         }
         Ok(Resume {
-            records: self.records.into_iter().map(|(record, _)| record).collect(),
+            records: self.records,
             durable,
             ended_splits: restored.map(ended_splits).unwrap_or_default(),
             cuts: Vec::new(),
@@ -757,7 +756,7 @@ pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> Loca
             .get(sink_id)
             .and_then(|sink| sink.committed_through),
         restored: Some(manifest.epoch),
-        split_watermarks: manifest.split_watermarks.clone(),
+        split_watermarks: switch::split_watermarks(manifest),
     }
 }
 
