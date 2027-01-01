@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from krishiv.errors import PySparkRuntimeError, PySparkValueError
+from krishiv.errors import AnalysisException, PySparkRuntimeError, PySparkValueError
 from krishiv.sql import SparkSession
 from krishiv.sql import functions as F
 
@@ -55,7 +55,21 @@ def test_execution_info_is_refused(spark: SparkSession) -> None:
 
 def test_refused_properties_do_not_break_getmembers(spark: SparkSession) -> None:
     assert "client" not in dict(inspect.getmembers(spark))
-    assert "executionInfo" not in dict(inspect.getmembers(spark.range(1)))
+    # On a batch frame `inspect.getmembers` fails in Spark as well: `writeStream` raises an AnalysisException,
+    # which is no AttributeError. So each member is read on its own, and `writeStream` is the only such refusal.
+    frame = spark.range(1)
+    refused = {}
+    present = set()
+    for name in dir(frame):
+        try:
+            getattr(frame, name)
+            present.add(name)
+        except AttributeError:
+            pass
+        except AnalysisException as e:
+            refused[name] = e.getCondition()
+    assert refused == {"writeStream": "WRITE_STREAM_NOT_ALLOWED"}
+    assert "executionInfo" not in present
 
 
 def test_add_artifacts_takes_one_kind(spark: SparkSession) -> None:

@@ -160,13 +160,41 @@ def test_partition_by_with_bogus_mode_raises_invalid_save_mode(df: DataFrame, tm
     assert not os.path.exists(path)
 
 
-def test_unknown_format_raises_unsupported(df: DataFrame, tmp_path: Any) -> None:
-    for format in ("libsvm",):
-        path = str(tmp_path / format)
-        with pytest.raises(errors.UnsupportedOperationException) as bad:
-            df.write.format(format).save(path)
-        assert bad.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
-        assert not os.path.exists(path)
+def test_unknown_format_raises_data_source_not_found(df: DataFrame, tmp_path: Any) -> None:
+    path = str(tmp_path / "t")
+    with pytest.raises(errors.AnalysisException) as bad:
+        df.write.format("nosuchformat").save(path)
+    assert bad.value.getCondition() == "DATA_SOURCE_NOT_FOUND"
+    assert not os.path.exists(path)
+
+
+def test_libsvm_refuses_other_schemas_before_writing(df: DataFrame, tmp_path: Any) -> None:
+    # Spark 4.2.0's text (tests/fixtures/spark-4.2.0/libsvm.json); LibSVM holds a label and a feature vector only.
+    path = str(tmp_path / "t")
+    with pytest.raises(errors.SparkRuntimeException) as bad:
+        df.write.format("libsvm").save(path)
+    assert (
+        "Illegal schema for libsvm data, "
+        "schema=StructType(StructField(id,LongType,true),StructField(name,StringType,true))"
+    ) in str(bad.value)
+    assert not os.path.exists(path)
+
+
+def test_orc_shortcut_passes_its_arguments_on(df: DataFrame, tmp_path: Any) -> None:
+    path = str(tmp_path / "t")
+    df.write.orc(path, "overwrite", "id", "snappy")
+    files = [name for _, _, names in os.walk(path) for name in names if name.endswith(".orc")]
+    assert len(files) == 3
+    assert all(name.endswith(".snappy.orc") for name in files)
+    assert {name for name in os.listdir(path) if name.startswith("id=")} == {"id=1", "id=2", "id=3"}
+    df.write.orc(path, mode="append", partitionBy="id")
+    assert sorted(r["id"] for r in df.sparkSession.read.orc(path).collect()) == [1, 1, 2, 2, 3, 3]
+    with pytest.raises(errors.AnalysisException) as bad:
+        df.write.orc(path)
+    assert bad.value.getCondition() == "PATH_ALREADY_EXISTS"
+    with pytest.raises(errors.UnsupportedOperationException) as unsupported:
+        df.write.orc(str(tmp_path / "u"), compression="lzo")
+    assert unsupported.value.getCondition() == "KRISHIV_UNSUPPORTED_FEATURE"
 
 
 def test_csv_modes(df: DataFrame, tmp_path: Any) -> None:

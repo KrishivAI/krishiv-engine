@@ -48,7 +48,7 @@ pub(super) enum TypedStats {
     Double {
         range: Option<(f64, f64)>,
         sum: f64,
-        nan: bool,
+        nans: u64,
     },
     String {
         range: Option<(Vec<u8>, Vec<u8>)>,
@@ -129,7 +129,7 @@ impl TypedStats {
         Self::Double {
             range: None,
             sum: 0.0,
-            nan: false,
+            nans: 0,
         }
     }
 
@@ -172,10 +172,10 @@ impl TypedStats {
     }
 
     pub(super) fn add_doubles(&mut self, values: impl Iterator<Item = f64>) {
-        if let Self::Double { range, sum, nan } = self {
+        if let Self::Double { range, sum, nans } = self {
             for v in values {
                 if v.is_nan() {
-                    *nan = true;
+                    *nans += 1;
                 } else {
                     widen(range, v, v);
                     *sum += v;
@@ -227,18 +227,18 @@ impl TypedStats {
                 *sum = sum.zip(*s).and_then(|(a, b)| a.checked_add(b));
             }
             (
-                Self::Double { range, sum, nan },
+                Self::Double { range, sum, nans },
                 Self::Double {
                     range: r,
                     sum: s,
-                    nan: n,
+                    nans: n,
                 },
             ) => {
                 if let Some((low, high)) = *r {
                     widen(range, low, high);
                 }
                 *sum += s;
-                *nan |= n;
+                *nans += n;
             }
             (Self::String { range, sum }, Self::String { range: r, sum: s }) => {
                 if let Some((low, high)) = r {
@@ -292,8 +292,8 @@ impl TypedStats {
                 }
                 2
             }
-            Self::Double { range, sum, nan } => {
-                if *nan {
+            Self::Double { range, sum, nans } => {
+                if *nans > 0 {
                     return None;
                 }
                 let (min, max) = (*range)?;
