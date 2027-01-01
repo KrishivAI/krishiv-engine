@@ -37,6 +37,8 @@ Paths are relative to this crate.
 - `src/parser/optimize.rs` (ice-d3, delta-spark's `DeltaSqlBase.g4`) `OPTIMIZE` and `REORG TABLE .. APPLY (PURGE)`; tests `tests/optimize.rs`
 - `src/parser/ddl/data.rs` `INSERT`: the target's alias before `REPLACE` and the alias of a parenthesised query are Spark 4.2's (`ParserOptions::spark_4_1_grammar` is the older grammar: `REPLACE WHERE` only, no aliases, no `WITH SCHEMA EVOLUTION`); Spark drops the query's alias from the plan and refuses column aliases of `REPLACE ON` (`validate/`); goldens `tests/fixtures/spark-{4.1.0,4.2.0,4.3.0}/insert-query-alias.json` (`src/tests/insert_query_alias.rs`)
 - `src/classify.rs` statement classifier (`classify` → `StatementClass`, `explain_kind`, `statement_queries`, `statement_targets`: the privileges a statement needs on what it writes, creates or drops); goldens `tests/fixtures/statement-classes.tsv` (`tests/classify.rs`), corpus goldens in `krishiv-testkit` `tests/statement_classes.rs`
+- `src/app_limits.rs` what an app session (DP-E2) may not run or set (`app_refusal`: one arm per `Statement`, no wildcard; `is_app_refused_setting`, `is_schema_change_option`)
+- `src/check_rule.rs` (ADR 0077) what `CheckStatement` can say of each statement kind, and `IncompleteReason`; exhaustive match, no wildcard arm: a new `Statement` needs a rule, `Other` when completeness is not known
 - `src/explain_incremental.rs` (P4-T046 shell) the five fixed sections of `EXPLAIN INCREMENTAL` (`SECTIONS`, `IncrementalExplain::render`: empty sections say "not available", lints `None` say "not evaluated", `Some(empty)` "(none)") and the two lints as functions over facts M1 will supply (`lint_all_columns_key`, `lint_implicit_cast_join_keys`); `tests/explain_incremental.rs`
 
 ## Extension points
