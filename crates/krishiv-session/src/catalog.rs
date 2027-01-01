@@ -619,6 +619,24 @@ impl QueryCatalog {
             .any(|t| matches!(&**t, TempTable::Files { .. }))
     }
 
+    /// The reads by path of the temporary views this query loaded: a plan names such a view as a
+    /// table, not the files it reads.
+    pub(crate) fn loaded_view_files(&self) -> Vec<ReadSource> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter_map(|t| match &**t {
+                TempTable::Files {
+                    source,
+                    permanent: false,
+                    ..
+                } => Some(source.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether this query loaded a table whose scan runs code a user registered.
     pub(crate) fn loaded_user_code(&self) -> bool {
         self.loaded
