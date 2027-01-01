@@ -30,6 +30,9 @@ pub(super) struct Target {
     pub(super) delta_name: Option<String>,
     /// Set when the target is a file-backed temporary view.
     pub(super) view: Option<FileView>,
+    /// The declared catalogs' tables that earlier clauses of a multi-table insert write, each by its
+    /// full name; set for the check of a clause only.
+    pub(super) written_before: Vec<Vec<String>>,
 }
 
 /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` for a target that has no catalog table.
@@ -130,6 +133,7 @@ impl Target {
             table,
             delta_name: None,
             view: None,
+            written_before: Vec::new(),
         }
     }
 }
@@ -410,6 +414,7 @@ impl Session {
             table: Arc::new(table),
             delta_name: None,
             view: Some(FileView { roots }),
+            written_before: Vec::new(),
         }))
     }
 

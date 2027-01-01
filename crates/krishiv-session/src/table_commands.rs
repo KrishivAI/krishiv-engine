@@ -1756,6 +1756,9 @@ struct InsertTarget<'a> {
     declared: Option<&'a declared_writes::DeclaredTarget>,
     /// The file-backed temporary view the rows go through: its folder is written, no table.
     view: Option<&'a view_insert::FileView>,
+    /// The declared catalogs' tables that earlier clauses of a multi-table insert write
+    /// ([`view_insert::Target::written_before`]).
+    written_before: &'a [Vec<String>],
 }
 
 /// A clause of a multi-table insert as a single-table one: its query reads `FROM source`, as

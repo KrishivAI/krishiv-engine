@@ -792,6 +792,7 @@ impl Session {
             sql_options: &[],
             declared: Some(&target),
             view: None,
+            written_before: &[],
         };
         self.ensure_declared_writable(&target, env).await?;
         self.insert_rows(&name, &table, df, &insert).await?;

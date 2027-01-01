@@ -90,6 +90,45 @@ fn delete_from_a_declared_table() {
     assert_eq!(operations(&server), ["delete", "overwrite", "delete"]);
 }
 
+/// A multi-table insert writes each clause into the declared table, and every clause is checked
+/// before the first write.
+#[test]
+fn multi_table_insert_into_a_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let e = run(
+        &s,
+        "FROM (SELECT 7 AS i) INSERT INTO lake.db.t SELECT i, 'x' \
+         INSERT INTO lake.db.missing SELECT i, 'y'",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+    assert!(operations(&server).is_empty());
+    run(
+        &s,
+        "FROM (SELECT 7 AS i) INSERT INTO lake.db.t SELECT i, 'x' \
+         INSERT INTO lake.db.t SELECT i + 1, 'y'",
+    )
+    .unwrap();
+    assert_eq!(
+        read_back(&s),
+        pairs(&[(1, "a"), (2, "b"), (3, "c"), (7, "x"), (8, "y")])
+    );
+    assert_eq!(operations(&server), ["append", "append"]);
+    // A clause that reads what an earlier clause writes would see its rows: refused, and nothing
+    // of the statement is written. The first clause may read its own target.
+    let e = run(
+        &s,
+        "FROM (SELECT id, name FROM lake.db.t WHERE id = 1) \
+         INSERT INTO lake.db.t SELECT id, 'p' INSERT INTO lake.db.t SELECT id, 'q'",
+    )
+    .unwrap_err();
+    assert_eq!(e.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE", "{e}");
+    assert_eq!(operations(&server), ["append", "append"]);
+}
+
 /// `TRUNCATE TABLE` takes every file in one `delete` commit, as Spark's does on Iceberg.
 #[test]
 fn truncate_empties_a_declared_table() {
