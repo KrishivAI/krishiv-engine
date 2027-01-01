@@ -1137,6 +1137,7 @@
  {"name":"DataFrameReader.json","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameReader.load","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameReader.option","kind":"method","python":"yes","rust":"yes","js":"yes"},
+ {"name":"DataFrameReader.option_secret","kind":"method","python":"yes","rust":"yes","js":"no"},
  {"name":"DataFrameReader.options","kind":"method","python":"yes","rust":"yes","js":"yes"},
  {"name":"DataFrameReader.orc","kind":"method","python":"yes","rust":"no","js":"yes"},
  {"name":"DataFrameReader.parquet","kind":"method","python":"yes","rust":"yes","js":"yes"},
