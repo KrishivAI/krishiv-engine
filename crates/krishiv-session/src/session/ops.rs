@@ -1053,6 +1053,7 @@ impl Session {
         ),
         KrishivError,
     > {
+        self.refuse_app(StatementClass::Write, "a checkpoint to a directory")?;
         let options = BTreeMap::new();
         self.authorize_write_options(&options, &options).await?;
         let checked = self.locate_write_path(text, &options, env)?;

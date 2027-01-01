@@ -323,6 +323,10 @@ pub struct RefreshRecord {
     /// The view's data time after it; as before when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_time_after_us: Option<i64>,
+    /// The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its
+    /// outcome are those of all its commits, not the rows of the view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_are_a_sum: bool,
 }
 
 impl RefreshRecord {
