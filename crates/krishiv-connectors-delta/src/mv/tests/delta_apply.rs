@@ -282,6 +282,41 @@ fn a_merge_reads_only_the_files_a_key_can_be_in() {
     assert_eq!(env.head(), head + 2);
 }
 
+/// Of a file that is read, only the pages a key can be in are: one in the middle is destroyed, and a
+/// merge that looks for keys elsewhere lands on the right rows, also once the file has a deletion
+/// vector.
+#[test]
+fn a_merge_reads_only_the_pages_a_key_can_be_in() {
+    const ROWS: i64 = 400_000;
+    let rows: Vec<(i64, i64)> = (0..ROWS).map(|k| (k, 7)).collect();
+    let env = Env::seeded(vec![file(&rows)]);
+    let head = env.head();
+    let table = env.open_latest();
+    let [unit] = table.units() else {
+        panic!("one file")
+    };
+    // `k` is nearly all of the file (`v` is one value), and its dictionary is full after a third of
+    // the rows: what lies past the middle is a page of plain values.
+    let path = env.log.parent().unwrap().join(&unit.path);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.len() * 3 / 5;
+    bytes[at..at + 256].fill(0xff);
+    std::fs::write(&path, bytes).unwrap();
+
+    let d = keyed(&[(3, 7, -1), (3, 8, 1), (ROWS - 5, 7, -1), (ROWS + 5, 7, 1)]);
+    assert_eq!(committed(&env.apply(10, head, &d).unwrap()), head + 1);
+    // A bag view's rows, in the file that now has a deletion vector. The two rows marked before are
+    // not found again.
+    let d = bag(&[(4, 7, -1), (ROWS - 4, 7, -1)]);
+    assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
+    let gone = env.apply(12, head + 2, &keyed(&[(3, 7, -1), (4, 7, -1)]));
+    assert!(gone.is_err());
+    // Keys all over the file need the destroyed page too.
+    let all: Vec<(i64, i64, i64)> = (1..400).map(|i| (i * 1_000, 7, -1)).collect();
+    env.apply(12, head + 2, &keyed(&all)).unwrap_err();
+    assert_eq!(env.head(), head + 2);
+}
+
 /// The rows a merge appends are in the order of the key, whatever order the change had.
 #[test]
 fn a_merge_writes_its_inserts_in_key_order() {

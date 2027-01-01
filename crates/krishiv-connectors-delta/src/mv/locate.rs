@@ -23,6 +23,9 @@
 //! row ([`Rows`]): it is read when one row of the change is inside all of them, or when
 //! [`ROWS_PER_FILE`] rows did not settle it. A view without a key looks for whole rows, and this is
 //! what keeps a few scattered ones from reading the files between them.
+//!
+//! A file that stays is read by [`Probes::predicate`]: only the row groups and pages whose own bounds
+//! can hold a value looked for in every one of these columns.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -30,11 +33,12 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray};
 use arrow_ord::sort::{SortColumn, lexsort_to_indices, sort_to_indices};
-use arrow_schema::{DataType as ArrowType, SchemaRef};
+use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use delta_kernel::SnapshotRef;
 use delta_kernel::schema::{DataType, MetadataValue, PrimitiveType, StructField};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::mv_table::MvDelta;
+use krishiv_io::{CmpOp, Collation, ColumnPath, PushdownExpr, ScalarValue};
 use krishiv_memory::Reservation;
 use serde_json::Value;
 
@@ -114,6 +118,9 @@ enum Values {
 
 #[derive(Debug)]
 struct Column {
+    /// The column's name and type in the change, which are the table's.
+    name: String,
+    data_type: ArrowType,
     /// The name the statistics use.
     physical: String,
     kind: Kind,
@@ -141,6 +148,80 @@ impl Column {
             // A column's values and bounds are of its one kind.
             _ => true,
         }
+    }
+
+    /// The values to name to a file's pages: all of them, or with more than [`LITERALS`] the
+    /// smallest and the largest. `None` when one has no literal of the column's type.
+    fn literals(&self) -> Option<Vec<ScalarValue>> {
+        fn named<T: Ord>(set: &BTreeSet<T>) -> Vec<&T> {
+            if set.len() > LITERALS {
+                set.first().into_iter().chain(set.last()).collect()
+            } else {
+                set.iter().collect()
+            }
+        }
+        match &self.values {
+            Values::Integers(set) => named(set)
+                .into_iter()
+                .map(|v| integer_literal(&self.data_type, *v))
+                .collect(),
+            Values::Strings(set) => Some(
+                named(set)
+                    .into_iter()
+                    .map(|v| ScalarValue::Utf8(v.clone()))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The test a file's pages are read by for this column; `None` when it leaves none out.
+    fn predicate(&self) -> Option<PushdownExpr> {
+        let path = || ColumnPath::new(&self.name);
+        let count = match &self.values {
+            Values::Integers(set) => set.len(),
+            Values::Strings(set) => set.len(),
+        };
+        let mut literals = self.literals()?;
+        let mut any = Vec::new();
+        if count > LITERALS {
+            let (max, min) = (literals.pop()?, literals.pop()?);
+            any.push(PushdownExpr::And(vec![
+                PushdownExpr::cmp(path(), CmpOp::GtEq, min),
+                PushdownExpr::cmp(path(), CmpOp::LtEq, max),
+            ]));
+        } else if count > 0 {
+            any.push(PushdownExpr::In {
+                column: path(),
+                values: literals,
+                collation: Collation::Utf8Binary,
+            });
+        }
+        if self.null {
+            any.push(PushdownExpr::IsNull(path()));
+        }
+        if any.len() > 1 {
+            return Some(PushdownExpr::Or(any));
+        }
+        any.pop()
+    }
+
+    /// What the literals of [`Self::predicate`] hold, twice: a file's own request has a copy.
+    fn literal_bytes(&self) -> usize {
+        let text = match &self.values {
+            Values::Integers(_) => 0,
+            Values::Strings(set) if set.len() > LITERALS => set
+                .first()
+                .into_iter()
+                .chain(set.last())
+                .map(String::len)
+                .sum(),
+            Values::Strings(set) => set.iter().map(String::len).sum(),
+        };
+        let count = match &self.values {
+            Values::Integers(set) => set.len(),
+            Values::Strings(set) => set.len(),
+        };
+        2 * (text + count.min(LITERALS) * std::mem::size_of::<ScalarValue>())
     }
 
     /// What `stats` says of this column.
@@ -303,6 +384,23 @@ impl Rows {
     }
 }
 
+/// The most values of a column a file's pages are tested for one by one. With more, they are tested
+/// for the range from the smallest to the largest.
+const LITERALS: usize = 1_024;
+
+/// `v`, a value of a column of type `data_type` as its bounds are compared, as a literal of it.
+fn integer_literal(data_type: &ArrowType, v: i64) -> Option<ScalarValue> {
+    Some(match data_type {
+        ArrowType::Int8 => ScalarValue::Int8(i8::try_from(v).ok()?),
+        ArrowType::Int16 => ScalarValue::Int16(i16::try_from(v).ok()?),
+        ArrowType::Int32 => ScalarValue::Int32(i32::try_from(v).ok()?),
+        ArrowType::Int64 => ScalarValue::Int64(v),
+        ArrowType::Date32 => ScalarValue::Date32(i32::try_from(v).ok()?),
+        ArrowType::Timestamp(TimeUnit::Microsecond, _) => ScalarValue::TimestampMicros(v),
+        _ => return None,
+    })
+}
+
 /// What a value costs in its set beyond its bytes.
 const VALUE_OVERHEAD: usize = 48;
 
@@ -315,17 +413,13 @@ pub(super) struct Probes {
 }
 
 impl Probes {
-    /// Those of `change` (its retractions and its pure inserts) over `table`; `None` when no file
-    /// can be skipped by them. A column whose values `held` has no room for is left out.
+    /// Those of `change` (its retractions and its pure inserts) over `table`; `None` when no
+    /// column of its identity prunes. A column whose values `held` has no room for is left out.
     pub(super) fn of(
         table: &DeltaTable,
         change: &MvDelta,
         held: &mut Reservation,
     ) -> Result<Option<Self>, KrishivError> {
-        // One file is read whatever its bounds say.
-        if table.units().len() < 2 {
-            return Ok(None);
-        }
         let mut columns = Vec::new();
         let mut cells = Vec::new();
         for (index, kind, physical) in prunable(table, change.schema(), &change.identity()) {
@@ -348,7 +442,10 @@ impl Probes {
                 Cells::Strings(a) => a.null_count() > 0,
             };
             let values = values(&column);
+            let field = change.schema().field(index);
             columns.push(Column {
+                name: field.name().clone(),
+                data_type: field.data_type().clone(),
                 physical,
                 kind,
                 values,
@@ -378,6 +475,19 @@ impl Probes {
             None
         };
         Ok(Some(Self { columns, rows }))
+    }
+
+    /// The test a file's pages are read by: what a row looked for meets in each of the columns.
+    /// `None` when that leaves no page out, or when `held` has no room for the literals. The columns
+    /// are tested one by one, so a page may be read for the values of two different rows.
+    pub(super) fn predicate(&self, held: &mut Reservation) -> Option<PushdownExpr> {
+        held.try_grow(self.columns.iter().map(Column::literal_bytes).sum())
+            .ok()?;
+        let mut all: Vec<_> = self.columns.iter().filter_map(Column::predicate).collect();
+        if all.len() > 1 {
+            return Some(PushdownExpr::And(all));
+        }
+        all.pop()
     }
 
     /// The files of `snapshot` (as the log names them) that hold none of the values.

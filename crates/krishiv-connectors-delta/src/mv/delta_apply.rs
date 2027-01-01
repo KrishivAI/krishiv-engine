@@ -262,7 +262,7 @@ impl DeltaMvTable {
             .iter()
             .map(|i| ColumnPath::new(schema.field(*i).name()))
             .collect();
-        let source = table.row_level_scan(None)?.source(&ScanPushdowns {
+        let mut source = table.row_level_scan(None)?.source(&ScanPushdowns {
             projection: Some(projection),
             row_id: true,
             ..ScanPushdowns::default()
@@ -274,9 +274,13 @@ impl DeltaMvTable {
         let mut units: Vec<_> = table.units().to_vec();
         units.sort_by(|a, b| a.path.cmp(&b.path));
         if let Some(probes) = Probes::of(table, change, held)? {
-            let snapshot = Arc::clone(table.snapshot());
-            let skipped = probes.skipped(&self.engine, snapshot, self.label()).await?;
-            units.retain(|u| !skipped.contains(&u.path));
+            source = source.pages_of(probes.predicate(held));
+            // One file is read whatever its bounds say.
+            if units.len() > 1 {
+                let snapshot = Arc::clone(table.snapshot());
+                let skipped = probes.skipped(&self.engine, snapshot, self.label()).await?;
+                units.retain(|u| !skipped.contains(&u.path));
+            }
         }
         let mut fresh_hits = 0_u64;
         for unit in &units {

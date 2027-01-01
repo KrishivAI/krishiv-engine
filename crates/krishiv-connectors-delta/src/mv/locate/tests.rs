@@ -15,6 +15,8 @@ impl Column {
 
 fn integers(kind: Kind, values: &[i64]) -> Column {
     Column {
+        name: "c".to_owned(),
+        data_type: ArrowType::Int64,
         physical: "c".to_owned(),
         kind,
         values: Values::Integers(values.iter().copied().collect()),
@@ -24,6 +26,8 @@ fn integers(kind: Kind, values: &[i64]) -> Column {
 
 fn strings(values: &[&str]) -> Column {
     Column {
+        name: "c".to_owned(),
+        data_type: ArrowType::Utf8View,
         physical: "c".to_owned(),
         kind: Kind::String,
         values: Values::Strings(values.iter().map(|v| (*v).to_owned()).collect()),
@@ -200,6 +204,12 @@ fn pairs(rows: &[(Option<i64>, Option<&str>)]) -> Probes {
     let a = Cells::Integers(rows.iter().map(|r| r.0).collect());
     let b = Cells::Strings(rows.iter().map(|r| r.1).collect());
     let column = |physical: &str, kind, values, null| Column {
+        name: physical.to_owned(),
+        data_type: if kind == Kind::String {
+            ArrowType::Utf8View
+        } else {
+            ArrowType::Int64
+        },
         physical: physical.to_owned(),
         kind,
         values,
@@ -302,4 +312,68 @@ fn a_file_with_too_many_rows_to_test_is_read() {
     };
     assert!(!with(ROWS_PER_FILE).may_hold(&other));
     assert!(with(ROWS_PER_FILE + 1).may_hold(&other));
+}
+
+/// The test of a file's pages names the values by the table's name and type, and a NULL beside them.
+#[test]
+fn the_pages_are_tested_for_the_values_in_the_type_of_the_column() {
+    let path = || ColumnPath::new("c");
+    let any_of = |values: Vec<ScalarValue>| PushdownExpr::In {
+        column: path(),
+        values,
+        collation: Collation::Utf8Binary,
+    };
+    for (data_type, literal) in [
+        (ArrowType::Int8, ScalarValue::Int8(5)),
+        (ArrowType::Int16, ScalarValue::Int16(5)),
+        (ArrowType::Int32, ScalarValue::Int32(5)),
+        (ArrowType::Int64, ScalarValue::Int64(5)),
+        (ArrowType::Date32, ScalarValue::Date32(5)),
+        (
+            ArrowType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            ScalarValue::TimestampMicros(5),
+        ),
+    ] {
+        let mut c = integers(Kind::Integer, &[5]);
+        c.physical = "col-1234".to_owned();
+        c.data_type = data_type;
+        assert_eq!(c.predicate(), Some(any_of(vec![literal])));
+    }
+    // A type without a literal is not tested.
+    let mut c = integers(Kind::Integer, &[5]);
+    c.data_type = ArrowType::Timestamp(TimeUnit::Nanosecond, None);
+    assert_eq!(c.predicate(), None);
+
+    let mut c = strings(&["b", "a"]);
+    let texts = any_of(vec![
+        ScalarValue::Utf8("a".to_owned()),
+        ScalarValue::Utf8("b".to_owned()),
+    ]);
+    assert_eq!(c.predicate(), Some(texts.clone()));
+    c.null = true;
+    let null = PushdownExpr::IsNull(path());
+    assert_eq!(
+        c.predicate(),
+        Some(PushdownExpr::Or(vec![texts, null.clone()]))
+    );
+    c.values = Values::Strings(BTreeSet::new());
+    assert_eq!(c.predicate(), Some(null));
+    c.null = false;
+    assert_eq!(c.predicate(), None);
+}
+
+#[test]
+fn many_values_are_tested_as_the_range_they_lie_in() {
+    let count = i64::try_from(LITERALS).unwrap();
+    let all: Vec<i64> = (0..=count).map(|i| i * 3).collect();
+    let few = integers(Kind::Integer, &all[1..]).predicate();
+    assert!(matches!(few, Some(PushdownExpr::In { values, .. }) if values.len() == LITERALS));
+    let path = || ColumnPath::new("c");
+    assert_eq!(
+        integers(Kind::Integer, &all).predicate(),
+        Some(PushdownExpr::And(vec![
+            PushdownExpr::cmp(path(), CmpOp::GtEq, ScalarValue::Int64(0)),
+            PushdownExpr::cmp(path(), CmpOp::LtEq, ScalarValue::Int64(count * 3)),
+        ]))
+    );
 }
