@@ -19,7 +19,7 @@ use super::file::reader::{self, DataFile, LargeRow};
 use super::file::writer::FileWriter;
 use super::files::{StateFiles, StoreError, Upload};
 use super::merge::{WindowSlots, whole};
-use super::read::Reader;
+use super::read::{self, Reader};
 use super::types::{Cut, FileEntry, Fragment, NextName, Row, Stamp, Valid};
 use crate::backend::internal;
 use crate::key::StateSlot;
@@ -151,7 +151,7 @@ impl<'a> Outputs<'a> {
         let mut check = row.copy();
         let mut last = Bytes::new();
         let mut pieces = stream::iter(row.pieces())
-            .map(|at| reader.piece(&row.file, at))
+            .map(|at| reader.piece(&row.file, at, read::Kind::Block))
             .buffered(PIECES);
         while let Some(piece) = pieces.try_next().await? {
             row.check_piece(&mut check, &piece, key)?;

@@ -145,6 +145,15 @@ impl NativeBackend {
         self
     }
 
+    /// What the reads of all stores of this backend came to so far, by name: for each kind of part (`open` is footer
+    /// and index, then `filter`, `block`, `cuts`), how many parts were `cached`, `joined` to a read of another and
+    /// `requested`, and the `requests` and `bytes` of it, such as `block_joined`. Those of merges start with `merge_`.
+    #[cfg(feature = "test-store")]
+    #[must_use]
+    pub fn read_counts(&self) -> Vec<(String, u64)> {
+        self.data.read_counts()
+    }
+
     /// The store of `generation`, a new one if the last is older or `outdated`.
     fn store(
         &self,

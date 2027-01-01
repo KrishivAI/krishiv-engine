@@ -14,7 +14,7 @@ use crate::native::cuts::{clip, stamp};
 use crate::native::file::reader::{DataFile, slice};
 use crate::native::files::StoreError;
 use crate::native::output::{OutputLimits, Outputs};
-use crate::native::read::Reader;
+use crate::native::read::{Kind, Reader};
 use crate::native::types::{Cut, FileEntry, MergeJob, Stamp, Valid};
 
 /// The most bytes that one request reads of a file.
@@ -107,7 +107,7 @@ impl Source {
             to = next.end;
             pieces.push(next);
         }
-        let bytes = reader.piece(&self.entry.name, from..to).await?;
+        let bytes = reader.piece(&self.entry.name, from..to, Kind::Cuts).await?;
         for at in pieces {
             let piece = slice(&bytes, at.start - from, at.end - at.start);
             // A short one fails its checksum.

@@ -5,7 +5,7 @@ use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 
 use futures::executor::block_on;
-use futures::future::{join_all, join3};
+use futures::future::{join, join_all, join3};
 use krishiv_memory::{MemoryConfig, TreePool};
 
 use super::super::testing::{self, MemFiles};
@@ -41,7 +41,8 @@ fn near_parts_are_read_with_one_request() {
         file: Arc::from(*file),
         at: at.clone(),
     });
-    let batches: Vec<_> = block_on(reader.fetch(wants.collect()).try_collect()).unwrap();
+    let batches: Vec<_> =
+        block_on(reader.fetch(wants.collect(), Kind::Block).try_collect()).unwrap();
     let mut got: Vec<(usize, Got)> = batches.into_iter().flatten().collect();
     got.sort_by_key(|(id, _)| *id);
     assert_eq!(got.len(), places.len());
@@ -91,7 +92,10 @@ async fn read(
     bytes: &Bytes,
     places: &[Range<u64>],
 ) -> Result<Vec<(usize, Got)>, StoreError> {
-    let batches: Vec<_> = reader.fetch(wants(places)).try_collect().await?;
+    let batches: Vec<_> = reader
+        .fetch(wants(places), Kind::Block)
+        .try_collect()
+        .await?;
     let mut got: Vec<(usize, Got)> = batches.into_iter().flatten().collect();
     got.sort_by_key(|(id, _)| *id);
     assert_eq!(got.len(), places.len());
@@ -135,6 +139,34 @@ fn readers_of_one_part_share_a_request() {
     assert_eq!(requests(&files), places[..1]);
 }
 
+#[cfg(feature = "test-store")]
+#[test]
+fn every_part_and_request_is_counted_once() {
+    let (files, bytes) = slow();
+    let reader = testing::reader(&files);
+    let parts = [0..100, 100..200, 200..300, 300..400];
+    let first = read(&reader, &bytes, &parts[..2]);
+    let second = read(&reader, &bytes, &parts[1..]);
+    let (first, second) = block_on(join(first, second));
+    first.and(second).unwrap();
+    // A merge shares the requests and has totals of its own.
+    block_on(read(&reader.for_merge(), &bytes, &parts[..1])).unwrap();
+
+    let counts = reader.counts();
+    assert_eq!(counts.len(), 40);
+    let counted: Vec<_> = counts.into_iter().filter(|(_, n)| *n > 0).collect();
+    let expected = [
+        ("block_joined", 1),
+        ("block_requested", 4),
+        ("block_requests", 2),
+        ("block_bytes", 400),
+        ("merge_block_requested", 1),
+        ("merge_block_requests", 1),
+        ("merge_block_bytes", 100),
+    ];
+    assert_eq!(counted, expected.map(|(name, n)| (name.to_owned(), n)));
+}
+
 #[test]
 fn a_request_has_only_the_parts_that_no_other_has() {
     let (files, bytes) = slow();
@@ -153,7 +185,14 @@ fn a_part_is_shared_as_long_as_somebody_has_it() {
     let (files, _) = slow();
     let reader = testing::reader(&files);
     let parts = [0..100, 100..200];
-    let fetch = || block_on(reader.fetch(wants(&parts)).try_collect::<Vec<_>>()).unwrap();
+    let fetch = || {
+        block_on(
+            reader
+                .fetch(wants(&parts), Kind::Block)
+                .try_collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
     let mut first: Vec<_> = fetch().into_iter().flatten().collect();
     assert_eq!(requests(&files), from_ref(&(0..200)));
     first.pop();

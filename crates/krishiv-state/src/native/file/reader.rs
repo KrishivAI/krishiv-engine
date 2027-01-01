@@ -107,6 +107,18 @@ impl DataFile {
         })
     }
 
+    /// The requests that [`open`](Self::open) makes for this file of `size` bytes, and their bytes.
+    pub(crate) fn opened_with(&self, size: u64) -> (usize, usize) {
+        let end = size.min(END_BYTES);
+        let (index_at, len) = self.footer.index;
+        let (requests, bytes) = if index_at < size - end {
+            (2, end.saturating_add(u64::from(len)))
+        } else {
+            (1, end)
+        };
+        (requests, usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
+
     /// The file that was just written with `footer` and `index`.
     pub(super) fn written(footer: Footer, index: Index) -> Self {
         Self {

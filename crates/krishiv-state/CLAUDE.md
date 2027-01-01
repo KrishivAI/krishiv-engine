@@ -52,7 +52,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   pieces, two at once per store, whose blocks go into the cache as far as the pool and a quarter of the cache per file
   allow (of the files of merges only the index and the filters); `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once (`read/flight.rs`: the requests that are out, which all readers of the same
-  part share); `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
+  part share; `read/counts.rs`: with `test-store`, what the reads came to, `NativeBackend::read_counts`); `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
   two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
   `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
