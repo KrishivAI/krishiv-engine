@@ -19,15 +19,17 @@
 //! - A NULL is left out only by a NULL count of 0. A deletion vector leaves the bounds wide, never
 //!   too narrow.
 //!
-//! The columns are tested one by one, so a file inside every column's range is read even when no
-//! single row of the change is inside all of them.
+//! The columns are tested one by one first. A file inside every column's range is then tested row by
+//! row ([`Rows`]): it is read when one row of the change is inside all of them, or when
+//! [`ROWS_PER_FILE`] rows did not settle it. A view without a key looks for whole rows, and this is
+//! what keeps a few scattered ones from reading the files between them.
 
 use std::collections::{BTreeSet, HashSet};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, ArrayRef, RecordBatch};
-use arrow_ord::sort::{SortColumn, lexsort_to_indices};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray};
+use arrow_ord::sort::{SortColumn, lexsort_to_indices, sort_to_indices};
 use arrow_schema::{DataType as ArrowType, SchemaRef};
 use delta_kernel::SnapshotRef;
 use delta_kernel::schema::{DataType, MetadataValue, PrimitiveType, StructField};
@@ -121,41 +123,183 @@ struct Column {
 }
 
 impl Column {
-    /// Whether a file with the statistics `stats` can hold one of the values.
-    fn may_hold(&self, stats: &Value) -> bool {
+    /// Whether a file with the bounds `bounds` can hold one of the values.
+    fn may_hold(&self, bounds: &Bounds<'_>) -> bool {
+        if self.null && bounds.null {
+            return true;
+        }
+        match (&self.values, bounds.range) {
+            (Values::Integers(set), Range::Integers(min, max)) => {
+                set.range(min..=max).next().is_some()
+            }
+            // The first value from the minimum on is the smallest: when it is above the maximum, so
+            // is every other.
+            (Values::Strings(set), Range::Strings(min, _)) => set
+                .range::<str, _>((std::ops::Bound::Included(min), std::ops::Bound::Unbounded))
+                .next()
+                .is_some_and(|v| bounds.range.holds_string(v)),
+            // A column's values and bounds are of its one kind.
+            _ => true,
+        }
+    }
+
+    /// What `stats` says of this column.
+    fn bounds<'a>(&self, stats: &'a Value) -> Bounds<'a> {
         let of = |part: &str| {
             stats
                 .get(part)
                 .and_then(|p| p.get(&self.physical))
                 .filter(|v| !v.is_null())
         };
-        if self.null && of("nullCount").and_then(Value::as_u64) != Some(0) {
-            return true;
-        }
         let (min, max) = (of("minValues"), of("maxValues"));
-        match &self.values {
-            Values::Integers(set) => {
-                let min = min
-                    .and_then(|v| self.kind.integer(v, -MILLISECOND))
-                    .unwrap_or(i64::MIN);
-                let max = max
-                    .and_then(|v| self.kind.integer(v, MILLISECOND))
-                    .unwrap_or(i64::MAX);
-                // Bounds the wrong way round prove nothing.
-                min > max || set.range(min..=max).next().is_some()
+        let range = if self.kind == Kind::String {
+            Range::Strings(
+                min.and_then(Value::as_str).unwrap_or(""),
+                max.and_then(Value::as_str),
+            )
+        } else {
+            let min = min
+                .and_then(|v| self.kind.integer(v, -MILLISECOND))
+                .unwrap_or(i64::MIN);
+            let max = max
+                .and_then(|v| self.kind.integer(v, MILLISECOND))
+                .unwrap_or(i64::MAX);
+            // Bounds the wrong way round prove nothing.
+            if min > max {
+                Range::Integers(i64::MIN, i64::MAX)
+            } else {
+                Range::Integers(min, max)
             }
-            Values::Strings(set) => {
-                let min = min.and_then(Value::as_str).unwrap_or("");
-                // The first value from the minimum on is the smallest: when it is above the
-                // maximum, so is every other.
-                set.range::<str, _>((std::ops::Bound::Included(min), std::ops::Bound::Unbounded))
-                    .next()
-                    .is_some_and(|v| match max.and_then(Value::as_str) {
-                        Some(max) => v.as_str() <= max || v.starts_with(max) || min > max,
-                        None => true,
-                    })
+        };
+        Bounds {
+            null: of("nullCount").and_then(Value::as_u64) != Some(0),
+            range,
+        }
+    }
+}
+
+/// What a file's statistics say of one column.
+#[derive(Debug, Clone, Copy)]
+struct Bounds<'a> {
+    /// Whether the file may hold a NULL.
+    null: bool,
+    range: Range<'a>,
+}
+
+/// The values a file may hold in one column.
+#[derive(Debug, Clone, Copy)]
+enum Range<'a> {
+    Integers(i64, i64),
+    /// From the minimum on, and up to the maximum when there is one.
+    Strings(&'a str, Option<&'a str>),
+}
+
+impl Range<'_> {
+    fn holds_integer(self, v: i64) -> bool {
+        match self {
+            Self::Integers(min, max) => (min..=max).contains(&v),
+            Self::Strings(..) => true,
+        }
+    }
+
+    fn holds_string(self, v: &str) -> bool {
+        match self {
+            Self::Strings(min, max) => {
+                v >= min && max.is_none_or(|max| v <= max || v.starts_with(max) || min > max)
+            }
+            Self::Integers(..) => true,
+        }
+    }
+}
+
+/// The most rows of a change tested against one file. With more in the file's range of the first
+/// column, one of them is most likely in it.
+const ROWS_PER_FILE: usize = 1_024;
+
+/// The rows a change looks for, by the columns that prune.
+#[derive(Debug)]
+struct Rows {
+    columns: Vec<Cells>,
+    /// The rows in the order of the first column, those with a NULL in it first.
+    order: Vec<usize>,
+    /// How many of them have that NULL.
+    nulls: usize,
+}
+
+/// One column of the rows, in the form its bounds are compared in.
+#[derive(Debug)]
+enum Cells {
+    Integers(Int64Array),
+    Strings(StringViewArray),
+}
+
+impl Cells {
+    /// Whether a file with the bounds `bounds` may hold the value of row `row` in this column.
+    fn held(&self, row: usize, bounds: &Bounds<'_>) -> bool {
+        match self {
+            Self::Integers(a) if a.is_valid(row) => bounds.range.holds_integer(a.value(row)),
+            Self::Strings(a) if a.is_valid(row) => bounds.range.holds_string(a.value(row)),
+            _ => bounds.null,
+        }
+    }
+
+    /// Whether the value of row `row`, which is not NULL, is below the minimum of `range`.
+    fn below(&self, row: usize, range: Range<'_>) -> bool {
+        match (self, range) {
+            (Self::Integers(a), Range::Integers(min, _)) => a.value(row) < min,
+            (Self::Strings(a), Range::Strings(min, _)) => a.value(row) < min,
+            _ => false,
+        }
+    }
+}
+
+impl Rows {
+    fn new(columns: Vec<Cells>) -> Result<Self, KrishivError> {
+        let first: Option<&dyn Array> = columns.first().map(|c| match c {
+            Cells::Integers(a) => a as &dyn Array,
+            Cells::Strings(a) => a,
+        });
+        let Some(first) = first else {
+            return Err(internal("the rows of an MV change without a column".into()));
+        };
+        let nulls = first.null_count();
+        // Ascending with the NULLs first; strings by their bytes, as the statistics.
+        let order = sort_to_indices(first, None, None)
+            .map_err(|e| internal(format!("the rows an MV change looks for: {e}")))?;
+        let order = order.values().iter().map(|i| *i as usize).collect();
+        Ok(Self {
+            columns,
+            order,
+            nulls,
+        })
+    }
+
+    /// Whether one row may be in a file with the bounds `bounds`, one per column.
+    fn may_hold(&self, bounds: &[Bounds<'_>]) -> bool {
+        let (Some(first), Some(b)) = (self.columns.first(), bounds.first()) else {
+            return true;
+        };
+        let (nulls, rest) = self.order.split_at(self.nulls.min(self.order.len()));
+        let nulls = if b.null { nulls } else { &[] };
+        let from = rest.partition_point(|row| first.below(*row, b.range));
+        // The values a file may hold are neighbours in the order: the first one it cannot hold ends
+        // them.
+        let in_first = rest
+            .iter()
+            .skip(from)
+            .take_while(|row| first.held(**row, b));
+        for (tested, row) in nulls.iter().chain(in_first).enumerate() {
+            if tested == ROWS_PER_FILE
+                || self
+                    .columns
+                    .iter()
+                    .zip(bounds)
+                    .all(|(c, b)| c.held(*row, b))
+            {
+                return true;
             }
         }
+        false
     }
 }
 
@@ -166,6 +310,8 @@ const VALUE_OVERHEAD: usize = 48;
 #[derive(Debug)]
 pub(super) struct Probes {
     columns: Vec<Column>,
+    /// `None` with one column, which its values say all of, and when there was no room for them.
+    rows: Option<Rows>,
 }
 
 impl Probes {
@@ -181,6 +327,7 @@ impl Probes {
             return Ok(None);
         }
         let mut columns = Vec::new();
+        let mut cells = Vec::new();
         for (index, kind, physical) in prunable(table, change.schema(), &change.identity()) {
             let arrays: Vec<&ArrayRef> = change
                 .retractions()
@@ -195,15 +342,42 @@ impl Probes {
             if held.try_grow(bytes).is_err() {
                 continue;
             }
-            let (values, null) = values(kind, &arrays)?;
+            let column = joined(kind, &arrays)?;
+            let null = match &column {
+                Cells::Integers(a) => a.null_count() > 0,
+                Cells::Strings(a) => a.null_count() > 0,
+            };
+            let values = values(&column);
             columns.push(Column {
                 physical,
                 kind,
                 values,
                 null,
             });
+            cells.push(column);
         }
-        Ok((!columns.is_empty()).then_some(Self { columns }))
+        if columns.is_empty() {
+            return Ok(None);
+        }
+        // The cells, and the order twice: as the sort makes it and as it is kept.
+        let count = cells.first().map_or(0, |c| match c {
+            Cells::Integers(a) => a.len(),
+            Cells::Strings(a) => a.len(),
+        });
+        let bytes = cells
+            .iter()
+            .map(|c| match c {
+                Cells::Integers(a) => a.get_array_memory_size(),
+                Cells::Strings(a) => a.get_array_memory_size(),
+            })
+            .sum::<usize>()
+            + count * 2 * std::mem::size_of::<usize>();
+        let rows = if cells.len() > 1 && held.try_grow(bytes).is_ok() {
+            Some(Rows::new(cells)?)
+        } else {
+            None
+        };
+        Ok(Some(Self { columns, rows }))
     }
 
     /// The files of `snapshot` (as the log names them) that hold none of the values.
@@ -237,8 +411,12 @@ impl Probes {
 
     /// Whether a file with the statistics `stats` can hold a row the change looks for.
     fn may_hold(&self, stats: &str) -> bool {
-        serde_json::from_str::<Value>(stats)
-            .map_or(true, |s| self.columns.iter().all(|c| c.may_hold(&s)))
+        let Ok(stats) = serde_json::from_str::<Value>(stats) else {
+            return true;
+        };
+        let bounds: Vec<Bounds<'_>> = self.columns.iter().map(|c| c.bounds(&stats)).collect();
+        self.columns.iter().zip(&bounds).all(|(c, b)| c.may_hold(b))
+            && self.rows.as_ref().is_none_or(|r| r.may_hold(&bounds))
     }
 }
 
@@ -288,36 +466,50 @@ fn same_type(a: &ArrowType, b: &ArrowType) -> bool {
     a == b || (string(a) && string(b))
 }
 
-/// The distinct values of `arrays` that are not NULL, and whether one is.
-fn values(kind: Kind, arrays: &[&ArrayRef]) -> Result<(Values, bool), KrishivError> {
-    let null = arrays.iter().any(|a| a.null_count() > 0);
-    let cast = |a: &ArrayRef, t: &ArrowType| {
-        arrow_cast::cast(a, t).map_err(|e| internal(format!("a value an MV change looks for: {e}")))
+/// `arrays`, the batches of one column, as one array in the form its bounds are compared in.
+fn joined(kind: Kind, arrays: &[&ArrayRef]) -> Result<Cells, KrishivError> {
+    let failed = |e| internal(format!("a value an MV change looks for: {e}"));
+    let to = if kind == Kind::String {
+        ArrowType::Utf8View
+    } else {
+        ArrowType::Int64
     };
-    let values = if kind == Kind::String {
-        let mut set = BTreeSet::new();
-        for a in arrays {
-            let a = cast(a, &ArrowType::Utf8View)?;
-            for v in a.as_string_view().iter().flatten() {
+    let mut cast = Vec::with_capacity(arrays.len());
+    for a in arrays {
+        // A date is 32 bits of days, which Arrow casts to 64 bits only by way of an Int32.
+        let days = (kind == Kind::Date)
+            .then(|| arrow_cast::cast(a, &ArrowType::Int32))
+            .transpose()
+            .map_err(failed)?;
+        cast.push(arrow_cast::cast(days.as_ref().unwrap_or(a), &to).map_err(failed)?);
+    }
+    let parts: Vec<&dyn Array> = cast.iter().map(AsRef::as_ref).collect();
+    let all = if parts.is_empty() {
+        arrow_array::new_empty_array(&to)
+    } else {
+        arrow_select::concat::concat(&parts).map_err(failed)?
+    };
+    Ok(if kind == Kind::String {
+        Cells::Strings(all.as_string_view().clone())
+    } else {
+        Cells::Integers(all.as_primitive::<Int64Type>().clone())
+    })
+}
+
+/// The distinct values of `cells` that are not NULL.
+fn values(cells: &Cells) -> Values {
+    match cells {
+        Cells::Integers(a) => Values::Integers(a.iter().flatten().collect()),
+        Cells::Strings(a) => {
+            let mut set = BTreeSet::new();
+            for v in a.iter().flatten() {
                 if !set.contains(v) {
                     set.insert(v.to_owned());
                 }
             }
+            Values::Strings(set)
         }
-        Values::Strings(set)
-    } else {
-        let mut set = BTreeSet::new();
-        for a in arrays {
-            // A date is 32 bits of days, which Arrow casts to 64 bits only by way of an Int32.
-            let a = match kind {
-                Kind::Date => cast(&cast(a, &ArrowType::Int32)?, &ArrowType::Int64)?,
-                _ => cast(a, &ArrowType::Int64)?,
-            };
-            set.extend(a.as_primitive::<Int64Type>().iter().flatten());
-        }
-        Values::Integers(set)
-    };
-    Ok((values, null))
+    }
 }
 
 /// `change`'s inserts as one batch in the order of its identity columns that prune, so each file

@@ -6,6 +6,13 @@ use serde_json::json;
 
 use super::*;
 
+impl Column {
+    /// Whether a file with the statistics `stats` can hold one of the values.
+    fn holds(&self, stats: &Value) -> bool {
+        self.may_hold(&self.bounds(stats))
+    }
+}
+
 fn integers(kind: Kind, values: &[i64]) -> Column {
     Column {
         physical: "c".to_owned(),
@@ -40,13 +47,13 @@ fn an_integer_prunes_outside_both_bounds_and_only_there() {
         (&[9, 15, 21], true),
     ] {
         assert_eq!(
-            integers(Kind::Integer, values).may_hold(&stats),
+            integers(Kind::Integer, values).holds(&stats),
             held,
             "{values:?}"
         );
     }
     let long = bounds(&json!(i64::MAX - 1), &json!(i64::MAX));
-    assert!(!integers(Kind::Integer, &[i64::MAX - 2]).may_hold(&long));
+    assert!(!integers(Kind::Integer, &[i64::MAX - 2]).holds(&long));
 }
 
 #[test]
@@ -61,12 +68,15 @@ fn a_bound_that_is_missing_unreadable_or_reversed_keeps_the_file() {
         bounds(&Value::Null, &Value::Null),
         bounds(&json!(9), &json!(1)),
     ] {
-        assert!(c.may_hold(&stats), "{stats}");
+        assert!(c.holds(&stats), "{stats}");
     }
     // One side is enough to prune.
-    assert!(!c.may_hold(&json!({"minValues": {"c": 6}})));
-    assert!(!c.may_hold(&json!({"maxValues": {"c": 4}})));
-    let probes = Probes { columns: vec![c] };
+    assert!(!c.holds(&json!({"minValues": {"c": 6}})));
+    assert!(!c.holds(&json!({"maxValues": {"c": 4}})));
+    let probes = Probes {
+        columns: vec![c],
+        rows: None,
+    };
     assert!(probes.may_hold("not json"));
     assert!(probes.may_hold(""));
 }
@@ -75,19 +85,19 @@ fn a_bound_that_is_missing_unreadable_or_reversed_keeps_the_file() {
 fn a_cut_string_bound_never_hides_a_value() {
     // The real maximum may be "abcdef", cut to "abc" by a writer that adds no tie-breaker.
     let cut = bounds(&json!("abb"), &json!("abc"));
-    assert!(strings(&["abcdef"]).may_hold(&cut));
-    assert!(strings(&["abc"]).may_hold(&cut));
-    assert!(strings(&["abbz"]).may_hold(&cut));
-    assert!(!strings(&["abd"]).may_hold(&cut));
-    assert!(!strings(&["ab"]).may_hold(&cut));
-    assert!(!strings(&["aba", "abd"]).may_hold(&cut));
-    assert!(strings(&["aba", "abcz", "abd"]).may_hold(&cut));
+    assert!(strings(&["abcdef"]).holds(&cut));
+    assert!(strings(&["abc"]).holds(&cut));
+    assert!(strings(&["abbz"]).holds(&cut));
+    assert!(!strings(&["abd"]).holds(&cut));
+    assert!(!strings(&["ab"]).holds(&cut));
+    assert!(!strings(&["aba", "abd"]).holds(&cut));
+    assert!(strings(&["aba", "abcz", "abd"]).holds(&cut));
     // The order is that of the bytes, as the statistics': U+FFFF is below U+10000.
     let wide = bounds(&json!("a"), &json!("\u{10000}"));
-    assert!(strings(&["\u{ffff}"]).may_hold(&wide));
+    assert!(strings(&["\u{ffff}"]).holds(&wide));
     // The empty string is a value, and a bound.
-    assert!(!strings(&[""]).may_hold(&cut));
-    assert!(strings(&[""]).may_hold(&bounds(&json!(""), &json!("z"))));
+    assert!(!strings(&[""]).holds(&cut));
+    assert!(strings(&[""]).holds(&bounds(&json!(""), &json!("z"))));
 }
 
 /// delta-spark's own cut of long values, over every value it could have been cut from.
@@ -117,7 +127,7 @@ fn delta_sparks_cut_bounds_hold_every_value_they_stand_for() {
             let min = truncate_min(v, prefix).map_or(Value::Null, Value::String);
             let max = truncate_max(v, prefix).map_or(Value::Null, Value::String);
             assert!(
-                strings(&[v]).may_hold(&bounds(&min, &max)),
+                strings(&[v]).holds(&bounds(&min, &max)),
                 "{v:?} at {prefix}"
             );
         }
@@ -127,10 +137,10 @@ fn delta_sparks_cut_bounds_hold_every_value_they_stand_for() {
 #[test]
 fn dates_and_timestamps_prune_with_a_millisecond_to_spare() {
     let day = bounds(&json!("1970-01-02"), &json!("1970-01-03"));
-    assert!(!integers(Kind::Date, &[0]).may_hold(&day));
-    assert!(integers(Kind::Date, &[1]).may_hold(&day));
-    assert!(integers(Kind::Date, &[2]).may_hold(&day));
-    assert!(!integers(Kind::Date, &[3]).may_hold(&day));
+    assert!(!integers(Kind::Date, &[0]).holds(&day));
+    assert!(integers(Kind::Date, &[1]).holds(&day));
+    assert!(integers(Kind::Date, &[2]).holds(&day));
+    assert!(!integers(Kind::Date, &[3]).holds(&day));
 
     // 1 s and 2 s after the epoch; a value of 2.000999 s is written as 2.000.
     let zoned = bounds(
@@ -142,13 +152,13 @@ fn dates_and_timestamps_prune_with_a_millisecond_to_spare() {
         &json!("1970-01-01T00:00:02.000"),
     );
     for (kind, stats) in [(Kind::Timestamp, &zoned), (Kind::TimestampNtz, &ntz)] {
-        assert!(integers(kind, &[2_000_999]).may_hold(stats), "{kind:?}");
-        assert!(integers(kind, &[1_000_000]).may_hold(stats), "{kind:?}");
-        assert!(!integers(kind, &[2_001_001]).may_hold(stats), "{kind:?}");
-        assert!(!integers(kind, &[998_999]).may_hold(stats), "{kind:?}");
+        assert!(integers(kind, &[2_000_999]).holds(stats), "{kind:?}");
+        assert!(integers(kind, &[1_000_000]).holds(stats), "{kind:?}");
+        assert!(!integers(kind, &[2_001_001]).holds(stats), "{kind:?}");
+        assert!(!integers(kind, &[998_999]).holds(stats), "{kind:?}");
     }
     // A zoned column's text without a zone says nothing.
-    assert!(integers(Kind::Timestamp, &[9_000_000]).may_hold(&ntz));
+    assert!(integers(Kind::Timestamp, &[9_000_000]).holds(&ntz));
 }
 
 #[test]
@@ -156,11 +166,11 @@ fn a_null_is_left_out_only_by_a_null_count_of_zero() {
     let mut c = integers(Kind::Integer, &[]);
     c.null = true;
     let mut stats = bounds(&json!(1), &json!(2));
-    assert!(!c.may_hold(&stats));
+    assert!(!c.holds(&stats));
     stats["nullCount"]["c"] = json!(1);
-    assert!(c.may_hold(&stats));
+    assert!(c.holds(&stats));
     stats["nullCount"] = json!({});
-    assert!(c.may_hold(&stats));
+    assert!(c.holds(&stats));
 }
 
 #[test]
@@ -183,4 +193,113 @@ fn a_floating_point_a_collated_and_a_char_column_never_prune() {
         Some(Kind::String)
     );
     assert_eq!(Kind::of(&with("__COLLATIONS", "icu.UNICODE_CI")), None);
+}
+
+/// The probes for whole rows of an integer `a` and a string `b`.
+fn pairs(rows: &[(Option<i64>, Option<&str>)]) -> Probes {
+    let a = Cells::Integers(rows.iter().map(|r| r.0).collect());
+    let b = Cells::Strings(rows.iter().map(|r| r.1).collect());
+    let column = |physical: &str, kind, values, null| Column {
+        physical: physical.to_owned(),
+        kind,
+        values,
+        null,
+    };
+    Probes {
+        columns: vec![
+            column(
+                "a",
+                Kind::Integer,
+                values(&a),
+                rows.iter().any(|r| r.0.is_none()),
+            ),
+            column(
+                "b",
+                Kind::String,
+                values(&b),
+                rows.iter().any(|r| r.1.is_none()),
+            ),
+        ],
+        rows: Some(Rows::new(vec![a, b]).unwrap()),
+    }
+}
+
+fn file(a: (i64, i64), b: (&str, &str), nulls: (u64, u64)) -> String {
+    json!({
+        "minValues": {"a": a.0, "b": b.0},
+        "maxValues": {"a": a.1, "b": b.1},
+        "nullCount": {"a": nulls.0, "b": nulls.1},
+    })
+    .to_string()
+}
+
+#[test]
+fn a_file_is_read_only_for_a_row_inside_all_its_ranges() {
+    let probes = pairs(&[(Some(1), Some("x")), (Some(9), Some("b"))]);
+    // Each column alone finds a value here, and no row is in both ranges.
+    assert!(!probes.may_hold(&file((0, 5), ("a", "c"), (0, 0))));
+    assert!(probes.may_hold(&file((0, 5), ("a", "y"), (0, 0))));
+    assert!(probes.may_hold(&file((5, 9), ("a", "c"), (0, 0))));
+    // A maximum may be cut, so what starts with it counts as in it.
+    let long = pairs(&[(Some(1), Some("cde")), (Some(9), Some("a"))]);
+    assert!(long.may_hold(&file((0, 5), ("a", "c"), (0, 0))));
+    // Without bounds a column leaves nothing out.
+    assert!(probes.may_hold(r#"{"minValues": {"a": 0}, "maxValues": {"a": 5}}"#));
+    assert!(probes.may_hold("{}"));
+}
+
+#[test]
+fn a_row_with_a_null_is_looked_for_where_a_null_may_be() {
+    let probes = pairs(&[(None, Some("x")), (Some(9), None), (Some(3), Some("a"))]);
+    assert!(probes.may_hold(&file((4, 5), ("w", "y"), (1, 0))));
+    assert!(!probes.may_hold(&file((4, 5), ("w", "y"), (0, 1))));
+    assert!(probes.may_hold(&file((8, 9), ("w", "y"), (0, 1))));
+    assert!(!probes.may_hold(&file((8, 9), ("w", "y"), (1, 0)).replace('w', "y")));
+}
+
+/// Every small file against every row it may hold: the test by rows never skips one that a test of
+/// each row alone keeps, and skips each it leaves out.
+#[test]
+fn the_order_of_the_rows_hides_none_of_them() {
+    let texts = ["", "a", "ab", "b", "c"];
+    let mut rows = Vec::new();
+    for a in [None, Some(0), Some(1), Some(1), Some(3)] {
+        for b in [None, Some("a"), Some("ab"), Some("c")] {
+            rows.push((a, b));
+        }
+    }
+    for step in 1..rows.len() {
+        let some: Vec<_> = rows.iter().rev().step_by(step).copied().collect();
+        let probes = pairs(&some);
+        for (min, max) in [(0, 0), (0, 1), (1, 2), (2, 2), (2, 3), (4, 9)] {
+            for (i, low) in texts.iter().enumerate() {
+                for high in &texts[i..] {
+                    for nulls in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                        let by_hand = some.iter().any(|(a, b)| {
+                            a.map_or(nulls.0 > 0, |a| (min..=max).contains(&a))
+                                && b.map_or(nulls.1 > 0, |b| {
+                                    b >= *low && (b <= *high || b.starts_with(high))
+                                })
+                        });
+                        let file = file((min, max), (low, high), nulls);
+                        assert_eq!(probes.may_hold(&file), by_hand, "{some:?} in {file}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_with_too_many_rows_to_test_is_read() {
+    let row = (Some(1), Some("x"));
+    let other = file((0, 5), ("a", "c"), (0, 0));
+    // The column `b` alone does not leave the file out.
+    let with = |n: usize| {
+        let mut rows = vec![row; n];
+        rows.push((Some(9), Some("b")));
+        pairs(&rows)
+    };
+    assert!(!with(ROWS_PER_FILE).may_hold(&other));
+    assert!(with(ROWS_PER_FILE + 1).may_hold(&other));
 }
