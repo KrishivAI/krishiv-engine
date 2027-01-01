@@ -59,6 +59,7 @@ mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
+mod row_match;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
@@ -151,6 +152,7 @@ pub use request::{
     VARIANT_PLACEHOLDER_FIELD, VariantField, VariantFieldKind, VariantRequest, WithoutFieldIds,
     project_batch, project_schema,
 };
+pub use row_match::RowMatcher;
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
     KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,

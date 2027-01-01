@@ -64,6 +64,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
+- `src/row_match.rs` a pushed predicate evaluated on a batch (`RowMatcher`, a superset of the rows), used by the Parquet row filter and by readers of other formats
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
 - `src/scan_gate.rs` `ScanGate`, admission of the decode working sets of a query's scan streams; `ScanShare`, the same for a scan that decodes with a table format's own reader
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it
