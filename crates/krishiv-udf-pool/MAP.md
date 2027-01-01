@@ -46,7 +46,8 @@ Paths are relative to this crate.
   slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
   hang the query); dropping the caller kills the worker. `protocol.rs` `StateProtocol`: answers PySpark's own
   `StatefulProcessorApiClient` from a `KeyedStateServer`; it refuses keys outside the current call, ended iterators
-  and another protocol version, and pages lists and maps (1 MiB or 1,000 rows). An error of the user's code (SQLSTATE
+  and another protocol version, and pages lists and maps (1 MiB or 1,000 rows; a
+  page whose entries have all expired is skipped, not sent empty). A variable's TTL goes to krishiv-stream as it came. An error of the user's code (SQLSTATE
   class 0A, 22 or 42, or a reproduced Spark internal error) is answered with status 1 and raised by PySpark in that
   code, which may catch it; any other error (a breach, state, memory, cancellation) ends the attempt. `socket.rs` the framed state socket: a
   **socket pair**, not Spark's port or path, because a sandboxed worker may open neither; a length over 64 MiB fails

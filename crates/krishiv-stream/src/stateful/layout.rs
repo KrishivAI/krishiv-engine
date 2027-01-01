@@ -14,6 +14,7 @@
 //! | `0x07` group state | `[user key]` | see [`GroupStateValue`] |
 //! | `0x08` group timeout | `[ordered ms][user key]` | the encoded key row |
 //! | `0x09` definition | the name of a state variable | see [`super::definitions`] |
+//! | `0x0a` expiry | `[ordered ms][tag and rest of the key of a value, list item or map entry]` | `0x00` |
 //! | `0x0b` modes | nothing | see [`super::definitions`] |
 //!
 //! `[name]` is `[length, u16 BE][bytes]` of the state variable. A name and not an assigned number, because two
@@ -23,6 +24,9 @@
 //!
 //! A timer by key has its time in little-endian bytes because only `listTimers` reads this index, and Spark lists
 //! timers in that order: the byte order of the `UnsafeRow` its state store has as the key.
+//!
+//! The flag of a value is `0x00`, or `0x01` when it expires: `[expiry time in milliseconds, i64 BE]` then comes before
+//! the value, and the expiry index has an entry at that time.
 
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
@@ -45,11 +49,13 @@ const TAG_TIMER_BY_TIME: u8 = 0x06;
 const TAG_GROUP_STATE: u8 = 0x07;
 const TAG_GROUP_TIMEOUT: u8 = 0x08;
 const TAG_DEFINITION: u8 = 0x09;
-// 0x0a is reserved for the index of expiry times.
+const TAG_EXPIRY: u8 = 0x0a;
 const TAG_MODES: u8 = 0x0b;
 
-/// The first byte of a value without a time to live. `0x01` is reserved for one with an expiry time.
+/// The first byte of a value without a time to live.
 const FLAG_PLAIN: u8 = 0x00;
+/// The first byte of a value with an expiry time.
+const FLAG_EXPIRES: u8 = 0x01;
 /// The version of a group state value.
 const GROUP_STATE_V1: u8 = 0x01;
 /// "No timeout", as Spark's `GroupStateImpl.NO_TIMESTAMP`.
@@ -176,6 +182,7 @@ impl Layout {
         match index {
             TimeIndex::Timers(kind) => key(self.operator, group, TAG_TIMER_BY_TIME, &[&[kind]]),
             TimeIndex::Timeouts => key(self.operator, group, TAG_GROUP_TIMEOUT, &[]),
+            TimeIndex::Expiries => key(self.operator, group, TAG_EXPIRY, &[]),
         }
     }
 
@@ -201,6 +208,7 @@ impl Layout {
                 &[&[kind], &ms, user],
             ),
             TimeIndex::Timeouts => key(self.operator, group, TAG_GROUP_TIMEOUT, &[&ms, user]),
+            TimeIndex::Expiries => key(self.operator, group, TAG_EXPIRY, &[&ms, user]),
         }
     }
 }
@@ -212,6 +220,8 @@ pub(super) enum TimeIndex {
     Timers(u8),
     /// The timeouts of the group states.
     Timeouts,
+    /// The expiry times of values. Their "user key" is the key of the value after its key group.
+    Expiries,
 }
 
 impl TimeIndex {
@@ -240,18 +250,28 @@ pub(super) fn timer_ms(key: &[u8]) -> Result<i64> {
     fixed::<8>(key, start).map(i64::from_le_bytes)
 }
 
-/// A stored value of a variable: the flag byte, then the value.
-pub(super) fn encode_value(value: &[u8]) -> Bytes {
-    let mut out = Vec::with_capacity(1 + value.len());
-    out.push(FLAG_PLAIN);
+/// A stored value of a variable: the flag byte, the expiry time when it has one, then the value.
+pub(super) fn encode_value(value: &[u8], expires_ms: Option<i64>) -> Bytes {
+    let mut out = Vec::with_capacity(1 + 8 + value.len());
+    match expires_ms {
+        Some(ms) => {
+            out.push(FLAG_EXPIRES);
+            out.extend_from_slice(&ms.to_be_bytes());
+        }
+        None => out.push(FLAG_PLAIN),
+    }
     out.extend_from_slice(value);
     out.into()
 }
 
-/// The value of [`encode_value`].
-pub(super) fn decode_value(stored: &Bytes) -> Result<Bytes> {
+/// The value and the expiry time of [`encode_value`].
+pub(super) fn decode_value(stored: &Bytes) -> Result<(Bytes, Option<i64>)> {
     match stored.first() {
-        Some(&FLAG_PLAIN) => Ok(stored.slice(1..)),
+        Some(&FLAG_PLAIN) => Ok((stored.slice(1..), None)),
+        Some(&FLAG_EXPIRES) => {
+            let ms = i64::from_be_bytes(fixed::<8>(stored, 1)?);
+            Ok((stored.slice(9..), Some(ms)))
+        }
         Some(flag) => Err(corrupt(format!(
             "a state variable's value has the unknown flag {flag}"
         ))),

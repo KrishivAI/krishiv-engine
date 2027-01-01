@@ -8,6 +8,7 @@
 //! until a checkpoint barrier commits them. The caller decides where the code runs: this module knows no Python.
 
 mod definitions;
+mod expiry;
 mod group_state;
 mod initial;
 mod layout;
@@ -33,7 +34,9 @@ use krishiv_state::KeyGroup;
 
 pub use group_state::GroupStateChange;
 pub use initial::InitialRows;
-pub use operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
+pub use operator::{
+    StatefulOperator, StatefulOperatorSpec, expired_values, next_due_ms, state_definitions,
+};
 pub use server::{
     HandleState, IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId,
     VariableKind,

@@ -29,7 +29,7 @@ use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, STATE_TTL_FEATURE};
 use crate::marker::{decode_marker, marker_path};
 use crate::metadata::CheckpointMetadata;
 use crate::plan_check::{
@@ -353,6 +353,12 @@ async fn run_generation(
             Stage::Stateless(_) => None,
         })
         .collect();
+    let mut plan_features = run.plan_features.clone();
+    if (tasks.iter().flat_map(|task| &task.stages))
+        .any(|stage| matches!(stage, Stage::Stateful(op) if op.may_expire_state()))
+    {
+        plan_features.insert(STATE_TTL_FEATURE.to_owned());
+    }
     let mut task_sources = BTreeMap::new();
     let mut aligned_tasks = Vec::new();
     for task in &tasks {
@@ -386,7 +392,7 @@ async fn run_generation(
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
             operators: stored_operators(assignment)?,
-            plan_features: run.plan_features.clone(),
+            plan_features,
         },
         start,
     }

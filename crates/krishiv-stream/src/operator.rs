@@ -85,6 +85,13 @@ pub trait StreamStateOp: Send + Sync {
         NoDataEpoch::Never
     }
 
+    /// Whether this operator may write values that carry their own expiry time. A checkpoint of such a query names
+    /// the feature [`STATE_TTL_FEATURE`](crate::manifest::STATE_TTL_FEATURE), so that a build that cannot read the
+    /// values refuses it. The default is `false`.
+    fn may_expire_state(&self) -> bool {
+        false
+    }
+
     /// The late input rows dropped since the last call, one entry per operator that dropped
     /// some. The step asks after each [`StreamStateOp::process`] that took its input, never
     /// after one that asked for memory, so an operator counts rows when it takes the batch.
