@@ -10,7 +10,7 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connect_server::operation::validate_tags;
 use krishiv_connect_server::{SessionEntry, SessionOwner};
 use krishiv_session::auth::{Authenticated, Surface};
-use krishiv_session::{QueryOptions, Transport};
+use krishiv_session::{QueryOptions, Session, Transport};
 use tonic::metadata::MetadataMap;
 use tonic::{Response, Status};
 
@@ -37,6 +37,10 @@ pub(crate) struct CallSession {
     pub(crate) owner: SessionOwner,
     pub(crate) id: String,
     pub(crate) entry: Arc<SessionEntry>,
+    /// The entry's session with this call's own user token, for its delegated catalogs. Whatever a
+    /// call plans or runs goes through this handle, not `entry.session()`: another call of the same
+    /// session may carry another token.
+    pub(crate) session: Session,
     /// The session id the response's `set-cookie` carries (a session this call created).
     pub(crate) set_cookie: Option<String>,
     exit: Exit,
@@ -191,6 +195,7 @@ impl FlightSqlServer {
                 server: self.clone(),
                 owner: owner.clone(),
                 id: id.to_owned(),
+                session: session_for(&entry, caller),
                 entry,
                 set_cookie: None,
                 exit: Exit::Call,
@@ -247,11 +252,19 @@ impl FlightSqlServer {
             owner,
             set_cookie: Some(id.clone()),
             id,
+            session: session_for(&entry, caller),
             entry,
             exit: Exit::Call,
             release_unless_kept: true,
         })
     }
+}
+
+/// `entry`'s session for one call of `caller`: see [`CallSession::session`].
+fn session_for(entry: &SessionEntry, caller: &Authenticated) -> Session {
+    entry
+        .session()
+        .with_inbound_credential(caller.method, caller.credential.clone())
 }
 
 /// A failed create: `SESSION_CLOSED` means the manager is shut (`close_all`), answered as

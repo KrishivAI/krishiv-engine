@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use krishiv_common::config::Config;
 use krishiv_io::{BeneathStore, local_object_path};
+use krishiv_state::StateCache;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::recovery::{CheckpointLocation, QueryState};
 use object_store::ObjectStore;
@@ -100,7 +101,14 @@ impl Disk {
             dir: self.dir.clone().join(ROOT),
             sync: Arc::clone(&self.store) as _,
         };
-        QueryState::choose(Some(&location), true, &Config::default(), None).unwrap()
+        QueryState::choose(
+            Some(&location),
+            true,
+            &Config::default(),
+            None,
+            &StateCache::new(1 << 20, None),
+        )
+        .unwrap()
     }
 
     /// The last epoch is committed. A sync that fails from here on has no epoch that could report it.
