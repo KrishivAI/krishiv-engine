@@ -18,10 +18,11 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
-use crate::pipelines::lifecycle;
+use crate::pipelines::lifecycle::{self, Target};
 use crate::pipelines::record::Member;
 use crate::pipelines::refresh;
 use crate::pipelines::store::runs::StateChange;
+use crate::pipelines::store::{DeployNames, runs::tests as runs};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -1436,4 +1437,45 @@ async fn an_owner_without_write_files_runs_a_pipeline_in_the_managed_root() {
         .unwrap();
     assert_eq!(recorder.take(), [first("base")]);
     assert_eq!(markers(&f).len(), 1);
+}
+
+/// Another deploy comes between the look-up of a new owner's first run and its queueing.
+#[tokio::test]
+async fn a_run_refused_when_it_is_queued_does_not_accept_a_transfer() {
+    let f = Fixture::new().await;
+    let store = &f.session.state.runtime.catalog_store;
+    let writer = runs::written("none", 1, "q1").writer;
+    let heir = runs::bob();
+    store.change_pipelines(|catalog| {
+        runs::deploy(catalog, 1);
+        catalog.transfer("p", heir.clone(), &heir, 5).unwrap();
+        let names = DeployNames {
+            deploy_id: None,
+            writer: writer.clone(),
+        };
+        catalog.record_unchanged_deploy("p", &names, 2);
+    });
+    let mut request = RunRequest::new(PipelineKey::Id("p".to_owned()), RunTrigger::Manual);
+    request.writer = writer;
+    let target = Target {
+        id: "p".to_owned(),
+        shown: "p".to_owned(),
+        caller: heir,
+        owned: true,
+    };
+    let Ok(Found::New(deployment, true)) = find(&f.session, &request, &target) else {
+        panic!("a new request of the awaited owner");
+    };
+    store.change_pipelines(|catalog| runs::deploy(catalog, 3));
+    let refused = queue(&f.session, &request, &target, &deployment, true).await;
+    fails_with(refused.map(|_| ()), "KRISHIV_PIPELINE_CONCURRENT_DEPLOY");
+    let waits = || store.pipelines(|catalog| catalog.row("p").unwrap().awaiting_owner.is_some());
+    assert!(waits());
+
+    // A request without a graph of its own runs the current one, and accepts the transfer.
+    request.writer = runs::written("none", 1, "q2").writer;
+    queue(&f.session, &request, &target, &deployment, true)
+        .await
+        .unwrap();
+    assert!(!waits());
 }

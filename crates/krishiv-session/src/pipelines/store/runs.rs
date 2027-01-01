@@ -84,12 +84,7 @@ impl PipelineCatalog {
         {
             return Ok(repeated.run_id.clone());
         }
-        if let Some(writer) = &run.writer
-            && let Some(version) = self.version_of_request(&run.pipeline_id, writer)?
-            && version != row.current_version
-        {
-            return Err(LifecycleRefused::Redeployed(row.current_version));
-        }
+        self.check_version(&run.pipeline_id, run.writer.as_ref())?;
         row.admits_run()?;
         run.version = row.current_version;
         run.run_as = row.owner.clone();
@@ -419,6 +414,37 @@ impl PipelineCatalog {
             }
         }
         Ok(())
+    }
+
+    /// Accepts the transfer that waits for `caller`, for the run that `writer` is about to queue in the same write. A
+    /// request whose own graph is not the current one any more gets no run, so it accepts nothing either.
+    pub(crate) fn accept_transfer(
+        &mut self,
+        pipeline_id: &str,
+        caller: &OwnerIdentity,
+        writer: Option<&RunWriter>,
+        foreign_code: impl FnOnce(&super::PipelineDeployment, &OwnerIdentity) -> Vec<DatasetName>,
+        now: i64,
+    ) -> Result<(), LifecycleRefused> {
+        self.check_version(pipeline_id, writer)?;
+        self.change_state(pipeline_id, caller, StateChange::Resume, foreign_code, now)
+    }
+
+    /// Refuses a request of `writer` that deployed a graph which is not the pipeline's current one any more.
+    pub(crate) fn check_version(
+        &self,
+        pipeline_id: &str,
+        writer: Option<&RunWriter>,
+    ) -> Result<(), LifecycleRefused> {
+        let current = self.row(pipeline_id).ok_or(LifecycleRefused::NotFound)?;
+        let current = current.current_version;
+        match writer {
+            Some(writer) => match self.version_of_request(pipeline_id, writer)? {
+                Some(version) if version != current => Err(LifecycleRefused::Redeployed(current)),
+                _ => Ok(()),
+            },
+            None => Ok(()),
+        }
     }
 
     /// Gives a pipeline to `to` in one write: a new version that records the owner, the pipeline

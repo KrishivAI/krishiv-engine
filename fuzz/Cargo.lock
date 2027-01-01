@@ -2451,6 +2451,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-cast",
  "arrow-data",
+ "arrow-ipc",
  "arrow-row",
  "arrow-schema",
  "arrow-select",

@@ -39,7 +39,7 @@ use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKin
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
 use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
-use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
+use super::store::runs::{LifecycleRefused, RunEnd};
 use super::work::RunWork;
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
@@ -450,13 +450,8 @@ fn find(
         }
         let row = catalog.row(&target.id);
         let row = row.ok_or(LifecycleRefused::NotFound)?;
-        // `queue_run` refuses it too, but only after the transfer was accepted.
-        if let Some(writer) = &request.writer
-            && let Some(version) = catalog.version_of_request(&target.id, writer)?
-            && version != row.current_version
-        {
-            return Err(LifecycleRefused::Redeployed(row.current_version));
-        }
+        // `queue` refuses it too, but only after the selections were read.
+        catalog.check_version(&target.id, request.writer.as_ref())?;
         let deployment = catalog
             .deployment(&target.id, row.current_version)
             .ok_or(LifecycleRefused::NotFound)?;
@@ -465,8 +460,8 @@ fn find(
     })
 }
 
-/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns that hold on the run.
-/// `deployment` and `awaited` are what [`find`] read.
+/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns that hold on
+/// the run. `deployment` and `awaited` are what [`find`] read.
 async fn queue(
     session: &Session,
     request: &RunRequest,
@@ -478,11 +473,6 @@ async fn queue(
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
     let selections = selections(session, request, deployment)?;
-    if awaited {
-        // The new owner's first run accepts the transfer.
-        lifecycle::change(session, &request.key, StateChange::Resume).await?;
-    }
-
     let still = target.still();
     let record = RunRecord {
         run_id: crate::session::job_uuid(),
@@ -511,8 +501,22 @@ async fn queue(
         .commit_pipelines(move |catalog| {
             still.check(catalog)?;
             // Since the request was looked up, its run can have come, ended and been forgotten.
-            if let Some(writer) = &record.writer {
-                catalog.run_of_start(&record.pipeline_id, writer, first_sent.as_ref())?;
+            let repeated = match &record.writer {
+                Some(writer) => catalog
+                    .run_of_start(&record.pipeline_id, writer, first_sent.as_ref())?
+                    .is_some(),
+                None => false,
+            };
+            if awaited && !repeated {
+                // The new owner's first run accepts the transfer, in the write that queues it: a run that is refused
+                // accepts nothing.
+                catalog.accept_transfer(
+                    &record.pipeline_id,
+                    &record.triggered_by,
+                    record.writer.as_ref(),
+                    lifecycle::foreign_code,
+                    record.started_at,
+                )?;
             }
             let mut waiters = joined.waiters();
             let pipeline = record.pipeline_id.clone();

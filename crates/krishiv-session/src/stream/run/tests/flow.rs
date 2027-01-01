@@ -250,6 +250,37 @@ fn a_refused_start_leaves_the_active_query_running() {
     block_on(second.stop()).unwrap();
 }
 
+/// The newer run is active and has not written its start entry when an older request starts here: the log cannot refuse
+/// the older one yet.
+#[test]
+fn a_lower_token_leaves_a_query_that_is_still_starting() {
+    let location = tempfile::tempdir().unwrap();
+    let seen = Seen::default();
+    let (newer, older) = (Server::new(2, "q2"), Server::new(1, "q1"));
+    let mut new = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
+    let sink = std::mem::replace(&mut new.sink, Box::new(|_| unreachable!()));
+    let (opening, inside) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    new.sink = Box::new(move |launch| {
+        opening.send(()).unwrap();
+        let _gone = wait.recv();
+        sink(launch)
+    });
+    let stale = starting(batches(&[1]), EVERY_10_MS, at(&location), &seen, None);
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| newer.start_here(new));
+        inside.recv_timeout(LIMIT).unwrap();
+        let second = threads.spawn(|| older.start_here(stale));
+        // Long enough for the second start to ask the log and stop the first, if it did not wait.
+        std::thread::sleep(Duration::from_millis(300));
+        go.send(()).unwrap();
+        let first = first.join().unwrap().unwrap();
+        fenced(&second.join().unwrap().unwrap_err());
+        assert!(first.is_active());
+        block_on(first.stop()).unwrap();
+    });
+}
+
 #[test]
 fn a_flow_that_cannot_make_its_sink_leaves_no_doubt() {
     let location = tempfile::tempdir().unwrap();

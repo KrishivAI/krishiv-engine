@@ -10,15 +10,16 @@ use super::super::super::run_record::{EntryWrite, FlowRun};
 use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
-fn bob() -> OwnerIdentity {
+pub(crate) fn bob() -> OwnerIdentity {
     OwnerIdentity {
         name: "bob".to_owned(),
         ..ann()
     }
 }
 
-/// Deploys `version` of pipeline `p` with the members `c.s.a` and `c.s.b`, keeping one version.
-fn deploy(catalog: &mut PipelineCatalog, version: u64) {
+/// Deploys `version` of pipeline `p` with the members `c.s.a` and `c.s.b`, which run no client code, keeping one
+/// version.
+pub(crate) fn deploy(catalog: &mut PipelineCatalog, version: u64) {
     let mut deployment = sample();
     deployment.pipeline_id = "p".to_owned();
     deployment.version = version;
@@ -28,6 +29,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
         .map(|ident| {
             let mut member = view();
             member.ident = name(ident);
+            member.client_code.clear();
             member
         })
         .into();
@@ -443,7 +445,7 @@ fn an_unknown_pipeline_is_not_found() {
 }
 
 /// A request for a run of `p` by the writer `token` in the request `request_id`.
-fn written(id: &str, token: u64, request_id: &str) -> RunRecord {
+pub(crate) fn written(id: &str, token: u64, request_id: &str) -> RunRecord {
     RunRecord {
         writer: Some(RunWriter {
             token,
