@@ -13,6 +13,7 @@ use super::record::{
     ArtifactRef, ClientCode, DefFp, Fp128, Member, MemberOptions, OperatorState, OwnerIdentity,
     PipelineDeployment, StoredFlow, StoredFormat, StoredKind, StoredLocation,
 };
+use super::store::DeployNames;
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberClass, MemberPlan, MemberSpec,
     PipelineKey,
@@ -45,7 +46,7 @@ pub(super) struct Stamp {
     pub(super) deployed_by: OwnerIdentity,
     pub(super) deployed_at: i64,
     pub(super) graph_fingerprint: Fp128,
-    pub(super) deploy_id: Option<String>,
+    pub(super) names: DeployNames,
     pub(super) expected_parent_version: Option<u64>,
 }
 
@@ -100,7 +101,8 @@ pub(super) fn deployment(
         surface: request.surface.into(),
         engine_version: env!("CARGO_PKG_VERSION").to_owned(),
         source_locations: specs.iter().flat_map(locations).collect(),
-        deploy_id: stamp.deploy_id,
+        deploy_id: stamp.names.deploy_id,
+        request_id: stamp.names.request_id,
         expected_parent_version: stamp.expected_parent_version,
     }
 }

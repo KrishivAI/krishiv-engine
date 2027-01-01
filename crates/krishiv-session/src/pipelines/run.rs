@@ -42,8 +42,7 @@ use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, RunWriter, Surface, deploy, lifecycle, marker,
-    refresh,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
 };
 use crate::Session;
 
@@ -370,49 +369,57 @@ pub(super) async fn repeated(
     Ok(version.map(|version| deploy::repeated(store, target.id, version)))
 }
 
-/// The run that an earlier send of `writer`'s request started, and whether it still goes on: the caller then waits for
-/// it, and is counted under the same lock that found it open. A repeated request changes nothing, so it is looked up
-/// before the selections are read and before a transfer is accepted.
-fn join_repeated(
+/// What a request finds before it is queued.
+enum Found {
+    /// The run that an earlier send of it started, and whether it still goes on: the caller then waits for it.
+    Repeated(String, bool),
+    /// It is new: the deployment it selects from, and whether the pipeline waits for the caller to accept it.
+    New(Arc<PipelineDeployment>, bool),
+}
+
+/// Looks the request up and reads the current deployment under one lock: between two, its first send could be queued and
+/// a deploy could remove what it selects. A repeated request changes nothing, so this comes before the selections are
+/// read and before a transfer is accepted. Counts the caller among the waiters of a repeated run that is still open.
+fn find(
     session: &Session,
-    pipeline: &str,
-    writer: &RunWriter,
-) -> Result<Option<(String, bool)>, LifecycleRefused> {
+    request: &RunRequest,
+    target: &lifecycle::Target,
+) -> Result<Found, LifecycleRefused> {
     let runtime = &session.state.runtime;
     runtime.catalog_store.change_pipelines(|catalog| {
-        let Some(run) = catalog.run_of_request(pipeline, writer)? else {
-            return Ok(None);
-        };
-        let id = run.run_id.clone();
-        if run.is_open() {
-            *runtime
-                .pipeline_runs
-                .waiters()
-                .entry(id.clone())
-                .or_default() += 1;
+        if let Some(writer) = &request.writer
+            && let Some(run) = catalog.run_of_request(&target.id, writer)?
+        {
+            let (id, open) = (run.run_id.clone(), run.is_open());
+            if open {
+                let mut waiters = runtime.pipeline_runs.waiters();
+                *waiters.entry(id.clone()).or_default() += 1;
+            }
+            return Ok(Found::Repeated(id, open));
         }
-        Ok(Some((id, run.is_open())))
+        let row = catalog.row(&target.id);
+        let row = row.ok_or(LifecycleRefused::NotFound)?;
+        let deployment = catalog
+            .deployment(&target.id, row.current_version)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
+        Ok(Found::New(Arc::clone(deployment), awaited))
     })
 }
 
 /// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns its id.
+/// `deployment` and `awaited` are what [`find`] read.
 async fn queue(
     session: &Session,
     request: &RunRequest,
     target: &lifecycle::Target,
+    deployment: &PipelineDeployment,
+    awaited: bool,
 ) -> Result<String, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
-    let (deployment, awaited) = store
-        .pipelines(|catalog| {
-            let row = catalog.row(&target.id)?;
-            let deployment = catalog.deployment(&target.id, row.current_version)?;
-            let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
-            Some((Arc::clone(deployment), awaited))
-        })
-        .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
-    let selections = selections(session, request, &deployment)?;
+    let selections = selections(session, request, deployment)?;
     if awaited {
         // The new owner's first run accepts the transfer.
         lifecycle::change(session, &request.key, StateChange::Resume).await?;
@@ -437,7 +444,7 @@ async fn queue(
         flows: Vec::new(),
         ended_by: None,
     };
-    let keep = history_retention(session, &deployment);
+    let keep = history_retention(session, deployment);
     store
         .change_pipelines(|catalog| {
             let mut waiters = locks.waiters();
@@ -460,15 +467,13 @@ async fn execute(
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
-    let mut repeated = None;
     if let Some(writer) = &request.writer {
         writer.check_scope(&target.id, &target.shown)?;
-        repeated = join_repeated(session, &target.id, writer).map_err(refused)?;
     }
-    let run_id = match repeated {
-        Some((run_id, true)) => run_id,
+    let run_id = match find(session, &request, &target).map_err(refused)? {
+        Found::Repeated(run_id, true) => run_id,
         // A run that ended needs no wait for the pipeline.
-        Some((run_id, false)) => {
+        Found::Repeated(run_id, false) => {
             if let Some(queued_id) = queued_id {
                 let _ = queued_id.send(run_id.clone());
             }
@@ -476,7 +481,9 @@ async fn execute(
                 .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
             return Ok(Ran { run, failed: None });
         }
-        None => queue(session, &request, &target).await?,
+        Found::New(deployment, awaited) => {
+            queue(session, &request, &target, &deployment, awaited).await?
+        }
     };
     let queued = Waiter {
         session: session.clone(),

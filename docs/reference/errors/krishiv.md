@@ -1244,6 +1244,14 @@ SQLSTATE `42501`.
 The run was not started, because of the writer it names: it is named only in part. Missing or empty: <missing>. Set `krishiv.stream.writerToken`, `krishiv.stream.writerScope` and `krishiv.pipelines.requestId`, or none of them.
 ~~~
 
+## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start.
+~~~
+
 ## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE
 
 SQLSTATE `42501`.

@@ -948,6 +948,11 @@
           "it is named only in part. Missing or empty: <missing>. Set `krishiv.stream.writerToken`, `krishiv.stream.writerScope` and `krishiv.pipelines.requestId`, or none of them."
         ]
       },
+      "REQUEST_EXPIRED" : {
+        "message" : [
+          "the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start."
+        ]
+      },
       "REQUEST_IN_USE" : {
         "message" : [
           "the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start."

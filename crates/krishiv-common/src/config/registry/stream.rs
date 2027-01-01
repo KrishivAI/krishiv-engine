@@ -390,8 +390,9 @@ pub static PIPELINES_REQUEST_ID: ConfigEntry = per_query(
     None,
     "An id that whoever starts a pipeline run makes for each start. A repeat with the same id, \
      for example after a lost answer, returns the run that exists instead of starting another; \
-     the same id with another `krishiv.stream.writerToken` is refused. Set together with the \
-     token and `krishiv.stream.writerScope`.",
+     the same id with another `krishiv.stream.writerToken` is refused, and so is a repeat after \
+     the run left the history (`krishiv.pipeline.historyRetention`). Set together with the token \
+     and `krishiv.stream.writerScope`.",
     None,
 );
 

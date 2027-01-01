@@ -130,7 +130,8 @@ impl PipelineStart {
     /// The writer the run is started for. A dry run has no run and keeps none.
     ///
     /// The writer's scope is the pipeline's id. The first start of a pipeline chooses it: a UUID in lower
-    /// case that no pipeline has. A request that started a run before deploys nothing: it gets that run.
+    /// case that no pipeline has. A request that started a run before deploys nothing: it gets that run, or an
+    /// error when the run has left the history.
     #[must_use]
     pub fn written_by(mut self, writer: Option<RunWriter>) -> Self {
         if let Some(run) = &mut self.run {

@@ -350,14 +350,14 @@ async fn with_a_dead_start(token: u64) -> CheckpointLog {
     let dead = EntryHeader::start(Some(&run), Some(token), generation + 1);
     // Accepted, its generation would be below that of every later start.
     let later = EntryHeader::start(Some(&run), Some(5), generation + 1);
-    let body = |request: &str| {
+    let body = |request: Option<&str>| {
         EntryBody::Start(StartBody {
-            update_id: Some(request.to_owned()),
+            update_id: request.map(str::to_owned),
             expected_checkpoint: None,
         })
     };
-    append(&log, 3, &dead, &body("b")).await;
-    append(&log, 4, &later, &body("a")).await;
+    append(&log, 3, &dead, &body(Some("b"))).await;
+    append(&log, 4, &later, &body(None)).await;
     log
 }
 
