@@ -32,6 +32,13 @@ use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 const TABLE: &str = "/v1/namespaces/db/tables/t";
 
+/// The catalog offers the table's load and commit, and the planning of its scans.
+const CONFIG: &str = r#"{"defaults": {}, "overrides": {}, "endpoints": [
+    "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan"
+]}"#;
+
 /// What the fake catalog does with the next commit.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Fault {
@@ -56,6 +63,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// `loadTable` says that the catalog plans the table's scans.
+    server_planned: bool,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -88,7 +97,11 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
-            "config": {},
+            "config": if self.server_planned {
+                serde_json::json!({"scan-planning-mode": "server"})
+            } else {
+                serde_json::json!({})
+            },
         })
         .to_string()
     }
@@ -141,6 +154,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        server_planned: false,
     })
 }
 
@@ -156,6 +170,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        server_planned: false,
     })
 }
 
@@ -163,7 +178,7 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
-        (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        (_, "/v1/config") => Reply::Json(200, CONFIG.into()),
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(
@@ -378,6 +393,58 @@ fn a_409_after_a_foreign_commit_is_rebased() {
         read_back(&server),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")])
     );
+}
+
+/// The catalog takes over the planning of the table's scans after a write began: the write does not go on to read
+/// the table's manifests itself. Not applied after a conflict; unknown, its files kept, after a lost answer.
+#[test]
+fn a_write_stops_when_the_catalog_takes_over_the_planning() {
+    let data_files =
+        |dir: &std::path::Path| std::fs::read_dir(dir.join("db/t/data")).unwrap().count();
+    for lost in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        for (key, value) in [
+            ("num-retries", "1"),
+            ("min-wait-ms", "1"),
+            ("max-wait-ms", "1"),
+        ] {
+            table.metadata["properties"][format!("commit.status-check.{key}")] = value.into();
+        }
+        let script: &[Fault] = if lost { &[Fault::LostAfterApply] } else { &[] };
+        let (server, lake) = catalog(&table, script);
+        let io = LocalIo::new(dir.path()).unwrap();
+        let cat = built(&server, Some("true")).unwrap();
+        let writer = open(&cat, &io);
+        if !lost {
+            append(&*open(&cat, &io), &[(4, "d")]).unwrap();
+        }
+        let (sent, files) = (commits(&server), data_files(dir.path()));
+        lake.lock().unwrap().server_planned = true;
+        let e = append(&*writer, &[(5, "e")]).unwrap_err();
+        if lost {
+            // The probes stay without an answer: the same attempt once more, which its base check refuses.
+            let bodies: Vec<String> = server
+                .seen()
+                .iter()
+                .filter(|s| s.method == "POST" && path(s) == TABLE)
+                .map(|s| s.body.clone())
+                .collect();
+            assert_eq!(bodies.len(), sent + 2, "{e}");
+            assert_eq!(bodies[sent], bodies[sent + 1]);
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitStateUnknown
+            );
+            assert!(data_files(dir.path()) > files, "the files were deleted");
+        } else {
+            assert_eq!(commits(&server), sent + 1, "{e}");
+            assert!(
+                e.to_string().contains("whose scans the catalog plans"),
+                "{e}"
+            );
+        }
+    }
 }
 
 /// A landed commit drops the table's cached `loadTable` answer: with a 30 s TTL a writer opened

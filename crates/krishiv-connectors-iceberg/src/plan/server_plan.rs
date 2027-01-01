@@ -8,10 +8,14 @@
 //! rows is refused rather than read: an unknown partition spec, a partition
 //! tuple that does not fit its spec, a delete reference outside its answer, a
 //! data file named twice, a deletion vector that is incomplete or named by two
-//! data files, an encrypted file. An answer that says less than a manifest is
+//! data files, a delete file described in two ways, an encrypted file, a
+//! residual filter that is not `true`. An answer that says less than a manifest is
 //! taken for what it says: there are no sequence numbers and no snapshot id of
-//! a file, column bounds that could be read two ways are dropped, and the
-//! residual filters are not used (Krishiv applies its whole filter itself).
+//! a file, and column bounds that could be read two ways are dropped.
+//!
+//! No filter is sent with a plan, so no rows of a file can be left to filter. A
+//! residual filter other than `true` names rows the catalog wants removed;
+//! Krishiv does not read such expressions, so the task is refused.
 //!
 //! Two forms are read where the spec and Java's client library differ: a
 //! partition tuple as an array in spec order or an object keyed by partition
@@ -44,12 +48,33 @@ pub(crate) struct ScanTasks {
     pub(crate) plan_tasks: Option<Vec<String>>,
 }
 
-/// `FileScanTask`; its `residual-filter` is not read.
+/// `FileScanTask`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) struct WireTask {
     data_file: WireFile,
     delete_file_references: Option<Vec<u64>>,
+    /// Kept when it is `null`, which the specification does not allow.
+    #[serde(default, deserialize_with = "present")]
+    residual_filter: Option<Value>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+/// Whether `filter` is `true` in one of its forms: the bare literal, the
+/// deprecated `{"type": "true"}`, or Java's `{"type": "literal", "value": true}`.
+fn always_true(filter: &Value) -> bool {
+    let of_type = |name: &str| {
+        filter
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.eq_ignore_ascii_case(name))
+    };
+    *filter == Value::Bool(true)
+        || of_type("true")
+        || (of_type("literal") && filter.get("value") == Some(&Value::Bool(true)))
 }
 
 /// `DataFile`, `PositionDeleteFile` and `EqualityDeleteFile`.
@@ -149,6 +174,12 @@ impl PlanBuilder {
                     file.path
                 ));
             }
+            if task.residual_filter.is_some_and(|f| !always_true(&f)) {
+                return Err(format!(
+                    "the scan task of {} has a residual filter, and no filter was sent",
+                    file.path
+                ));
+            }
             let assigned = self.assign(
                 &file.path,
                 task.delete_file_references.as_deref().unwrap_or_default(),
@@ -236,10 +267,10 @@ impl PlanBuilder {
                         return Err(format!("the data file {path} has two deletion vectors"));
                     }
                 }
-                DeleteKind::PositionDelete => out.position_deletes.push(self.shared(delete)),
+                DeleteKind::PositionDelete => out.position_deletes.push(self.shared(delete)?),
                 DeleteKind::EqualityDelete => {
                     self.equality = true;
-                    out.equality_deletes.push(self.shared(delete));
+                    out.equality_deletes.push(self.shared(delete)?);
                 }
             }
         }
@@ -251,14 +282,22 @@ impl PlanBuilder {
         Ok(out)
     }
 
-    /// `delete`, once for all the tasks and answers that name it.
-    fn shared(&mut self, delete: &DeleteFileEntry) -> Arc<DeleteFileEntry> {
+    /// `delete`, once for all the tasks and answers that name it. They must
+    /// agree on what it deletes: which answer comes first is chance.
+    fn shared(&mut self, delete: &DeleteFileEntry) -> Result<Arc<DeleteFileEntry>, String> {
         let file = &delete.entry.file;
-        Arc::clone(
-            self.deletes
-                .entry((file.path.clone(), file.content_offset))
-                .or_insert_with(|| Arc::new(delete.clone())),
-        )
+        let known = self
+            .deletes
+            .entry((file.path.clone(), file.content_offset))
+            .or_insert_with(|| Arc::new(delete.clone()));
+        if same_delete(&known.entry.file, file) {
+            Ok(Arc::clone(known))
+        } else {
+            Err(format!(
+                "the delete file {} is described in two ways",
+                file.path
+            ))
+        }
     }
 
     fn delete_file(&self, wire: WireFile) -> Result<DeleteFileEntry, String> {
@@ -309,18 +348,19 @@ impl PlanBuilder {
         if wire.key_metadata.is_some_and(|v| !v.is_null()) {
             return Err(format!("the file {path} is encrypted"));
         }
+        // The catalog's own text stays out of these errors.
         let content = match wire.content.to_ascii_lowercase().replace('_', "-").as_str() {
             "data" => ContentKind::Data,
             "position-deletes" => ContentKind::PositionDeletes,
             "equality-deletes" => ContentKind::EqualityDeletes,
-            other => return Err(format!("the file {path} has the unknown content {other:?}")),
+            _ => return Err(format!("the file {path} has an unknown content")),
         };
         let format = match wire.file_format.to_ascii_lowercase().as_str() {
             "parquet" => FileFormatKind::Parquet,
             "orc" => FileFormatKind::Orc,
             "avro" => FileFormatKind::Avro,
             "puffin" => FileFormatKind::Puffin,
-            other => return Err(format!("the file {path} has the unknown format {other:?}")),
+            _ => return Err(format!("the file {path} has an unknown format")),
         };
         let partition = self.partition(&path, wire.spec_id, wire.partition)?;
         let counts = |map| counts(map).map_err(|e| format!("the file {path} has {e}"));
@@ -366,12 +406,12 @@ impl PlanBuilder {
             // Java leaves the tuple out for a spec without fields.
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(values)) => values,
-            // Java's object by partition field id: every field is there.
+            // Java's object by partition field id leaves the null values out.
             Some(Value::Object(mut by_id)) => {
                 let values: Vec<_> = spec
                     .fields
                     .iter()
-                    .filter_map(|f| by_id.remove(&f.field_id.to_string()))
+                    .map(|f| by_id.remove(&f.field_id.to_string()).unwrap_or(Value::Null))
                     .collect();
                 if !by_id.is_empty() {
                     return Err(format!(
@@ -415,6 +455,19 @@ impl PlanBuilder {
             .filter_map(|(id, v)| Some((id, bound(&v, self.types.get(&id)?)?)))
             .collect())
     }
+}
+
+/// Whether two entries describe one delete file alike: all but its metrics.
+fn same_delete(a: &ContentFile, b: &ContentFile) -> bool {
+    a.content == b.content
+        && a.format == b.format
+        && a.spec_id == b.spec_id
+        && a.partition == b.partition
+        && a.record_count == b.record_count
+        && a.size == b.size
+        && a.equality_ids == b.equality_ids
+        && a.referenced_data_file == b.referenced_data_file
+        && a.content_size_in_bytes == b.content_size_in_bytes
 }
 
 fn counts(map: Option<CountMap>) -> Result<BTreeMap<i32, u64>, String> {

@@ -6,9 +6,11 @@
 //! touched. With `storage = vended`, credentials the plan brings are this scan's alone: they are kept in a cache of
 //! their own (never the table's, which other scans read) and renewed with `credentials?planId=`; a plan without any
 //! is read with the table's. Without vended storage they are dropped, as `loadTable`'s are.
+//!
+//! Every file location of a plan is checked like the table's own before storage is asked for it.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use krishiv_common::config::{CATALOG_MAX_METADATA_BYTES, Config, ConfigValue};
@@ -38,6 +40,8 @@ pub(super) struct Planner {
     pub(super) namespace: Vec<String>,
     pub(super) table: String,
     pub(super) relation: String,
+    /// The table's own `token` ([`Loaded::table_token`]), until the catalog refuses it.
+    pub(super) token: Arc<Mutex<Option<SecretString>>>,
 }
 
 impl std::fmt::Debug for Planner {
@@ -64,7 +68,15 @@ impl Planner {
             .unwrap_or(DEFAULT_MAX_BYTES);
         let limits = PlanLimits::new(max_bytes);
         let transport: Arc<dyn RestPlanTransport> = Arc::new(self.clone());
-        let fetch = ServerPlan::fetch(transport, &snapshot, own_schema, &limits);
+        let fetch = async {
+            let plan = ServerPlan::fetch(transport, &snapshot, own_schema, &limits).await?;
+            self.call(move |p| {
+                p.client
+                    .check_plan_locations(&p.namespace, &p.table, plan.locations())?;
+                Ok(plan)
+            })
+            .await
+        };
         if tokio::runtime::Handle::try_current().is_ok() {
             return fetch.await;
         }
@@ -158,9 +170,10 @@ impl VendedFetch for PlanRefetch {
     ) -> Result<VendedAnswer, KrishivError> {
         let p = &self.planner;
         let found = match &self.plan_id {
-            Some(id) => p
-                .client
-                .load_plan_credentials(&p.caller, &p.namespace, &p.table, id)?,
+            Some(id) => p.with_token(|token| {
+                p.client
+                    .load_plan_credentials(&p.caller, token, &p.namespace, &p.table, id)
+            })?,
             None => None,
         };
         let credentials =
@@ -175,6 +188,18 @@ impl VendedFetch for PlanRefetch {
 }
 
 impl Planner {
+    /// Runs `call` with the table's own token, and forgets the token when the catalog refused it.
+    fn with_token<T>(&self, call: impl FnOnce(&mut Option<&SecretString>) -> T) -> T {
+        let held = || self.token.lock().unwrap_or_else(PoisonError::into_inner);
+        let own = held().clone();
+        let mut token = own.as_ref();
+        let out = call(&mut token);
+        if own.is_some() && token.is_none() {
+            *held() = None;
+        }
+        out
+    }
+
     /// Runs a client call of this table off the async workers.
     async fn call<T: Send + 'static>(
         &self,
@@ -200,8 +225,10 @@ impl RestPlanTransport for Planner {
 
     async fn plan(&self, body: Vec<u8>) -> Result<Vec<u8>, KrishivError> {
         self.call(move |p| {
-            p.client
-                .plan_scan_as(&p.caller, &p.namespace, &p.table, &body)
+            p.with_token(|token| {
+                p.client
+                    .plan_scan_as(&p.caller, token, &p.namespace, &p.table, &body)
+            })
         })
         .await
     }
@@ -209,16 +236,20 @@ impl RestPlanTransport for Planner {
     async fn plan_status(&self, plan_id: &str) -> Result<Option<Vec<u8>>, KrishivError> {
         let id = plan_id.to_owned();
         self.call(move |p| {
-            p.client
-                .plan_status_as(&p.caller, &p.namespace, &p.table, &id)
+            p.with_token(|token| {
+                p.client
+                    .plan_status_as(&p.caller, token, &p.namespace, &p.table, &id)
+            })
         })
         .await
     }
 
     async fn tasks(&self, body: Vec<u8>) -> Result<Vec<u8>, KrishivError> {
         self.call(move |p| {
-            p.client
-                .scan_tasks_as(&p.caller, &p.namespace, &p.table, &body)
+            p.with_token(|token| {
+                p.client
+                    .scan_tasks_as(&p.caller, token, &p.namespace, &p.table, &body)
+            })
         })
         .await
     }
@@ -226,10 +257,11 @@ impl RestPlanTransport for Planner {
     fn cancel(&self, plan_id: &str) {
         let (this, id) = (self.clone(), plan_id.to_owned());
         let work = move || {
-            if let Err(e) =
+            let done = this.with_token(|token| {
                 this.client
-                    .cancel_plan_as(&this.caller, &this.namespace, &this.table, &id)
-            {
+                    .cancel_plan_as(&this.caller, token, &this.namespace, &this.table, &id)
+            });
+            if let Err(e) = done {
                 tracing::warn!(target: "krishiv::catalog", table = this.relation.as_str(), error = %e, "a scan plan was not cancelled at the REST catalog");
             }
         };

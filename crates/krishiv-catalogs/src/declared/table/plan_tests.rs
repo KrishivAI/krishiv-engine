@@ -62,14 +62,21 @@ fn table(dir: &Path) -> (WrittenTable, Vec<Value>) {
 }
 
 /// A catalog that offers planning, answers `loadTable` with `table` and every other table request with `answer`.
-fn catalog(
+fn catalog(table: &WrittenTable, answer: impl FnMut(&Seen) -> Reply + Send + 'static) -> Server {
+    let config = json!({"scan-planning-mode": "server"});
+    catalog_with(table, &config, answer)
+}
+
+/// [`catalog`] with the `config` of its `loadTable` answers.
+fn catalog_with(
     table: &WrittenTable,
+    table_config: &Value,
     mut answer: impl FnMut(&Seen) -> Reply + Send + 'static,
 ) -> Server {
     let load = json!({
         "metadata-location": table.metadata_location,
         "metadata": table.metadata,
-        "config": {"scan-planning-mode": "server"},
+        "config": table_config,
     })
     .to_string();
     let config = json!({"defaults": {}, "overrides": {}, "endpoints": OFFERED}).to_string();
@@ -173,6 +180,77 @@ fn a_failed_plan_fails_the_read() {
         block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await }).unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure, "{e}");
     assert!(e.to_string().contains("`lake`"), "{e}");
+    assert!(!e.to_string().contains("secret text"), "{e}");
+}
+
+/// A plan cannot name a file outside what the catalog's location rule allows, a delete file included.
+#[test]
+fn a_planned_file_at_a_refused_location_fails_the_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let outside = "http://169.254.169.254/latest/x.parquet";
+    let mut data = tasks.clone();
+    data[1]["data-file"]["file-path"] = json!(outside);
+    let mut deleted = tasks;
+    deleted[0]["delete-file-references"] = json!([0]);
+    let delete = json!({
+        "spec-id": 0, "partition": [], "content": "position-deletes", "file-format": "parquet",
+        "file-path": outside, "file-size-in-bytes": 10, "record-count": 1,
+    });
+    for plan in [
+        json!({"status": "completed", "file-scan-tasks": data}),
+        json!({"status": "completed", "file-scan-tasks": deleted, "delete-files": [delete]}),
+    ] {
+        let server = catalog(&table, move |_| ok(&plan));
+        let s = session(&server, None);
+        let e = block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await })
+            .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivCatalogLocationRefused,
+            "{e}"
+        );
+    }
+}
+
+/// The `token` of the `loadTable` config authorizes the planning requests; refused once, it is not sent again.
+#[test]
+fn a_tables_own_token_authorizes_its_planning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let config = json!({"scan-planning-mode": "server", "token": "table-token"});
+    let server = catalog_with(&table, &config, move |r| {
+        if r.target.ends_with("/plan") {
+            ok(&json!({"status": "submitted", "plan-id": "p1"}))
+        } else if r.header("authorization") == Some("Bearer table-token") {
+            Reply::Json(401, "{}".into())
+        } else if r.target.ends_with("/plan/p1") {
+            ok(&json!({"status": "completed", "plan-tasks": ["a"], "file-scan-tasks": [tasks[0]]}))
+        } else {
+            ok(&json!({"file-scan-tasks": [tasks[1]]}))
+        }
+    });
+    let s = session(&server, None);
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t"),
+        named(&[(1, "a"), (2, "b"), (3, "c")])
+    );
+    let sent: Vec<(String, bool)> = server
+        .seen()
+        .iter()
+        .filter_map(|r| {
+            let tail = r.target.strip_prefix(TABLE)?.strip_prefix('/')?;
+            let own = r.header("authorization") == Some("Bearer table-token");
+            Some((tail.to_owned(), own))
+        })
+        .collect();
+    let expected = [
+        ("plan", true),
+        ("plan/p1", true),
+        ("plan/p1", false),
+        ("tasks", false),
+    ];
+    assert_eq!(sent, expected.map(|(t, own)| (t.to_owned(), own)));
 }
 
 /// The answers of the tasks never come: the plan is cancelled when the read is dropped.

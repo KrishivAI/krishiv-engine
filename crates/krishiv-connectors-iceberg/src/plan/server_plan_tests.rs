@@ -172,13 +172,64 @@ fn both_forms_of_a_partition_are_read() {
     let array = read(spec(json!([5])));
     assert_eq!(array.len(), 1);
     assert_eq!(array, read(spec(json!({ "1000": 5 }))));
-    assert_ne!(array, read(spec(json!([null]))));
+    let null = read(spec(json!([null])));
+    assert_ne!(array, null);
+    // Java leaves a null value out of the object.
+    assert_eq!(null, read(spec(json!({}))));
+    assert_eq!(null, read(spec(json!({ "1000": null }))));
     // Java's names, and no partition for a spec without fields.
     let java = json!({
         "spec-id": 0, "content": "DATA", "file-path": "a", "file-format": "PARQUET",
         "file-size-in-bytes": 1, "record-count": 1,
     });
     assert!(read(java).is_empty());
+}
+
+#[test]
+fn only_a_residual_filter_that_is_true_is_taken() {
+    let with_filter = |filter: &Value| {
+        let mut task = task(&data("a"), &[]);
+        task["residual-filter"] = filter.clone();
+        [answer(&[], &[task])]
+    };
+    for filter in [
+        json!(true),
+        json!({ "type": "true" }),
+        json!({ "type": "literal", "value": true }),
+    ] {
+        let (plan, _) = plan(&with_filter(&filter)).unwrap();
+        assert_eq!(plan.tasks.len(), 1, "{filter}");
+    }
+    for filter in [
+        json!(false),
+        json!(null),
+        json!({ "type": "false" }),
+        json!({ "type": "literal", "value": false }),
+        json!({ "type": "eq", "term": "id", "value": 1 }),
+    ] {
+        refused(&with_filter(&filter), "residual filter");
+    }
+}
+
+/// Answers arrive in any order, so the first description of a delete file must not win over another.
+#[test]
+fn a_delete_file_is_described_in_one_way() {
+    let of = |name: &str, delete: &Value| {
+        answer(std::slice::from_ref(delete), &[task(&data(name), &[0])])
+    };
+    let e = equality("e");
+    let (plan, _) = plan(&[of("a", &e), of("b", &e)]).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &plan.tasks[0].deletes.equality_deletes[0],
+        &plan.tasks[1].deletes.equality_deletes[0],
+    ));
+    for change in [
+        json!({ "equality-ids": [2] }),
+        json!({ "file-size-in-bytes": 99_999 }),
+    ] {
+        let other = with(equality("e"), change);
+        refused(&[of("a", &e), of("b", &other)], "described in two ways");
+    }
 }
 
 #[test]

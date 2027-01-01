@@ -174,10 +174,10 @@ async fn a_submitted_plan_is_polled_and_tasks_give_tasks() {
 async fn a_plan_that_ended_is_an_error_without_a_cancel() {
     let failed = json!({
         "status": "failed", "plan-id": "p1",
-        "error": { "message": "no\nluck", "type": "X", "code": 500 },
+        "error": { "message": "secret text", "type": "X", "code": 500 },
     });
     for (poll, part) in [
-        (Some(failed), "no\\nluck"),
+        (Some(failed), "could not plan the scan"),
         (Some(json!({ "status": "cancelled" })), "cancelled the plan"),
         (None, "no longer knows"),
     ] {
@@ -186,7 +186,11 @@ async fn a_plan_that_ended_is_an_error_without_a_cancel() {
             polls: Mutex::new([poll].into()),
             ..Catalog::default()
         });
-        refused(fetch(&catalog, &limits()).await, part);
+        let outcome = fetch(&catalog, &limits()).await;
+        if let Err(e) = &outcome {
+            assert!(!e.to_string().contains("secret text"), "{e}");
+        }
+        refused(outcome, part);
         assert_eq!(catalog.seen().len(), 2, "{:?}", catalog.seen());
     }
 }

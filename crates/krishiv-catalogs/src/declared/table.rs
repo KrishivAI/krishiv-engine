@@ -54,6 +54,7 @@ use krishiv_common::error::{
     KrishivIcebergProcedureTableNotFound, KrishivUnsupportedFeature, SchemaNotFound,
     TableOrViewAlreadyExists,
 };
+use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::rest_plan::ServerPlan;
@@ -138,6 +139,8 @@ struct Loaded {
     signing: bool,
     /// The catalog plans the table's scans (`table/plan.rs`): its manifests are not to be read.
     server_plan: bool,
+    /// The `token` of the answer's `config`, for the planning requests of a `server_plan` table.
+    table_token: Option<SecretString>,
     /// `s3.signer.uri` and `s3.signer.endpoint` of the answer, for a `signing` table.
     signer: (Option<String>, Option<String>),
     /// The host of the `s3.endpoint` the answer names (table or credential `config`), which no
@@ -283,6 +286,7 @@ impl RestCatalog {
             namespace: namespace.to_vec(),
             table: name.to_owned(),
             relation: relation.clone(),
+            token: Arc::new(Mutex::new(loaded.table_token.clone())),
         });
         let table = RestTable {
             relation,
@@ -398,6 +402,9 @@ impl RestCatalog {
         };
         let signing = asks_for_signing(&found);
         let server_plan = found.planned_by_server();
+        let table_token = server_plan
+            .then(|| crate::iceberg_rest::vended::table_token(&found.config))
+            .flatten();
         let config = |key| found.config.get(key).map(|v| v.expose_secret().to_owned());
         let signer = (config("s3.signer.uri"), config("s3.signer.endpoint"));
         let store_endpoint = named_store_endpoint(&found);
@@ -414,6 +421,7 @@ impl RestCatalog {
             metadata_location,
             signing,
             server_plan,
+            table_token,
             signer,
             store_endpoint,
             endpoint_warned: AtomicBool::new(false),
@@ -1541,6 +1549,14 @@ impl RestCommitTransport for RestCommitter {
             }
             .into());
         };
+        // The catalog may have taken the planning over since the write began: its next attempt would read the
+        // manifests. After a request whose answer was lost, this leaves the outcome unknown and the files kept.
+        if t.planned_by_server() {
+            return Err(unsupported(format!(
+                "writing the Iceberg REST table {}, whose scans the catalog plans",
+                self.relation
+            )));
+        }
         let body = serde_json::json!({
             "metadata-location": t.metadata_location,
             "metadata": t.metadata,

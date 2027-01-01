@@ -270,20 +270,20 @@ impl Fetch<'_> {
                 "failed" => {
                     self.running.plan_id = None;
                     let message = planned.error.and_then(|e| e.message).unwrap_or_default();
-                    return Err(self.refuse(format!(
-                        "the catalog could not plan the scan: {}",
-                        quoted(&message)
-                    )));
+                    // Its text may hold anything, secrets too: for the log only.
+                    tracing::warn!(
+                        target: "krishiv::catalog",
+                        message = quoted(&message),
+                        "an Iceberg REST catalog could not plan a scan"
+                    );
+                    return Err(self.refuse("the catalog could not plan the scan"));
                 }
                 "cancelled" => {
                     self.running.plan_id = None;
                     return Err(self.refuse("the catalog cancelled the plan of the scan"));
                 }
-                other => {
-                    return Err(self.refuse(format!(
-                        "the catalog answered with the unknown plan status {}",
-                        quoted(other)
-                    )));
+                _ => {
+                    return Err(self.refuse("the catalog answered with an unknown plan status"));
                 }
             }
             let Some(plan_id) = self.running.plan_id.clone() else {

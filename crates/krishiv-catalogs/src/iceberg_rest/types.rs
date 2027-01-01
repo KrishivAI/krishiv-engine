@@ -98,9 +98,6 @@ pub struct CatalogConfig {
     pub overrides: BTreeMap<String, SecretString>,
     /// `endpoints`; `None` when the server sent none (the spec's default set then applies).
     pub endpoints: Option<Vec<String>>,
-    /// The server sent an `idempotency-key-lifetime`: a request with an `Idempotency-Key` may be sent again. Without
-    /// it, a client must assume that the server ignores the key.
-    pub idempotency_keys: bool,
 }
 
 impl CatalogConfig {
@@ -115,9 +112,6 @@ impl CatalogConfig {
             overrides: secret_map(m.remove("overrides"), "`overrides`")?,
             // An empty list means the default set, as in Java (`RESTSessionCatalog`).
             endpoints: endpoints.filter(|e| !e.is_empty()),
-            idempotency_keys: m
-                .remove("idempotency-key-lifetime")
-                .is_some_and(|v| !v.is_null()),
         })
     }
 
@@ -147,7 +141,6 @@ impl std::fmt::Debug for CatalogConfig {
             .field("defaults", &self.defaults.keys().collect::<Vec<_>>())
             .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
             .field("endpoints", &self.endpoints)
-            .field("idempotency_keys", &self.idempotency_keys)
             .finish()
     }
 }

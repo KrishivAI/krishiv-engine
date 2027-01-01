@@ -250,6 +250,10 @@ struct Server {
     prefix: Option<String>,
     separator: String,
     config: CatalogConfig,
+    /// `idempotency-key-lifetime`: how long a request with an `Idempotency-Key` may be sent again. `None`: the
+    /// server must be assumed to ignore the key.
+    #[cfg(feature = "session")]
+    key_lifetime: Option<std::time::Duration>,
 }
 
 /// A read client of one Iceberg REST catalog.
@@ -538,6 +542,8 @@ impl RestClient {
                     kind: Some("NoSuchWarehouseException".to_owned()),
                     message: None,
                 })?;
+            #[cfg(feature = "session")]
+            let key_lifetime = plan::key_lifetime(&value);
             let config = CatalogConfig::from_json(value)?;
             if config.get("uri").is_some() {
                 tracing::info!(
@@ -573,6 +579,8 @@ impl RestClient {
                 prefix,
                 separator,
                 config,
+                #[cfg(feature = "session")]
+                key_lifetime,
             })
         };
         let fetched = Arc::new(fetch().map_err(fail)?);
@@ -1157,7 +1165,8 @@ impl RestClient {
         self.load_credentials_with(caller, table_token, namespace, table, write, None)
     }
 
-    /// New credentials of the plan `plan_id` of a scan of this table (`planId`); `Ok(None)` on a 404.
+    /// New credentials of the plan `plan_id` of a scan of this table (`planId`); `Ok(None)` on a 404. `table_token` as
+    /// [`load_credentials_for`](Self::load_credentials_for).
     ///
     /// # Errors
     /// As [`load_credentials_as`](Self::load_credentials_as).
@@ -1165,11 +1174,12 @@ impl RestClient {
     pub(crate) fn load_plan_credentials(
         &self,
         caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
         namespace: &[String],
         table: &str,
         plan_id: &str,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
-        self.load_credentials_with(caller, &mut None, namespace, table, false, Some(plan_id))
+        self.load_credentials_with(caller, table_token, namespace, table, false, Some(plan_id))
     }
 
     fn load_credentials_with(
@@ -1274,6 +1284,8 @@ mod tests {
                 prefix: None,
                 separator: DEFAULT_NAMESPACE_SEPARATOR.to_owned(),
                 config: CatalogConfig::default(),
+                #[cfg(feature = "session")]
+                key_lifetime: None,
             })
         };
         let mut cache = ConfigCache::default();
