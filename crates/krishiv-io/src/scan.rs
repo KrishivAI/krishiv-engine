@@ -398,25 +398,22 @@ impl ScanStream {
             .await?;
         self.whole = meta.whole_file().cloned();
         let capabilities = format.capabilities(o);
-        let file_schema = if capabilities.self_describing {
-            meta.schema()
-        } else {
-            std::sync::Arc::clone(&req.table_schema)
-        };
         // Before the mapper's own type checks, as Spark converts the schema
         // before it compares column types.
         format
             .check_read(meta.as_ref(), req, o)
             .map_err(|e| e.into_error(&path))?;
-        if o.unknown_fields_error() && format.capabilities(o).self_describing {
-            crate::unknown_columns::check(req, &file_schema)?;
+        if o.unknown_fields_error() && capabilities.self_describing {
+            crate::unknown_columns::check(req, &meta.schema())?;
         }
-        let mapper = SchemaMapper::with_dates_as_numbers(
-            req,
-            file_schema,
-            &path,
-            capabilities.dates_as_numbers,
-        )?;
+        let (decoded, typed) = if capabilities.self_describing {
+            (meta.schema(), meta.mapping_schema())
+        } else {
+            let table = std::sync::Arc::clone(&req.table_schema);
+            (std::sync::Arc::clone(&table), table)
+        };
+        let mapper =
+            SchemaMapper::typed(req, decoded, typed, &path, capabilities.dates_as_numbers)?;
         let file_req = mapper.file_request(req);
         if file_req.projection.is_empty() {
             check_unchanged(self.io.clone(), self.file.clone(), &path).await?;
@@ -446,9 +443,19 @@ impl ScanStream {
         if self.pinned > 0 {
             self.pinned = 0;
             self.account();
+            if let Some((gate, id)) = &self.gate {
+                gate.working(*id);
+            }
         }
         match self.next_inner().await {
-            Ok(Some(b)) => Ok(Some(b)),
+            Ok(Some(b)) => {
+                if self.pinned > 0
+                    && let Some((gate, id)) = &self.gate
+                {
+                    gate.delivered(*id);
+                }
+                Ok(Some(b))
+            }
             Ok(None) => {
                 self.finish();
                 Ok(None)
@@ -587,6 +594,25 @@ impl ScanStream {
         Ok(())
     }
 
+    /// Whether the decoder gave its bytes back ([`Decoder::give_back`]) because what it will build on
+    /// them does not fit beside the other streams' shares now. The stream then holds nothing while it
+    /// waits for room for both.
+    fn gave_back(&mut self) -> bool {
+        let (Some((gate, id)), Some(decoder)) = (&self.gate, self.decoder.as_mut()) else {
+            return false;
+        };
+        let more = decoder.buffered_bytes().saturating_sub(gate.share(*id));
+        if !decoder.holds_batches() || more == 0 || gate.try_acquire_held(*id, more) {
+            return false;
+        }
+        if !decoder.give_back() {
+            return false;
+        }
+        gate.shrink(*id, 0);
+        self.pinned = 0;
+        true
+    }
+
     /// Ends the open unit once its reader has, and shrinks the gate share
     /// to what the decoder holds.
     fn settle_share(&mut self) {
@@ -663,6 +689,9 @@ impl ScanStream {
                     if !self.reading {
                         self.unit_open = true;
                     }
+                    if ranges.is_empty() && self.gave_back() {
+                        continue;
+                    }
                     let data = self.gather(ranges).await?;
                     self.decoder
                         .as_mut()
@@ -709,9 +738,20 @@ impl ScanStream {
         }
         // With a gate, everything pushed into the decoder is the share's,
         // asked for before anything is fetched.
-        let incoming = ranges.iter().map(|r| r.end - r.start).sum();
+        let incoming: u64 = ranges.iter().map(|r| r.end - r.start).sum();
         let holds = self.decoder.as_ref().is_some_and(|d| d.holds_batches());
         if holds {
+            // A step without ranges announces what the decoder will build on top of the bytes it
+            // holds (`Decoder::buffered_bytes`, as for a decoder that does not hold batches).
+            // With ranges it is both: a file asked for again (`Decoder::give_back`) comes with what will
+            // be built on it.
+            let buffered = self.decoder.as_ref().map_or(0, |d| d.buffered_bytes());
+            let buffered = u64::try_from(buffered).unwrap_or(u64::MAX);
+            let incoming = if ranges.is_empty() {
+                buffered
+            } else {
+                incoming.saturating_add(buffered)
+            };
             self.hold(incoming).await?;
         } else {
             self.grow_share(incoming).await?;

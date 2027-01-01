@@ -147,6 +147,7 @@ pub(crate) fn statement(mut s: &Statement, sql: &str, opts: ParserOptions) -> R 
             | Statement::Undrop(_)
             | Statement::ShowDropped(_)
             | Statement::ShowIndexes(_)
+            | Statement::DeltaCommand(_)
             | Statement::AccessControl(_)
             | Statement::AlterPipeline(_) => return Ok(()),
             // A procedure's name, and each argument as the expression it is.
@@ -379,14 +380,14 @@ impl Checker<'_> {
         match &f.body.kind {
             FunctionBodyKind::Expr(e) => self.expr(e),
             FunctionBodyKind::Query(q) => self.query(q),
+            FunctionBodyKind::Source(_) => Ok(()),
         }
     }
 
-    /// `CREATE TABLE`, in the order Spark's builder visits it: the name,
-    /// the column definitions and table constraints, the clauses (their
-    /// duplicates first, then `SKEWED BY`, then their contents, the bucket
-    /// count among them), `USING` beside a serde clause, the CTAS query,
-    /// and last the CTAS restrictions.
+    /// `CREATE TABLE`, in the order Spark's builder visits it: the name, the column definitions
+    /// and table constraints, the clauses (their duplicates first, then `SKEWED BY`, then their
+    /// contents, the bucket count among them), `USING` beside a serde clause, the CTAS query, and
+    /// last the CTAS restrictions.
     fn create_table(&self, t: &CreateTable) -> R {
         self.ddl_name(&t.name)?;
         for element in &t.elements {
@@ -964,7 +965,6 @@ impl Checker<'_> {
             DescribeKind::Function { name, .. } | DescribeKind::Namespace { name, .. } => {
                 self.ddl_name(name)
             }
-            DescribeKind::History { table, .. } => self.ddl_name(table),
             DescribeKind::Query { query, .. } => self.query(query),
         }
     }

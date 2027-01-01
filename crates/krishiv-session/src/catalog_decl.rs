@@ -91,6 +91,15 @@ pub fn is_declaration_key(key: &str) -> bool {
     is_catalog_key(key) && krishiv_common::config::lookup(key).is_none()
 }
 
+/// Whether `key` is the `warehouse` setting of a declared catalog, under either prefix.
+pub(crate) fn is_warehouse_key(key: &str) -> bool {
+    is_declaration_key(key)
+        && strip_prefix_ci(key, CATALOG_PREFIX)
+            .or_else(|| strip_prefix_ci(key, SPARK_CATALOG_PREFIX))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(_, field)| field == "warehouse")
+}
+
 /// Whether a runtime serves callers other than the process owner, and so where its catalog
 /// declarations come from.
 ///

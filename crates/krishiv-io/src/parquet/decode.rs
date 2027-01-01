@@ -294,6 +294,22 @@ pub(super) fn projection_mask(
     )
 }
 
+/// Every leaf a scan of `req` may read, sorted: the projection and the
+/// columns of the filters it may evaluate.
+pub(super) fn read_leaves(meta: &ParquetMetadata, req: &ScanRequest) -> Vec<usize> {
+    let mut paths = req.projection.clone();
+    for p in req.predicate.iter().chain(req.row_level.predicate(None)) {
+        paths.extend(p.columns().into_iter().cloned());
+    }
+    paths.extend(
+        req.dynamic
+            .iter()
+            .filter_map(|d| d.column())
+            .map(|(c, _)| c.clone()),
+    );
+    projection_mask(meta, &paths, &[]).1
+}
+
 /// A column chunk with an attached offset index.
 struct SparseChunk {
     range: Range<u64>,
@@ -1206,6 +1222,11 @@ impl ParquetDecoder {
     /// [`MAX_JOINED_REST_BYTES`] (the page is not joined with them). `None`
     /// too for a range of a chunk [`CodeStage`] holds.
     fn trimmed(&self, r: Range<u64>) -> Option<Range<u64>> {
+        // Asked for every range of every row group still to read, at each
+        // step: nothing is held in most scans, so look up nothing then.
+        if self.prefixes.is_empty() && !self.codes.holds_any() {
+            return Some(r);
+        }
         if self.codes.slice(&r).is_some() {
             return None;
         }

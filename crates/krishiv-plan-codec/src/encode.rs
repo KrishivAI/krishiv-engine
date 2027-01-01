@@ -493,6 +493,7 @@ impl Encoder {
             PhysNode::HashJoin(join) => Kind::HashJoin(self.hash_join(join)?),
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
+            PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
             PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
@@ -506,6 +507,7 @@ impl Encoder {
             }
             PhysNode::StreamSource(s) => Kind::StreamSource(self.stream_source(s)?),
             PhysNode::StreamDistinct(d) => Kind::StreamDistinct(self.stream_distinct(d)?),
+            PhysNode::StreamLookupJoin(j) => Kind::StreamLookupJoin(self.stream_lookup_join(j)?),
             PhysNode::SortMergeJoin(join) => Kind::SortMergeJoin(self.merge_join(join)?),
             PhysNode::NestedLoopJoin(join) => Kind::NestedLoopJoin(self.nested_loop(join)?),
             PhysNode::Union { inputs } => Kind::Union(pb::UnionNode {
@@ -836,6 +838,14 @@ impl Encoder {
                     read: encode_read(w.read.as_ref(), |f| self.expr(f))?,
                 })
             }
+            // The decoder's rule: refused here, not after the plan is sent.
+            TableWriteRequest::RowLevel(r)
+                if r.conflict_filter.is_some() == r.conflict_columns.is_empty() =>
+            {
+                return Err(CodecError::Unsupported(
+                    "a conflict filter and its columns, one without the other".to_owned(),
+                ));
+            }
             TableWriteRequest::RowLevel(r) => Request::RowLevel(pb::RowLevelWriteRequest {
                 op: match r.op {
                     RowLevelOperation::Delete => pb::RowLevelOperation::Delete,
@@ -1100,6 +1110,15 @@ impl Encoder {
                     .map(|n| pb::PythonUdfArgName { name: n.clone() })
                     .collect(),
             }),
+            FunctionId::WasmUdf {
+                name,
+                version,
+                digest,
+            } => pb::function::Id::WasmUdf(pb::WasmUdfFunction {
+                name: name.clone(),
+                version: u64::from(*version),
+                digest: digest.to_vec(),
+            }),
             _ => return Err(unresolved("a function identity this version does not know")),
         };
         Ok(pb::Function {
@@ -1168,7 +1187,7 @@ pub(crate) fn sort_key(k: &SortKey) -> pb::SortKey {
     }
 }
 
-fn join_type(t: JoinType) -> pb::JoinType {
+pub(crate) fn join_type(t: JoinType) -> pb::JoinType {
     match t {
         JoinType::Inner => pb::JoinType::Inner,
         JoinType::LeftOuter => pb::JoinType::LeftOuter,

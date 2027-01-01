@@ -30,6 +30,35 @@ pub(in crate::analyzer) fn unresolved_field(
     )
 }
 
+/// The field of `st` that the last of `parts` names, with its ordinal (Spark's `ExtractValue.findField`):
+/// `FIELD_NOT_FOUND` when there is none, `AMBIGUOUS_REFERENCE_TO_FIELDS` when several match.
+pub(in crate::analyzer) fn find_field<'s>(
+    parts: &[String],
+    st: &'s krishiv_types::StructType,
+    case_sensitive: bool,
+    origin: Origin,
+) -> Result<(usize, &'s krishiv_types::StructField), AnalysisError> {
+    let name = parts.last().map_or("", String::as_str);
+    let mut found = st
+        .fields()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| same(f.name(), name, case_sensitive));
+    let Some(first) = found.next() else {
+        return Err(unresolved_field(parts, st, origin));
+    };
+    match found.count() {
+        0 => Ok(first),
+        more => Err(AnalysisError::new(
+            AmbiguousReferenceToFields {
+                field: format!("`{name}`"),
+                count: (more + 1).to_string(),
+            },
+            origin,
+        )),
+    }
+}
+
 /// `UNRESOLVED_COLUMN`, with up to five of `scope`'s columns ranked by edit
 /// distance (qualified as [`strip_shared_qualifiers`] leaves them).
 /// Distances are over the quoted candidate and the unquoted target with
@@ -271,9 +300,9 @@ impl Resolver<'_> {
                     inner.scope = input;
                     inner.extra = None;
                     inner.agg_scope = None;
-                    self.plan_column(id, &c.name, &inner, origin)?
+                    self.plan_column(id, &c.name, c.metadata, &inner, origin)?
                 }
-                _ => self.plan_column(id, &c.name, cx, origin)?,
+                _ => self.plan_column(id, &c.name, c.metadata, cx, origin)?,
             };
             self.used(&a);
             let col = renamed(&a, &c.name, c.name.len());
@@ -657,15 +686,24 @@ impl Resolver<'_> {
     }
 
     /// `df["a"]`: the column `name` of the relations carrying `id` in the
-    /// operator's subtree.
+    /// operator's subtree. With `metadata`, `df.metadataColumn("a")`: only
+    /// their metadata columns.
     pub(super) fn plan_column(
         &self,
         id: crate::PlanId,
         name: &[String],
+        metadata: bool,
         cx: &Cx<'_>,
         origin: Origin,
     ) -> Result<Attr, AnalysisError> {
         let cs = self.ctx.conf.case_sensitive;
+        let carried = || {
+            if metadata {
+                metadata_carriers(cx, id)
+            } else {
+                carriers(cx, id)
+            }
+        };
         let pick = |carried: Vec<Attr>, scope: &[Attr]| {
             let mut hits: Vec<Attr> = Vec::new();
             for a in carried {
@@ -704,7 +742,7 @@ impl Resolver<'_> {
         // Only the operator's own subtree: Spark 4.2 does not resolve a
         // DataFrame reference against an enclosing query (golden case
         // `outer`).
-        let mut hits = pick(carriers(cx, id), cx.scope);
+        let mut hits = pick(carried(), cx.scope);
         if hits.is_empty() {
             // A key a `USING` join merged away (`right["id"]` after
             // `left.join(right, "id")`) is hidden, not gone: Spark resolves
@@ -715,16 +753,17 @@ impl Resolver<'_> {
                 .iter()
                 .flat_map(|r| r.hidden.iter().cloned())
                 .collect();
-            hits = pick(carriers(cx, id), &hidden);
+            hits = pick(carried(), &hidden);
         }
         // A filter's or sort's retry: the columns a projection below
         // dropped, which Spark adds back (`ResolveMissingReferences`).
         if hits.is_empty()
             && let Some(extra) = cx.extra
         {
-            hits = pick(carriers(cx, id), extra);
+            hits = pick(carried(), extra);
         }
         if hits.is_empty()
+            && !metadata
             && !(cx.widens && cx.extra.is_none())
             && self.ctx.profile < crate::analyzer::SparkProfile::V4_0
             && let Some(err) = self.missing_on_3_5(id, name, cx, origin)
@@ -737,6 +776,7 @@ impl Resolver<'_> {
         // (`RemoveTempResolvedColumn`): `CheckAnalysis` proposes the operator's input (Spark 4.2.1
         // Connect `a.groupBy(a["id"]).count().filter(a["x"] > 1)`).
         if hits.is_empty()
+            && !metadata
             && self.ctx.profile >= crate::analyzer::SparkProfile::V4_0
             && let Some(input) = cx.agg_scope
             && let [n] = name
@@ -1183,8 +1223,9 @@ impl Resolver<'_> {
                 parent.clone_from(&parts[parts.len() - 1]);
                 break;
             }
-            // A map below the path: the rest are lookups (`m.a.b` is `m['a']['b']`).
-            if matches!(ty.data_type, Some(DataType::Map(_))) {
+            // A map or an array below the path: the rest are lookups (`m.a.b` is `m['a']['b']`, and
+            // `items.price` over an array of structs is the price of every element).
+            if matches!(ty.data_type, Some(DataType::Map(_) | DataType::Array(_))) {
                 let mut chain = Expr::clone(&base);
                 for rest in &parts[i..] {
                     chain = Expr::new(ExprNode::Field {
@@ -1221,14 +1262,7 @@ impl Resolver<'_> {
                     ));
                 }
             };
-            let Some((ordinal, field)) = st
-                .fields()
-                .iter()
-                .enumerate()
-                .find(|(_, f)| same(f.name(), part, cs))
-            else {
-                return Err(unresolved_field(parts, &st, origin));
-            };
+            let (ordinal, field) = find_field(&parts[..=i], &st, cs, origin)?;
             parent.clone_from(part);
             let field_ty = arg_type(field.data_type().clone(), field.nullable() || ty.nullable);
             base = Arc::new(
@@ -1329,21 +1363,7 @@ impl Resolver<'_> {
             }
         };
         let cs = self.ctx.conf.case_sensitive;
-        let Some((ordinal, field)) = st
-            .fields()
-            .iter()
-            .enumerate()
-            .find(|(_, f)| same(f.name(), name, cs))
-        else {
-            return Err(unresolved_field(
-                &[
-                    pretty(&b.shown(), self.ctx.conf.session_zone),
-                    name.to_owned(),
-                ],
-                &st,
-                e.origin,
-            ));
-        };
+        let (ordinal, field) = find_field(&[name.to_owned()], &st, cs, e.origin)?;
         let ty = arg_type(field.data_type().clone(), field.nullable() || b.ty.nullable);
         let expr = Arc::new(
             Expr::new(ExprNode::Resolved(ResolvedExpr::Field {

@@ -290,6 +290,13 @@ impl DeltaEngine {
         self.shared.root.url()
     }
 
+    /// The canonical directory of a local table, as resolved when it was opened; `None` on an
+    /// object store. A caller that authorized a directory compares the two before it writes.
+    #[must_use]
+    pub fn local_dir(&self) -> Option<&std::path::Path> {
+        self.shared.root.local_dir()
+    }
+
     /// The table root, confining every path read under it.
     pub(crate) fn root(&self) -> &TableRoot {
         &self.shared.root
@@ -298,6 +305,11 @@ impl DeltaEngine {
     /// The parse limits.
     pub(crate) fn limits(&self) -> &DeltaLimits {
         &self.shared.limits
+    }
+
+    /// What the handlers share: the bridge from the log pool to the runtime.
+    pub(crate) fn shared(&self) -> &Shared {
+        &self.shared
     }
 
     /// Fails with the kernel's `Cancelled` once this engine's cancellation fired.

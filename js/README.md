@@ -48,6 +48,22 @@ transform("prices", (p) => p.times(2)); // transform(prices, x -> x * 2)
 exists("tags", (t) => t.eq("sale"));
 ```
 
+## User-defined functions
+
+`session.udf.register` sends the source text of a function to the engine, which runs it in a sandbox. The engine must be
+built with the Cargo feature `extensions-js`; the published engine packages do not include it.
+
+```ts
+const slug = await spark.udf.register("slug", (s: string) => s.trim().toLowerCase(), {
+  args: ["STRING"],
+  returns: "STRING",
+});
+const slugs = spark.table("posts").select(slug("title"));
+```
+
+The function cannot use variables or imports around it. Types, limits and errors:
+[`docs/guides/javascript-udfs.md`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/guides/javascript-udfs.md).
+
 ## Results
 
 - `df.toArrow()` an Apache Arrow `Table`; `df.stream()` the record batches as they arrive.
@@ -81,6 +97,33 @@ remote mode instead. Remote mode needs `@grpc/grpc-js` and `protobufjs`, which a
 installed in `node_modules`). To load a local build instead of the package, set `KRISHIV_NATIVE_ENGINE` to the path of
 the `.node` file (`cargo build -p krishiv-node`, then copy `libkrishiv_node.so` on Linux, or
 `libkrishiv_node.dylib` on macOS, to `krishiv.node`).
+
+## Pipelines
+
+`session.pipelines` runs declarative pipelines in an embedded session. A pipeline is a `spark-pipeline.yml` with SQL
+files, or SQL text in code; its datasets are streaming tables, materialized views and temporary views.
+
+```ts
+const shop = await session.pipelines.load("pipelines/shop"); // the folder or its spark-pipeline.yml
+const plan = await shop.dryRun(); // what a run would do; writes nothing
+const { runId } = await shop.run({ refresh: ["daily_sales"], onEvent: (e) => console.log(e.member, e.message) });
+
+const views = await session.pipelines.define({
+  storage: "file:///data/pipelines/views",
+  sql: "CREATE MATERIALIZED VIEW totals AS SELECT k, count(*) AS n FROM events GROUP BY k",
+});
+
+await session.pipelines.status({ name: "shop" }); // or { storage } or { id }
+await session.pipelines.runs({ name: "shop" }, { limit: 5 });
+await session.pipelines.stop({ name: "shop" }); // no runs until resume
+```
+
+- `run` resolves when the run has ended, also when it failed: check `status`. An aborted `signal`, or an `onEvent` that throws, cancels it.
+- `refresh` and `fullRefresh` also refresh the datasets that read the ones you name.
+- A loaded pipeline reads its files again at every run. Python members are not supported; use the Python package.
+- A run that has to refresh a dataset still fails with `KRISHIV_UNSUPPORTED_FEATURE`: the engine's refresh step is not
+  connected yet. `dryRun` works.
+- A remote session refuses every call here with `KRISHIV_UNSUPPORTED_FEATURE`.
 
 Guide: [`docs/get-started/javascript.md`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/get-started/javascript.md);
 API reference: [`docs/reference/javascript`](https://github.com/KrishivAI/krishiv-engine/blob/main/docs/reference/javascript/index.md).

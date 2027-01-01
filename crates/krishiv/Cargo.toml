@@ -32,6 +32,7 @@ krishiv-session = { path = "../krishiv-session", version = "=0.3.0" }
 krishiv-types = { path = "../krishiv-types", version = "=0.3.0" }
 
 [dev-dependencies]
+krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 
 [features]
@@ -44,7 +45,11 @@ default = ["collations-icu"]
 iceberg = ["dep:krishiv-catalogs", "krishiv-catalogs/session", "krishiv-catalogs/iceberg-rest"]
 # Declared `unity` catalogs on the session builder: `krishiv::catalogs` (UnityFactory).
 unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
-delta = ["krishiv-session/delta"]
+delta = ["krishiv-session/delta", "krishiv-flight-sql?/delta"]
+# `CREATE TEMPORARY FUNCTION ... LANGUAGE WASM`; not in `full`, because it links wasmtime (ADR 0066).
+extensions-wasm = ["krishiv-session/extensions-wasm"]
+# `LANGUAGE JAVASCRIPT` and `TYPESCRIPT` functions; implies `extensions-wasm`; not in `full` for the same reason.
+extensions-js = ["krishiv-session/extensions-js"]
 # Lance tables (experimental, never on by default).
 lance = ["krishiv-session/lance"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
@@ -67,6 +72,8 @@ collations-icu = ["krishiv-session/collations-icu"]
 # Cloud object stores (S3, GCS, Azure) via `krishiv-session/cloud`. Opt-in so
 # the default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-session/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080). Not in `full`.
+hdfs = ["cloud", "krishiv-session/hdfs"]
 # The logical-plan IR (`Session::from_plan`, `DataFrame::plan`): for embedders
 # that build plans themselves; not covered by semver.
 unstable-ir = ["krishiv-session/unstable-ir"]

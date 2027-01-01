@@ -316,9 +316,13 @@ impl Resolver<'_> {
                     ));
                 }
             }
-            // `m.k` on a map is the lookup `m['k']` (Spark's `ExtractValue`).
+            // `m.k` on a map is the lookup `m['k']`, and `a.k` on an array `a['k']` (Spark's
+            // `ExtractValue`): the field of every element when they are structs.
             ExprNode::Field { base: _, name }
-                if matches!(kids[0].ty.data_type, Some(DataType::Map(_))) =>
+                if matches!(
+                    kids[0].ty.data_type,
+                    Some(DataType::Map(_) | DataType::Array(_))
+                ) =>
             {
                 let call = Expr::function(
                     "__subscript",
@@ -329,6 +333,7 @@ impl Resolver<'_> {
                     ],
                 )
                 .with_origin(e.origin);
+                self.show_first_as(&call, &kids[0]);
                 let mut b = self.expr(&Arc::new(call), cx)?;
                 b.carry_markers(kids);
                 return Ok(b);
@@ -672,14 +677,10 @@ impl Resolver<'_> {
                     ) {
                         // A builtin-qualified call (`builtin.f`,
                         // `system.builtin.f`) reaches built-ins only: a
-                        // session UDF of the same name, Rust or Python,
+                        // session UDF of the same name, in any language,
                         // stays unresolved.
                         FunctionLookup::Found(entry)
-                            if builtin.is_some()
-                                && matches!(
-                                    entry.id,
-                                    FunctionId::Udf { .. } | FunctionId::PythonUdf { .. }
-                                ) =>
+                            if builtin.is_some() && entry.id.is_session() =>
                         {
                             return Err(super::super::bind::builtin_miss(
                                 self.ctx,
@@ -1277,18 +1278,9 @@ impl Resolver<'_> {
                     && let ExprNode::Literal(Literal::String(name)) = &kids[1].expr.node
                 {
                     let cs = self.ctx.conf.case_sensitive;
-                    let Some(field) = st.fields().iter().find(|f| same(f.name(), name, cs)) else {
-                        return Err(unresolved_field(
-                            &[
-                                pretty(&kids[0].shown(), self.ctx.conf.session_zone),
-                                name.clone(),
-                            ],
-                            st,
-                            e.origin,
-                        ));
-                    };
+                    let (_, field) = find_field(std::slice::from_ref(name), st, cs, e.origin)?;
                     let element = Expr::new(ExprNode::Column(ColumnRef::new(vec![
-                        "__subscript_element".to_owned(),
+                        ARRAY_FIELD_VAR.to_owned(),
                     ])))
                     .with_origin(e.origin);
                     let body = Expr::new(ExprNode::Field {
@@ -1300,10 +1292,11 @@ impl Resolver<'_> {
                         "transform",
                         vec![
                             Expr::clone(&kids[0].expr),
-                            Expr::lambda(vec!["__subscript_element".to_owned()], body),
+                            Expr::lambda(vec![ARRAY_FIELD_VAR.to_owned()], body),
                         ],
                     )
                     .with_origin(e.origin);
+                    self.show_first_as(&call, &kids[0]);
                     let mut b = self.expr(&Arc::new(call), cx)?;
                     b.carry_markers(&kids[..n]);
                     // Spark names it as the field of the array (`x.a`).
@@ -1681,7 +1674,7 @@ impl Resolver<'_> {
             }
             // Metadata only: the comment is taken from the written form by the alias above it
             // (`carry_declared_item`).
-            ExprNode::StoredField { .. } => kids[0].clone(),
+            ExprNode::StoredField { .. } | ExprNode::WithMetadata { .. } => kids[0].clone(),
             ExprNode::Collate {
                 collation, name, ..
             } => {
@@ -1785,7 +1778,7 @@ impl Resolver<'_> {
         if let ExprNode::Function(f) = &e.node
             && matches!(
                 &b.expr.node,
-                ExprNode::Resolved(ResolvedExpr::Function(r)) if !matches!(r.id, FunctionId::Udf { .. } | FunctionId::PythonUdf { .. })
+                ExprNode::Resolved(ResolvedExpr::Function(r)) if !r.id.is_session()
             )
             && let Some(shown) = super::display::spark_display(
                 &f.name,

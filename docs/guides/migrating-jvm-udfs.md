@@ -42,6 +42,8 @@ Work down this list. The first option that fits your function is usually the sim
    registered on the session. See [Native Rust UDFs](../reference/rust-udfs.md).
 4. **A Python UDF.** Register it with `@udf` (or `pandas_udf` / `arrow_udf`) in the Python package; it runs in your own
    process. Python UDFs sent to a single-node server run in the server's Python UDF workers (see [the sandbox](python-udf-sandbox.md)).
+5. **A JavaScript or TypeScript UDF.** Write it in SQL with `LANGUAGE JAVASCRIPT`, on an engine built with the feature
+   `extensions-js`. See [JavaScript and TypeScript UDFs](javascript-udfs.md).
 
 ## Common Hive and Spark-community UDFs
 

@@ -15,14 +15,16 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_plan::{
     ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Builtin, CastMode, ColumnNamesOp, Expr, ExprNode,
-    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PivotValue, PlanId, PlanNode,
-    ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, NearestBy, Origin, PivotValue, PlanId,
+    PlanNode, ReadSource, SampleBounds, SetOperation, SqlArgs, UnpivotColumnSet,
 };
 
+use super::data_source::DataSourceRead;
 use super::errors::{
     assertion, expression_not_set, invalid_enum, not_set, relation_not_set, unsupported,
     unsupported_field, unsupported_variant,
 };
+use super::local::LocalRequest;
 use super::names::{parse_attribute_name, parse_multipart_identifier};
 use super::{Result, Translator};
 use crate::extension::{Extension, Slot, resolve};
@@ -49,7 +51,7 @@ impl Translator<'_> {
             return Err(relation_not_set());
         };
         let node = match kind {
-            RelType::Read(r) => self.read(r)?,
+            RelType::Read(r) => self.read(r, rel.common.as_ref().and_then(|c| c.plan_id))?,
             RelType::Sql(s) => self.sql(s)?,
             RelType::Project(p) => {
                 // Spark reads a missing input as `OneRowRelation`.
@@ -71,6 +73,7 @@ impl Translator<'_> {
             },
             RelType::Join(j) => self.join(j)?,
             RelType::AsOfJoin(j) => self.as_of_join(j)?,
+            RelType::NearestByJoin(j) => self.nearest_by_join(j)?,
             RelType::Sort(s) => {
                 if s.order.is_empty() {
                     return Err(assertion("'order' must be present and contain elements."));
@@ -840,7 +843,7 @@ impl Translator<'_> {
     /// `Read`. Option values and paths are classified once, here, by
     /// [`OptionValue::from_user`] (ADR 0038): a credential or a signed URL
     /// never enters the IR as plain text.
-    fn read(&mut self, r: &pb::Read) -> Result<PlanNode> {
+    fn read(&mut self, r: &pb::Read, plan_id: Option<i64>) -> Result<PlanNode> {
         if r.is_streaming {
             return Err(unsupported_field("Read", "is_streaming", "streaming reads"));
         }
@@ -874,10 +877,33 @@ impl Translator<'_> {
                         "reads with predicates",
                     ));
                 }
+                let format = d
+                    .format
+                    .clone()
+                    .unwrap_or_else(|| self.conf.default_data_source.clone());
+                // Spark looks the name up in any case, a registered source before the formats
+                // (a built-in name cannot be registered).
+                let registered = format.to_lowercase();
+                if self.conf.python_sources.contains(&registered) {
+                    let options = super::data_source::source_options(&d.options, &d.paths)?;
+                    let ordinal = self.locals;
+                    self.locals += 1;
+                    let name = self.conf.local_relations.data_source(ordinal, || {
+                        Ok(LocalRequest::DataSource(DataSourceRead {
+                            name: registered,
+                            options,
+                            schema,
+                            plan_id,
+                        }))
+                    })?;
+                    return Ok(PlanNode::Read(ReadSource::Table {
+                        time_travel: None,
+                        name,
+                        options: BTreeMap::new(),
+                    }));
+                }
                 let source = ReadSource::files(
-                    d.format
-                        .clone()
-                        .unwrap_or_else(|| self.conf.default_data_source.clone()),
+                    format,
                     d.paths
                         .iter()
                         .map(|p| OptionValue::from_user("path", p.as_str()))
@@ -991,6 +1017,39 @@ impl Translator<'_> {
             kind,
             condition,
         })
+    }
+
+    /// `NearestByJoin`, as Spark's `transformNearestByJoin` and `Dataset.nearestByJoin` (v4.2.1): the
+    /// message's own checks, both sides and the ranking, then the arguments.
+    #[inline(never)]
+    fn nearest_by_join(&mut self, j: &pb::NearestByJoin) -> Result<PlanNode> {
+        let (Some(left), Some(right)) = (&j.left, &j.right) else {
+            return Err(assertion("Both join sides must be present"));
+        };
+        let Some(ranking) = &j.ranking_expression else {
+            return Err(assertion("Ranking expression must be present"));
+        };
+        for (name, value) in [
+            ("join_type", &j.join_type),
+            ("mode", &j.mode),
+            ("direction", &j.direction),
+        ] {
+            if value.is_empty() {
+                return Err(assertion(format!("NearestByJoin.{name} must be set")));
+            }
+        }
+        let left = self.relation(left)?;
+        let right = self.relation(right)?;
+        let ranking = self.expression(ranking)?;
+        let by = NearestBy::parse(
+            &j.join_type,
+            &j.mode,
+            &j.direction,
+            i64::from(j.num_results),
+            self.conf.parser.cross_join,
+        )?;
+        let plan = krishiv_plan::nearest_by_join(left, right, ranking, by, Origin::default());
+        Ok(plan.node.clone())
     }
 
     /// `AsOfJoin`, as Spark's `transformAsOfJoin` and `Dataset.joinAsOf` (v4.3.0): an inner or
@@ -1293,16 +1352,10 @@ impl Translator<'_> {
                     .into(),
                 );
             };
-            if alias.metadata.as_deref().is_some_and(|m| !m.is_empty()) {
-                return Err(unsupported_field(
-                    "Expression.Alias",
-                    "metadata",
-                    "column aliases with metadata",
-                ));
-            }
+            let value = self.required_expression(alias.expr.as_deref())?;
             columns.push((
                 name.clone(),
-                self.required_expression(alias.expr.as_deref())?,
+                super::expression::with_metadata(value, alias.metadata.as_deref())?,
             ));
         }
         let input = self.input("WithColumns", w.input.as_deref())?;

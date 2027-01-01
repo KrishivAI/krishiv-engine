@@ -80,6 +80,7 @@ impl Session {
                             | "DELETE"
                             | "UPDATE TABLE"
                             | "MERGE INTO TABLE"
+                            | "VACUUM"
                             | "OPTIMIZE"
                             | "REORG"
                     )
@@ -146,15 +147,12 @@ impl Session {
             }
             .into());
         }
-        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens).
-        let path = if matches!(
-            operation,
-            "ALTER TABLE"
-                | "ALTER TABLE ... DROP CONSTRAINT"
-                | "COMMENT ON TABLE"
-                | "OPTIMIZE"
-                | "REORG"
-        ) {
+        // ALTER TABLE and OPTIMIZE resolve a table only, so their path has no `system.builtin` (Spark's goldens);
+        // `ADD CONSTRAINT` lists the whole path.
+        let path = if matches!(operation, "COMMENT ON TABLE" | "OPTIMIZE" | "REORG")
+            || (operation.starts_with("ALTER TABLE")
+                && operation != super::alter_columns::ADD_CONSTRAINT)
+        {
             self.table_search_path()
         } else {
             self.search_path()
@@ -1042,7 +1040,7 @@ impl Session {
         }
     }
 
-    pub(super) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
+    pub(crate) fn writer_parts(&self, table: &str) -> Result<Vec<String>, KrishivError> {
         let parsed = krishiv_sql::parse_multipart_identifier(table, &self.parser_options())
             .map_err(|e| e.error)?;
         Ok(parsed.parts.iter().map(|p| p.value.clone()).collect())

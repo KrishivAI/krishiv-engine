@@ -309,6 +309,28 @@ fn shapes_the_operators_do_not_take_are_internal_errors() {
                 arrange(delta_scan("s", None, 1), "k"),
             ],
         ),
+        // DeltaMatchJoin over an inner join, with one input, with an input that is not arranged.
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::Inner, JoinCondition::None)),
+            vec![
+                arrange(delta_scan("r", None, 1), "k"),
+                arrange(delta_scan("s", None, 1), "k"),
+            ],
+        ),
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::LeftSemi, JoinCondition::None)),
+            vec![arrange(delta_scan("r", None, 1), "k")],
+        ),
+        (
+            IvmOp::DeltaMatchJoin,
+            Arc::new(table("r").join(table("s"), JoinKind::LeftAnti, JoinCondition::None)),
+            vec![
+                arrange(delta_scan("r", None, 1), "k"),
+                delta_scan("s", None, 1),
+            ],
+        ),
         // Constant over a scan, and with an input.
         (IvmOp::Constant, scan("t"), Vec::new()),
         (

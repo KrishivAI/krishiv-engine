@@ -248,8 +248,8 @@ impl ObjectStore for IoStore {
             .boxed()
     }
 
-    /// The whole listing is held here, not counted in the query's memory: `IoContext` lists into a
-    /// `Vec`. `list_with_delimiter` also lists everything below `prefix` and keeps one level.
+    /// The whole listing is held at once, reserved from the query's memory until it is read.
+    /// `list_with_delimiter` also lists everything below `prefix` and keeps one level.
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
         let (ctx, id) = (self.ctx.clone(), self.id.clone());
         let prefix = prefix.cloned().unwrap_or_default();
@@ -277,7 +277,7 @@ impl ObjectStore for IoStore {
 }
 
 /// The objects directly under `prefix`, and the folders there that hold others.
-fn one_level(prefix: &Path, listed: Vec<ObjectMeta>) -> ListResult {
+fn one_level(prefix: &Path, listed: impl IntoIterator<Item = ObjectMeta>) -> ListResult {
     let mut folders = BTreeSet::new();
     let mut objects = Vec::new();
     for meta in listed {

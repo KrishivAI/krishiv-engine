@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# WebAssembly guests: built for wasm32, with their own lock file.
+exclude = ["crates/krishiv-ext-js/guest"]
 
 [workspace.package]
 version = "0.3.0"
@@ -73,6 +75,8 @@ unnested_or_patterns = "warn"
 # `default-features = false`; members opt in to features explicitly.
 # Unused entries cost nothing: they are not resolved or compiled.
 [workspace.dependencies]
+# Spark's `image` data source: PNG, JPEG, GIF, BMP and TIFF decoding, nothing else (krishiv-io).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff"] }
 arrow-array = { version = "60", default-features = false }
 arrow-buffer = { version = "60", default-features = false }
 arrow-schema = { version = "60", default-features = false }
@@ -110,6 +114,12 @@ arrow-schema-59 = { package = "arrow-schema", version = "59.3", default-features
 # the default build. OpenSSL stays banned (deny.toml). On a bump, re-list
 # `ClientConfigKey` in krishiv-store's `http_clients.rs` `KEYS` (it is non-exhaustive).
 object_store = { version = "=0.14.2", default-features = false }
+# HDFS client (ADR 0080), only behind krishiv-store's `hdfs`. It reads HADOOP_* variables unless
+# told otherwise: on a bump, re-read `security/user.rs` and `config.rs` of its `hadoop-native`.
+hdfs-native = { version = "=0.16.0", default-features = false }
+# Its own companion crate, for the check of a Kerberos login (`check_login` in krishiv-store reads its error text).
+hadoop-native = { version = "=0.2.0", default-features = false }
+whoami = { version = "2.1", default-features = false }
 # Integer traits of the ORC reader's RLE decoders; already in the tree through arrow.
 num-traits = { version = "0.2", default-features = false }
 # Table URLs of the Delta connector (the kernel's `Url`); already in the tree through
@@ -130,6 +140,8 @@ apache-avro = { version = "=0.22.0", default-features = false, features = ["bzip
 # Excel workbooks (IO-XL): .xlsx/.xlsm/.xls cell values in pure Rust (MIT), no
 # Office or LibreOffice; macros are never run (calamine does not execute them).
 calamine = { version = "=0.40.0", default-features = false }
+# Writes `.xlsx` workbooks (IO-XL); adds nothing but `zip`, pinned below.
+rust_xlsxwriter = { version = "=0.107.0", default-features = false }
 # The container of .xls files (MIT), already in the tree through calamine, which opens them with it: the reader counts a
 # workbook's cells before calamine parses them (`krishiv-io` `excel/xls_cost.rs`). Keep calamine's version.
 cfb = { version = "=0.17.0", default-features = false }
@@ -205,6 +217,9 @@ crossbeam-channel = { version = "0.5.17", default-features = false }
 parking_lot = { version = "0.12", default-features = false }
 bytes = { version = "1.12", default-features = false }
 futures = { version = "0.3.34", default-features = false }
+# The agent harness, for krishiv-assistant only (deny.toml). From git until Sarathi 0.1 is on
+# crates.io; until then nothing we ship may link it (`cargo xtask packaging --check`).
+sarathi = { git = "https://github.com/KrishivAI/sarathi", rev = "10ef773c1145be7ac497f3f306ec25172f880ea0", default-features = false }
 futures-core = { version = "0.3.34", default-features = false }
 roaring = { version = "0.11", default-features = false }
 smallvec = { version = "1.16", default-features = false }
@@ -249,6 +264,9 @@ vortex-session = { version = "=0.93.0", default-features = false }
 icu_collator = { version = "2.4", default-features = false }
 icu_locale_core = { version = "2.4", default-features = false }
 icu_casemap = { version = "2.4", default-features = false }
+# `replace` and `translate` over ICU collations: combining classes and grapheme boundaries (already in the lock file).
+icu_normalizer = { version = "2.4", default-features = false }
+unicode-segmentation = { version = "1.13", default-features = false }
 # State backend (ADR 0019, 0.18.1 per its 2026-12-10 update). Exact pins: a SlateDB minor changes its on-disk
 # format and API.
 slatedb = { version = "=0.18.1", default-features = false }
@@ -277,7 +295,10 @@ typetag = { version = "0.2.23", default-features = false }
 # through rustls on aws-lc-rs (the `ring` default is off). Its `test-broker`
 # fake broker is enabled only in krishiv-connectors-kafka's dev-dependencies.
 krafka = { version = "=0.41.0", default-features = false, features = ["rustls-aws-lc-rs"] }
-wasmtime = { version = "49", default-features = false }
+# The LTS line (ADR 0022 update): the host of WebAssembly UDFs, krishiv-ext-wasm.
+wasmtime = { version = "48.0.12", default-features = false }
+# Tests only: WebAssembly guests written as text.
+wat = { version = "1", default-features = false }
 axum = { version = "0.8.9", default-features = false }
 tower = { version = "0.5.3", default-features = false }
 # Test clients only: `TokioIo` for a tonic channel over a TLS stream.
@@ -335,6 +356,9 @@ loom = { version = "0.7", default-features = false }
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "process", "std"] }
 # Self-removing test directories (dev-dependency only).
 tempfile = { version = "3.27", default-features = false }
+# Raft (dev-dependency of krishiv-metadata only): the test that 0.5 can open the log of the 0.4 coordinator. Exact,
+# because the test speaks for this version.
+openraft = { version = "=0.10.2", default-features = false }
 # UDF worker sandbox (P3-T014b, `krishiv-udf-sandbox` only): Landlock rulesets, seccomp-bpf filters, and
 # the libc syscall and socket constants the filters name.
 landlock = { version = "=0.4.7", default-features = false }
@@ -360,10 +384,17 @@ uuid = { version = "1.28", default-features = false }
 # 95% CI 0.976-0.997; up to 10% on single queries) and ~5% smaller than thin LTO, for a
 # longer link step. panic stays "unwind": the Python bridge catches panics at the FFI
 # boundary with `catch_unwind`.
-# Test builds keep line tables only (backtraces and panics still name file:line): full debug info made a lane's
-# test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments without debug info.
-[profile.test]
+# Dev and test builds (`test` inherits `dev`) keep line tables only (backtraces and panics still name file:line): full
+# debug info made a lane's test target 60-70 GB and filled the build machines' disks (2026-11-20). Coverage instruments
+# without debug info. To inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=2`.
+[profile.dev]
 debug = "line-tables-only"
+
+# Dependencies are built once and then run by every test: `opt-level = 1` cut the CPU time of ten slow tests by about
+# 40% (2026-12-25) and made a test build in an empty target folder cost about 1.7 times the CPU. The workspace's own
+# crates stay unoptimized, and dependencies are not rebuilt after an edit.
+[profile.dev.package."*"]
+opt-level = 1
 
 # Spill files are LZ4 frames. arrow-ipc opens a new lz4_flex frame decoder for every
 # compressed buffer, and each one zero-fills a 256 KB block window first; lz4_flex's

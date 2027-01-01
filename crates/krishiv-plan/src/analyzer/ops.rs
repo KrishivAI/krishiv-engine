@@ -8,12 +8,13 @@ use std::sync::Arc;
 use krishiv_common::error::{
     AssignmentArityMismatch, DatatypeMismatchFilterNotBoolean, DatatypeMismatchInvalidOrderingType,
     FailedToParseTooComplex, GroupByAggregate, GroupByPosAggregate, GroupByPosOutOfRange,
-    InvalidLimitLikeExpressionDataType, InvalidNonDeterministicExpressions, InvalidWhereCondition,
-    JoinConditionIsNotBooleanType, MissingAggregation, MissingGroupBy,
-    NumTableValueAliasesMismatch, OrderByPosOutOfRange, QualifyAggregateNotAllowed,
-    QualifyRequiresWindowFunction, StarGroupByPos, SumOfLimitAndOffsetExceedsMaxInt,
-    TableOrViewNotFound, UdtfAliasNumberMismatch, UnresolvedUsingColumnForJoin,
-    UnsupportedExprForOperator, UnsupportedFeatureLateralColumnAliasInAggregateFunc,
+    GroupExpressionTypeIsNotOrderable, InvalidLimitLikeExpressionDataType,
+    InvalidNonDeterministicExpressions, InvalidWhereCondition, JoinConditionIsNotBooleanType,
+    MissingAggregation, MissingGroupBy, NumTableValueAliasesMismatch, OrderByPosOutOfRange,
+    QualifyAggregateNotAllowed, QualifyRequiresWindowFunction, StarGroupByPos,
+    SumOfLimitAndOffsetExceedsMaxInt, TableOrViewNotFound, UdtfAliasNumberMismatch,
+    UnresolvedUsingColumnForJoin, UnsupportedExprForOperator,
+    UnsupportedFeatureLateralColumnAliasInAggregateFunc,
     UnsupportedFeatureLateralColumnAliasInGroupBy, UnsupportedGeneratorNestedInExpressions,
     UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences,
     UnsupportedSubqueryExpressionCategoryLateralJoinConditionNonDeterministic,
@@ -22,14 +23,15 @@ use krishiv_common::error::{
 };
 
 use super::analytics::Analytics;
-use super::bind::{BoundTable, same, unsupported};
+use super::bind::{BoundTable, addr, same, unsupported};
 use super::catalog::quoted;
 use super::coerce::quoted_type;
 use super::exprs::{
     Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
     synth_call_of, unresolved,
 };
-use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::resolve::{AggInfo, Attr, Carrier, Env, Rel, Resolver, Widen};
+use super::setops::holds_variant;
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
     AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
@@ -149,7 +151,15 @@ impl Resolver<'_> {
             return Err(unsupported("views", p.origin));
         }
         self.refuse_guarded_change_feed(p.origin, *securable, options)?;
-        let parts = meta.ident.parts();
+        let mut parts = meta.ident.parts();
+        // Under `spark.sql.caseSensitive` two temporary views can differ only in case, and the
+        // catalog's identifier folds them: the scan keeps the spelling written.
+        if cs
+            && let (Some(part), Some(written)) = (parts.last_mut(), name.last())
+            && *part == written.to_lowercase()
+        {
+            part.clone_from(written);
+        }
         // The table behind a local Arrow DataFrame has a generated name that means nothing to
         // the user: its columns are bare, as Spark's local relation's are.
         let local = parts
@@ -389,10 +399,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| super::resolve::Carrier {
+                    .map(|o| Carrier {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
                         ambiguous: o.ambiguous,
+                        metadata: o.metadata.iter().map(sh).collect(),
                     })
                     .collect();
                 (*id, outs)
@@ -999,7 +1010,7 @@ impl Resolver<'_> {
                 && matches!(&b.expr.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if super::hof::Hof::of(f.id.name()).is_some()) =>
             {
                 pretty_with(
-                    &lateral_refs(&b.expr, &b.lateral),
+                    &lateral_refs(&with_field_reads(&b.expr, &shown), &b.lateral),
                     zone,
                     self.ctx.profile.name_rule(),
                 )
@@ -1113,12 +1124,12 @@ impl Resolver<'_> {
         // Spark's `Project` keeps its child's hidden output: the columns a
         // `USING` join merged away stay reachable by a qualified name
         // through any projection (`|> extend`, `|> select`), up to an
-        // alias, an aggregate or a set operation. A file table's
-        // `_metadata` is not carried (it is widened from the scan).
+        // alias, an aggregate or a set operation. So does a file table's
+        // `_metadata`, which is widened from the scan when it is read.
         let hidden: Vec<Attr> = input
             .hidden
             .iter()
-            .filter(|a| !is_generated_metadata(a) && !r.out.iter().any(|o| o.col.id == a.col.id))
+            .filter(|a| !r.out.iter().any(|o| o.col.id == a.col.id))
             .cloned()
             .collect();
         if !hidden.is_empty() {
@@ -1209,7 +1220,7 @@ impl Resolver<'_> {
                 UnsupportedSubqueryExpressionCategoryAggregateFunctionMixedOuterLocalReferences {
                     function: super::having_subquery::mixed_sql(&x, &wide.out, env),
                 },
-                p.origin,
+                x.origin,
             ));
         }
         if b.agg.is_some() && !super::having_subquery::outer_aggregates_only(&b.expr, env) {
@@ -1721,6 +1732,22 @@ const LANCE_COLUMNS: [(&str, DataType, bool); 5] = [
 /// adds: no table has it, so reading the column records no table column.
 const GENERATED: usize = usize::MAX;
 
+impl Carrier {
+    /// The output of `r` and its metadata columns.
+    pub(super) fn of(r: &Rel) -> Self {
+        Self {
+            metadata: r
+                .hidden
+                .iter()
+                .chain(r.out.iter())
+                .filter(|a| is_generated_metadata(a))
+                .cloned()
+                .collect(),
+            ..Self::own(Arc::clone(&r.out))
+        }
+    }
+}
+
 /// Whether `a` is a hidden column the analyzer generates for a scan (`_metadata` of a file source,
 /// or one of [`LANCE_COLUMNS`]), not a table column of that name nor a key a `USING` join merged
 /// away.
@@ -1736,6 +1763,22 @@ pub(super) fn readable_hidden(hidden: &[Attr], name: &[String]) -> Vec<Attr> {
         .filter(|a| name.len() > 1 || is_generated_metadata(a))
         .cloned()
         .collect()
+}
+
+/// Gives the carrier of the DataFrame `p` came from the metadata columns of its finished relation `r`:
+/// the hidden columns are set only after the relation, and its carriers with it, was built.
+#[inline(never)]
+pub(super) fn refresh_carried_metadata(p: &LogicalPlan, r: &mut Rel) {
+    let Some(id) = p.origin.plan_id else { return };
+    let metadata = Carrier::of(r).metadata;
+    if metadata.is_empty() {
+        return;
+    }
+    if let Some(own) = Arc::make_mut(&mut r.carriers).get_mut(&id) {
+        for c in own {
+            c.metadata = Arc::clone(&metadata);
+        }
+    }
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`

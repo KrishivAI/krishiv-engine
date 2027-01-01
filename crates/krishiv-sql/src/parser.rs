@@ -18,9 +18,9 @@
 mod access;
 mod alter_column;
 mod alter_fields;
-mod auto_cdc;
 mod case;
 mod ddl;
+pub(crate) mod delta;
 mod expr;
 mod function;
 mod index;
@@ -36,31 +36,32 @@ mod undrop;
 use std::collections::HashMap;
 
 use crate::ast::{
-    Alias, AsOfCriteria, AsOfFilter, BucketOn, BucketSpec, ColumnConstraint, ColumnConstraintKind,
-    ColumnDef, ColumnName, ConstraintCharacteristic, CreateFlow, CreateNamespace,
-    CreatePipelineDataset, CreateTable, CreateTableLike, CreateView, Cte, DataTypeSpec, DdlName,
-    DeclareVariable, DropBehavior, DropNamespace, DropTable, DropVariable, DropView, DynamicName,
-    ExecuteImmediate, Explain, ExplainMode, Expr, ExprKind, FileFormat, FileFormatKind,
-    ForeignKeyConstraint, ForeignKeyRef, FromClause, FromStatement, GeneratedColumn, GeneratedKind,
-    GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet, Hint, Ident, IdentityColumn,
-    IdentityHow, IncrementalMode, Insert, Join, JoinConstraint, JoinKind, LateralView, Limit,
-    Literal, NamedWindow, NamespaceKind, NearestBy, NearestDirection, NumKind, ObjectName,
-    OptionKey, OrderedIdent, PartitionColumn, PartitionField, PartitionFieldKind,
-    PartitionTransform, Pipe, PipeAggregate, PipeAssignment, PipeOp, PipeOpKind, PipeSelect,
-    PipeWhere, PipelineDatasetKind, Pivot, Query, QueryOrganization, RefreshSchedule, Relation,
-    RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind, RowSerde, SampleMethod,
-    SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment, SetExpr, SetExprKind,
-    SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind, SkewSpec, SortItem, Span,
-    Statement, StructField, TableAlias, TableConstraint, TableConstraintKind, TableElement,
-    TableFactor, TableFactorKind, TableOption, TableSample, TemporalClause, TemporalFault,
-    TemporalKind, TimeZone, TransformKind, TransformOutput, TransformSelect, Unpivot,
-    UnpivotColumns, Use, UsingArgument, Values, ViewColumn, ViewMaintenance, With,
+    Alias, AsOfCriteria, AsOfFilter, AutoCdc, BucketOn, BucketSpec, ColumnConstraint,
+    ColumnConstraintKind, ColumnDef, ColumnName, ConstraintCharacteristic, CreateFlow,
+    CreateNamespace, CreatePipelineDataset, CreateTable, CreateTableLike, CreateView, Cte,
+    DataTypeSpec, DdlName, DeclareVariable, DropBehavior, DropNamespace, DropTable, DropVariable,
+    DropView, DynamicName, ExecuteImmediate, Explain, ExplainMode, Expr, ExprKind, FileFormat,
+    FileFormatKind, FlowBody, ForeignKeyConstraint, ForeignKeyRef, FromClause, FromStatement,
+    GeneratedColumn, GeneratedKind, GroupBy, GroupItem, GroupItemKind, GroupWith, GroupingSet,
+    Hint, Ident, IdentityColumn, IdentityHow, IncrementalMode, Insert, Join, JoinConstraint,
+    JoinKind, LateralView, Limit, Literal, NamedWindow, NamespaceKind, NearestBy, NearestDirection,
+    NumKind, ObjectName, OptionKey, OrderedIdent, PartitionColumn, PartitionField,
+    PartitionFieldKind, PartitionTransform, Pipe, PipeAggregate, PipeAssignment, PipeOp,
+    PipeOpKind, PipeSelect, PipeWhere, PipelineDatasetKind, Pivot, Query, QueryOrganization,
+    RefreshSchedule, Relation, RelationExt, Reset, RowDelimited, RowFormat, RowFormatKind,
+    RowSerde, SampleMethod, SampleMethodKind, SampleType, Select, SelectItem, Set, SetAssignment,
+    SetExpr, SetExprKind, SetKind, SetOperator, SetQuantifier, SetVariable, SetVariableKind,
+    SkewSpec, SortItem, Span, Statement, StructField, TableAlias, TableConstraint,
+    TableConstraintKind, TableElement, TableFactor, TableFactorKind, TableOption, TableSample,
+    TemporalClause, TemporalFault, TemporalKind, TimeZone, TransformKind, TransformOutput,
+    TransformSelect, Unpivot, UnpivotColumns, Use, UsingArgument, Values, ViewColumn,
+    ViewMaintenance, With,
 };
 use crate::error::{self, ParseError};
 use crate::keywords::{
     CLAUSE_WORD, RESERVED_IN_4_3, RESERVED_WORD, STRICT_WORD, classify, is_kw, keyword_ends_operand,
 };
-use crate::lexer::{Sym, Token, TokenKind, tokenize, unescape_string, unquote_ident};
+use crate::lexer::{self, Sym, Token, TokenKind, tokenize, unescape_string, unquote_ident};
 use crate::{MAX_DEPTH, ParserOptions, validate};
 use krishiv_common::sql_path::PathElement as PathEl;
 
@@ -245,6 +246,8 @@ pub(crate) struct Parser<'s> {
     /// a further `ASOF JOIN` at the same level is taken as one without a read
     /// of its own (cleared inside a query or a parenthesized relation).
     asof_ahead: bool,
+    /// Inside the source of `AUTO CDC`, where `KEYS` starts the next clause and is no alias.
+    cdc_source: bool,
     /// `asof_join_ahead`'s answer by token position, so a speculative read
     /// and the real parse after it decide each `ASOF JOIN` once.
     asof_decided: HashMap<usize, bool>,
@@ -326,6 +329,12 @@ impl TopRule for UncheckedQueryRule {
 
 /// Parses one statement: a query, or `EXPLAIN` of a statement.
 pub(crate) fn parse_statement(src: &str, opts: ParserOptions) -> Result<Statement, ParseError> {
+    // delta-spark's grammar first, over the whole statement; no match is Spark's statement.
+    if opts.delta_grammar
+        && let Some(delta) = delta::parse(src)
+    {
+        return delta.map(Statement::DeltaCommand);
+    }
     parse_with::<StatementRule>(src, opts)
 }
 
@@ -513,6 +522,9 @@ fn parse_with<R: TopRule>(src: &str, opts: ParserOptions) -> Result<R::Out, Pars
         .find(|t| t.kind == TokenKind::UnclosedComment)
         .map(|t| t.span);
     toks.retain(|t| !t.kind.is_trivia() && t.kind != TokenKind::UnclosedComment);
+    if opts.adjacent_quoted_literals {
+        toks = lexer::split_doubled_quotes(src, &toks, opts.double_quoted_identifiers);
+    }
     if opts.spark_3_5_grammar {
         toks = split_pipe_operators(toks);
     }
@@ -1171,6 +1183,7 @@ impl<'s> Parser<'s> {
             current_like_alias: None,
             asof_right: false,
             asof_ahead: false,
+            cdc_source: false,
             asof_decided: HashMap::new(),
         };
         if has_case {
@@ -1858,8 +1871,10 @@ impl<'s> Parser<'s> {
     // ---- relations ----------------------------------------------------------
 }
 
+mod auto_cdc;
 mod json_table;
 mod query;
+mod stream_clauses;
 
 mod create;
 
