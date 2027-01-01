@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::SecretString;
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{NameForm, TableColumn, TableIdent, TableKind, TableMeta};
 use krishiv_session::auth::{
     AuthFailure, Authenticated, CredentialKind, Credentials, ExchangeClaims, InboundCredential,
@@ -46,7 +46,7 @@ impl CallerCatalog for Recording {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         self.record(caller);
@@ -55,7 +55,8 @@ impl CallerCatalog for Recording {
                 (id.namespace == ["db"] && id.name == "t").then(|| TableMeta {
                     ident: id.clone(),
                     columns: vec![TableColumn::new("x", DataType::Integer, true)],
-                    version: None,
+                    pin: None,
+                    canonical: Default::default(),
                     kind: TableKind::Table,
                     file_metadata: Default::default(),
                     column_comments: Default::default(),

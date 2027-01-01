@@ -29,6 +29,10 @@
 //! own (any arbitration round can ask it), and the driver's own spill
 //! writes them first, before it moves pending runs to the hash table and
 //! writes the table.
+//!
+//! An aggregation with a `count_min_sketch` never takes this path: one group
+//! can hold as much as the query may use, and only the hash path reserves the
+//! copies of its counters before it makes them.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -50,6 +54,7 @@ use krishiv_types::batch::{Batch, Weights};
 use super::{BatchId, HashAggregate, Local, SourceLocal, Spiller, batch_id, reserve_to};
 use crate::aggregate::accumulator::{Accumulator, paired};
 use crate::aggregate::table::{AggCore, batch};
+use crate::aggregate::{AggregateExpr, AggregateFunction};
 use crate::context::TaskContext;
 use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
@@ -1094,11 +1099,20 @@ impl SpillUnread for Finished {
     }
 }
 
+/// Whether an aggregate of `aggs` copies groups of any size to write them (`count_min_sketch`), which the run path does
+/// not reserve.
+pub(crate) fn copies_large_groups(aggs: &[AggregateExpr]) -> bool {
+    aggs.iter()
+        .any(|a| matches!(a.function, AggregateFunction::CountMinSketch { .. }))
+}
+
 impl HashAggregate {
     /// `agg` on the sorted-runs path where `sorted`'s cell holds a proof;
-    /// unchanged when `agg` is already shared.
+    /// unchanged when `agg` is already shared or [`copies_large_groups`].
     pub(crate) fn with_sorted(mut agg: Arc<Self>, sorted: SortedRuns) -> Arc<Self> {
-        if let Some(a) = Arc::get_mut(&mut agg) {
+        if let Some(a) = Arc::get_mut(&mut agg)
+            && !copies_large_groups(&a.core.spec.aggregates)
+        {
             a.sorted = Some(Arc::new(sorted));
         }
         agg
