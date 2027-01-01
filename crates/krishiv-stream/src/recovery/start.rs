@@ -8,8 +8,9 @@
 //!    (D3), then for each candidate its plan features, key groups and snapshot records (D5), the
 //!    plan (D1, D2), `maxAncestors` (D3), the fall-back conditions and the replay. A start refused
 //!    here writes nothing. Then, on a local disk, the names of all files found are synced, and
-//!    the bytes of those of a build that did not sync them, after which the checks run again; a
-//!    store that does not refuse a second create is refused.
+//!    the bytes of those of a build that did not sync them, after which the checks run again (and
+//!    once more for each slot such a build takes meanwhile); a store that does not refuse a second
+//!    create is refused.
 //! 2. It creates the next log slot as a `start` entry. A slot already taken starts over; another
 //!    start above it means this one was replaced.
 //! 3. It writes `generations/<g>` with the verify depth it owes (D4), chooses again on the final
@@ -358,8 +359,12 @@ async fn attempt<C: StartChecks + Sync>(
     wrote: &mut bool,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
-    let mut synced = false;
+    // The slot this start was going for when it last synced what it found.
+    let mut synced_for = None;
     loop {
+        // Listed before the look, which then sees the run behind each of these. A file that comes
+        // later is not in the list, so it is synced as it is read.
+        let found = log.found().await?;
         let look = match look(log, config, checks).await {
             Ok(look) => look,
             Err(Stop::Moved) => continue,
@@ -370,9 +375,12 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
         // The start entry must not outlive a power failure that takes back a file it rests on. Once
-        // is enough: from here on a file that is new is synced as it is read.
-        if !std::mem::replace(&mut synced, true) && log.sync_all_found(look.synced).await? {
-            continue;
+        // is enough, unless a run that does not sync its files has taken a slot since.
+        if synced_for.is_none() || (synced_for != Some(look.slot) && !look.synced) {
+            synced_for = Some(look.slot);
+            if log.sync_all_found(found, look.synced).await? {
+                continue;
+            }
         }
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),

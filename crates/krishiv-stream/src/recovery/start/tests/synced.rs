@@ -67,6 +67,47 @@ async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
     }
 }
 
+/// The record of epoch 2, by the run that started at `start_slot`.
+fn record_2(start_slot: u64) -> Vec<u8> {
+    let header = RecordHeader::new(start_slot, Some(EpochId(1)));
+    encode_record(&one_source_record(2), &header, W).unwrap()
+}
+
+/// A run of an older build takes the slot and writes a record after the start has read the log. The
+/// start goes round again, and has to sync the bytes although it has synced the names before.
+#[tokio::test]
+async fn a_run_of_an_older_build_that_starts_meanwhile_is_noticed() {
+    let record = record_path(EpochId(2));
+    // `there`: a record of this name was there before, and the older build writes it again.
+    for there in [false, true] {
+        let store = ran_at(CHECKPOINT_LEVEL).await;
+        if there {
+            put_raw(&store, &record, record_2(0)).await;
+        }
+        let header = EntryHeader::start(headers(&[1]).last(), None, 1);
+        let body = EntryBody::Start(StartBody {
+            update_id: None,
+            expected_checkpoint: None,
+            checkpoint_level: SYNCED_LEVEL - 1,
+        });
+        let checks = Fake {
+            store: Some(Arc::clone(&store)),
+            meanwhile: Mutex::new(vec![
+                (entry_path(2), encode_entry(&header, &body, W).unwrap()),
+                (record.clone(), record_2(2)),
+            ]),
+            ..Fake::default()
+        };
+        let (synced, log) = on_disk(&store);
+        let s = start(&log, &config(), &checks).await.unwrap();
+        assert_eq!((s.generation, s.start_slot), (2, 3), "there {there}");
+        let got = synced.take();
+        for file in [entry(2), format!("q/{record}")] {
+            assert!(got.contains(&file), "there {there}, {file}: {got:?}");
+        }
+    }
+}
+
 /// A run of this build and its checkpoint, then a run of an older one that died before its first: only
 /// that run's level says that its files were not synced.
 #[tokio::test]
@@ -102,7 +143,7 @@ async fn a_run_of_an_older_build_after_a_newer_one_is_noticed() {
             let bytes = record.encode(W).unwrap();
             put_raw(&store, &GenerationStart::path(1), bytes).await;
         }
-        put_record(&store, 2, Some(1)).await;
+        put_raw(&store, &record_path(EpochId(2)), record_2(2)).await;
         let (synced, log) = on_disk(&store);
         let s = start(&log, &config(), &Fake::default()).await.unwrap();
         assert_eq!(s.generation, 2);
@@ -156,5 +197,7 @@ async fn before_a_start_and_on_an_object_store_a_read_syncs_nothing() {
     assert!(log.has_metadata().await.unwrap());
     assert_eq!(synced.take(), [""; 0]);
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
-    assert!(!root.sync_all_found(true).await.unwrap());
+    let found = root.found().await.unwrap();
+    assert_eq!(found, [""; 0]);
+    assert!(!root.sync_all_found(found, true).await.unwrap());
 }

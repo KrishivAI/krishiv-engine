@@ -112,14 +112,26 @@ impl CheckpointLog {
         self.root.sync_found(&entry_path(slot)).await
     }
 
-    /// Makes durable what a start found under the root ([`CheckpointRoot::sync_all_found`]):
+    /// The files under the root now ([`CheckpointRoot::found`]).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn found(&self) -> Result<Vec<String>, KrishivError> {
+        self.root.found().await
+    }
+
+    /// Makes durable what a start `found` under the root ([`CheckpointRoot::sync_all_found`]):
     /// `synced` when every run that wrote there is known to have synced its files. `true` when the
     /// caller has to read everything again.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_all_found(&self, synced: bool) -> Result<bool, KrishivError> {
-        self.root.sync_all_found(!synced).await
+    pub async fn sync_all_found(
+        &self,
+        found: Vec<String>,
+        synced: bool,
+    ) -> Result<bool, KrishivError> {
+        self.root.sync_all_found(found, !synced).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`

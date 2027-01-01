@@ -61,6 +61,8 @@ struct Fake {
     depth_of: HashMap<Vec<u8>, u16>,
     bad: HashMap<Vec<u8>, Bad>,
     verified: Mutex<Vec<(Vec<u8>, VerifyDepth)>>,
+    /// Files that another run writes to `store` while the start looks, after it has read the log.
+    meanwhile: Mutex<Vec<(String, Vec<u8>)>>,
 }
 
 impl StartChecks for Fake {
@@ -98,6 +100,12 @@ impl StartChecks for Fake {
     }
 
     async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        let files = self.meanwhile.lock().map(|mut f| std::mem::take(&mut *f));
+        if let Some(store) = &self.store {
+            for (rel, bytes) in files.unwrap_or_default() {
+                put_raw(store, &rel, bytes).await;
+            }
+        }
         if self.newer_files_at == Some(manifest.epoch.0) {
             return Err(KrishivError::from(InvalidLogVersionMaxSupportedVersion {
                 max_supported_version: "1".to_owned(),
