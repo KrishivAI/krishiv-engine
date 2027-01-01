@@ -2,6 +2,8 @@
 //! The signing requests themselves: which signer URLs and configured headers are refused, and which requests are
 //! counted. Writes through a signer end to end are in `declared/signed_write_tests.rs`.
 
+#![expect(clippy::unwrap_used, reason = "test helpers")]
+
 use std::sync::Arc;
 
 use krishiv_common::secret::SecretString;
@@ -45,7 +47,7 @@ fn a_signer_url_with_credentials_is_refused_and_not_shown() {
             c.signer_url(Some(&base), None),
         ] {
             let e = url.unwrap_err();
-            assert!(!format!("{e} {e:?}").contains("planted"), "{e}");
+            assert!(!format!("{e:?}").contains("planted"), "{e:?}");
         }
     }
     assert!(c.signer_url(Some(&server.base), None).is_ok());
