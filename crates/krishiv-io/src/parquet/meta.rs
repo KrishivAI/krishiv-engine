@@ -455,7 +455,7 @@ fn describe_checked(
         key_values,
     );
     let typed = if options.nanos_as_long {
-        super::intervals::nanos_as_long(typed, descr)
+        super::intervals::nanos_as_long(&typed, descr)
     } else {
         typed
     };

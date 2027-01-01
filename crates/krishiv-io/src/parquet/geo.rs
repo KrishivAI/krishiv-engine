@@ -1000,7 +1000,6 @@ mod tests {
     /// are under one fixed-size list, and inside a struct with one.
     #[test]
     fn binary_as_string_keeps_a_spatial_column_beside_a_vector_of_structs() {
-        use crate::format::{Encoder as _, FileFormat as _};
         use crate::{MetadataNeeds, ScanRequest};
 
         let env = super::super::tests::Env::new();

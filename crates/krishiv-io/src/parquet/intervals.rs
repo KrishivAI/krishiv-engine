@@ -146,8 +146,8 @@ pub(super) fn holds_interval(t: &DataType) -> bool {
 /// so each nanosecond leaf is checked against its own Parquet column: the
 /// Arrow leaves are the file's columns in the same depth-first order
 /// ([`retype_leaves`]).
-pub(super) fn nanos_as_long(fields: Vec<FieldRef>, descr: &SchemaDescriptor) -> Vec<FieldRef> {
-    retype_leaves(&fields, descr, |t, column| match t {
+pub(super) fn nanos_as_long(fields: &[FieldRef], descr: &SchemaDescriptor) -> Vec<FieldRef> {
+    retype_leaves(fields, descr, |t, column| match t {
         DataType::Timestamp(TimeUnit::Nanosecond, _)
             if column.physical_type() == PhysicalType::INT64 =>
         {
@@ -205,9 +205,9 @@ fn leaf_count(t: &DataType) -> usize {
 
 /// `field` with its leaves retyped; `columns` gives the Parquet column of each
 /// leaf, from the field's first on, and is advanced past the field.
-fn retype_field<'a>(
+fn retype_field(
     field: &FieldRef,
-    columns: &mut dyn Iterator<Item = &'a ColumnDescriptor>,
+    columns: &mut dyn Iterator<Item = &ColumnDescriptor>,
     retype: &impl Fn(&DataType, &ColumnDescriptor) -> Option<DataType>,
 ) -> FieldRef {
     let mut child = |f: &FieldRef| retype_field(f, columns, retype);
@@ -364,7 +364,7 @@ mod tests {
             field("b", nanos()),
             field("c", DataType::Int32),
         ];
-        let got = nanos_as_long(fields, &d);
+        let got = nanos_as_long(&fields, &d);
         assert_eq!(got[0].data_type(), &DataType::Int64);
         assert_eq!(got[1].data_type(), &nanos());
         assert_eq!(got[2].data_type(), &DataType::Int32);
@@ -389,7 +389,7 @@ mod tests {
         );
         let list = DataType::LargeList(field("element", nanos()));
         assert!(holds_nanos(&list) && holds_nanos(&map));
-        let got = nanos_as_long(vec![field("l", list), field("m", map)], &d);
+        let got = nanos_as_long(&[field("l", list), field("m", map)], &d);
         let DataType::LargeList(e) = got[0].data_type() else {
             panic!("{:?}", got[0].data_type())
         };
@@ -425,7 +425,7 @@ mod tests {
         let item = field("element", DataType::Struct(pair.clone()));
         let vector = DataType::FixedSizeList(Arc::clone(&item), 2);
         assert!(holds_nanos(&vector));
-        let got = nanos_as_long(vec![field("v", vector), field("a", nanos())], &d);
+        let got = nanos_as_long(&[field("v", vector), field("a", nanos())], &d);
         assert_eq!(got[1].data_type(), &DataType::Int64);
 
         let ints: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4]));
