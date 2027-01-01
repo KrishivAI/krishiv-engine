@@ -268,6 +268,12 @@ impl Session {
             return Err(refused(&id.catalog, "ALTER VIEW"));
         }
         match &a.action {
+            // Spark says that a view is missing before Iceberg refuses the change.
+            AlterViewAction::SetQuery { .. } | AlterViewAction::SetSchemaBinding(_)
+                if views.load_view(&id, name_form(env)).await?.is_none() =>
+            {
+                return Err(no_views());
+            }
             AlterViewAction::SetQuery { .. } => {
                 return Err(refusal(
                     &id,
@@ -367,12 +373,7 @@ impl Session {
                 ));
             }
         }
-        let form = NameForm {
-            case_sensitive: env.analysis.conf.case_sensitive,
-            qualified: true,
-            temporary_only: false,
-        };
-        let Some(stored) = views.load_view(id, form).await? else {
+        let Some(stored) = views.load_view(id, name_form(env)).await? else {
             return Ok(None);
         };
         // The query column names are the writer's: a reader sees no such property to remove.
@@ -387,6 +388,15 @@ impl Session {
             )),
             None => Ok(Some(())),
         }
+    }
+}
+
+/// How an `ALTER VIEW` names its view.
+fn name_form(env: &QueryEnv) -> NameForm {
+    NameForm {
+        case_sensitive: env.analysis.conf.case_sensitive,
+        qualified: true,
+        temporary_only: false,
     }
 }
 

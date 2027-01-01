@@ -18,6 +18,7 @@ use krishiv_session::{CancelReason, EngineRuntime, QueryId, Session};
 use serde_json::{Number, Value};
 
 use krishiv_session::auth::{Authenticated, Role};
+use krishiv_session::session_grant::GrantGuard;
 
 use crate::guard::Caller;
 use crate::internal::{InboundTrace, Row, SystemTable, UiError, UiFuture, UiSource};
@@ -30,11 +31,12 @@ pub const UI_PRINCIPAL: &str = "krishiv-ui";
 pub type CallerSessions = dyn Fn(&Authenticated) -> Result<Session, KrishivError> + Send + Sync;
 
 /// Asked before the editor's new session of a caller (the caller, the new session's id) is used: the platform's
-/// session-open check of a compute the platform runs (MCP-E3), as Connect's session manager asks it.
+/// session-open check of a compute the platform runs (MCP-E3), as Connect's session manager asks it. The session keeps
+/// the guard of the platform's grant, if there is one.
 pub type SessionAdmission = dyn for<'a> Fn(
         &'a Authenticated,
         &'a str,
-    ) -> futures::future::BoxFuture<'a, Result<(), KrishivError>>
+    ) -> futures::future::BoxFuture<'a, Result<Option<GrantGuard>, KrishivError>>
     + Send
     + Sync;
 
@@ -262,11 +264,16 @@ impl SessionSource {
         // Built and admitted without the lock: a racing first statement of the same caller builds its own, and the
         // later insert keeps the first and closes the other.
         let session = factory(who).map_err(ui_error)?;
-        if let Some(admit) = &self.admission
-            && let Err(e) = admit(who, session.id()).await
-        {
-            session.close();
-            return Err(ui_error(e));
+        if let Some(admit) = &self.admission {
+            match admit(who, session.id()).await {
+                // Closing the session, here or later, closes the grant.
+                Ok(Some(guard)) => session.attach_grant(guard),
+                Ok(None) => {}
+                Err(e) => {
+                    session.close();
+                    return Err(ui_error(e));
+                }
+            }
         }
         let mut sessions = lock(&self.sessions);
         if let Some((role, s)) = sessions.get(&key)
@@ -1007,13 +1014,14 @@ impl SessionSource {
         // What a Connect session is bound to (`SessionOwner`): the method, the principal's kind, tenant and name, so
         // a static token and an OIDC subject of the same name share neither a session nor a run.
         Some(format!(
-            "{:?}/{:?}/{:?}/{}/{:?}/{:?}",
+            "{:?}/{:?}/{:?}/{}/{:?}/{:?}/{:?}",
             who.method,
             who.principal.kind,
             who.principal.tenant,
             who.principal.name,
             who.principal.delegated_by,
-            who.principal.actor
+            who.principal.actor,
+            who.principal.acting_app
         ))
     }
 }

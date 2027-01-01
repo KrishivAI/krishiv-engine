@@ -719,6 +719,7 @@ impl DeclaredTable for SqlTable {
                 derived: self.derived,
                 branch: None,
                 committer: None,
+                planned: None,
             };
             let (provider, registration) = open_iceberg(
                 table,
