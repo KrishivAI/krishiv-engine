@@ -137,10 +137,15 @@ struct Task {
     scratch: Scratch,
     epoch: Option<EpochId>,
     cursor: Option<Cursor>,
-    /// Holds the bytes of `cursor`.
+    /// Holds the bytes of `cursor` and `split`.
     pinned: Reservation,
     /// The first row of the batch the next prefetch reads.
     resume: usize,
+    /// The batch being read without its late rows, and those; `None` when nothing in it was late. Made with its first
+    /// slice and kept until its last one is processed.
+    split: Option<(Batch, LateRows)>,
+    /// The bytes of `split`.
+    split_bytes: usize,
     /// The groups the epoch touched; their state rows are in `overlay`, which only a checkpoint empties.
     touched: BTreeSet<Bytes>,
     /// What is late and what is closed, as the epoch or the last watermark said.
@@ -160,8 +165,6 @@ struct Task {
 struct Cursor {
     /// The rows of the batch as it came, by which a retry is known.
     num_rows: usize,
-    /// The batch without its late rows, and those; `None` when nothing was late.
-    split: Option<(Batch, LateRows)>,
     /// The rows of the batch, without the late ones, this slice holds; the next slice starts at `end`.
     start: usize,
     end: usize,
@@ -250,9 +253,17 @@ impl Task {
 /// The name of the aggregate's only state: in its namespace, and in the operator descriptor a plan
 /// declares for it, since a restart finds the snapshots by the declared name.
 ///
-/// A key that starts with an event time has a name of its own: its bytes are laid out differently.
-pub(crate) fn aggregate_state_name(encoder: &NormKeyEncoder, timed: bool) -> String {
-    encoder.state_name(if timed { "wagg" } else { "agg" })
+/// A key that starts with an event time has a name of its own, which holds the time's place among the grouping keys
+/// (`wagg0` for the first): its bytes are laid out differently. A restart with another layout is refused by the name
+/// ([`crate::plan_check`]).
+pub(crate) fn aggregate_state_name(
+    encoder: &NormKeyEncoder,
+    time: Option<StreamAggregateTime>,
+) -> String {
+    match time {
+        Some(time) => encoder.state_name(&format!("wagg{}", time.key)),
+        None => encoder.state_name("agg"),
+    }
 }
 
 impl StreamAggregate {
@@ -299,7 +310,7 @@ impl StreamAggregate {
     }
 
     fn state_name(&self) -> String {
-        aggregate_state_name(&self.encoder, self.spec.time.is_some())
+        aggregate_state_name(&self.encoder, self.spec.time)
     }
 
     /// The event time whose watermark drops rows and evicts groups; `None` in complete mode, which keeps them all.
@@ -358,6 +369,8 @@ impl StreamAggregate {
             cursor: None,
             pinned: ctx.exec.consumer().reservation(),
             resume: 0,
+            split: None,
+            split_bytes: 0,
             touched: BTreeSet::new(),
             watermark: WatermarkView {
                 for_late_events_us: i64::MIN,
@@ -435,8 +448,15 @@ impl StreamAggregate {
             )));
         }
         let arrived = batch.num_rows();
-        let split = self.split_late(batch, task.watermark)?;
-        let batch = split.as_ref().map_or(batch, |(kept, _)| kept);
+        if task.resume == 0 {
+            task.split = self.split_late(batch, task.watermark)?;
+            task.split_bytes = task.split.as_ref().map_or(0, |(kept, late)| {
+                let late = late.batch.as_ref().map_or(0, batch_bytes);
+                batch_bytes(kept) + late
+            });
+        }
+        let kept = task.split.as_ref().map(|(kept, _)| kept.clone());
+        let batch = kept.as_ref().unwrap_or(batch);
         let data = batch.data();
         let num_rows = batch.num_rows();
         let keys = if self.spec.key_types.is_empty() {
@@ -482,10 +502,9 @@ impl StreamAggregate {
         // What was found is kept on a refusal: the driver holds the reservation `budget` came from until the slice is
         // processed, and does not read it again. `process` refuses until these bytes are charged as well.
         task.pinned.shrink(task.pinned.size());
-        let _refused = task.pinned.try_grow(bytes);
+        let _refused = task.pinned.try_grow(bytes + task.split_bytes);
         task.cursor = Some(Cursor {
             num_rows: arrived,
-            split,
             start,
             end,
             bytes,
@@ -508,12 +527,12 @@ impl StreamAggregate {
             task.cursor = None;
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        let missing = cursor.bytes.saturating_sub(task.pinned.size());
+        let missing = (cursor.bytes + task.split_bytes).saturating_sub(task.pinned.size());
         if task.pinned.try_grow(missing).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes: missing });
         }
         let end = cursor.end;
-        let batch = (cursor.split.as_ref()).map_or(batch, |(kept, _)| kept);
+        let batch = (task.split.as_ref()).map_or(batch, |(kept, _)| kept);
         let num_rows = batch.num_rows();
         let slice;
         let part = if cursor.start == 0 && end == batch.num_rows() {
@@ -536,13 +555,14 @@ impl StreamAggregate {
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
-        let cursor = task.cursor.take();
-        task.pinned.shrink(task.pinned.size());
+        task.cursor = None;
         task.resume = if end < num_rows { end } else { 0 };
         // Counted once a batch, with its last slice.
         if task.resume == 0 {
-            (task.late).extend(cursor.and_then(|cursor| cursor.split).map(|(_, late)| late));
+            (task.late).extend(task.split.take().map(|(_, late)| late));
+            task.split_bytes = 0;
         }
+        (task.pinned).shrink(task.pinned.size().saturating_sub(task.split_bytes));
         for (key, value) in rows {
             task.touched.insert(key.clone());
             task.overlay.put(key, value);
@@ -679,7 +699,6 @@ impl StreamAggregate {
         let empty = Batch::new(RecordBatch::new_empty(input));
         task.cursor = Some(Cursor {
             num_rows: 0,
-            split: None,
             start: 0,
             end: 0,
             bytes: 0,
@@ -963,6 +982,11 @@ async fn read(
         )));
     }
     Ok(keys.into_iter().zip(values).collect())
+}
+
+/// The memory the columns of `batch` hold.
+fn batch_bytes(batch: &Batch) -> usize {
+    batch.data().get_array_memory_size()
 }
 
 fn task_of(local: &mut LocalState) -> Result<&mut Task> {

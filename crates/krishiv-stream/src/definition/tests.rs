@@ -307,8 +307,9 @@ fn windows(id: FunctionId, size: i64, slide: i64, start: i64) -> Arc<Expr> {
 
 /// Spark goes on from the state of tumbling windows of another size and refuses the change to sliding ones (goldens
 /// `restart_tumbling_10s_to_20s`, `restart_tumbling_to_sliding`). It has no golden for another sliding size: refused.
+/// The detail tells the sizes apart, for `krishiv.stream.restore.onDefinitionChange=error`.
 #[test]
-fn tumbling_windows_of_another_size_keep_the_hashes() {
+fn tumbling_windows_of_another_size_keep_the_lineage() {
     let rows = source(&["t", "v"], true);
     let name = || "__time_windows".to_owned();
     let own = || FunctionId::Registry {
@@ -331,8 +332,12 @@ fn tumbling_windows_of_another_size_keep_the_hashes() {
     };
     let of = |spans| count(own(), spans);
     let tumbling = of((10, 10, 0));
-    assert_eq!(of((20, 20, 0)), tumbling, "another size");
-    assert_eq!(of((20, 20, 5)), tumbling, "another start");
+    assert_eq!(of((10, 10, 0)), tumbling, "the same");
+    for other in [(20, 20, 0), (10, 10, 5)] {
+        let other = of(other);
+        assert_eq!(other.0, tumbling.0, "the input and the keys");
+        assert_ne!(other.1, tumbling.1, "another size or start");
+    }
     let sliding = of((10, 5, 0));
     assert_ne!(sliding.0, tumbling.0, "sliding");
     assert_ne!(of((20, 5, 0)).0, sliding.0, "another sliding size");
