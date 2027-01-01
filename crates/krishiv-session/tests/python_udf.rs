@@ -919,38 +919,118 @@ async fn a_registered_function_needs_the_right_to_run_client_code_at_each_query(
     }));
     let calls = seen.lock().unwrap().calls.len();
     policy.revoke();
-    let e = s.sql(sql).await.unwrap().collect().await.unwrap_err();
+    let e = s.sql(sql).await.unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
     assert_eq!(seen.lock().unwrap().calls.len(), calls);
     // A query without client code goes on.
     assert_eq!(longs(&s, "SELECT max(id) FROM range(3)").await, [Some(2)]);
 }
 
-/// A running query asks for the right again between its epochs, and a stateful function asks like the others.
+/// A stateful function that gives no rows, and a count of its calls.
+#[cfg(feature = "streaming")]
+mod silent {
+    use std::any::Any;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::future::BoxFuture;
+    use krishiv_common::error::KrishivError;
+    use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+    use krishiv_exec::python_relation::RelationCallSpec;
+    use krishiv_stream::stateful::{
+        Call, CallStep, KeyedStateServer, ProcessorCaller, ProcessorSpec, SharedCallerFactory,
+    };
+
+    #[derive(Debug, Default)]
+    pub struct Silent(pub Arc<AtomicUsize>);
+
+    impl UdfRuntime for Silent {
+        fn prepare(&self, _: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
+            unreachable!("the query calls no scalar function")
+        }
+
+        fn stream_callers(
+            &self,
+            _: &RelationCallSpec,
+            _: bool,
+        ) -> krishiv_exec::Result<Box<dyn Any + Send + Sync>> {
+            let calls = Arc::clone(&self.0);
+            let caller = move || {
+                let calls = Arc::clone(&calls);
+                Ok::<_, KrishivError>(Box::new(Caller(calls)) as Box<dyn ProcessorCaller>)
+            };
+            let callers: SharedCallerFactory = Arc::new(caller);
+            Ok(Box::new(callers))
+        }
+    }
+
+    struct Caller(Arc<AtomicUsize>);
+
+    impl ProcessorCaller for Caller {
+        fn open<'a>(
+            &'a mut self,
+            _: &'a ProcessorSpec,
+            _: &'a mut KeyedStateServer,
+        ) -> BoxFuture<'a, Result<(), KrishivError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn start(&mut self, _: Call) -> Result<(), KrishivError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn step<'a>(
+            &'a mut self,
+            _: &'a mut KeyedStateServer,
+        ) -> BoxFuture<'a, Result<CallStep, KrishivError>> {
+            Box::pin(async { Ok(CallStep::Done) })
+        }
+    }
+}
+
+/// A running query of a stateful function asks for the right again between its epochs; a new one does not start.
 #[cfg(feature = "streaming")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_with_a_function_ends_once_the_right_is_revoked() {
-    let (s, policy, seen) = revocable();
-    s.register_python_udf(plus_one_def("py_plus"));
+    use std::sync::atomic::Ordering;
+    let (s, policy, _) = revocable();
+    let runtime = silent::Silent::default();
+    let calls = Arc::clone(&runtime.0);
+    s.set_python_udf_runtime(Arc::new(runtime));
     let ticks = s
         .read_stream()
         .format("rate-micro-batch")
         .option("rowsPerBatch", "5")
         .load()
         .unwrap();
-    let query = ticks
-        .select_expr(["py_plus(value) AS v"])
-        .unwrap()
-        .write_stream()
-        .format("memory")
-        .query_name("plus")
-        .start()
-        .await
-        .unwrap();
+    let out = krishiv_types::StructField::new("v", DataType::Long, true);
+    let counts = PythonUdfDef {
+        eval_type: PythonEvalType::TransformWithStateRow,
+        return_type: DataType::Struct(krishiv_types::StructType::new(vec![out])),
+        ..plus_one_def("counts")
+    };
+    let start = async |name: &str| {
+        ticks
+            .group_by([ticks.col("value")])
+            .transform_with_state_in_python(&counts, 1, "Update", "ProcessingTime", None)
+            .unwrap()
+            .write_stream()
+            .format("memory")
+            .query_name(name)
+            .output_mode("update")
+            .start()
+            .await
+    };
+    let query = start("counts").await.unwrap();
     let wait = std::time::Duration::from_secs(60);
     let deadline = std::time::Instant::now() + wait;
-    while seen.lock().unwrap().calls.is_empty() {
-        assert!(std::time::Instant::now() < deadline, "the function ran");
+    while calls.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            query.exception()
+        );
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(query.is_active(), "{:?}", query.exception());
@@ -960,27 +1040,6 @@ async fn a_stream_with_a_function_ends_once_the_right_is_revoked() {
         e.to_string().contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
         "{e}"
     );
-
-    let out = krishiv_types::StructType::new(vec![krishiv_types::StructField::new(
-        "v",
-        DataType::Long,
-        true,
-    )]);
-    let stateful = PythonUdfDef {
-        eval_type: PythonEvalType::TransformWithStateRow,
-        return_type: DataType::Struct(out),
-        ..plus_one_def("counts")
-    };
-    let e = ticks
-        .group_by([ticks.col("value")])
-        .transform_with_state_in_python(&stateful, 1, "Update", "ProcessingTime", None)
-        .unwrap()
-        .write_stream()
-        .format("memory")
-        .query_name("counts")
-        .output_mode("update")
-        .start()
-        .await
-        .unwrap_err();
+    let e = start("again").await.unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
 }
