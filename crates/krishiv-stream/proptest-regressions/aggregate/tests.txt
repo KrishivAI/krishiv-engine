@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 86788d6f87c3e3c80e170dcaad1cd43aa1bc0de4fb5a0c9619974a99c3558df1 # shrinks to keyed = false, epochs = [([], false, false), ([[]], false, false)]
+cc 606cf0d8a5b1a9b612c9ce37fd50072b85ce16cf5bf80317c6e56a288e6dae45 # shrinks to keyed = false, epochs = [([], false, false), ([], false, false)]

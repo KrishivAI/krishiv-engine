@@ -34,7 +34,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `aggregate.rs` (P4-T030, S12 part B): `StreamAggregate`, a plain `GROUP BY` in update mode (every group the epoch touched)
   or complete mode (the whole state every batch); a group's state is krishiv-exec's partial-aggregate row
   (`KeyedAggregate`), written at a checkpoint through the join's overlay. An aggregate without keys has its row on the
-  task that owns the empty key's group, before any input too. `aggregate/tests.rs`: against a reference model, restores,
+  task that owns the empty key's group, before any input too, and in update mode every epoch emits it, one without rows
+  too (Spark's golden `global_update`). `aggregate/tests.rs`: against a reference model, restores,
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
   `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`. With a state TTL (update mode only) a group not

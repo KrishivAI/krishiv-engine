@@ -7,7 +7,8 @@
 //!
 //! A batch emits nothing. The barrier does: in update mode the groups the epoch touched, whether or not their result
 //! changed, in complete mode every group. An aggregate without grouping keys has its one group, on the task that owns
-//! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`).
+//! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`). As in Spark, whose
+//! partial aggregate gives a row for no input, every epoch touches that group, one without rows too.
 //!
 //! Without a state TTL the state grows with the number of groups. With one ([`StreamAggregateSpec::ttl`], update mode
 //! only) a group leaves when it expires, and a later row of its keys starts a fresh group. Its age counts from the newest
@@ -613,17 +614,30 @@ impl StreamAggregate {
         Ok(output.map(Batch::new))
     }
 
-    /// Makes the group of an aggregate without grouping keys when no state row of it exists; returns the bytes that are
-    /// missing when memory is short.
+    /// Gives an aggregate without grouping keys its row before the barrier emits: in complete mode when no state row
+    /// exists, in update mode whenever no batch of the epoch touched it, by folding an empty batch into it. Returns the
+    /// bytes that are missing when memory is short.
     async fn seed(&self, task: &mut Task) -> Result<Option<usize>> {
-        if task.seeded || !self.spec.key_types.is_empty() || !task.owns_empty_key() {
+        let update = matches!(self.spec.output, StreamAggregateOutput::Update);
+        let done = if update {
+            !task.touched.is_empty()
+        } else {
+            task.seeded
+        };
+        if done || !self.spec.key_types.is_empty() || !task.owns_empty_key() {
             return Ok(None);
         }
         let key = (self.state_keys(&[], 1, &task.groups)?.pop())
             .ok_or_else(|| internal("the empty key has no state key"))?;
-        if task.overlay.get(&key).is_none() {
-            let found = read(task.handle.as_mut(), BTreeSet::from([key])).await?;
-            if found.values().all(Option::is_none) {
+        let unsaved = task.overlay.get(&key).is_some();
+        if update || !unsaved {
+            // The fold takes a row of the overlay before a found one.
+            let found = if unsaved {
+                BTreeMap::new()
+            } else {
+                read(task.handle.as_mut(), BTreeSet::from([key])).await?
+            };
+            if update || found.values().all(Option::is_none) {
                 let input = Arc::clone(&self.spec.aggregate.input);
                 let empty = Batch::new(RecordBatch::new_empty(input));
                 task.cursor = Some(Cursor {
