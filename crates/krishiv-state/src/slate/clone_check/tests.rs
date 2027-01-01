@@ -210,8 +210,8 @@ fn ulid<T: std::str::FromStr>(n: u64) -> T {
 /// A clone and its sources in the compared form, with files in level 0 and in a sorted run.
 async fn compared() -> (Held, Vec<Part>) {
     let b = backend();
-    let (_a, low) = written(&b, 1, 0..8, &[], 1..5).await;
-    let (_b, high) = written(&b, 1, 8..16, &[], 1..5).await;
+    let (_a, low) = written(&b, 1, 0..8, &[], 1..6).await;
+    let (_b, high) = written(&b, 1, 8..16, &[], 1..6).await;
     let (clone, sources) = cloned(&b, 5..11, &[&low, &high], "state/c").await;
     let held = |m: &VersionedManifest| Held::of(m).unwrap_or_else(|e| panic!("{e}"));
     let parts: Vec<_> = sources

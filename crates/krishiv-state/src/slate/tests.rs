@@ -352,6 +352,9 @@ pub(super) fn small_and_busy(s: &mut Settings) {
         poll_interval: std::time::Duration::from_millis(50),
         ..CompactorOptions::default()
     });
+    if let Some(worker) = s.compactor_options.as_mut().and_then(|c| c.worker.as_mut()) {
+        worker.compactions_poll_interval = std::time::Duration::from_millis(50);
+    }
     s.garbage_collector_options = Some(GarbageCollectorOptions {
         manifest_options: Some(now),
         compacted_options: Some(now),
