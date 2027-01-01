@@ -211,6 +211,7 @@ fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
+        layouts: BTreeMap::new(),
         eval: run.eval.clone(),
     };
     let mut scans = (0..).map(SourceId).zip(&run.sources);
@@ -474,6 +475,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },

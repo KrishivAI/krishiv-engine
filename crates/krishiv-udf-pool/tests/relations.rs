@@ -610,6 +610,29 @@ fn a_udf_error_is_python_exception_and_the_worker_stays() {
     assert_eq!(pool.live_workers(), 1);
 }
 
+/// Review of #1782: a VARIANT frame is refused before it reaches the worker, which still waits for the frame it
+/// asked for: that worker is not reused, and the next task runs.
+#[test]
+fn a_refused_variant_frame_does_not_leave_its_worker_waiting() {
+    let Some(py) = python() else { return };
+    let pool = pool(&py);
+    let udfs = udfs(&pool);
+    let payload = command(
+        &py,
+        "def f(it):\n    for pdf in it:\n        yield pdf.assign(v=pdf.id)[['s', 'v']]",
+        MAP_RESULT,
+        205,
+    );
+    let prepared =
+        prepare(&udfs, payload, &map_call(PythonEvalType::MapPandasIter)).expect("prepare");
+    let variant = arrow_array::new_empty_array(&DataType::Variant.to_arrow());
+    let refused = vec![batch(0, vec![("id", variant)]), Frame::End];
+    let err = run(prepared.as_ref(), refused).expect_err("a VARIANT input");
+    assert!(err.to_string().contains("VARIANT"), "{err}");
+    let out = run(prepared.as_ref(), map_frames()).expect("the next task has a working worker");
+    assert_eq!(rows(&out), ["a|1", "b|2", "c|3"]);
+}
+
 #[test]
 fn a_result_of_the_wrong_schema_is_refused() {
     let Some(py) = python() else { return };
@@ -874,6 +897,7 @@ fn a_scalar_call_beside_an_open_task_runs_on_the_reserved_worker() {
             version: 1,
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
+            digest: None,
             arg_types: vec![DataType::Long],
             arg_names: Vec::new(),
             return_type: DataType::Long,
@@ -908,6 +932,7 @@ fn with_one_worker_a_scalar_call_beside_an_open_task_fails_fast() {
             version: 1,
             eval_type: PythonEvalType::ArrowBatched,
             thread_safe: true,
+            digest: None,
             arg_types: vec![DataType::Long],
             arg_names: Vec::new(),
             return_type: DataType::Long,
@@ -1078,6 +1103,7 @@ fn a_scalar_call_right_after_a_task_s_results_end_runs() {
                 version: 1,
                 eval_type: PythonEvalType::ArrowBatched,
                 thread_safe: true,
+                digest: None,
                 arg_types: vec![DataType::Long],
                 arg_names: Vec::new(),
                 return_type: DataType::Long,

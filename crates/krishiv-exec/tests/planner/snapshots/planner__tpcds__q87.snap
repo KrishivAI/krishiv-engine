@@ -1,0 +1,55 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Project [count(1)#4611686018427388109 AS count(1)#519]
++- HashAggregate keys=[], functions=[count(1)]
+   +- Exchange SinglePartition
+      +- PartialHashAggregate keys=[], functions=[count(1)]
+         +- Project [c_last_name#60]
+            +- HashJoin LeftAnti, [c_last_name#60, c_first_name#59, d_date#25] = [c_last_name#510, c_first_name#509, d_date#273]
+               :- HashJoin LeftAnti, [c_last_name#60, c_first_name#59, d_date#25] = [c_last_name#210, c_first_name#209, d_date#123]
+               :  :- Project [c_last_name#60, c_first_name#59, d_date#25]
+               :  :  +- HashAggregate keys=[c_last_name#60, c_first_name#59, d_date#25], functions=[]
+               :  :     +- Exchange hashpartitioning(c_last_name#60, c_first_name#59, d_date#25)
+               :  :        +- PartialHashAggregate keys=[c_last_name#60, c_first_name#59, d_date#25], functions=[]
+               :  :           +- Project [c_last_name#60, c_first_name#59, d_date#25]
+               :  :              +- HashJoin Inner, [c_customer_sk#51] = [ss_customer_sk#3], RuntimeFilter #2: c_customer_sk#51 -> spark_catalog.default.customer.c_customer_sk
+               :  :                 :- Scan spark_catalog.default.customer [c_customer_sk#51, c_first_name#59, c_last_name#60], PushedFilters: [isnotnull(c_customer_sk#51)]
+               :  :                 +- BroadcastExchange
+               :  :                    +- Project [ss_customer_sk#3, d_date#25]
+               :  :                       +- HashJoin Inner, [ss_sold_date_sk#0] = [d_date_sk#23], RuntimeFilter #1: ss_sold_date_sk#0 -> spark_catalog.default.store_sales.ss_sold_date_sk (bloom)
+               :  :                          :- Scan spark_catalog.default.store_sales [ss_sold_date_sk#0, ss_customer_sk#3], PushedFilters: [(isnotnull(ss_customer_sk#3) and isnotnull(ss_sold_date_sk#0))]
+               :  :                          +- BroadcastExchange
+               :  :                             +- Project [d_date_sk#23, d_date#25]
+               :  :                                +- Scan spark_catalog.default.date_dim [d_date_sk#23, d_date#25, d_month_seq#26], PushedFilters: [((isnotnull(d_date_sk#23) and (d_month_seq#26 <= 1211)) and (d_month_seq#26 >= 1200))]
+               :  +- BroadcastExchange
+               :     +- Project [c_last_name#112, c_first_name#111, d_date#25] (ids +98)
+               :        +- HashAggregate keys=[c_last_name#112, c_first_name#111, d_date#25], functions=[]
+               :           +- Exchange hashpartitioning(c_last_name#112, c_first_name#111, d_date#25)
+               :              +- PartialHashAggregate keys=[c_last_name#112, c_first_name#111, d_date#25], functions=[]
+               :                 +- Project [c_last_name#112, c_first_name#111, d_date#25]
+               :                    +- HashJoin Inner, [c_customer_sk#103] = [cs_bill_customer_sk#72], RuntimeFilter #4: c_customer_sk#103 -> spark_catalog.default.customer.c_customer_sk
+               :                       :- Scan spark_catalog.default.customer [c_customer_sk#51, c_first_name#59, c_last_name#60], PushedFilters: [isnotnull(c_customer_sk#51)] (ids +52)
+               :                       +- BroadcastExchange
+               :                          +- Project [cs_bill_customer_sk#72, d_date#25]
+               :                             +- HashJoin Inner, [cs_sold_date_sk#69] = [d_date_sk#23], RuntimeFilter #3: cs_sold_date_sk#69 -> spark_catalog.default.catalog_sales.cs_sold_date_sk (bloom)
+               :                                :- Scan spark_catalog.default.catalog_sales [cs_sold_date_sk#69, cs_bill_customer_sk#72], PushedFilters: [(isnotnull(cs_bill_customer_sk#72) and isnotnull(cs_sold_date_sk#69))]
+               :                                +- BroadcastExchange
+               :                                   +- Project [d_date_sk#23, d_date#25]
+               :                                      +- Scan spark_catalog.default.date_dim [d_date_sk#23, d_date#25, d_month_seq#26], PushedFilters: [((isnotnull(d_date_sk#23) and (d_month_seq#26 <= 1211)) and (d_month_seq#26 >= 1200))]
+               +- BroadcastExchange
+                  +- Project [c_last_name#262, c_first_name#261, d_date#25] (ids +248)
+                     +- HashAggregate keys=[c_last_name#262, c_first_name#261, d_date#25], functions=[]
+                        +- Exchange hashpartitioning(c_last_name#262, c_first_name#261, d_date#25)
+                           +- PartialHashAggregate keys=[c_last_name#262, c_first_name#261, d_date#25], functions=[]
+                              +- Project [c_last_name#262, c_first_name#261, d_date#25]
+                                 +- HashJoin Inner, [c_customer_sk#253] = [ws_bill_customer_sk#223], RuntimeFilter #6: c_customer_sk#253 -> spark_catalog.default.customer.c_customer_sk
+                                    :- Scan spark_catalog.default.customer [c_customer_sk#51, c_first_name#59, c_last_name#60], PushedFilters: [isnotnull(c_customer_sk#51)] (ids +202)
+                                    +- BroadcastExchange
+                                       +- Project [ws_bill_customer_sk#223, d_date#25]
+                                          +- HashJoin Inner, [ws_sold_date_sk#219] = [d_date_sk#23], RuntimeFilter #5: ws_sold_date_sk#219 -> spark_catalog.default.web_sales.ws_sold_date_sk (bloom)
+                                             :- Scan spark_catalog.default.web_sales [ws_sold_date_sk#219, ws_bill_customer_sk#223], PushedFilters: [(isnotnull(ws_bill_customer_sk#223) and isnotnull(ws_sold_date_sk#219))]
+                                             +- BroadcastExchange
+                                                +- Project [d_date_sk#23, d_date#25]
+                                                   +- Scan spark_catalog.default.date_dim [d_date_sk#23, d_date#25, d_month_seq#26], PushedFilters: [((isnotnull(d_date_sk#23) and (d_month_seq#26 <= 1211)) and (d_month_seq#26 >= 1200))]

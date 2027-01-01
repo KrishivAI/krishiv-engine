@@ -23,10 +23,10 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use krishiv_common::error::KrishivError;
-use krishiv_state::key::{encode_key, group_start};
+use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::{
-    KeyGroup, KeyRef, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle, StateNamespace,
-    StateOperatorId, StateSnapshot, StateStore, VerifyDepth,
+    KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
@@ -307,8 +307,14 @@ fn namespace() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(0),
-        name: Arc::from("sweep"),
     }
+}
+
+/// The operator's two states: one instance holds both, one commit makes them durable.
+const SLOTS: [StateSlot; 2] = [StateSlot(0), StateSlot(1)];
+
+fn slots() -> StateSlots {
+    StateSlots::new(SLOTS, [])
 }
 
 fn group(g: u32) -> KeyGroup {
@@ -323,7 +329,7 @@ fn group_of(n: u64) -> u32 {
 enum Write {
     Put(Bytes, Bytes),
     Delete(Bytes),
-    /// Every key of one group.
+    /// Every key of one group in the first state; the second one keeps its rows.
     Clear(u32),
 }
 
@@ -337,7 +343,9 @@ fn writes(epoch: u64) -> Vec<Write> {
     for i in 0..24 {
         let r = mix(seed() ^ (epoch << 32) ^ i);
         let id = r % KEYS;
-        let key = encode_key(group(group_of(id)), &id.to_be_bytes());
+        // The states share their keys.
+        let slot = SLOTS[usize::from((r >> 40).is_multiple_of(2))];
+        let key = encode_key(group(group_of(id)), slot, &id.to_be_bytes());
         all.push(if (r >> 32).is_multiple_of(4) {
             Write::Delete(key)
         } else {
@@ -345,6 +353,11 @@ fn writes(epoch: u64) -> Vec<Write> {
         });
     }
     all
+}
+
+/// The keys [`Write::Clear`] of group `g` deletes.
+fn cleared(g: u32) -> (Bytes, Bytes) {
+    (slot_start(group(g), SLOTS[0]), slot_end(group(g), SLOTS[0]))
 }
 
 /// The rows once epochs `0..epochs` are committed.
@@ -359,7 +372,8 @@ fn model(epochs: u64) -> Rows {
                 rows.remove(&k);
             }
             Write::Clear(g) => {
-                rows.retain(|k, _| *k < group_start(group(g)) || *k >= group_start(group(g + 1)));
+                let (from, to) = cleared(g);
+                rows.retain(|k, _| *k < from || *k >= to);
             }
         }
     }
@@ -370,7 +384,7 @@ fn model(epochs: u64) -> Rows {
 async fn rows_at(handle: &dyn StateHandle, epoch: u64) -> Result<Rows, KrishivError> {
     let mut rows = Rows::new();
     for g in 0..GROUPS {
-        let (from, to) = (group_start(group(g)), group_start(group(g + 1)));
+        let (from, to) = (slot_start(group(g), SLOTS[0]), slot_end(group(g), SLOTS[1]));
         let found: Vec<_> = handle
             .scan_range(KeyRef(&from), KeyRef(&to), EpochId(epoch))
             .try_collect()
@@ -389,6 +403,7 @@ fn backend(store: Arc<dyn ObjectStore>, generation: u32) -> SlateDbBackend {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        ..SlateDbOptions::default()
     };
     let high = u128::from(mix(seed() ^ u64::from(generation))) << 64;
     let next = AtomicU64::new(0);
@@ -407,7 +422,13 @@ async fn run_epochs(
 ) -> Result<(), KrishivError> {
     let from = published.lock().unwrap().last().cloned();
     let mut handle = backend
-        .open(&namespace(), generation, 0..GROUPS, from.as_slice())
+        .open(
+            &namespace(),
+            generation,
+            0..GROUPS,
+            &slots(),
+            Restore::for_tests(from.as_slice()),
+        )
         .await?;
     let first = *epochs.start();
     if first > 0 {
@@ -419,7 +440,7 @@ async fn run_epochs(
                 Write::Put(k, v) => handle.put(k, v),
                 Write::Delete(k) => handle.delete(k),
                 Write::Clear(g) => {
-                    let (from, to) = (group_start(group(g)), group_start(group(g + 1)));
+                    let (from, to) = cleared(g);
                     handle.delete_range(KeyRef(&from), KeyRef(&to));
                 }
             }
@@ -537,7 +558,8 @@ fn recover(
                 &namespace(),
                 generation + 1,
                 0..GROUPS,
-                std::slice::from_ref(&newest),
+                &slots(),
+                Restore::for_tests(std::slice::from_ref(&newest)),
             )
             .await
             .unwrap_or_else(|e| panic!("{kill:?}: no restore after the sweep: {e}"));

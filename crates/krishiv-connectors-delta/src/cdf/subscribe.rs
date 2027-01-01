@@ -9,16 +9,20 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::TimestampMicrosecondType;
-use arrow_array::{Array, RecordBatch};
+use arrow_array::{
+    Array, ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+};
+use arrow_schema::SchemaRef;
 use delta_kernel::Snapshot;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError, KrishivSubscriptionExpired};
 
 use super::bounds::ChangeRange;
-use super::read::{CHANGE_COLUMNS, ChangeBatches, ChangeFeed, ENABLE_KEY};
+use super::read::{CHANGE_COLUMNS, ChangeBatches, ChangeFeed, ENABLE_KEY, conform_columns};
 use crate::engine::DeltaEngine;
 use crate::features::snapshot_error;
 use crate::table::hadoop_path;
@@ -85,8 +89,9 @@ pub enum Since {
 ///
 /// Dropping it before the end leaves the subscription's position where it was.
 #[derive(Debug)]
-pub struct Commit<'a> {
-    subscription: &'a mut Subscription,
+pub struct Commit {
+    /// The `latest` of its subscription when it was returned.
+    ticket: Arc<()>,
     position: Position,
     /// The batch read to find that the commit changed rows.
     first: Option<RecordBatch>,
@@ -95,7 +100,7 @@ pub struct Commit<'a> {
     complete: bool,
 }
 
-impl Commit<'_> {
+impl Commit {
     /// Where to resume once all of this commit's rows are processed.
     #[must_use]
     pub fn position(&self) -> &Position {
@@ -103,12 +108,24 @@ impl Commit<'_> {
     }
 
     /// The next rows, in the change feed's columns ([`CHANGE_COLUMNS`] last). `None` after the
-    /// last batch: that call moves the subscription to [`Self::position`].
+    /// last batch: that call moves `subscription`, the one that returned this commit, to
+    /// [`Self::position`].
     ///
     /// # Errors
-    /// As [`Subscription::next`]. After an error, or a call dropped before it finished, the
+    /// As [`Subscription::next`], and an internal error for another subscription, or once the
+    /// subscription has returned a newer commit. After an
+    /// error of the read, or a call dropped before it finished, the
     /// commit cannot be read further; the position has not moved.
-    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, KrishivError> {
+    pub async fn next_batch(
+        &mut self,
+        subscription: &mut Subscription,
+    ) -> Result<Option<RecordBatch>, KrishivError> {
+        if !Arc::ptr_eq(&self.ticket, &subscription.latest) {
+            return Err(InternalError {
+                message: "not the latest commit of this subscription".to_owned(),
+            }
+            .into());
+        }
         if let Some(batch) = self.first.take() {
             return Ok(Some(batch));
         }
@@ -122,13 +139,13 @@ impl Commit<'_> {
             }
             .into());
         };
-        let batch = self.subscription.pull(&mut rows).await?;
+        let batch = subscription.pull(&mut rows).await?;
         if batch.is_some() {
             self.rows = Some(rows);
         } else {
             self.complete = true;
-            self.subscription.at = self.position.clone();
-            self.subscription.resumed = false;
+            subscription.at = self.position.clone();
+            subscription.resumed = false;
         }
         Ok(batch)
     }
@@ -137,6 +154,8 @@ impl Commit<'_> {
 /// One consumer's cursor over one table's changelog.
 #[derive(Debug)]
 pub struct Subscription {
+    /// Held by the last commit returned: only that one may move the position.
+    latest: Arc<()>,
     engine: DeltaEngine,
     name: String,
     at: Position,
@@ -184,6 +203,7 @@ impl Subscription {
             Since::Position(p) => (p, true),
         };
         let this = Self {
+            latest: Arc::new(()),
             engine,
             name,
             at,
@@ -200,13 +220,44 @@ impl Subscription {
         &self.at
     }
 
+    /// How the table's rows at the current position read as changes: what a subscription that
+    /// starts from the current state delivers before the commits after it.
+    ///
+    /// # Errors
+    /// The kernel's errors reading the log, and the change feed's at that version.
+    pub async fn snapshot(&self) -> Result<SnapshotChanges, KrishivError> {
+        let version = self.at.version;
+        let v = as_i64(version)?;
+        let range = ChangeRange::versions(v, Some(v));
+        let schema = ChangeFeed::open(self.engine.clone(), range, None)
+            .await?
+            .schema();
+        let root = self.engine.table_root().as_str().to_owned();
+        let millis = self
+            .engine
+            .delta_blocking(move |e| -> Result<i64, KrishivError> {
+                Snapshot::builder_for(&root)
+                    .with_cancellation_token(e.kernel_cancellation())
+                    .at_version(version)
+                    .build(e)
+                    .and_then(|s| s.get_timestamp(e))
+                    .map_err(|err| snapshot_error(&err, &root))
+            })
+            .await??;
+        Ok(SnapshotChanges {
+            version: v,
+            committed_us: millis.saturating_mul(1000),
+            schema,
+        })
+    }
+
     /// The next commit that changed rows, `None` when the consumer has caught up (ask again
     /// later). Commits that change no rows are passed over.
     ///
     /// # Errors
     /// As [`Self::open`], and the change feed's errors. A commit the log no longer holds is
     /// `KRISHIV_SUBSCRIPTION_EXPIRED`. After an error the position has not moved.
-    pub async fn next(&mut self) -> Result<Option<Commit<'_>>, KrishivError> {
+    pub async fn next(&mut self) -> Result<Option<Commit>, KrishivError> {
         let head = head(&self.engine).await?;
         self.check(&head)?;
         let mut version = self.at.version;
@@ -223,8 +274,9 @@ impl Subscription {
                 table_id: self.at.table_id.clone(),
                 version,
             };
+            self.latest = Arc::new(());
             return Ok(Some(Commit {
-                subscription: self,
+                ticket: Arc::clone(&self.latest),
                 position,
                 first: Some(first),
                 rows: Some(rows),
@@ -235,6 +287,16 @@ impl Subscription {
         // Caught up: what comes next is new, not what the consumer was away from.
         self.resumed = false;
         Ok(None)
+    }
+
+    /// Checks that the path still holds the table of this subscription. For a caller that reads
+    /// the table itself, as the current state is: the read resolves the path again.
+    ///
+    /// # Errors
+    /// `KRISHIV_SUBSCRIPTION_EXPIRED` when the table was replaced or rolled back, and the errors
+    /// of reading the log.
+    pub async fn check_current(&self) -> Result<(), KrishivError> {
+        self.check(&head(&self.engine).await?)
     }
 
     fn check(&self, head: &Head) -> Result<(), KrishivError> {
@@ -257,9 +319,7 @@ impl Subscription {
     }
 
     async fn read(&self, version: u64) -> Result<ChangeBatches, KrishivError> {
-        let v = i64::try_from(version).map_err(|_| InternalError {
-            message: format!("Delta version {version} is past i64"),
-        })?;
+        let v = as_i64(version)?;
         let range = ChangeRange::versions(v, Some(v));
         let feed = ChangeFeed::open(self.engine.clone(), range, None)
             .await
@@ -276,7 +336,7 @@ impl Subscription {
             }
         };
         // The read resolves the path again: the table may have been replaced meanwhile.
-        self.check(&head(&self.engine).await?)?;
+        self.check_current().await?;
         Ok(batch)
     }
 
@@ -318,6 +378,52 @@ impl Subscription {
         }
         Ok(())
     }
+}
+
+/// The table's rows at one version as inserts of that version's commit.
+#[derive(Debug, Clone)]
+pub struct SnapshotChanges {
+    version: i64,
+    committed_us: i64,
+    schema: SchemaRef,
+}
+
+impl SnapshotChanges {
+    /// `rows`, the table's columns at the version, with the change columns appended.
+    ///
+    /// # Errors
+    /// An internal error for rows that are not the table's columns.
+    pub fn inserts(&self, rows: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+        let n = rows.num_rows();
+        let mut columns: Vec<ArrayRef> = rows.columns().to_vec();
+        columns.push(Arc::new(StringArray::from_iter_values(
+            std::iter::repeat_n("insert", n),
+        )));
+        columns.push(Arc::new(Int64Array::from_value(self.version, n)));
+        columns.push(Arc::new(
+            TimestampMicrosecondArray::from_value(self.committed_us, n).with_timezone("UTC"),
+        ));
+        if columns.len() != self.schema.fields().len() {
+            return Err(InternalError {
+                message: format!(
+                    "a snapshot of {} columns for a change feed of {}",
+                    columns.len(),
+                    self.schema.fields().len()
+                ),
+            }
+            .into());
+        }
+        conform_columns(&self.schema, &columns)
+    }
+}
+
+fn as_i64(version: u64) -> Result<i64, KrishivError> {
+    i64::try_from(version).map_err(|_| {
+        InternalError {
+            message: format!("Delta version {version} is past i64"),
+        }
+        .into()
+    })
 }
 
 /// The commit instant of a feed batch, microseconds since the epoch.

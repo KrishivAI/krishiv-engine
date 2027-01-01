@@ -10,11 +10,14 @@ use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput,
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
+use krishiv_state::key::{slot_end, slot_start};
 use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
 use super::*;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
 mod windows;
@@ -46,7 +49,8 @@ fn spec_of(
     let key_types = keys
         .iter()
         .map(|&key| DataType::from_arrow_field(input.field(key)).expect("a type"))
-        .collect();
+        .collect::<Vec<_>>();
+    let name = StreamAggregate::state_name(&key_types, None).expect("a name");
     StreamAggregateSpec {
         operator: StateOperatorId(3),
         aggregate: AggregateSpec {
@@ -65,7 +69,18 @@ fn spec_of(
         time: None,
         output,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&[name]),
+        restore: None,
+    }
+}
+
+/// `spec` with the event time `time` among its keys, or none.
+fn with_time(spec: StreamAggregateSpec, time: Option<StreamAggregateTime>) -> StreamAggregateSpec {
+    let name = StreamAggregate::state_name(&spec.key_types, time).expect("a name");
+    StreamAggregateSpec {
+        time,
+        layout: test_layout(&[name]),
+        ..spec
     }
 }
 
@@ -199,7 +214,7 @@ impl Run {
     /// The query started again from `snapshots`, on the same backend.
     async fn restart(self, snapshots: Vec<StateSnapshot>) -> Self {
         let spec = StreamAggregateSpec {
-            restore: snapshots,
+            restore: RestoreFrom::for_tests(&snapshots),
             ..self.op.spec.clone()
         };
         let mut next = Self::new(spec).await;
@@ -294,12 +309,12 @@ impl Run {
     /// The groups in the state: committed or waiting for the next checkpoint, without the evicted ones, which only a
     /// checkpoint deletes from the committed state.
     async fn entries(&mut self) -> usize {
+        let slot = self.op.place.slot;
         let task = self.task();
         let mut keys: BTreeSet<Bytes> = task.overlay.keys().cloned().collect();
         for group in task.groups.clone() {
-            let from = encode_key(KeyGroup::new(group).expect("a group"), &[]);
-            let mut to = from.to_vec();
-            to.extend([0xff; 64]);
+            let group = KeyGroup::new(group).expect("a group");
+            let (from, to) = (slot_start(group, slot), slot_end(group, slot));
             let mut found = task
                 .handle
                 .scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
@@ -398,7 +413,7 @@ async fn two_smaller_tasks_go_on_from_the_state_of_one() {
         let mut found = Vec::new();
         for groups in [0..KEY_GROUPS / 2, KEY_GROUPS / 2..KEY_GROUPS] {
             let spec = StreamAggregateSpec {
-                restore: restore.clone(),
+                restore: RestoreFrom::for_tests(&restore),
                 ..good.clone()
             };
             let mut run = Run::with(spec, None, groups.clone()).await;
@@ -481,7 +496,7 @@ fn a_spec_that_does_not_fit_is_refused() {
 
 #[tokio::test]
 async fn a_damaged_value_is_an_error() {
-    let damaged: [&'static [u8]; 4] = [&[], &[9, 1, 2], &[NO_TTL], &[NO_TTL, 0xff, 0xff, 0xff]];
+    let damaged: [&'static [u8]; 4] = [&[], &[9, 1, 2], &[0], &[0, 0, 0, 0xff, 0xff, 0xff]];
     for value in damaged {
         let mut run = Run::new(spec(&Arc::new(MemoryBackend::new()), true, Update)).await;
         run.begin().await;
@@ -626,4 +641,19 @@ fn a_collated_grouping_key_is_refused() {
         class,
         krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
     );
+}
+
+/// An epoch without rows writes no state, also when the watermark moves.
+#[tokio::test]
+async fn an_epoch_without_rows_writes_nothing() {
+    let mut run = Run::new(spec(&Arc::default(), true, Update)).await;
+    run.begin().await;
+    run.push(rows(&[(Some("a"), Some(1))])).await;
+    let first = run.barrier(BarrierKind::Checkpoint).await.snapshots;
+    assert!(first.is_some());
+    for watermark in [i64::MIN, 0, 5_000_000] {
+        run.begin_at(watermark, watermark).await;
+        let idle = run.barrier(BarrierKind::Checkpoint).await.snapshots;
+        assert_eq!(idle, first);
+    }
 }

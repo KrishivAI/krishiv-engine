@@ -798,6 +798,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "table_write_conflict"
             | "table_write_base_iceberg"
             | "table_delete_where"
+            | "table_write_ingest_mark"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
@@ -901,7 +902,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "captured_eval_mode"
             | "finalize_state"
             | "write_files_bucketed"
-            | "write_files_with_plan" => POST_MIGRATION_READER_VERSION,
+            | "write_files_with_plan"
+            | "wasm_udf" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
             _ => MIN_READER_VERSION,
         };

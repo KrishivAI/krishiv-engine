@@ -33,29 +33,29 @@ use krishiv_common::error::{
 use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len, prefix_successor};
+use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
 use krishiv_memory::Reservation;
-use krishiv_state::key::{encode_key, encode_window_key, group_start, key_group_of, ordered_i64};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
+use krishiv_state::key::{
+    encode_key, encode_window_key, key_group_of, ordered_i64, slot_end, slot_start,
 };
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 
 use crate::columns::{key_column, times_of};
 use crate::context::StreamTaskContext;
-use crate::ivm_state::sources;
-use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
+use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN};
 use crate::join::overlay::{Overlay, Span};
 use crate::late::memory::{check_measured, new_bytes, split_bytes};
 use crate::late::{EventTimeColumn, LateSplit, late_split_within};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod incremental;
 pub mod lower;
@@ -63,8 +63,8 @@ pub mod lower;
 /// The read epoch of an operator's own lookups: everything committed.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
-/// The first byte of every value: no time-to-live (S14).
-const NO_TTL: u8 = 0x00;
+/// The state's name, before what the encoding of the keys adds.
+const STATE_NAME: &str = "agg";
 
 /// The rows whose groups one state read of a prefetch looks up.
 const PREFETCH_ROWS: usize = 1_024;
@@ -116,8 +116,10 @@ pub struct StreamAggregateSpec {
     pub output: StreamAggregateOutput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
     /// The snapshots of the checkpoint the query starts from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The streaming aggregate operator.
@@ -126,6 +128,7 @@ pub struct StreamAggregate {
     spec: StreamAggregateSpec,
     keyed: KeyedAggregate,
     encoder: NormKeyEncoder,
+    place: StatePlace,
 }
 
 /// One task's state.
@@ -231,12 +234,12 @@ impl Task {
     }
 
     /// Drops the waiting writes of the evicted groups.
-    fn forget_evicted(&mut self) -> Result<()> {
+    fn forget_evicted(&mut self, place: StatePlace) -> Result<()> {
         if self.evicted_us == i64::MIN || self.overlay.is_empty() {
             return Ok(());
         }
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.evicted_us);
+            let (from, to) = place.expired(key_group(group)?, self.evicted_us);
             self.overlay.forget_range(&from, &to);
         }
         Ok(())
@@ -244,12 +247,12 @@ impl Task {
 
     /// Deletes the evicted groups the state still holds. Before the overlay is written: a key deleted here may be put
     /// again by it.
-    fn delete_evicted(&mut self) -> Result<()> {
+    fn delete_evicted(&mut self, place: StatePlace) -> Result<()> {
         if self.evicted_us <= self.deleted_us {
             return Ok(());
         }
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.evicted_us);
+            let (from, to) = place.expired(key_group(group)?, self.evicted_us);
             self.handle.delete_range(KeyRef(&from), KeyRef(&to));
         }
         self.deleted_us = self.evicted_us;
@@ -257,21 +260,10 @@ impl Task {
     }
 }
 
-/// The name of the aggregate's only state: in its namespace, and in the operator descriptor a plan
-/// declares for it, since a restart finds the snapshots by the declared name.
-///
-/// A key that starts with an event time has a name of its own, which holds the time's place among the grouping keys
-/// (`wagg0` for the first): its bytes are laid out differently. A user's struct may have its `end` elsewhere than
-/// second, where a window has it: the name then holds that place too (`wagg0e0`), since the schema check of a restart
-/// does not look at the names of a key's fields. A restart with another layout is refused by the name
-/// ([`crate::plan_check`]).
-pub(crate) fn aggregate_state_name(
-    encoder: &NormKeyEncoder,
-    key_types: &[DataType],
-    time: Option<StreamAggregateTime>,
-) -> String {
+/// [`StreamAggregate::state_name`] before what the encoding of the keys adds.
+fn base_name(key_types: &[DataType], time: Option<StreamAggregateTime>) -> String {
     let Some(time) = time else {
-        return encoder.state_name("agg");
+        return STATE_NAME.to_owned();
     };
     let end = match key_types.get(time.key) {
         // The first one of the name, as `times_of` reads it.
@@ -280,10 +272,10 @@ pub(crate) fn aggregate_state_name(
         }
         _ => None,
     };
-    encoder.state_name(&match end {
+    match end {
         Some(end) if end != WINDOW_END => format!("wagg{}e{end}", time.key),
         _ => format!("wagg{}", time.key),
-    })
+    }
 }
 
 impl StreamAggregate {
@@ -322,15 +314,35 @@ impl StreamAggregate {
             }
             .into());
         }
+        let base = base_name(&spec.key_types, spec.time);
+        let place = spec.layout.place(&encoder.state_name(&base))?;
         Ok(Self {
             spec,
             keyed,
             encoder,
+            place,
         })
     }
 
-    fn state_name(&self) -> String {
-        aggregate_state_name(&self.encoder, &self.spec.key_types, self.spec.time)
+    /// The name of the aggregate's only state, grouped by keys of `key_types` of which `time` is the event time: in its
+    /// layout, and in the operator descriptor a plan declares for it, since a restart finds the state by the declared
+    /// name.
+    ///
+    /// A key that starts with an event time has a name of its own, which holds the time's place among the grouping keys
+    /// (`wagg0` for the first): its bytes are laid out differently. A user's struct may have its `end` elsewhere than
+    /// second, where a window has it: the name then holds that place too (`wagg0e0`), since the schema check of a
+    /// restart does not look at the names of a key's fields. A restart with another layout is refused by the name
+    /// ([`crate::plan_check`]).
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when a key's type has no state key.
+    pub fn state_name(key_types: &[DataType], time: Option<StreamAggregateTime>) -> Result<String> {
+        Ok(NormKeyEncoder::new(key_types)?.state_name(&base_name(key_types, time)))
+    }
+
+    fn name(&self) -> String {
+        let base = base_name(&self.spec.key_types, self.spec.time);
+        self.encoder.state_name(&base)
     }
 
     /// The event time whose watermark drops rows and evicts groups; `None` in complete mode, which keeps them all.
@@ -390,20 +402,18 @@ impl StreamAggregate {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: self.state_name().into(),
-        };
-        let groups = ctx.key_groups.clone();
-        let from = sources(&self.spec.restore, &namespace, &groups)?;
-        let handle = self
-            .spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(Task {
-            groups,
+            groups: ctx.key_groups.clone(),
             handle,
             released: ctx.released.clone(),
             overlay: Overlay::default(),
@@ -439,7 +449,7 @@ impl StreamAggregate {
         num_rows: usize,
         groups: &Range<u32>,
     ) -> Result<Vec<Bytes>> {
-        let name = self.state_name();
+        let name = self.name();
         let norm = self.encoder.encode(columns, num_rows)?;
         let key_groups = self.encoder.key_groups(columns, num_rows)?;
         let times = match self.spec.time {
@@ -462,12 +472,12 @@ impl StreamAggregate {
                     )));
                 }
                 let key = match &times {
-                    None => encode_key(key_group(group)?, norm),
+                    None => encode_key(key_group(group)?, self.place.slot, norm),
                     Some(times) => {
                         // The last real time stays apart from NULL's.
                         let time = (times.get(row).copied().flatten())
                             .map_or(NULL_TIME, |time| time.min(NULL_TIME - 1));
-                        encode_window_key(key_group(group)?, time, norm)
+                        encode_window_key(key_group(group)?, self.place.slot, time, norm)
                     }
                 };
                 check_state_key_len(key.len(), self.spec.operator.0, &name)?;
@@ -669,7 +679,7 @@ impl StreamAggregate {
         keys.into_iter()
             .enumerate()
             .map(|(row, key)| {
-                let mut value = vec![NO_TTL];
+                let mut value = Vec::from(self.place.start_value(0));
                 encode_row(merged.columns(), row, &mut value).map_err(|e| {
                     internal(format!(
                         "a row of stream aggregate state has no encoding: {e}"
@@ -698,14 +708,11 @@ impl StreamAggregate {
         }
         let values = entries
             .iter()
-            .map(|(_, value)| match value.split_first() {
-                Some((&NO_TTL, row)) => Ok(row),
-                _ => Err(corrupt("a stream aggregate value has an unknown header")),
-            })
+            .map(|(_, value)| self.place.read_value(value))
             .collect::<Result<Vec<_>>>()?;
         let columns = decode_rows(schema.fields(), &values).map_err(|e| {
             let group = key_group_of(first).map_or(0, KeyGroup::get);
-            e.into_state_corrupt(self.spec.operator.0, &self.state_name(), group)
+            e.into_state_corrupt(self.spec.operator.0, &self.name(), group)
         })?;
         let options = RecordBatchOptions::new().with_row_count(Some(entries.len()));
         let rows = RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
@@ -823,12 +830,12 @@ impl StreamAggregate {
         }
         task.emission = None;
         task.touched.clear();
-        task.forget_evicted()?;
+        task.forget_evicted(self.place)?;
         if frame.kind == BarrierKind::EpochOnly {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
-        task.delete_evicted()?;
+        task.delete_evicted(self.place)?;
         task.overlay.drain_into(task.handle.as_mut());
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshot = commit.await?;
@@ -866,20 +873,20 @@ impl StreamAggregate {
     /// was not emitted before.
     fn emitted_span(&self, group: KeyGroup, task: &Task) -> Result<(Bytes, Bytes, Bytes)> {
         if self.spec.output != StreamAggregateOutput::Append {
-            let first = group_start(group);
-            return Ok((first.clone(), after(&first)?, first));
+            let first = slot_start(group, self.place.slot);
+            return Ok((first.clone(), slot_end(group, self.place.slot), first));
         }
         let (first, to) = if task.evicted_us == i64::MIN {
             // No watermark yet: nothing is closed.
-            let first = group_start(group);
+            let first = slot_start(group, self.place.slot);
             (first.clone(), first)
         } else {
-            expired_buckets(group, task.evicted_us)
+            self.place.expired(group, task.evicted_us)
         };
         let committed = if task.emitted_us == i64::MIN {
             first.clone()
         } else {
-            expired_buckets(group, task.emitted_us).1
+            self.place.expired(group, task.emitted_us).1
         };
         Ok((first, to, committed))
     }
@@ -1047,13 +1054,6 @@ fn task_of(local: &mut LocalState) -> Result<&mut Task> {
 
 fn key_group(group: u32) -> Result<KeyGroup> {
     KeyGroup::new(group).ok_or_else(|| internal(format!("{group} is not a key group")))
-}
-
-/// The first key after every key that starts with `prefix`.
-fn after(prefix: &[u8]) -> Result<Bytes> {
-    prefix_successor(prefix)
-        .map(Bytes::from)
-        .ok_or_else(|| internal("a key group has no end"))
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {

@@ -302,7 +302,8 @@ impl Session {
 
         let config = state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
-        let query_state = QueryState::choose(Some(&location), true, &config)?;
+        let query_state =
+            QueryState::choose(Some(&location), true, &config, &state.runtime.state_cache)?;
         let now_ms = crate::system::now_ms();
         let mut start = start_config(&config, now_ms);
         start.state_backends = query_state.names();

@@ -42,7 +42,7 @@ pub(super) fn options(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 /// One group's commit: its files' rows, unchanged, into the group sink.
-fn run_group(dml: &Dml<'_>, group: &RewriteGroup) {
+pub(super) fn run_group(dml: &Dml<'_>, group: &RewriteGroup) {
     run_group_with(dml, group, None).unwrap();
 }
 
