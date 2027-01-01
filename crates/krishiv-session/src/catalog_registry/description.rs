@@ -1,10 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`TableDescription`], what a declared table tells `DESCRIBE` and `SHOW`.
+//! [`TableDescription`] and [`CallerDescribe`], what a declared catalog tells `DESCRIBE` and `SHOW`.
 
 use std::collections::BTreeMap;
 
+use futures::future::BoxFuture;
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::NamespaceInfo;
 #[cfg(doc)]
 use krishiv_plan::analyzer::TableMeta;
+
+use super::CatalogCaller;
+
+/// The half of a declared catalog that `DESCRIBE` reads.
+pub trait CallerDescribe: Send + Sync {
+    /// The comment, location and properties of `namespace`, for `caller`; `None` when it does not
+    /// exist.
+    ///
+    /// # Errors
+    /// The catalog's failure.
+    fn load_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<NamespaceInfo>, KrishivError>>;
+}
 
 /// A declared table as `DESCRIBE` and `SHOW` print it, beyond the columns in its [`TableMeta`].
 #[derive(Debug, Clone, Default)]

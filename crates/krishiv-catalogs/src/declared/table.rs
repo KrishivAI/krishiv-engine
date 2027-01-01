@@ -70,12 +70,14 @@ use krishiv_connectors_iceberg::{
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableRead;
+use krishiv_plan::analyzer::NamespaceInfo;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller, DeclaredTable,
-    IdentityKey, LoadedDeclared, PartitionField, PartitionTransform, ScanInputs, TableDescription,
+    CallerCatalog, CallerDescribe, CallerSqlViews, CallerViews, CallerWrite, CatalogCaller,
+    DeclaredTable, IdentityKey, LoadedDeclared, PartitionField, PartitionTransform, ScanInputs,
+    TableDescription,
 };
 
 use super::iceberg_read::{
@@ -745,6 +747,29 @@ impl RestCatalog {
     }
 }
 
+impl CallerDescribe for RestCatalog {
+    fn load_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<NamespaceInfo>, KrishivError>> {
+        let who = rest_caller(caller);
+        let namespace = namespace.to_vec();
+        Box::pin(async move {
+            let loaded = self
+                .blocking(move |c| c.load_namespace_as(&who, &namespace))
+                .await?;
+            Ok(loaded.map(|mut properties| {
+                let mut info = NamespaceInfo::default();
+                info.comment = properties.remove("comment");
+                info.location = properties.remove("location");
+                info.properties = properties;
+                info
+            }))
+        })
+    }
+}
+
 impl CallerCatalog for RestCatalog {
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         self.writes.then_some(self)
@@ -758,8 +783,8 @@ impl CallerCatalog for RestCatalog {
         super::iceberg_read::base_ident(id)
     }
 
-    fn describes_tables(&self) -> bool {
-        true
+    fn as_describe(&self) -> Option<&dyn CallerDescribe> {
+        Some(self)
     }
 
     fn as_views(&self) -> Option<&dyn CallerViews> {

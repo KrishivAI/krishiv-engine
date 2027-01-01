@@ -117,7 +117,8 @@ and `MERGE INTO`.
 EXTENDED` describe the tables of an Iceberg REST catalog, without `option.write`; other declared catalogs refuse them.
 They are also refused for a table with a write order or identifier fields, and `DESCRIBE ... EXTENDED` also for a table
 whose partitioning changed.
-`DESCRIBE NAMESPACE` is not yet available on a declared catalog.
+`DESCRIBE NAMESPACE [EXTENDED]` prints a namespace of an Iceberg REST catalog; other declared catalogs refuse it.
+A schema created here records no `owner`, so no `Owner` row is printed for it.
 
 `CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,
 so a failed query leaves no table.

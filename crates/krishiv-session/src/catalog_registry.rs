@@ -64,7 +64,7 @@ use crate::catalog_decl::{
     DeclMode, Delegation,
 };
 
-pub use description::{PartitionField, PartitionTransform, TableDescription};
+pub use description::{CallerDescribe, PartitionField, PartitionTransform, TableDescription};
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 
@@ -563,10 +563,10 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         self.as_write().is_some()
     }
 
-    /// Whether the catalog's tables give a [`TableDescription`], so that `DESCRIBE` and `SHOW` of a
-    /// missing one are `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is no.
-    fn describes_tables(&self) -> bool {
-        false
+    /// What `DESCRIBE` reads, when the catalog's tables give a [`TableDescription`]; a missing table
+    /// is then `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is none.
+    fn as_describe(&self) -> Option<&dyn CallerDescribe> {
+        None
     }
 
     /// As `Catalog::epoch`.
