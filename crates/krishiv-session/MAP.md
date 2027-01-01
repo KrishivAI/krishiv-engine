@@ -38,6 +38,10 @@ Paths are relative to this crate.
   drops that run. First run and full refresh: record the new folders without a query id, empty the streaming table under the
   run's token, start; a record without a query id makes the next run do all three again. Limits: no `once` flow, a storage is needed,
   a definition that is not SQL text is refused; reading a table as a stream is refused by `stream/start.rs` so far
+  Before the first member is touched, `run.rs` asks `Refresher::check`, here `flows::check`: every flow of each streaming table
+  must be able to start (`stream/start.rs` `can_start`) and own its auxiliary table; the run's record names the member that
+  failed. The generated `checkpointLocation`
+  replaces a sink's own, in any letter case (Spark does the opposite)
 - `src/pipelines/auto_cdc.rs` (+ `auto_cdc_tests.rs` against `tests/fixtures/spark-4.3.0/auto-cdc-scd1.json`; feature
   `streaming`) `CdcFlow`: one microbatch of an AUTO CDC flow, as Spark 4.3.0. Type 1 is in this file: check the sequence type, null
   sequences and null keys; keep one row per key; drop what the stored tombstone is newer than; merge the auxiliary table, then the target.
@@ -46,12 +50,14 @@ Paths are relative to this crate.
   auxiliary table `__spark_autocdc_aux_state_<target>` (named by `plan_fields::helper_table`, which the plan's
   `auto_cdc_flow` uses too; tagged with `krishiv.pipeline.id` and `.member`) and checks both tables (`AUTOCDC_INVALID_STATE.*`) before a
   resumed flow starts. The member's schema has the metadata column (type 2: also `__START_AT`, `__END_AT`) from the deploy on.
+  `check_owner` refuses an auxiliary table with another pipeline's or target's tags, or none, at the deploy, before the
+  run, and before the drop (`KRISHIV_PIPELINE_TARGET_EXISTS`).
 - `src/pipelines/auto_cdc/type2.rs` (+ `type2_tests.rs` against `tests/fixtures/spark-4.3.0/auto-cdc-scd2.json`) a microbatch
   of SCD type 2: the batch and the stored rows it touches are joined, cut into start and end events, rows that change no tracked
   column dropped, and put together again; then the auxiliary table is merged, then the target. Rows taken out of the auxiliary table are
   stamped with the batch id (the epoch) and deleted by a later batch, so a batch stopped between the merges can be applied
-  again: a replay must have the same id, a new batch another one. Differs from Spark in one place: a struct sequence works here,
-  Spark 4.3.0 always fails on it. Two upserts of one key at one sequence in a batch: the greatest JSON text wins (Spark leaves it open)
+  again: a replay must have the same id, a new batch another one. Differs from Spark: a struct sequence works here,
+  Spark 4.3.0 always fails on it; a stored row without its metadata fails the batch of its key, Spark passes over it. Two upserts of one key at one sequence in a batch: the greatest JSON text wins (Spark leaves it open)
 - `src/pipelines/record/auto_cdc.rs` `StoredAutoCdc`, the stored form of an AUTO CDC flow's definition; a changed field changes
   the deployment record.
 - `src/pipelines/resume.rs` `Pipelines::resume_continuous`, called by `krishiv server` without authentication once it serves: the

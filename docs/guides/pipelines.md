@@ -136,6 +136,7 @@ and keeps them running. It is a property of the run, not of the pipeline: in Rus
   `KRISHIV_UNSUPPORTED_FEATURE`.
 - Each flow has a checkpoint below the pipeline's storage, and every later run goes on from it, continuous or not. A full
   refresh empties the streaming table and starts a new checkpoint.
+- An option `checkpointLocation` of a sink has no effect. Spark would use it in place of the pipeline's checkpoint.
 - A flow that fails is started again after 1 second, then after twice as long each time, at most five times in a row.
   The next failure fails the run.
 - `stop` ends the run as `cancelled`. Other runs of the pipeline wait until then; only a run with a newer writer token
@@ -175,8 +176,11 @@ STORED AS SCD TYPE 1;
 - The source must be able to send the same rows again after a failure. Other sources are refused.
 - A writer token is checked before each batch, not inside the two merges, so a batch that a replaced run already started
   can still be written.
-- In Python, `sequence_by` and `apply_as_deletes` take a column name or `expr("...")`. Other column expressions, such
-  as `col("op") == "DELETE"`, are refused. So are subqueries and case-sensitive names.
+- An AUTO CDC flow is written in SQL. `create_auto_cdc_flow` in Python is refused for now. So are subqueries and
+  case-sensitive names, and a sequence or a delete condition that is not deterministic, such as `rand()`.
+- A table that already has the name of the second table but is not this flow's is never replaced: the deploy and the run
+  fail with `KRISHIV_PIPELINE_TARGET_EXISTS`. This is also the case when a new pipeline takes over the target of a
+  dropped one: drop the old second table first.
 
 ### Keep the history
 

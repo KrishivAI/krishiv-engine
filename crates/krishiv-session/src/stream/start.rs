@@ -10,7 +10,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::config::STREAM_DELIVERY;
 use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
-use krishiv_exec::physical::StreamSourcePlan;
+use krishiv_exec::physical::{PhysicalPlan, StreamSourcePlan};
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
 use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
@@ -18,7 +18,7 @@ use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
 use krishiv_stream::delivery::{SINK_DELIVERY_OPTION, requested_delivery, requested_delivery_key};
 use krishiv_stream::guarantee::{self, Guarantee, effective, resolve};
-use krishiv_stream::lower::{SourceBinding, lower};
+use krishiv_stream::lower::{LoweredQuery, SourceBinding, lower};
 use krishiv_stream::sink::Delivery;
 use krishiv_stream::sinks::console::ConsoleSink;
 use krishiv_stream::sinks::foreach::{
@@ -40,6 +40,7 @@ use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
+use crate::dataframe::Analysis;
 use crate::pipelines::auto_cdc::CdcFlow;
 use crate::pipelines::flow_start::FlowStart;
 use crate::stream_sinks::StreamSinkFactory;
@@ -105,14 +106,27 @@ pub(crate) struct Request {
     pub(crate) flow: Option<FlowStart>,
 }
 
-/// Starts the query of `df`. Runs on the session's executor.
-pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
-    #[cfg(feature = "jdbc")]
-    let mut request = request;
+/// A query that can start: what it reads and how, before its checkpoint is opened and its sink is made.
+struct Found {
+    session: Session,
+    /// The table of `to_table`, with the rows it takes.
+    table: Option<TableTarget>,
+    analysis: Arc<Analysis>,
+    uses: Vec<SecurableUse>,
+    plan: PhysicalPlan,
+    lowered: LoweredQuery,
+    facts: SourceFacts,
+    /// The source's description in the query's progress.
+    described: String,
+    delivers: guarantee::SourceFacts,
+    /// The delivery that was asked for, and the option or key that asks.
+    requested: Option<Guarantee>,
+    asked_by: &'static str,
+}
+
+/// Analyses `df`, opens the table it writes and makes its source, which connects to nothing. Writes nothing.
+async fn find(df: DataFrame, request: &Request) -> Result<Found, KrishivError> {
     let session = df.session.clone();
-    let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
-    // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
-    let rights = Rights::of(&session.state, recheck(&df, &reads));
     let mut table = match &request.target {
         Target::Table(name) => {
             Some(table_target::open(&session, &df, name, &request.options).await?)
@@ -131,8 +145,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let (requested, asked_by) = requested(&session, &request.options)?;
-    let exactly_once = requested == Some(Guarantee::ExactlyOnce);
-    if exactly_once {
+    if requested == Some(Guarantee::ExactlyOnce) {
         check_exactly_once(&analysis.analyzed.plan, &request.trigger, asked_by)?;
     }
     let mut facts = None;
@@ -151,6 +164,61 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     }
     let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
+    Ok(Found {
+        session,
+        table,
+        analysis,
+        uses,
+        plan,
+        lowered,
+        facts,
+        described,
+        delivers,
+        requested,
+        asked_by,
+    })
+}
+
+/// Checks that the query of `df` into a table can start, as [`start`] does, and starts nothing. Its checkpoint folder is
+/// not looked at, and the source is made but not asked for anything.
+///
+/// # Errors
+/// Those of [`start`] before the query runs.
+pub(crate) async fn can_start(df: DataFrame, request: Request) -> Result<(), KrishivError> {
+    let found = find(df, &request).await?;
+    let delivery = if found.table.is_some() {
+        Delivery::ExactlyOnce
+    } else {
+        let exactly_once = found.requested == Some(Guarantee::ExactlyOnce);
+        let schema = found.lowered.schema();
+        sink(&found.session, &request, schema, exactly_once, None)?.1
+    };
+    resolve(found.requested, &effective([found.delivers], delivery))
+        .map_err(|unmet| unmet.into_error(found.asked_by))?;
+    Ok(())
+}
+
+/// Starts the query of `df`. Runs on the session's executor.
+pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQuery, KrishivError> {
+    #[cfg(feature = "jdbc")]
+    let mut request = request;
+    let reads: Arc<OnceLock<Vec<SecurableUse>>> = Arc::default();
+    // The policy version is recorded before the analysis asks the policy, so a change in between is seen.
+    let rights = Rights::of(&df.session.state, recheck(&df, &reads));
+    let Found {
+        session,
+        table,
+        analysis,
+        mut uses,
+        plan,
+        lowered,
+        facts,
+        described,
+        delivers,
+        requested,
+        asked_by,
+    } = find(df, &request).await?;
+    let exactly_once = requested == Some(Guarantee::ExactlyOnce);
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())

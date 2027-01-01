@@ -1055,6 +1055,27 @@ pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
         .is_some_and(|table| !table.properties.contains_key(TAG))
 }
 
+/// Checks that the auxiliary table of each AUTO CDC flow of `member` is its own, when it exists.
+#[cfg(feature = "streaming")]
+async fn check_auxiliary(
+    session: &Session,
+    member: &MemberSpec,
+    pipeline_id: Option<&str>,
+) -> Result<(), KrishivError> {
+    for spec in super::analysis::cdc_flows(member) {
+        super::auto_cdc::CdcFlow::new(member.name.clone(), spec.clone())?
+            .check_owner(session, pipeline_id)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "streaming"))]
+#[expect(clippy::unused_async, reason = "the same form as with streaming")]
+async fn check_auxiliary(_: &Session, _: &MemberSpec, _: Option<&str>) -> Result<(), KrishivError> {
+    Ok(())
+}
+
 /// Checks that the caller may write each table and that no one else holds it. A table that no
 /// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
@@ -1092,6 +1113,7 @@ async fn check_targets(
             if owned_by_other() {
                 return Err(dataset_owned(&member.name));
             }
+            check_auxiliary(session, member, id).await?;
             continue;
         }
         let table = store.table(namespace, name);

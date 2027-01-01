@@ -9,7 +9,8 @@
 //! Limits:
 //! - Making the table is a drop and a create, which no writer token guards: two servers that start one pipeline from
 //!   nothing at the same moment can meet here. The emptying of the target before it is guarded.
-//! - Nothing drops the table with its pipeline, and its rows are never cleaned.
+//! - Nothing drops the table with its pipeline, and its rows are never cleaned. Another pipeline that takes the
+//!   target over is refused until the table is dropped by hand.
 //! - Under type 2 it is made from the columns the target has then. A column added to the target by hand later is not in
 //!   it, and the next batch fails until a full refresh.
 
@@ -20,8 +21,9 @@ use krishiv_common::error::{
     AutocdcInvalidStateAuxiliaryTablePropertyMalformed,
     AutocdcInvalidStateAuxiliaryTablePropertyMissing, AutocdcInvalidStateKeySchemaDrift,
     AutocdcInvalidStateScdTypeDrift, AutocdcInvalidStateSequencingTypeDrift,
-    AutocdcInvalidStateTrackHistoryDrift, KrishivError,
+    AutocdcInvalidStateTrackHistoryDrift, ErrorClass, KrishivError, KrishivPipelineTargetExists,
 };
+use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_types::{ArrayType, DataType, MapType, StructField, StructType};
 
 use super::type2::{DELETED_BY, RECORD_START_AT};
@@ -34,6 +36,7 @@ use crate::dataframe::DataFrame;
 use crate::partitions::{internal, quote_identifier};
 use crate::pipeline_graph::ScdType;
 use crate::pipelines::deploy::TAG;
+use crate::pipelines::diff::quoted;
 use crate::pipelines::json::dotted;
 use crate::pipelines::plan_fields::helper_table;
 use crate::session::Session;
@@ -168,11 +171,39 @@ impl CdcFlow {
         })
     }
 
-    /// Makes the auxiliary table new, for a flow of the pipeline `pipeline_id` that starts from nothing. The
-    /// target is there, emptied by the caller.
+    /// Checks that a table with the auxiliary table's name is the one this flow made, in the pipeline
+    /// `pipeline_id`, `None` for one that was never deployed. No table of that name is fine.
     ///
     /// # Errors
-    /// 42501 without the right to drop and create the table, and the errors of the catalog.
+    /// `KRISHIV_PIPELINE_TARGET_EXISTS` for any other table, and the errors of the catalog.
+    pub(crate) async fn check_owner(
+        &self,
+        session: &Session,
+        pipeline_id: Option<&str>,
+    ) -> Result<(), KrishivError> {
+        let properties = match session.declared_properties(&self.auxiliary).await {
+            Ok((_, properties)) => properties,
+            Err(e) if e.error_class() == ErrorClass::TableOrViewNotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let is = |key: &str, value: Option<&str>| {
+            value.is_some() && properties.get(key).map(String::as_str) == value
+        };
+        if is(TAG, pipeline_id) && is(MEMBER, Some(&dotted(&self.target))) {
+            return Ok(());
+        }
+        Err(KrishivPipelineTargetExists {
+            member: quoted(&self.auxiliary),
+        }
+        .into())
+    }
+
+    /// Makes the auxiliary table new, for a flow of the pipeline `pipeline_id` that starts from nothing. The
+    /// target is there, emptied by the caller, after [`Self::check_owner`].
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_TARGET_EXISTS` when the name is another's by now, 42501 without the right to drop and create
+    /// the table, and the errors of the catalog.
     pub(crate) async fn create_auxiliary(
         &self,
         session: &Session,
@@ -188,6 +219,7 @@ impl CdcFlow {
             &self.target,
             &columns_of(columns),
         );
+        self.check_owner(session, Some(pipeline_id)).await?;
         let drop = format!("DROP TABLE IF EXISTS {}", quote_parts(&self.auxiliary));
         session.sql(&drop).await?.collect().await?;
         session.sql(&create).await?.collect().await?;
@@ -335,12 +367,12 @@ fn find<'a>(columns: &'a Columns, name: &str) -> Option<&'a (String, DataType)> 
     columns.iter().find(|(other, _)| same(other))
 }
 
-/// Spark's `toDDL` of the columns.
+/// Spark's `toDDL` of the columns, without the `NOT NULL` Spark adds to a column that is never null.
 fn ddl(columns: &Columns) -> String {
     let columns: Vec<String> = columns
         .iter()
         .map(|(name, data_type)| {
-            let name = super::super::diff::quoted(&vec![name.clone()]);
+            let name = quote_if_needed(name, NameRule::Spark4);
             format!("{name} {}", data_type.sql())
         })
         .collect();
@@ -411,7 +443,8 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v))
             .collect();
         change(&mut properties);
-        drift("`c`.`n`.`t`", new, &auxiliary, &auxiliary, &properties).map_err(|e| e.to_string())
+        drift("`c`.`n`.`t`", new, &auxiliary, &auxiliary, &properties)
+            .map_err(|e| format!("{}: {e}", e.error_class().name()))
     }
 
     #[test]
@@ -506,6 +539,15 @@ mod tests {
         assert_eq!(resumed(&flow, &other, |_| ()), Ok(()));
     }
 
+    /// As Spark 4.3.0 prints these columns.
+    #[test]
+    fn a_schema_quotes_only_the_names_that_need_it() {
+        let names = ["a", "B c", "select", "1a", "12"];
+        let columns = names.map(|name| (name.to_owned(), DataType::Integer));
+        let expected = "a INT,`B c` INT,select INT,`1a` INT,`12` INT";
+        assert_eq!(ddl(&columns.to_vec()), expected);
+    }
+
     #[test]
     fn changed_keys_sequences_and_properties_are_refused() {
         let flow = expected(&[("a", DataType::Integer)], DataType::Long);
@@ -517,16 +559,32 @@ mod tests {
             }
         };
         let renamed = expected(&[("b", DataType::Integer)], DataType::Long);
-        refused(&renamed, "KEY_SCHEMA_DRIFT", &["b INT", "a INT"]);
+        refused(
+            &renamed,
+            "AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT",
+            &["b INT", "a INT"],
+        );
         let retyped = expected(&[("a", DataType::Long)], DataType::Long);
-        refused(&retyped, "KEY_SCHEMA_DRIFT", &["a BIGINT", "a INT"]);
+        refused(
+            &retyped,
+            "AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT",
+            &["a BIGINT", "a INT"],
+        );
         let more = expected(
             &[("a", DataType::Integer), ("b", DataType::Integer)],
             DataType::Long,
         );
-        refused(&more, "KEY_SCHEMA_DRIFT", &["a INT,b INT"]);
+        refused(
+            &more,
+            "AUTOCDC_INVALID_STATE.KEY_SCHEMA_DRIFT",
+            &["a INT,b INT"],
+        );
         let sequence = expected(&[("a", DataType::Integer)], DataType::Integer);
-        refused(&sequence, "SEQUENCING_TYPE_DRIFT", &["INT", "BIGINT"]);
+        refused(
+            &sequence,
+            "AUTOCDC_INVALID_STATE.SEQUENCING_TYPE_DRIFT",
+            &["INT", "BIGINT"],
+        );
 
         let changed = |change: &dyn Fn(&mut BTreeMap<String, String>), class: &str| {
             let error = resumed(&flow, &flow, |p| change(p)).unwrap_err();
@@ -537,17 +595,26 @@ mod tests {
                 p.insert(key.to_owned(), value.to_owned());
             }
         };
-        changed(&set(SCD_TYPE, "SCD2"), "SCD_TYPE_DRIFT");
-        changed(&set(KEY_COLUMNS, "a"), "AUXILIARY_TABLE_PROPERTY_MALFORMED");
+        changed(
+            &set(SCD_TYPE, "SCD2"),
+            "AUTOCDC_INVALID_STATE.SCD_TYPE_DRIFT",
+        );
+        changed(
+            &set(KEY_COLUMNS, "a"),
+            "AUTOCDC_INVALID_STATE.AUXILIARY_TABLE_PROPERTY_MALFORMED",
+        );
         changed(
             &set(KEY_COLUMNS, "[\"z\"]"),
-            "AUXILIARY_TABLE_KEY_COLUMN_MISSING",
+            "AUTOCDC_INVALID_STATE.AUXILIARY_TABLE_KEY_COLUMN_MISSING",
         );
         for key in [SCD_TYPE, KEY_COLUMNS] {
             let remove = |p: &mut BTreeMap<String, String>| {
                 p.remove(key);
             };
-            changed(&remove, "AUXILIARY_TABLE_PROPERTY_MISSING");
+            changed(
+                &remove,
+                "AUTOCDC_INVALID_STATE.AUXILIARY_TABLE_PROPERTY_MISSING",
+            );
         }
     }
 }

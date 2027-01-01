@@ -240,6 +240,9 @@ async fn each_batch_gives_the_tables_of_spark() {
             let at = format!("{}, batch {n}", case.name);
             let applied = tables.apply(n as u64, batch).await;
             step.check(applied, &at);
+            if case.target_schema.is_empty() {
+                continue;
+            }
             let (target, auxiliary) = tables.state().await;
             assert_eq!(target, sorted(&step.target), "{at}: target");
             assert_eq!(auxiliary, sorted(&step.auxiliary), "{at}: auxiliary");
@@ -289,6 +292,45 @@ fn plain_spec() -> AutoCdcSpec {
 fn query(rows: &[String]) -> String {
     let rows = rows.join(", ");
     format!("SELECT * FROM VALUES {rows} AS t(id, v, seq, op)")
+}
+
+/// A batch that cannot be applied is refused before either table changes.
+#[tokio::test]
+async fn a_null_key_a_null_sequence_and_a_sequence_without_an_order_are_refused() {
+    let tables = Tables::new(plain_spec(), TARGET, AUXILIARY).await;
+    tables
+        .apply(0, &query(&["(1, 'a', 1, 'U')".to_owned()]))
+        .await
+        .unwrap();
+    let before = tables.state().await;
+    let fails = async |tables: &Tables, query: &str, class: &str| {
+        let error = tables.apply(1, query).await.unwrap_err();
+        assert_eq!(error.error_class().name(), class, "{error}");
+    };
+    let good = "(3, 'c', 3, 'U')".to_owned();
+    fails(
+        &tables,
+        &query(&[good.clone(), "(CAST(NULL AS INT), 'b', 2, 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NULL_KEY",
+    )
+    .await;
+    fails(
+        &tables,
+        &query(&[good, "(2, 'b', CAST(NULL AS INT), 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NULL_SEQUENCE",
+    )
+    .await;
+    assert_eq!(tables.state().await, before);
+
+    let mut unordered = plain_spec();
+    unordered.sequence_by = CdcExpr::Sql("map(1, 2)".to_owned());
+    let tables = Tables::new(unordered, TARGET, AUXILIARY).await;
+    fails(
+        &tables,
+        &query(&["(1, 'a', 1, 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NON_ORDERABLE_SEQUENCE",
+    )
+    .await;
 }
 
 /// A stop between the two merges leaves the tombstones without the target's deletes. The batch is applied again.
