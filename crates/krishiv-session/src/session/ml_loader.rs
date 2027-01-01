@@ -278,12 +278,12 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
             if !seen.insert((file.store.clone(), folder.clone())) {
                 break;
             }
-            let lake = if holds(io, file, &folder.clone().join("_delta_log"), ".json").await? {
-                "Delta"
-            } else if holds(io, file, &folder.clone().join("metadata"), ".metadata.json").await? {
-                "Iceberg"
-            } else {
-                continue;
+            let lake = match lake_of(io, file, &folder).await {
+                Ok(Some(lake)) => lake,
+                Ok(None) => continue,
+                // Above the allowed roots nothing is the session's to list, a marker or not.
+                Err(e) if denied(&e) && outside_roots(io, file, &folder).await => break,
+                Err(e) => return Err(e),
             };
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -295,6 +295,30 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The kind of lake table whose marker `folder` holds.
+async fn lake_of(
+    io: &IoContext,
+    file: &SplitFileRef,
+    folder: &Path,
+) -> Result<Option<&'static str>, KrishivError> {
+    if holds(io, file, &folder.clone().join("_delta_log"), ".json").await? {
+        return Ok(Some("Delta"));
+    }
+    let iceberg = holds(io, file, &folder.clone().join("metadata"), ".metadata.json").await?;
+    Ok(iceberg.then_some("Iceberg"))
+}
+
+/// Whether the store refuses `folder` itself, and not only a marker in it that links out: a name
+/// that does not exist lists as empty inside the allowed roots and is refused outside them.
+async fn outside_roots(io: &IoContext, file: &SplitFileRef, folder: &Path) -> bool {
+    let absent = folder.clone().join("_krishiv_absent");
+    matches!(io.list(&file.store, &absent).await, Err(e) if denied(&e))
+}
+
+fn denied(e: &KrishivError) -> bool {
+    e.error_class().name() == "KRISHIV_INSUFFICIENT_PERMISSIONS"
 }
 
 /// Whether `folder`, in the store of `file`, holds a file whose name ends with `suffix`.

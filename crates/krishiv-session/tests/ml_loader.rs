@@ -125,6 +125,29 @@ fn the_files_of_a_delta_or_iceberg_table_are_refused() {
     }
 }
 
+/// The folders above the allowed roots are not the session's to list: the search for a lake
+/// marker stops there. A marker inside them that links out is still refused.
+#[cfg(unix)]
+#[test]
+fn a_session_confined_to_allowed_roots_opens_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (allowed, outside) = (tmp.path().join("allowed"), tmp.path().join("outside"));
+    std::fs::create_dir(&allowed).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let s = Session::builder()
+        .config("krishiv.io.local.allowedRoots", allowed.to_str().unwrap())
+        .build()
+        .unwrap();
+    let dir = allowed.join("t");
+    write(&s, &dir);
+    assert_eq!(refusal(&read(&s, &dir)).0, "OK");
+    std::os::unix::fs::symlink(&outside, dir.join("_delta_log")).unwrap();
+    assert_eq!(
+        refusal(&read(&s, &dir)).0,
+        "KRISHIV_INSUFFICIENT_PERMISSIONS"
+    );
+}
+
 #[test]
 fn a_folder_that_only_looks_like_a_lake_table_opens() {
     let tmp = tempfile::tempdir().unwrap();
