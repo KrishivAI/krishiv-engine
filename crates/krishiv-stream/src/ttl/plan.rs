@@ -12,7 +12,7 @@ use krishiv_common::config::{Config, STREAM_STATE_TTL};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::physical::{StreamDedupKind, StreamDedupPlan};
 
-use super::{StateTtl, TtlQuery, TtlStart};
+use super::{StateTtl, TtlClock, TtlQuery, TtlStart};
 use crate::manifest::STATE_TTL_FEATURE;
 
 /// What removes old entries from an operator's state.
@@ -50,6 +50,8 @@ pub struct TtlOperator {
     pub name: String,
     /// What bounds its state.
     pub bound: StateBound,
+    /// Whether the event time is a column of its input.
+    pub event_time: bool,
 }
 
 /// The state TTL of a query and the operators it applies to.
@@ -64,7 +66,8 @@ impl QueryTtl {
     ///
     /// # Errors
     /// - Everything [`StateTtl::of_query`] refuses.
-    /// - `KRISHIV_UNSUPPORTED_FEATURE`: the conf is set and an operator with unbounded state applies no TTL.
+    /// - `KRISHIV_UNSUPPORTED_FEATURE`: the conf is set and an operator with unbounded state applies no TTL, or would
+    ///   measure it on the event clock without an event time in its rows.
     pub fn new(
         config: &Config,
         mut query: TtlQuery,
@@ -79,6 +82,19 @@ impl QueryTtl {
         {
             return Err(KrishivUnsupportedFeature {
                 feature: format!("`{}` with the operator {}", STREAM_STATE_TTL.key, op.name),
+            }
+            .into());
+        }
+        if ttl.is_some_and(|ttl| ttl.clock == TtlClock::Event)
+            && let Some(op) = operators
+                .iter()
+                .find(|op| op.bound == StateBound::Ttl && !op.event_time)
+        {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "`{}` on the event clock with the operator {}, whose input does not have the event-time column",
+                    STREAM_STATE_TTL.key, op.name
+                ),
             }
             .into());
         }

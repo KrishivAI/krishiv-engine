@@ -588,8 +588,10 @@ pub static STREAM_STATE_TTL: ConfigEntry = per_query(
      (deduplication without a watermark column, aggregation without a window) after the key was \
      last written. A key that expires is forgotten: a later row with it counts as new, so results \
      can differ from the same query run as a batch. Unset, such state is kept for ever, as in \
-     Spark. The clock is `krishiv.stream.stateTtl.clock`. Only deduplication applies it: a query \
-     with a grouped aggregation is refused while it is set.",
+     Spark. The clock is `krishiv.stream.stateTtl.clock`; on the event clock the event-time \
+     column must still be in the rows the operator reads. Deduplication and grouped aggregation \
+     in update mode apply it, and a query with another operator whose state can grow for ever is \
+     refused while it is set. The single group of an aggregation without keys does not expire.",
     None,
 );
 

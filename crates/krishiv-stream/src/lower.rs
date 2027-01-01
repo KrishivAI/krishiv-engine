@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{SchemaRef, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::physical::{
-    PhysNode, PhysicalPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
+    PhysNode, PhysicalPlan, ProjectItemPlan, StreamAggregatePlan, StreamDedupKind, StreamDedupPlan,
     StreamSourcePlan, StreamWatermarkPlan, WorkerContext, stream_aggregate_rules,
     stream_operators_over,
 };
@@ -86,6 +86,8 @@ pub struct StatefulStage {
     pub descriptor: OperatorDescriptor,
     /// What removes old entries from its state.
     pub bound: StateBound,
+    /// Whether the event time is a column of its input, which a state TTL on the event clock needs.
+    pub event_time: bool,
     /// Makes the operator, once per run.
     pub build: StageFactory,
 }
@@ -333,8 +335,17 @@ fn aggregate_stage(
     let bound = if key_types.is_empty() {
         StateBound::Bounded
     } else {
-        StateBound::Unbounded
+        StateBound::Ttl
     };
+    let event_time = event_time_column(&node.input).filter(|&at| {
+        // A window has an end and no time of its own.
+        (input.schema().fields().get(at)).is_some_and(|field| {
+            matches!(
+                field.data_type(),
+                arrow_schema::DataType::Timestamp(TimeUnit::Microsecond, _)
+            )
+        })
+    });
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
@@ -342,6 +353,7 @@ fn aggregate_stage(
             .with_lineage(hashes.lineage)
             .with_detail(hashes.detail),
         bound,
+        event_time: event_time.is_some(),
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -351,13 +363,33 @@ fn aggregate_stage(
                 backend: state.backend,
                 layout: state.layout,
                 restore: state.restore,
-                event_time: None,
+                event_time,
                 ttl: state.ttl,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
         }),
     };
     Ok((stage, schema, definition))
+}
+
+/// The column of the rows of `node` that holds the event time of the nearest watermark below it; `None` without a
+/// watermark and when a projection left the column out.
+fn event_time_column(node: &PhysNode) -> Option<usize> {
+    match node {
+        PhysNode::StreamWatermark(watermark) => Some(watermark.column),
+        // The rows of these start with the columns of their input.
+        PhysNode::Filter { input, .. } | PhysNode::Generate { input, .. } => {
+            event_time_column(input)
+        }
+        PhysNode::StreamDedup(dedup) => event_time_column(&dedup.input),
+        PhysNode::Project { input, items, .. } => {
+            let below = event_time_column(input)?;
+            items.iter().position(
+                |item| matches!(item, ProjectItemPlan::Column { index, .. } if *index == below),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// The stage of the deduplication `node` over `input`; its rows have the input's columns.
@@ -421,6 +453,7 @@ fn dedup_stage(
         name: "StreamDedup",
         descriptor,
         bound: StateBound::of_dedup(&node),
+        event_time: node.time.is_some(),
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
             let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
@@ -531,6 +564,7 @@ impl LoweredQuery {
                 StagePlan::Stateful(stage) => Some(TtlOperator {
                     name: stage.name.to_owned(),
                     bound: stage.bound,
+                    event_time: stage.event_time,
                 }),
             })
             .collect()

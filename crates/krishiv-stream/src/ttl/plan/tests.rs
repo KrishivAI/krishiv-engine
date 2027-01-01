@@ -23,12 +23,22 @@ fn config(pairs: &[(&str, &str)]) -> Config {
 }
 
 fn query_ttl(pairs: &[(&str, &str)], bounds: &[StateBound]) -> Result<QueryTtl, KrishivError> {
+    query_ttl_over(pairs, bounds, true)
+}
+
+/// As [`query_ttl`], with or without the event time in the operators' input.
+fn query_ttl_over(
+    pairs: &[(&str, &str)],
+    bounds: &[StateBound],
+    event_time: bool,
+) -> Result<QueryTtl, KrishivError> {
     let operators = bounds
         .iter()
         .enumerate()
         .map(|(i, &bound)| TtlOperator {
             name: format!("op{i}"),
             bound,
+            event_time,
         })
         .collect();
     let query = TtlQuery {
@@ -78,6 +88,25 @@ fn an_operator_that_applies_no_ttl_refuses_the_conf_and_runs_without_it() {
         starts.unwrap_or_else(|e| panic!("{e}")),
         [TtlStart::default(); 2]
     );
+}
+
+#[test]
+fn the_event_clock_needs_the_event_time_in_the_rows_of_an_operator_with_the_ttl() {
+    let (class, text) = refusal(query_ttl_over(&[ONE_HOUR], &[StateBound::Ttl], false));
+    assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE");
+    assert!(
+        text.contains("op0") && text.contains("event-time column"),
+        "{text}"
+    );
+
+    for (pairs, bound) in [
+        (&[ONE_HOUR, PROCESSING][..], StateBound::Ttl),
+        (&[ONE_HOUR][..], StateBound::Bounded),
+        (&[][..], StateBound::Ttl),
+    ] {
+        let ttl = query_ttl_over(pairs, &[bound], false);
+        assert!(ttl.is_ok(), "{pairs:?} {bound:?}: {ttl:?}");
+    }
 }
 
 /// T3: the TTL can be turned off and its duration changed; its clock cannot.

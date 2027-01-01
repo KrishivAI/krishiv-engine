@@ -1091,6 +1091,7 @@ fn plan_with_ttl(confs: Option<&[(&str, &str)]>) -> StatePlan {
         let operator = TtlOperator {
             name: "op".to_owned(),
             bound: StateBound::Ttl,
+            event_time: true,
         };
         QueryTtl::new(&config, query, vec![operator]).unwrap()
     });

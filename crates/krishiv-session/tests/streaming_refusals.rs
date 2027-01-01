@@ -705,15 +705,37 @@ fn a_state_ttl_the_query_cannot_apply_is_refused() {
             refused(&session, writer(deduplicated(), "append"), "event clock").await,
             "KRISHIV_STATE_TTL_NEEDS_WATERMARK"
         );
-        session.conf().set(CLOCK, "processing").unwrap();
-        let grouped = rate(&session).group_by(["value"]).count();
+        let marked = || {
+            rate(&session)
+                .with_watermark("timestamp", "1 minute")
+                .unwrap()
+        };
+        let untimed = || marked().select_expr(["value"]).unwrap();
+        for (frame, mode) in [
+            (untimed().drop_duplicates(["value"]), "append"),
+            (untimed().group_by(["value"]).count(), "update"),
+        ] {
+            assert_eq!(
+                refused(&session, writer(frame, mode), "no event time").await,
+                "KRISHIV_UNSUPPORTED_FEATURE",
+                "{mode}"
+            );
+        }
+        let complete = marked().group_by(["value"]).count();
         assert_eq!(
-            refused(&session, writer(grouped, "update"), "grouped").await,
-            "KRISHIV_UNSUPPORTED_FEATURE"
+            refused(&session, writer(complete, "complete"), "complete mode").await,
+            "KRISHIV_STATE_TTL_COMPLETE_MODE"
         );
         assert_eq!(std::fs::read_dir(at).unwrap().count(), 0);
 
-        let started = deduplicated().write_stream().format("noop").start().await;
-        started.unwrap().stop().await.unwrap();
+        let start = async |frame: DataFrame, mode: &str| {
+            let writer = frame.write_stream().format("noop").output_mode(mode);
+            writer.start().await.unwrap().stop().await.unwrap();
+        };
+        // Nothing but the TTL reads the event time of this one.
+        start(marked().group_by(["value"]).count(), "update").await;
+        session.conf().set(CLOCK, "processing").unwrap();
+        start(deduplicated(), "append").await;
+        start(rate(&session).group_by(["value"]).count(), "update").await;
     });
 }

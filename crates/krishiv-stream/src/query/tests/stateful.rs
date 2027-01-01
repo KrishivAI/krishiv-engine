@@ -217,6 +217,7 @@ impl Process {
                 name: "RunningSum",
                 descriptor: descriptor(),
                 bound: StateBound::Bounded,
+                event_time: false,
                 build: Arc::new(move |state| {
                     Ok(Arc::new(RunningSum {
                         state,

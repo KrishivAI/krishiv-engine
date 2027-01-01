@@ -175,7 +175,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   on, and written back from the rows when it is turned on again. Its tests are `join_key_first/tests/ttl.rs`.
   `ttl/plan.rs` (+ `ttl/plan/tests.rs`): `QueryTtl`, which operators of a query get the TTL. An operator with unbounded
   state that applies none is refused while the conf is set, and so is one whose checkpoint has a TTL that this plan
-  would not apply. Not seen: an operator the watermark bounds now, whose TTL was turned off in an earlier start.
+  would not apply, and so is the event clock for an operator whose input lacks the event-time column. Not seen: an operator the watermark bounds now, whose TTL was turned off in an earlier start.
   `add_ttl_feature` keeps `state-ttl` in every later manifest. The session calls `new` before the checkpoint
   is opened (its `has_watermark` is the query's: a row without an event time counts from the epoch's watermark),
   `StateStart` calls `starts` in its checks and in `assign`, `query.rs` calls `add_ttl_feature`. End to end:
@@ -209,8 +209,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`of_trigger`, `kind`), `TriggeredKind`, `ContinuousParity`, `spark_time` (Spark `timeConf` text;
   a negative value is `None` there, but `check_at_start` accepts one as Spark does).
 - `lower.rs` (+ `lower/tests.rs`, DS-2b): `lower`, a physical plan of source, projections, filters, generators (`explode`, time windows; no Python UDTF) and at most one
-  streaming aggregate (update and complete mode; append needs a watermark and is refused; its descriptor has no lineage or
-  detail hash yet, so a restart does not notice changed aggregate functions of the same state types) to a source and
+  streaming aggregate (update and complete mode; append needs a watermark and is refused; `event_time_column` follows the event time
+  from the nearest watermark to the aggregate's input, for a state TTL on the event clock) to a source and
   stateless operators (any other node is `KRISHIV_UNSUPPORTED_FEATURE` naming it); `LoweredQuery::then` puts a
   `StatefulStage` on top (its `StageFactory` builds the operator from a `StageState`); a `StreamWatermark` node becomes an event-time guard on the stage below it, or on a pass-through stage when that stage has one or there is none (`guards`, `delays_ms`; it is not part of the definition hashes, so a changed delay starts from the old checkpoint); `LoweredQuery::tasks` refuses state
   in more than one task or partition.
