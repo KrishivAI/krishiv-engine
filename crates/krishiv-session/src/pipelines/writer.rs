@@ -39,7 +39,8 @@ pub struct RunWriter {
 pub struct FirstSent(Arc<OnceLock<u64>>);
 
 impl FirstSent {
-    /// How many request ids the pipeline had dropped at the first send, which is this one if none was before.
+    /// How many request ids the pipeline had dropped before this one could be among them, noted at the first send, which
+    /// is this one if none was before.
     pub(super) fn at(&self, dropped: u64) -> u64 {
         *self.0.get_or_init(|| dropped)
     }
