@@ -65,7 +65,7 @@ use super::merge::{Arranged, MergeConfig, MergeContext, arrange};
 use super::rolling::{ManifestNames, SpecManifests};
 use super::scan::{read_snapshot_manifests, snapshot_refs};
 use super::statistics_file::{AttemptSnapshot, WriteSketches, attempt_statistics, skipped};
-use super::storage::from_iceberg;
+use super::storage::{delete_or_warn, from_iceberg};
 use super::table_keys::{FileKeys, TableKeys, check_files, list_key};
 
 /// `write.metadata.path` (Java's `TableProperties.WRITE_METADATA_LOCATION`).
@@ -171,7 +171,6 @@ fn partition_summary_limit(metadata: &TableMetadata) -> u64 {
 
 /// What one write adds, once for all its attempts. Not `Clone`: it owns the
 /// attempt counter, so no two attempts share a manifest-list path.
-#[derive(Debug)]
 pub(crate) struct NewManifests {
     /// The snapshot id chosen for the write (§6.2: one per write).
     pub(crate) snapshot_id: i64,
@@ -243,6 +242,18 @@ pub(crate) struct NewManifests {
     pub(crate) ingest_marks: IngestMarks,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for NewManifests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewManifests")
+            .field("snapshot_id", &self.snapshot_id)
+            .field("commit_uuid", &self.commit_uuid)
+            .field("manifests", &self.manifests.len())
+            .field("attempts", &self.attempts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NewManifests {
@@ -850,7 +861,14 @@ pub(crate) async fn prepare(
         None => None,
         Some((output, table)) => {
             let key = output.key_metadata_with_saved_file_metadata(&written);
-            Some(table.wrap(metadata, &key).await?)
+            match table.wrap(metadata, &key).await {
+                Ok(wrapped) => Some(wrapped),
+                Err(e) => {
+                    // No request named the list yet, and no caller learns its path.
+                    delete_or_warn(io, &path).await;
+                    return Err(e.into());
+                }
+            }
         }
     };
     if wrapped.is_some() && new.statistics.take().is_some() {

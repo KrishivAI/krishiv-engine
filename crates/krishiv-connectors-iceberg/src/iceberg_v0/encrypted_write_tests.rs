@@ -32,7 +32,7 @@ async fn streams_of_every_size_read_back() {
                 for bytes in stream.push(Bytes::copy_from_slice(part)).await.unwrap() {
                     stored.extend_from_slice(&bytes);
                 }
-                assert!(stream.held() < MIB);
+                assert!(stream.held() <= 2 * MIB);
             }
             let (last, key) = stream.finish().await.unwrap();
             for bytes in last {
@@ -54,6 +54,27 @@ async fn streams_of_every_size_read_back() {
             assert!(read[..] == plain[..], "{length} bytes in pieces of {piece}");
         }
     }
+}
+
+/// The writer's buffer keeps its memory when its bytes are gone, so it is given
+/// no more than one block at a time, and what it keeps is counted until the file
+/// ends.
+#[tokio::test]
+async fn a_large_write_holds_two_blocks_at_most() {
+    let mut stream = EncryptedStream::new(file_keys(16)).unwrap();
+    assert_eq!(stream.held(), 0);
+    // The header leaves with the first bytes.
+    let stored = stream.push(Bytes::from(text(1000))).await.unwrap();
+    assert_eq!(stored.iter().map(Bytes::len).sum::<usize>(), 8);
+    assert_eq!(stream.held(), 2000);
+    let stored = stream.push(Bytes::from(text(40 * MIB))).await.unwrap();
+    let stored: usize = stored.iter().map(Bytes::len).sum();
+    assert_eq!(stored, 40 * (MIB + 28));
+    assert_eq!((stream.waiting, stream.longest), (1000, MIB));
+    assert_eq!(stream.held(), 2 * MIB);
+    // A block's end frees nothing.
+    stream.push(Bytes::from(text(MIB - 1000))).await.unwrap();
+    assert_eq!((stream.waiting, stream.held()), (0, 2 * MIB));
 }
 
 /// No two files share a key or an AAD prefix.

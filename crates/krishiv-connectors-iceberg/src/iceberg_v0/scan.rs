@@ -13,7 +13,7 @@ use futures::{StreamExt, TryStreamExt};
 use iceberg::io::{FileIO, FileRead};
 use iceberg::spec::{
     DataContentType, DataFileFormat, FormatVersion, Literal, ManifestContentType, ManifestFile,
-    ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType, Schema,
+    ManifestList, ManifestStatus, NestedField, PrimitiveLiteral, PrimitiveType, Schema, Snapshot,
     SnapshotReference, SnapshotRetention, TableMetadata, Type,
 };
 use krishiv_common::error::{ErrorClass, InternalError, KrishivCatalogLimitExceeded, KrishivError};
@@ -266,15 +266,18 @@ pub(crate) fn read_version(
     choose(&metadata_view(metadata, true)?, dialect, request)
 }
 
-/// The snapshot `version` of `metadata` reads.
+/// The snapshot `version` of `metadata` reads, its manifest list opened with the key `list_key`
+/// gives for it (`None`: a plain list).
 ///
 /// # Errors
+/// `list_key`'s error;
 /// Iceberg's time-travel messages ([`resolve`]); an internal error for a schema
 /// id the metadata lacks; `KRISHIV_UNSUPPORTED_FEATURE` for a column type Spark
 /// refuses.
 pub(crate) fn table_snapshot(
     metadata: &TableMetadata,
     version: &VersionSpec,
+    list_key: impl FnOnce(&Snapshot) -> Result<Option<KeyMetadata>, KrishivError>,
 ) -> Result<TableSnapshot, KrishivError> {
     let view = metadata_view(
         metadata,
@@ -287,6 +290,13 @@ pub(crate) fn table_snapshot(
     let schema = metadata
         .schema_by_id(schema_id)
         .ok_or_else(|| internal(format!("the table metadata has no schema {schema_id}")))?;
+    let manifest_list_key = match snapshot
+        .as_ref()
+        .and_then(|s| metadata.snapshot_by_id(s.snapshot_id))
+    {
+        Some(s) => list_key(s)?,
+        None => None,
+    };
     Ok(TableSnapshot {
         table_uuid: metadata.uuid().to_string(),
         format_version: metadata.format_version() as u8,
@@ -294,8 +304,7 @@ pub(crate) fn table_snapshot(
         sequence_number: snapshot.as_ref().map(|s| s.sequence_number),
         timestamp_ms: snapshot.as_ref().map(|s| s.timestamp_ms),
         manifest_list: snapshot.map(|s| s.manifest_list),
-        // `IcebergTable::snapshot` adds it.
-        manifest_list_key: None,
+        manifest_list_key,
         schema_id,
         schema: spark_schema(schema)?,
         fields: schema_fields(schema),

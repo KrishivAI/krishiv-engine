@@ -83,10 +83,7 @@ fn list_key(m: &TableMetadata, id: i64) -> KeyMetadata {
 }
 
 pub(super) fn encrypted_snapshot(m: &TableMetadata, id: i64) -> TableSnapshot {
-    TableSnapshot {
-        manifest_list_key: Some(list_key(m, id)),
-        ..table_snapshot(m, &VersionSpec::Id(id)).unwrap()
-    }
+    table_snapshot(m, &VersionSpec::Id(id), |_| Ok(Some(list_key(m, id)))).unwrap()
 }
 
 /// The table of `fixture` with the keys of its manifest lists. Tables with an
@@ -217,10 +214,7 @@ async fn a_list_does_not_open_with_the_key_of_another_snapshot() {
     let [a, b] = ids.into_iter().collect::<Vec<_>>()[..] else {
         panic!("two snapshots");
     };
-    let snapshot = TableSnapshot {
-        manifest_list_key: Some(list_key(&m, a)),
-        ..table_snapshot(&m, &VersionSpec::Id(b)).unwrap()
-    };
+    let snapshot = table_snapshot(&m, &VersionSpec::Id(b), |_| Ok(Some(list_key(&m, a)))).unwrap();
     let e = plan_with(&reg.file_io(), &snapshot, None)
         .await
         .unwrap_err();
@@ -284,7 +278,7 @@ fn a_mix_of_plain_and_encrypted_files_fails() {
 #[tokio::test]
 async fn an_encrypted_manifest_of_a_plain_list_is_refused() {
     let t = EncryptedTable::new().await;
-    let snapshot = table_snapshot(&t.metadata, &VersionSpec::Current).unwrap();
+    let snapshot = table_snapshot(&t.metadata, &VersionSpec::Current, |_| Ok(None)).unwrap();
     let e = plan_with(&t.io, &snapshot, None).await.unwrap_err();
     assert_refused(&e, "encrypted Iceberg manifests");
 }

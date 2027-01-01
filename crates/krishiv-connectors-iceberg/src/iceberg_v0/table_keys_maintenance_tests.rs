@@ -7,12 +7,13 @@ use krishiv_exec::planner::RewriteOrder;
 use super::super::super::cow_tests::Dml;
 use super::super::super::maintenance::expire::{ExpireArgs, Expired, expire};
 use super::super::super::maintenance::orphans::remove;
+use super::super::super::maintenance::rewrite_deletes::plan_current;
 use super::super::super::maintenance::rewrite_manifests::{
     ManifestsRewritten, RewriteManifestsArgs, rewrite_manifests,
 };
 use super::super::super::maintenance_tests::{args, clock, orphan_args, walk_local};
 use super::super::super::manifest_read::MetadataReader;
-use super::super::super::rewrite_group_tests::{options, run_group};
+use super::super::super::rewrite_group_tests::{options, run_group, run_group_into};
 use super::*;
 
 const MAX: u64 = 1 << 20;
@@ -216,4 +217,41 @@ fn only_a_stray_file_is_an_orphan() {
     assert!(found[0].ends_with("data/stray.avro"), "{found:?}");
     assert_eq!(objects(&t), files);
     assert_eq!(t.rows(), left());
+}
+
+/// The removal of dangling deletes reads the table it commits to, with its keys.
+#[test]
+fn dangling_deletes_are_looked_for_with_the_keys() {
+    let t = five_commits();
+    let dml = Dml::over(&t.env, &t.open(), RowLevelOperation::Delete);
+    let options = options(&[
+        ("min-file-size-bytes", "1"),
+        ("delete-file-threshold", "1"),
+        ("remove-dangling-deletes", "true"),
+    ]);
+    let groups = dml
+        .table
+        .plan_rewrite(&options, &RewriteOrder::default(), None)
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    let batch = dml.table.rewrite_batch(&options).unwrap();
+    run_group_into(&dml, &groups[0], None, |r| batch.group_sink(0, r)).unwrap();
+    t.env.rt.block_on(batch.commit(&[0])).unwrap();
+    // The rewrite took the vectors of its files with it.
+    let removed = t.env.rt.block_on(batch.remove_dangling_deletes()).unwrap();
+    assert_eq!(removed, 0);
+    assert!(t.plan().delete_files.is_empty());
+    assert_eq!(t.rows(), left());
+}
+
+/// The plan of the delete file rewrites, which are refused for an encrypted
+/// table until they write encrypted files.
+#[test]
+fn the_current_plan_of_a_write_opens_with_its_keys() {
+    let t = five_commits();
+    let table = t.open();
+    let target = table.write_target().unwrap();
+    let (snapshot, scan) = t.env.rt.block_on(plan_current(target)).unwrap();
+    assert!(snapshot.manifest_list_key.is_some());
+    assert_eq!((scan.tasks.len(), scan.delete_files.len()), (4, 2));
 }

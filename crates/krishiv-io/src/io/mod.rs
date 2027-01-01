@@ -1385,7 +1385,7 @@ impl IoContext {
         options: &FormatOptions,
     ) -> Option<Arc<dyn FileMetadata>> {
         if let Some(e) = self.encrypted(file) {
-            return e.cached_metadata(format.name(), needs, options);
+            return e.cached_metadata(file, format.name(), needs, options);
         }
         let key = CacheKey::new(format.name(), file, options.metadata_fingerprint_now()?);
         self.sched.cache.get(&key, needs).ok()

@@ -63,7 +63,6 @@ pub(super) struct Layout {
 }
 
 /// A manifest entry with its inherited fields.
-#[derive(Debug)]
 pub(super) struct Entry {
     status: ManifestStatus,
     snapshot_id: Option<i64>,
@@ -71,6 +70,18 @@ pub(super) struct Entry {
     file_sequence_number: Option<i64>,
     data: DataFile,
     pub(super) file: ContentFile,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("status", &self.status)
+            .field("snapshot_id", &self.snapshot_id)
+            .field("sequence_number", &self.sequence_number)
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Entry {

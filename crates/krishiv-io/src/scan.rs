@@ -1006,7 +1006,7 @@ async fn check_unchanged(io: IoContext, file: FileRef, path: &str) -> Result<()>
         return Err(crate::error::not_found(path));
     };
     let now = FileRef::from_meta(file.store.clone(), &meta);
-    if !unchanged(&file, &now) {
+    if !unchanged(&io.as_stored(&file), &now) {
         return Err(crate::error::changed(path, &file.version.to_string()));
     }
     Ok(())

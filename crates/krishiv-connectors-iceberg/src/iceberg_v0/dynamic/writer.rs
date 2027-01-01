@@ -61,6 +61,11 @@ pub(crate) trait OpenFile: Send {
     /// The bytes it buffers in memory.
     fn held(&self) -> usize;
 
+    /// The part of [`Self::held`] that [`Self::flush`] does not free.
+    fn fixed(&self) -> usize {
+        0
+    }
+
     /// Ends the row group and hands its bytes to the store.
     fn flush(&mut self) -> impl Future<Output = Result<()>> + Send;
 
@@ -334,13 +339,13 @@ impl<K: KeyFiles, R: Runs> TaskWriter<K, R> {
         let mut open: Vec<_> = self
             .open
             .values_mut()
-            .map(|file| (file.held(), file))
+            .map(|file| (file.held().saturating_sub(file.fixed()), file))
             .filter(|(bytes, _)| *bytes > held)
             .collect();
         open.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
         for (before, file) in open {
             file.flush().await?;
-            if file.held() < before {
+            if file.held().saturating_sub(file.fixed()) < before {
                 return Ok(true);
             }
         }

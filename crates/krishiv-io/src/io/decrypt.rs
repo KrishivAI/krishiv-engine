@@ -27,7 +27,9 @@ use futures::future::{BoxFuture, try_join_all};
 use object_store::path::Path;
 use tokio::sync::Mutex;
 
-use super::{Coalesced, FileRef, IoContext, MetadataPins, StoreId, Waste, coalesce_with};
+use super::{
+    Coalesced, FileRef, IoContext, MetadataPins, StoreId, VersionToken, Waste, coalesce_with,
+};
 use crate::error::{Result, internal, read_failed};
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds};
 use crate::options::FormatOptions;
@@ -89,6 +91,9 @@ pub(super) struct Encrypted {
 
 /// Metadata kept for the splits of one scan.
 struct KeptMetadata {
+    /// The file it was read from: another one may be at its path later.
+    version: VersionToken,
+    size: u64,
     format: &'static str,
     options: FormatOptions,
     meta: Arc<dyn FileMetadata>,
@@ -97,8 +102,18 @@ struct KeptMetadata {
 }
 
 impl KeptMetadata {
-    fn serves(&self, format: &str, needs: MetadataNeeds, options: &FormatOptions) -> bool {
-        self.format == format && self.options.same_read(options) && self.meta.needs().covers(&needs)
+    fn serves(
+        &self,
+        file: &FileRef,
+        format: &str,
+        needs: MetadataNeeds,
+        options: &FormatOptions,
+    ) -> bool {
+        self.version == file.version
+            && self.size == file.size
+            && self.format == format
+            && self.options.same_read(options)
+            && self.meta.needs().covers(&needs)
     }
 }
 
@@ -198,7 +213,7 @@ impl Encrypted {
         let mut kept = self.metadata.lock().await;
         if let Some(k) = kept
             .as_ref()
-            .filter(|k| k.serves(format.name(), needs, options))
+            .filter(|k| k.serves(file, format.name(), needs, options))
         {
             io.count(|c| &c.cache_hits, 1);
             return Ok(Arc::clone(&k.meta));
@@ -214,6 +229,8 @@ impl Encrypted {
         // What the pins have no room for is read again by the next split.
         let mut pins = io.metadata_pins();
         *kept = pins.pin(&meta).then(|| KeptMetadata {
+            version: file.version.clone(),
+            size: file.size,
             format: format.name(),
             options: options.clone(),
             meta: Arc::clone(&meta),
@@ -225,13 +242,14 @@ impl Encrypted {
     /// [`IoContext::cached_metadata`] for this file.
     pub(super) fn cached_metadata(
         &self,
+        file: &FileRef,
         format: &str,
         needs: MetadataNeeds,
         options: &FormatOptions,
     ) -> Option<Arc<dyn FileMetadata>> {
         let kept = self.metadata.try_lock().ok()?;
         kept.as_ref()
-            .filter(|k| k.serves(format, needs, options))
+            .filter(|k| k.serves(file, format, needs, options))
             .map(|k| Arc::clone(&k.meta))
     }
 }
@@ -259,6 +277,14 @@ impl IoContext {
     #[must_use]
     pub fn is_encrypted(&self, file: &FileRef) -> bool {
         self.encrypted(file).is_some()
+    }
+
+    /// `file` with the size the store has it in, to compare with a `head`.
+    pub(crate) fn as_stored(&self, file: &FileRef) -> FileRef {
+        match self.encrypted(file) {
+            Some(e) if file.size == e.decryptor.plain_size() => e.stored(file),
+            _ => file.clone(),
+        }
     }
 
     /// What a read of `range` has to read: the whole blocks of an encrypted

@@ -147,6 +147,10 @@ impl OpenFile for KeyFile {
         self.writer.held()
     }
 
+    fn fixed(&self) -> usize {
+        self.writer.fixed()
+    }
+
     async fn flush(&mut self) -> Result<()> {
         self.writer.flush().await
     }

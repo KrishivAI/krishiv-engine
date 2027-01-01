@@ -350,7 +350,6 @@ impl From<KrishivError> for FilterError {
 }
 
 /// The base's manifests with the removals applied, and what was removed.
-#[derive(Debug)]
 pub(crate) struct Filtered {
     /// The base's manifests in their order, each hit one replaced by its
     /// rewrite.
@@ -359,6 +358,17 @@ pub(crate) struct Filtered {
     pub(crate) replaced: usize,
     /// The summary of the removed files.
     pub(crate) removed: Removed,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Filtered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Filtered")
+            .field("manifests", &self.manifests.len())
+            .field("replaced", &self.replaced)
+            .field("removed", &self.removed)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Java's `SnapshotSummary.UpdateMetrics`, both sides.

@@ -12,6 +12,9 @@ use object_store::{ObjectStore, ObjectStoreExt as _};
 use super::super::{FaultStore, IoConfig, IoScheduler};
 use super::*;
 use crate::avro::AvroFormat;
+use crate::io::ByteRange;
+use crate::request::ScanRequest;
+use crate::scan::{ScanOptions, ScanStream};
 
 const HEADER: u64 = 4;
 const BLOCK: u64 = 100;
@@ -257,4 +260,93 @@ async fn an_inferred_schema_is_not_shared() {
     assert_eq!(schema.fields().len(), 1);
     let without = super::super::infer_schema_cached(&AvroFormat, &s.plain_io, files, &options);
     assert!(without.await.is_err());
+}
+
+/// Another file at the same path is another file: its metadata is read anew.
+#[tokio::test]
+async fn kept_metadata_serves_its_own_file_only() {
+    let s = setup(&avro(), |_| ()).await;
+    let options = FormatOptions::defaults(AvroFormat.options());
+    let needs = MetadataNeeds::default();
+    let first =
+        s.io.read_metadata(&AvroFormat, &s.file, needs, &options)
+            .await
+            .unwrap();
+    assert!(
+        s.io.cached_metadata(&AvroFormat, &s.file, needs, &options)
+            .is_some()
+    );
+    let other = FileRef {
+        version: VersionToken::Modified(1),
+        ..s.file.clone()
+    };
+    assert_ne!(other.version, s.file.version);
+    assert!(
+        s.io.cached_metadata(&AvroFormat, &other, needs, &options)
+            .is_none()
+    );
+    // The store has no such version, and the kept metadata does not hide it.
+    let read =
+        s.io.read_metadata(&AvroFormat, &other, needs, &options)
+            .await;
+    assert!(read.is_err());
+    let again =
+        s.io.read_metadata(&AvroFormat, &s.file, needs, &options)
+            .await
+            .unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+}
+
+/// A read of no column compares the file with what the store has, which is the
+/// stored size, and still sees another version.
+#[tokio::test]
+async fn rows_are_counted_without_a_column() {
+    let s = setup(&avro(), |_| ()).await;
+    assert!(!matches!(s.file.version, VersionToken::Immutable));
+    let options = FormatOptions::defaults(AvroFormat.options());
+    let schema = super::super::infer_schema_cached(
+        &AvroFormat,
+        &s.io,
+        std::slice::from_ref(&s.file),
+        &options,
+    )
+    .await
+    .unwrap();
+    let count = |file: FileRef| {
+        let (io, options) = (s.io.clone(), options.clone());
+        let req = ScanRequest::new(Arc::clone(&schema), Vec::new());
+        async move {
+            let pool: Arc<dyn krishiv_memory::MemoryPool> =
+                krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig::default());
+            let id = pool.register("scan", None);
+            let mut scan = ScanStream::open(
+                &io,
+                &AvroFormat,
+                file.clone(),
+                ByteRange::whole(file.size),
+                &req,
+                &options,
+                krishiv_memory::Reservation::new(pool, id),
+                ScanOptions::default(),
+            )
+            .await?;
+            let mut rows = 0;
+            while let Some(batch) = scan.next_batch().await? {
+                rows += batch.num_rows();
+            }
+            Ok::<usize, krishiv_common::error::KrishivError>(rows)
+        }
+    };
+    assert_eq!(count(s.file.clone()).await.unwrap(), 500);
+    // The same size, written again: the metadata is kept, the version is not its own.
+    let path = s.file.path.clone();
+    let inner = s.fault.as_ref();
+    let stored = inner.get(&path).await.unwrap().bytes().await.unwrap();
+    inner.put(&path, stored.into()).await.unwrap();
+    let e = count(s.file.clone()).await.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivFileChangedDuringRead,
+        "{e}"
+    );
 }

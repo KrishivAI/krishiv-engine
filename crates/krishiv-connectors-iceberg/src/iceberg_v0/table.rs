@@ -143,12 +143,13 @@ impl IcebergMetadata {
             })
     }
 
-    /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`].
+    /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`]. The document
+    /// alone opens no key, so an encrypted snapshot comes without its key.
     ///
     /// # Errors
     /// As [`IcebergTable::snapshot`].
     pub fn snapshot(&self, version: &VersionSpec) -> Result<TableSnapshot, KrishivError> {
-        scan::table_snapshot(&self.0, version)
+        scan::table_snapshot(&self.0, version, |_| Ok(None))
     }
 
     /// The version a read asks for by its name, clause and options; `None` when the name's
@@ -687,12 +688,9 @@ impl IcebergTable {
     /// refuses; `KRISHIV_ICEBERG_DECRYPTION_FAILED` for an encrypted snapshot whose
     /// key this table does not have.
     pub fn snapshot(&self, version: &VersionSpec) -> Result<TableSnapshot, KrishivError> {
-        let metadata = self.table.metadata();
-        let mut read = scan::table_snapshot(metadata, version)?;
-        if let Some(s) = read.snapshot_id.and_then(|id| metadata.snapshot_by_id(id)) {
-            read.manifest_list_key = self.list_key(s)?.cloned();
-        }
-        Ok(read)
+        scan::table_snapshot(self.table.metadata(), version, |s| {
+            Ok(self.list_key(s)?.cloned())
+        })
     }
 
     /// The key metadata of `snapshot`'s manifest list (`None`: a plain list).

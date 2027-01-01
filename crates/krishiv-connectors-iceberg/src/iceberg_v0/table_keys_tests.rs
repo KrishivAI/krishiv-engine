@@ -10,23 +10,31 @@ use iceberg::encryption::{
     AesGcmCipher, AesKeySize, SecureKey, SensitiveBytes, StandardKeyMetadata,
 };
 use iceberg::spec::{
-    EncryptedKey, FormatVersion, TableMetadata, TableMetadataBuilder, UnboundPartitionSpec,
+    DataContentType, DataFile, DataFileBuilder, DataFileFormat, EncryptedKey, FormatVersion,
+    ManifestFile, ManifestStatus, ManifestWriterBuilder, Struct, TableMetadata,
+    TableMetadataBuilder, UnboundPartitionSpec,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::{RowLevelOperation, TableProvider as _};
 use krishiv_exec::testing::Batches;
 use krishiv_types::batch::Batch;
 
+use super::super::append::NewManifests;
 use super::super::append_tests::walk;
 use super::super::commit::{CommitOutcome, CommitTable};
 use super::super::encrypted_plan_tests::plan_with;
+use super::super::filter::{Filtered, Removed};
+use super::super::manifest_read::tests::manifest;
+use super::super::merge::{Arranged, CopiedEntry};
 use super::super::mor_tests::Mor;
 use super::super::provider_tests::{Env, env, ixn_schema, provider_session, render};
-use super::super::scan::read_snapshot_manifests;
+use super::super::row_delta::WrittenDelete;
+use super::super::scan::{list_entries, read_snapshot_manifests};
 use super::super::sink_tests::{
     Catalog, expected, input_schema, local_path, provider, range, request, run,
 };
 use super::super::table::IcebergTable;
+use super::super::validate::read_changes;
 use super::{FileKeys, TableKeys, check_writable, list_key, refuse_encrypted};
 use crate::plan::{KeyMetadata, ScanPlan, VersionSpec};
 
@@ -522,6 +530,150 @@ fn a_plain_table_is_written_as_before() {
     let input = Batches::new(input_schema(), vec![Batch::new(range(0, 3))]);
     run(&env, sink, input, None).0.unwrap();
     assert_eq!(catalog.metadata().encryption_keys_iter().count(), 0);
+}
+
+/// A key service that wraps nothing.
+#[derive(Debug)]
+struct WrapsNothing;
+
+#[async_trait::async_trait]
+impl KeyManagementClient for WrapsNothing {
+    async fn wrap_key(&self, _: &[u8], _: &str) -> iceberg::Result<Vec<u8>> {
+        let why = "the key service is away";
+        Err(iceberg::Error::new(iceberg::ErrorKind::Unexpected, why))
+    }
+
+    async fn unwrap_key(&self, wrapped: &[u8], master: &str) -> iceberg::Result<SensitiveBytes> {
+        BoundKeys.unwrap_key(wrapped, master).await
+    }
+
+    fn supports_key_generation(&self) -> bool {
+        false
+    }
+
+    async fn generate_key(&self, master: &str) -> iceberg::Result<GeneratedKey> {
+        BoundKeys.generate_key(master).await
+    }
+}
+
+/// The manifest list is stored before its key is wrapped: when that fails, no
+/// file of the write is left.
+#[test]
+fn a_write_whose_list_key_is_not_wrapped_leaves_no_file() {
+    let t = Secret::new(&AVRO);
+    let (m, location) = t.catalog.state();
+    let keys = Arc::new(TableKeys::new(Arc::new(WrapsNothing)));
+    let table = IcebergTable::encrypted(&t.env.reg, m.clone(), &location, keys, BTreeMap::new())
+        .unwrap()
+        .with_committer(Arc::clone(&t.catalog) as Arc<dyn CommitTable>);
+    let p = t.env.provider(&table, &VersionSpec::Current).unwrap();
+    t.append_with(&p, 0, 3).unwrap_err();
+    assert_eq!(t.catalog.metadata(), m);
+    let left: Vec<String> = walk(&local_path(&t.env.at("secret")))
+        .into_iter()
+        .filter(|path| !path.ends_with(".json"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn keyed_file() -> DataFile {
+    DataFileBuilder::default()
+        .content(DataContentType::Data)
+        .file_path("file:///t/data/a.avro".to_owned())
+        .file_format(DataFileFormat::Avro)
+        .file_size_in_bytes(10)
+        .record_count(1)
+        .partition(Struct::empty())
+        .partition_spec_id(0)
+        .key_metadata(Some(vec![201, 202, 203]))
+        .build()
+        .unwrap()
+}
+
+/// The change feed reads plain lists only: a plain manifest that names an
+/// encrypted file is refused there as in a scan.
+#[test]
+fn changes_of_a_plain_manifest_name_no_encrypted_file() {
+    let env = env();
+    let m = metadata(&env.at("plain"), FormatVersion::V3, &[]);
+    let io = env.reg.file_io();
+    let e = env.rt.block_on(async {
+        let mut w = ManifestWriterBuilder::new(
+            io.new_output(env.at("m.avro")).unwrap(),
+            Some(1),
+            Arc::clone(m.current_schema()),
+            m.default_partition_spec().as_ref().clone(),
+        )
+        .build_v3_data();
+        w.add_file(keyed_file(), 1).unwrap();
+        let mut manifest = w.write_manifest_file().await.unwrap();
+        manifest.sequence_number = 1;
+        manifest.min_sequence_number = 1;
+        let listed = list_entries(vec![manifest]);
+        read_changes(&io, &listed[0], false, false, 1 << 20).await
+    });
+    let e = e.unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergDecryptionFailed,
+        "{e}"
+    );
+    assert!(e.to_string().contains("a.avro"), "{e}");
+}
+
+/// What holds a manifest or a data file as the crate has them, key and all, does
+/// not show the key.
+#[test]
+fn debug_texts_show_no_key() {
+    let named = ManifestFile {
+        key_metadata: Some(vec![201, 202, 203]),
+        ..manifest("m.avro", 1)
+    };
+    let manifests = || vec![named.clone()];
+    let texts = [
+        format!(
+            "{:?}",
+            NewManifests::rewrite(1, "u".to_owned(), manifests(), Vec::new())
+        ),
+        format!(
+            "{:?}",
+            Arranged {
+                manifests: manifests(),
+                replaced: 0
+            }
+        ),
+        format!(
+            "{:?}",
+            Filtered {
+                manifests: manifests(),
+                replaced: 0,
+                removed: Removed::default()
+            }
+        ),
+        format!(
+            "{:?}",
+            CopiedEntry {
+                status: ManifestStatus::Added,
+                file: keyed_file(),
+                snapshot_id: 1,
+                data_sequence_number: None,
+                file_sequence_number: None,
+                own_sequence_number: None,
+            }
+        ),
+        format!(
+            "{:?}",
+            WrittenDelete {
+                file: keyed_file(),
+                spec_id: 0,
+                data: "a".to_owned(),
+                positions: None,
+            }
+        ),
+    ];
+    for text in texts {
+        assert!(!text.contains("201"), "{text}");
+    }
 }
 
 #[path = "table_keys_refusal_tests.rs"]

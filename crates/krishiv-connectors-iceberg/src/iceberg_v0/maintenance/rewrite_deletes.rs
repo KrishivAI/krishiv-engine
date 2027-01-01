@@ -32,9 +32,9 @@ use crate::iceberg_v0::deletes::{read_dv, read_position_file};
 use crate::iceberg_v0::filter::{Compaction, DeleteKey, Removals};
 use crate::iceberg_v0::lazy::Locate;
 use crate::iceberg_v0::rewrite_batch::{delete_key, same_table};
-use crate::iceberg_v0::scan::{PlanEnv, plan, schema_fields, table_snapshot};
+use crate::iceberg_v0::scan::{PlanEnv, plan, schema_fields};
 use crate::iceberg_v0::sink::{Overwrite, WriteTarget, Written, commit_overwrite, random_uuid};
-use crate::iceberg_v0::table_keys::FileKeys;
+use crate::iceberg_v0::table_keys::{FileKeys, current_snapshot};
 use crate::iceberg_v0::validate::{Checks, Validation};
 use crate::plan::DeleteKind;
 use crate::plan::entry::{
@@ -42,7 +42,7 @@ use crate::plan::entry::{
 };
 use crate::plan::metrics::WriterMetrics;
 use crate::plan::prune::{PruneOptions, Pruner};
-use crate::plan::snapshot::{TableSnapshot, VersionSpec};
+use crate::plan::snapshot::TableSnapshot;
 
 /// The table property with the default target size of a delete file.
 pub(super) const TARGET_FILE_SIZE: &str = "write.delete.target-file-size-bytes";
@@ -192,11 +192,11 @@ pub(super) fn locate(target: &WriteTarget) -> Locate {
 
 /// The current snapshot of `target`'s table and its plan, unfiltered: every live data file with the deletes that apply
 /// to it.
-pub(super) async fn plan_current(
+pub(in crate::iceberg_v0) async fn plan_current(
     target: &WriteTarget,
 ) -> Result<(TableSnapshot, ScanPlan), KrishivError> {
     let metadata = &target.base;
-    let snapshot = table_snapshot(metadata, &VersionSpec::Current)?;
+    let snapshot = current_snapshot(target.keys.as_deref(), metadata).await?;
     let fields = schema_fields(metadata.current_schema());
     let metrics = WriterMetrics::from_properties(
         metadata

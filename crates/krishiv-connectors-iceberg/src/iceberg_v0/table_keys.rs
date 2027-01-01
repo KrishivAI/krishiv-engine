@@ -38,7 +38,7 @@ use krishiv_common::error::KrishivError;
 use super::encrypted_file::decryption_failed;
 use super::metadata_tables::{internal, unsupported};
 use super::storage::from_iceberg;
-use crate::plan::KeyMetadata;
+use crate::plan::{KeyMetadata, TableSnapshot, VersionSpec};
 
 /// The kind of file named in errors about a manifest list.
 const LIST: &str = "manifest list";
@@ -365,6 +365,21 @@ pub(crate) async fn list_key(
         (Some(_), Some(_), None) => failed("the table was opened without its key"),
         (Some(_), Some(id), Some(keys)) => keys.open(metadata, id, location).await.map(Some),
     }
+}
+
+/// The current snapshot of `metadata`, its manifest list's key opened with `keys` (a write's).
+///
+/// # Errors
+/// As [`list_key`] and [`table_snapshot`](super::scan::table_snapshot).
+pub(crate) async fn current_snapshot(
+    keys: Option<&TableKeys>,
+    metadata: &TableMetadata,
+) -> Result<TableSnapshot, KrishivError> {
+    let key = match metadata.current_snapshot() {
+        Some(s) => list_key(keys, metadata, s).await?,
+        None => None,
+    };
+    super::scan::table_snapshot(metadata, &VersionSpec::Current, |_| Ok(key))
 }
 
 #[cfg(test)]

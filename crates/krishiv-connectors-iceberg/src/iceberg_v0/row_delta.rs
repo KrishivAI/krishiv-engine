@@ -586,7 +586,7 @@ fn delete_key(d: &DeleteFileEntry) -> DeleteKey {
 }
 
 /// One delete file entry a task wrote.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct WrittenDelete {
     /// Its manifest entry.
     pub(crate) file: DataFile,
@@ -596,6 +596,17 @@ pub(crate) struct WrittenDelete {
     pub(crate) data: String,
     /// A DV's positions (for merging two tasks' DVs of one file).
     pub(crate) positions: Option<RoaringTreemap>,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for WrittenDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WrittenDelete")
+            .field("path", &self.file.file_path())
+            .field("spec_id", &self.spec_id)
+            .field("data", &self.data)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What one task wrote.

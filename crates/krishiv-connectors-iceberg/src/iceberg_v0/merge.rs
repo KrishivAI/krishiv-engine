@@ -181,12 +181,21 @@ pub(crate) struct MergeContext<'a> {
 
 /// An attempt's manifests in list order, and how many base manifests were
 /// merged (`manifests-replaced`).
-#[derive(Debug)]
 pub(crate) struct Arranged {
     /// The manifests of the list.
     pub(crate) manifests: Vec<ManifestFile>,
     /// Base manifests merged into a new manifest.
     pub(crate) replaced: usize,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for Arranged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Arranged")
+            .field("manifests", &self.manifests.len())
+            .field("replaced", &self.replaced)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The list of an append's attempt (module docs): `fresh` (this write's new
@@ -389,7 +398,7 @@ async fn copy_entries(
 /// One entry of a manifest as a copy writes it: the file with its partition tuple widened to
 /// the current type and, for a live data file of a v3 table, its resolved `first_row_id`; the
 /// snapshot id and sequence numbers after inheritance.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct CopiedEntry {
     /// The entry's status in its manifest.
     pub(crate) status: ManifestStatus,
@@ -403,6 +412,18 @@ pub(crate) struct CopiedEntry {
     pub(crate) file_sequence_number: Option<i64>,
     /// The data sequence number the entry itself carries.
     pub(crate) own_sequence_number: Option<i64>,
+}
+
+/// By hand: the files carry their keys.
+impl std::fmt::Debug for CopiedEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CopiedEntry")
+            .field("status", &self.status)
+            .field("path", &self.file.file_path())
+            .field("snapshot_id", &self.snapshot_id)
+            .field("data_sequence_number", &self.data_sequence_number)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CopiedEntry {

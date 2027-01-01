@@ -128,9 +128,9 @@ fn check_encryption(properties: &BTreeMap<String, String>) -> Result<(), Krishiv
             "CREATE TABLE with an empty {ENCRYPTION_KEY_ID}"
         )));
     }
-    if let Some(length) = length.filter(|l| !matches!(l.as_str(), "16" | "32")) {
+    if let Some(length) = length.filter(|l| !matches!(l.as_str(), "16" | "24" | "32")) {
         return Err(unsupported(format!(
-            "CREATE TABLE with {ENCRYPTION_KEY_LENGTH} = '{length}' (16 or 32)"
+            "CREATE TABLE with {ENCRYPTION_KEY_LENGTH} = '{length}' (16, 24 or 32)"
         )));
     }
     if properties.get("format-version").map(String::as_str) != Some("3") {
@@ -246,6 +246,7 @@ mod tests {
         for good in [
             vec![key, v3],
             vec![key, v3, (length, "16")],
+            vec![key, v3, (length, "24")],
             vec![key, v3, (length, "32")],
         ] {
             let body = create(&good).unwrap();
@@ -257,7 +258,7 @@ mod tests {
                 vec![key, ("format-version", "2")],
                 "without 'format-version' = '3'",
             ),
-            (vec![key, v3, (length, "24")], "= '24' (16 or 32)"),
+            (vec![key, v3, (length, "20")], "= '20' (16, 24 or 32)"),
             (
                 vec![("encryption.key-id", ""), v3],
                 "an empty encryption.key-id",

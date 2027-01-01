@@ -1104,7 +1104,8 @@ pub(crate) async fn read_history(
 
 /// A manifest's `ADDED` and `DELETED` entries, inherited; its `EXISTING`
 /// entries too when `existing`. An encrypted manifest is opened only when its
-/// list was encrypted (`list_encrypted`).
+/// list was encrypted (`list_encrypted`), and the files it names must be
+/// encrypted exactly then.
 pub(super) async fn read_changes(
     io: &FileIO,
     manifest: &ManifestFileEntry,
@@ -1115,9 +1116,7 @@ pub(super) async fn read_changes(
     let key = manifest.key_metadata.as_ref().filter(|_| list_encrypted);
     let bytes = read_listed_manifest(io, manifest, key.map(KeyMetadata::expose), max_bytes).await?;
     let mut entries = inherit_changes(manifest, parse_manifest(&bytes, manifest.spec_id)?)?;
-    if list_encrypted {
-        check_files_match(true, entries.iter().map(|e| &data_entry(e).file))?;
-    }
+    check_files_match(list_encrypted, entries.iter().map(|e| &data_entry(e).file))?;
     entries.retain(|e| existing || data_entry(e).status != EntryStatus::Existing);
     Ok(entries)
 }

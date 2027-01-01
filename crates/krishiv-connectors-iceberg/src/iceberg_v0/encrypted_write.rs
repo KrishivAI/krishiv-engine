@@ -3,8 +3,9 @@
 //! encoder and the upload, a block (1 MiB) at a time.
 //!
 //! `krishiv-io`'s `Upload` is no iceberg-rust `FileWrite`, so the crate's
-//! encrypting writer writes into a queue here, which the caller ships. At most
-//! one plain block waits for the rest of it ([`EncryptedStream::held`]).
+//! encrypting writer writes into a queue here, which the caller ships. That
+//! writer copies all it is given into one buffer, which never shrinks, so it is
+//! given a block's bytes at most at a time ([`EncryptedStream::held`]).
 //!
 //! Files written whole (manifests, deletion vectors) use
 //! [`FileKeys::write`](super::table_keys::FileKeys::write).
@@ -19,6 +20,9 @@ use krishiv_common::error::KrishivError;
 use super::storage::from_iceberg;
 use super::table_keys::{FileKeys, encode};
 use crate::plan::KeyMetadata;
+
+/// The plain bytes of a block.
+const BLOCK: usize = 1024 * 1024;
 
 /// The stored bytes not shipped yet, and how many there were in all.
 #[derive(Default)]
@@ -55,8 +59,10 @@ pub(super) struct EncryptedStream {
     writer: AesGcmFileWrite,
     queue: Arc<Mutex<Queue>>,
     key: StandardKeyMetadata,
-    /// The plain bytes given.
-    plain: u64,
+    /// The plain bytes waiting for the rest of their block.
+    waiting: usize,
+    /// The most bytes the writer's buffer held at once.
+    longest: usize,
 }
 
 impl EncryptedStream {
@@ -74,7 +80,8 @@ impl EncryptedStream {
             writer,
             queue,
             key,
-            plain: 0,
+            waiting: 0,
+            longest: 0,
         })
     }
 
@@ -84,8 +91,14 @@ impl EncryptedStream {
     /// # Errors
     /// The cipher's.
     pub(super) async fn push(&mut self, plain: Bytes) -> Result<Vec<Bytes>, KrishivError> {
-        self.plain += plain.len() as u64;
-        self.writer.write(plain).await.map_err(from_iceberg)?;
+        let mut rest = plain;
+        while !rest.is_empty() {
+            let part = rest.split_to(rest.len().min(BLOCK - self.waiting));
+            let filled = self.waiting + part.len();
+            self.longest = self.longest.max(filled);
+            self.writer.write(part).await.map_err(from_iceberg)?;
+            self.waiting = filled % BLOCK;
+        }
         Ok(self.take())
     }
 
@@ -103,9 +116,10 @@ impl EncryptedStream {
         std::mem::take(&mut lock(&self.queue).chunks)
     }
 
-    /// The plain bytes waiting for the rest of their block.
+    /// The memory the writer's buffer takes until the file ends, two blocks at
+    /// most: a vector that grows at most doubles the bytes it needs.
     pub(super) fn held(&self) -> usize {
-        usize::try_from(self.plain % (1024 * 1024)).unwrap_or(usize::MAX)
+        2 * self.longest
     }
 }
 

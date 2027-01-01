@@ -764,6 +764,14 @@ impl DataFileWriter {
         Ok(())
     }
 
+    /// The part of [`Self::held`] that [`Self::flush`] does not free.
+    pub(crate) fn fixed(&self) -> usize {
+        self.open
+            .iter()
+            .filter_map(|f| f.cipher.as_ref().map(EncryptedStream::held))
+            .fold(0, usize::saturating_add)
+    }
+
     /// The bytes the open files buffer.
     pub(crate) fn held(&self) -> usize {
         self.open
