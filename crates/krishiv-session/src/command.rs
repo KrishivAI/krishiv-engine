@@ -309,6 +309,9 @@ impl Session {
         }
         let plan = krishiv_sql::lower_identified(&v.query, self.next_source_id(), false, ids)
             .map_err(|e| e.error)?;
+        if collation != krishiv_types::Collation::UTF8_BINARY {
+            crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
+        }
         crate::catalog::check_view_cycle(
             &self.state.catalog,
             &key,

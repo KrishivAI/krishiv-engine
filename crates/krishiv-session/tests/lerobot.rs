@@ -359,3 +359,30 @@ fn views_over_a_temporary_view_of_a_read() {
         "{error}"
     );
 }
+
+#[test]
+fn views_over_a_path_read_in_sql() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    let path = format!("SELECT * FROM lerobot.`{}`", root.display());
+    strings(&s, &format!("CREATE TEMPORARY VIEW t AS {path}"));
+    assert_eq!(strings(&s, "SELECT CAST(count(*) AS STRING) FROM t"), ["5"]);
+    // A permanent view could not be read, so none is stored and the one there stays.
+    strings(&s, "CREATE VIEW kept AS SELECT 'a' AS c");
+    for sql in [
+        format!("CREATE VIEW p AS {path}"),
+        format!("CREATE OR REPLACE VIEW kept AS {path}"),
+        format!("ALTER VIEW kept AS {path}"),
+        format!("CREATE TEMPORARY VIEW c DEFAULT COLLATION UTF8_LCASE AS {path}"),
+    ] {
+        let error = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{sql}: {error}"
+        );
+    }
+    assert_eq!(strings(&s, "SELECT c FROM kept"), ["a"]);
+}

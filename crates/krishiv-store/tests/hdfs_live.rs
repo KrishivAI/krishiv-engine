@@ -170,6 +170,18 @@ async fn scenario(store: Arc<dyn ObjectStore>, root: Path) {
     );
     assert!(names(&*store, &at("dir/big")).await.is_empty());
     assert!(names(&*store, &at("nowhere")).await.is_empty());
+    // A directory is no object, and says that it is one; a missing path does not.
+    for (path, directory) in [("dir", true), ("nowhere", false)] {
+        let error = store.head(&at(path)).await.unwrap_err();
+        let object_store::Error::NotFound { source, .. } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(
+            source.is::<krishiv_store::IsDirectory>(),
+            directory,
+            "{path}"
+        );
+    }
     let level = store.list_with_delimiter(Some(&root)).await.unwrap();
     assert_eq!(level.common_prefixes, [at("dir")]);
     assert_eq!(level.objects.len(), 3);

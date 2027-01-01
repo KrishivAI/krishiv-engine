@@ -621,7 +621,17 @@ impl ObjectStore for HdfsStore {
     async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
         let path = absolute(location);
         let client = self.client().await?;
-        let status = self.stat(&path).await.map_err(|e| failed(&path, e))?;
+        let info = (client.get_file_info(&path).await).map_err(|e| failed(&path, e))?;
+        if info.isdir {
+            return Err(Error::NotFound {
+                path,
+                source: Box::new(crate::IsDirectory),
+            });
+        }
+        let status = Written {
+            size: info.length as u64,
+            modified_ms: info.modification_time,
+        };
         let meta = object_meta(location.clone(), status.size, status.modified_ms)?;
         options.check_preconditions(&meta)?;
         let range = match &options.range {

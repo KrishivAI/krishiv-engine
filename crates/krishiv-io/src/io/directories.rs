@@ -5,14 +5,14 @@
 use std::collections::HashSet;
 
 use object_store::path::Path;
-use object_store::{ListResult, ObjectMeta, ObjectStore};
+use object_store::{GetOptions, ObjectMeta, ObjectStore};
 
-use super::{Held, IoContext, Result, StoreId};
+use super::{Held, IoContext, Result, ScheduledRequest, StoreId};
 
 impl IoContext {
     /// [`Self::list`] of a directory, `None` when there is no such directory. On an object store
     /// the listing itself answers that, except for an empty one on Azure,
-    /// which the listing of its parent names.
+    /// which the listing of its parent names, and on HDFS, which the path itself tells.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries, and memory errors.
@@ -25,7 +25,7 @@ impl IoContext {
             let listed = self.list_after(store, path, None).await?;
             let exists = !listed.is_empty()
                 || path.as_ref().is_empty()
-                || (empty_directories_exist(store) && self.parent_names(store, path).await?);
+                || (empty_directories_exist(store) && self.is_empty_directory(store, path).await?);
             return Ok(exists.then(|| listed.map(|l| without_markers(path, l))));
         }
         if !self.is_directory(store, path).await? {
@@ -38,7 +38,7 @@ impl IoContext {
     /// which the first page of its own listing answers: its parent may hold any number of other
     /// directories, and the credentials may not cover it. A file system shows an empty directory
     /// only in the listing of its parent, and so does Azure, where the parent is asked about a
-    /// path with nothing under it.
+    /// path with nothing under it. HDFS is asked about the path itself.
     ///
     /// # Errors
     /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
@@ -59,7 +59,7 @@ impl IoContext {
                 return Ok(first.is_some());
             }
         }
-        self.parent_names(store, path).await
+        self.is_empty_directory(store, path).await
     }
 
     /// Whether `store` may hold a directory that a recursive listing does not show: a file
@@ -68,31 +68,37 @@ impl IoContext {
         !store.is_remote() || empty_directories_exist(store)
     }
 
-    /// Whether the listing of `path`'s parent names `path` as a directory.
-    async fn parent_names(&self, store: &StoreId, path: &Path) -> Result<bool> {
+    /// Whether `path`, with nothing under it, is a directory. HDFS is asked about the path
+    /// itself: a principal may use a directory whose parent it may not list. Elsewhere the
+    /// listing of the parent names it.
+    async fn is_empty_directory(&self, store: &StoreId, path: &Path) -> Result<bool> {
         let (s, lane) = self.sched.store(store)?;
+        let hdfs = (store.key().split_once("://"))
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hdfs"));
+        if hdfs {
+            return self
+                .metadata_request(&lane, store, path, || async {
+                    let head = GetOptions {
+                        head: true,
+                        extensions: ScheduledRequest.into_extensions(),
+                        ..GetOptions::default()
+                    };
+                    match s.get_opts(path, head).await {
+                        Ok(_) => Ok(false),
+                        Err(object_store::Error::NotFound { source, .. }) => {
+                            Ok(source.is::<krishiv_store::IsDirectory>())
+                        }
+                        Err(e) => Err(e),
+                    }
+                })
+                .await;
+        }
         let mut parts: Vec<_> = path.parts().collect();
         parts.pop();
         let parent = Path::from_iter(parts);
-        // HDFS lets a principal write below a directory it may not list. The answer is then
-        // "no such directory", as the path's own listing says.
-        let hdfs = (store.key().split_once("://"))
-            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("hdfs"));
         let listed = self
             .metadata_request(&lane, store, &parent, || {
-                let list = s.list_with_delimiter((parent.as_ref() != "").then_some(&parent));
-                async move {
-                    match list.await {
-                        Err(object_store::Error::PermissionDenied { .. }) if hdfs => {
-                            Ok(ListResult {
-                                common_prefixes: Vec::new(),
-                                objects: Vec::new(),
-                                extensions: Default::default(),
-                            })
-                        }
-                        listed => listed,
-                    }
-                }
+                s.list_with_delimiter((parent.as_ref() != "").then_some(&parent))
             })
             .await?;
         Ok(listed.common_prefixes.iter().any(|p| p == path))

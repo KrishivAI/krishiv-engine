@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod credentials;
+mod directory;
 pub mod egress;
 mod error;
 #[cfg(feature = "cloud")]
@@ -61,6 +62,7 @@ pub use credentials::{
     CredentialScope, CredentialSource, DEFAULT_REFRESH_SKEW, RefreshingProvider, ScopedCredential,
     effective_skew,
 };
+pub use directory::IsDirectory;
 pub use error::Result;
 #[cfg(feature = "cloud")]
 pub use http_clients::DataOnlyClients;

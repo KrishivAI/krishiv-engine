@@ -187,7 +187,8 @@ impl FaultStore {
     }
 
     /// `path` is an empty directory of a store with real directories (Azure Data Lake Storage
-    /// Gen2): the listing of its parent names it, its own listing is empty.
+    /// Gen2, HDFS): the listing of its parent names it, its own listing is empty, and a read of
+    /// it says it is a directory.
     pub fn set_empty_directory(&self, path: Path) {
         lock(&self.state).empty_dirs.push(path);
     }
@@ -260,6 +261,12 @@ impl ObjectStore for FaultStore {
             if st.fail_gets > 0 {
                 st.fail_gets -= 1;
                 return Err(transient(st.retry_after));
+            }
+            if st.empty_dirs.contains(location) {
+                return Err(object_store::Error::NotFound {
+                    path: location.to_string(),
+                    source: Box::new(krishiv_store::IsDirectory),
+                });
             }
             if st.markers.contains(location) {
                 return Err(object_store::Error::NotFound {
