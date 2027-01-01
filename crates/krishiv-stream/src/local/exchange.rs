@@ -191,6 +191,7 @@ impl FrameInput for TaskInput {
     fn set_clock(&mut self, clock: &Arc<dyn Clock>) {
         match self {
             Self::Source(source) => source.set_clock(clock),
+            Self::Continuous(source) => source.set_clock(clock),
             Self::Edges(edges) => edges.set_clock(clock),
         }
     }
@@ -198,6 +199,7 @@ impl FrameInput for TaskInput {
     fn take_alignment(&mut self) -> Option<AlignmentSpan> {
         match self {
             Self::Source(source) => source.take_alignment(),
+            Self::Continuous(source) => source.take_alignment(),
             Self::Edges(edges) => edges.take_alignment(),
         }
     }
