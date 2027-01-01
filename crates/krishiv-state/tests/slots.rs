@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
+use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_key, slot_end, slot_start};
 use krishiv_state::native::plain::PlainFiles;
@@ -234,5 +235,44 @@ async fn a_large_retired_slot_is_emptied_in_one_commit() {
         commit(&mut *h, 2).await;
         assert_eq!(rows(&*h, A, 0..2, 2).await, [], "{name}");
         assert_eq!(rows(&*h, B, 0..2, 2).await.len(), 1, "{name}");
+    }
+}
+
+/// There is a range per key group and retired slot: none is held between the open and the deletes, so a
+/// restore cannot fill the write buffer before the first row.
+#[tokio::test(flavor = "multi_thread")]
+async fn retired_slots_take_no_write_buffer() {
+    const NEW: StateSlot = StateSlot(200);
+    let old: Vec<StateSlot> = (0..100).map(StateSlot).collect();
+    let groups = 0..KEY_GROUPS;
+    let last = g(KEY_GROUPS - 1);
+    for (name, be) in backends() {
+        let slots = StateSlots::new(old.clone(), []);
+        let mut h = open(&*be, 1, groups.clone(), &slots, &[]).await;
+        let k = encode_key(last, old[99], b"k");
+        h.put(k.clone(), Bytes::from_static(b"v"));
+        let first = commit(&mut *h, 1).await;
+        drop(h);
+
+        let slots = StateSlots::new([NEW], old[98..].to_vec());
+        let h = open(
+            &*be,
+            2,
+            groups.clone(),
+            &slots,
+            std::slice::from_ref(&first),
+        )
+        .await;
+        assert_eq!(h.buffered_bytes(), 0, "{name}");
+        drop(h);
+
+        // Only a few groups, so that the deletes scan little.
+        let few = KEY_GROUPS - 4..KEY_GROUPS;
+        let slots = StateSlots::new([NEW], old.clone());
+        let mut h = open(&*be, 3, few.clone(), &slots, &[first]).await;
+        assert_eq!(h.buffered_bytes(), 0, "{name}");
+        h.flush().await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        commit(&mut *h, 2).await;
+        assert_eq!(rows(&*h, old[99], few, 2).await, [], "{name}");
     }
 }

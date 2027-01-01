@@ -133,7 +133,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (own functions, arguments, outputs). A pipeline (`Lineage`) pairs by pinned `name`, then by hashes, and refuses a
   changed `detail`; a Spark-API query (`Ordinal`) ignores names, and a changed hash warns (`definition_changes`) or
   refuses (`OnDefinitionChange`, `krishiv.stream.restore.onDefinitionChange`). `check_plan_names`: 1 to 128
-  characters, unique. `StoredOperator.places`: the slot and value schema of each state, by name.
+  characters, unique. States pair by name; a stored state the plan has only under another key format (`agg.k1`, now
+  `agg.k1.c1`; `norm_key::state_base`) is `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE`, also with the schema check off, never
+  one state dropped and one added. `StoredOperator.places`: the slot and value schema of each state, by name.
 - `state_layout.rs`: where an operator's states are in its one handle. `OperatorLayout::assign` keeps the slots the
   manifest has, gives a new name the next slot (`next_state_slot`; never used again, 65,536 in a query, then
   `KRISHIV_STATE_SLOTS_EXHAUSTED`) and lists the slots of names the plan dropped (`retired`: the backend deletes their
@@ -186,6 +188,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
   carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
+  A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
+  (`BatchSinkHook::call`), so its ack may hold a staged one; another sink's is still refused.
 - `query.rs` (+ `query/tests.rs`, DS-2b): `run_query`, one whole run: `metadata`, `start`, the open group committed
   again, the replay, new epochs, `.end`. The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `StartChecks` of a query without state. Refuses continuous triggers, state and fall-back.

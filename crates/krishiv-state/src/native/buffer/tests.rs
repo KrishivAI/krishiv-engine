@@ -233,3 +233,32 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn the_start_of_a_range_is_never_longer_than_a_key() {
+    let user = MAX_KEY_BYTES - KEY_HEAD_BYTES;
+    // It starts one byte after the longest key `k...k`, which stays; the next key goes.
+    let mut long = vec![b'k'; user + 1];
+    long[user] = 0;
+    let mut above = long[..user].to_vec();
+    above[user - 1] += 1;
+    let mut buffer = OpenBuffer::default();
+    for k in [&long[..user], &above] {
+        buffer.write(key(1, 1, k), Some(b("v")));
+    }
+    buffer.delete_range(&key(1, 1, &long), &key(1, 1, b"z"));
+    let run = buffer.take();
+    assert_eq!(run.rows, [(key(1, 1, &long[..user]), Some(b("v")))]);
+    assert!((run.ranges.iter()).all(|(from, to)| from.len().max(to.len()) <= MAX_KEY_BYTES));
+
+    // No key lies in these two: between two bounds that are too long, and after the last key of the slot.
+    let mut longer = long.clone();
+    longer.push(0);
+    let last = vec![u8::MAX; user + 1];
+    buffer.delete_range(&key(1, 1, &long), &key(1, 1, &longer));
+    buffer.delete_range(
+        &key(1, 1, &last),
+        &slot_start(KeyGroup::new(1).unwrap(), StateSlot(2)),
+    );
+    assert!(buffer.is_empty() && buffer.bytes() == 0);
+}

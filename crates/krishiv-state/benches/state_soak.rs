@@ -347,22 +347,28 @@ impl Instance {
         Ok(())
     }
 
-    /// Releases the checkpoints of epochs `KEEP` or more behind `epoch` (what `StateHandle::release` will do).
+    /// Releases the checkpoints that no epoch less than `KEEP` behind `epoch` names, as `StateHandle::release`
+    /// does: an epoch without changes names the newest checkpoint before it, however old.
     async fn release(&mut self, store: &Arc<dyn ObjectStore>, epoch: u64) -> Res<()> {
         let Some(path) = &self.admin_path else {
             return Ok(());
         };
         let admin = Admin::builder(path.clone(), Arc::clone(store)).build();
-        for ck in admin.list_checkpoints(None).await.map_err(text)? {
-            let old = ck
-                .name
-                .as_deref()
-                .and_then(|n| n.strip_prefix('e'))
-                .and_then(|n| n.parse::<u64>().ok())
-                .is_some_and(|n| n + KEEP <= epoch);
-            if old {
-                admin.delete_checkpoint(ck.id).await.map_err(text)?;
-            }
+        let oldest_kept = (epoch + 1).saturating_sub(KEEP);
+        let mut old: Vec<_> = admin
+            .list_checkpoints(None)
+            .await
+            .map_err(text)?
+            .into_iter()
+            .filter_map(|ck| {
+                let n = ck.name.as_deref()?.strip_prefix('e')?.parse::<u64>().ok()?;
+                (n <= oldest_kept).then_some((n, ck.id))
+            })
+            .collect();
+        old.sort_unstable_by_key(|(n, _)| *n);
+        old.pop();
+        for (_, id) in old {
+            admin.delete_checkpoint(id).await.map_err(text)?;
         }
         Ok(())
     }

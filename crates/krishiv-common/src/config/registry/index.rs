@@ -122,3 +122,29 @@ const fn less(a: &str, b: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{entries, entry_count, less, name_count, sorted};
+    use crate::config::registry::{INDEX, REGISTRY, TOPICS};
+
+    /// The statics are built at compile time; the builders give the same lists when they run.
+    #[test]
+    fn the_builders_give_the_registry_and_its_index() {
+        let built = entries::<{ entry_count(TOPICS) }>(TOPICS);
+        assert_eq!(entry_count(TOPICS), REGISTRY.len());
+        let listed = TOPICS.iter().flat_map(|topic| topic.iter());
+        assert!(built.iter().zip(listed).all(|(a, b)| std::ptr::eq(*a, *b)));
+
+        let index = sorted::<{ name_count(TOPICS) }>(TOPICS);
+        assert_eq!(name_count(TOPICS), INDEX.len());
+        assert!(
+            index
+                .iter()
+                .zip(INDEX)
+                .all(|(a, b)| a.0 == b.0 && std::ptr::eq(a.1, b.1))
+        );
+        assert!(index.is_sorted_by_key(|(name, _)| (name.len(), *name)));
+        assert!(!less("krishiv.a", "krishiv.a"));
+    }
+}
