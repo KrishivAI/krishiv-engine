@@ -120,8 +120,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   only without a location, never a silent fallback; `CheckpointLocation`: a local directory a user named is `Anchored`,
   in a store that never looks it up by name again), `StateClaim` (instances and memory reserved before
   anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
-  of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
-  definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
+  of a start that restores nothing; `check_formats` reads the versions inside the state files before the start writes;
+  `definition_warning` the text a Spark-API restart warns with when an operator's definition changed, for the run
+  driver to log) and `open` -> `OpenState` (one handle per operator and partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
   restart.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`

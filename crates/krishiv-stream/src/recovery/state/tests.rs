@@ -1065,6 +1065,46 @@ mod durable {
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
+    /// Files of a newer build: the start is refused before it writes, so the run that can read them goes on. A
+    /// damaged file is not a newer one.
+    #[tokio::test]
+    async fn state_files_of_a_newer_build_refuse_the_start_before_it_writes() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        let m = manifest(1, started.generation, 4, snapshots);
+        append(&log, &m).await;
+        drop(open.close().await);
+        let slots = log.slots(None).await.unwrap();
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let file = (files.into_iter().map(|f| f.location))
+            .find(|f| f.extension() == Some("sst"))
+            .unwrap();
+        let whole = store.get(&file).await.unwrap().bytes().await.unwrap();
+        let end = whole.len() - 2;
+        let newer = [&whole[..end], &3_u16.to_be_bytes()].concat();
+        store.put(&file, newer.into()).await.unwrap();
+
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::CannotLoadStateStoreUnexpectedVersion)
+        );
+        assert_eq!(log.slots(None).await.unwrap(), slots);
+
+        store
+            .put(&file, whole.slice(..end / 2).into())
+            .await
+            .unwrap();
+        assert!(checks.check_formats(&m).await.is_ok());
+    }
+
     /// The claim is taken, then a later check of the start refuses it.
     #[tokio::test]
     async fn a_start_refused_after_the_claim_leaves_the_counts_unchanged() {

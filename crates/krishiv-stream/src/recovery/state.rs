@@ -54,6 +54,10 @@ const DEFAULT_STORE: &str = SLATEDB;
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
 
+/// Snapshots whose file versions one start reads at the same time.
+#[cfg(feature = "slatedb")]
+const FORMATS_AT_ONCE: usize = 32;
+
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
@@ -733,6 +737,26 @@ impl StartChecks for StateStart {
         let partitions = self.partitions(Some(manifest));
         self.claim(partitions)?;
         self.openings(&ids, partitions, Some(manifest)).map(drop)
+    }
+
+    async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        match &self.state.inner {
+            Inner::Stateless | Inner::Memory(_) => {
+                let _ = manifest;
+                Ok(())
+            }
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(backend) => {
+                use futures::TryStreamExt as _;
+                let checks: Vec<_> = (manifest.state.values().flatten())
+                    .map(|snapshot| backend.check_formats(snapshot))
+                    .collect();
+                futures::stream::iter(checks)
+                    .buffer_unordered(FORMATS_AT_ONCE)
+                    .try_collect()
+                    .await
+            }
+        }
     }
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
