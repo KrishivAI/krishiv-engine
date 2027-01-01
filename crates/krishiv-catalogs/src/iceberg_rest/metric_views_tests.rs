@@ -155,25 +155,36 @@ fn a_token_that_cannot_be_renewed_is_refused_at_once() {
 }
 
 #[test]
-fn too_many_columns_is_read_from_either_error_body() {
+fn too_many_columns_is_read_from_the_class_and_its_details() {
     let class = "KRISHIV_METRIC_VIEW_TOO_LARGE";
-    for (body, limit) in [
-        (json!({"error": {"type": class, "limit": 9}}), 9),
-        (json!({"error_class": class, "limit": 9}), 9),
-        (json!({"code": class}), 500),
+    let body = |details: Value| {
+        json!({"error": {
+            "message": "the metric view is past the limit on its dimensions and measures",
+            "type": "BadRequestException",
+            "code": 400,
+            "krishiv_error_class": class,
+            "details": details,
+        }})
+    };
+    for (details, limit) in [
+        (json!({"limit": "dimensions and measures"}), 500),
+        (json!({"limit": "9"}), 9),
+        (json!({"limit": 9}), 9),
+        (json!({}), 500),
     ] {
         assert_eq!(
-            create(&always(400, body.to_string())).unwrap(),
+            create(&always(400, body(details.clone()).to_string())).unwrap(),
             CreateAnswer::TooLarge { limit },
-            "{body}"
+            "{details}"
         );
     }
-    // A message that only mentions the class is an ordinary refusal.
-    create(&always(
-        400,
-        json!({"error": {"message": class}}).to_string(),
-    ))
-    .unwrap_err();
+    // Another limit, and a message that only mentions the class, are ordinary refusals.
+    for body in [
+        body(json!({"limit": "stored size"})),
+        json!({"error": {"message": class, "type": "BadRequestException", "code": 400}}),
+    ] {
+        create(&always(400, body.to_string())).unwrap_err();
+    }
 }
 
 #[test]

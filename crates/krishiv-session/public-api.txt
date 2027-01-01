@@ -3084,7 +3084,10 @@ impl core::fmt::Debug for krishiv_session::pipelines::FlowSpec
 pub fn krishiv_session::pipelines::FlowSpec::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::FlowSpec
 #[non_exhaustive] pub struct krishiv_session::pipelines::MemberPlan
+pub krishiv_session::pipelines::MemberPlan::auto_cdc: bool
+pub krishiv_session::pipelines::MemberPlan::check_actions: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::class: krishiv_session::pipelines::MemberClass
+pub krishiv_session::pipelines::MemberPlan::connections: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::decision: core::option::Option<krishiv_session::pipelines::Decision>
 pub krishiv_session::pipelines::MemberPlan::downstream: bool
 pub krishiv_session::pipelines::MemberPlan::effect: krishiv_session::pipelines::Effect
@@ -3094,6 +3097,7 @@ pub krishiv_session::pipelines::MemberPlan::name: krishiv_session::pipelines::Da
 pub krishiv_session::pipelines::MemberPlan::reads: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::MemberPlan::refresh_reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::pipelines::MemberPlan::schema: core::option::Option<krishiv_types::nested::StructType>
+pub krishiv_session::pipelines::MemberPlan::user_code: bool
 impl core::clone::Clone for krishiv_session::pipelines::MemberPlan
 pub fn krishiv_session::pipelines::MemberPlan::clone(&self) -> krishiv_session::pipelines::MemberPlan
 impl core::cmp::Eq for krishiv_session::pipelines::MemberPlan
@@ -4578,6 +4582,7 @@ pub fn krishiv_session::Session::register_batch_source(&self, &str, &str, arrow_
 pub fn krishiv_session::Session::register_planned_source(&self, &str, &str, arrow_schema::schema::SchemaRef, impl core::convert::Into<krishiv_session::SourceRead>, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>)
+pub fn krishiv_session::Session::with_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
 impl krishiv_session::Session

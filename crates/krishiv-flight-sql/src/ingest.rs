@@ -114,7 +114,7 @@ impl FlightSqlServer {
             call.mark_changed();
         }
         let gate = entry.shared().await;
-        let loaded = entry.session().ingest(target, schema, batches).await;
+        let loaded = call.session.ingest(target, schema, batches).await;
         drop(gate);
         let rows = loaded.map_err(|e| {
             let transport = broken.lock().unwrap_or_else(PoisonError::into_inner).take();
