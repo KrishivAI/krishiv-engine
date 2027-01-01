@@ -409,14 +409,15 @@ async fn a_session_with_limits_runs_no_statement_of_the_caller_before_them() {
         let error = expecting(&target, guard, &options, read).await.unwrap_err();
         assert!(matches!(error, ReadError::InitStatement), "{error}");
     }
-    assert_eq!(all(&mut seen), []);
+    // A reader that is dropped sends a cancel request, in its own time; no statement was sent.
+    assert_eq!(statements(&mut seen), []);
     // Without limits it runs first, outside the transaction, as Spark's does.
     drop(
         expecting(&target, Guard::default(), &options, read)
             .await
             .unwrap(),
     );
-    let got = all(&mut seen);
+    let got = statements(&mut seen);
     assert_eq!(
         got[..2],
         [
@@ -424,6 +425,13 @@ async fn a_session_with_limits_runs_no_statement_of_the_caller_before_them() {
             Seen::Simple("BEGIN".to_owned())
         ]
     );
+}
+
+/// What the server was asked to run, without the cancel requests.
+fn statements(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {
+    let mut seen = all(seen);
+    seen.retain(|s| *s != Seen::Cancel);
+    seen
 }
 
 fn all(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Vec<Seen> {
