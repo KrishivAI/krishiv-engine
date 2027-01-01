@@ -74,9 +74,18 @@ pub struct UcTemporaryCredentials {
     pub expiration_time_ms: Option<i64>,
     /// `url`, the storage path the credential covers.
     pub url: Option<String>,
-    /// The endpoint of the S3-compatible storage the path is on (v0.8.0), empty when the server says so without
-    /// naming it; `None` for a cloud's own storage. A key with one must not be sent to AWS.
-    pub store_endpoint: Option<String>,
+    /// The S3 endpoint the server names for the path (v0.8.0), if any.
+    pub store_endpoint: Option<UcStoreEndpoint>,
+}
+
+/// The S3 endpoint a credential answer names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UcStoreEndpoint {
+    /// `external_location_settings.s3_compatible`: the path is on S3-compatible storage, whatever its host is called,
+    /// and a key for it must not be sent to AWS. Empty when the server does not name the endpoint.
+    Compatible(String),
+    /// `s3.endpoint` of a Delta REST answer, which may be AWS's own.
+    Named(String),
 }
 
 fn protocol(what: &str) -> UnityError {
@@ -147,7 +156,7 @@ fn take_kind(answer: &mut Map<String, Value>, key: &str) -> Result<Option<Wiped>
 }
 
 /// The endpoint `external_location_settings.s3_compatible` names (v0.8.0 `ExternalLocationSettings`).
-fn store_endpoint(answer: &Map<String, Value>) -> Result<Option<String>, UnityError> {
+fn store_endpoint(answer: &Map<String, Value>) -> Result<Option<UcStoreEndpoint>, UnityError> {
     let Some(settings) = answer
         .get("external_location_settings")
         .and_then(|s| s.get("s3_compatible"))
@@ -155,7 +164,8 @@ fn store_endpoint(answer: &Map<String, Value>) -> Result<Option<String>, UnityEr
     else {
         return Ok(None);
     };
-    endpoint_text(settings.get("endpoint")).map(|e| Some(e.unwrap_or_default()))
+    endpoint_text(settings.get("endpoint"))
+        .map(|e| Some(UcStoreEndpoint::Compatible(e.unwrap_or_default())))
 }
 
 /// An endpoint value as text; absent or null is `None`.
@@ -277,7 +287,7 @@ pub(crate) fn parse_delta(
     let mut store_endpoint = None;
     if let Some(mut config) = take_kind(entry, "config")? {
         let config = &mut config.0;
-        store_endpoint = endpoint_text(config.get("s3.endpoint"))?;
+        store_endpoint = endpoint_text(config.get("s3.endpoint"))?.map(UcStoreEndpoint::Named);
         let access_key_id = take_secret(config, "s3.access-key-id")?;
         let secret_access_key = take_secret(config, "s3.secret-access-key")?;
         let session_token = take_secret(config, "s3.session-token")?;
@@ -542,14 +552,14 @@ mod unit_tests {
             parse(json!({"aws_temp_credentials": keys, "url": "s3://b/t", "external_location_settings": settings}))
                 .map(|a| a.store_endpoint)
         };
-        let endpoint = Some("http://minio:9000".to_owned());
+        let minio = || "http://minio:9000".to_owned();
         assert_eq!(
             of(json!({"s3_compatible": {"endpoint": "http://minio:9000", "path_style_access": true}})).unwrap(),
-            endpoint
+            Some(UcStoreEndpoint::Compatible(minio()))
         );
         assert_eq!(
             of(json!({"s3_compatible": {}})).unwrap(),
-            Some(String::new())
+            Some(UcStoreEndpoint::Compatible(String::new()))
         );
         assert_eq!(of(json!({"s3_compatible": null})).unwrap(), None);
         assert_eq!(of(Value::Null).unwrap(), None);
@@ -564,7 +574,10 @@ mod unit_tests {
             )
             .map(|a| a.store_endpoint)
         };
-        assert_eq!(delta(json!("http://minio:9000")).unwrap(), endpoint);
+        assert_eq!(
+            delta(json!("http://minio:9000")).unwrap(),
+            Some(UcStoreEndpoint::Named(minio()))
+        );
         assert_eq!(delta(Value::Null).unwrap(), None);
         assert!(delta(json!(3)).is_err());
     }

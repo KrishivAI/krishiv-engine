@@ -243,7 +243,7 @@ pub(crate) fn vended_answer(
         location.to_owned(),
         fetched,
     )
-    .on_store_endpoint(store_endpoint))
+    .on_store_endpoint(store_endpoint.as_ref()))
 }
 
 /// Whether `location` is a `file:` URL (scheme case ignored).

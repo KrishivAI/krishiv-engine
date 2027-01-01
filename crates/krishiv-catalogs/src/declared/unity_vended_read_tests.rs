@@ -610,6 +610,11 @@ fn a_managed_tables_vended_answers_are_not_shared_across_delegated_unity_users()
 /// server's settings the read is refused and says what to set; with one, that endpoint is read, never the catalog's.
 #[test]
 fn a_key_of_s3_compatible_storage_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::unity_vended_read_tests::a_key_of_s3_compatible_storage_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
     let (server, _) = uc_server(LOCATION, Some("id-1"), Vend::S3Compatible);
     let (s, _) = session(&server, None);
     let e = run(&s, QUERY).unwrap_err();

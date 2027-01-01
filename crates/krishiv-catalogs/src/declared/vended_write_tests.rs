@@ -296,6 +296,11 @@ fn a_refused_write_key_fails_before_any_file_is_read() {
 /// the write is refused before a write key is asked for.
 #[test]
 fn a_write_to_another_store_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended_write_tests::a_write_to_another_store_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
     let s3 = serve_s3();
     let table = s3_table(&s3);
     let config = r#"{"s3.endpoint": "http://minio.invalid:9000"}"#;

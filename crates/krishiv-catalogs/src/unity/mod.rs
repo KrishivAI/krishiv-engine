@@ -32,5 +32,5 @@ pub use crate::auth::delegated::{DelegationLimits, RestCaller, SubjectToken};
 pub use catalog::{UnityCatalog, UnityFormat, UnityTable};
 pub use client::{UcNewTable, UcWriteError, UnityClient};
 pub use config::{DEFAULT_SCOPE, RestAuth, UnityConfig, UnityLimits};
-pub use credentials::{UcCredential, UcOperation, UcTemporaryCredentials};
+pub use credentials::{UcCredential, UcOperation, UcStoreEndpoint, UcTemporaryCredentials};
 pub use error::{UnityError, UnityLimit};

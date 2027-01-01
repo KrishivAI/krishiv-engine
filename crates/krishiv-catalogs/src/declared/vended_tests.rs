@@ -810,6 +810,51 @@ fn only_an_endpoint_outside_aws_is_a_store_of_its_own() {
         ("https://s3.us-east-1.amazonaws.com", None),
         ("s3.cn-north-1.amazonaws.com.cn:443", None),
         ("https://s3tables.us-east-1.api.aws/", None),
+        ("https://s3.amazonaws.com", None),
+        ("https://s3-us-west-2.amazonaws.com", None),
+        (
+            "https://s3-fips.dualstack.us-gov-west-1.amazonaws.com.",
+            None,
+        ),
+        ("https://b.s3-accelerate.dualstack.amazonaws.com", None),
+        (
+            "https://bucket.vpce-1a-2b.s3.us-east-1.vpce.amazonaws.com",
+            None,
+        ),
+        // Stores anyone can run under AWS's domain, whatever name they give them.
+        (
+            "http://s3-minio-1.us-east-1.elb.amazonaws.com:9000",
+            Some("s3-minio-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "https://s3.elb.eu-west-1.amazonaws.com",
+            Some("s3.elb.eu-west-1.amazonaws.com"),
+        ),
+        (
+            "http://ec2-1-2-3-4.compute-1.amazonaws.com:9000",
+            Some("ec2-1-2-3-4.compute-1.amazonaws.com"),
+        ),
+        (
+            "http://vpce-1.vpce-svc-2.us-east-1.vpce.amazonaws.com",
+            Some("vpce-1.vpce-svc-2.us-east-1.vpce.amazonaws.com"),
+        ),
+        (
+            "http://minio-1.us-east-1.elb.amazonaws.com",
+            Some("minio-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "http://s3-1.us-east-1.elb.amazonaws.com",
+            Some("s3-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "https://s3store.us-east-1.amazonaws.com",
+            Some("s3store.us-east-1.amazonaws.com"),
+        ),
+        ("https://s3.dualstack.us-east-1.amazonaws.com", None),
+        ("https://bucket.s3.us-east-1.amazonaws.com", None),
+        ("https://vpce-1.s3.us-east-1.vpce.amazonaws.com", None),
+        ("https://s3tables-fips.us-east-1.amazonaws.com", None),
+        ("https://amazonaws.com", Some("amazonaws.com")),
         (" ", None),
     ] {
         assert_eq!(
@@ -820,9 +865,105 @@ fn only_an_endpoint_outside_aws_is_a_store_of_its_own() {
     }
 }
 
+/// What Unity Catalog calls S3-compatible is not AWS, whatever its host is called; a plain endpoint may be.
+#[cfg(feature = "unity-session")]
+#[test]
+fn storage_called_s3_compatible_is_a_store_of_its_own() {
+    use crate::unity::UcStoreEndpoint::{Compatible, Named};
+    let aws = || "https://s3.us-east-1.amazonaws.com".to_owned();
+    for (endpoint, host) in [
+        (Compatible(aws()), Some("s3.us-east-1.amazonaws.com")),
+        (Compatible(String::new()), Some("")),
+        (Named(aws()), None),
+        (Named("http://minio:9000".to_owned()), Some("minio")),
+    ] {
+        let answer = answer_at(&aws()).on_store_endpoint(Some(&endpoint));
+        assert_eq!(answer.store_endpoint.as_deref(), host, "{endpoint:?}");
+    }
+}
+
+/// A table opens with the keys of its own cloud when the catalog's shared `config` also names an S3 endpoint; the
+/// same `config` refuses an S3 table.
+#[cfg(unix)]
+#[test]
+fn a_shared_s3_endpoint_refuses_only_s3_tables() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::a_shared_s3_endpoint_refuses_only_s3_tables",
+    ) {
+        return;
+    }
+    let secret = |k: &str, v: &str| (k.to_owned(), SecretString::new(v));
+    let dir = tempfile::tempdir().unwrap();
+    let io = krishiv_connectors_iceberg::testing::LocalIo::new(dir.path()).unwrap();
+    let inputs = crate::declared::view_write_tests::inputs(&io);
+    for (root, key, refused) in [
+        ("gs://bucket", secret("gcs.oauth2.token", "t"), false),
+        (
+            "abfss://c@acct.dfs.core.windows.net",
+            secret("adls.sas-token.acct.dfs.core.windows.net", "sv=x"),
+            false,
+        ),
+        ("s3://bucket", secret("s3.access-key-id", "AKIA"), true),
+    ] {
+        let location = format!("{root}/wh/db/t");
+        let answer = VendedAnswer::new(
+            vec![crate::iceberg_rest::types::StorageCredential {
+                prefix: format!("{root}/wh"),
+                config: BTreeMap::from([key, secret("s3.secret-access-key", "s")]),
+            }],
+            BTreeMap::from([secret("s3.endpoint", "http://minio:9000")]),
+            location.clone(),
+        );
+        let (_server, cache, table, _) = token_fixture(10);
+        let read = super::VendedRead {
+            cache,
+            key: table.key.clone(),
+            identity: IdentityKey::server("lake".to_owned()),
+            delegated: false,
+            refetch: Arc::clone(&table.refetch),
+        };
+        let opened = futures::executor::block_on(read.paths(
+            &inputs,
+            Some(Arc::new(answer)),
+            &format!("{location}/metadata/1.metadata.json"),
+            "lake.db.t",
+        ));
+        match opened {
+            Ok(paths) => assert!(!refused && paths.is_some(), "{root}"),
+            Err(e) => assert!(refused && e.to_string().contains("fs.s3a.endpoint"), "{e}"),
+        }
+    }
+}
+
+/// A catalog may name one S3 endpoint for all its tables: it says nothing about the keys of a Google or Azure table.
+#[test]
+fn an_s3_endpoint_beside_keys_of_another_cloud_is_not_checked() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::an_s3_endpoint_beside_keys_of_another_cloud_is_not_checked",
+    ) {
+        return;
+    }
+    let (_server, _cache, table, _) = token_fixture(10);
+    let answer = answer_at("http://minio:9000");
+    let check =
+        |url: &str| table.check_endpoint(&answer, &krishiv_store::parse_object_url(url).unwrap());
+    for url in ["gs://bucket/wh/db/t", "abfss://c@a.dfs.core.windows.net/t"] {
+        check(url).unwrap();
+    }
+    for url in ["s3://bucket/wh/db/t", "s3a://bucket/wh/db/t"] {
+        let e = check(url).unwrap_err();
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    }
+}
+
 /// A newer answer, cached by another query or fetched by a refresh, may name an endpoint the first did not.
 #[test]
 fn every_answer_a_source_uses_is_checked_for_its_endpoint() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::every_answer_a_source_uses_is_checked_for_its_endpoint",
+    ) {
+        return;
+    }
     let refused = |source: &super::VendedSource| {
         let e = futures::executor::block_on(source.current()).unwrap_err();
         assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");

@@ -1140,7 +1140,13 @@ fn s3_endpoint_region(
 ) -> Result<object_store::aws::AmazonS3Builder> {
     if let Some(endpoint) = text(config, options, S3_ENDPOINT)? {
         builder = builder.with_allow_http(allows_http(Some(&endpoint)));
-        builder = builder.with_endpoint(endpoint);
+        // Both, because `AWS_ENDPOINT_URL_S3` from the environment would win over `with_endpoint` alone.
+        builder = builder
+            .with_config(
+                object_store::aws::AmazonS3ConfigKey::S3Endpoint,
+                endpoint.as_str(),
+            )
+            .with_endpoint(endpoint);
     }
     if let Some(region) = text(config, options, S3_ENDPOINT_REGION)? {
         builder = builder.with_region(checked_region(S3_ENDPOINT_REGION, region)?);
