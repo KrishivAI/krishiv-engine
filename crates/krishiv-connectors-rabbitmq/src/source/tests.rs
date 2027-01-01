@@ -745,10 +745,26 @@ async fn a_start_of_a_stream_with_only_chunks_of_the_broker_does_not_wait() {
         .await
         .unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
+    // One that has dropped its first message begins where the old one did, with a message there.
+    fake.delete("orders");
+    add(&fake, "orders", 4, &["a"]);
+    add(&fake, "orders", 4, &["b"]);
+    fake.trim("orders", 1);
+    let error = latest
+        .latest_offset(&start, &ReadLimit::SourceDefault)
+        .await
+        .unwrap_err();
+    assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
 }
 
 #[tokio::test]
 async fn a_replay_up_to_chunks_of_the_broker_does_not_take_another_stream() {
+    replay_up_to_chunks_of_the_broker(false).await;
+    replay_up_to_chunks_of_the_broker(true).await;
+}
+
+/// With `moved` the other stream drops the messages of the read while the read looks.
+async fn replay_up_to_chunks_of_the_broker(moved: bool) {
     let fake = orders().await;
     add(&fake, "orders", 1, &["a", "b"]);
     let first = source(&fake, &[ORDERS]);
@@ -774,9 +790,14 @@ async fn a_replay_up_to_chunks_of_the_broker_does_not_take_another_stream() {
     fake.delete("orders");
     add(&fake, "orders", 9, &["x", "y"]);
     add(&fake, "orders", 9, &["c", "d"]);
+    fake.track("orders", 9);
     add(&fake, "orders", 9, &["e"]);
     fake.trim("orders", 1);
     let mut reader = restarted.reader(unit).await.unwrap();
+    if moved {
+        fake.after(Kind::Subscribe, |_| {});
+        fake.after(Kind::Subscribe, |state| state.trim("orders", 1));
+    }
     let error = reader.next().await.unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivStreamSourceDataLoss);
 }
