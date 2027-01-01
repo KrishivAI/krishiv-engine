@@ -55,8 +55,7 @@ fn order_dependent_state_is_not_rebuilt() {
     check(
         &[
             // Folds in floating point, by themselves or beside an exact aggregate.
-            "SELECT i, sum(d) FROM n GROUP BY i",
-            "SELECT i, avg(l) FROM n GROUP BY i",
+            "SELECT i, stddev(d) FROM n GROUP BY i",
             "SELECT i, count(*), stddev(l) FROM n GROUP BY i",
             // The first value to come, and ties.
             "SELECT i, first(s) FROM n GROUP BY i",
@@ -71,6 +70,8 @@ fn order_dependent_state_is_not_rebuilt() {
             "SELECT s COLLATE UTF8_LCASE AS k, count(*) FROM n GROUP BY 1",
             "SELECT DISTINCT s COLLATE UTF8_LCASE AS k FROM n",
             // Exact, but not on the list.
+            "SELECT i, sum(d) FROM n GROUP BY i",
+            "SELECT i, avg(l) FROM n GROUP BY i",
             "SELECT i, median(l) FROM n GROUP BY i",
         ],
         false,
@@ -85,12 +86,12 @@ fn an_operator_answers_for_its_own_inputs() {
     assert_eq!(found, [("IncAggregate", true), ("IncAggregate", true)]);
 
     let float_above =
-        "SELECT i, avg(x) FROM (SELECT i, l, count(*) AS x FROM n GROUP BY i, l) GROUP BY i";
+        "SELECT i, stddev(x) FROM (SELECT i, l, count(*) AS x FROM n GROUP BY i, l) GROUP BY i";
     let found = operators(float_above, &IvmOptions::default());
     assert_eq!(found, [("RecomputeGroups", false), ("IncAggregate", true)]);
 
     let float_below =
-        "SELECT x, count(*) FROM (SELECT i, sum(d) AS x FROM n GROUP BY i) GROUP BY x";
+        "SELECT x, count(*) FROM (SELECT i, stddev(d) AS x FROM n GROUP BY i) GROUP BY x";
     let found = operators(float_below, &IvmOptions::default());
     assert_eq!(found, [("IncAggregate", false), ("RecomputeGroups", false)]);
 }
