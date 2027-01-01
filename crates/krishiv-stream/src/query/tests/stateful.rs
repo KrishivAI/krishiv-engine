@@ -159,6 +159,7 @@ impl Process {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: 1 << 23,
+                ..SlateDbOptions::default()
             },
         );
         Self::with(QueryState::slatedb(backend), instances)
@@ -323,6 +324,7 @@ async fn a_short_run_removes_the_state_of_a_dead_attempt() {
         &SlateDbOptions {
             block_cache_bytes: 1 << 20,
             max_unflushed_bytes: 1 << 23,
+            ..SlateDbOptions::default()
         },
     );
     let process = Process::with(QueryState::slatedb(backend), 1);
