@@ -249,6 +249,36 @@ fn storage_credentials(v: Option<Value>) -> Result<Vec<StorageCredential>, RestE
     }
 }
 
+/// `RemoteSigningConfig`: what every signing request of a table carries.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteSigningConfig {
+    /// `properties`, sent unchanged in each request's `properties`.
+    pub properties: BTreeMap<String, SecretString>,
+    /// `headers`, sent unchanged as headers of each request.
+    pub headers: BTreeMap<String, Vec<SecretString>>,
+}
+
+fn remote_signing(v: Option<Value>) -> Result<Option<RemoteSigningConfig>, RestError> {
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let mut m = object(v, "`remote-signing-config`")?;
+    let headers = match m.remove("headers") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(v) => object(v, "the remote signing headers")?
+            .into_iter()
+            .map(|(name, values)| {
+                let values = string_list(values, "a remote signing header")?;
+                Ok((name, values.into_iter().map(SecretString::from).collect()))
+            })
+            .collect::<Result<_, RestError>>()?,
+    };
+    Ok(Some(RemoteSigningConfig {
+        properties: secret_map(m.remove("properties"), "the remote signing properties")?,
+        headers,
+    }))
+}
+
 /// `LoadTableResult`, as far as Krishiv reads it.
 #[derive(Debug, Clone)]
 pub struct LoadedTable {
@@ -264,6 +294,8 @@ pub struct LoadedTable {
     pub config: BTreeMap<String, SecretString>,
     /// `storage-credentials`.
     pub storage_credentials: Vec<StorageCredential>,
+    /// `remote-signing-config`, when the answer has one.
+    pub remote_signing: Option<RemoteSigningConfig>,
     /// Whether `read-restrictions` is present and imposes something (a row filter, or column projections).
     pub restricted: bool,
 }
@@ -287,6 +319,13 @@ fn restricts(v: Option<&Value>) -> bool {
 }
 
 impl LoadedTable {
+    /// Whether the catalog wants to plan this table's scans itself (`scan-planning-mode = server`).
+    pub(crate) fn planned_by_server(&self) -> bool {
+        self.config
+            .get("scan-planning-mode")
+            .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
+    }
+
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
         let mut m = object(v, "the load-table result")?;
         let restricted = restricts(m.get("read-restrictions"));
@@ -311,8 +350,39 @@ impl LoadedTable {
             format_version,
             config: secret_map(m.remove("config"), "the table config")?,
             storage_credentials: storage_credentials(m.remove("storage-credentials"))?,
+            remote_signing: remote_signing(m.remove("remote-signing-config"))?,
             metadata,
             restricted,
+        })
+    }
+}
+
+/// `LoadViewResult`, as far as Krishiv reads it. Its `config` may hold a token: it is dropped here, unread.
+#[derive(Debug, Clone)]
+pub struct LoadedView {
+    /// `metadata-location`.
+    pub metadata_location: Option<String>,
+    /// `metadata.location`, the view's root, read here so it is checked before anything uses it.
+    pub location: String,
+    /// The full `metadata` document (the view metadata JSON), for the Iceberg metadata parser.
+    pub metadata: Value,
+}
+
+impl LoadedView {
+    pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
+        let mut m = object(v, "the load-view result")?;
+        let metadata = m
+            .remove("metadata")
+            .ok_or_else(|| protocol("the load-view result has no metadata"))?;
+        let location = metadata
+            .get("location")
+            .and_then(Value::as_str)
+            .ok_or_else(|| protocol("the view metadata has no location"))?
+            .to_owned();
+        Ok(Self {
+            metadata_location: take_string(&mut m, "metadata-location", "the load-view result")?,
+            location,
+            metadata,
         })
     }
 }
@@ -398,6 +468,31 @@ mod tests {
         assert_eq!(p.next, None);
         assert!(tables_page(json!({"identifiers": [{"namespace": ["a"]}]})).is_err());
         assert!(tables_page(json!({"identifiers": {}})).is_err());
+    }
+
+    #[test]
+    fn a_remote_signing_config_is_kept_secret_or_refused() {
+        let load = |signing: Value| {
+            LoadedTable::from_json(json!({
+                "metadata": {"format-version": 2, "location": "s3://b/t"},
+                "remote-signing-config": signing,
+            }))
+        };
+        let t = load(json!({"properties": {"ref": "PROP"}, "headers": {"x-ref": ["H1", "H2"]}}));
+        let t = t.unwrap();
+        assert!(!format!("{t:?}").contains("PROP") && !format!("{t:?}").contains("H1"));
+        let c = t.remote_signing.unwrap();
+        assert_eq!(c.properties["ref"].expose_secret(), "PROP");
+        assert_eq!(c.headers["x-ref"][1].expose_secret(), "H2");
+        assert!(load(Value::Null).unwrap().remote_signing.is_none());
+        assert!(load(json!({})).unwrap().remote_signing.is_some());
+        for bad in [
+            json!("on"),
+            json!({"properties": {"a": 1}}),
+            json!({"headers": {"a": "b"}}),
+        ] {
+            assert!(load(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
