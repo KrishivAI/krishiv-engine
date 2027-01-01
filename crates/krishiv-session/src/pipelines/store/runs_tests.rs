@@ -703,3 +703,37 @@ fn a_forgotten_request_is_counted_once() {
         "no deploy names them"
     );
 }
+
+#[test]
+fn a_start_first_sent_after_its_request_was_dropped_stays_refused() {
+    for deployed_by_start in [false, true] {
+        let mut catalog = deployed();
+        let run = |catalog: &mut PipelineCatalog, index: usize| {
+            let id = format!("r{index}");
+            let start = written(&id, 1, &format!("q{index}"));
+            catalog.queue_run(start, 1, |_| false).unwrap();
+            catalog.start_run("p", &id, 5).unwrap().unwrap();
+            catalog.finish_run("p", &id, end(RunStatus::Succeeded));
+        };
+        if deployed_by_start {
+            unchanged(&mut catalog, ["q0".to_owned()].into_iter());
+        }
+        run(&mut catalog, 0);
+        run(&mut catalog, 1);
+        let writer = written("again", 1, "q0").writer.unwrap();
+        let first = FirstSent::default();
+        let expired = Err(LifecycleRefused::RequestExpired("q0".to_owned()));
+        assert_eq!(catalog.run_of_start("p", &writer, Some(&first)), expired);
+
+        // Its request is forgotten, and then the deploy that names it is too.
+        for index in 2..=MAX_DROPPED_REQUESTS + 1 {
+            run(&mut catalog, index);
+        }
+        let later = (0..MAX_UNCHANGED_DEPLOY_IDS).map(|index| format!("later{index}"));
+        unchanged(&mut catalog, later);
+        assert!(!knows_deploy(&catalog, "q0"));
+        assert_eq!(catalog.requests_dropped("p").1, 1);
+        assert_eq!(catalog.run_of_request("p", &writer), Ok(None));
+        assert_eq!(catalog.run_of_start("p", &writer, Some(&first)), expired);
+    }
+}
