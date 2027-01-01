@@ -11,10 +11,17 @@
 //! order-dependent functions and float sums included: a stored state is
 //! always the earlier input.
 //!
+//! An aggregation in two steps, a partial one before an exchange and a
+//! merging one after it, has two more: [`KeyedGroups`] folds any number of
+//! batches into one table and gives its groups' states, and
+//! [`KeyedAggregate::combine`] makes one state row per group of the state
+//! rows that several such tables gave.
+//!
 //! State rows are in the layout of [`KeyedAggregate::state_schema`]: the
 //! grouping keys, then the state columns of each aggregate. They only grow
 //! by insertion; a retracting input needs [`crate::ivm`].
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
@@ -83,22 +90,51 @@ impl KeyedAggregate {
     /// `INTERNAL_ERROR` for a batch with weights; what the aggregates raise
     /// over the rows (an ANSI overflow, for example).
     pub fn partial(&self, batch: &Batch, reserve: Reserve<'_>) -> Result<Option<RecordBatch>> {
-        if !batch.is_unweighted() {
-            return Err(internal(
-                "a keyed aggregate takes insertions only".to_owned(),
-            ));
-        }
+        insertions_only(batch)?;
+        self.states_of(batch, false, reserve)
+    }
+
+    /// One state row per group of the state rows `states`, in first-seen
+    /// order: a group may have any number of them, and the earlier row counts
+    /// as the earlier input. An aggregation without keys has its one group
+    /// even without rows.
+    ///
+    /// # Errors
+    ///
+    /// What merging raises (an ANSI overflow, for example).
+    pub fn combine(
+        &self,
+        states: &RecordBatch,
+        reserve: Reserve<'_>,
+    ) -> Result<Option<RecordBatch>> {
+        self.states_of(&Batch::new(states.clone()), true, reserve)
+    }
+
+    /// An empty table of groups.
+    ///
+    /// # Errors
+    ///
+    /// None for an aggregation [`new`](Self::new) took.
+    pub fn groups(&self) -> Result<KeyedGroups> {
+        Ok(KeyedGroups {
+            table: AggTable::new(&self.core, &self.seed)?,
+            folded: false,
+        })
+    }
+
+    /// One state row per group of `batch`, which holds input rows or state
+    /// rows.
+    fn states_of(
+        &self,
+        batch: &Batch,
+        states: bool,
+        reserve: Reserve<'_>,
+    ) -> Result<Option<RecordBatch>> {
         let mut table = AggTable::new(&self.core, &self.seed)?;
-        if !fold(&mut table, batch, false, reserve)? {
+        if !fold(&mut table, batch, states, reserve)? || !reserve(with_output(&table)) {
             return Ok(None);
         }
-        let ids: Vec<u32> = (0..u32::try_from(table.len())
-            .map_err(|_| internal("too many groups in one batch".to_owned()))?)
-            .collect();
-        if !reserve(with_output(&table)) {
-            return Ok(None);
-        }
-        table.state_batch(&ids).map(Some)
+        table.state_batch(&ids(0..table.len())?).map(Some)
     }
 
     /// The states of the groups of `new` after folding `new` onto `stored`:
@@ -147,6 +183,95 @@ impl KeyedAggregate {
         }
         table.output_batch(table.last_ids()).map(Some)
     }
+}
+
+/// The groups of any number of batches in one table: the partial aggregate of
+/// a stream's epoch, each group one running state over all of its rows.
+pub struct KeyedGroups {
+    table: AggTable,
+    /// Whether any row was folded: the one group of an aggregation without
+    /// keys is in the table from the start.
+    folded: bool,
+}
+
+impl std::fmt::Debug for KeyedGroups {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyedGroups")
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeyedGroups {
+    /// Folds the rows of `batch` in; `false` when `reserve`, asked for the
+    /// bytes of the table with them, refused and nothing changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeyedAggregate::partial`]; the table is then of no more use.
+    pub fn add(&mut self, batch: &Batch, reserve: Reserve<'_>) -> Result<bool> {
+        insertions_only(batch)?;
+        if batch.num_rows() == 0 {
+            return Ok(true);
+        }
+        let added = fold(&mut self.table, batch, false, reserve)?;
+        self.folded |= added;
+        Ok(added)
+    }
+
+    /// The number of groups that had a row.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        if self.folded { self.table.len() } else { 0 }
+    }
+
+    /// Whether no row was folded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.folded
+    }
+
+    /// The bytes the table holds.
+    #[must_use]
+    pub fn memory_size(&self) -> usize {
+        self.table.memory_size()
+    }
+
+    /// The state rows of the groups at `range`, in first-seen order: all of
+    /// them, or the first ones (at least one) when they are large states that
+    /// would not fit one batch.
+    ///
+    /// # Errors
+    ///
+    /// `INTERNAL_ERROR` for a range past the groups.
+    pub fn states(&self, range: Range<usize>) -> Result<RecordBatch> {
+        if range.end > self.len() {
+            return Err(internal(format!(
+                "groups {range:?} of {} were asked for",
+                self.len()
+            )));
+        }
+        let ids = ids(range)?;
+        let cut = self.table.state_prefix(&ids);
+        self.table.state_batch(ids.get(..cut).unwrap_or(&ids))
+    }
+}
+
+fn insertions_only(batch: &Batch) -> Result<()> {
+    if batch.is_unweighted() {
+        return Ok(());
+    }
+    Err(internal(
+        "a keyed aggregate takes insertions only".to_owned(),
+    ))
+}
+
+/// The ids of the groups at `range`.
+fn ids(range: Range<usize>) -> Result<Vec<u32>> {
+    let id = |at: usize| {
+        u32::try_from(at).map_err(|_| internal("too many groups in one aggregate table".to_owned()))
+    };
+    Ok((id(range.start)?..id(range.end)?).collect())
 }
 
 /// Folds `batch` into `table`; `false` when `reserve` refuses its bytes.

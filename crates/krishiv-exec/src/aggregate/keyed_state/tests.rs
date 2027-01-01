@@ -198,3 +198,78 @@ fn partial_output_is_refused() {
     let e = aggregate(vec![0], AggregateOutput::Partial).unwrap_err();
     assert!(e.to_string().contains("final values"), "{e}");
 }
+
+fn states_of(groups: &KeyedGroups) -> RecordBatch {
+    groups.states(0..groups.len()).unwrap()
+}
+
+proptest! {
+    /// Any number of batches in one table give the states of their rows in
+    /// one batch, in the same order.
+    #[test]
+    fn groups_over_batches_are_those_of_one(rows in rows(), size in 1_usize..12) {
+        let all = &mut |_| true;
+        let agg = keyed(vec![0]);
+        let mut groups = agg.groups().unwrap();
+        for part in rows.chunks(size) {
+            prop_assert!(groups.add(&input(part), all).unwrap());
+        }
+        let whole = agg.partial(&input(&rows), all).unwrap().unwrap();
+        prop_assert_eq!(groups.len(), whole.num_rows());
+        prop_assert_eq!(states_of(&groups), whole);
+    }
+
+    /// Combined state rows, several of a group, finish as the rows they came
+    /// from do.
+    #[test]
+    fn combined_states_are_those_of_their_rows(rows in rows(), size in 1_usize..12) {
+        let all = &mut |_| true;
+        let agg = keyed(vec![0]);
+        let parts: Vec<_> = rows
+            .chunks(size)
+            .map(|part| agg.partial(&input(part), all).unwrap().unwrap())
+            .collect();
+        let states = concat_batches(agg.state_schema(), &parts).unwrap();
+        let combined = agg.combine(&states, all).unwrap().unwrap();
+        let whole = agg.partial(&input(&rows), all).unwrap().unwrap();
+        prop_assert_eq!(
+            agg.finish(&combined, all).unwrap().unwrap(),
+            agg.finish(&whole, all).unwrap().unwrap()
+        );
+        prop_assert_eq!(combined.column(0), whole.column(0));
+    }
+}
+
+#[test]
+fn a_refused_batch_leaves_the_groups_as_they_were() {
+    let agg = keyed(vec![0]);
+    let mut groups = agg.groups().unwrap();
+    assert!(groups.is_empty());
+    let first = input(&[(Some(1), Some(2), 1.0), (Some(2), None, 2.0)]);
+    assert!(groups.add(&first, &mut |_| true).unwrap());
+    let before = states_of(&groups);
+    let second = input(&[(Some(3), Some(4), 1.0), (Some(1), Some(1), 1.0)]);
+    assert!(!groups.add(&second, &mut |_| false).unwrap());
+    assert_eq!(states_of(&groups), before);
+    assert!(groups.add(&second, &mut |_| true).unwrap());
+    assert_eq!(groups.len(), 3);
+    // Any range of them, and none past the end.
+    assert_eq!(groups.states(1..2).unwrap(), states_of(&groups).slice(1, 1));
+    assert!(groups.states(2..4).is_err());
+}
+
+#[test]
+fn global_groups_are_empty_until_a_row_comes() {
+    let all = &mut |_| true;
+    let agg = keyed(vec![]);
+    let mut groups = agg.groups().unwrap();
+    assert!(groups.add(&input(&[]), all).unwrap());
+    assert!(groups.is_empty());
+    assert_eq!(groups.len(), 0);
+    assert!(groups.add(&input(&[(None, Some(1), 0.5)]), all).unwrap());
+    assert_eq!(groups.len(), 1);
+    // The merging side has its group even from no state row.
+    let none = RecordBatch::new_empty(Arc::clone(agg.state_schema()));
+    let combined = agg.combine(&none, all).unwrap().unwrap();
+    assert_eq!(combined, agg.partial(&input(&[]), all).unwrap().unwrap());
+}

@@ -10,6 +10,11 @@
 //! the empty key's key group, before any row arrives (`count` 0, the other aggregates `NULL`).
 //!
 //! State grows with the number of groups: nothing is evicted here.
+//!
+//! # In two steps
+//! Behind a [`partial::StreamPartialAggregate`] and an exchange by the grouping keys, the operator reads state rows
+//! instead of input rows ([`StreamAggregateInput::States`]), any number of a group. What it keeps and emits is the same,
+//! so a restart may go from one form to the other.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
@@ -45,6 +50,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod incremental;
 pub mod lower;
+pub mod partial;
 
 /// The read epoch of an operator's own lookups: everything committed.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
@@ -73,6 +79,16 @@ pub enum StreamAggregateOutput {
     Complete,
 }
 
+/// What the rows that reach a [`StreamAggregate`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamAggregateInput {
+    /// The input of the aggregate.
+    #[default]
+    Rows,
+    /// The state rows of [`partial::StreamPartialAggregate`]s: the grouping keys, then the partial states.
+    States,
+}
+
 /// What a [`StreamAggregate`] is made from.
 #[derive(Debug, Clone)]
 pub struct StreamAggregateSpec {
@@ -84,6 +100,8 @@ pub struct StreamAggregateSpec {
     pub key_types: Vec<DataType>,
     /// What a barrier emits.
     pub output: StreamAggregateOutput,
+    /// What the rows that reach the operator are.
+    pub input: StreamAggregateInput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
     /// The slots of the operator's states.
@@ -224,6 +242,14 @@ impl StreamAggregate {
         self.encoder.state_name(STATE_NAME)
     }
 
+    /// The schema of the rows that reach the operator.
+    fn input_schema(&self) -> &SchemaRef {
+        match self.spec.input {
+            StreamAggregateInput::Rows => &self.spec.aggregate.input,
+            StreamAggregateInput::States => self.keyed.state_schema(),
+        }
+    }
+
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let backend = spec.backend.as_ref();
@@ -292,7 +318,7 @@ impl StreamAggregate {
             return Err(internal("a stream aggregate reads append-only input"));
         }
         let data = batch.data();
-        let input = &self.spec.aggregate.input;
+        let input = self.input_schema();
         if data.num_columns() != input.fields().len() {
             return Err(internal(format!(
                 "a stream aggregate of {} columns was given {}",
@@ -308,8 +334,14 @@ impl StreamAggregate {
                 self.state_keys(&[], 1, &task.groups)?
             }
         } else {
-            let columns = (self.spec.aggregate.group_by.iter())
-                .map(|&ordinal| key_column(data, ordinal, None))
+            let columns = (self.spec.aggregate.group_by.iter().enumerate())
+                .map(|(key, &column)| {
+                    let ordinal = match self.spec.input {
+                        StreamAggregateInput::Rows => column,
+                        StreamAggregateInput::States => key,
+                    };
+                    key_column(data, ordinal, None)
+                })
                 .collect::<Result<Vec<_>>>()?;
             self.state_keys(&columns, num_rows, &task.groups)?
         };
@@ -414,7 +446,12 @@ impl StreamAggregate {
         groups: &Range<u32>,
         scratch: &mut Scratch,
     ) -> Result<Option<Vec<(Bytes, Bytes)>>> {
-        let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(total))? else {
+        let reserve = &mut |total| scratch.hold(total);
+        let new = match self.spec.input {
+            StreamAggregateInput::Rows => self.keyed.partial(batch, reserve),
+            StreamAggregateInput::States => self.keyed.combine(batch.data(), reserve),
+        }?;
+        let Some(new) = new else {
             return Ok(None);
         };
         if new.num_rows() == 0 {
@@ -521,7 +558,7 @@ impl StreamAggregate {
         if task.overlay.get(&key).is_none() {
             let found = read(task.handle.as_mut(), BTreeSet::from([key])).await?;
             if found.values().all(Option::is_none) {
-                let input = Arc::clone(&self.spec.aggregate.input);
+                let input = Arc::clone(self.input_schema());
                 let empty = Batch::new(RecordBatch::new_empty(input));
                 task.cursor = Some(Cursor {
                     num_rows: 0,

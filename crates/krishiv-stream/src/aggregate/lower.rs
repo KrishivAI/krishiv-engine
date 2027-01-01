@@ -10,7 +10,9 @@ use krishiv_exec::physical::StreamAggregatePlan;
 use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
-use super::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, internal};
+use super::{
+    StreamAggregate, StreamAggregateInput, StreamAggregateOutput, StreamAggregateSpec, internal,
+};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// How a query evaluates its aggregate functions: what the plan node does not carry.
@@ -86,6 +88,7 @@ pub fn aggregate_spec(
         },
         key_types,
         output,
+        input: StreamAggregateInput::Rows,
         backend,
         layout,
         restore,

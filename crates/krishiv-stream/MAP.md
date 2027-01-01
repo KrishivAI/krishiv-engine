@@ -34,6 +34,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
   `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+  `aggregate/partial.rs` (S12 D6): `StreamPartialAggregate` folds an epoch's rows to one state row per group before the
+  exchange and gives them out at the barrier; the `StreamAggregate` behind it reads them (`StreamAggregateInput::States`)
+  and keeps the same state as without it, so a restart may change between the two forms. It has no state of its own.
+  Groups leave before the barrier when memory is short. No plan uses it yet: a stateful chain still runs as one task.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that

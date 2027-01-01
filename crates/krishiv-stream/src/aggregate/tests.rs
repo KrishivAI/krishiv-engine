@@ -20,6 +20,7 @@ use super::*;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
+mod partial;
 
 /// A row: its key and value.
 type Row<'a> = (Option<&'a str>, Option<i32>);
@@ -66,6 +67,7 @@ fn spec_of(
         },
         key_types,
         output,
+        input: StreamAggregateInput::Rows,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&[name]),
         restore: None,
