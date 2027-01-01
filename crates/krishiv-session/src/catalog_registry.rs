@@ -355,11 +355,9 @@ pub struct LoadedDeclared {
     pub meta: TableMeta,
     /// What a scan opens; `None` for a catalog that resolves names only.
     pub table: Option<Arc<dyn DeclaredTable>>,
-    /// The table belongs to a registered [`TableFormat`](crate::table_format::TableFormat):
-    /// the format's name and the folder of the table. Set by [`LoadedDeclared::format`].
+    /// A registered format's table: the name and folder, set by [`LoadedDeclared::format`].
     pub format: Option<(String, String)>,
-    /// The catalog takes no rows for a [`format`](Self::format) table: it opens without a write
-    /// interface. Set by [`LoadedDeclared::read_only`].
+    /// A [`format`](Self::format) table opens without a write interface.
     pub read_only: bool,
 }
 
@@ -1797,6 +1795,21 @@ impl crate::Session {
             .inbound
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(Inbound { method, credential });
+    }
+
+    /// A handle of this session for one request: whatever it runs reaches the `delegated` catalogs
+    /// with that request's authentication and user token (see [`Self::set_inbound_credential`],
+    /// which records the session's latest instead). Two requests of one session at the same time
+    /// each use their own. The session's state is shared, as with every clone.
+    #[must_use]
+    pub fn with_inbound_credential(
+        &self,
+        method: Method,
+        credential: Option<InboundCredential>,
+    ) -> Self {
+        let mut handle = self.clone();
+        handle.request_inbound = Some(Inbound { method, credential });
+        handle
     }
 
     /// The namespaces directly under `parent` of the declared catalog `catalog` (any letter case)

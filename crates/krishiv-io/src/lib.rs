@@ -110,6 +110,8 @@ pub use krishiv_store::CLOUD_BUILDERS;
 pub use krishiv_store::StagedStore;
 /// The egress address rule (design P3-T067 §5.1), from `krishiv-store`.
 pub use krishiv_store::egress;
+/// The count of calls to a catalog's request signer, from `krishiv-store`.
+pub use krishiv_store::signer_calls;
 /// Per-location credential sources (design P3-T067 §4.1), from `krishiv-store`.
 pub use krishiv_store::{CredentialScope, CredentialSource, ScopedCredential};
 /// The egress policy's HTTP clients (design P3-T067 §5.2), from `krishiv-store`.
@@ -122,6 +124,7 @@ pub use options::{
     FILE_SOURCE_OPTIONS, FormatOptions, ON_BAD_RECORD, OptionDefault, OptionKind, OptionSchema,
     OptionSpec, OptionWarning, on_bad_record_spec,
 };
+pub use orc::{IcebergOrcCodec, IcebergOrcOptions, iceberg_orc_encoder};
 pub use registry::{FormatRegistry, SPARK_FILE_SOURCES, is_spark_file_source};
 pub use table_files::{IcebergFiles, TableFileKind};
 pub use take::{RowFile, TakeRequest, TakeStream, take};
@@ -166,5 +169,7 @@ pub use xml_format::XmlFormat;
 
 #[cfg(test)]
 mod bad_record_tests;
+#[cfg(test)]
+mod iceberg_file_tests;
 #[cfg(test)]
 mod tests;
