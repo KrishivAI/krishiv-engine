@@ -73,7 +73,7 @@ impl SqsQueue {
         };
         let address =
             Address::new(url, settings).map_err(|reason| invalid("cloudFiles.queueUrl", reason))?;
-        let identity = address.identity();
+        let names = address.names();
         let client = Client::new(address, settings, connector, credentials).map_err(|e| {
             tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no SQS client");
             e.during("be opened")
@@ -82,7 +82,7 @@ impl SqsQueue {
             client,
             url: url.expose().to_owned(),
             parallelism: options.fetch_parallelism.max(1),
-            _claim: Claim::new("cloudFiles.queueUrl", identity)?,
+            _claim: Claim::new("cloudFiles.queueUrl", names)?,
         })
     }
 
@@ -416,6 +416,12 @@ mod tests {
         }
         drop(first);
         open("https://sqs.us-east-2.amazonaws.com/1/one-reader").unwrap();
+
+        // One endpoint may have one queue for the URLs of two regions.
+        let _first = open_through(Some(VPC), &on_vpc).unwrap();
+        let other_region = "https://sqs.us-east-1.amazonaws.com/1/one-reader";
+        open_through(Some(VPC), other_region).unwrap_err();
+        open(other_region).unwrap();
     }
 
     #[tokio::test]

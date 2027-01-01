@@ -25,7 +25,8 @@ only Pub/Sub client in the repo.
   endpoint is not a stream option. Redirects are not followed.
 - A queue has one reader in the process: `Claim`, taken by the constructor and released when the queue is dropped, so a query that
   starts again must have dropped its old source. The file source owns its queue (`Box`), so two sources cannot share one. The claim
-  names the queue (region, account, name), never the endpoint the requests go through. Readers in other processes are not seen.
+  holds the queue's own name (region, account, name) and the address its requests go to, and sharing either is refused: an endpoint is another
+  way to the same queue, and can have one queue for several regions, clouds or accounts. Readers in other processes are not seen.
 - No value of an option, queue URL, receipt, message, credential or text from the service in an error; the service's code only.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.

@@ -108,7 +108,10 @@ impl GcsQueue {
             ));
         }
         let subscription = full_name(subscription, project.as_deref(), default_project)?;
-        let claim = Claim::new("cloudFiles.subscription", format!("pubsub {subscription}"))?;
+        let claim = Claim::new(
+            "cloudFiles.subscription",
+            vec![format!("pubsub {subscription}")],
+        )?;
         Ok(Self {
             client,
             subscription,

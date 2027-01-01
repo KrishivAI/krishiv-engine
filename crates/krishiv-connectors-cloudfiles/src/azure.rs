@@ -102,9 +102,12 @@ impl AzureQueue {
                 tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no Azure queue client");
                 e.during("be opened")
             })?;
-        // Without the endpoint: it is another way to the same queue.
-        let identity = format!("azure {} {name}", container.queue_host());
-        let claim = Claim::new("cloudFiles.queueName", identity)?;
+        // An endpoint is another way to the account's queue, and may have one queue for several accounts or clouds.
+        let names = vec![
+            format!("azure {} {name}", container.queue_host()),
+            format!("azure at {messages}"),
+        ];
+        let claim = Claim::new("cloudFiles.queueName", names)?;
         Ok(Self {
             client,
             container,
@@ -444,6 +447,23 @@ mod tests {
         open("abfss://in@acct2.dfs.core.windows.net/data", "one-reader").unwrap();
         drop(first);
         open(PATH, "one-reader").unwrap();
+
+        // Through one endpoint, the other cloud and the other account have the same queue.
+        for (endpoint, other) in [
+            (
+                "https://queues.internal.example/acct",
+                "abfss://in@acct.dfs.core.usgovcloudapi.net/data",
+            ),
+            (
+                "https://queues.internal.example/",
+                "abfss://in@acct2.dfs.core.windows.net/data",
+            ),
+        ] {
+            let _first = open_through(Some(endpoint), PATH, "one-reader").unwrap();
+            let error = open_through(Some(endpoint), other, "one-reader").unwrap_err();
+            assert!(error.to_string().contains("another stream"), "{error}");
+            open(other, "one-reader").unwrap();
+        }
     }
 
     #[test]
