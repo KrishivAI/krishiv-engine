@@ -37,7 +37,7 @@ fn every_value() -> Vec<RefreshReason> {
 /// ADR 0018 update 2026-12-07 item 3, one row per value: (AUTO, ALWAYS, NEVER).
 #[test]
 fn action_is_the_adr_table() {
-    let table: [(RefreshReason, [ModeAction; 3]); 15] = [
+    let table: [(RefreshReason, [ModeAction; 3]); 16] = [
         (RefreshReason::InitialRefresh, [Full, Full, Full]),
         (RefreshReason::FullRequested, [Full, Full, Full]),
         (

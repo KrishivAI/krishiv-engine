@@ -5,7 +5,7 @@
 use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
-use super::STATE_DIR;
+use crate::mv::STATE_DIR;
 use crate::mv::refresh::tests::sql;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;

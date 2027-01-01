@@ -106,7 +106,8 @@ async fn a_view_without_a_pending_root_and_one_of_another_plan_look_nothing_up()
         (crashed(), "another", Pending::Abandon),
     ] {
         let sources = at("t", 9);
-        let found = resolve(&view(MvFormat::Delta, &state), plan, &sources, async |_| {
+        let entry = view(MvFormat::Delta, &state);
+        let found = resolve(&entry, plan, &sources, async |_| {
             panic!("the table was read")
         });
         assert_eq!(found.await.unwrap(), expected);
@@ -124,11 +125,12 @@ async fn a_commit_after_the_recorded_version_is_adopted() {
 #[tokio::test]
 async fn a_commit_with_a_smaller_snapshot_id_is_adopted() {
     let entry = view(MvFormat::Iceberg, &crashed());
+    let sources = at("t", 9);
     for (commit, expected) in [
         (3, Pending::Adopt { table_version: 3 }),
         (5, Pending::TakeOver),
     ] {
-        let found = resolve(&entry, "p", &at("t", 9), async |_| Ok(Some(commit)));
+        let found = resolve(&entry, "p", &sources, async |_| Ok(Some(commit)));
         assert_eq!(found.await.unwrap(), expected);
     }
 }
@@ -179,7 +181,8 @@ async fn a_root_of_other_tables_is_adopted_or_given_up() {
 #[tokio::test]
 async fn a_failed_lookup_decides_nothing() {
     let (state, sources) = (crashed(), at("t", 9));
-    let found = resolve(&view(MvFormat::Delta, &state), "p", &sources, async |_| {
+    let entry = view(MvFormat::Delta, &state);
+    let found = resolve(&entry, "p", &sources, async |_| {
         Err(internal("unreachable"))
     });
     assert!(found.await.is_err());
