@@ -25,6 +25,9 @@ Paths are relative to this crate.
   request: a new process restores every published epoch and nothing later; each process is one paused tokio runtime; the seed is `STATE_CRASH_SEED` (nightly: the date)
 - `tests/stream_session_kill.rs` (Unix only) a streaming aggregate started through the session API over a checkpoint
   location, killed with SIGKILL in a real child process and restarted; its memory table must equal the answer computed here
+- `tests/stream_recovery_size.rs` (T5, Unix only) a session aggregate with a state of `STREAM_RECOVERY_MB` (default 8; 10240
+  by hand, `STREAM_RECOVERY_PARTITIONS` 200), nine kills and restarts in a row: every `foreach_batch` batch exact, each start
+  delivers within 30 s
 - `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
@@ -55,7 +58,7 @@ Paths are relative to this crate.
 - Memory pressure: `HostSetup::task_memory` plus spill scopes from `HostSetup::worker` (`tpch_sim.rs` `Tight`); the client's root stage takes the pool and context the test passes.
 
 ## Invariants
-- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule. `tests/stream_session_kill.rs` does too, without a seed.
+- Every run is reproducible from its seed: hosts use `TokioExecutor::deterministic` on turmoil's current-thread runtimes and memory pools on `TokioClock`; no wall clock, threads or ambient randomness. Exception: `tests/stream_kill.rs` runs real processes on real files; its seed fixes the kill plan, not the schedule. `tests/stream_session_kill.rs` does too, without a seed, and `tests/stream_recovery_size.rs`.
 - Nothing live crosses a host: plans as codec bytes, tasks as descriptors, rows as IPC frames.
 - `#![forbid(unsafe_code)]`.
 
