@@ -106,11 +106,11 @@ pub(super) async fn open(
             "running a streaming query into the table `{name}`, which is in no declared catalog"
         )));
     };
-    let uses = session.authorize_stream_insert(&parts, &env).await?;
+    let mut uses = session.authorize_stream_insert(&parts, &env).await?;
     let analysis = df.analysis().await?;
     crate::access::refuse_guarded_write(session, &analysis.analyzed)?;
     let (table, target) = session.declared_stream_target(&parts, &env).await?;
-    let uses = session.resolved_stream_uses(uses, &table, &env);
+    Session::add_resolved_stream_use(&mut uses, &table, &env);
     let output: Vec<TableColumn> = analysis
         .analyzed
         .output

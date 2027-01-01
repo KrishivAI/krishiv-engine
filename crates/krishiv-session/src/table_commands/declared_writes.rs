@@ -705,7 +705,8 @@ impl Session {
     }
 
     /// Asks for the right to append to the declared table `parts`, as an `INSERT INTO` it does, and
-    /// returns what was asked, for a streaming query to ask again while it runs.
+    /// returns what was asked, for a streaming query to ask again while it runs. Each name asked
+    /// about, as written and folded, is the table or the base table it stood for then.
     ///
     /// # Errors
     /// `42501` without `MODIFY`; the refusal of a read-only session.
@@ -721,58 +722,43 @@ impl Session {
         );
         let statement = krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
         let class = krishiv_sql::classify(&statement);
-        self.authorize_statement(&statement, class, env).await?;
-        let mut uses = Vec::new();
-        for target in krishiv_sql::statement_targets(&statement) {
-            for securable in self.securables_of(target.object, env)? {
-                uses.push(krishiv_plan::analyzer::SecurableUse {
+        let asked = self
+            .authorize_statement_targets(&statement, class, env)
+            .await?;
+        Ok(asked
+            .into_iter()
+            .map(
+                |(securable, privilege)| krishiv_plan::analyzer::SecurableUse {
                     securable,
-                    privilege: target.privilege,
+                    privilege,
                     columns: std::collections::BTreeSet::new(),
-                });
-            }
-        }
-        Ok(uses)
+                },
+            )
+            .collect())
     }
 
-    /// `uses`, as [`Self::authorize_stream_insert`] gave them for the written name, for the table
-    /// that name resolved to. A name that may select a branch (`t.branch_main`) was authorized on
-    /// the table `t` if that is what it is, so `t` is what the running query asks for again.
+    /// Adds to `uses`, which [`Self::authorize_stream_insert`] gave, what [`Self::find_declared_target`]
+    /// asked for besides: the table as the catalog names it, when the written name could also be
+    /// read as a branch of another table.
     #[cfg(feature = "streaming")]
-    pub(crate) fn resolved_stream_uses(
-        &self,
-        uses: Vec<krishiv_plan::analyzer::SecurableUse>,
+    pub(crate) fn add_resolved_stream_use(
+        uses: &mut Vec<krishiv_plan::analyzer::SecurableUse>,
         target: &DeclaredTarget,
         env: &QueryEnv,
-    ) -> Vec<krishiv_plan::analyzer::SecurableUse> {
-        let found = &target.meta.ident;
-        let mut resolved: Vec<krishiv_plan::analyzer::SecurableUse> = Vec::new();
-        for of in uses {
-            let base = match &of.securable {
-                // The base has a shorter namespace than a table with the selector's name.
-                Securable::Table(ident) if found.namespace.len() < ident.namespace.len() => env
-                    .catalog
-                    .declared_catalog(&ident.catalog)
-                    .and_then(|catalog| catalog.base_table(ident)),
-                _ => None,
-            };
-            let names = match base {
-                // As written, and as the catalog names it: the start asked for both.
-                Some(base) => vec![Securable::Table(base), Securable::Table(found.clone())],
-                None => vec![of.securable.clone()],
-            };
-            for securable in names {
-                let asked = krishiv_plan::analyzer::SecurableUse {
-                    securable,
-                    privilege: of.privilege,
-                    columns: of.columns.clone(),
-                };
-                if !resolved.contains(&asked) {
-                    resolved.push(asked);
-                }
-            }
+    ) {
+        let selects_branch = ident(&target.written).is_some_and(|id| {
+            env.catalog
+                .declared_catalog(&id.catalog)
+                .is_some_and(|catalog| catalog.base_table(&id).is_some())
+        });
+        let found = krishiv_plan::analyzer::SecurableUse {
+            securable: Securable::Table(target.meta.ident.clone()),
+            privilege: Privilege::Modify,
+            columns: std::collections::BTreeSet::new(),
+        };
+        if selects_branch && !uses.contains(&found) {
+            uses.push(found);
         }
-        resolved
     }
 
     /// The declared table `parts` opened as the target of a streaming query that appends to it.
