@@ -373,6 +373,15 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// Field 5 is kept for the table identity.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -2112,9 +2121,14 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
     /// The top-k by vector distance the read may answer with candidate rows.
     /// feature: vector_top_k
-    #[prost(message, optional, tag = "11")]
+    #[prost(message, optional, tag = "12")]
     pub vector_top_k: ::core::option::Option<VectorTopK>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).

@@ -410,7 +410,7 @@ pub(crate) fn read_files(
 
 impl Session {
     /// The Lance tables of one query: opened with its I/O, stores and configuration.
-    pub(super) fn lance_reads(
+    pub(crate) fn lance_reads(
         &self,
         io: &krishiv_io::IoContext,
         paths: &Arc<dyn krishiv_exec::files::PathLocator>,

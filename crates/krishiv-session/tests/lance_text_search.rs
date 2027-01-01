@@ -11,7 +11,7 @@ use arrow_array::types::{Float32Type, Int32Type};
 use arrow_array::{Array, RecordBatch};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, Catalog, NameForm, PolicyVersion, TableIdent, TableMeta};
 use krishiv_session::auth::{Role, RolePolicy};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
@@ -60,7 +60,7 @@ impl Catalog for Empty {
     fn load_table<'a>(
         &'a self,
         _id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async { Ok(None) })

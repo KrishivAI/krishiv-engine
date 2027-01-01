@@ -18,7 +18,7 @@ use krishiv_common::error::{
     KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError, KrishivInvalidConfigValue,
     SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{
     BoxFuture, CreateMode, NameForm, NamespaceInfo, TableIdent, TableInfo, TableMeta,
 };
@@ -321,7 +321,7 @@ impl CallerCatalog for LanceDeclared {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
@@ -346,7 +346,7 @@ impl CallerCatalog for LanceDeclared {
             // Krishiv's own refusal: the analyzer shows this class as it is.
             Err(KrishivCatalogTableUnsupported {
                 catalog: quoted(&self.name),
-                feature: if version.is_some() {
+                feature: if matches!(read, TableRead::Spec(_) | TableRead::Pinned(_)) {
                     "time travel on a Lance table"
                 } else if table.managed_versioning {
                     "a Lance table whose versions the catalog manages"

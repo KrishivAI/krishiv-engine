@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, TableColumn, TableIdent, TableKind, TableMeta};
 use krishiv_types::DataType;
 
@@ -32,12 +32,12 @@ impl CallerCatalog for Marked {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|l| l.meta))
         })
@@ -47,7 +47,7 @@ impl CallerCatalog for Marked {
         &'a self,
         _caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _read: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
         Box::pin(async move {
@@ -57,7 +57,8 @@ impl CallerCatalog for Marked {
                     ..id.clone()
                 },
                 columns: vec![TableColumn::new("placeholder", DataType::String, true)],
-                version: None,
+                pin: None,
+                canonical: Default::default(),
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),

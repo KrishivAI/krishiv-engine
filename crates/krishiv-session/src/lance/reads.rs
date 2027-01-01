@@ -163,6 +163,14 @@ impl LanceReads {
                 ));
             }
         };
+        // Reader options another format reads (`branch`, `tag`): Lance ignores them.
+        let spec = match spec {
+            TableVersionSpec::ReaderOptions { clause, .. } => match clause {
+                Some(clause) => clause.into(),
+                None => return Ok(None),
+            },
+            spec => spec,
+        };
         match spec {
             TableVersionSpec::Version(text) => LanceRef::from_version(&text).map(Some),
             TableVersionSpec::TimestampMicros(micros) => Ok(Some(LanceRef::Timestamp(micros))),

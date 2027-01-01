@@ -13,6 +13,7 @@ use arrow_schema::Field;
 use arrow_schema::Schema;
 use futures::executor::block_on;
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::physical::PhysNode;
 use krishiv_types::DataType;
 
 use crate::session::Session;

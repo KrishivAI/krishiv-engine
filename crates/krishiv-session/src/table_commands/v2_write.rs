@@ -23,6 +23,8 @@ pub(crate) struct V2WriteSpec {
     pub cluster_by: Vec<String>,
     /// `bucketBy` and `sortBy` (a `saveAsTable` only).
     pub bucket: Option<krishiv_sql::ast::BucketSpec>,
+    /// The SQL text of [`V2Mode::Overwrite`]'s condition.
+    pub condition: Option<String>,
 }
 
 /// What [`Session::exec_write_v2`](crate::session::Session::exec_write_v2) does with the table.
@@ -36,6 +38,8 @@ pub(crate) enum V2Mode {
     CreateOrReplace,
     /// Append the rows to the existing table.
     Append,
-    /// Replace the partitions the rows fall in (Delta tables only).
+    /// Replace the partitions the rows fall in (Delta and declared-catalog tables).
     OverwritePartitions,
+    /// Replace the rows [`V2WriteSpec::condition`] selects (a declared catalog's table only).
+    Overwrite,
 }

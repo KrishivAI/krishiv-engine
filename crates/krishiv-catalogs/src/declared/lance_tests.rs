@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
+use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{CreateMode, NameForm, NamespaceInfo, TableColumn, TableInfo};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogDeclarations, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
@@ -167,7 +168,7 @@ fn a_scan_is_refused_by_name() {
     let server = serve(|_| a_table());
     let lake = catalog(&server, &[]);
     let id = ident(&["s"], "t");
-    let error = run(lake.load_table(&me(), &id, None, FORM)).unwrap_err();
+    let error = run(lake.load_table(&me(), &id, TableRead::Current, FORM)).unwrap_err();
     assert_eq!(class(&error), "KRISHIV_CATALOG_TABLE_UNSUPPORTED");
     assert!(error.to_string().contains("no Lance reader"), "{error}");
 }
@@ -178,7 +179,7 @@ fn a_missing_table_is_absent_not_an_error() {
     let lake = catalog(&server, &[]);
     let id = ident(&["s"], "t");
     assert!(
-        run(lake.load_table(&me(), &id, None, FORM))
+        run(lake.load_table(&me(), &id, TableRead::Current, FORM))
             .unwrap()
             .is_none()
     );
@@ -189,7 +190,7 @@ fn a_missing_table_is_absent_not_an_error() {
         ..FORM
     };
     assert!(
-        run(lake.load_table(&me(), &id, None, form))
+        run(lake.load_table(&me(), &id, TableRead::Current, form))
             .unwrap()
             .is_none()
     );
