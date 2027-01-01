@@ -569,7 +569,7 @@ async fn a_split_the_source_lost_leaves_the_next_manifest() {
             may_lose,
             ..wrapped::Wrapped::new(&setup.source)
         })];
-        let io = query.start().unwrap();
+        let mut io = query.start().unwrap();
         let lost = [(split("gone"), at)].into();
         let told = io.splits_lost(SourceId(0), &lost).await;
         assert_eq!(told.is_ok(), may_lose, "{told:?}");
