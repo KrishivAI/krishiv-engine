@@ -548,3 +548,5 @@ def test_with_watermark_reads_the_delay_at_the_call(df) -> None:
     with pytest.raises(errors.AnalysisException) as e:
         df.withWatermark("a", "soon")
     assert e.value.getErrorClass() == "CANNOT_PARSE_INTERVAL"
+    with pytest.raises(errors.IllegalArgumentException, match="should not be negative"):
+        df.withWatermark("a", "-1 seconds")

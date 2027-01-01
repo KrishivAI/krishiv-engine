@@ -13,6 +13,7 @@ use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::stateful::{
     Call, CallStep, ProcessorCaller, ProcessorKind, ProcessorSpec, StatefulOperator,
     StatefulOperatorSpec, TimeMode, expired_values,
@@ -36,6 +37,12 @@ type Script = for<'a> fn(Client<'a>, &'a Call) -> Step<'a>;
 struct Client<'a> {
     protocol: &'a mut StateProtocol,
     state: &'a mut KeyedStateServer,
+}
+
+/// The layout of an operator with one key of type `key`.
+fn layout(key: DataType) -> OperatorLayout {
+    let name = StatefulOperator::state_name(&[key]).expect("a state name");
+    OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 0).expect("a slot")
 }
 
 /// A row of one integer, pickled.
@@ -364,6 +371,7 @@ impl Run {
         };
         let operator = StatefulOperator::new(StatefulOperatorSpec {
             operator: StateOperatorId(3),
+            layout: layout(DataType::Long),
             processor: ProcessorSpec {
                 kind: ProcessorKind::TransformWithState(TimeMode::ProcessingTime),
                 output_mode: OutputMode::Update,
@@ -377,7 +385,7 @@ impl Run {
             initial_state_key_ordinals: vec![],
             event_time: Some(1),
             backend: Arc::new(MemoryBackend::new()),
-            restore: vec![],
+            restore: None,
             callers: Arc::new(callers),
             max_rows_per_call: 1_000,
         })

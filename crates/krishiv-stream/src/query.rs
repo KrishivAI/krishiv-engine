@@ -25,6 +25,7 @@ use crate::coordinator::drive::{DriveEnd, DriverConf, DriverEnv, SourceFacts, dr
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
@@ -105,6 +106,12 @@ pub trait RunState: StartChecks {
 
     /// Takes back the claim of a run that ended, for the next start.
     fn give_back(&self, _claim: Option<StateClaim>) {}
+
+    /// What removes the durable state that older generations left, for the run of `generation`
+    /// over the checkpoint `store`; `None` when the query has no durable state.
+    fn sweeper(&self, _store: Arc<dyn CheckpointStore>, _generation: u32) -> Option<Sweeper> {
+        None
+    }
 }
 
 impl RunState for Stateless {}
@@ -120,6 +127,10 @@ impl RunState for StateStart {
 
     fn give_back(&self, claim: Option<StateClaim>) {
         StateStart::give_back(self, claim);
+    }
+
+    fn sweeper(&self, store: Arc<dyn CheckpointStore>, generation: u32) -> Option<Sweeper> {
+        StateStart::sweeper(self, store, generation)
     }
 }
 
@@ -217,10 +228,14 @@ pub async fn run_query<C: RunState + Sync>(
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
+            let sweeper = checks.sweeper(Arc::new(run.root.clone()), started.generation);
+            let warn = |message: &str| env.warn(message);
+            let sweep = RunSweep::new(sweeper, &*run.clock, &warn);
             let generation = Generation {
                 metadata,
                 started: &started,
                 assignment: &assignment,
+                sweep: &sweep,
             };
             let result = run_generation(&run, &log, generation, profile, env, on_started).await;
             checks.give_back(claim);
@@ -253,6 +268,7 @@ struct Generation<'a> {
     metadata: CheckpointMetadata,
     started: &'a Started,
     assignment: &'a StateAssignment,
+    sweep: &'a RunSweep<'a>,
 }
 
 /// Everything after the generation is taken: restore, close the open group, replay, new epochs.
@@ -268,6 +284,7 @@ async fn run_generation(
         metadata,
         started,
         assignment,
+        sweep,
     } = generation;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
@@ -391,6 +408,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features,
         },
@@ -399,7 +419,7 @@ async fn run_generation(
     .start()?;
     on_started(io.canceller());
 
-    let result = async {
+    let epochs = async {
         let cadence = Cadence::from_conf(
             &settings,
             cadence::Profile::EpochBatched {
@@ -454,11 +474,15 @@ async fn run_generation(
         // cannot overlap with the call (S0 §2.7).
         epochs.wait_straggler().await;
         result
-    }
-    .await;
+    };
+    let result = sweep.beside(Box::pin(epochs)).await;
     // On every way out: a task inside the user's `foreach` writer would write next to a new start,
     // and one with state would still hold it when the claim on the state goes back.
     io.stop_tasks().await;
+    // A stopped query does not wait for a sweep.
+    if matches!(result, Ok(DriveEnd::Terminated)) {
+        sweep.last().await;
+    }
     result
 }
 
@@ -477,6 +501,7 @@ pub(crate) fn stored_operators(
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: operator.descriptor.clone(),
+                places: operator.layout.states.clone(),
                 ttl: None,
             },
         );

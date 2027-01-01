@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 
 pub(crate) mod stateful;
 
+use crate::foreach::RpcFailure;
 use crate::pool::CallWatch;
 use crate::runtime::Registered;
 use crate::sources::{MAX_STEP_JSON, StepAnswer, StepJson};
@@ -109,6 +110,13 @@ pub(crate) enum TaskEvent {
     Result(RecordBatch),
     /// The UDF finished (possibly before the last frame).
     Done,
+    /// The function called its session: one Spark Connect RPC, waiting for [`Worker::send_rpc_reply`].
+    Rpc {
+        /// The RPC's name (`ExecutePlan`, `AnalyzePlan`, `Config`).
+        method: String,
+        /// The encoded request message, as the worker sent it (untrusted).
+        request: Buffer,
+    },
 }
 
 /// What [`Worker::task_message`] received: a [`TaskEvent`] whose result is not decoded yet.
@@ -116,6 +124,7 @@ enum TaskMessage {
     Want,
     Result(Buffer),
     Done,
+    Rpc { method: String, request: Buffer },
 }
 
 impl Worker {
@@ -562,6 +571,9 @@ impl Worker {
             TaskMessage::Result(bytes) => Ok(Some(bytes)),
             TaskMessage::Done => Ok(None),
             TaskMessage::Want => Err(self.protocol("a data source read that asks for a frame")),
+            TaskMessage::Rpc { .. } => {
+                Err(self.protocol("a data source read that calls the server"))
+            }
         }
     }
 
@@ -582,6 +594,7 @@ impl Worker {
         match self.task_message(max_result)? {
             TaskMessage::Want => Ok(TaskEvent::Want),
             TaskMessage::Done => Ok(TaskEvent::Done),
+            TaskMessage::Rpc { method, request } => Ok(TaskEvent::Rpc { method, request }),
             // The task stops at a refused result, so the worker is out of step: never reused.
             TaskMessage::Result(bytes) => decode_checked(bytes, schema, check)
                 .map(TaskEvent::Result)
@@ -617,9 +630,52 @@ impl Worker {
                     .map(TaskMessage::Result)
                     .map_err(|e| self.protocol(&e.to_string()))
             }
+            "rpc" => {
+                let method = msg.str_field("method").to_owned();
+                let (Some(len), Some(fd), true) =
+                    (msg.u64_field("len"), msg.fds.pop(), msg.fds.is_empty())
+                else {
+                    return Err(self.protocol("a call without a length and one descriptor"));
+                };
+                let request = wire::read_untrusted(fd, len, max_result)
+                    .map_err(|e| self.protocol(&e.to_string()))?;
+                Ok(TaskMessage::Rpc { method, request })
+            }
             "error" => Err(self.python_error(&msg)),
             other => Err(self.protocol(&format!("unexpected message {other:?} in a task"))),
         }
+    }
+
+    /// Answers [`TaskEvent::Rpc`] with `reply`: in a memfd, each response behind
+    /// its length as a little-endian `u32`, or the refusal's details.
+    pub(crate) fn send_rpc_reply(
+        &mut self,
+        reply: &Result<Vec<Vec<u8>>, RpcFailure>,
+    ) -> Result<(), KrishivError> {
+        // A refusal's message shares the control message's size limit.
+        let (bytes, code, message) = match reply {
+            Ok(responses) => {
+                let mut bytes = Vec::new();
+                for response in responses {
+                    let len = u32::try_from(response.len())
+                        .map_err(|_| self.server_failure("a response over 4 GiB"))?;
+                    bytes.extend_from_slice(&len.to_le_bytes());
+                    bytes.extend_from_slice(response);
+                }
+                (bytes, 0, String::new())
+            }
+            Err(failure) => (
+                failure.details.clone(),
+                failure.code,
+                failure.message.chars().take(8192).collect(),
+            ),
+        };
+        let file = wire::sealed_memfd("krishiv-udf-reply", &bytes)
+            .map_err(|e| self.server_failure(&e.to_string()))?;
+        self.send_message(
+            &json!({"t": "rpc_reply", "len": bytes.len(), "code": code, "message": message}),
+            &[file.as_fd()],
+        )
     }
 
     /// Sends `frame`, the answer to a [`TaskEvent::Want`].
@@ -630,8 +686,10 @@ impl Worker {
     ) -> Result<(), KrishivError> {
         match frame {
             Frame::Batch { side, batch } => {
-                if !takes_variant {
-                    refuse_variant(batch)?;
+                if !takes_variant && let Err(e) = refuse_variant(batch) {
+                    // The worker asked for this frame and still waits for it.
+                    self.abandon();
+                    return Err(e);
                 }
                 let (file, len) = write_input(batch)
                     .map_err(|e| self.server_failure(&format!("cannot pass a frame: {e}")))?;

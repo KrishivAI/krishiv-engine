@@ -20,7 +20,7 @@ use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
-use krishiv_state::{KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{KeyGroup, StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch};
@@ -36,6 +36,7 @@ use super::{
 };
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::state_layout::{OperatorLayout, RestoreFrom, open_state};
 
 /// The input port of the initial state.
 const INITIAL_STATE: u32 = 1;
@@ -46,6 +47,8 @@ const CHUNK_ROWS: usize = 8_192;
 pub struct StatefulOperatorSpec {
     /// The operator's id in the state.
     pub operator: StateOperatorId,
+    /// The slot of its state, [`StatefulOperator::state_name`].
+    pub layout: OperatorLayout,
     /// What the user's code is.
     pub processor: ProcessorSpec,
     /// The grouping columns in the input.
@@ -59,8 +62,8 @@ pub struct StatefulOperatorSpec {
     pub event_time: Option<usize>,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots to restore; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    /// The checkpoint to restore; `None` for a new query.
+    pub restore: Option<RestoreFrom>,
     /// Makes the callers of the user's code.
     pub callers: SharedCallerFactory,
     /// A call ends with the key that brings it to so many rows.
@@ -166,32 +169,29 @@ impl StatefulOperator {
         Ok(buffer)
     }
 
+    /// The name of the operator's one state for keys of `key_types`.
+    ///
+    /// # Errors
+    /// Those of [`NormKeyEncoder::new`] for a type that cannot be a key.
+    pub fn state_name(key_types: &[DataType]) -> Result<String> {
+        Ok(NormKeyEncoder::new(key_types)?.state_name(STATE_NAME))
+    }
+
     async fn open(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: spec.operator,
-            name: Arc::from(encoder.state_name(STATE_NAME)),
-        };
+        let place = spec.layout.place(&encoder.state_name(STATE_NAME))?;
         let groups = ctx.key_groups.clone();
-        // A rescale restores from several snapshots; the backend checks that they cover the groups.
-        let from: Vec<StateSnapshot> = spec
-            .restore
-            .iter()
-            .filter(|snapshot| snapshot.namespace == namespace)
-            .cloned()
-            .collect();
-        if from.is_empty() && !spec.restore.is_empty() {
-            return Err(internal(format!(
-                "no snapshot of the state {} to restore",
-                namespace.name
-            )));
-        }
-        let handle = spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
+        let restores = (spec.restore.as_ref()).is_some_and(|r| !r.snapshots.is_empty());
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         let store = Store::new(
             handle,
             ctx.exec.consumer().reservation(),
@@ -199,11 +199,15 @@ impl StatefulOperator {
         );
         let layout = Layout {
             operator: spec.operator,
+            slot: place.slot,
         };
         let mut server = KeyedStateServer::new(store, layout, spec.processor.kind, groups);
-        if !from.is_empty() {
+        if let Some(from) = spec.restore.as_ref().filter(|_| restores) {
+            let own = (from.snapshots.iter()).filter(|s| {
+                s.namespace.query == ctx.query && s.namespace.operator == spec.operator
+            });
             server
-                .load_definitions(from.iter().map(|snapshot| &snapshot.groups))
+                .load_definitions(own.map(|snapshot| &snapshot.groups))
                 .await?;
             server.load_due().await?;
         }
@@ -213,7 +217,7 @@ impl StatefulOperator {
         server.check_modes(spec.processor.output_mode)?;
         server.handle_state = HandleState::Initialized;
         server.set_keys(Vec::new());
-        let takes_initial = from.is_empty() && spec.processor.initial_state_schema.is_some();
+        let takes_initial = !restores && spec.processor.initial_state_schema.is_some();
         let initial = match &self.initial_rows {
             Some(rows) if takes_initial => {
                 self.read_initial(rows.as_ref(), ctx, &encoder, &mut server)

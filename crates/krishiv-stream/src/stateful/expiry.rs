@@ -12,9 +12,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Bytes, BytesMut};
 use krishiv_exec::Result;
 use krishiv_state::KeyGroup;
+use krishiv_state::key::KEY_HEAD_BYTES;
 
 use super::layout::{
     TAG_LIST, TAG_LIST_LEN, TAG_MAP, TAG_VALUE, TimeIndex, corrupt, decode_value, encode_value,
@@ -23,8 +24,6 @@ use super::layout::{
 use super::overlay::PAGE_ROWS;
 use super::server::{KeyedStateServer, VariableId};
 
-/// The bytes of the key group in front of a state key.
-const GROUP_BYTES: usize = 2;
 /// The bytes of a list index at the end of the key of a list item.
 const INDEX_BYTES: usize = 8;
 
@@ -42,19 +41,19 @@ pub(super) fn is_live(expires_ms: Option<i64>, batch_ms: i64) -> bool {
     expires_ms.is_none_or(|expires_ms| batch_ms < expires_ms)
 }
 
-/// The key group of a state key, and the rest of the key.
-fn split_group(key: &[u8]) -> Result<(KeyGroup, &[u8])> {
-    key.split_first_chunk::<GROUP_BYTES>()
-        .and_then(|(group, rest)| {
-            let group = KeyGroup::new(u32::from(u16::from_be_bytes(*group)))?;
-            Some((group, rest))
-        })
-        .ok_or_else(|| corrupt("a state key has no key group"))
+/// The key group of a state key, and the key after its head.
+fn split_head(key: &[u8]) -> Result<(KeyGroup, &[u8])> {
+    let (head, rest) = (key.split_first_chunk::<KEY_HEAD_BYTES>())
+        .ok_or_else(|| corrupt("a state key is shorter than its head"))?;
+    let [high, low, ..] = *head;
+    let group = KeyGroup::new(u32::from(u16::from_be_bytes([high, low])))
+        .ok_or_else(|| corrupt("a state key has no key group"))?;
+    Ok((group, rest))
 }
 
 impl KeyedStateServer {
     fn expiry_key(&self, entry: &[u8], ms: i64) -> Result<(KeyGroup, Bytes)> {
-        let (group, rest) = split_group(entry)?;
+        let (group, rest) = split_head(entry)?;
         let index = TimeIndex::Expiries;
         Ok((group, self.layout.time_entry(index, group, ms, rest)?))
     }
@@ -143,7 +142,7 @@ impl KeyedStateServer {
         let mut prefixes = Vec::new();
         for tag in [TAG_VALUE, TAG_LIST, TAG_MAP] {
             let prefix = self.layout.variable_prefix(tag, name, group)?;
-            prefixes.push(prefix.slice(GROUP_BYTES..));
+            prefixes.push(prefix.slice(KEY_HEAD_BYTES..));
         }
         let index = TimeIndex::Expiries;
         let prefix = self.layout.time_prefix(index, group)?;
@@ -229,13 +228,10 @@ impl KeyedStateServer {
             if !matches!(tag, Some(TAG_VALUE | TAG_LIST | TAG_MAP)) {
                 return Err(corrupt("an expiry time is of no state variable"));
             }
-            let mut entry = BytesMut::with_capacity(GROUP_BYTES + rest.len());
-            entry.put_u16(group.get());
-            entry.put_slice(&rest);
-            let entry = entry.freeze();
+            let entry = self.layout.with_head(group, &rest);
             if tag == Some(TAG_LIST) {
                 let list = (entry.len().checked_sub(INDEX_BYTES))
-                    .filter(|len| *len > GROUP_BYTES)
+                    .filter(|len| *len > KEY_HEAD_BYTES)
                     .ok_or_else(|| corrupt("the key of a list item is too short"))?;
                 lists.insert(entry.slice(..list));
             }
@@ -249,7 +245,7 @@ impl KeyedStateServer {
             let to = prefix_end(&list)?;
             if self.first(list.clone(), &to).await?.is_none() {
                 let mut len = BytesMut::from(list.as_ref());
-                if let Some(tag) = len.get_mut(GROUP_BYTES) {
+                if let Some(tag) = len.get_mut(KEY_HEAD_BYTES) {
                     *tag = TAG_LIST_LEN;
                 }
                 self.store.delete(len.freeze())?;

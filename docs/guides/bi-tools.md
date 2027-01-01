@@ -157,6 +157,11 @@ tableau -DConnectPluginsPath=<directory holding tableau-krishiv>
 
 Then choose **Krishiv** in the connector list. **Require SSL** is checked by default; uncheck it only for a local server without TLS.
 
+One known limit: a filter on a text value that holds a line feed, a carriage return or a form feed can match the wrong
+rows. Tableau writes these characters as `\x0A`, `\x0D` and `\f`, which Spark SQL, and so Krishiv, reads as the plain
+text `x0A`, `x0D` and `f`. Tableau's connector dialect has no literal style that avoids this and still escapes
+backslashes.
+
 ## Power BI and ODBC
 
 **Not tested with Power BI or any ODBC driver.**
@@ -169,10 +174,13 @@ it for its own server. Create a data source (DSN) with:
 | --- | --- |
 | `Host` | `localhost` |
 | `Port` | `15002` |
-| `Token` | `<token>` |
 | `useEncryption` | `true` (`false` only for a local server without TLS) |
 
-In Power BI Desktop choose **Get Data > ODBC** and pick the DSN. This imports data; DirectQuery over ODBC needs a custom
+Do not put the token in the data source: a file DSN is stored in plain text, so anyone who can read it (for example in
+`odbc.ini`) can use the token.
+
+In Power BI Desktop choose **Get Data > ODBC**, pick the DSN and, at the credential prompt, choose **Database**: the user
+name is the token's principal and the password is the token. This imports data; DirectQuery over ODBC needs a custom
 connector, and Krishiv does not ship one.
 
 ## Trademarks

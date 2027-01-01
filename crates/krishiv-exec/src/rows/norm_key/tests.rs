@@ -781,3 +781,16 @@ fn collation_data_follows_the_icu_versions() {
         );
     }
 }
+
+#[test]
+fn a_state_name_gives_its_base_back() {
+    for base in ["agg", "arr_0_1", "a.k", "a.c1", ""] {
+        for collated in [false, true] {
+            assert_eq!(state_base(&state_name(base, collated)), base);
+        }
+    }
+    assert_eq!(state_base("agg.k12.c3"), "agg");
+    for plain in ["default", "agg.k", "agg.kx", "agg.c1", "agg.k1.x"] {
+        assert_eq!(state_base(plain), plain);
+    }
+}

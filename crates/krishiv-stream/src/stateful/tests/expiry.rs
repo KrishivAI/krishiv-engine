@@ -218,6 +218,7 @@ impl Ttl {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: 1 << 23,
+                ..SlateDbOptions::default()
             },
         ));
         new
@@ -231,7 +232,7 @@ impl Ttl {
     ) -> Result<TaskRun> {
         let shared = Arc::clone(&self.shared);
         let operator = StatefulOperator::new(StatefulOperatorSpec {
-            restore: restore.to_vec(),
+            restore: RestoreFrom::for_tests(restore),
             callers: Arc::new(move || {
                 Ok(Box::new(Processor {
                     ttl_ms,

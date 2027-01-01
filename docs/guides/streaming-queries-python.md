@@ -76,6 +76,46 @@ epoch_id)` and `close(error)`. PySpark sends a copy of that object to a worker p
 what it stores is there after the query. A query that ends or is stopped waits for a call that is still running. A
 source is read by one task, so `partition_id` is always 0.
 
+## Keep state for each key
+
+PySpark's `applyInPandasWithState` and `transformWithState` (also `transformWithStateInPandas`) call your function with the
+rows of one key and keep a state for that key from batch to batch. They run on a Krishiv server, for a PySpark client:
+
+```python
+import pandas as pd
+from pyspark.sql import SparkSession
+
+spark = SparkSession.builder.remote("sc://localhost:15002").getOrCreate()
+
+
+def running_sum(key, frames, state):
+    total = state.get[0] if state.exists else 0
+    total += int(sum(frame["value"].sum() for frame in frames))
+    state.update((total,))
+    yield pd.DataFrame({"k": [key[0]], "total": [total]})
+
+
+query = (
+    spark.readStream.format("rate-micro-batch")
+    .option("rowsPerBatch", 4)
+    .load()
+    .selectExpr("value % 2 AS k", "value")
+    .groupBy("k")
+    .applyInPandasWithState(running_sum, "k LONG, total LONG", "total LONG", "update", "NoTimeout")
+    .writeStream.format("memory")
+    .queryName("sums")
+    .outputMode("update")
+    .start()
+)
+```
+
+The function is client code, as any Python UDF: a server with authentication lets only an admin run it, in its
+[isolated Python workers](python-udf-sandbox.md). One option of `transformWithState` is refused for now:
+`eventTimeColumnName`.
+
+A state variable of `transformWithState` can have a time to live (`ttlDurationMs`) in the `ProcessingTime` mode. A
+value is then gone that long after the batch that wrote it.
+
 ## Go on after a restart
 
 Name a folder for the query's checkpoint, and start the same query with the same folder after a restart:

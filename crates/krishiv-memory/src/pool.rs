@@ -36,10 +36,11 @@ use krishiv_common::config::{
 use crate::arbitrate::Escalation;
 use crate::clock::{Clock, SystemClock};
 use crate::cohort::Cohort;
+use crate::consumer::Marks;
 use crate::event::Event;
 use crate::rounds::Rounds;
 use crate::spill::{OwnerId, Spillable};
-use crate::sync::{AtomicBool, AtomicU64, AtomicUsize, Mutex, Ordering, fence, lock};
+use crate::sync::{AtomicBool, AtomicU64, AtomicUsize, Mutex, MutexGuard, Ordering, fence, lock};
 use crate::{BoxFuture, ConsumerId, GrantCredit, MemoryError, MemoryPool};
 
 /// The abort bit of a query pool's counter word.
@@ -139,6 +140,9 @@ pub(crate) struct Stats {
     pub(crate) rounds: AtomicU64,
     pub(crate) spill_requests: AtomicU64,
     pub(crate) aborts: AtomicU64,
+    /// Waits of a round for memory counted as about to be released
+    /// ([`TreePool::release_waits`]).
+    pub(crate) release_waits: AtomicU64,
 }
 
 /// Wakes arbitration rounds waiting for memory to be released. Releases
@@ -206,9 +210,35 @@ pub(crate) struct Shared {
     /// Bytes the resident-set guard cuts from the root's limit for
     /// ordinary reservations (`crate::resident`).
     pub(crate) cut: AtomicUsize,
+    /// Held while [`MemoryPool::transfer`] moves bytes between two consumers
+    /// and while a round reads the consumers it plans from. A round reads
+    /// them one by one: without it, it could find neither holding bytes that
+    /// both mark as about to be released. Taken before the registry and
+    /// usage locks, never while one of them is held.
+    moving: Mutex<()>,
+    #[cfg(test)]
+    pub(crate) probe: TransferProbe,
+}
+
+/// What a test sees of a transfer: a hook run once between its two halves,
+/// and how often someone found `Shared::moving` held.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TransferProbe {
+    pub(crate) halfway: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(crate) blocked: AtomicU64,
 }
 
 impl Shared {
+    /// No [`MemoryPool::transfer`] is under way while the guard is held.
+    pub(crate) fn no_transfer(&self) -> MutexGuard<'_, ()> {
+        #[cfg(all(test, not(loom)))]
+        if self.moving.try_lock().is_err() {
+            self.probe.blocked.fetch_add(1, Ordering::SeqCst);
+        }
+        lock(&self.moving)
+    }
+
     /// Live consumers (snapshot; the registry lock is not held on return).
     pub(crate) fn consumers(&self) -> Vec<Arc<Consumer>> {
         lock(&self.registry)
@@ -312,11 +342,9 @@ pub(crate) struct Consumer {
     pub(crate) quantum: usize,
     pub(crate) usage: Mutex<Usage>,
     pub(crate) node: Weak<Node>,
-    /// The handle's grant credit, when registered through one.
-    credit: Option<Arc<GrantCredit>>,
-    /// Inside an arbitration round of its own (or queued for one): its
-    /// credit then waits on that round and is not counted as in flight.
-    pub(crate) waiting: AtomicBool,
+    /// The handle's grant credit and marks; its own when registered without
+    /// a handle.
+    pub(crate) credit: Arc<GrantCredit>,
 }
 
 impl fmt::Debug for Consumer {
@@ -340,22 +368,9 @@ impl Consumer {
         lock(&self.usage).used
     }
 
-    /// Whether a spill write of the consumer is in progress
-    /// ([`crate::ConsumerHandle::spilling`]).
-    pub(crate) fn writing(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.writing())
-    }
-
-    /// Whether a cohort seat of the consumer holds memory it frees on its
-    /// own ([`crate::ConsumerHandle::join_cohort`]).
-    pub(crate) fn cohort_holding(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.holding())
-    }
-
-    /// Whether a finalize of the consumer is in progress
-    /// ([`crate::ConsumerHandle::finishing`]).
-    pub(crate) fn finishing(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.finishing())
+    /// What the consumer is marked as doing, read at one moment.
+    pub(crate) fn marks(&self) -> Marks {
+        self.credit.marks()
     }
 
     /// The name the consumer registered with.
@@ -366,9 +381,7 @@ impl Consumer {
     /// Bytes granted to the consumer's driver for a retry still running:
     /// about to be used or returned ([`GrantCredit::unsettled`]).
     pub(crate) fn unsettled(&self) -> usize {
-        self.credit
-            .as_ref()
-            .map_or(0, |c| c.unsettled().min(self.used()))
+        self.credit.unsettled().min(self.used())
     }
 
     /// Returns the quantisation slack (`granted - used`) to the pools.
@@ -895,8 +908,7 @@ impl TreePool {
             quantum: self.node.consumer_quantum(),
             usage: Mutex::new(Usage::default()),
             node: Arc::downgrade(&self.node),
-            credit,
-            waiting: AtomicBool::new(false),
+            credit: credit.unwrap_or_default(),
         });
         lock(&shared.registry).insert(id, Arc::downgrade(&consumer));
         lock(&self.node.consumers).insert(id, consumer);
@@ -921,6 +933,9 @@ impl TreePool {
             release: ReleaseSignal::default(),
             stats: Stats::default(),
             cut: AtomicUsize::new(0),
+            moving: Mutex::new(()),
+            #[cfg(test)]
+            probe: TransferProbe::default(),
         });
         let pool = Arc::new(Self {
             node: Arc::new(Node {
@@ -1047,6 +1062,14 @@ impl TreePool {
             spill_requests: s.spill_requests.load(Ordering::Relaxed),
             aborts: s.aborts.load(Ordering::Relaxed),
         }
+    }
+
+    /// How often a round found that memory about to be released (an unsettled
+    /// grant, a spill write, a holding cohort member, a finalize) covers its
+    /// request and waited for it (for tests: a request stands in that wait).
+    #[doc(hidden)]
+    pub fn release_waits(&self) -> u64 {
+        self.node.shared.stats.release_waits.load(Ordering::SeqCst)
     }
 
     fn try_reserve_class(
@@ -1185,7 +1208,9 @@ impl MemoryPool for TreePool {
             return Ok(());
         }
         // Both consumers sit on this node, so its totals do not change: the
-        // bytes move from one consumer's `used`/`granted` to the other's.
+        // bytes move from one consumer's `used`/`granted` to the other's. No
+        // round plans in between, when neither has them.
+        let _moving = self.node.shared.no_transfer();
         let moved = {
             let mut u = lock(&a.usage);
             let moved = bytes.min(u.used);
@@ -1193,6 +1218,13 @@ impl MemoryPool for TreePool {
             u.granted -= moved;
             moved
         };
+        #[cfg(test)]
+        {
+            let halfway = lock(&self.node.shared.probe.halfway).take();
+            if let Some(f) = halfway {
+                f();
+            }
+        }
         let mut v = lock(&b.usage);
         if v.closed {
             drop(v);

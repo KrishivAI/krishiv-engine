@@ -117,6 +117,7 @@ pub(crate) fn stateful_stages(
         build: Arc::new(move |state: StageState| {
             let operator = StatefulOperator::new(StatefulOperatorSpec {
                 operator: state.operator,
+                layout: state.layout,
                 processor: processor.clone(),
                 key_ordinals: (0..keys).collect(),
                 key_types: key_types.clone(),

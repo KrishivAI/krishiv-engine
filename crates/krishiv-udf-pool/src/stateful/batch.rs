@@ -35,6 +35,7 @@ use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::stateful::{
     ProcessorCaller, ProcessorKind, ProcessorSpec, StatefulOperator, StatefulOperatorSpec, TimeMode,
 };
@@ -242,8 +243,12 @@ impl BatchCall {
             Ok(Box::new(factory.caller_in(slot, true)?))
         };
         let ordinals: Vec<usize> = (0..keys).collect();
+        // The state lives for this query only, so its slot is the first one.
+        let state = StatefulOperator::state_name(&self.key_types)?;
+        let layout = OperatorLayout::assign([state.as_str()], &BTreeMap::new(), &mut 0)?;
         StatefulOperator::new(StatefulOperatorSpec {
             operator: StateOperatorId(0),
+            layout,
             processor: self.processor.clone(),
             initial_state_key_ordinals: match self.processor.initial_state_schema {
                 Some(_) => ordinals.clone(),
@@ -253,7 +258,7 @@ impl BatchCall {
             key_types: self.key_types.clone(),
             event_time: None,
             backend: Arc::new(MemoryBackend::new()),
-            restore: Vec::new(),
+            restore: None,
             callers: Arc::new(callers),
             max_rows_per_call: MAX_ROWS_PER_CALL,
         })
