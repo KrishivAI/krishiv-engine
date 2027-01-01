@@ -28,6 +28,10 @@ fn member_plan_json(m: &MemberPlan) -> Value {
         "lints": m.lints,
         "schema": m.schema.as_ref().map(schema_json),
         "downstream": m.downstream,
+        "user_code": m.user_code,
+        "auto_cdc": m.auto_cdc,
+        "check_actions": m.check_actions,
+        "connections": m.connections,
     })
 }
 
