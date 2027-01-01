@@ -335,6 +335,8 @@ pub(crate) fn data_file(
 fn written_format(location: &str) -> DataFileFormat {
     if location.ends_with(".avro") {
         DataFileFormat::Avro
+    } else if location.ends_with(".orc") {
+        DataFileFormat::Orc
     } else {
         DataFileFormat::Parquet
     }
