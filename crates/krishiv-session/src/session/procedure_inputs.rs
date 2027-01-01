@@ -23,4 +23,14 @@ impl Session {
         let declared = self.declared_stores(&config);
         crate::catalog_registry::ScanInputs::new(io, paths, config, 1, declared)
     }
+
+    /// The declared catalogs for a view command: a catalog that keeps its view metadata in
+    /// storage reads and writes it with this session's inputs.
+    pub(crate) fn declared_view_catalogs(
+        &self,
+        write: bool,
+    ) -> crate::catalog_registry::DeclaredView {
+        self.declared_catalogs()
+            .for_query(self.procedure_inputs(), write)
+    }
 }

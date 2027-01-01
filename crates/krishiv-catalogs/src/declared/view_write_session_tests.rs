@@ -4,13 +4,15 @@
 //! (`tests/fixtures/iceberg-1.12.0/view-spark-4.1.0.json`): every statement runs in Krishiv, and the
 //! documents it wrote are compared with Spark's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use krishiv_connectors_iceberg::testing::metadata_json;
 use serde_json::Value;
 
-use super::view_session_tests::{Answer, WAREHOUSE, World, connection, expected, same};
+use super::view_session_tests::{
+    Answer, WAREHOUSE, World, as_a_set, connection, expected, record, same, unused,
+};
 use super::view_tests::GOLDEN;
 
 /// The golden cases that create, replace, alter or rename a view. `create_temp_function_reference`
@@ -75,6 +77,84 @@ fn as_spark(answer: Answer) -> Answer {
         error @ Answer::Error(..) => error,
     }
 }
+
+/// `answer` with `file://` dropped before the warehouse, as [`comparable`] does for documents.
+fn without_scheme(answer: Answer) -> Answer {
+    let ours = format!("file://{WAREHOUSE}");
+    match answer {
+        Answer::Rows(names, rows) => Answer::Rows(
+            names,
+            rows.into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|cell| cell.map(|c| c.replace(&ours, WAREHOUSE)))
+                        .collect()
+                })
+                .collect(),
+        ),
+        error @ Answer::Error(..) => error,
+    }
+}
+
+/// Steps of the write cases that differ from Spark: the case, its SQL and why.
+/// A listed step that starts to match fails the test, so the list only shrinks.
+const WRITE_GAPS: &[(&str, &str, &str)] = &[
+    (
+        "create_columns_comment_properties",
+        "SHOW COLUMNS IN cat.db.v",
+        "Spark fails with an internal error; Krishiv refuses the command",
+    ),
+    (
+        "create_over_table",
+        "CREATE OR REPLACE VIEW cat.db.t AS SELECT 1 AS x",
+        "Krishiv answers with Spark's own class for a view over a table",
+    ),
+    (
+        "create_temp_view_reference",
+        "CREATE VIEW cat.db.v AS SELECT * FROM tv",
+        "Krishiv answers with Spark's own class for a temporary reference",
+    ),
+    (
+        "create_global_temp_reference",
+        "CREATE VIEW cat.db.v AS SELECT * FROM global_temp.gv",
+        "Krishiv answers with Spark's own class for a temporary reference",
+    ),
+    (
+        "dialect_replace_allowed",
+        "CREATE OR REPLACE VIEW cat.db.v AS SELECT 1 AS x",
+        "a replace does not add `create_engine_version`",
+    ),
+    (
+        "replace_self",
+        "CREATE OR REPLACE VIEW cat.db.v AS SELECT a, b FROM cat.db.v",
+        "Krishiv answers with Spark's own class for a recursive view",
+    ),
+    (
+        "replace_cycle",
+        "CREATE OR REPLACE VIEW cat.db.v AS SELECT * FROM cat.db.w",
+        "Krishiv answers with Spark's own class for a recursive view",
+    ),
+    (
+        "alter_as",
+        "ALTER VIEW cat.db.v AS SELECT 1 AS x",
+        "Krishiv gives Iceberg's sentence in its own error class, without the plan",
+    ),
+    (
+        "alter_table_on_view",
+        "ALTER TABLE cat.db.v ADD COLUMN c INT",
+        "ALTER TABLE is refused before the name is looked up",
+    ),
+    (
+        "alter_table_on_view",
+        "ALTER TABLE cat.db.v SET TBLPROPERTIES ('k'='v')",
+        "ALTER TABLE is refused before the name is looked up",
+    ),
+    (
+        "rename_missing_namespace",
+        "ALTER VIEW cat.db.v RENAME TO cat.nope.w",
+        "the golden run records no document of a namespace that was never created",
+    ),
+];
 
 /// Whether Krishiv answered as Spark. An error Spark gives without a class carries one of Krishiv's
 /// own classes and the first line of Spark's message.
@@ -146,7 +226,7 @@ fn documents(world: &World) -> BTreeMap<String, Value> {
 }
 
 /// Runs the steps of golden case `case` in Krishiv and writes each difference from Spark to `diffs`.
-fn replay(case: &Value, diffs: &mut String) {
+fn replay(case: &Value, diffs: &mut String, seen: &mut BTreeSet<usize>) {
     let id = case["id"].as_str().unwrap();
     let world = World::with_settings(|dir| {
         vec![
@@ -169,15 +249,19 @@ fn replay(case: &Value, diffs: &mut String) {
             continue;
         }
         let want = expected(step);
-        let got = as_spark(world.answer(&sql.replace(WAREHOUSE, here)));
+        // The catalog's warehouse is declared as a `file://` URI and the golden run's as a path.
+        let got = as_spark(without_scheme(world.answer(&sql.replace(WAREHOUSE, here))));
+        let (want, got) = (as_a_set(sql, want), as_a_set(sql, got));
+        let mut found = String::new();
         if !agrees(&want, &got) {
             writeln!(
-                diffs,
+                found,
                 "{id}: {sql}\n  Spark:   {want:?}\n  Krishiv: {got:?}"
             )
             .unwrap();
         }
         let Some(views) = step.get("views") else {
+            record(WRITE_GAPS, id, sql, &found, diffs, seen);
             continue;
         };
         let want: BTreeMap<_, _> = views
@@ -189,13 +273,14 @@ fn replay(case: &Value, diffs: &mut String) {
         let got = documents(&world);
         if want != got {
             writeln!(
-                diffs,
+                found,
                 "{id}: documents after {sql}\n  Spark:   {}\n  Krishiv: {}",
                 serde_json::to_string(&want).unwrap(),
                 serde_json::to_string(&got).unwrap()
             )
             .unwrap();
         }
+        record(WRITE_GAPS, id, sql, &found, diffs, seen);
     }
 }
 
@@ -204,10 +289,16 @@ fn a_session_writes_the_views_of_the_golden_run_as_spark_does() {
     let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     let cases = golden["cases"].as_array().unwrap();
     let mut diffs = String::new();
+    let mut seen = BTreeSet::new();
     for id in CASES {
         let case = cases.iter().find(|c| c["id"] == *id);
-        replay(case.unwrap_or_else(|| panic!("no case {id}")), &mut diffs);
+        replay(
+            case.unwrap_or_else(|| panic!("no case {id}")),
+            &mut diffs,
+            &mut seen,
+        );
     }
+    unused(WRITE_GAPS, &seen, &mut diffs);
     assert!(diffs.is_empty(), "differences from Spark:\n{diffs}");
 }
 

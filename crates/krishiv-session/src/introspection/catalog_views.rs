@@ -75,7 +75,7 @@ impl Session {
         if namespace.is_empty() {
             return Ok(None);
         }
-        let Some(found) = self.declared_catalogs().catalog(catalog) else {
+        let Some(found) = self.declared_view_catalogs(false).catalog(catalog) else {
             return Ok(None);
         };
         let Some(views) = found.as_view_catalog() else {
@@ -246,7 +246,7 @@ impl Session {
         let Some((catalog, namespace)) = self.declared_namespace_of(namespace, env)? else {
             return Ok(None);
         };
-        let Some(found) = self.declared_catalogs().catalog(&catalog) else {
+        let Some(found) = self.declared_view_catalogs(false).catalog(&catalog) else {
             return Ok(None);
         };
         let Some(views) = found.as_view_catalog() else {

@@ -87,8 +87,25 @@ pub(super) fn catalog_snapshot(
         .with_log_tail(log_tail)
         .with_max_catalog_version(latest)
         .at_version(target)
-        .build(e)
-        .map_err(|err| failed(&err))?;
+        .build(e);
+    let snapshot = match snapshot {
+        Ok(snapshot) => snapshot,
+        // A version from before the table became catalog-managed: the kernel takes no catalog
+        // version for it, and the published log alone holds it. `false` has the caller check it
+        // as any other table, so a catalog-managed one read this way is still refused.
+        Err(err)
+            if target < latest
+                && matches!(err.without_backtrace(), KernelError::MaxCatalogVersion(_)) =>
+        {
+            let snapshot = Snapshot::builder_for(root)
+                .with_cancellation_token(e.kernel_cancellation())
+                .at_version(target)
+                .build(e)
+                .map_err(|err| failed(&err))?;
+            return Ok((snapshot, false));
+        }
+        Err(err) => return Err(failed(&err)),
+    };
     if snapshot.version() != target {
         return Err(incomplete(label));
     }

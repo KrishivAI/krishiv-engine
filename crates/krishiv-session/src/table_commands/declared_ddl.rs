@@ -357,7 +357,7 @@ impl Session {
         let Some(id) = ident(&parts) else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs(true).catalog(&id.catalog) else {
             return Ok(None);
         };
         let Some(write) = catalog.as_write() else {
@@ -392,7 +392,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs(true).catalog(&id.catalog) else {
             return Ok(None);
         };
         // A metric view, and any view of a catalog that stores none, is the metric view drop's to

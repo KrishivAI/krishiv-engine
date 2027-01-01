@@ -124,7 +124,11 @@ async fn the_commits_the_catalog_holds_are_listed() {
 
 #[tokio::test]
 async fn the_commits_of_another_table_or_with_bad_numbers_are_an_error() {
-    for (id, size, want) in [(OTHER, 42, "dropped or replaced"), (ID, -1, "negative")] {
+    // The client refuses a negative number while it reads the answer, before the committer sees it.
+    for (id, size, want) in [
+        (OTHER, 42, "dropped or replaced"),
+        (ID, -1, "the call failed"),
+    ] {
         let server = table_of(id, 5, size);
         let e = committer(&server.base).unpublished().await.unwrap_err();
         assert!(e.to_string().contains(want), "{e}");

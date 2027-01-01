@@ -180,7 +180,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs(true).catalog(&id.catalog) else {
             return Ok(None);
         };
         let Some(views) = catalog.as_view_catalog() else {
@@ -239,7 +239,7 @@ impl Session {
         else {
             return Ok(None);
         };
-        let Some(catalog) = self.declared_catalogs().catalog(&id.catalog) else {
+        let Some(catalog) = self.declared_view_catalogs(true).catalog(&id.catalog) else {
             return Ok(None);
         };
         // A metric view has its own refusals.

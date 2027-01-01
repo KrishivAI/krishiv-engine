@@ -92,7 +92,6 @@ impl FileFormat for TestHiveText {
 struct TextEncoder {
     out: Vec<u8>,
     taken: u64,
-    rows: u64,
 }
 
 impl Encoder for TextEncoder {
@@ -106,7 +105,6 @@ impl Encoder for TextEncoder {
             }
             self.out.push(b'\n');
         }
-        self.rows += batch.num_rows() as u64;
         Ok(())
     }
 
@@ -120,7 +118,6 @@ impl Encoder for TextEncoder {
 
     fn finish(self: Box<Self>) -> FormatResult<WrittenFile> {
         let mut statistics = FileStatistics::default();
-        statistics.rows = Precision::Exact(self.rows);
         statistics.bytes = Precision::Exact(self.written_bytes());
         Ok(WrittenFile::new(Bytes::from(self.out), statistics))
     }

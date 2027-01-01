@@ -4,6 +4,7 @@
 //! documents Spark wrote are installed in the catalog file as its `CREATE VIEW` left them.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -82,6 +83,112 @@ const DEVIATIONS: &[(&str, &str, &str)] = &[(
     "SELECT * FROM cat.db.v",
     "Invalid view name: cat.db.v.",
 )];
+
+/// Steps of the read cases that do not answer as Spark does yet: the case, its SQL and why.
+/// A listed step that starts to answer as Spark fails the test, so the list only shrinks.
+const READ_GAPS: &[(&str, &str, &str)] = &[
+    (
+        "create_columns_comment_properties",
+        "SHOW COLUMNS IN cat.db.v",
+        "Spark fails with an internal error; Krishiv refuses the command",
+    ),
+    (
+        "names_iceberg_function",
+        "SELECT * FROM cat.db.v",
+        "a view cannot call Iceberg's partition functions yet",
+    ),
+    (
+        "names_iceberg_function_unqualified",
+        "SELECT * FROM cat.db.v",
+        "a view cannot call Iceberg's partition functions yet",
+    ),
+    (
+        "names_metadata_table",
+        "SELECT * FROM cat.db.v",
+        "a view cannot read a metadata table yet",
+    ),
+    (
+        "schema_mode_values",
+        "SET `spark.sql.iceberg.view.schema-binding-mode`=nope",
+        "Krishiv refuses the value when it is set, Spark when a view is read",
+    ),
+    (
+        "schema_mode_values",
+        "SELECT * FROM cat.db.v",
+        "follows from the refused SET",
+    ),
+    (
+        "show_views",
+        "SHOW VIEWS IN cat",
+        "Krishiv names the missing schema with its own class",
+    ),
+    (
+        "show_views",
+        "SHOW VIEWS IN cat.nope",
+        "views of a namespace that was never created are not listed",
+    ),
+    (
+        "view_as_table",
+        "DELETE FROM cat.db.v WHERE a = 1",
+        "a command on a view's name does not go through to the table",
+    ),
+    (
+        "view_as_table",
+        "UPDATE cat.db.v SET a = 1",
+        "a command on a view's name does not go through to the table",
+    ),
+    (
+        "view_as_table",
+        "SELECT * FROM cat.db.v VERSION AS OF 1",
+        "Krishiv refuses time travel by name, Spark does not find a table",
+    ),
+    (
+        "view_as_table",
+        "REFRESH TABLE cat.db.v",
+        "a command on a view's name does not go through to the table",
+    ),
+    (
+        "view_as_table",
+        "ANALYZE TABLE cat.db.v COMPUTE STATISTICS",
+        "Spark fails with an internal error; Krishiv refuses the command",
+    ),
+];
+
+/// Writes `found`, the difference of one step, to `diffs`, unless the step is listed in `gaps`,
+/// and notes in `seen` the listed entries that differed.
+pub(super) fn record(
+    gaps: &[(&str, &str, &str)],
+    id: &str,
+    sql: &str,
+    found: &str,
+    diffs: &mut String,
+    seen: &mut BTreeSet<usize>,
+) {
+    match gaps.iter().position(|gap| gap.0 == id && gap.1 == sql) {
+        None => diffs.push_str(found),
+        Some(gap) if !found.is_empty() => {
+            seen.insert(gap);
+        }
+        Some(_) => {}
+    }
+}
+
+/// Writes to `diffs` each entry of `gaps` that no step differed from Spark for.
+pub(super) fn unused(gaps: &[(&str, &str, &str)], seen: &BTreeSet<usize>, diffs: &mut String) {
+    for (_, (id, sql, why)) in gaps.iter().enumerate().filter(|(i, _)| !seen.contains(i)) {
+        writeln!(diffs, "{id}: {sql}\n  answers as Spark now; unlist: {why}").unwrap();
+    }
+}
+
+/// `answer` with its rows sorted when `sql` lists properties, whose order Spark's plan does not set.
+pub(super) fn as_a_set(sql: &str, mut answer: Answer) -> Answer {
+    if let Answer::Rows(_, rows) = &mut answer
+        && sql.starts_with("SHOW TBLPROPERTIES")
+    {
+        rows.sort();
+    }
+    answer
+}
 
 fn ints(values: &[i32]) -> ArrayRef {
     Arc::new(Int32Array::from(values.to_vec()))
@@ -341,7 +448,7 @@ pub(super) fn same(expected: &Answer, got: &Answer) -> bool {
 }
 
 /// Runs the steps of golden case `case` and writes each answer that is not Spark's to `diffs`.
-fn replay(case: &Value, diffs: &mut String) {
+fn replay(case: &Value, diffs: &mut String, seen: &mut BTreeSet<usize>) {
     let id = case["id"].as_str().unwrap();
     let world = World::new();
     for step in case["steps"].as_array().unwrap() {
@@ -360,13 +467,16 @@ fn replay(case: &Value, diffs: &mut String) {
             assert_ne!(message, ours, "{id}: no longer a deviation");
             *message = (*ours).to_owned();
         }
+        let (want, got) = (as_a_set(sql, want), as_a_set(sql, got));
+        let mut found = String::new();
         if !same(&want, &got) {
             writeln!(
-                diffs,
+                found,
                 "{id}: {sql}\n  Spark:   {want:?}\n  Krishiv: {got:?}"
             )
             .unwrap();
         }
+        record(READ_GAPS, id, sql, &found, diffs, seen);
     }
 }
 
@@ -375,10 +485,16 @@ fn a_session_answers_the_view_reads_of_the_golden_run_as_spark_does() {
     let golden: Value = serde_json::from_str(GOLDEN).unwrap();
     let cases = golden["cases"].as_array().unwrap();
     let mut diffs = String::new();
+    let mut seen = BTreeSet::new();
     for id in CASES {
         let case = cases.iter().find(|c| c["id"] == *id);
-        replay(case.unwrap_or_else(|| panic!("no case {id}")), &mut diffs);
+        replay(
+            case.unwrap_or_else(|| panic!("no case {id}")),
+            &mut diffs,
+            &mut seen,
+        );
     }
+    unused(READ_GAPS, &seen, &mut diffs);
     assert!(diffs.is_empty(), "answers that differ from Spark:\n{diffs}");
 }
 

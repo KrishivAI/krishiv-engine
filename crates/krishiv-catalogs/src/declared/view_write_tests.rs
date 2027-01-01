@@ -442,7 +442,22 @@ fn a_rest_write_that_fails_after_a_lost_answer_says_the_outcome_is_unknown() {
 
 #[cfg(feature = "sqlite")]
 mod sql {
-    use super::super::sql_tests::{catalog_file, embedded};
+    use super::super::sql_tests::{build, catalog_file, embedded, uri};
+    use super::super::tests::deps;
+    use krishiv_session::catalog_decl::DeclMode;
+    use krishiv_session::catalog_registry::CallerCatalog;
+    use krishiv_store::egress::PrivateAddresses;
+
+    fn confined(dir: &std::path::Path) -> std::sync::Arc<dyn CallerCatalog> {
+        let u = uri(dir);
+        let deps = deps(DeclMode::Server, PrivateAddresses::Allow)
+            .with_local_roots(vec![dir.to_path_buf()]);
+        let decl = [
+            ("krishiv.catalog.lake.type", "sql"),
+            ("krishiv.catalog.lake.uri", u.as_str()),
+        ];
+        build(&decl, DeclMode::Server, &deps).unwrap()
+    }
     use super::*;
 
     /// A catalog file with the table `db.t`, in the layout that knows views.
@@ -520,7 +535,8 @@ mod sql {
         let outside = tempfile::tempdir().unwrap();
         catalog_in(dir.path());
         let io = LocalIo::new(dir.path()).unwrap();
-        let catalog = embedded(dir.path());
+        // A server confines what it writes to its allowed folders; embedded use is not confined.
+        let catalog = confined(dir.path());
         let views = catalog.as_view_catalog().unwrap();
         let who = CatalogCaller::server("lake");
         let away = format!("file://{}/v", outside.path().display());
