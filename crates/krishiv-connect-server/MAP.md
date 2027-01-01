@@ -99,7 +99,8 @@ Paths are relative to this crate.
 - `src/auth/session_grant.rs` (`design/engine-for-platform-0.4.md` §4) `Grants`: one task per admitted session renews its
   grant on `GrantSchedule`'s times and closes it once when the session's `GrantGuard` is dropped, the open is abandoned or
   refused, or the server stops (`SessionOpenGate::close_grants`, bounded). The platform gets a random session id, never the
-  client's. An answer for another person, actor or delegator is closed, not kept. Audit event `session_grant` without the
+  client's. A grant for another person, actor or delegator is closed, not kept; an allowed
+  answer that would not admit the session (`AllowedAnswer::admits`) counts as no answer. Audit event `session_grant` without the
   grant. Tests: `src/auth/session_grant_tests.rs` (a fake platform that counts live grants, paused clock)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
