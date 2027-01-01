@@ -236,6 +236,25 @@ impl Confined {
         written(&self.full, self.synced.as_ref(), path, result)
     }
 
+    /// The result of any other call, looked at for an error that stays.
+    fn settled<T>(&self, result: Result<T>) -> Result<T> {
+        match &self.synced {
+            Some(synced) => synced.settle(result),
+            None => result,
+        }
+    }
+
+    /// [`Self::settled`] for each item of a listing or of a delete.
+    fn settled_each<T: Send + 'static>(
+        &self,
+        items: BoxStream<'static, Result<T>>,
+    ) -> BoxStream<'static, Result<T>> {
+        match self.synced.clone() {
+            Some(synced) => items.map(move |item| synced.settle(item)).boxed(),
+            None => items,
+        }
+    }
+
     /// Forgets what is known about a file that is about to be deleted or replaced.
     fn forget(&self, path: &Path, inner: &Path) {
         self.manifests.forget(path);
@@ -316,7 +335,7 @@ impl ObjectStore for Confined {
             Some(synced) if Synced::concerns(location) => {
                 synced.settle(synced.get(&*self.inner, &inner, options).await)?
             }
-            _ => self.inner.get_opts(&inner, options).await?,
+            _ => self.settled(self.inner.get_opts(&inner, options).await)?,
         };
         let got = GetResult {
             meta: self.area.meta(got.meta)?,
@@ -339,9 +358,8 @@ impl ObjectStore for Confined {
     }
 
     async fn get_ranges(&self, location: &Path, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
-        self.inner
-            .get_ranges(&self.area.object(location)?, ranges)
-            .await
+        let inner = self.area.object(location)?;
+        self.settled(self.inner.get_ranges(&inner, ranges).await)
     }
 
     fn delete_stream(
@@ -359,8 +377,7 @@ impl ObjectStore for Confined {
             })
             .boxed();
         let area = self.area.clone();
-        self.inner
-            .delete_stream(locations)
+        self.settled_each(self.inner.delete_stream(locations))
             .map(move |path| area.outer(&path?))
             .boxed()
     }
@@ -368,7 +385,8 @@ impl ObjectStore for Confined {
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
         match self.area.dir(prefix) {
             Ok(dir) => {
-                let listed = self.area.metas(self.inner.list(Some(&dir)));
+                let listed = self.settled_each(self.inner.list(Some(&dir)));
+                let listed = self.area.metas(listed);
                 match prefix {
                     Some(dir) => self.manifests.check_listing(dir, listed),
                     None => listed,
@@ -386,16 +404,17 @@ impl ObjectStore for Confined {
         // The offset is only compared with names, so it may lie anywhere.
         let offset = self.area.inner(offset);
         match self.area.dir(prefix) {
-            Ok(dir) => self
-                .area
-                .metas(self.inner.list_with_offset(Some(&dir), &offset)),
+            Ok(dir) => {
+                let listed = self.inner.list_with_offset(Some(&dir), &offset);
+                self.area.metas(self.settled_each(listed))
+            }
             Err(e) => stream::iter([Err(e)]).boxed(),
         }
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
         let dir = self.area.dir(prefix)?;
-        let listed = self.inner.list_with_delimiter(Some(&dir)).await?;
+        let listed = self.settled(self.inner.list_with_delimiter(Some(&dir)).await)?;
         Ok(ListResult {
             common_prefixes: listed
                 .common_prefixes
@@ -454,7 +473,11 @@ impl MultipartUpload for Upload {
     }
 
     async fn abort(&mut self) -> Result<()> {
-        self.inner.abort().await
+        let aborted = self.inner.abort().await;
+        match &self.synced {
+            Some(synced) => synced.settle(aborted),
+            None => aborted,
+        }
     }
 }
 

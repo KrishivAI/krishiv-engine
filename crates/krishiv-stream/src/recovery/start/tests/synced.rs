@@ -60,10 +60,58 @@ async fn files_of_a_build_that_did_not_sync_them_are_synced_and_read_again() {
         for file in [&entry(0), &entry(1), "q/metadata", "q/generations/0"] {
             assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
         }
-        // The next start finds a generation of this level.
+        // The old build may still have been writing after that start, so the next one syncs again.
         let (synced, log) = on_disk(&store);
         start(&log, &config(), &Fake::default()).await.unwrap();
-        assert_eq!(synced.take(), DIRS, "level {level}");
+        assert!(synced.take().len() > DIRS.len(), "level {level}");
+    }
+}
+
+/// A run of this build and its checkpoint, then a run of an older one that died before its first: only
+/// that run's level says that its files were not synced.
+#[tokio::test]
+async fn a_run_of_an_older_build_after_a_newer_one_is_noticed() {
+    let start_at = |level| {
+        EntryBody::Start(StartBody {
+            update_id: None,
+            expected_checkpoint: None,
+            checkpoint_level: level,
+        })
+    };
+    let header = EntryHeader::start(headers(&[1]).last(), None, 1);
+    // With its generation record, without it, and with neither that nor a body that reads.
+    for (level, recorded, damaged) in [
+        (SYNCED_LEVEL, true, false),
+        (SYNCED_LEVEL, false, false),
+        (SYNCED_LEVEL, false, true),
+        (SYNCED_LEVEL - 1, true, false),
+        (SYNCED_LEVEL - 1, false, false),
+    ] {
+        let store = ran_at(CHECKPOINT_LEVEL).await;
+        let mut bytes = encode_entry(&header, &start_at(level), W).unwrap();
+        if damaged {
+            let at = bytes.len() - 2;
+            bytes[at] ^= 1;
+        }
+        put_raw(&store, &entry_path(2), bytes).await;
+        if recorded {
+            let record = GenerationStart {
+                checkpoint_level: level,
+                ..gen_start(1)
+            };
+            let bytes = record.encode(W).unwrap();
+            put_raw(&store, &GenerationStart::path(1), bytes).await;
+        }
+        put_record(&store, 2, Some(1)).await;
+        let (synced, log) = on_disk(&store);
+        let s = start(&log, &config(), &Fake::default()).await.unwrap();
+        assert_eq!(s.generation, 2);
+        let record = format!("q/{}", record_path(EpochId(2)));
+        assert_eq!(
+            synced.take().contains(&record),
+            level < SYNCED_LEVEL || damaged,
+            "level {level}, recorded {recorded}, damaged {damaged}"
+        );
     }
 }
 

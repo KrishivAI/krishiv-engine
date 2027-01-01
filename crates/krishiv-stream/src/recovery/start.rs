@@ -28,6 +28,7 @@
 //! failed start (D3) and a `Full` check that was due stays due (D2's rule). If that write fails,
 //! the next start counts the generation as unexplained, the safe side.
 
+use std::collections::HashSet;
 use std::future::Future;
 
 use krishiv_common::error::{
@@ -47,12 +48,12 @@ use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
-use crate::checkpoint_level::{CHECKPOINT_LEVEL, level_of};
+use crate::checkpoint_level::{CHECKPOINT_LEVEL, SYNCED_LEVEL, level_of};
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
-    EndReason, FallBack, GenerationEnd, GenerationRestore, GenerationStart, OnCorruptCheckpoint,
-    SkippedManifest, VerifyDepth, VerifyOutcome,
+    EndReason, FallBack, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart,
+    OnCorruptCheckpoint, SkippedManifest, VerifyDepth, VerifyOutcome,
 };
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
 use crate::log_view::LogView;
@@ -289,6 +290,8 @@ struct Look {
     closed_at: Option<u64>,
     failed_starts: FailedStarts,
     formats: FormatVersions,
+    /// [`every_run_synced`].
+    synced: bool,
 }
 
 /// The checkpoint a start restores from, and the epochs it runs again after it.
@@ -374,9 +377,7 @@ async fn attempt<C: StartChecks + Sync>(
         };
         // The start entry must not outlive a power failure that takes back a file it rests on. Once
         // is enough: from here on a file that is new is synced as it is read.
-        if !std::mem::replace(&mut synced, true)
-            && log.sync_all_found(look.formats.level_root).await?
-        {
+        if !std::mem::replace(&mut synced, true) && log.sync_all_found(look.synced).await? {
             continue;
         }
         let body = EntryBody::Start(StartBody {
@@ -541,6 +542,7 @@ async fn look<C: StartChecks + Sync>(
             .chain(newest.as_ref().map(level_of))
             .max(),
     };
+    let synced = every_run_synced(&view, &generations, after, generation);
     generations.retain(|g| after.is_none_or(|a| g.generation > a));
     crate::generation::check_downgrade(
         &generations,
@@ -564,7 +566,42 @@ async fn look<C: StartChecks + Sync>(
         closed_at,
         failed_starts,
         formats,
+        synced,
     })
+}
+
+/// Whether the runs whose files the start of `next` may rely on are all known to have synced them: each
+/// one from the newest checkpoint's (`after`) on, and each start in the entries that were read.
+///
+/// The first of them has synced what it found, so the runs before it do not matter. The highest level
+/// does not tell: a run of an older build may have come after one of this level, or may still have been
+/// writing then.
+fn every_run_synced(
+    view: &LogView,
+    generations: &[GenerationFiles],
+    after: Option<u32>,
+    next: u32,
+) -> bool {
+    let recorded = generations
+        .iter()
+        .filter_map(|g| Some((g.generation, g.start.as_ref().ok()?.checkpoint_level)));
+    let entered = view.entries().filter_map(|(_, entry)| {
+        let entry = entry.ok()?;
+        match &entry.body {
+            Ok(EntryBody::Start(start)) => Some((entry.header.generation?, start.checkpoint_level)),
+            _ => None,
+        }
+    });
+    let mut known = HashSet::new();
+    for (generation, level) in recorded.chain(entered) {
+        if level < SYNCED_LEVEL {
+            return false;
+        }
+        known.insert(generation);
+    }
+    // A run that left neither record nor entry can be of any build.
+    let first = after.unwrap_or(0);
+    first < next && (first..next).all(|g| known.contains(&g))
 }
 
 /// A checkpoint that cannot be used and may be fallen back from.
