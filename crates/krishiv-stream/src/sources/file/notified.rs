@@ -27,8 +27,9 @@ const NOTICES_PER_REQUEST: usize = 10;
 
 /// A cut stops asking for messages here, so that a queue full of messages about other files
 /// cannot hold it for ever. A message counts once for each file it names, as each can cost a
-/// request to the store. What an answer of the queue has beyond it waits for the next cut; only a
-/// message that names more files than this by itself goes over it, alone in its cut.
+/// request to the store, and so does each file left from an earlier cut, which is asked for again.
+/// What an answer of the queue has beyond it waits for the next cut; only a message that names more
+/// files than this by itself goes over it, in a cut with no other file to ask for.
 const NOTICES_PER_CUT: usize = 10_000;
 
 /// How many files the store is asked for at the same time.
@@ -95,7 +96,8 @@ impl State {
     }
 
     /// Takes out the next messages, at most `most` of them and with a cost of at most `left`, and
-    /// gives that cost too. The first message of a cut is taken whatever it costs.
+    /// gives that cost too. The first message is taken whatever it costs in a cut that has asked
+    /// the store for nothing yet.
     fn draw(&mut self, most: usize, left: usize) -> (Vec<Notice>, usize) {
         let (mut drawn, mut spent) = (Vec::new(), 0_usize);
         while drawn.len() < most {
@@ -181,7 +183,8 @@ impl Notified {
     }
 
     /// The files that messages named and the log does not have: those left from earlier cuts, and
-    /// as many new ones as the limits have room for. More would only expire while they wait.
+    /// as many new ones as the limits have room for. More would only expire while they wait. Also
+    /// whether the queue had no message left: otherwise there can be files that are not among them.
     ///
     /// # Errors
     /// Those of the queue and the store. No message is acknowledged for a file that the store was
@@ -191,10 +194,9 @@ impl Notified {
         source: &FileSource,
         max_files: Option<u64>,
         max_bytes: Option<u64>,
-    ) -> Result<Vec<FileEntry>> {
-        self.refresh(source).await?;
-        let mut left = NOTICES_PER_CUT;
-        loop {
+    ) -> Result<(Vec<FileEntry>, bool)> {
+        let mut left = NOTICES_PER_CUT.saturating_sub(self.refresh(source).await?);
+        let drained = loop {
             let ask = {
                 let state = self.lock();
                 let max_files =
@@ -208,7 +210,7 @@ impl Notified {
                 }
             };
             if ask == 0 {
-                break;
+                break false;
             }
             if self.lock().deferred.is_empty() {
                 let received = self.queue.receive(ask).await?;
@@ -216,18 +218,20 @@ impl Notified {
             }
             let (notices, spent) = self.lock().draw(ask, left);
             if notices.is_empty() {
-                break;
+                break self.lock().deferred.is_empty();
             }
             left = left.saturating_sub(spent);
             self.take(source, notices).await?;
             self.acknowledge().await;
-        }
-        Ok(self.lock().files.values().cloned().collect())
+        };
+        Ok((self.lock().files.values().cloned().collect(), drained))
     }
 
     /// Asks the store again for the files left from an earlier cut: they may be gone or changed.
-    async fn refresh(&self, source: &FileSource) -> Result<()> {
+    /// Gives how many it asked for.
+    async fn refresh(&self, source: &FileSource) -> Result<usize> {
         let paths: Vec<String> = self.lock().files.keys().cloned().collect();
+        let asked = paths.len();
         let found = stat_all(source, paths).await?;
         let log = source.lock();
         let mut state = self.lock();
@@ -235,7 +239,7 @@ impl Notified {
             state.files.remove(&path);
             state.sort(source, &log, path, file);
         }
-        Ok(())
+        Ok(asked)
     }
 
     /// Sorts the files of `notices` and holds the messages. Nothing changes when the store fails.

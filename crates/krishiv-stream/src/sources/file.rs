@@ -380,7 +380,8 @@ struct Log {
     /// An `AvailableNow` run's listing (Spark's `allFilesForTriggerAvailableNow`, S4 §3.2): the
     /// run reads these files and lists no more, so one that vanishes fails its read.
     available_now: Option<Vec<FileEntry>>,
-    /// Whether the last cut took every file the listing found.
+    /// Whether the last cut took every file the listing found, or every one the queue named with
+    /// no message left in it.
     at_head: bool,
 }
 
@@ -834,9 +835,16 @@ impl FileSource {
         Ok(None)
     }
 
-    /// Cuts the next batch from `listed`, durably when the source has a log, and returns the end.
-    async fn add_batch(&self, listed: Vec<FileEntry>, limit: &ReadLimit) -> Result<(i64, bool)> {
+    /// Cuts the next batch from `listed`, durably when the source has a log, and returns the end
+    /// and whether it is the head: `complete` says that there are no files but the listed ones.
+    async fn add_batch(
+        &self,
+        listed: Vec<FileEntry>,
+        complete: bool,
+        limit: &ReadLimit,
+    ) -> Result<(i64, bool)> {
         let (selected, exhausted) = self.select(listed, limit);
+        let exhausted = exhausted && complete;
         let Some((number, entry)) = selected else {
             let mut log = self.lock();
             log.at_head = exhausted;
@@ -889,7 +897,7 @@ impl FileSource {
                 "an AvailableNow cut of the file source before its listing",
             ));
         };
-        Ok(self.add_batch(listed, limit).await?.0)
+        Ok(self.add_batch(listed, true, limit).await?.0)
     }
 
     async fn cut(&self, start: i64, limit: &ReadLimit) -> Result<i64> {
@@ -899,14 +907,17 @@ impl FileSource {
         let now = (self.clock)();
         let listing = self.notified.as_ref().is_none_or(|n| n.must_list(now));
         // Notified files are only those of `cloudFiles`, which reads no sink log.
-        let listed = match &self.notified {
+        let (listed, complete) = match &self.notified {
             Some(notified) if !listing => {
                 let (max_files, max_bytes) = self.limits(limit);
                 notified.receive(self, max_files, max_bytes).await?
             }
-            _ => self.through_sink_log(self.store.list().await?).await?,
+            _ => {
+                let listed = self.store.list().await?;
+                (self.through_sink_log(listed).await?, true)
+            }
         };
-        let (last, exhausted) = self.add_batch(listed, limit).await?;
+        let (last, exhausted) = self.add_batch(listed, complete, limit).await?;
         if let Some(notified) = &self.notified {
             let listing = listing.then_some(Listing {
                 at: now,

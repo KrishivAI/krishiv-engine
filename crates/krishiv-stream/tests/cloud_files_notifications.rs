@@ -296,6 +296,9 @@ impl Running {
             .map(|(_, files)| files)
             .collect()
     }
+    fn at_head(&self) -> bool {
+        self.source.head(&self.at).is_some()
+    }
     fn counts(&self) -> NotificationCounts {
         self.source.notification_counts().unwrap_or_default()
     }
@@ -472,6 +475,69 @@ fn a_cut_counts_the_files_that_messages_name() -> TestResult {
     assert_eq!(query.bucket.stats().len(), 18_000);
     assert_eq!(query.queue.acknowledged().len(), 6);
     assert_eq!(query.queue.waiting(), waiting);
+    Ok(())
+}
+
+/// Files left from an earlier cut are asked for again, and that counts too.
+#[test]
+fn a_cut_counts_the_files_left_from_an_earlier_one() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    let send = |message: usize, n: usize| {
+        let keys: Vec<String> = (0..n).map(|i| format!("data/{message}-{i}")).collect();
+        for key in &keys {
+            query.bucket.put(key, 1);
+        }
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        query.queue.created(&keys);
+    };
+    send(0, 4_001);
+    for message in 1..4 {
+        send(message, 3_000);
+    }
+    let one = ReadLimit::MaxFiles(1);
+    running.cut_at_most(&one)?;
+    assert_eq!(query.bucket.stats().len(), 4_001);
+    running.cut()?;
+    // 4,000 again and two messages more, not three.
+    assert_eq!(query.bucket.stats().len(), 4_001 + 4_000 + 6_000);
+    assert!(!running.at_head());
+    running.cut()?;
+    assert_eq!(running.loaded().iter().map(Vec::len).sum::<usize>(), 13_001);
+    assert!(running.at_head());
+    Ok(())
+}
+
+/// The data time may advance at the head only, so a cut that leaves messages is not there, even
+/// when it has no file of its own.
+#[test]
+fn a_cut_that_leaves_messages_is_not_at_the_head() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    assert!(running.at_head());
+    let keys: Vec<String> = (0..6_000).map(|i| format!("data/gone-{i}")).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    query.queue.created(&keys);
+    query.bucket.put("data/new", 1);
+    let mut last = vec!["data/new"];
+    last.extend((0..6_000).map(|_| "data/other"));
+    query.queue.created(&last);
+    running.cut()?;
+    assert!(running.loaded().is_empty());
+    assert!(!running.at_head());
+    running.cut()?;
+    assert_eq!(running.loaded(), [["data/new"]]);
+    assert!(running.at_head());
+
+    // The same when the read limit, and not the budget, stops a cut before the queue is empty.
+    query.bucket.put("data/x", 1);
+    query.bucket.put("data/y", 1);
+    query.queue.created(&["data/x"]);
+    query.queue.created(&["data/y"]);
+    running.cut_at_most(&ReadLimit::MaxFiles(1))?;
+    assert!(!running.at_head());
+    running.cut()?;
+    assert!(running.at_head());
     Ok(())
 }
 
