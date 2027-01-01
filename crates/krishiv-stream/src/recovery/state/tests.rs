@@ -300,6 +300,11 @@ fn starting(
     )
 }
 
+/// A block cache outside any pool.
+fn cache() -> Arc<StateCache> {
+    StateCache::new(1 << 20, None)
+}
+
 /// [`QueryState::choose`] with a small cache.
 fn choose(
     location: Option<&CheckpointLocation>,
@@ -307,8 +312,7 @@ fn choose(
     config: &Config,
     recorded: Option<&RecordedStore>,
 ) -> Result<QueryState, KrishivError> {
-    let cache = StateCache::new(1 << 20, None);
-    QueryState::choose(location, stateful, config, recorded, &cache)
+    QueryState::choose(location, stateful, config, recorded, &cache())
 }
 
 #[test]
@@ -403,6 +407,7 @@ fn another_store_than_the_checkpoints_is_refused_by_name() {
             true,
             &store_config(given),
             Some(&recorded(found)),
+            &cache(),
         );
         assert_eq!(class(&r), Some(ErrorClass::KrishivStateStoreMismatch));
         let message = message(r);

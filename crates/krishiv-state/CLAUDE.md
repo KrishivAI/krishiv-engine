@@ -128,6 +128,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - Test features (tests, benches and krishiv-sim only), one per backend: `test-store` is `StateStore::for_tests` over any
   store and turns no backend on; `test-slatedb` adds the above. The conformance and wide-key suites run `Memory` alone
   without `slatedb` (`--no-default-features`).
+  The power-loss tests (`tests/restarts.rs`, Linux) need `--features test-slatedb`; a run together with krishiv-sim, as
+  in CI, turns it on.
 - `benches/state_idle.rs`: memory, tasks and CPU of 200, 600 and 1,024 idle instances (sizes
   `krishiv.state.maxInstancesPerWorker`).
 - `benches/state_join.rs`: a join's three states in one instance next to one instance each: `multi_get` and commit

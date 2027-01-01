@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fences and seals, and the fence over a newest entry whose header does not read.
 
+use std::collections::VecDeque;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -126,11 +127,21 @@ async fn a_fence_over_a_broken_head_rebuilds_its_bounds() {
     unchanged(&log, &[0, 1, 2, 3]).await;
 }
 
+/// A sync of this many files takes as long as a live run takes for a checkpoint.
+const MANY: usize = 5;
+
+/// A file another run writes.
+pub(super) type Written = (Arc<InMemory>, String, Vec<u8>);
+
 /// The files synced since the last look, and whether the next sync fails.
 #[derive(Debug, Default)]
 pub(super) struct Synced {
     files: Mutex<Vec<String>>,
     pub(super) fails: AtomicBool,
+    /// The next sync of one file finds it deleted.
+    pub(super) gone: AtomicBool,
+    /// The checkpoints of a live run, each written during one sync of [`MANY`] files.
+    pub(super) live: Mutex<VecDeque<Vec<Written>>>,
 }
 
 impl Synced {
@@ -159,7 +170,15 @@ impl Synced {
 
 impl SyncFound for Synced {
     fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
-        Box::pin(async move { self.sync([path.to_string()]) })
+        Box::pin(async move {
+            if self.gone.swap(false, Ordering::Relaxed) {
+                return Err(object_store::Error::NotFound {
+                    path: path.to_string(),
+                    source: "deleted".into(),
+                });
+            }
+            self.sync([path.to_string()])
+        })
     }
 
     /// A directory is noted with a slash at its end, after the files.
@@ -169,6 +188,12 @@ impl SyncFound for Synced {
         dirs: Vec<Path>,
     ) -> BoxFuture<'_, object_store::Result<()>> {
         Box::pin(async move {
+            if files.len() >= MANY {
+                let next = self.live.lock().ok().and_then(|mut l| l.pop_front());
+                for (store, rel, bytes) in next.into_iter().flatten() {
+                    put_raw(&store, &rel, bytes).await;
+                }
+            }
             self.sync(files.iter().map(Path::to_string))?;
             self.sync(dirs.iter().map(|d| format!("{d}/")))
         })

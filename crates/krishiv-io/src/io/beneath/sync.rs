@@ -49,6 +49,28 @@ impl fmt::Display for SyncFailed {
 
 impl std::error::Error for SyncFailed {}
 
+impl BeneathStore {
+    /// Whether `e`, an error of such a store, comes back however often the call is repeated: a sync
+    /// failed before ([`SyncFailed`]), or the store may not go there (`PermissionDenied`: a symbolic
+    /// link on the path, or the rights of the files).
+    #[must_use]
+    pub fn is_final_error(e: &object_store::Error) -> bool {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(e) = next {
+            if e.is::<SyncFailed>()
+                || matches!(
+                    e.downcast_ref(),
+                    Some(object_store::Error::PermissionDenied { .. })
+                )
+            {
+                return true;
+            }
+            next = e.source();
+        }
+        false
+    }
+}
+
 impl From<SyncFailed> for object_store::Error {
     fn from(e: SyncFailed) -> Self {
         Self::Generic {

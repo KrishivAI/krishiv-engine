@@ -11,7 +11,7 @@
 //! The objects are in memory and time is paused, except there and in the tests named `s3_*` (T11): they run in real time on an
 //! S3-compatible server, and do nothing without one (`faults/s3.rs`).
 
-#![cfg(all(feature = "slatedb", feature = "test-store"))]
+#![cfg(feature = "test-slatedb")]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"

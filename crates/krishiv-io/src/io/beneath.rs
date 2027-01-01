@@ -321,6 +321,20 @@ impl BeneathStore {
         Ok((parent, name))
     }
 
+    /// What the removal of the file `location` from `parent` holds, so that it does not fall between
+    /// the check and the rename of a conditional overwrite.
+    fn lock_to_remove(
+        &self,
+        parent: &OwnedFd,
+        location: &Path,
+    ) -> StoreResult<Option<replace::DirLock>> {
+        if self.durable {
+            replace::lock(parent).map_err(|e| errno(location, e))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// The staging file of a write to `location`, in its directory (made if missing).
     fn staged(&self, location: &Path) -> StoreResult<Staged> {
         let (parent, name, syncs) = if self.durable {
@@ -410,6 +424,16 @@ where
     }
 }
 
+/// The most bytes of a file name on the usual file systems.
+const NAME_MAX: usize = 255;
+
+/// The most digits of a staging file's number, a `u64`.
+const STAGING_DIGITS: usize = 20;
+
+/// How many numbers a staging file tries. They are random 64-bit numbers, so a second one is already
+/// rare.
+const STAGING_TRIES: u32 = 8;
+
 /// Creates the staging file `.<name>#<number>` next to the final name, exclusively
 /// and without following a link at that name. The leading dot hides an
 /// unfinished upload from Hadoop-style readers (Spark skips names starting
@@ -419,11 +443,18 @@ where
 /// The number is random, so it does not come back: the last step of a write names its staging file
 /// again, and if a sweep removed it meanwhile, that step fails instead of publishing the unfinished
 /// file of another write.
+///
+/// Of a long name the end is left out, never a digit: a short number would come back.
 fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno> {
-    loop {
+    if name.len() > NAME_MAX {
+        return Err(Errno::NAMETOOLONG);
+    }
+    let room = NAME_MAX - ".#".len() - STAGING_DIGITS;
+    let (shown, _) = name.split_at(name.floor_char_boundary(room));
+    for _ in 0..STAGING_TRIES {
         // A fresh `RandomState` has random keys.
         let number = std::hash::BuildHasher::hash_one(&RandomState::new(), name);
-        let staging = format!(".{name}#{number}");
+        let staging = format!(".{shown}#{number}");
         match openat(
             parent,
             staging.as_str(),
@@ -439,6 +470,8 @@ fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno>
             Err(e) => return Err(e),
         }
     }
+    // Not `EXIST`, which would say that the final name is taken.
+    Err(Errno::BUSY)
 }
 
 fn modified(st: &Stat) -> DateTime<Utc> {
@@ -792,12 +825,7 @@ impl ObjectStore for BeneathStore {
                     let location = location?;
                     blocking(move || {
                         let (parent, name) = store.parent_and_name(&location, false)?;
-                        // Not between the check and the rename of a conditional overwrite.
-                        let _lock = if store.durable {
-                            replace::lock(&parent).map_err(|e| errno(&location, e))?
-                        } else {
-                            None
-                        };
+                        let _lock = store.lock_to_remove(&parent, &location)?;
                         // A link is removed itself, never its target.
                         unlinkat(&parent, name.as_str(), AtFlags::empty())
                             .map_err(|e| errno(&location, e))?;

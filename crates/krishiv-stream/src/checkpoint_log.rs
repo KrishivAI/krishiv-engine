@@ -16,7 +16,6 @@ use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
-use crate::checkpoint_level::SYNCED_LEVEL;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::retention::Inherited;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
@@ -113,15 +112,34 @@ impl CheckpointLog {
         self.root.sync_found(&entry_path(slot)).await
     }
 
-    /// Makes durable what a start found under the root ([`CheckpointRoot::sync_all_found`]):
-    /// `level` is the newest [checkpoint level](crate::checkpoint_level) that wrote there. `true`
-    /// when the caller has to read everything again.
+    /// The files under the root now ([`CheckpointRoot::found`]).
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_all_found(&self, level: Option<u16>) -> Result<bool, KrishivError> {
-        let synced = level.is_some_and(|l| l >= SYNCED_LEVEL);
-        self.root.sync_all_found(!synced).await
+    pub async fn found(&self) -> Result<Vec<String>, KrishivError> {
+        self.root.found().await
+    }
+
+    /// Makes durable what a start `found` under the root ([`CheckpointRoot::sync_all_found`]):
+    /// `synced` when every run that wrote there is known to have synced its files. `true` when the
+    /// caller has to read everything again.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_all_found(
+        &self,
+        found: Vec<String>,
+        synced: bool,
+    ) -> Result<bool, KrishivError> {
+        self.root.sync_all_found(found, !synced).await
+    }
+
+    /// For a further attempt of a start ([`CheckpointRoot::sync_added`]).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
+        self.root.sync_added(added).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`

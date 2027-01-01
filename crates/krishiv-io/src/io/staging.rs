@@ -3,7 +3,8 @@
 //!
 //! A local store stages an upload as `.<name>#<digits>` (`<name>#<digits>` where `LocalFileSystem`
 //! or an older version stages it) until it completes, and hides the file from its listings. A file
-//! of any other name that ends in `#<digits>` is data, as it is to Spark (`is_staging`). A write
+//! of any other name that ends in `#<digits>` is data, as it is to Spark (`is_staging`). Of a name too
+//! long for the digits `BeneathStore` leaves out the end. A write
 //! killed mid-file leaves the partial file behind, where no listing finds it and a reader of the
 //! directory (pyarrow) still takes it. The store that staged a file is the one that deletes it:
 //! [`StagingSweep`] is implemented by the local stores, registered next to them

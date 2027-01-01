@@ -262,7 +262,9 @@ async fn a_cut_file_is_damage_at_both_depths() {
     let f = fixture().await;
     let path = f.files().await[0].path.clone();
     let whole = f.bytes(&path).await;
-    for len in [whole.len() / 2, 3, 0] {
+    // Also without its last bytes only, where what is left ends in other bytes than a version.
+    let last = (1..=40).map(|n| whole.len() - n);
+    for len in last.chain([whole.len() / 2, 3, 0]) {
         f.overwrite(&path, whole[..len].to_vec()).await;
         for depth in DEPTHS {
             assert_damaged(f.verify(depth).await, path.as_ref());
@@ -562,9 +564,10 @@ async fn the_format_check_refuses_unknown_versions_and_passes_damage() {
     let got = check().await.map_err(VerifyError::Store);
     assert_unknown_version(got, file.as_ref(), 3);
 
-    for damaged in [whole[..whole.len() / 2].to_vec(), Vec::new()] {
-        f.overwrite(&file, damaged).await;
-        assert!(check().await.is_ok());
+    let last = (1..=40).map(|n| whole.len() - n);
+    for len in last.chain([whole.len() / 2, 0]) {
+        f.overwrite(&file, whole[..len].to_vec()).await;
+        assert!(check().await.is_ok(), "{len} bytes");
     }
     f.overwrite(&file, whole).await;
 
