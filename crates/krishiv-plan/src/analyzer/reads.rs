@@ -155,8 +155,9 @@ pub(super) type VersionRead = (Vec<String>, Canonical, Option<Pin>);
 /// directly over the scan.
 ///
 /// `false` when one version was bound both guarded and not (the catalog answered two loads of it differently): its
-/// scans cannot be told apart. Exempting them could hide a read of the query's, and not exempting them could pass the
-/// policy's read of a column for the query's and so skip the question about the whole table.
+/// scans cannot be told apart. Such a version is not in the set, since exempting its scans could hide a read of the
+/// query's. The caller must then also ask for whole rows: the policy's read of a column, counted as the query's, could
+/// otherwise stand in for the question about the whole table.
 fn guarded_reads(b: &Bindings) -> (HashSet<VersionRead>, bool) {
     let mut guarded = HashSet::new();
     let mut open = b.open_scans.clone();
@@ -170,7 +171,9 @@ fn guarded_reads(b: &Bindings) -> (HashSet<VersionRead>, bool) {
             }
         }
     }
-    let told_apart = guarded.is_disjoint(&open);
+    let bound = guarded.len();
+    guarded.retain(|read| !open.contains(read));
+    let told_apart = guarded.len() == bound;
     (guarded, told_apart)
 }
 

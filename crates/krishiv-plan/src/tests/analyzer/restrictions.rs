@@ -354,9 +354,10 @@ fn a_restricted_version_is_told_from_an_unrestricted_one() {
 }
 
 /// A scan resolved before, accepted as unrestricted, and a read by name of the same version that the
-/// catalog now restricts: nothing tells the two scans apart, so the whole table is asked.
+/// catalog now restricts: nothing tells the two scans apart, so the whole table is asked, and every column
+/// an expression over either scan reads.
 #[test]
-fn one_version_answered_both_ways_is_asked_whole() {
+fn one_version_answered_both_ways_is_asked_whole_and_by_column() {
     let t = || LogicalPlan::table(["t"]);
     let analyzed = run(t(), &versions(false)).unwrap();
     let before = LogicalPlan::clone(analyzed.plan.root());
@@ -374,6 +375,8 @@ fn one_version_answered_both_ways_is_asked_whole() {
     let filtered = barrier(before.clone().filter(gt(c("a"), int(1))));
     let hidden = || cross(of(t(), "c"), of(filtered.clone(), "c"));
     assert_eq!(class(hidden(), Arc::new(Only("c"))), REFUSED);
+    // Who may read the table but not `a` is refused for that filter's column.
+    assert_eq!(class(hidden(), Arc::new(NotA)), REFUSED);
     // Both run for who may read the table.
     let all: Arc<dyn AccessPolicy> = Arc::new(crate::analyzer::AllowAll);
     assert_eq!(class(counted(), Arc::clone(&all)), "OK");
