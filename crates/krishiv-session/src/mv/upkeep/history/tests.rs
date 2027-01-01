@@ -30,6 +30,7 @@ fn add(store: &MemoryMvStore, name: &str, state: MvState) {
             primary_key: Vec::new(),
             every: None,
             incremental: "AUTO".to_owned(),
+            settings: std::collections::BTreeMap::new(),
         },
         storage: MvStorage::Lake {
             format: MvFormat::Delta,
@@ -129,6 +130,7 @@ fn view_behind_its_source(dir: &Path, session: &Session) -> PathBuf {
         primary_key: Vec::new(),
         every: None,
         incremental: "AUTO".to_owned(),
+        settings: std::collections::BTreeMap::new(),
     };
     let (name, at) = (["v".to_owned()], dir.join("mv"));
     let created = session.create_materialized_view(&name, definition, &at);
