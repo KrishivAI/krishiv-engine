@@ -107,16 +107,18 @@ impl DeltaMvTable {
         }
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV MERGE", None);
         let mut memory = consumer.reservation();
-        // The key maps and the positions `resolve` accumulates are held on a reservation of
-        // their own, so a delta too large for the pool fails with `UnableToAcquireMemory`.
+        // The positions `resolve` finds are held on a reservation of their own, so a delta too
+        // large for the pool fails with `UnableToAcquireMemory`.
         let mut held = consumer.reservation();
-        let marked = self.resolve(&table, change, &mut memory, &mut held).await?;
+        let marked = self
+            .resolve(&table, change, &consumer, &mut memory, &mut held)
+            .await?;
         let scan_ms = millis(started.elapsed());
 
         let mut marks = Marks::new(consumer.reservation());
         let list: Vec<(String, Vec<u64>)> = marked.into_iter().collect();
         let marks_failed = marks.mark(list);
-        // The marks hold their own reservation now: the positions' and keys' bytes go back.
+        // The marks hold their own reservation now: the positions' bytes go back.
         held.shrink(held.size());
         if let Some(bytes) = marks_failed {
             return Err(UnableToAcquireMemory {
@@ -129,9 +131,6 @@ impl DeltaMvTable {
             let plan = self.plan_on(&self.engine, &snapshot).await?;
             let mut copy = consumer.reservation();
             let sorted = locate::sorted(&table, change, &mut copy);
-            if sorted.is_none() {
-                copy.shrink(copy.size());
-            }
             let rows = sorted
                 .as_ref()
                 .map_or(change.inserts(), std::slice::from_ref);
@@ -212,11 +211,12 @@ impl DeltaMvTable {
     }
 
     /// The positions `change`'s retractions take at `table`'s version, by file (see the
-    /// module docs).
-    async fn resolve(
+    /// module docs). `held` holds them; what is needed only to find them is given back here.
+    pub(super) async fn resolve(
         &self,
         table: &DeltaTable,
         change: &MvDelta,
+        consumer: &Arc<ConsumerHandle>,
         memory: &mut Reservation,
         held: &mut Reservation,
     ) -> Result<HashMap<String, Vec<u64>>, KrishivError> {
@@ -224,12 +224,15 @@ impl DeltaMvTable {
         /// the table's slot).
         const ENTRY_OVERHEAD: usize = 64;
         let enc = change.encoder()?;
+        // The key maps, and the literals the files' pages are tested for.
+        let mut looked_for = consumer.reservation();
         let mut wanted: HashMap<Vec<u8>, u64> = HashMap::new();
         let mut remaining = 0_u64;
         for b in change.retractions() {
             for k in enc.encode_batch(b)? {
                 if !wanted.contains_key(&k) {
-                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                    looked_for
+                        .try_grow(k.len() + ENTRY_OVERHEAD)
                         .map_err(KrishivError::from)?;
                 }
                 *wanted.entry(k).or_default() += 1;
@@ -240,7 +243,8 @@ impl DeltaMvTable {
         for b in change.fresh() {
             for k in enc.encode_batch(b)? {
                 if !fresh.contains_key(&k) {
-                    held.try_grow(k.len() + ENTRY_OVERHEAD)
+                    looked_for
+                        .try_grow(k.len() + ENTRY_OVERHEAD)
                         .map_err(KrishivError::from)?;
                 }
                 fresh.insert(k, ());
@@ -273,8 +277,9 @@ impl DeltaMvTable {
             .collect();
         let mut units: Vec<_> = table.units().to_vec();
         units.sort_by(|a, b| a.path.cmp(&b.path));
-        if let Some(probes) = Probes::of(table, change, held)? {
-            source = source.pages_of(probes.predicate(held));
+        let mut probing = consumer.reservation();
+        if let Some(probes) = Probes::of(table, change, &mut probing)? {
+            source = source.pages_of(probes.predicate(&mut looked_for));
             // One file is read whatever its bounds say.
             if units.len() > 1 {
                 let snapshot = Arc::clone(table.snapshot());
@@ -282,6 +287,7 @@ impl DeltaMvTable {
                 units.retain(|u| !skipped.contains(&u.path));
             }
         }
+        drop(probing);
         let mut fresh_hits = 0_u64;
         for unit in &units {
             if remaining == 0 && fresh.is_empty() {

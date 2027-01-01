@@ -74,6 +74,12 @@ fn a_bound_that_is_missing_unreadable_or_reversed_keeps_the_file() {
     ] {
         assert!(c.holds(&stats), "{stats}");
     }
+    for values in [&["b"][..], &["zz"], &["0"]] {
+        assert!(
+            strings(values).holds(&bounds(&json!("z"), &json!("a"))),
+            "{values:?}"
+        );
+    }
     // One side is enough to prune.
     assert!(!c.holds(&json!({"minValues": {"c": 6}})));
     assert!(!c.holds(&json!({"maxValues": {"c": 4}})));
@@ -253,6 +259,9 @@ fn a_file_is_read_only_for_a_row_inside_all_its_ranges() {
     // A maximum may be cut, so what starts with it counts as in it.
     let long = pairs(&[(Some(1), Some("cde")), (Some(9), Some("a"))]);
     assert!(long.may_hold(&file((0, 5), ("a", "c"), (0, 0))));
+    // Nor with bounds the wrong way round, in the first column or another.
+    assert!(probes.may_hold(&file((5, 9), ("z", "a"), (0, 0))));
+    assert!(probes.may_hold(&file((9, 5), ("w", "y"), (0, 0))));
     // Without bounds a column leaves nothing out.
     assert!(probes.may_hold(r#"{"minValues": {"a": 0}, "maxValues": {"a": 5}}"#));
     assert!(probes.may_hold("{}"));
@@ -376,4 +385,14 @@ fn many_values_are_tested_as_the_range_they_lie_in() {
             PushdownExpr::cmp(path(), CmpOp::LtEq, ScalarValue::Int64(count * 3)),
         ]))
     );
+}
+
+/// Arrow's sort numbers rows with 32 bits. Above that its order is cut short, and a merge that wrote
+/// the sorted rows would lose some.
+#[test]
+fn more_rows_than_the_sort_can_number_are_not_sorted() {
+    let most = u32::MAX as usize;
+    assert!(sortable(0));
+    assert!(sortable(most));
+    assert!(!sortable(most + 1));
 }

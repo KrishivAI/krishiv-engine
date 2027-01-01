@@ -309,8 +309,21 @@ fn a_merge_reads_only_the_pages_a_key_can_be_in() {
     // not found again.
     let d = bag(&[(4, 7, -1), (ROWS - 4, 7, -1)]);
     assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
-    let gone = env.apply(12, head + 2, &keyed(&[(3, 7, -1), (4, 7, -1)]));
-    assert!(gone.is_err());
+    // Each marked row on its own. Key 3 is there again with another value, so its old row is looked
+    // for as a whole row.
+    for gone in [
+        keyed(&[(4, 7, -1)]),
+        keyed(&[(ROWS - 5, 7, -1)]),
+        keyed(&[(ROWS - 4, 7, -1)]),
+        bag(&[(3, 7, -1)]),
+    ] {
+        let e = env.apply(12, head + 2, &gone).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivMvTableStateMismatch,
+            "{e}"
+        );
+    }
     // Keys all over the file need the destroyed page too.
     let all: Vec<(i64, i64, i64)> = (1..400).map(|i| (i * 1_000, 7, -1)).collect();
     env.apply(12, head + 2, &keyed(&all)).unwrap_err();
@@ -330,6 +343,81 @@ fn a_merge_writes_its_inserts_in_key_order() {
         .find(|k| k.len() == 5)
         .unwrap();
     assert_eq!(written, [2, 3, 7, 8, 9]);
+}
+
+/// Sorting is for speed only: a change whose batches fit the pool one by one lands in its own order
+/// when the pool has no room to sort them and then write them.
+#[test]
+fn a_merge_without_room_to_sort_writes_its_inserts_as_they_are() {
+    let env = Env::seeded(vec![file(&[(-1, 10)])]);
+    let head = env.head();
+    // 20 batches of 10,000 rows, the keys from the largest down.
+    let batches: Vec<Batch> = (0..20_i64)
+        .rev()
+        .map(|b| {
+            let rows: Vec<_> = (0..10_000).rev().map(|k| (b * 10_000 + k, k, 1)).collect();
+            change(&rows)
+        })
+        .collect();
+    let d = MvDelta::new("cat.db.mv", None, batches).unwrap();
+    let bytes: usize = d
+        .inserts()
+        .iter()
+        .map(RecordBatch::get_array_memory_size)
+        .sum();
+    // Room to sort, or to write the sorted batch, and not for both.
+    let small: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(bytes * 3),
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let sink = env
+        .mv
+        .clone()
+        .with_writer(super::super::MvWriter::new(small, retry));
+    let done = env
+        .rt
+        .block_on(commit_delta(&sink, &group(10), v(head), TABLE_ID, &d))
+        .unwrap();
+    assert_eq!(committed(&done), head + 1);
+    let keys: Vec<i64> = live_rows(&env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k >= 0)
+        .collect();
+    assert_eq!(keys.len(), 200_000);
+    assert!(!keys.is_sorted(), "the pool had room to sort");
+}
+
+/// What a merge needs only to find its rows is given back when they are found.
+#[test]
+fn the_positions_are_all_a_merge_holds_after_it_found_them() {
+    let env = Env::seeded(vec![
+        file(&[(1, 10), (5, 50)]),
+        file(&[(10, 100), (15, 150)]),
+    ]);
+    let table = env.open_latest();
+    let consumer = krishiv_memory::ConsumerHandle::register(Arc::clone(&env.pool), "find", None);
+    let (mut memory, mut held) = (consumer.reservation(), consumer.reservation());
+    let d = bag(&[(5, 50, -1), (10, 100, -1), (15, 150, -1)]);
+    let found = env
+        .rt
+        .block_on(
+            env.sink()
+                .resolve(&table, &d, &consumer, &mut memory, &mut held),
+        )
+        .unwrap();
+    assert_eq!(found.values().map(Vec::len).sum::<usize>(), 3);
+    assert_eq!(held.size(), 3 * std::mem::size_of::<u64>());
+    assert_eq!(consumer.held(), held.size() + memory.size());
 }
 
 #[test]

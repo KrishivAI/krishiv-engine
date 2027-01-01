@@ -234,10 +234,14 @@ impl Column {
         };
         let (min, max) = (of("minValues"), of("maxValues"));
         let range = if self.kind == Kind::String {
-            Range::Strings(
-                min.and_then(Value::as_str).unwrap_or(""),
-                max.and_then(Value::as_str),
-            )
+            let min = min.and_then(Value::as_str).unwrap_or("");
+            let max = max.and_then(Value::as_str);
+            // Bounds the wrong way round prove nothing, neither of them.
+            if max.is_some_and(|max| min > max) {
+                Range::Strings("", None)
+            } else {
+                Range::Strings(min, max)
+            }
         } else {
             let min = min
                 .and_then(|v| self.kind.integer(v, -MILLISECOND))
@@ -286,7 +290,7 @@ impl Range<'_> {
     fn holds_string(self, v: &str) -> bool {
         match self {
             Self::Strings(min, max) => {
-                v >= min && max.is_none_or(|max| v <= max || v.starts_with(max) || min > max)
+                v >= min && max.is_none_or(|max| v <= max || v.starts_with(max))
             }
             Self::Integers(..) => true,
         }
@@ -401,6 +405,11 @@ fn integer_literal(data_type: &ArrowType, v: i64) -> Option<ScalarValue> {
     })
 }
 
+/// Whether Arrow sorts `rows` rows: it numbers them with 32 bits, and cuts the order short above.
+fn sortable(rows: usize) -> bool {
+    u32::try_from(rows).is_ok()
+}
+
 /// What a value costs in its set beyond its bytes.
 const VALUE_OVERHEAD: usize = 48;
 
@@ -408,7 +417,8 @@ const VALUE_OVERHEAD: usize = 48;
 #[derive(Debug)]
 pub(super) struct Probes {
     columns: Vec<Column>,
-    /// `None` with one column, which its values say all of, and when there was no room for them.
+    /// `None` with one column, which its values say all of, and when there was no room for them or
+    /// they are too many to sort.
     rows: Option<Rows>,
 }
 
@@ -469,7 +479,7 @@ impl Probes {
             })
             .sum::<usize>()
             + count * 2 * std::mem::size_of::<usize>();
-        let rows = if cells.len() > 1 && held.try_grow(bytes).is_ok() {
+        let rows = if cells.len() > 1 && sortable(count) && held.try_grow(bytes).is_ok() {
             Some(Rows::new(cells)?)
         } else {
             None
@@ -624,7 +634,9 @@ fn values(cells: &Cells) -> Values {
 
 /// `change`'s inserts as one batch in the order of its identity columns that prune, so each file
 /// written from it covers a narrow range. The order is for speed only: `None` (write them as they
-/// are) when nothing prunes or `memory` has no room for the copy.
+/// are) when nothing prunes, when there are too many rows to sort, or when `memory` has no room for
+/// the sort and then the writer, which takes twice the batch it writes. What `memory` holds after is
+/// the sorted batch, or nothing.
 pub(super) fn sorted(
     table: &DeltaTable,
     change: &MvDelta,
@@ -635,10 +647,29 @@ pub(super) fn sorted(
     if columns.is_empty() {
         return None;
     }
+    let rows: usize = inserts.iter().map(RecordBatch::num_rows).sum();
+    if !sortable(rows) {
+        return None;
+    }
     let bytes: usize = inserts.iter().map(RecordBatch::get_array_memory_size).sum();
-    // The rows joined, then the rows taken in order.
-    memory.try_grow(bytes.saturating_mul(2)).ok()?;
-    let all = arrow_select::concat::concat_batches(change.schema(), inserts).ok()?;
+    // Twice for the rows joined and then taken in order, twice for the writer: a change whose
+    // batches fit one by one must not fail because they were sorted.
+    memory.try_grow(bytes.saturating_mul(4)).ok()?;
+    let sorted = in_order(change.schema(), inserts, &columns).filter(|b| b.num_rows() == rows);
+    let kept = sorted
+        .as_ref()
+        .map_or(0, RecordBatch::get_array_memory_size);
+    memory.shrink(memory.size().saturating_sub(kept));
+    sorted
+}
+
+/// `inserts` as one batch in the order of `columns`.
+fn in_order(
+    schema: &SchemaRef,
+    inserts: &[RecordBatch],
+    columns: &[(usize, Kind, String)],
+) -> Option<RecordBatch> {
+    let all = arrow_select::concat::concat_batches(schema, inserts).ok()?;
     let keys: Vec<SortColumn> = columns
         .iter()
         .map(|(i, ..)| SortColumn {
