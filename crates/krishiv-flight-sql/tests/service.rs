@@ -66,6 +66,8 @@ mod session_options;
 mod subscribe;
 #[path = "service/updates.rs"]
 mod updates;
+#[path = "service/user_token.rs"]
+mod user_token;
 
 const OPS: &str = "flight-operator-token-0123456789abcdef";
 const OTHER: &str = "flight-other-token-0123456789abcdefgh";
@@ -147,6 +149,8 @@ struct Setup {
     gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
     /// Auth settings after those of `server_auth`.
     auth: &'static [(&'static str, &'static str)],
+    /// Who a request's credentials are; `server_auth` when `None`.
+    authenticator: Option<Arc<dyn Authenticator>>,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -158,6 +162,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         base,
         gate,
         auth: auth_settings,
+        authenticator,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path(), auth_settings);
@@ -173,8 +178,10 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         Some(gate) => manager.with_open_gate(gate),
         None => manager,
     });
+    let authenticator =
+        authenticator.unwrap_or_else(|| Arc::clone(&auth) as Arc<dyn Authenticator>);
     let connect_auth = || {
-        ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
+        ConnectAuth::new(Arc::clone(&authenticator))
             .with_denials(Arc::clone(&denials))
             .with_impersonation(Arc::clone(&auth))
     };
