@@ -144,7 +144,8 @@ pub(crate) enum DeployRefused {
     },
 }
 
-/// How many unchanged deploys a pipeline remembers, the newest. Older ones whose run is still queued come on top.
+/// How many unchanged deploys a pipeline remembers, the newest: as many with a deploy id, and as many that only a start
+/// names. Older ones whose run is still queued come on top.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
 /// How many request ids of dropped runs and dropped starts a pipeline keeps.
@@ -185,6 +186,9 @@ pub(crate) struct PipelineCatalog {
     dropped_requests: BTreeMap<String, VecDeque<String>>,
     /// How many ids each pipeline's `dropped_requests` gave up, oldest first.
     forgotten_requests: BTreeMap<String, u64>,
+    /// The ids among the forgotten ones that a kept version or unchanged deploy still names: refused like the dropped
+    /// ones, and not counted again when that goes too.
+    forgotten_but_named: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl PipelineCatalog {
@@ -263,8 +267,12 @@ impl PipelineCatalog {
             .entry(pipeline_id.to_owned())
             .or_default();
         unchanged.push_back((names.clone(), version));
-        let over = unchanged.len().saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
-        if over == 0 {
+        // Counted apart: a start without a deploy id takes no place of a deploy id.
+        let with_id = |names: &DeployNames| names.deploy_id.is_some();
+        let ids = unchanged.iter().filter(|(names, _)| with_id(names)).count();
+        let mut over_ids = ids.saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        let mut over_starts = (unchanged.len() - ids).saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        if over_ids == 0 && over_starts == 0 {
             return;
         }
         // The newest stay. An older one stays only while the run of its start waits: it says which graph that run is for.
@@ -275,11 +283,16 @@ impl PipelineCatalog {
             .filter_map(|run| Some(run.writer.as_ref()?.request_id.as_str()))
             .collect();
         let mut given_up = Vec::new();
-        let mut at = 0;
         unchanged.retain(|(names, _)| {
             let writer = names.writer.as_ref();
-            let stays = at >= over || writer.is_some_and(|by| waiting.contains(&*by.request_id));
-            at += 1;
+            let over = if with_id(names) {
+                &mut over_ids
+            } else {
+                &mut over_starts
+            };
+            let newest = *over == 0;
+            *over = over.saturating_sub(1);
+            let stays = newest || writer.is_some_and(|by| waiting.contains(&*by.request_id));
             if !stays {
                 given_up.extend(writer.cloned());
             }

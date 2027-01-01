@@ -237,3 +237,51 @@ fn a_merge_of_many_drivers_under_a_tight_limit_gives_the_one_driver_sketch() -> 
     assert_eq!(merged, whole);
     Ok(())
 }
+
+/// The result of a sketch that counted a value is written beside its counters, so a limit that holds one of the two but
+/// not both refuses it; the sketch of no value has no counters and passes (eps 1e-6 is a 16 MB sketch).
+#[test]
+fn a_counted_sketch_needs_memory_for_its_output_too() -> R {
+    let query = |rows: &str| {
+        format!("SELECT length(count_min_sketch(id, 1e-6d, 0.5d, 1)) FROM range(0, {rows}, 1, 1)")
+    };
+    let limited = |limit: &str| {
+        Session::builder()
+            .config("krishiv.memory.limit", limit)
+            .build()
+    };
+    // 20 header bytes, 1 coefficient and 2,000,000 counters of 8 bytes each.
+    let whole = vec!["16000028".to_owned()];
+    assert_eq!(run(&limited("24m")?, &query("0"))?.1, whole);
+    let error = run(&limited("24m")?, &query("1")).expect_err("two matrices past the limit");
+    assert!(error.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{error}");
+    assert_eq!(run(&limited("64m")?, &query("1"))?.1, whole);
+    Ok(())
+}
+
+/// A grouped aggregate reserves the same second copy where it writes a sketch (eps 1e-6 is a 16 MB one, 2e-7 an 80 MB
+/// one): a limit that holds the group's counters but not their copy refuses it.
+#[test]
+fn a_large_sketch_of_one_group_needs_memory_for_its_output_too() -> R {
+    let query = |eps: &str| {
+        format!(
+            "SELECT g, length(count_min_sketch(id, {eps}, 0.5d, 1)) \
+             FROM (SELECT id, id DIV 1000 AS g FROM range(0, 1, 1, 1)) GROUP BY g"
+        )
+    };
+    let limited = |limit: &str| {
+        Session::builder()
+            .config("krishiv.memory.limit", limit)
+            .build()
+    };
+    for (eps, tight, enough, whole) in [
+        ("1e-6d", "24m", "128m", "0|16000028"),
+        ("2e-7d", "128m", "600m", "0|80000028"),
+    ] {
+        let error =
+            run(&limited(tight)?, &query(eps)).expect_err("the counters fit, their copy does not");
+        assert!(error.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{error}");
+        assert_eq!(run(&limited(enough)?, &query(eps))?.1, [whole]);
+    }
+    Ok(())
+}
