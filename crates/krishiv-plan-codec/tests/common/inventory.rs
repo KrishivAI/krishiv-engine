@@ -4029,9 +4029,13 @@ pub(crate) fn iceberg_column_mask(salted: bool) -> PhysicalPlan {
         nullable: None,
         subqueries: Vec::new(),
     };
-    let query_salt = salted.then(|| {
-        krishiv_exec::physical::QuerySalt::from_bytes(&[7; 32]).expect("32 bytes are enough")
-    });
+    let query_salt = if salted {
+        let salt = krishiv_exec::physical::QuerySalt::from_bytes(&[7; 32]);
+        assert!(salt.is_ok(), "32 bytes are enough");
+        salt.ok()
+    } else {
+        None
+    };
     plan_of_env(
         node,
         ExprEnv {

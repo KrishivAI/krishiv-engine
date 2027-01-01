@@ -140,7 +140,10 @@ fn restrictions_that_do_not_fit_the_table_refuse_the_read() {
             ErrorClass::KrishivCatalogTableUnsupported,
             "{projection}: {e}"
         );
-        assert!(e.to_string().contains("read restrictions"), "{e}");
+        assert!(
+            e.to_string().contains("an Iceberg REST column projection"),
+            "{projection}: {e}"
+        );
     }
 }
 
@@ -159,12 +162,14 @@ fn explain_and_describe_show_no_filter_or_mask() {
         "EXPLAIN EXTENDED SELECT * FROM lake.db.t",
         "EXPLAIN FORMATTED SELECT * FROM lake.db.t",
         "EXPLAIN COST SELECT * FROM lake.db.t",
-        "DESCRIBE TABLE EXTENDED lake.db.t",
     ] {
         let out = text(&s, sql);
         assert!(!out.trim().is_empty(), "{sql}");
         assert!(!out.contains("canary-7391"), "{sql}:\n{out}");
     }
+    // `DESCRIBE` of a declared catalog's table is not supported yet; its refusal is as silent.
+    let e = run(&s, "DESCRIBE TABLE EXTENDED lake.db.t").unwrap_err();
+    assert!(!e.to_string().contains("canary-7391"), "{e}");
 }
 
 #[test]

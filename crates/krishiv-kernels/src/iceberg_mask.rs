@@ -391,7 +391,7 @@ fn sha256(col: &dyn Array, salt: &[u8]) -> Result<ArrayRef, KernelError> {
             let out: BinaryArray = col
                 .as_binary::<i32>()
                 .iter()
-                .map(|v| v.map(&digest))
+                .map(|v| v.map(digest))
                 .collect();
             Arc::new(out)
         }

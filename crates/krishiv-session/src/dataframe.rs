@@ -10,8 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::RecordBatch;
 use arrow_schema::{Schema, SchemaRef};
@@ -32,6 +31,8 @@ use crate::session::{
     QueryEnv, RecordBatchStream, Session, WholeRefusal, WriteTarget, read_files, typed_paths,
 };
 
+mod analysis;
+pub(crate) use analysis::Analysis;
 pub(crate) mod checkpoint;
 mod fill_stream;
 mod generators;
@@ -182,44 +183,6 @@ pub enum ExplainMode {
     /// The physical plan's generated-code subtrees (none: operators are
     /// vectorized, see ADR 0023).
     Codegen,
-}
-
-/// An analysis and the query inputs it was made with.
-pub(crate) struct Analysis {
-    pub(crate) env: Arc<QueryEnv>,
-    pub(crate) analyzed: Arc<AnalyzedPlan>,
-    /// The policy version read in the analysis' own stage after its last check
-    /// ([`Session::analyze_in_keyed`]); a later action reuses the analysis only when the version
-    /// it reads equals this one too.
-    pub(crate) policy_version: u64,
-    /// When the analysis began: a catalog's answers may hold for a time only
-    /// (`Catalog::answers_hold_for`).
-    pub(crate) began: Instant,
-    /// No run has used this analysis yet. The first run of a frame may use an analysis that
-    /// listed files (made moments before by `sql` or the frame's last change), so a statement
-    /// lists each path once; every later run analyzes again, listing them again.
-    pub(crate) unrun: AtomicBool,
-    /// The warnings of the physical plan a run of this analysis was planned into, for
-    /// [`DataFrame::warnings`]: unset until a run was planned.
-    ran: Arc<OnceLock<Vec<String>>>,
-}
-
-impl Analysis {
-    /// Whether `env`, a new one, has the versions this analysis was made with. Says nothing about
-    /// the files it read: those are listed again by every run.
-    fn is_current(&self, env: &QueryEnv) -> bool {
-        self.env.conf_version == env.conf_version
-            && self.env.catalog_epoch == env.catalog_epoch
-            && self.env.variables_version == env.variables_version
-            && self.env.cache_generation == env.cache_generation
-            && self.env.functions_version == env.functions_version
-            // Both policy comparisons are needed: the first is the version before the analysis,
-            // the second the one its own stage gave after the last check. A stale answer that was
-            // the analysis' last call leaves them unequal, so no single later version matches both.
-            && self.env.policy_version == env.policy_version
-            && self.policy_version == env.policy_version
-            && env.catalogs_at(&self.analyzed.context.catalog_epochs, self.began.elapsed())
-    }
 }
 
 /// The schema a client sees of `analyzed`'s output: names, Arrow types and nullability.
@@ -1127,14 +1090,7 @@ impl DataFrame {
             env.set_text(text);
             env.statement_class = Some(class);
             env.command_rows = command_rows;
-            *cached = Some(Arc::new(Analysis {
-                env: Arc::new(env),
-                analyzed: Arc::clone(&a.analyzed),
-                policy_version: a.policy_version,
-                began: a.began,
-                unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
-                ran: Arc::clone(&a.ran),
-            }));
+            *cached = Some(Arc::new(a.with_env(env)));
         }
     }
 
@@ -1152,14 +1108,7 @@ impl DataFrame {
             env.set_text(text);
             env.statement_class = Some(class);
             env.used = Arc::new(used.carrying_writes());
-            *cached = Some(Arc::new(Analysis {
-                env: Arc::new(env),
-                analyzed: Arc::clone(&a.analyzed),
-                policy_version: a.policy_version,
-                began: a.began,
-                unrun: AtomicBool::new(a.unrun.load(Ordering::Acquire)),
-                ran: Arc::clone(&a.ran),
-            }));
+            *cached = Some(Arc::new(a.with_env(env)));
         }
     }
 

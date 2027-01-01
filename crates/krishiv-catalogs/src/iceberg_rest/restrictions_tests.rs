@@ -70,13 +70,13 @@ fn read(v: Value) -> Result<ReadRestriction, Refusal> {
     parse(&RawRestrictions(v), &fields())
 }
 
-fn filter(v: Value) -> Result<Option<RowPredicate>, Refusal> {
+fn filter(v: &Value) -> Result<Option<RowPredicate>, Refusal> {
     read(json!({"required-row-filter": v})).map(|r| r.row_filter)
 }
 
 /// The constant `v` compared with column `id`.
-fn constant(id: i32, v: Value) -> Result<Literal, Refusal> {
-    let p = filter(json!({"type": "eq", "left": {"type": "reference", "id": id}, "right": v}))?;
+fn constant(id: i32, v: &Value) -> Result<Literal, Refusal> {
+    let p = filter(&json!({"type": "eq", "left": {"type": "reference", "id": id}, "right": v}))?;
     match p {
         Some(RowPredicate::Compare { value, .. }) => Ok(value),
         _ => panic!("not a comparison"),
@@ -89,7 +89,8 @@ fn projection(id: i64, action: &str) -> Result<ReadRestriction, Refusal> {
 
 #[test]
 fn an_action_takes_exactly_the_types_the_spec_lists() {
-    let hashed = [2, 3, 10, 13];
+    // 17 is `req`, an `int`.
+    let hashed = [2, 3, 10, 13, 17];
     let days = [7, 8, 9];
     for (action, ids) in [
         ("mask-alphanum", &[10][..]),
@@ -180,10 +181,10 @@ fn projections_that_cannot_be_applied_refuse() {
 #[test]
 fn an_absent_or_always_true_filter_restricts_nothing() {
     for v in [json!(null), json!(true), json!({"type": "true"})] {
-        assert!(filter(v).unwrap().is_none());
+        assert!(filter(&v).unwrap().is_none());
     }
-    assert!(filter(json!(false)).unwrap() == Some(RowPredicate::Always(false)));
-    assert!(filter(json!({"type": "false"})).unwrap() == Some(RowPredicate::Always(false)));
+    assert!(filter(&json!(false)).unwrap() == Some(RowPredicate::Always(false)));
+    assert!(filter(&json!({"type": "false"})).unwrap() == Some(RowPredicate::Always(false)));
 }
 
 #[test]
@@ -278,7 +279,7 @@ fn predicates_parse_in_both_spellings() {
             ]),
         ),
     ] {
-        assert!(filter(v.clone()).unwrap() == Some(expected), "{v}");
+        assert!(filter(&v).unwrap() == Some(expected), "{v}");
     }
 }
 
@@ -363,13 +364,13 @@ fn filters_that_cannot_be_applied_refuse() {
             FILTER_VALUE,
         ),
     ] {
-        assert_eq!(filter(v.clone()).err(), Some(expected), "{v}");
+        assert_eq!(filter(&v).err(), Some(expected), "{v}");
     }
     let mut deep = json!(true);
     for _ in 0..200 {
         deep = json!({"type": "not", "child": deep});
     }
-    assert_eq!(filter(deep).err(), Some(FILTER));
+    assert_eq!(filter(&deep).err(), Some(FILTER));
 }
 
 #[test]
@@ -427,7 +428,7 @@ fn constants_take_the_columns_type() {
         ),
         (13, json!(""), Literal::Binary(vec![])),
     ] {
-        assert!(constant(id, v.clone()) == Ok(expected), "{id} {v}");
+        assert!(constant(id, &v) == Ok(expected), "{id} {v}");
     }
     for (id, v) in [
         (1, json!("true")),
@@ -466,10 +467,6 @@ fn constants_take_the_columns_type() {
         (13, json!("7")),
         (13, json!("zz")),
     ] {
-        assert_eq!(
-            constant(id, v.clone()).err(),
-            Some(FILTER_VALUE),
-            "{id} {v}"
-        );
+        assert_eq!(constant(id, &v).err(), Some(FILTER_VALUE), "{id} {v}");
     }
 }

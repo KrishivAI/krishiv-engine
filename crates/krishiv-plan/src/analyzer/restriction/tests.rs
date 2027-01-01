@@ -52,7 +52,7 @@ fn ctx(r: Option<ReadRestriction>) -> AnalysisContext {
 }
 
 fn read(ctx: &AnalysisContext, plan: LogicalPlan) -> Result<crate::analyzer::AnalyzedPlan, String> {
-    let plan = Plan::try_new(plan).unwrap();
+    let plan = Plan::try_new(plan).map_err(|e| e.to_string())?;
     block_on(DefaultAnalyzer.analyze(&plan, ctx)).map_err(|e| {
         let text = format!("{e} {e:?}");
         assert!(!text.contains("canary"), "{text}");

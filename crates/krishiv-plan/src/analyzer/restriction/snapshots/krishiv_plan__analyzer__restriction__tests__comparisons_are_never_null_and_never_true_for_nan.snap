@@ -1,0 +1,17 @@
+---
+source: crates/krishiv-plan/src/analyzer/restriction/tests.rs
+expression: "texts.join(\"\\n\")"
+---
+(id#0 > 1L)
+(isnotnull(name#1) and (name#1 < 'b'))
+(isnotnull(x#2) and (x#2 < 1.0D))
+(isnotnull(x#2) and ((NOT isnan(x#2)) and (x#2 >= 1.0D)))
+(isnotnull(y#3) and ((NOT isnan(CAST(y#3 AS DOUBLE))) and (y#3 > 1.0F)))
+(NOT (isnotnull(x#2) and (x#2 == 1.0D)))
+(isnotnull(y#3) and isnan(CAST(y#3 AS DOUBLE)))
+(id#0 IN (1L, 2L))
+false
+(isnotnull(name#1) and startswith(name#1, 'a'))
+true
+false
+(((id#0 > 1L) or isnull(x#2)) or false)

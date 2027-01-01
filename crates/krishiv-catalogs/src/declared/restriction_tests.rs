@@ -72,6 +72,7 @@ fn run(s: &Session, sql: &str) -> Result<Vec<RecordBatch>, KrishivError> {
 }
 
 /// Every text value of the first column of `sql`.
+#[expect(clippy::unwrap_used, reason = "test helper")]
 fn first_column(s: &Session, sql: &str) -> String {
     let mut out = String::new();
     for b in run(s, sql).unwrap() {
@@ -89,6 +90,7 @@ fn first_column(s: &Session, sql: &str) -> String {
 }
 
 /// `sql` fails with `KRISHIV_CATALOG_TABLE_UNSUPPORTED`, and the error says nothing of the restriction.
+#[expect(clippy::expect_used, reason = "test helper")]
 fn refused(s: &Session, sql: &str) {
     let e = run(s, sql).map(|_| ()).expect_err(sql);
     assert_eq!(
@@ -214,7 +216,11 @@ fn explain_does_not_show_the_restrictions() {
     for mode in ["", "EXTENDED", "FORMATTED", "COST", "CODEGEN"] {
         let sql = format!("EXPLAIN {mode} {READ} WHERE id > 1");
         let text = first_column(&s, &sql);
-        assert!(text.contains("SecurityBarrier"), "{sql}: {text}");
+        // There is no generated code, so `CODEGEN` shows no plan.
+        assert!(
+            mode == "CODEGEN" || text.contains("SecurityBarrier"),
+            "{sql}: {text}"
+        );
         assert!(!text.contains("918273"), "{sql}: {text}");
         silent(&sql, &text);
         // Nor what the files hold, which counts the rows the reader must not see.
@@ -375,6 +381,16 @@ fn a_restricted_table_takes_only_appends_of_other_rows() {
         "DELETE FROM lake.db.t WHERE id = 3",
         "MERGE INTO lake.db.t USING (SELECT 3L AS id) s ON t.id = s.id WHEN MATCHED THEN DELETE",
         "INSERT OVERWRITE lake.db.t VALUES (9, 'z')",
+    ] {
+        let e = run(&s, sql).map(|_| ()).expect_err(sql);
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+        silent(sql, &e.to_string());
+    }
+    for sql in [
         "CALL lake.system.rewrite_data_files(table => 'db.t')",
         "ALTER TABLE lake.db.t DROP COLUMN name",
     ] {
@@ -446,7 +462,7 @@ fn a_restricted_table_is_no_source_of_a_merge() {
         s.sql("SELECT id + 10 AS id, name FROM lake.db.t")
             .await?
             .alias("s")
-            .merge_into("own.db.t", expr("own.db.t.id = s.id")?)
+            .merge_into("own.db.t", expr("t.id = s.id")?)
             .when_not_matched(None)
             .insert_all()
             .merge()

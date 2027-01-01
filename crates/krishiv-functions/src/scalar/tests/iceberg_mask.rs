@@ -2,6 +2,8 @@
 //! Binding of the column masks of an Iceberg REST catalog's read restrictions; the values themselves are tested in
 //! `krishiv_kernels::iceberg_mask`.
 
+use std::sync::Arc;
+
 use krishiv_common::error::ErrorClass;
 
 use super::{BindOptions, bind_scalar, bytes, class, col, lit, owned, strs, text};
@@ -19,7 +21,7 @@ fn salted(byte: u8) -> BindOptions {
 fn masked(name: &str, action: &str, v: &[Option<&str>], opts: &BindOptions) -> Vec<Option<String>> {
     let (action, column) = (strs(&[Some(action)]), strs(v));
     let args = [
-        BindArg::Literal(action.clone()),
+        BindArg::Literal(Arc::clone(&action)),
         column.data_type().clone().into(),
     ];
     let f = bind_scalar(name, &args, opts).unwrap();
@@ -95,7 +97,7 @@ fn a_salt_is_long_enough_and_never_printed() {
 fn a_binary_column_stays_binary() {
     let (action, column) = (strs(&[Some("sha-256-global")]), bytes(&[Some(b"a"), None]));
     let args = [
-        BindArg::Literal(action.clone()),
+        BindArg::Literal(Arc::clone(&action)),
         column.data_type().clone().into(),
     ];
     let f = bind_scalar(PLAIN, &args, &BindOptions::new()).unwrap();
