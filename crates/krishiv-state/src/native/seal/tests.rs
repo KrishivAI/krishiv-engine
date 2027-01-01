@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
-use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::stream::QueryId;
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -15,6 +15,7 @@ use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, slot_end, slot_start};
 use crate::native::files::StateFiles;
 use crate::native::plain::PlainFiles;
+use crate::native::testing::MemFiles;
 use crate::native::types::KeyEnd;
 use crate::native::{NativeBackend, NativeOptions, spill};
 use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
@@ -466,5 +467,64 @@ async fn a_seal_over_the_limits_of_the_manifest_is_refused() {
         assert!(listed.iter().all(|f| f.name != manifest));
         h.put(k(0, "c"), v("4"));
         assert!(h.commit_epoch(EpochId(epoch + 1)).await.is_err());
+    }
+}
+
+/// A row larger than a file, and two that fill one, go to the storage in one create request a file: a spill and a seal
+/// hold such a row already, so they never upload it in parts. Other users hold the rest of the pool.
+#[tokio::test]
+async fn large_rows_of_a_spill_and_a_seal_are_created_whole() {
+    let noise = |seed: u64, bytes: usize| -> Bytes {
+        let mut x = seed * 2 + 1;
+        let words = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x.to_le_bytes()
+        });
+        words.flatten().take(bytes).collect()
+    };
+    let rows = [(1, 50 << 20), (2, 20 << 20), (3, 20 << 20)].map(|(seed, bytes)| {
+        let name = format!("{seed}");
+        (k(0, &name), noise(seed, bytes))
+    });
+    // How many rows are spilled before the seal.
+    for spilled in [0, 2, 3] {
+        let files = Arc::new(MemFiles::default());
+        // The first step of an upload would fail.
+        files.fail_upload.store(1, Ordering::Relaxed);
+        let limit = 512 << 20;
+        let pool = TreePool::new(&MemoryConfig {
+            limit: Some(limit),
+            quantum: 1,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let shared_pool: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+        let backend = NativeBackend::new(
+            Arc::clone(&files) as _,
+            Arc::clone(&shared_pool),
+            NativeOptions::default(),
+        )
+        .unwrap();
+        let mut h = open(&backend, 0..4).await;
+        let id = pool.register("other users", None);
+        let mut others = Reservation::new(shared_pool, id);
+        others.try_grow(limit - pool.reserved()).unwrap();
+
+        for (i, (key, value)) in rows.iter().enumerate() {
+            h.put(key.clone(), value.clone());
+            if i + 1 == spilled {
+                force_spill(&backend).await;
+            }
+        }
+        let given = h.commit_epoch(EpochId(1)).await.unwrap();
+        backend.seal(EpochId(1), vec![given]).await.unwrap();
+        assert_eq!(files.fail_upload.load(Ordering::Relaxed), 1, "no upload");
+        // A reader holds the row itself and needs memory of the pool for it.
+        drop(others);
+        for (key, value) in &rows {
+            assert!(get(&*h, key, 1).await.as_ref() == Some(value), "{key:?}");
+        }
     }
 }
