@@ -29,6 +29,7 @@
 
 mod compaction_store;
 mod handle_bytes;
+mod local_store;
 mod pending;
 mod retention;
 #[cfg(feature = "test-slatedb")]
@@ -117,8 +118,10 @@ const DELETE_BATCH: usize = 1024;
 /// so batches stay small next to [`SlateDbOptions::max_unflushed_bytes`].
 const WRITE_BATCH_BYTES: usize = 1 << 20;
 
-/// Reads in flight per `multi_get`.
-const GET_CONCURRENCY: usize = 16;
+/// Reads in flight per `multi_get`. A cold read is mostly a wait for the store, so a batch takes about its number of
+/// distinct blocks divided by this many round trips. Reads of one block at the same time share one request (SlateDB's
+/// block cache joins them), and each read in flight holds a few blocks of 4 KiB. Chosen by that reasoning, not measured.
+const GET_CONCURRENCY: usize = 64;
 
 /// Range scans in flight for consecutive `delete_range` calls.
 const DELETE_SCAN_CONCURRENCY: usize = 16;
@@ -563,6 +566,24 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
     Ok(h)
 }
 
+/// The different keys of `keys` in ascending order, and for each of `keys` its place among them. Ascending keys that
+/// share a block are read next to each other, and a key asked for twice is read once.
+fn distinct_keys(keys: &[KeyRef<'_>]) -> (Vec<Bytes>, Vec<usize>) {
+    let mut order: Vec<(&[u8], usize)> = keys.iter().enumerate().map(|(i, k)| (k.0, i)).collect();
+    order.sort_unstable();
+    let mut distinct: Vec<Bytes> = Vec::with_capacity(keys.len());
+    let mut places = vec![0; keys.len()];
+    for (key, i) in order {
+        if distinct.last().is_none_or(|last| last != key) {
+            distinct.push(Bytes::copy_from_slice(key));
+        }
+        if let Some(place) = places.get_mut(i) {
+            *place = distinct.len() - 1;
+        }
+    }
+    (distinct, places)
+}
+
 /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED`, caused by `what: why`.
 fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     KrishivError::from(CannotLoadStateStoreUncategorized {})
@@ -898,8 +919,8 @@ impl SlateDbHandle {
         let Some(view) = self.view_at(at)? else {
             return Ok(vec![None; keys.len()]);
         };
-        let owned: Vec<Bytes> = keys.iter().map(|k| Bytes::copy_from_slice(k.0)).collect();
-        stream::iter(owned)
+        let (distinct, places) = distinct_keys(keys);
+        let values: Vec<Option<Bytes>> = stream::iter(distinct)
             .map(|k| {
                 let view = view.clone();
                 async move {
@@ -912,7 +933,14 @@ impl SlateDbHandle {
             .buffered(GET_CONCURRENCY)
             .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
-            .await
+            .await?;
+        places
+            .into_iter()
+            .map(|i| {
+                let value = values.get(i).cloned();
+                value.ok_or_else(|| internal(format!("state read lost the value of key {i}")))
+            })
+            .collect()
     }
 
     async fn flush_buffer(&mut self) -> Result<()> {

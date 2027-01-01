@@ -18,6 +18,7 @@ use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{
     AccessDecision, AccessPolicy, BoxFuture, DataFrame, EngineRuntime, ForeachWriter,
     PathPrefixPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session,
+    Trigger,
 };
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
@@ -133,6 +134,36 @@ fn an_aggregate_without_a_location_keeps_its_groups_across_epochs() {
         Ok::<_, KrishivError>(())
     })
     .unwrap();
+}
+
+/// In update mode Spark drops the late rows of such a key and removes its groups once the watermark passes them.
+#[test]
+fn an_update_mode_aggregate_grouped_by_an_event_time_with_a_watermark_is_refused() {
+    let s = Session::new().unwrap();
+    let start = |keys: &str, watermark: bool, mode: &str| {
+        let mut rows = ticks(&s);
+        if watermark {
+            rows = rows.with_watermark("timestamp", "10 seconds").unwrap();
+        }
+        let counted = rows.select_expr([keys]).unwrap().group_by(["k"]).count();
+        let writer = counted.write_stream().format("noop").output_mode(mode);
+        let writer = writer.trigger(Trigger::AvailableNow);
+        block_on(async {
+            let query = writer.start().await?;
+            query.await_termination().await
+        })
+    };
+    let window = "window(timestamp, '10 seconds') AS k";
+    for keys in ["timestamp AS k", window] {
+        let error = start(keys, true, "update").unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        let text = error.to_string();
+        assert!(text.contains("an event time with a watermark"), "{text}");
+        // Spark keeps every group, and every row, in these.
+        start(keys, true, "complete").unwrap();
+        start(keys, false, "update").unwrap();
+    }
+    start("value % 3 AS k", true, "update").unwrap();
 }
 
 /// Never state in memory behind a location that promises a restart.
@@ -266,6 +297,54 @@ fn confined(root: &Path) -> Session {
         .access_policy(Arc::new(policy))
         .build()
         .unwrap()
+}
+
+/// Allows everything but `USAGE` on `System("udf")`, the right to run client code.
+#[derive(Debug)]
+struct NoClientCode;
+
+impl AccessPolicy for NoClientCode {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let client_code =
+            *securable == Securable::System("udf".to_owned()) && privilege == Privilege::Usage;
+        let decision = if client_code {
+            AccessDecision::Deny {
+                reason: "no client code".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The rows of a memory query are the engine's own: a session that may not run client code reads them.
+#[test]
+fn a_memory_query_is_read_without_the_right_to_run_client_code() {
+    let s = Session::builder()
+        .access_policy(Arc::new(NoClientCode))
+        .build()
+        .unwrap();
+    block_on(async {
+        let query = ticks(&s)
+            .write_stream()
+            .format("memory")
+            .query_name("plain")
+            .start()
+            .await?;
+        filled(&s, "plain", 5).await?;
+        query.stop().await
+    })
+    .unwrap();
 }
 
 #[test]

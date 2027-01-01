@@ -42,7 +42,10 @@ REFRESH MATERIALIZED VIEW daily_sales;
   fails, so use `INCREMENTAL AUTO`.
 - The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
   column mask.
+- The same holds at each refresh: if a temporary view has taken the name of a table the query reads, the refresh fails.
 - Rows are not checked to be unique on the `PRIMARY KEY`.
+- A materialized view cannot be renamed. `DROP TABLE` on it, or `DROP SCHEMA .. CASCADE` on its schema, also deletes
+  its definition and refresh history.
 - Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
 
 `CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and

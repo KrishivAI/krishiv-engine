@@ -1058,9 +1058,19 @@ impl Session {
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
-        // Limit: the state store opens its directory by name, while the checkpoint's own files go
-        // through the anchored root below, so a link put in the path after this check is followed
-        // for state files.
+        // The state files go through the same open directory as the checkpoint's own, so a link put in the path
+        // after this check is followed for neither.
+        #[cfg(unix)]
+        if let Some(anchored) = self.anchor(&checked)? {
+            let root = checked.at.path.clone();
+            let place = krishiv_stream::recovery::CheckpointLocation::Anchored {
+                store: anchored.clone(),
+                root: root.clone(),
+            };
+            let root =
+                krishiv_stream::checkpoint_root::CheckpointRoot::new(Arc::new(anchored), root);
+            return Ok((root, checked.at.display, place));
+        }
         let place = if checked.at.display.starts_with("file:") {
             // `file:/C:/x` must become `C:/x`, which stripping the prefix alone does not do.
             let dir = krishiv_exec::files::native_path(&checked.at.display);
@@ -1071,14 +1081,6 @@ impl Session {
                 url: Box::new(parse_object_url(text)?),
             }
         };
-        #[cfg(unix)]
-        if let Some(anchored) = self.anchor(&checked)? {
-            let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
-                Arc::new(anchored),
-                checked.at.path.clone(),
-            );
-            return Ok((root, checked.at.display, place));
-        }
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
             self.state.io.object_store(&checked.at.store)?,
             checked.at.path.clone(),
