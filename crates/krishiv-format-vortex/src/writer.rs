@@ -256,6 +256,16 @@ fn boolean_columns(dtype: &DType, at: &FieldPath, found: &mut Vec<FieldPath>) {
     }
 }
 
+/// (start, length) of the slices of a batch of `rows` rows that end where a row
+/// block ends, `in_block` rows into the block. Vortex then never cuts a slice,
+/// so a held row block holds no rows of the next one alive.
+pub(crate) fn slices(in_block: usize, rows: usize) -> impl Iterator<Item = (usize, usize)> {
+    let first = (BLOCK_ROWS - in_block % BLOCK_ROWS).min(rows);
+    let rest = (first..rows).step_by(BLOCK_ROWS);
+    let rest = rest.map(move |start| (start, BLOCK_ROWS.min(rows - start)));
+    (first > 0).then_some((0, first)).into_iter().chain(rest)
+}
+
 /// Encodes one Vortex file on the thread that calls it.
 pub(crate) struct VortexEncoder {
     schema: StoredSchema,
@@ -269,6 +279,8 @@ pub(crate) struct VortexEncoder {
     recent: Recent,
     /// Bytes of struct validity held until the file ends.
     validity: u64,
+    /// Rows handed over of the row block being filled.
+    in_block: usize,
     /// Vortex's writer, until it ends or fails.
     writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
     runner: Runner,
@@ -304,6 +316,7 @@ impl VortexEncoder {
             leaves,
             recent: Recent::default(),
             validity: 0,
+            in_block: 0,
             writer: Some(writer),
             runner: Runner::new(tasks),
             dead: None,
@@ -397,9 +410,10 @@ impl Encoder for VortexEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
         self.alive()?;
         let rows = batch.num_rows();
-        for start in (0..rows).step_by(BLOCK_ROWS) {
-            let pushed = self.push(&batch.slice(start, BLOCK_ROWS.min(rows - start)));
+        for (start, length) in slices(self.in_block, rows) {
+            let pushed = self.push(&batch.slice(start, length));
             self.or_dead(pushed)?;
+            self.in_block = (self.in_block + length) % BLOCK_ROWS;
         }
         Ok(())
     }

@@ -361,9 +361,10 @@ fn own_shared(data: arrow_data_59::ArrayData) -> Result<arrow_data_59::ArrayData
         .map_err(|e| arrow_error("60 to 59", "rebuild a column", e))
 }
 
-/// The views of `data` over buffers of their own. Each source buffer gives one
-/// buffer of the ranges some view reads, each range once: views that share a
-/// value still share its bytes.
+/// The views of `data` over buffers of their own. The ranges some view reads
+/// are copied once each, by their address: views that share a value still share
+/// its bytes, also through different buffers over one allocation (what
+/// concatenating arrays gives).
 #[cfg(feature = "arrow-59")]
 fn own_views<T: arrow_array_59::types::ByteViewType>(
     data: arrow_data_59::ArrayData,
@@ -378,53 +379,74 @@ fn own_views<T: arrow_array_59::types::ByteViewType>(
         let view = array.is_valid(i).then(|| ByteView::from(view))?;
         (view.length > MAX_INLINE_VIEW_LEN).then_some(view)
     };
-    let mut ranges = vec![Vec::new(); sources.len()];
+    // The address of the first byte a view reads.
+    let address = |view: &ByteView| {
+        let source = sources
+            .get(view.buffer_index as usize)
+            .ok_or_else(internal)?;
+        let start = view.offset as usize;
+        let end = start.checked_add(view.length as usize);
+        if end.is_none_or(|end| end > source.len()) {
+            return Err(internal());
+        }
+        Ok((source, source.as_ptr() as usize + start))
+    };
+    let mut ranges = Vec::new();
     for (i, &view) in array.views().iter().enumerate() {
         if let Some(view) = long(i, view) {
-            let list = ranges
-                .get_mut(view.buffer_index as usize)
-                .ok_or_else(internal)?;
-            let end = view.offset.checked_add(view.length).ok_or_else(internal)?;
-            list.push((view.offset, end));
+            let (_, start) = address(&view)?;
+            ranges.push((start, view.length as usize, view.buffer_index as usize));
+        }
+    }
+    ranges.sort_unstable();
+    let mut copies: Vec<Vec<u8>> = Vec::new();
+    // (address, new buffer, new offset) of each run of ranges that touch.
+    let mut moved: Vec<(usize, u32, u32)> = Vec::new();
+    let mut copied_to = 0;
+    for (start, length, index) in ranges {
+        let end = start + length;
+        let apart = moved.is_empty() || start > copied_to;
+        if apart {
+            let full = |copy: &Vec<u8>| u32::try_from(copy.len() + length).is_err();
+            if copies.last().is_none_or(full) {
+                copies.push(Vec::new());
+            }
+            copied_to = start;
+        }
+        let buffer = u32::try_from(copies.len().saturating_sub(1)).map_err(|_| internal())?;
+        let copy = copies.last_mut().ok_or_else(internal)?;
+        if apart {
+            let offset = u32::try_from(copy.len()).map_err(|_| internal())?;
+            moved.push((start, buffer, offset));
+        }
+        if end > copied_to {
+            let source = sources.get(index).ok_or_else(internal)?;
+            let base = source.as_ptr() as usize;
+            let rest = source.get(copied_to - base..end - base);
+            copy.extend_from_slice(rest.ok_or_else(internal)?);
+            copied_to = end;
         }
     }
     // Empty, of the type of the source's buffers (arrow-data exports none).
     let mut buffers = sources.to_vec();
     buffers.clear();
-    // By source buffer: the new buffer, and (old start, old end, new start) of each range.
-    let mut moved = Vec::with_capacity(sources.len());
-    for (source, mut list) in sources.iter().zip(ranges) {
-        list.sort_unstable();
-        let mut kept: Vec<(u32, u32, u32)> = Vec::new();
-        for (start, end) in list {
-            match kept.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => kept.push((start, end, 0)),
-            }
-        }
-        let mut bytes = Vec::new();
-        for (start, end, new) in &mut kept {
-            *new = u32::try_from(bytes.len()).map_err(|_| internal())?;
-            let range = *start as usize..*end as usize;
-            bytes.extend_from_slice(source.get(range).ok_or_else(internal)?);
-        }
-        let buffer = u32::try_from(buffers.len()).map_err(|_| internal())?;
-        if !kept.is_empty() {
-            bytes.shrink_to_fit();
-            buffers.push(bytes.into());
-        }
-        moved.push((buffer, kept));
+    for mut copy in copies {
+        copy.shrink_to_fit();
+        buffers.push(copy.into());
     }
     let mut views = Vec::with_capacity(array.len());
     for (i, &view) in array.views().iter().enumerate() {
         views.push(match long(i, view) {
             Some(mut view) => {
-                let (buffer, kept) = moved.get(view.buffer_index as usize).ok_or_else(internal)?;
-                let after = kept.partition_point(|range| range.0 <= view.offset);
-                let range = after.checked_sub(1).and_then(|at| kept.get(at));
-                let (start, _, new) = range.ok_or_else(internal)?;
-                view.buffer_index = *buffer;
-                view.offset = new + (view.offset - start);
+                let (_, start) = address(&view)?;
+                let after = moved.partition_point(|run| run.0 <= start);
+                let run = after.checked_sub(1).and_then(|at| moved.get(at));
+                let &(from, buffer, offset) = run.ok_or_else(internal)?;
+                view.buffer_index = buffer;
+                view.offset = u32::try_from(start - from)
+                    .ok()
+                    .and_then(|into| offset.checked_add(into))
+                    .ok_or_else(internal)?;
                 view.as_u128()
             }
             None if array.is_valid(i) => view,
