@@ -48,7 +48,8 @@ pub struct VariableDefinition {
     /// The schema of a value.
     pub value_schema: SchemaRef,
     /// How long after the batch timestamp of its write a value lives, in milliseconds and more than 0; `None` for
-    /// ever. Each value of a list and each entry of a map has its own expiry time.
+    /// ever. In event time the watermark takes the place of the batch timestamp. Each value of a list and each entry
+    /// of a map has its own expiry time.
     pub ttl_ms: Option<i64>,
 }
 
@@ -129,6 +130,8 @@ pub struct KeyedStateServer {
     pub(super) batch_ms: i64,
     /// The watermark that expires timers.
     pub(super) watermark_ms: i64,
+    /// Whether variables can have a time to live in event time.
+    pub(super) event_time_ttl: bool,
     /// The definitions the state was written with that `init` did not repeat.
     pub(super) restored: Vec<VariableDefinition>,
     /// The modes the state was written with.
@@ -173,6 +176,7 @@ impl KeyedStateServer {
             groups,
             batch_ms: 0,
             watermark_ms: 0,
+            event_time_ttl: false,
             restored: Vec::new(),
             restored_modes: None,
             variables: Vec::new(),
@@ -196,6 +200,17 @@ impl KeyedStateServer {
         match self.kind {
             ProcessorKind::TransformWithState(mode) => Some(mode),
             ProcessorKind::GroupState(_) => None,
+        }
+    }
+
+    /// Whether a state variable can have a time to live: in processing time, and in event time when the query allows
+    /// it.
+    #[must_use]
+    pub fn accepts_ttl(&self) -> bool {
+        match self.kind {
+            ProcessorKind::TransformWithState(TimeMode::ProcessingTime) => true,
+            ProcessorKind::TransformWithState(TimeMode::EventTime) => self.event_time_ttl,
+            _ => false,
         }
     }
 
@@ -416,8 +431,8 @@ impl KeyedStateServer {
         let Some(stored) = self.store.get(key).await? else {
             return Ok(None);
         };
-        let (value, expires_ms) = decode_value(&stored)?;
-        Ok(is_live(expires_ms, self.batch_ms).then_some(value))
+        let (value, expiry) = decode_value(&stored)?;
+        Ok(is_live(expiry, self.ttl_now_ms()).then_some(value))
     }
 
     /// Sets a value state.
@@ -663,10 +678,10 @@ impl KeyedStateServer {
             }
         }
         let entries = page.entries.into_iter();
-        let batch_ms = self.batch_ms;
+        let now_ms = self.ttl_now_ms();
         let live = |stored: &Bytes| -> Result<Option<Bytes>> {
-            let (value, expires_ms) = decode_value(stored)?;
-            Ok(is_live(expires_ms, batch_ms).then_some(value))
+            let (value, expiry) = decode_value(stored)?;
+            Ok(is_live(expiry, now_ms).then_some(value))
         };
         let page = match over {
             Over::List => StatePage::Values(

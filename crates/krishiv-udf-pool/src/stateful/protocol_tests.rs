@@ -350,6 +350,11 @@ fn parser() -> SchemaParser {
 
 impl Run {
     async fn new(script: Script) -> Self {
+        let opened = Self::open(script, TimeMode::ProcessingTime, false).await;
+        opened.unwrap()
+    }
+
+    async fn open(script: Script, mode: TimeMode, event_time_ttl: bool) -> Result<Self> {
         let long = |name| Field::new(name, ArrowType::Int64, true);
         let time = Field::new(
             "ts",
@@ -373,7 +378,8 @@ impl Run {
             operator: StateOperatorId(3),
             layout: layout(DataType::Long),
             processor: ProcessorSpec {
-                kind: ProcessorKind::TransformWithState(TimeMode::ProcessingTime),
+                kind: ProcessorKind::TransformWithState(mode),
+                event_time_ttl,
                 output_mode: OutputMode::Update,
                 key_fields: vec![long("k")].into(),
                 input_schema: Arc::new(Schema::new(vec![long("k"), time])),
@@ -403,12 +409,12 @@ impl Run {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
-        let local = operator.local_state(&context).await.unwrap();
-        Self {
+        let local = operator.local_state(&context).await?;
+        Ok(Self {
             operator,
             local,
             runs,
-        }
+        })
     }
 
     /// One epoch at `now_ms` with a row for each key; the watermark is 7 ms.
@@ -455,6 +461,28 @@ impl Run {
 
     fn calls(&self) -> usize {
         self.runs.load(Ordering::Relaxed)
+    }
+}
+
+/// The scripted processor gives one variable a time to live.
+#[tokio::test]
+async fn a_time_to_live_in_event_time_needs_the_opt_in() {
+    let open = async |mode, event_time_ttl| {
+        let run = Run::open(|_, _| Box::pin(async {}), mode, event_time_ttl).await;
+        run.map(|_| ()).map_err(|error| error.to_string())
+    };
+    open(TimeMode::EventTime, true).await.unwrap();
+    for (mode, event_time_ttl) in [
+        (TimeMode::EventTime, false),
+        (TimeMode::None, false),
+        (TimeMode::None, true),
+    ] {
+        let error = open(mode, event_time_ttl).await.unwrap_err();
+        assert!(
+            error.contains("STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL")
+                && error.contains(mode.spark_name()),
+            "{error}"
+        );
     }
 }
 

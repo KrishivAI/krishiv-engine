@@ -103,6 +103,9 @@ impl ProcessorKind {
 pub struct ProcessorSpec {
     /// The API the code is written for.
     pub kind: ProcessorKind,
+    /// Whether a state variable can have a time to live in [`TimeMode::EventTime`], measured on the watermark
+    /// (`krishiv.stream.transformWithState.eventTimeTtl`). Spark refuses one.
+    pub event_time_ttl: bool,
     /// The output mode of the user's call. `transformWithState` refuses a restart with another one.
     pub output_mode: OutputMode,
     /// The grouping columns.

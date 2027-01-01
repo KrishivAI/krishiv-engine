@@ -29,7 +29,7 @@ use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, QueryId, TaskId,
 use super::group_state::GroupStateChange;
 use super::initial::InitialRows;
 use super::layout::{
-    GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
+    Expiry, GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
     encode_value, internal, prefix_end, timer_ms,
 };
 use super::operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
@@ -379,6 +379,7 @@ impl Query {
             layout: layout(),
             processor: ProcessorSpec {
                 kind: self.kind,
+                event_time_ttl: false,
                 output_mode: OutputMode::Update,
                 key_fields: vec![int("k")].into(),
                 input_schema: input_schema(),
@@ -599,15 +600,26 @@ fn variables_do_not_share_a_prefix() {
 #[test]
 fn values_and_group_states_read_back_and_damage_is_refused() {
     for value in [&b""[..], b"\0abc"] {
-        for expires_ms in [None, Some(i64::MIN), Some(7)] {
-            let stored = encode_value(value, expires_ms);
-            let read = (Bytes::copy_from_slice(value), expires_ms);
+        for expiry in [
+            None,
+            Some(Expiry::At(i64::MIN)),
+            Some(Expiry::At(7)),
+            Some(Expiry::Pending(7)),
+        ] {
+            let stored = encode_value(value, expiry);
+            let read = (Bytes::copy_from_slice(value), expiry);
             assert_eq!(decode_value(&stored).unwrap(), read);
         }
     }
     assert!(decode_value(&Bytes::new()).is_err());
     assert!(decode_value(&Bytes::from_static(&[9, 1])).is_err());
     assert!(decode_value(&Bytes::from_static(&[1, 1])).is_err());
+    assert!(decode_value(&Bytes::from_static(&[4, 1])).is_err());
+    // The stored bytes: an expiry time, and a time to live that has not begun.
+    let at = encode_value(b"v", Some(Expiry::At(7)));
+    assert_eq!(at, b"\x01\0\0\0\0\0\0\0\x07v"[..]);
+    let pending = encode_value(b"v", Some(Expiry::Pending(7)));
+    assert_eq!(pending, b"\x04\0\0\0\0\0\0\0\x07v"[..]);
     for value in [None, Some(Bytes::new()), Some(Bytes::from_static(b"v"))] {
         for timeout_ms in [NO_TIMEOUT, 0, 77] {
             let state = GroupStateValue {
@@ -1304,6 +1316,7 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         layout: layout(),
         processor: ProcessorSpec {
             kind: query.kind,
+            event_time_ttl: false,
             output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),

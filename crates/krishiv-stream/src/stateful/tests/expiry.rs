@@ -13,6 +13,8 @@ const VALUE: VariableId = VariableId(0);
 const LIST: VariableId = VariableId(1);
 const MAP: VariableId = VariableId(2);
 
+const EVENT_TIME: ProcessorKind = ProcessorKind::TransformWithState(TimeMode::EventTime);
+
 /// A state operation. Those that read note what they saw.
 #[derive(Debug, Clone, Copy)]
 enum Op {
@@ -207,11 +209,17 @@ impl Ttl {
         }
     }
 
+    /// A query in event time that allows a time to live. The time of its epochs is the watermark, 0 for none.
+    fn event_time() -> Self {
+        let mut new = Self::new();
+        new.query.kind = EVENT_TIME;
+        new
+    }
+
     /// Durable state over an object store in memory.
     #[cfg(feature = "test-store")]
-    fn durable() -> Self {
+    fn durable(mut new: Self) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
-        let mut new = Self::new();
         new.query.backend = Arc::new(SlateDbBackend::new(
             StateStore::for_tests(Arc::new(object_store::memory::InMemory::new())),
             object_store::path::Path::from("q"),
@@ -231,6 +239,8 @@ impl Ttl {
         restore: &[StateSnapshot],
     ) -> Result<TaskRun> {
         let shared = Arc::clone(&self.shared);
+        let mut spec = checks_spec(&self.query);
+        spec.processor.event_time_ttl = self.query.kind == EVENT_TIME;
         let operator = StatefulOperator::new(StatefulOperatorSpec {
             restore: RestoreFrom::for_tests(restore),
             callers: Arc::new(move || {
@@ -241,7 +251,7 @@ impl Ttl {
                     keys: 0,
                 }) as Box<dyn ProcessorCaller>)
             }),
-            ..checks_spec(&self.query)
+            ..spec
         })?;
         let local = operator.local_state(&context(groups)).await?;
         Ok(TaskRun { operator, local })
@@ -262,7 +272,16 @@ impl Ttl {
         ops: &[Op],
     ) -> (Vec<String>, Vec<StateSnapshot>) {
         *self.shared.ops.lock().unwrap() = ops.to_vec();
-        task.start(epoch, at_ms(ms)).await;
+        let times = if self.query.kind == EVENT_TIME {
+            // The batch timestamp is far ahead and plays no part.
+            Times {
+                batch: 1_000_000_000_000_000,
+                ..watermark_ms(ms)
+            }
+        } else {
+            at_ms(ms)
+        };
+        task.start(epoch, times).await;
         if !keys.is_empty() {
             let data: Vec<_> = keys.iter().map(|key| (*key, 0, None)).collect();
             task.feed(0, &rows(&data));
@@ -481,7 +500,7 @@ async fn a_restarted_task_removes_the_same_values() {
 #[cfg(feature = "test-store")]
 #[tokio::test]
 async fn a_restarted_task_removes_the_same_values_from_durable_state() {
-    restarts(Ttl::durable()).await;
+    restarts(Ttl::durable(Ttl::new())).await;
 }
 
 #[tokio::test]
@@ -564,4 +583,147 @@ async fn a_deleted_variable_that_is_defined_again_has_no_old_expiry_times() {
     assert_eq!(ttl.no_data(&mut task, 2, 10).await, 1);
     assert_eq!(ttl.epoch(&mut task, 3, 14, &[Op::Get]).await.0, ["y"]);
     assert_eq!(ttl.no_data(&mut task, 4, 15).await, 2);
+}
+
+#[tokio::test]
+async fn in_event_time_a_value_expires_by_the_watermark() {
+    let ttl = Ttl::event_time();
+    let mut task = ttl.open(&[]).await;
+    let write = [Op::Put("x"), Op::Append("1"), Op::MapPut("a", "1")];
+    let reads = [Op::Get, Op::Items, Op::Entries];
+    ttl.epoch(&mut task, 0, 100, &write).await;
+    let all = ["x", "1", "a=1"];
+    assert_eq!(ttl.epoch(&mut task, 1, 109, &reads).await.0, all);
+    assert_eq!(expired(&mut task), 0);
+    let none = ["none", "", ""];
+    assert_eq!(ttl.epoch(&mut task, 2, 110, &reads).await.0, none);
+    assert_eq!(expired(&mut task), 3);
+
+    // One step of more than the time to live takes all that was written before it.
+    ttl.epoch(&mut task, 3, 110, &write).await;
+    assert_eq!(ttl.epoch(&mut task, 4, 5_000, &reads).await.0, none);
+    assert_eq!(expired(&mut task), 6);
+}
+
+#[tokio::test]
+async fn a_value_written_before_the_first_watermark_counts_from_it() {
+    let ttl = Ttl::event_time();
+    let mut task = ttl.open(&[]).await;
+    let write = [Op::Put("x"), Op::Append("1"), Op::MapPut("a", "1")];
+    let reads = [Op::Get, Op::Items, Op::Entries];
+    ttl.epoch(&mut task, 0, 0, &write).await;
+    let more = [Op::Append("2"), Op::MapPut("b", "2")];
+    ttl.epoch(&mut task, 1, 0, &more).await;
+    let all = ["x", "1,2", "a=1,b=2"];
+    assert_eq!(ttl.epoch(&mut task, 2, 0, &reads).await.0, all);
+    // The first watermark is far past the time to live, and nothing is lost to it.
+    assert_eq!(ttl.epoch(&mut task, 3, 1_000, &reads).await.0, all);
+    assert_eq!(ttl.epoch(&mut task, 4, 1_009, &reads).await.0, all);
+    assert_eq!(expired(&mut task), 0);
+    let none = ["none", "", ""];
+    assert_eq!(ttl.epoch(&mut task, 5, 1_010, &reads).await.0, none);
+    assert_eq!(expired(&mut task), 5);
+    assert_eq!(ttl.no_data(&mut task, 6, 9_000).await, 5);
+}
+
+#[tokio::test]
+async fn the_first_watermark_starts_the_values_of_keys_without_input() {
+    let ttl = Ttl::event_time();
+    let mut task = ttl.open(&[]).await;
+    let keys: Vec<i64> = (1..=50).collect();
+    let fill = [Op::Put("x"), Op::MapFill(PAGE_ROWS + 3)];
+    let at = (0, 0, BarrierKind::Checkpoint);
+    ttl.epoch_of(&mut task, at, &keys, &fill).await;
+    assert_eq!(ttl.no_data(&mut task, 1, 100).await, 0);
+    assert_eq!(ttl.no_data(&mut task, 2, 109).await, 0);
+    let values = 50 * (u64::try_from(PAGE_ROWS).unwrap() + 4);
+    assert_eq!(ttl.no_data(&mut task, 3, 110).await, values);
+}
+
+#[tokio::test]
+async fn pending_values_can_be_replaced_and_cleared() {
+    let ttl = Ttl::event_time();
+    let mut task = ttl.open(&[]).await;
+    let write = [
+        Op::Put("x"),
+        Op::Append("1"),
+        Op::MapPut("a", "1"),
+        Op::MapPut("b", "1"),
+    ];
+    ttl.epoch(&mut task, 0, 0, &write).await;
+    let change = [
+        Op::Put("y"),
+        Op::ListClear,
+        Op::MapRemove("a"),
+        Op::MapRemove("b"),
+        Op::MapPut("b", "2"),
+    ];
+    ttl.epoch(&mut task, 1, 0, &change).await;
+    let reads = [Op::Get, Op::Items, Op::Entries];
+    let left = ["y", "", "b=2"];
+    assert_eq!(ttl.epoch(&mut task, 2, 100, &reads).await.0, left);
+    assert_eq!(ttl.epoch(&mut task, 3, 109, &reads).await.0, left);
+    assert_eq!(ttl.no_data(&mut task, 4, 110).await, 2);
+
+    let mut task = ttl.open(&[]).await;
+    ttl.epoch(&mut task, 0, 0, &write).await;
+    // A write in the epoch of the first watermark, and one after it, replace a pending value as any other.
+    let first = [Op::Put("z"), Op::MapRemove("a")];
+    ttl.epoch(&mut task, 1, 100, &first).await;
+    ttl.epoch(&mut task, 2, 105, &[Op::MapPut("b", "3")]).await;
+    let (seen, _) = ttl.epoch(&mut task, 3, 110, &reads).await;
+    assert_eq!(seen, ["none", "", "b=3"]);
+    assert_eq!(expired(&mut task), 2);
+    assert_eq!(ttl.no_data(&mut task, 4, 115).await, 3);
+}
+
+/// A task that restarts while values are pending gives them the same expiry times, also when the epoch of the first
+/// watermark did not commit.
+async fn pending_restarts(ttl: Ttl) {
+    let mut task = ttl.open(&[]).await;
+    let write = [Op::Put("x"), Op::Append("1"), Op::MapPut("a", "1")];
+    ttl.epoch(&mut task, 0, 0, &write).await;
+    let (_, pending) = ttl.epoch(&mut task, 1, 0, &[Op::Append("2")]).await;
+    drop(task);
+
+    let reads = [Op::Get, Op::Items, Op::Entries];
+    let all = ["x", "1,2", "a=1"];
+    for kind in [BarrierKind::EpochOnly, BarrierKind::Checkpoint] {
+        let mut task = ttl.open(&pending).await;
+        let (seen, _) = ttl.epoch_of(&mut task, (2, 100, kind), &[1], &reads).await;
+        assert_eq!(seen, all, "{kind:?}");
+        assert_eq!(expired(&mut task), 0, "{kind:?}");
+    }
+
+    let mut task = ttl.open(&pending).await;
+    let (seen, started) = ttl.epoch(&mut task, 2, 100, &reads).await;
+    assert_eq!(seen, all);
+    drop(task);
+    let mut task = ttl.open(&started).await;
+    assert_eq!(ttl.no_data(&mut task, 3, 109).await, 0);
+    assert_eq!(ttl.no_data(&mut task, 4, 110).await, 4);
+}
+
+#[tokio::test]
+async fn a_restart_keeps_pending_values() {
+    pending_restarts(Ttl::event_time()).await;
+}
+
+#[cfg(feature = "test-store")]
+#[tokio::test]
+async fn a_restart_keeps_pending_values_in_durable_state() {
+    pending_restarts(Ttl::durable(Ttl::event_time())).await;
+}
+
+#[tokio::test]
+async fn a_restarted_task_in_event_time_removes_the_same_values() {
+    let ttl = Ttl::event_time();
+    let mut task = ttl.open(&[]).await;
+    let (_, snapshots) = ttl.epoch(&mut task, 0, 100, &[Op::Put("x")]).await;
+    drop(task);
+    for _ in 0..2 {
+        let mut task = ttl.open(&snapshots).await;
+        assert_eq!(ttl.epoch(&mut task, 1, 110, &[Op::Get]).await.0, ["none"]);
+        assert_eq!(expired(&mut task), 1);
+    }
 }

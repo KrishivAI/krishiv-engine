@@ -116,6 +116,11 @@ The function is client code, as any Python UDF: a server with authentication let
 A state variable of `transformWithState` can have a time to live (`ttlDurationMs`) in the `ProcessingTime` mode. A
 value is then gone that long after the batch that wrote it.
 
+In the `EventTime` mode a time to live is refused, as in Spark, unless the session sets
+`krishiv.stream.transformWithState.eventTimeTtl` to `true`. The time is then measured on the query's watermark, so a
+replay removes the same values. A value written before the first watermark counts from the first one. If the watermark
+moves on by more than the time to live in one step, every value written before that step is gone.
+
 ## Go on after a restart
 
 Name a folder for the query's checkpoint, and start the same query with the same folder after a restart:

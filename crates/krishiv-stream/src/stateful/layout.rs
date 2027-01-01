@@ -26,7 +26,9 @@
 //! timers in that order: the byte order of the `UnsafeRow` its state store has as the key.
 //!
 //! The flag of a value is `0x00`, or `0x01` when it expires: `[expiry time in milliseconds, i64 BE]` then comes before
-//! the value, and the expiry index has an entry at that time.
+//! the value, and the expiry index has an entry at that time. In event time a value that was written before the first
+//! watermark has the flag `0x04` and, in place of the expiry time, its time to live in milliseconds; its index entry is
+//! at the lowest time, `i64::MIN`.
 //!
 //! No value carries a schema id ([`krishiv_state::ValueSchemaId`]): a variable has the schema its processor declares,
 //! not the state's value schema, and every value starts with a flag or version byte of its own.
@@ -59,6 +61,8 @@ const TAG_MODES: u8 = 0x0b;
 const FLAG_PLAIN: u8 = 0x00;
 /// The first byte of a value with an expiry time.
 const FLAG_EXPIRES: u8 = 0x01;
+/// The first byte of a value whose time to live has not begun.
+const FLAG_PENDING: u8 = 0x04;
 /// The version of a group state value.
 const GROUP_STATE_V1: u8 = 0x01;
 /// "No timeout", as Spark's `GroupStateImpl.NO_TIMESTAMP`.
@@ -244,27 +248,53 @@ pub(super) fn timer_ms(key: &[u8]) -> Result<i64> {
     fixed::<8>(key, start).map(i64::from_le_bytes)
 }
 
-/// A stored value of a variable: the flag byte, the expiry time when it has one, then the value.
-pub(super) fn encode_value(value: &[u8], expires_ms: Option<i64>) -> Bytes {
-    let mut out = Vec::with_capacity(1 + 8 + value.len());
-    match expires_ms {
-        Some(ms) => {
-            out.push(FLAG_EXPIRES);
-            out.extend_from_slice(&ms.to_be_bytes());
+/// When a stored value expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Expiry {
+    /// At this time in milliseconds.
+    At(i64),
+    /// So many milliseconds after the first watermark, which the query did not have when it wrote the value.
+    Pending(i64),
+}
+
+impl Expiry {
+    /// The time of the value's entry in the expiry index.
+    pub(super) fn index_ms(self) -> i64 {
+        match self {
+            Self::At(ms) => ms,
+            Self::Pending(_) => i64::MIN,
         }
-        None => out.push(FLAG_PLAIN),
+    }
+}
+
+/// A stored value of a variable: the flag byte, the expiry when it has one, then the value.
+pub(super) fn encode_value(value: &[u8], expiry: Option<Expiry>) -> Bytes {
+    let mut out = Vec::with_capacity(1 + 8 + value.len());
+    let (flag, ms) = match expiry {
+        None => (FLAG_PLAIN, None),
+        Some(Expiry::At(ms)) => (FLAG_EXPIRES, Some(ms)),
+        Some(Expiry::Pending(ttl_ms)) => (FLAG_PENDING, Some(ttl_ms)),
+    };
+    out.push(flag);
+    if let Some(ms) = ms {
+        out.extend_from_slice(&ms.to_be_bytes());
     }
     out.extend_from_slice(value);
     out.into()
 }
 
-/// The value and the expiry time of [`encode_value`].
-pub(super) fn decode_value(stored: &Bytes) -> Result<(Bytes, Option<i64>)> {
+/// The value and the expiry of [`encode_value`].
+pub(super) fn decode_value(stored: &Bytes) -> Result<(Bytes, Option<Expiry>)> {
     match stored.first() {
         Some(&FLAG_PLAIN) => Ok((stored.slice(1..), None)),
-        Some(&FLAG_EXPIRES) => {
+        Some(&flag @ (FLAG_EXPIRES | FLAG_PENDING)) => {
             let ms = i64::from_be_bytes(fixed::<8>(stored, 1)?);
-            Ok((stored.slice(9..), Some(ms)))
+            let expiry = if flag == FLAG_EXPIRES {
+                Expiry::At(ms)
+            } else {
+                Expiry::Pending(ms)
+            };
+            Ok((stored.slice(9..), Some(expiry)))
         }
         Some(flag) => Err(corrupt(format!(
             "a state variable's value has the unknown flag {flag}"

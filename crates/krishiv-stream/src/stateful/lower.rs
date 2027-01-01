@@ -102,6 +102,7 @@ pub(crate) fn stateful_stages(
     let canonical = result(|t| t);
     let processor = ProcessorSpec {
         kind,
+        event_time_ttl: worker.event_time_ttl(),
         output_mode: plan.output_mode,
         key_fields: framed.fields().iter().take(keys).cloned().collect(),
         input_schema: Arc::clone(&framed),

@@ -202,6 +202,7 @@ impl StatefulOperator {
             slot: place.slot,
         };
         let mut server = KeyedStateServer::new(store, layout, spec.processor.kind, groups);
+        server.event_time_ttl = spec.processor.event_time_ttl;
         if let Some(from) = spec.restore.as_ref().filter(|_| restores) {
             let own = (from.snapshots.iter()).filter(|s| {
                 s.namespace.query == ctx.query && s.namespace.operator == spec.operator
@@ -711,7 +712,13 @@ impl StreamStateOp for StatefulOperator {
 
     fn may_expire_state(&self) -> bool {
         // Whether a variable has a time to live is known only when the user's `init` has run.
-        self.spec.processor.kind == ProcessorKind::TransformWithState(TimeMode::ProcessingTime)
+        match self.spec.processor.kind {
+            ProcessorKind::TransformWithState(TimeMode::ProcessingTime) => true,
+            ProcessorKind::TransformWithState(TimeMode::EventTime) => {
+                self.spec.processor.event_time_ttl
+            }
+            _ => false,
+        }
     }
 
     fn no_data_epoch(&self) -> NoDataEpoch {

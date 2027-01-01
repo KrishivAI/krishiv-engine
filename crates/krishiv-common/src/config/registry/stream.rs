@@ -48,6 +48,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_AUTHORIZATION_INTERVAL,
     &STREAM_STATE_TTL,
     &STREAM_STATE_TTL_CLOCK,
+    &STREAM_TWS_EVENT_TIME_TTL,
 ];
 
 /// The credit floor each input of a stream receiver keeps (S0 §1.3).
@@ -602,5 +603,20 @@ pub static STREAM_STATE_TTL_CLOCK: ConfigEntry = per_query(
      replay expires the same keys, and the query must have one; `processing` is the start time \
      recorded for each epoch. A checkpoint keeps its clock: a query cannot restart from it with \
      the other one. It has no effect until an operator applies `krishiv.stream.stateTtl`.",
+    None,
+);
+
+/// A time to live of `transformWithState` variables on the watermark (S14).
+pub static STREAM_TWS_EVENT_TIME_TTL: ConfigEntry = per_query(
+    "krishiv.stream.transformWithState.eventTimeTtl",
+    ConfigGroup::General,
+    ValueType::Bool,
+    Some(ConfigValue::Bool(false)),
+    "Whether a state variable of `transformWithState` may have a time to live (`ttlDurationMs`) \
+     in the `EventTime` mode. The time is measured on the query's watermark: a value is gone once \
+     the watermark is that much later than it was when the value was written. A value written \
+     before the first watermark counts from the first one. A watermark that moves on by more than \
+     the time to live in one step expires every value written before it. Spark refuses such a \
+     variable, and so does a query without this setting.",
     None,
 );

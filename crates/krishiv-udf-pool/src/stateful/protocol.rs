@@ -529,7 +529,7 @@ impl StateProtocol {
         // A length of zero is no time to live.
         if let Some(ttl) = call.ttl.filter(|ttl| ttl.duration_ms != 0) {
             let state_name = call.state_name.clone();
-            if let Some(mode) = (state.time_mode()).filter(|m| *m != TimeMode::ProcessingTime) {
+            if let Some(mode) = (state.time_mode()).filter(|_| !state.accepts_ttl()) {
                 let time_mode = mode.spark_name().to_owned();
                 return Err(StatefulProcessorIncorrectTimeModeToAssignTtl {
                     state_name,

@@ -401,6 +401,7 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         layout: layout(),
         processor: ProcessorSpec {
             kind,
+            event_time_ttl: false,
             output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),

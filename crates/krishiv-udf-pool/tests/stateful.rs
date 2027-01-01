@@ -218,6 +218,7 @@ impl Task {
             layout: layout(DataType::String),
             processor: ProcessorSpec {
                 kind,
+                event_time_ttl: false,
                 output_mode: OutputMode::Update,
                 key_fields: vec![Field::new("k", ArrowType::Utf8View, true)].into(),
                 input_schema: schema("v"),

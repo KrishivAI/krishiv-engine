@@ -226,14 +226,18 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   state of a stream: a batch plan of its own, read whole by every task when a new query opens its state (each keeps the
   rows of its key groups), never by one that restores; `lower.rs` the stages of `PhysNode::PythonStateful` and the
   frames the user's code gets. A key with a collation is refused.
-  `expiry.rs` the time to live of a state variable (`transformWithState` in processing time only): a value is stored with
-  its expiry in ms (batch time + duration), an index entry (tag 0x0a, ordered by expiry) leads to it, and the barrier
-  sweeps what is due after the timers and before the commit, in epochs without rows and `EpochOnly` ones too. A read never
-  extends a life, a write does; each list element and map entry has its own. Spark's rules kept on purpose: a duration of
-  zero is no TTL, a restart may change the duration (old stamps stay) but not turn TTL on or off, and a map's `removeKey`
-  leaves its index entry, so a later put of that key goes at the old expiry. `may_expire_state` puts the feature
-  `state-ttl` into the checkpoint of every such query in processing time, since only the user's `init` says whether a
-  variable has a TTL. `expired_values` counts the sweep; no progress report carries it yet. Tests: `tests/expiry.rs`.
+  `expiry.rs` the time to live of a state variable (`transformWithState` in processing time, and in event time with
+  `krishiv.stream.transformWithState.eventTimeTtl`, where the watermark takes the place of the batch time): a value is
+  stored with its expiry in ms (batch time + duration), an index entry (tag 0x0a, ordered by expiry) leads to it, and
+  the barrier sweeps what is due after the timers and before the commit, in epochs without rows and `EpochOnly` ones
+  too. A read never extends a life, a write does; each list element and map entry has its own. Spark's rules kept on
+  purpose: a duration of zero is no TTL, a restart may change the duration (old stamps stay) but not turn TTL on or
+  off, and a map's `removeKey` leaves its index entry, so a later put of that key goes at the old expiry.
+  `may_expire_state` puts the feature `state-ttl` into the checkpoint of every such query in a mode that accepts a
+  TTL, since only the user's `init` says whether a variable has a TTL. In event time a value written before the first
+  watermark is pending (flag 0x04, its index entry at `i64::MIN`): the sweep of the first epoch with a watermark W
+  stamps it W + duration. `expired_values` counts the sweep; no progress report carries it yet. Tests:
+  `tests/expiry.rs`.
 - `coordinator/drive.rs` (+ `drive/tests.rs`, S4 §2, §3, §7): `drive` runs an epoch-batched or triggered profile on an
   `EpochRunner` (`EpochBatchedLoop`) and a `DriverEnv` (clock, R8 view, `Progress` facts, Spark's WARN/INFO lines):
   the `next_batch_time` grid (one clock reading per epoch) and `falling_behind` WARN, `pollingDelay`, the idle-progress throttle, `Once`
