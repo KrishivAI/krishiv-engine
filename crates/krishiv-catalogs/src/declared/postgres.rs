@@ -36,10 +36,11 @@ use krishiv_connectors_jdbc::table::{
 use krishiv_connectors_jdbc::url::SslMode;
 use krishiv_exec::planner::TableProvider;
 use krishiv_kernels::datetime::{TimeZoneRules, ZoneRef, resolve_zone};
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogDeps, CatalogFactory, DeclaredTable, LoadedDeclared,
@@ -705,7 +706,10 @@ impl CallerCatalog for PostgresDeclared {
         };
         Box::pin(async move {
             self.invalidate(caller, id);
-            Ok(self.load_table(caller, id, None, form).await?.is_some())
+            Ok(self
+                .load_table(caller, id, TableRead::Current, form)
+                .await?
+                .is_some())
         })
     }
 
@@ -713,12 +717,12 @@ impl CallerCatalog for PostgresDeclared {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok(self
-                .load_declared(caller, id, version, form)
+                .load_declared(caller, id, read, form)
                 .await?
                 .map(|loaded| loaded.meta))
         })
@@ -728,17 +732,17 @@ impl CallerCatalog for PostgresDeclared {
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
-        self.load_declared_with(caller, id, version, form, None)
+        self.load_declared_with(caller, id, read, form, None)
     }
 
     fn load_declared_with<'a>(
         &'a self,
         caller: &'a CatalogCaller,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
         inputs: Option<ScanInputs>,
     ) -> BoxFuture<'a, Result<Option<LoadedDeclared>, KrishivError>> {
@@ -749,7 +753,8 @@ impl CallerCatalog for PostgresDeclared {
             if form.temporary_only {
                 return Ok(None);
             }
-            if version.is_some() {
+            pin_without_time_travel(id, &read)?;
+            if read.pin().is_some() {
                 return Err(unsupported(format!(
                     "time travel on the postgres catalog {}",
                     quoted(&self.name)
@@ -784,7 +789,8 @@ impl CallerCatalog for PostgresDeclared {
                     name: table.platform.table.clone(),
                 },
                 columns: columns(&table)?,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: FileMetadata::None,
                 column_comments: BTreeMap::new(),
