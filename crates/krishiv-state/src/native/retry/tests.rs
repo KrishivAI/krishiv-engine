@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::cell::Cell;
 
