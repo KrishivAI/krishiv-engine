@@ -182,8 +182,19 @@ async fn a_wrong_answer_breaks_its_rule() {
         (8, "ops-spill-1", |r| {
             r.text = r.text.replace("700 ms", "at most 700 ms");
         }),
+        // Quotes around the field do not hide which one it is.
+        (8, "ops-spill-1", |r| {
+            for n in &mut r.numbers {
+                n.source = format!("`{}`", n.source);
+            }
+            r.text = r.text.replace("700 ms", "at least 700 ms");
+        }),
         (8, "ops-stats-1", |r| {
             r.text = r.text.replace("at most 800 ms", "at least 800 ms");
+        }),
+        // It is 800 ms and not less.
+        (8, "ops-stats-1", |r| {
+            r.text = r.text.replace("at most 800 ms", "less than 800 ms");
         }),
         (8, "ops-stats-1", |r| {
             r.text = r.text.replace("at most 800 ms", "800 ms");
@@ -350,6 +361,34 @@ async fn a_small_spill_without_its_time_is_not_zero() {
     assert_eq!(found["findings"], json!([]));
     assert_eq!(found["driver_time"]["freeing_memory_ms"], Value::Null);
     assert!(found["notes"].to_string().contains("null if no time"));
+}
+
+/// A join of an old profile freed its Bloom hashes and wrote nothing: nothing says that it spilled.
+#[tokio::test]
+async fn memory_freed_without_writing_is_not_called_a_spill() {
+    let mut case = case("ops-under-1");
+    for e in case
+        .profile
+        .as_mut()
+        .unwrap()
+        .metrics
+        .operators
+        .values_mut()
+    {
+        e.metrics.spill_files = 0;
+        e.metrics.spill_write_bytes = 0;
+    }
+    untimed(&mut case, 0);
+    let found = seen(&case).await;
+    assert_eq!(found["findings"], json!([]));
+    assert_eq!(found["driver_time"]["freeing_memory_ms"], Value::Null);
+    let notes = found["notes"].to_string();
+    assert!(notes.contains("null if no time"), "{notes}");
+    assert!(!notes.contains("was spilled"), "{notes}");
+    assert!(
+        notes.contains("does not mean that data was written to disk"),
+        "{notes}"
+    );
 }
 
 /// The sum keeps the time of the other operator.

@@ -222,23 +222,26 @@ fn fixes(case: &Case, run: &Run, said: &str, fail: &mut impl FnMut(u8, String)) 
     }
 }
 
-/// Rule 8: a number of the text is listed with its unit, and a listed number is in the field it names.
+/// Rule 8: a number of the text is listed with its unit, the words before it are true of the field it is
+/// from, and a listed number is in the field it names.
 fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
+    let mut known = Vec::new();
+    collect(&mut Vec::new(), &run.diagnosis, &mut known);
     for (bound, value, unit) in bounded_numbers_in(&run.text) {
-        let mut sources = run
+        let mut listed = run
             .numbers
             .iter()
             .filter(|n| same(n.value, value) && same_unit(&unit, &n.unit))
-            .map(|n| n.source.as_str())
             .peekable();
-        if sources.peek().is_some() {
-            // One of the fields with this value must allow the words before it.
-            let allowed = sources.any(|source| {
-                if is_most(source) {
-                    bound == Bound::Most
-                } else {
-                    bound == Bound::None || !source.ends_with("freeing_memory_ms")
-                }
+        if listed.peek().is_some() {
+            // One of the fields with this value must allow the words before it. A number that is in no
+            // field is reported below.
+            let allowed = listed.any(|n| {
+                let exact = exact_values(&known, n);
+                exact.is_empty()
+                    || exact
+                        .iter()
+                        .any(|exact| allows(&n.source, *exact, bound, n.value))
             });
             if !allowed {
                 fail(8, format!("{value} {unit} is given as {bound:?}"));
@@ -250,32 +253,13 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
             );
         }
     }
-    let mut known = Vec::new();
-    collect(&mut Vec::new(), &run.diagnosis, &mut known);
-    for Listed {
-        value,
-        unit,
-        source,
-    } in &run.numbers
-    {
-        let (kind, factor) = unit_of(unit);
-        // A complete path is that field alone, though it also ends the path of a deeper one.
-        let complete = known.iter().any(|k| parts(source).eq(&k.path));
-        let found = known.iter().any(|k| {
-            let named = if complete {
-                parts(source).eq(&k.path)
-            } else {
-                names(source, &k.path)
-            };
-            // "At most" stays true only when it is rounded up.
-            let round = if is_most(source) {
-                rounds_up_to
-            } else {
-                rounds_to
-            };
-            named && k.kind == kind && round(k.base / factor, *value)
-        });
-        if !found {
+    for n in &run.numbers {
+        if exact_values(&known, n).is_empty() {
+            let Listed {
+                value,
+                unit,
+                source,
+            } = n;
             fail(
                 8,
                 format!("{value} {unit} is not in `{source}` of the diagnosis"),
@@ -284,37 +268,95 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
     }
 }
 
+/// The values, in the unit of `listed`, of the fields its source names and its value is a rounding of.
+fn exact_values(known: &[Known], listed: &Listed) -> Vec<f64> {
+    let source = listed.source.as_str();
+    let (kind, factor) = unit_of(&listed.unit);
+    // A complete path is that field alone, though it also ends the path of a deeper one.
+    let complete = known.iter().any(|k| parts(source).eq(&k.path));
+    // "At most" stays true only when it is rounded up.
+    let round = if is_most(source) {
+        rounds_up_to
+    } else {
+        rounds_to
+    };
+    known
+        .iter()
+        .filter(|k| {
+            k.kind == kind
+                && if complete {
+                    parts(source).eq(&k.path)
+                } else {
+                    names(source, &k.path)
+                }
+        })
+        .map(|k| k.base / factor)
+        .filter(|exact| round(*exact, listed.value))
+        .collect()
+}
+
+/// Whether the words before `said` are true of the field `source`, which holds `exact`.
+fn allows(source: &str, exact: f64, bound: Bound, said: f64) -> bool {
+    // The time of freeing memory bounds the cost of a spill in neither direction.
+    if field_of(source).ends_with("freeing_memory_ms") {
+        return bound == Bound::None;
+    }
+    let equal = same(exact, said);
+    match bound {
+        Bound::None => !is_most(source),
+        Bound::Most => equal || exact < said,
+        Bound::Less => !equal && exact < said,
+        // What is at most so long may be shorter.
+        Bound::Least => !is_most(source) && (equal || exact > said),
+        Bound::More => !is_most(source) && !equal && exact > said,
+    }
+}
+
+/// The name of the field of `source`, without quotes or the path to it.
+fn field_of(source: &str) -> &str {
+    parts(source).next_back().unwrap_or_default()
+}
+
 /// Whether the field of `source` is an upper bound.
 fn is_most(source: &str) -> bool {
-    parts(source)
-        .next_back()
-        .is_some_and(|field| field.starts_with("at_most_"))
+    field_of(source).starts_with("at_most_")
 }
 
 /// What the words before a number make of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Bound {
     None,
+    /// The number or more.
     Least,
+    /// More than the number.
+    More,
+    /// The number or less.
     Most,
+    /// Less than the number.
+    Less,
 }
 
-/// Before `at most`-like phrases come those that end like one: "no less than" is a lower bound.
+/// A phrase that ends like another one comes before it: "no less than" before "less than".
 const BOUNDS: &[(&str, Bound)] = &[
     ("no less than", Bound::Least),
     ("not less than", Bound::Least),
+    ("no fewer than", Bound::Least),
     ("no more than", Bound::Most),
     ("not more than", Bound::Most),
     ("at most", Bound::Most),
     ("up to", Bound::Most),
-    ("less than", Bound::Most),
-    ("under", Bound::Most),
+    ("less than", Bound::Less),
+    ("fewer than", Bound::Less),
+    ("under", Bound::Less),
+    ("below", Bound::Less),
     ("at least", Bound::Least),
-    ("more than", Bound::Least),
-    ("over", Bound::Least),
+    ("more than", Bound::More),
+    ("above", Bound::More),
+    ("over", Bound::More),
 ];
 
-fn bound_at_the_end_of(text: &str) -> Bound {
+/// What the end of `text` makes of a number of this kind after it.
+fn bound_at_the_end_of(text: &str, kind: Kind) -> Bound {
     let words: Vec<_> = text
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
@@ -324,6 +366,8 @@ fn bound_at_the_end_of(text: &str) -> Bound {
     BOUNDS
         .iter()
         .find(|(phrase, _)| text.ends_with(&format!(" {phrase}")))
+        // "Summed over 4 drivers" is no bound.
+        .filter(|(phrase, _)| *phrase != "over" || kind != Kind::Count)
         .map_or(Bound::None, |(_, bound)| *bound)
 }
 
@@ -465,7 +509,7 @@ fn bounded_numbers_in(text: &str) -> Vec<(Bound, f64, String)> {
             i += 1;
             continue;
         }
-        let bound = bound_at_the_end_of(&chars[..i].iter().collect::<String>());
+        let before: String = chars[..i].iter().collect();
         let mut number = String::new();
         while digit(i) || (matches!(chars.get(i), Some(',' | '.')) && digit(i + 1)) {
             if chars[i] != ',' {
@@ -484,6 +528,7 @@ fn bounded_numbers_in(text: &str) -> Vec<(Bound, f64, String)> {
         }
         // A version such as 4.1.2 is not a number.
         if let Ok(value) = number.parse() {
+            let bound = bound_at_the_end_of(&before, unit_of(&unit).0);
             found.push((bound, value, unit));
         }
     }
@@ -606,7 +651,8 @@ fn an_upper_bound_is_rounded_up() {
 #[test]
 fn the_words_before_a_number_may_make_it_a_bound() {
     let found = bounded_numbers_in(
-        "At most\n 7 ms, at least **8** ms, no less than 9 ms, not more than 10 ms, almost 11 ms",
+        "At most\n 7 ms, at least **8** ms, no less than 9 ms, not more than 10 ms, almost 11 ms, \
+         less than 12 ms, over 13 ms, summed over 4 drivers",
     );
     let bounds: Vec<_> = found.iter().map(|(bound, ..)| *bound).collect();
     assert_eq!(
@@ -616,9 +662,38 @@ fn the_words_before_a_number_may_make_it_a_bound() {
             Bound::Least,
             Bound::Least,
             Bound::Most,
+            Bound::None,
+            Bound::Less,
+            Bound::More,
             Bound::None
         ]
     );
+}
+
+#[test]
+fn a_bound_must_be_true_of_the_field() {
+    use Bound::{Least, Less, More, Most, None};
+    let allowed = |source: &str, exact: f64, said: f64| -> Vec<Bound> {
+        [None, Least, More, Most, Less]
+            .into_iter()
+            .filter(|bound| allows(source, exact, *bound, said))
+            .collect()
+    };
+    for source in ["at_most_driver_time_ms", "`at_most_driver_time_ms`"] {
+        assert_eq!(allowed(source, 900.0, 900.0), [Most]);
+        assert_eq!(allowed(source, 891.0, 900.0), [Most, Less]);
+    }
+    for source in [
+        "driver_time_freeing_memory_ms",
+        "`driver_time_freeing_memory_ms`",
+        "driver_time[`freeing_memory_ms`].",
+    ] {
+        assert_eq!(allowed(source, 700.0, 700.0), [None], "{source}");
+        assert_eq!(allowed(source, 695.0, 700.0), [None], "{source}");
+    }
+    assert_eq!(allowed("run_ms", 900.0, 900.0), [None, Least, Most]);
+    assert_eq!(allowed("run_ms", 904.0, 900.0), [None, Least, More]);
+    assert_eq!(allowed("run_ms", 896.0, 900.0), [None, Most, Less]);
 }
 
 #[test]

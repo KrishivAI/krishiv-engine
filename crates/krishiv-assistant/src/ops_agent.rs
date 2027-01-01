@@ -504,8 +504,10 @@ fn diagnosis_json(d: &Diagnosis) -> Value {
     }
     if d.time.spill_incomplete {
         notes.push(
-            "Data was spilled: freeing_memory_ms is null if no time was recorded. Writing spilled data can \
-             also be in another part, such as waiting for memory, or not in the profile at all.",
+            "An operator freed memory when asked, or wrote data to disk, and the profile may not hold all of \
+             that time: freeing_memory_ms is null if no time was recorded, which does not mean that data was \
+             written to disk. Writing can also be in another part, such as waiting for memory, or not in the \
+             profile at all.",
         );
     }
     let slowest: Vec<_> = d
