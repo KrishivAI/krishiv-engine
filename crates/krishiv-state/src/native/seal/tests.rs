@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::TryStreamExt as _;
@@ -526,5 +527,59 @@ async fn large_rows_of_a_spill_and_a_seal_are_created_whole() {
         for (key, value) in &rows {
             assert!(get(&*h, key, 1).await.as_ref() == Some(value), "{key:?}");
         }
+    }
+}
+
+/// A first write of 70 files is one run: a seal that has to wait for merges moves or merges all of it, with an older and a
+/// newer run over the same keys, and never a part of it.
+#[tokio::test]
+async fn a_first_write_of_seventy_files_moves_as_one_run() {
+    let files: Arc<dyn StateFiles> = Arc::new(MemFiles::default());
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(16 << 30),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    let options = NativeOptions {
+        // All rows wait for the seal. They share their bytes, so the test itself needs little memory.
+        write_buffer_bytes: 4 << 30,
+        ..NativeOptions::default()
+    };
+    let backend = NativeBackend::new(files, pool, options).unwrap();
+    let mut h = open(&backend, 0..4).await;
+    let user = |i: u32| format!("{i:03}");
+    // Two such rows do not fit in one file.
+    let large = Bytes::from(vec![0; 15 << 20]);
+
+    let run = async {
+        for epoch in 1..=6 {
+            match epoch {
+                2 => (0..70).for_each(|i| h.put(k(0, &user(i)), large.clone())),
+                _ => (0..70)
+                    .step_by(10)
+                    .for_each(|i| h.put(k(0, &user(i)), v(&format!("epoch {epoch}")))),
+            }
+            let given = h.commit_epoch(EpochId(epoch)).await.unwrap();
+            backend.seal(EpochId(epoch), vec![given]).await.unwrap();
+            let base = Arc::clone(&lock(&backend.shared().unwrap().inner).base);
+            let of_two = base.files.iter().filter(|f| f.at.epoch == EpochId(2));
+            let levels: Vec<u8> = of_two.map(|f| f.level).collect();
+            if epoch == 2 {
+                assert_eq!(levels.len(), 70);
+            }
+            assert!(levels.iter().all(|level| *level == levels[0]), "{levels:?}");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .unwrap();
+    for i in 0..70 {
+        let want = if i % 10 == 0 {
+            v("epoch 6")
+        } else {
+            large.clone()
+        };
+        assert!(get(&*h, &k(0, &user(i)), 6).await == Some(want), "row {i}");
     }
 }
