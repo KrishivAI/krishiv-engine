@@ -412,6 +412,13 @@ fn find(
         }
         let row = catalog.row(&target.id);
         let row = row.ok_or(LifecycleRefused::NotFound)?;
+        // `queue_run` refuses it too, but only after the transfer was accepted.
+        if let Some(writer) = &request.writer
+            && let Some(version) = catalog.version_of_request(&target.id, writer)?
+            && version != row.current_version
+        {
+            return Err(LifecycleRefused::Redeployed(row.current_version));
+        }
         let deployment = catalog
             .deployment(&target.id, row.current_version)
             .ok_or(LifecycleRefused::NotFound)?;
