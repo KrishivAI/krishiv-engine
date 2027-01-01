@@ -383,9 +383,6 @@ const ANALYZED: &[&str] = &[
     "VALUES (1, 2), (3, 4)",
     "VALUES (1), (2) ORDER BY 1 LIMIT 1",
     "TABLE t",
-    "SELECT * FROM t VERSION AS OF 1",
-    "SELECT * FROM t TIMESTAMP AS OF '2020-01-01'",
-    "SELECT * FROM t@v1",
     "SELECT * FROM t WITH ('k' = 'v')",
     "SELECT stack(3, a, b) FROM t",
     "SELECT posexplode(m) FROM t",
@@ -395,6 +392,8 @@ const ANALYZED: &[&str] = &[
     "SELECT sum(b) FROM t GROUP BY ALL",
     "SELECT a, sum(b) + a FROM t GROUP BY ALL",
     "SELECT count(1), count(a, b), count(DISTINCT a, b), count(*) FILTER (WHERE true) FROM t",
+    // The precision left out is a constant, which the rewrite of a filtered DISTINCT leaves in the call.
+    "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c) FROM t",
     "SELECT avg(c), sum(c), stddev(a), variance(a), corr(a, b), covar_pop(a, b), regr_slope(a, b), kurtosis(a), skewness(a) FROM t",
     "SELECT bool_and(a > 1), every(a > 1), some(a > 1), bit_and(a), bit_or(a), bit_xor(a), any_value(c) FROM t",
     "SELECT array_agg(a), collect_list(DISTINCT a), first_value(a), last_value(a) FROM t",
@@ -518,6 +517,19 @@ const BUILD_DEPENDENT: &[&str] = &[
 
 /// Statements that lower but fail analysis, with the class they fail with.
 const REJECTED: &[(&str, ErrorClass)] = &[
+    // The in-memory catalog has no versions.
+    (
+        "SELECT * FROM t VERSION AS OF 1",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
+    (
+        "SELECT * FROM t TIMESTAMP AS OF '2020-01-01'",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
+    (
+        "SELECT * FROM t@v1",
+        ErrorClass::UnsupportedFeatureTimeTravel,
+    ),
     // Spark 4.2.0 / 4.3.0 runs (#1195): no aggregate or window in a join condition.
     (
         "SELECT * FROM t JOIN u ON sum(t.a) > 1",
@@ -724,7 +736,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
         ErrorClass::InvalidAggregateFilterNotBoolean,
     ),
     (
-        "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c) FROM t",
+        "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c, b) FROM t",
         ErrorClass::LegacyErrorTemp1104,
     ),
     (
