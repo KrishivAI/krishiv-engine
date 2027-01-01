@@ -106,8 +106,9 @@ fn catalog(s3: &S3Server, table: &WrittenTable, signing: Signing) -> Server {
                 }
                 st.3 += 1;
                 let auth = format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIASIGNED{}/x, SignedHeaders=host, Signature=0",
-                    st.3
+                    "AWS4-HMAC-SHA256 Credential=AKIASIGNED{}/20130524/us-east-1/s3/aws4_request, \
+                     SignedHeaders=host, Signature={:064}",
+                    st.3, 0
                 );
                 let body =
                     json!({"uri": asked["uri"], "headers": {"Authorization": [auth]}}).to_string();

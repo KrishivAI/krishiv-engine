@@ -712,9 +712,14 @@ fn signing_catalog(load: String, sign: u16) -> Server {
         "/v1/namespaces/db/tables/t" => Reply::Json(200, load.clone()),
         "/v1/aws/s3/sign" => {
             let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            let auth = format!(
+                "AWS4-HMAC-SHA256 Credential=AKIASIGNED/20130524/us-east-1/s3/aws4_request, \
+                 SignedHeaders=host, Signature={:064}",
+                0
+            );
             let answer = serde_json::json!({
                 "uri": asked["uri"],
-                "headers": {"Authorization": ["AWS4-HMAC-SHA256 Credential=AKIASIGNED/x, SignedHeaders=host, Signature=0"]},
+                "headers": {"Authorization": [auth]},
             });
             Reply::Json(sign, answer.to_string())
         }
