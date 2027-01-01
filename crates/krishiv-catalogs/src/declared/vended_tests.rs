@@ -584,6 +584,7 @@ fn token_fixture_refreshing(
         default_ttl: TTL,
         skew: Duration::from_secs(300),
         refetch: Arc::new(refetch(&server, super::VendedOp::Read)),
+        config: Arc::default(),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =
@@ -777,4 +778,85 @@ fn a_held_write_answer_of_an_earlier_table_is_fetched_again() {
     assert_eq!(credential_bearers(&server).len(), 1);
     assert_eq!(fresh.location(), "s3://bucket/wh/db/t");
     assert!(Arc::ptr_eq(&fresh, &cache.get(&table.key).unwrap()));
+}
+
+/// An S3 answer whose credential names `endpoint`.
+fn answer_at(endpoint: &str) -> VendedAnswer {
+    let secret = |k: &str, v: &str| (k.to_owned(), SecretString::new(v));
+    VendedAnswer::new(
+        vec![crate::iceberg_rest::types::StorageCredential {
+            prefix: "s3://bucket/wh".to_owned(),
+            config: BTreeMap::from([
+                secret("s3.access-key-id", "AKIA"),
+                secret("s3.secret-access-key", "s"),
+                secret("s3.endpoint", endpoint),
+            ]),
+        }],
+        BTreeMap::new(),
+        "s3://bucket/wh/db/t".to_owned(),
+    )
+}
+
+#[test]
+fn only_an_endpoint_outside_aws_is_a_store_of_its_own() {
+    for (endpoint, host) in [
+        ("http://user:pw@MinIO:9000/base", Some("minio")),
+        (
+            "https://s3.amazonaws.com.example.org",
+            Some("s3.amazonaws.com.example.org"),
+        ),
+        ("https://notamazonaws.com", Some("notamazonaws.com")),
+        ("http://", Some("")),
+        ("https://s3.us-east-1.amazonaws.com", None),
+        ("s3.cn-north-1.amazonaws.com.cn:443", None),
+        ("https://s3tables.us-east-1.api.aws/", None),
+        (" ", None),
+    ] {
+        assert_eq!(
+            answer_at(endpoint).store_endpoint.as_deref(),
+            host,
+            "{endpoint}"
+        );
+    }
+}
+
+/// A newer answer, cached by another query or fetched by a refresh, may name an endpoint the first did not.
+#[test]
+fn every_answer_a_source_uses_is_checked_for_its_endpoint() {
+    let refused = |source: &super::VendedSource| {
+        let e = futures::executor::block_on(source.current()).unwrap_err();
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    };
+    let (_server, _cache, table, loaded) = token_fixture(10);
+    table.offer(Arc::new(loaded));
+    let source = table.source("s3://bucket/wh/db/t", None).unwrap();
+    futures::executor::block_on(source.current()).unwrap();
+    table.offer(Arc::new(answer_at("http://minio:9000")));
+    refused(&source);
+
+    // Fetched by the source itself: the cache holds nothing and the catalog's answer names the endpoint.
+    #[derive(Debug)]
+    struct Named;
+    impl super::VendedFetch for Named {
+        fn catalog(&self) -> &'static str {
+            "lake"
+        }
+        fn relation(&self) -> &'static str {
+            "lake.db.t"
+        }
+        fn fetch_blocking(
+            &self,
+            _: Option<&SecretString>,
+            _: &super::VendedClock,
+        ) -> Result<VendedAnswer, krishiv_common::error::KrishivError> {
+            Ok(answer_at("http://minio:9000"))
+        }
+    }
+    let (_server, _cache, mut table, _) = token_fixture(10);
+    table.refetch = Arc::new(Named);
+    refused(&table.source("s3://bucket/wh/db/t", None).unwrap());
+    let set = [("fs.s3a.endpoint", "http://127.0.0.1:9000")];
+    table.config = Arc::new(krishiv_common::config::Config::from_pairs(set).unwrap().0);
+    let source = table.source("s3://bucket/wh/db/t", None).unwrap();
+    futures::executor::block_on(source.current()).unwrap();
 }

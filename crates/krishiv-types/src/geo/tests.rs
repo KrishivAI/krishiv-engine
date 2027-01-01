@@ -323,6 +323,10 @@ fn a_geography_has_a_box_when_it_has_points_only() {
         2,
         &counted(&[doubles(&[0.0, 60.0]), doubles(&[90.0, 60.0])]),
     );
+    // A value after it is still checked.
+    let mut b = BoundingBox::new(SpatialKind::Geography);
+    assert!(b.add(&line).is_ok());
+    assert!(b.add(&line[..12]).is_err());
     let later = wkb(1, &doubles(&[0.0, 0.0]));
     assert_eq!(boxed(SpatialKind::Geography, &[points, line, later]), None);
 }

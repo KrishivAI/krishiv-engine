@@ -10,7 +10,8 @@
 //!   returned.
 //! - **Table `config`.** No key of it reaches a store: the reads use the server's store
 //!   configuration, or (`storage = vended`) only the vended credential keys; an `s3.endpoint` it
-//!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2). A catalog-supplied
+//!   names is not used, which a read logs when the server has no `fs.s3a.endpoint` (SK3 E2); vended keys
+//!   for a store that is not AWS are then refused (`vended.rs`). A catalog-supplied
 //!   `token` is kept only with a vended answer, as the bearer of that table's `loadCredentials` and
 //!   reload (`vended.rs`) and of its signing requests; otherwise it is dropped (and the RFC 8693 token-type keys beside it
 //!   always are); refresh-endpoint keys are dropped and never followed. A response asking for remote signing
@@ -507,7 +508,7 @@ pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
 }
 
 /// The table `config` key of the S3 endpoint a catalog names for the table's files.
-const S3_ENDPOINT_KEY: &str = "s3.endpoint";
+pub(super) const S3_ENDPOINT_KEY: &str = "s3.endpoint";
 
 /// The host of the S3 endpoint a `loadTable` answer names, in its table `config` or a storage
 /// credential's: only the host, never a path or user info.

@@ -240,6 +240,7 @@ fn table(
 ) -> VendedTable {
     VendedTable {
         cache: Arc::clone(cache),
+        config: Arc::default(),
         key: (
             1,
             IdentityKey::server("uc".to_owned()),

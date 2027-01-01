@@ -154,6 +154,11 @@ pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
 
 /// As [`session`], with each of `catalogs` declared under its name.
 fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
+    session_at(catalogs, Some(&s3.endpoint))
+}
+
+/// As [`session_with`], with `endpoint` as `fs.s3a.endpoint`, or none set.
+fn session_at(catalogs: &[(&str, &Server)], endpoint: Option<&str>) -> Session {
     let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
     let setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(ClockedFactory(cache)));
     let setup = catalogs.iter().fold(setup, |setup, (name, server)| {
@@ -164,12 +169,13 @@ fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
             .setting(key("storage"), "vended")
             .setting(key("option.write"), "true")
     });
-    let runtime = EngineRuntime::builder()
+    let mut runtime = EngineRuntime::builder()
         .catalogs(setup)
-        .config("fs.s3a.endpoint", s3.endpoint.as_str())
-        .config("fs.s3a.region", "us-east-1")
-        .build()
-        .unwrap();
+        .config("fs.s3a.region", "us-east-1");
+    if let Some(endpoint) = endpoint {
+        runtime = runtime.config("fs.s3a.endpoint", endpoint);
+    }
+    let runtime = runtime.build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -284,6 +290,26 @@ fn a_refused_write_key_fails_before_any_file_is_read() {
     }
     assert_eq!(posts(&server), 0);
     assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
+}
+
+/// The table names a store that is not AWS, its `loadCredentials` answer does not: without an endpoint in the settings
+/// the write is refused before a write key is asked for.
+#[test]
+fn a_write_to_another_store_needs_an_endpoint_in_the_settings() {
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let config = r#"{"s3.endpoint": "http://minio.invalid:9000"}"#;
+    let server = catalog(&s3, &table, Grants::Write, config);
+    s3.clear_seen();
+    let e = call(&session_at(&[("lake", &server)], None), REWRITE);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    assert!(asked(&server).is_empty());
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
 }
 
 /// A catalog without `loadCredentials` gives its one kind of key with the table, so the table is loaded again for it.

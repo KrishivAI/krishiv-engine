@@ -259,6 +259,12 @@ fn live_iceberg_rest_reads_and_writes_with_vended_keys() {
         );
     }
 
+    // The Iceberg answer names the server's store too: without its endpoint the keys are not sent to AWS.
+    let unset = session(live.uc.as_str(), "ice", None);
+    let (e, _) = fails(&unset, "SELECT id, name FROM rest.s.i");
+    assert_eq!(e.error_class(), ErrorClass::KrishivCatalogLocationRefused);
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+
     let lost = session(live.uc.as_str(), "ice", Some(LOST));
     let (_, took) = fails(&lost, "SELECT id, name FROM rest.s.i");
     assert!(took < Duration::from_secs(60), "{took:?}");

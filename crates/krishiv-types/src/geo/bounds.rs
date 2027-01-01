@@ -64,9 +64,6 @@ impl BoundingBox {
     /// # Errors
     /// `WKB_PARSE_ERROR` when `wkb` is not a valid value; the set has no box from then on.
     pub fn add(&mut self, wkb: &[u8]) -> Result<()> {
-        if self.unknown {
-            return Ok(());
-        }
         let mut v = Ordinates {
             bounds: self,
             dims: &[],
