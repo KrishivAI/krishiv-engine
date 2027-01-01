@@ -17,6 +17,7 @@ use krishiv_plan::analyzer::Privilege;
 use krishiv_plan::{Expr, ExprNode, JoinCondition, JoinKind, LogicalPlan, PlanNode};
 use serde_json::Value;
 
+use crate::catalog::Expansion;
 use crate::functions::{col, format_string, lit, lit_null, struct_};
 use crate::session::{LOCAL_STORE, QueryEnv, Session};
 
@@ -83,6 +84,27 @@ pub(crate) fn refuse_in_views<'a>(
     Ok(())
 }
 
+/// A plan node [`Session::expand_lerobot`] replaced: (old, new).
+pub(crate) type Rebuilt = (Arc<LogicalPlan>, Arc<LogicalPlan>);
+
+/// Views are trusted by node identity, so the queries of the views that were rewritten are trusted under their new
+/// nodes too: a temporary view keeps hiding what lies below it.
+pub(crate) fn follow_rebuilt(expansion: &mut Expansion, rebuilt: &[Rebuilt]) {
+    for (old, new) in rebuilt {
+        for texts in [&mut expansion.temp_texts, &mut expansion.source_texts] {
+            if texts.iter().any(|t| Arc::ptr_eq(t, old)) {
+                texts.push(Arc::clone(new));
+            }
+        }
+        let collation = (expansion.temp_collations.iter())
+            .find(|(_, t)| Arc::ptr_eq(t, old))
+            .map(|(c, _)| *c);
+        if let Some(c) = collation {
+            expansion.temp_collations.push((c, Arc::clone(new)));
+        }
+    }
+}
+
 /// Whether a plan holds a `format("lerobot")` read, in its relations or in its subqueries.
 pub(crate) fn holds_lerobot(plan: &Arc<LogicalPlan>) -> bool {
     let mut found = matches!(&plan.node, PlanNode::Read(ReadSource::Files { format, .. }) if format.eq_ignore_ascii_case(FORMAT));
@@ -136,12 +158,15 @@ fn replace_subqueries(
 impl Session {
     /// `plan` with every `format("lerobot")` read replaced by reads of the dataset's files.
     ///
+    /// `rebuilt` gets every node replaced, as (old, new).
+    ///
     /// # Errors
     /// The dataset is missing, unreadable for this principal, or of a layout not supported.
     pub(crate) async fn expand_lerobot(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,
+        rebuilt: &mut Vec<Rebuilt>,
     ) -> Result<Arc<LogicalPlan>, KrishivError> {
         if !holds_lerobot(plan) {
             return Ok(Arc::clone(plan));
@@ -164,26 +189,31 @@ impl Session {
             let request = Request::new(paths, options)?;
             let info = self.lerobot_info(&request, env).await?;
             // `df.col` resolves through the read's plan id, which the replacement keeps.
-            return Ok(Arc::new(request.plan(&info)?.with_origin(plan.origin)));
+            let new = Arc::new(request.plan(&info)?.with_origin(plan.origin));
+            rebuilt.push((Arc::clone(plan), Arc::clone(&new)));
+            return Ok(new);
         }
         let mut children = Vec::new();
         plan.for_each_child(&mut |child| children.push(Arc::clone(child)));
         let mut expanded = Vec::with_capacity(children.len());
         for child in &children {
-            expanded.push(Box::pin(self.expand_lerobot(child, env)).await?);
+            expanded.push(Box::pin(self.expand_lerobot(child, env, rebuilt)).await?);
         }
         let mut expanded = expanded.into_iter();
         let out = Arc::clone(plan)
             .map_children(|child| Ok::<_, KrishivError>(expanded.next().unwrap_or(child)))?;
         let mut subqueries = Vec::new();
         for old in subquery_plans(&out) {
-            let new = Box::pin(self.expand_lerobot(&old, env)).await?;
+            let new = Box::pin(self.expand_lerobot(&old, env, rebuilt)).await?;
             subqueries.push((old, new));
         }
-        if subqueries.is_empty() {
-            return Ok(out);
-        }
-        replace_subqueries(out, &subqueries)
+        let out = if subqueries.is_empty() {
+            out
+        } else {
+            replace_subqueries(out, &subqueries)?
+        };
+        rebuilt.push((Arc::clone(plan), Arc::clone(&out)));
+        Ok(out)
     }
 
     /// Reads and parses `meta/info.json`, after asking the analysis' policy what an ordinary read

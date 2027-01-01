@@ -386,3 +386,35 @@ fn views_over_a_path_read_in_sql() {
     }
     assert_eq!(strings(&s, "SELECT c FROM kept"), ["a"]);
 }
+
+#[test]
+fn a_temporary_view_of_a_read_stays_a_view() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ds");
+    let s = Session::new().unwrap();
+    dataset_v2(&s, &root);
+    let fails = |sql: &str| {
+        let result = block_on(async { s.sql(sql).await?.collect().await });
+        result.expect_err(sql).error_class().name().to_owned()
+    };
+    let path = format!("SELECT * FROM lerobot.`{}`", root.display());
+    strings(&s, &format!("CREATE TEMPORARY VIEW by_path AS {path}"));
+    // The files' hidden columns stop at the view, also where it is read twice.
+    strings(
+        &s,
+        "SELECT CAST(count(*) AS STRING) FROM by_path a CROSS JOIN by_path b",
+    );
+    assert_eq!(
+        fails("SELECT _metadata.file_path FROM by_path"),
+        "UNRESOLVED_COLUMN.WITH_SUGGESTION"
+    );
+    // A view with a default collation over such a view could not be read.
+    strings(&s, "CREATE TEMPORARY VIEW c AS SELECT 'a' AS x");
+    assert_eq!(
+        fails(
+            "CREATE OR REPLACE TEMPORARY VIEW c DEFAULT COLLATION UTF8_LCASE AS SELECT * FROM by_path"
+        ),
+        "KRISHIV_UNSUPPORTED_FEATURE"
+    );
+    assert_eq!(strings(&s, "SELECT x FROM c"), ["a"]);
+}

@@ -309,9 +309,6 @@ impl Session {
         }
         let plan = krishiv_sql::lower_identified(&v.query, self.next_source_id(), false, ids)
             .map_err(|e| e.error)?;
-        if collation != krishiv_types::Collation::UTF8_BINARY {
-            crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
-        }
         crate::catalog::check_view_cycle(
             &self.state.catalog,
             &key,
@@ -333,6 +330,11 @@ impl Session {
         let analysis = df.analyzed_in(env.clone()).await?;
         env.catalog
             .check_reference_options(analysis.analyzed.plan.root())?;
+        // With the views it reads inlined: the read may be in one of them. After the analysis, which authorizes.
+        if collation != krishiv_types::Collation::UTF8_BINARY {
+            let expanded = self.expand_plan(plan.root(), &env).await?;
+            crate::lerobot::refuse_in_views(std::iter::once(&expanded.plan))?;
+        }
         let output: Vec<String> =
             crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?
                 .output

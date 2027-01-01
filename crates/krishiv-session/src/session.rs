@@ -1473,13 +1473,18 @@ impl Session {
         crate::lerobot::refuse_in_views(
             (expansion.stored_reads.iter().map(|r| &r.query))
                 .chain(expansion.definers.iter().filter_map(|d| d.query.as_ref()))
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
                 .chain(
                     (expansion.temp_collations.iter())
                         .filter(|(c, _)| *c != krishiv_types::Collation::UTF8_BINARY)
                         .map(|(_, query)| query),
                 ),
         )?;
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
+        let mut rebuilt = Vec::new();
+        expansion.plan = self
+            .expand_lerobot(&expansion.plan, env, &mut rebuilt)
+            .await?;
+        crate::lerobot::follow_rebuilt(&mut expansion, &rebuilt);
         // A change-feed conflict can name a table in a view's text: raised only now.
         #[cfg(feature = "delta")]
         if let Some(e) = feed_conflict {
