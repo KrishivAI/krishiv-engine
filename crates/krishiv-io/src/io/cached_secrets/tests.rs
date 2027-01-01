@@ -50,6 +50,15 @@ fn not_found() -> KrishivError {
     .into()
 }
 
+fn denied() -> KrishivError {
+    KrishivInsufficientPermissions {
+        principal: "u".to_owned(),
+        privilege: "USAGE".to_owned(),
+        securable: "SECRET s".to_owned(),
+    }
+    .into()
+}
+
 const INTERVAL: Duration = Duration::from_secs(10);
 
 fn cached(max_stale: u32, script: Vec<Result<&'static str>>) -> (CachedSecrets, Arc<Scripted>) {
@@ -117,13 +126,7 @@ async fn zero_stale_intervals_keep_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn a_missing_key_or_a_revoked_usage_drops_the_value_at_once() {
-    let denied: KrishivError = KrishivInsufficientPermissions {
-        principal: "u".to_owned(),
-        privilege: "USAGE".to_owned(),
-        securable: "SECRET s".to_owned(),
-    }
-    .into();
-    for error in [not_found(), denied] {
+    for error in [not_found(), denied()] {
         let class = error.error_class();
         // The provider going down right after does not bring the old value back.
         let (secrets, _) = cached(3, vec![Ok("one"), Err(error), Err(unavailable())]);
@@ -212,13 +215,53 @@ async fn older_answer_last(
 
 #[tokio::test(start_paused = true)]
 async fn an_older_answer_does_not_replace_a_newer_value() {
-    for older in [Ok("old"), Err(not_found()), Err(unavailable())] {
+    for older in [Ok("old"), Err(unavailable())] {
         let (secrets, first, second) = older_answer_last(older, Ok("two"), Ok("unused")).await;
         assert_eq!(
             (first.unwrap(), second.unwrap()),
             ("two".into(), "two".into())
         );
         assert_eq!(ask(&secrets).await.unwrap(), "two");
+    }
+}
+
+/// The order of the requests does not say which one the provider served last, so a refusal counts
+/// although a later request got a value.
+#[tokio::test(start_paused = true)]
+async fn an_older_refusal_drops_a_newer_value() {
+    for refusal in [not_found, denied] {
+        let class = refusal().error_class();
+        let (secrets, first, second) =
+            older_answer_last(Err(refusal()), Ok("two"), Err(refusal())).await;
+        assert_eq!(second.unwrap(), "two");
+        assert_eq!(first.unwrap_err().error_class(), class);
+        // Nothing is held: the next request asks the provider, which still refuses.
+        assert_eq!(ask(&secrets).await.unwrap_err().error_class(), class);
+    }
+}
+
+/// The later request was under way when the older one was refused: its value may be from before the
+/// refusal, so it asks again.
+#[tokio::test(start_paused = true)]
+async fn a_value_asked_for_before_a_refusal_is_asked_for_again() {
+    for (again, kept) in [(Ok("new"), Some("new")), (Err(denied()), None)] {
+        let (mut senders, mut receivers) = (Vec::new(), VecDeque::new());
+        for _ in 0..3 {
+            let (tx, rx) = oneshot::channel();
+            senders.push(tx);
+            receivers.push_back(rx);
+        }
+        let secrets = CachedSecrets::new(Arc::new(Controlled(Mutex::new(receivers))), None);
+        let mut senders = senders.into_iter();
+        let mut older = Box::pin(ask(&secrets));
+        assert!((&mut older).now_or_never().is_none());
+        let mut later = Box::pin(ask(&secrets));
+        assert!((&mut later).now_or_never().is_none());
+        senders.next().unwrap().send(Err(denied())).unwrap();
+        older.await.unwrap_err();
+        senders.next().unwrap().send(Ok("doubtful")).unwrap();
+        senders.next().unwrap().send(again).unwrap();
+        assert_eq!(later.await.ok().as_deref(), kept);
     }
 }
 

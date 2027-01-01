@@ -232,22 +232,32 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
 
 /// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
 /// matching text that is not the secret: over-redaction is the safe side). An empty value is
-/// skipped: replacing it would put `***` between every character.
+/// skipped: replacing it would put `***` between every character. A secret `paths` array reaches the
+/// connector as its single paths ([`open_arguments`]), so each of them is a secret too.
 pub(super) fn scrub(text: &str, options: &Options) -> String {
-    let mut out = text.to_owned();
+    let mut secrets: Vec<String> = Vec::new();
     for key in options.keys() {
         if let Some(secret) = options.secret(key) {
             let s = secret.expose();
-            if !s.is_empty() {
-                out = out.replace(s, "***");
+            if key.eq_ignore_ascii_case("paths") {
+                secrets.extend(serde_json::from_str::<Vec<String>>(s).unwrap_or_default());
             }
-            // A secret that is a URL also hides its own secret parts when one is quoted alone.
-            for part in url_secret_parts(s) {
-                out = out.replace(part, "***");
-            }
+            secrets.push(s.to_owned());
         }
     }
-    out
+    // A secret that is a URL also hides its own secret parts when one is quoted alone.
+    let parts: Vec<String> = secrets
+        .iter()
+        .flat_map(|s| url_secret_parts(s))
+        .map(str::to_owned)
+        .collect();
+    secrets.extend(parts);
+    // The longest first: a secret inside another one must not break the other up.
+    secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .fold(text.to_owned(), |out, s| out.replace(s.as_str(), "***"))
 }
 
 /// The password of a URL's userinfo and the values of its query, which a message may quote

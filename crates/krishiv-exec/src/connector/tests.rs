@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType as Arrow, Field, Schema, SchemaRef};
 use krishiv_common::error::{ErrorClass, KrishivError, KrishivSecretNotFound};
-use krishiv_common::secret::{OptionValue, SecretString};
+use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_common::{Principal, PrincipalKind};
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, Connector, ConnectorError, ConnectorVersion, OpenRequest, PlanContext,
@@ -269,6 +269,34 @@ fn a_short_secret_is_scrubbed_too_and_an_empty_one_changes_nothing() {
     let text = format!("{e} {e:?}");
     assert!(!text.contains("q7"), "{text}");
     assert!(text.contains("login *** refused"), "{text}");
+}
+
+/// The connector gets a secret `paths` array as single paths, so an error that echoes one of them
+/// hides it, also when one path begins another.
+#[test]
+fn each_path_of_a_secret_paths_array_is_scrubbed() {
+    for key in ["paths", "Paths"] {
+        let mut resolved = opts(&[]);
+        resolved.insert(
+            key.into(),
+            OptionValue::Secret(SecretValue::Inline(SecretString::new(
+                r#"["/data/a", "/data/a/hidden", "s3://u:p4ss@b/x"]"#.to_owned(),
+            ))),
+        );
+        let (_, paths) = super::open_arguments("range", &resolved, Vec::new()).unwrap();
+        assert_eq!(paths.len(), 3);
+        let all = sdk_options("range", &resolved).unwrap();
+        for path in paths.iter().map(String::as_str).chain(["p4ss"]) {
+            let e = krishiv_error(
+                "range",
+                &all,
+                &ConnectorError::io(format!("no {path} here")),
+            );
+            let text = format!("{e} {e:?}");
+            assert!(text.contains("no *** here"), "{text}");
+            assert!(!text.contains(path), "{text}");
+        }
+    }
 }
 
 /// Secret parts of a URL option, quoted alone by a careless connector, are hidden too: a password,

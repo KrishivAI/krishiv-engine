@@ -100,9 +100,7 @@ impl SecretScopes {
     /// case is ignored, as Windows does for variable names.
     pub(crate) fn holds_variable(&self, name: &str) -> bool {
         self.scopes.values().any(|s| match &s.decl.provider {
-            ProviderDecl::Env { prefix } => name
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix)),
+            ProviderDecl::Env { prefix } => covers(prefix, name, true),
             _ => false,
         })
     }
@@ -239,14 +237,28 @@ fn refresh(config: &Config) -> Result<SecretRefresh, KrishivError> {
 }
 
 /// Whether an `env` scope with `prefix` reads the variable `name`, or every variable of the prefix
-/// `name`. Windows takes variable names of any case as one (`any_case`).
+/// `name`. Windows takes variable names of any case as one (`any_case`), not only in ASCII.
 pub(super) fn covers(prefix: &str, name: &str, any_case: bool) -> bool {
-    name.as_bytes()
-        .get(..prefix.len())
-        .is_some_and(|head| match any_case {
-            true => head.eq_ignore_ascii_case(prefix.as_bytes()),
-            false => head == prefix.as_bytes(),
-        })
+    if !any_case {
+        return name.starts_with(prefix);
+    }
+    let mut name = name.chars().map(any_case_char);
+    prefix
+        .chars()
+        .all(|c| name.next() == Some(any_case_char(c)))
+}
+
+/// One form for every letter case of `c`. Windows has its own table of single characters; going to
+/// upper and then to lower case joins at least those pairs, and a pair too many only refuses more.
+fn any_case_char(c: char) -> char {
+    fn one(mut mapped: impl Iterator<Item = char>, c: char) -> char {
+        match (mapped.next(), mapped.next()) {
+            (Some(m), None) => m,
+            _ => c,
+        }
+    }
+    let upper = one(c.to_uppercase(), c);
+    one(upper.to_lowercase(), upper)
 }
 
 /// Two scopes that would read the same values: `USAGE` on one would be `USAGE` on the other.

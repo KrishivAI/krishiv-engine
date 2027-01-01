@@ -42,7 +42,8 @@ struct Entry {
 struct Slot {
     /// The value held, if any.
     entry: Option<Entry>,
-    /// The number of the request whose answer decided `entry`: it gave the value, or dropped it.
+    /// The number up to which answers are decided: that of the request that gave `entry`, or, once a
+    /// refusal dropped it, one above every request begun until then.
     settled: u64,
 }
 
@@ -57,8 +58,10 @@ struct State {
 /// for the same reference costs no provider round trip. The plaintext stays in [`SecretString`]s
 /// (zeroed on drop) and dies with the query's context.
 ///
-/// Requests for one reference may run side by side and end in any order. The one that began last
-/// decides: an older answer neither replaces its value nor brings back one it dropped.
+/// Requests for one reference may run side by side and end in any order, and the order they began in
+/// does not say which one the provider served last. So a value never replaces one from a request that
+/// began later, and a refusal (no `USAGE`, no such key) always counts: it drops the value held, and
+/// every request begun before it arrived asks again.
 #[derive(Debug)]
 pub(super) struct CachedSecrets {
     inner: Arc<dyn SecretResolver>,
@@ -85,7 +88,7 @@ impl CachedSecrets {
     }
 
     /// Keeps the value request `request` got, and answers it. When a request that began later has
-    /// decided, its value is the answer; `None` when it dropped the value, so the caller asks again.
+    /// decided, its value is the answer; `None` when the value was dropped, so the caller asks again.
     fn after_success(
         &self,
         at: &CacheKey,
@@ -108,7 +111,8 @@ impl CachedSecrets {
     }
 
     /// What the failure of request `request` leaves: the value held while the provider is only
-    /// unavailable and `max_stale` allows it, else the error, with the value dropped. `seen` is when
+    /// unavailable and `max_stale` allows it, else the error, with the value dropped. Any other error
+    /// counts even when a request that began later succeeded (see [`CachedSecrets`]). `seen` is when
     /// the value held at the request's start was checked: requests that failed side by side count as
     /// one failure, since only the first finds it unchanged.
     fn after_failure(
@@ -119,34 +123,34 @@ impl CachedSecrets {
         error: KrishivError,
     ) -> Result<SecretString> {
         let mut state = self.state();
+        if error.error_class() != ErrorClass::KrishivSecretUnavailable {
+            // A number of its own: every request begun so far is below it, the next one above.
+            state.begun += 1;
+            let settled = state.begun;
+            let slot = state.slots.entry(at.clone()).or_default();
+            slot.settled = settled;
+            slot.entry = None;
+            return Err(error);
+        }
+        // An unavailable provider said nothing about the value, so an older answer still counts.
         let slot = state.slots.entry(at.clone()).or_default();
-        let unavailable = error.error_class() == ErrorClass::KrishivSecretUnavailable;
         let Some(entry) = &mut slot.entry else {
-            // An unavailable provider said nothing about the value, so an older answer still counts.
-            if !unavailable {
-                slot.settled = slot.settled.max(request);
-            }
             return Err(error);
         };
-        if slot.settled > request {
+        if slot.settled > request || seen != Some(entry.checked) {
             return Ok(entry.value.clone());
         }
-        if unavailable {
-            if seen != Some(entry.checked) {
-                return Ok(entry.value.clone());
-            }
-            let failures = entry.failures.saturating_add(1);
-            if failures <= self.refresh.map_or(0, |r| r.max_stale) {
-                entry.failures = failures;
-                entry.checked = Instant::now();
-                tracing::warn!(
-                    target: "krishiv::secrets",
-                    scope = %at.1,
-                    failures,
-                    "a secret could not be read again; the query keeps the value it has"
-                );
-                return Ok(entry.value.clone());
-            }
+        let failures = entry.failures.saturating_add(1);
+        if failures <= self.refresh.map_or(0, |r| r.max_stale) {
+            entry.failures = failures;
+            entry.checked = Instant::now();
+            tracing::warn!(
+                target: "krishiv::secrets",
+                scope = %at.1,
+                failures,
+                "a secret could not be read again; the query keeps the value it has"
+            );
+            return Ok(entry.value.clone());
         }
         slot.settled = request;
         slot.entry = None;

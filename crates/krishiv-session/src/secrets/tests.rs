@@ -434,6 +434,15 @@ fn a_prefix_covers_names_of_any_case_where_the_system_does() {
     }
     assert!(!covers("APP_", "app_token", false));
     assert!(covers("APP_", "app_token", true));
+    // Not only ASCII, and the two forms may differ in their length in bytes (U+2C65, U+023A).
+    for (prefix, name) in [
+        ("\u{c4}_", "\u{e4}_token"),
+        ("\u{e4}_", "\u{c4}_TOKEN"),
+        ("\u{2c65}_", "\u{23a}_TOKEN"),
+    ] {
+        assert!(!covers(prefix, name, false), "{prefix} {name}");
+        assert!(covers(prefix, name, true), "{prefix} {name}");
+    }
     for (prefix, name) in [("APP_", "APP"), ("APP_", "OTHER"), ("AB", "a\u{e9}")] {
         assert!(!covers(prefix, name, false) && !covers(prefix, name, true));
     }
