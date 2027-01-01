@@ -160,7 +160,9 @@ deny = [
         "sarathi-core",
         "sarathi-context",
     ], reason = "the agent harness: use it through the `sarathi` crate" },
+    # The client for AI model servers (ADR 0072); every other crate goes through krishiv-ai.
     { crate = "sarathi-provider", wrappers = [
+        "krishiv-ai",
         "sarathi",
         "sarathi-core",
     ], reason = "the agent harness: use it through the `sarathi` crate" },

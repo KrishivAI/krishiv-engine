@@ -7,8 +7,8 @@ description: "Call a language model from SQL with ai_complete and ai_embed, clas
 The AI functions send the text of a column to a model and give the answer back as a column. `chunk_text` prepares long
 text for them and needs no model.
 
-> **No model provider ships with Krishiv yet.** The functions, their settings and their checks are in place, but a call
-> to any of them except `chunk_text` fails until a release adds a provider. `chunk_text` works today.
+Every function except `chunk_text` calls a model server with the OpenAI HTTP API that you declare: provider `local`
+or `openai-compatible`. No model ships with Krishiv.
 
 ## The functions
 
