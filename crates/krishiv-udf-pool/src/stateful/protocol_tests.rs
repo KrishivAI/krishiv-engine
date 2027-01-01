@@ -265,7 +265,12 @@ impl ProcessorCaller for Scripted {
                 ttl,
                 ..command("t")
             };
-            client.ok(processor(Processor::GetValueState(ttl))).await;
+            // A time mode without a time to live refuses it: the error ends `init`.
+            let answer = client
+                .send(processor(Processor::GetValueState(ttl)))
+                .await?;
+            let answer = wire::StateResponse::decode(answer.as_slice()).unwrap();
+            assert_eq!((answer.status_code, answer.error_message.as_str()), (0, ""));
             let ttl = wire::StateCallCommand {
                 ttl: Some(wire::TtlConfig { duration_ms: -5 }),
                 ..command("u")
