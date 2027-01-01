@@ -144,7 +144,7 @@ pub(crate) enum DeployRefused {
     },
 }
 
-/// How many deploy ids of unchanged deploys a pipeline keeps.
+/// How many unchanged deploys a pipeline remembers, the newest. Older ones whose run is still queued come on top.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
 /// How many request ids of dropped runs and dropped starts a pipeline keeps.
@@ -263,20 +263,29 @@ impl PipelineCatalog {
             .entry(pipeline_id.to_owned())
             .or_default();
         unchanged.push_back((names.clone(), version));
-        if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
-            // A start whose run still waits keeps its entry: it says which graph that run is for.
-            let runs = self.runs.get(pipeline_id).map_or(&[][..], Vec::as_slice);
-            let waits = |writer: &RunWriter| {
-                runs.iter().any(|run| {
-                    run.status == RunStatus::Queued && run.writer.as_ref() == Some(writer)
-                })
-            };
-            let oldest = unchanged
-                .iter()
-                .position(|(names, _)| !names.writer.as_ref().is_some_and(waits));
-            let given_up = oldest.and_then(|at| unchanged.remove(at));
-            self.drop_starts(pipeline_id, given_up.and_then(|(names, _)| names.writer));
+        let over = unchanged.len().saturating_sub(MAX_UNCHANGED_DEPLOY_IDS);
+        if over == 0 {
+            return;
         }
+        // The newest stay. An older one stays only while the run of its start waits: it says which graph that run is for.
+        let runs = self.runs.get(pipeline_id).map_or(&[][..], Vec::as_slice);
+        let waiting: BTreeSet<&str> = runs
+            .iter()
+            .filter(|run| run.status == RunStatus::Queued)
+            .filter_map(|run| Some(run.writer.as_ref()?.request_id.as_str()))
+            .collect();
+        let mut given_up = Vec::new();
+        let mut at = 0;
+        unchanged.retain(|(names, _)| {
+            let writer = names.writer.as_ref();
+            let stays = at >= over || writer.is_some_and(|by| waiting.contains(&*by.request_id));
+            at += 1;
+            if !stays {
+                given_up.extend(writer.cloned());
+            }
+            stays
+        });
+        self.drop_starts(pipeline_id, given_up);
     }
 
     /// The recorded runs of a pipeline, oldest first.
