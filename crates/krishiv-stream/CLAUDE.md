@@ -65,7 +65,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   the session's only entry
 - `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
-  `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
+  `source.rs` and `continuous_source.rs` the source inputs, `watermark_assigner.rs` the continuous profile's watermark
+  per split, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
   a source is told, `sweep.rs` the state sweeper

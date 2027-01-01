@@ -700,7 +700,7 @@ async fn t6_an_ended_source_task_acks_its_position_at_end() {
         .into(),
         done: false,
         index: 0,
-        ..SourceCut::default()
+        gaps: Vec::new(),
     };
     let barrier = StreamFrame::Barrier(BarrierFrame {
         epoch: EpochId(1),
