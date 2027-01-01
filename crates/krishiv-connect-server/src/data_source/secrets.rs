@@ -373,9 +373,9 @@ mod tests {
         let options = [
             ("paths", paths),
             ("conf", keyed),
-            ("credentials", "https://u:fo%40ur@h/c"),
+            ("credentials", "https://u:four%40h@h/c"),
         ];
-        for shown in ["one%40x", "one@x", "three", "fo%40ur", "fo@ur"] {
+        for shown in ["one%40x", "one@x", "three", "four%40h", "four@h"] {
             let text = hidden(&options, shown).to_string();
             assert!(text.contains("<*********(redacted)>"), "{shown}: {text}");
         }
