@@ -457,6 +457,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     }
 }
 
+#[cfg(feature = "streaming")]
+mod dynamic_target;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod file_scan;
 #[cfg(feature = "glue-session")]
@@ -533,6 +535,8 @@ mod default_tests;
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod dynamic_write_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
@@ -559,6 +563,8 @@ mod rewrite_partial_tests;
 mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
+#[cfg(test)]
+mod signed_write_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;

@@ -23,6 +23,7 @@ use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogFactory, ScanInputs, ScopedStores,
 };
+use krishiv_session::{PushStart, PushTarget};
 use krishiv_store::egress::PrivateAddresses;
 
 use super::IcebergRestFactory;
@@ -195,6 +196,50 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         overtaking: None,
         rival: None,
         config: serde_json::json!({}),
+    })
+}
+
+/// The catalog of `t` with a second table `u` beside it, each with its own history.
+#[cfg(feature = "streaming")]
+pub(super) fn catalog_of_two(t: &WrittenTable, u: &WrittenTable) -> Server {
+    // Two tables that `write_table` makes have one uuid.
+    let uuids = [
+        "00000000-0000-4000-8000-00000000000a",
+        "00000000-0000-4000-8000-00000000000b",
+    ];
+    let [t, u] = [(t, uuids[0]), (u, uuids[1])].map(|(table, uuid)| {
+        let mut metadata = table.metadata.clone();
+        metadata["table-uuid"] = uuid.into();
+        Mutex::new(Lake {
+            metadata,
+            location: table.metadata_location.clone(),
+            root: table.location.clone(),
+            version: 100,
+            script: VecDeque::new(),
+            overtaking: None,
+            rival: None,
+        })
+    });
+    serve(move |r: &Seen| {
+        let lake = match path(r) {
+            "/v1/config" => {
+                return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
+            }
+            TABLE => &t,
+            "/v1/namespaces/db/tables/u" => &u,
+            _ => {
+                return Reply::Json(
+                    404,
+                    r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
+                        .into(),
+                );
+            }
+        };
+        let mut lake = lake.lock().unwrap();
+        match r.method.as_str() {
+            "POST" => lake.commit(r.body.as_bytes()),
+            _ => Reply::Json(200, lake.load_body()),
+        }
     })
 }
 
@@ -523,4 +568,56 @@ fn create_table_sends_not_null_as_required_iceberg_fields() {
             "{sql}"
         );
     }
+}
+
+/// Push ingest opens a declared table at the version the catalog has and commits against the one
+/// its previous commit left there.
+#[test]
+fn push_ingest_commits_twice_through_the_rest_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = super::read_tests::session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+            ("krishiv.catalog.lake.option.write", "true"),
+        ],
+        &[],
+    );
+    let batch = |id: i64, name: &str| {
+        let ids: arrow_array::ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![id]));
+        let names: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(vec![name]));
+        arrow_array::RecordBatch::try_from_iter([("id", ids), ("name", names)]).unwrap()
+    };
+    let target = || PushTarget {
+        catalog: Some("lake".to_owned()),
+        schema: Some("db".to_owned()),
+        table: "t".to_owned(),
+        stream: "a".to_owned(),
+    };
+    block_on(async {
+        let schema = batch(0, "").schema();
+        let mut push = s
+            .open_push(target(), Arc::clone(&schema), PushStart::New)
+            .await
+            .unwrap();
+        for (offset, id, name) in [(1, 4, "d"), (2, 5, "e")] {
+            let group = futures::stream::iter([Ok((batch(id, name), offset))]);
+            assert_eq!(push.append(group).await.unwrap(), 1);
+        }
+        drop(push);
+        let again = s
+            .open_push(target(), schema, PushStart::Resume)
+            .await
+            .unwrap();
+        assert_eq!(again.committed(), Some(2));
+    });
+    assert_eq!(commits(&server), 2);
+    assert_eq!(
+        read_back(&server),
+        pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")])
+    );
 }

@@ -312,9 +312,10 @@ pub(super) async fn start(
                 }
             }
         });
+        let sink = sink(&launch, sink_run)?;
         let run = QueryRun {
             lowered,
-            sink: sink(&launch, sink_run)?,
+            sink: Arc::clone(&sink),
             sink_id: SinkId::default_single(),
             trigger,
             source,
@@ -337,6 +338,7 @@ pub(super) async fn start(
             launch: launch.clone(),
             rights,
             reported,
+            sink,
         };
         let started = Cell::new(false);
         let ended = executor

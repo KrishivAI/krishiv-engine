@@ -34,6 +34,7 @@ use krishiv_types::stream::{SinkId, SourceId};
 use krishiv_types::{DataType, StructType};
 
 use super::StreamingQuery;
+use super::dynamic_target;
 use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
@@ -54,6 +55,8 @@ pub(crate) enum Target {
     ForeachBatch(BatchFunction),
     /// `to_table`, resolved when the query starts.
     Table(String),
+    /// `format("iceberg")` with `dynamicTableColumn`: the tables a column of the rows names.
+    DynamicTables,
     /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
     #[cfg(feature = "jdbc")]
     Postgres,
@@ -75,6 +78,7 @@ impl Target {
             Self::Foreach(_) => "foreach",
             Self::ForeachBatch(_) => "foreachBatch",
             Self::Table(_) => "table",
+            Self::DynamicTables => "iceberg",
             #[cfg(feature = "jdbc")]
             Self::Postgres => crate::jdbc_stream::POSTGRESQL,
             Self::Connector(factory) => factory.name(),
@@ -148,6 +152,16 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         .map(|name| memory_view(&session, name, &schema))
         .transpose()?;
     let mut restoring = None;
+    let mut dynamic = None;
+    let compactions = Arc::default();
+    // A complete output replaces the table's rows each epoch: nothing small is left over.
+    let compaction = (request.mode != OutputMode::Complete)
+        .then(|| CompactionPlan::of(&session, request.auto_compact_by_default, &compactions))
+        .flatten();
+    let (compaction, dynamic_compaction) = match request.target {
+        Target::DynamicTables => (None, compaction),
+        _ => (compaction, None),
+    };
     let checkpoint = match &request.checkpoint {
         Some(text) => {
             let also = checkpoint_reads(&request.target);
@@ -155,6 +169,18 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             uses.extend(location_uses(&location, also));
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
+            }
+            if matches!(request.target, Target::DynamicTables) {
+                let mut tables =
+                    dynamic_target::open(&session, &analysis, &request.options).await?;
+                uses.append(&mut tables.uses);
+                dynamic = Some(tables.sink(
+                    &session,
+                    &root,
+                    &location,
+                    Arc::clone(&schema),
+                    dynamic_compaction,
+                ));
             }
             Checkpoint::At(root)
         }
@@ -175,20 +201,12 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     // Set once: `reads` was made above and nothing else fills it.
     let _ = reads.set(uses);
     let (sink_name, sink_counts) = described_sink(&request.target);
-    let reported = Reported::new(described, sink_name.to_owned(), sink_counts);
-    let (sink, delivery) = match table {
+    let reported = Reported::new(described, sink_name.to_owned(), sink_counts, compactions);
+    let (sink, delivery) = match (table, dynamic) {
         // A replayed epoch finds its mark in the table.
-        Some(table) => {
-            // A complete output replaces the table's rows each epoch: nothing small is left over.
-            let compaction = (request.mode != OutputMode::Complete)
-                .then(|| {
-                    let by_default = request.auto_compact_by_default;
-                    CompactionPlan::of(&session, by_default, &reported.compactions)
-                })
-                .flatten();
-            (table_sink(table, compaction), Delivery::ExactlyOnce)
-        }
-        None => sink(&session, &request, &schema, exactly_once, restoring)?,
+        (Some(table), _) => (table_sink(table, compaction), Delivery::ExactlyOnce),
+        (None, Some(tables)) => (tables, Delivery::ExactlyOnce),
+        (None, None) => sink(&session, &request, &schema, exactly_once, restoring)?,
     };
     let guarantee = resolve(requested, &effective([may_lose], delivery))
         .map_err(|unmet| unmet.into_error(asked_by))?;
@@ -335,12 +353,13 @@ async fn memory_restart(
     Err(LegacyErrorTemp1299 { checkpoint_path }.into())
 }
 
-/// What a query into `target` needs on its checkpoint folder besides the write. A PostgreSQL sink keeps the
-/// rows themselves there, and a restart copies them into the table its caller names.
+/// What a query into `target` needs on its checkpoint folder besides the write. A PostgreSQL sink, and one whose
+/// tables a column names, keep rows themselves there, and a restart copies them into the tables its caller names.
 fn checkpoint_reads(target: &Target) -> &'static [Privilege] {
     match target {
         #[cfg(feature = "jdbc")]
         Target::Postgres => &[Privilege::Select],
+        Target::DynamicTables => &[Privilege::Select],
         _ => &[],
     }
 }
@@ -498,6 +517,7 @@ fn described_sink(target: &Target) -> (&str, bool) {
         Target::Noop => ("NoopTable", true),
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
         Target::Table { .. } => ("Table", true),
+        Target::DynamicTables => (target.name(), true),
         #[cfg(feature = "jdbc")]
         Target::Postgres => (target.name(), true),
         Target::Connector(factory) => (factory.description(), true),
@@ -562,6 +582,12 @@ fn sink(
             return Err(crate::partitions::internal(format!(
                 "the table `{name}` of a streaming query was not opened"
             )));
+        }
+        Target::DynamicTables => {
+            return Err(crate::partitions::internal(
+                "the tables a column names were not opened: the query has no checkpoint folder"
+                    .into(),
+            ));
         }
         #[cfg(feature = "jdbc")]
         Target::Postgres => {

@@ -25,7 +25,8 @@
 //! one from each checkpoint to the next, and [`prepared`] is what it hands to the commit.
 //! [`committer`] is that commit for all tables of the sink, and the cleaning after a crash.
 //! [`coordinator`] is the committer over a run of the query, with [`retry`] between the groups.
-//! [`sink`] is the whole sink: it makes the writers and holds the coordinator.
+//! [`sink`] is the whole sink: it makes the writers and holds the coordinator. [`start`] is how
+//! another crate makes one.
 
 pub(crate) mod attempt;
 pub(crate) mod catalog;
@@ -61,6 +62,7 @@ pub(crate) mod sink;
 pub(crate) mod sink_writer;
 pub(crate) mod spread;
 pub(crate) mod staged;
+pub(crate) mod start;
 pub(crate) mod table;
 pub(crate) mod tables;
 pub(crate) mod task;

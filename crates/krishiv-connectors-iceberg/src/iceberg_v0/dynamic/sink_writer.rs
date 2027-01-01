@@ -5,10 +5,9 @@
 //! without rows opens nothing and prepares an empty transaction. [`SinkWriter::prepare`] closes the
 //! task's files and turns them into a [`PreparedTxn`].
 //!
-//! The engine's [`StreamSinkWriter`] does not say which epoch the rows are of, and the sink needs it
-//! before the first row: for the names of the files, and for the rows of the dead-letter table with
-//! the epoch's time. So whoever connects the sink calls [`SinkWriter::start_epoch`] at each start
-//! of an epoch; rows without it are an error.
+//! The sink needs the epoch of the rows before the first one: for the names of the files, and for
+//! the rows of the dead-letter table with the epoch's time. The engine gives it with
+//! [`StreamSinkWriter::start_epoch`]; rows without it are an error.
 
 use std::sync::Arc;
 
@@ -147,6 +146,17 @@ where
     C: Changer,
     R: Runs + Clone,
 {
+    fn start_epoch(&mut self, epoch: EpochId, at_us: i64) -> Result<()> {
+        // The inherent method, which takes the two as one.
+        SinkWriter::start_epoch(
+            self,
+            Epoch {
+                number: epoch.0,
+                at_micros: at_us,
+            },
+        )
+    }
+
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.push(batch))
     }

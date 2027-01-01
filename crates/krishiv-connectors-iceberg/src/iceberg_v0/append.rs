@@ -51,8 +51,10 @@ use iceberg::spec::{
 };
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivTimeTravelNotFound, KrishivUnsupportedFeature,
+    InternalError, KrishivError, KrishivIngestLimit, KrishivTimeTravelNotFound,
+    KrishivUnsupportedFeature,
 };
+use krishiv_exec::planner::IngestMarks;
 
 use super::data_file::check_partition;
 use super::filter::{
@@ -235,6 +237,9 @@ pub(crate) struct NewManifests {
     /// names the very same files): no outcome of this write then deletes them. Its manifests,
     /// manifest lists and statistics files are cleaned up as ever.
     pub(crate) keep_data_files: bool,
+    /// The push-ingest marks this append moves ([`Self::set_ingest_marks`]); the commit loop
+    /// compares it with every attempt's base.
+    pub(crate) ingest_marks: IngestMarks,
     /// Attempts prepared so far (Java's `SnapshotProducer.attempt`).
     attempts: u32,
 }
@@ -269,8 +274,81 @@ impl NewManifests {
             properties: Vec::new(),
             restores: None,
             keep_data_files: false,
+            ingest_marks: IngestMarks::default(),
             attempts: 0,
         }
+    }
+
+    /// Writes `marks` with the rows: every attempt sets each stream's table property to its offset
+    /// in the same request that adds the snapshot.
+    pub(crate) fn set_ingest_marks(&mut self, marks: IngestMarks) {
+        self.properties.extend(
+            marks
+                .iter()
+                .map(|mark| (ingest_property(mark.stream()), mark.offset().to_string())),
+        );
+        self.ingest_marks = marks;
+    }
+}
+
+/// The table property that holds the committed offset of the push-ingest stream `stream`
+/// (design `0.4-push-ingest` §4).
+pub(crate) fn ingest_property(stream: &str) -> String {
+    format!("{INGEST_PREFIX}{stream}")
+}
+
+const INGEST_PREFIX: &str = "krishiv.ingest.";
+
+/// The push-ingest streams one table holds an offset of, at most: every reader of the table loads
+/// its properties.
+pub(super) const MAX_INGEST_STREAMS: usize = 1_000;
+
+/// Refuses `new` more push-ingest streams on a table that would then hold more than
+/// [`MAX_INGEST_STREAMS`].
+///
+/// # Errors
+/// `KRISHIV_INGEST_LIMIT`.
+pub(super) fn check_ingest_streams(
+    metadata: &TableMetadata,
+    new: usize,
+) -> Result<(), KrishivError> {
+    if new == 0 {
+        return Ok(());
+    }
+    let held = metadata
+        .properties()
+        .keys()
+        .filter(|key| key.starts_with(INGEST_PREFIX))
+        .count();
+    if held + new <= MAX_INGEST_STREAMS {
+        return Ok(());
+    }
+    Err(KrishivIngestLimit {
+        limit: MAX_INGEST_STREAMS.to_string(),
+        limit_name: "streams per Iceberg table".to_owned(),
+    }
+    .into())
+}
+
+/// The offset `metadata` holds for the push-ingest stream `stream`; `None` when it holds none.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for a property that is no offset: read as "none", it would let a stream start
+/// over and write its rows twice.
+pub(crate) fn held_ingest_mark(
+    metadata: &TableMetadata,
+    stream: &str,
+) -> Result<Option<i64>, KrishivError> {
+    let property = ingest_property(stream);
+    let Some(value) = metadata.properties().get(&property) else {
+        return Ok(None);
+    };
+    match value.parse::<i64>() {
+        Ok(offset) if offset >= 0 => Ok(Some(offset)),
+        _ => Err(InternalError {
+            message: format!("The table property {property} does not hold an ingest offset."),
+        }
+        .into()),
     }
 }
 
@@ -456,6 +534,7 @@ pub(crate) async fn write_manifests_at(
         properties: Vec::new(),
         restores: None,
         keep_data_files: false,
+        ingest_marks: IngestMarks::default(),
         attempts: 0,
     })
 }

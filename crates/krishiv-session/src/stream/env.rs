@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use krishiv_stream::StreamSink;
 use krishiv_stream::coordinator::run::EpochRows;
 
 use super::{SinkProgress, SourceProgress};
@@ -24,6 +25,8 @@ pub(super) struct Env {
     pub(super) launch: Launch,
     pub(super) rights: Rights,
     pub(super) reported: Reported,
+    /// Asked for its metrics at each report.
+    pub(super) sink: Arc<dyn StreamSink>,
 }
 
 /// What progress reports say about the query's source and sink.
@@ -34,18 +37,23 @@ pub(super) struct Reported {
     sink_counts: bool,
     /// When the last check started, reported or not; `i64::MIN` before the first.
     previous_ms: AtomicI64,
-    /// The automatic compactions of the query's table.
-    pub(super) compactions: Arc<Counters>,
+    /// The automatic compactions of the query's tables.
+    compactions: Arc<Counters>,
 }
 
 impl Reported {
-    pub(super) fn new(source: String, sink: String, sink_counts: bool) -> Self {
+    pub(super) fn new(
+        source: String,
+        sink: String,
+        sink_counts: bool,
+        compactions: Arc<Counters>,
+    ) -> Self {
         Self {
             source,
             sink,
             sink_counts,
             previous_ms: AtomicI64::new(i64::MIN),
-            compactions: Arc::default(),
+            compactions,
         }
     }
 }
@@ -75,6 +83,7 @@ impl Env {
                 compactions_lost: compactions.lost,
                 compactions_failed: compactions.failed,
                 compacted_bytes: compactions.bytes,
+                metrics: self.sink.metrics(),
             },
         );
     }

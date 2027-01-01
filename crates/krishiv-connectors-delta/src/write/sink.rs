@@ -27,7 +27,8 @@ use krishiv_common::error::{
     UnsupportedFeatureTableOperation,
 };
 use krishiv_exec::planner::{
-    TableCapabilities, TableIdentity, TableProvider, WriteMode, WriteOutcomeCell, WriteRequest,
+    IngestMarks, TableCapabilities, TableIdentity, TableProvider, WriteMode, WriteOutcomeCell,
+    WriteRequest,
 };
 use krishiv_exec::{
     ExtraMetrics, GlobalState, LocalState, QueryContext, ScanPushdown, Sink, SinkStatus,
@@ -398,6 +399,7 @@ impl TableProvider for NewDeltaTable {
             mode: Mode::Append,
             write_id: write_id(request)?,
             idempotency_key: request.idempotency_key(),
+            ingest_marks: IngestMarks::default(),
             reads_target: false,
             limits: RetryLimits::default(),
             files: file_limits(&request.options)?,
@@ -411,7 +413,9 @@ impl TableProvider for NewDeltaTable {
 /// dynamic overwrite.
 #[must_use]
 pub(crate) fn capabilities() -> TableCapabilities {
-    TableCapabilities::all_write_modes()
+    let mut c = TableCapabilities::all_write_modes();
+    c.ingest_marks = true;
+    c
 }
 
 fn write_id(request: &WriteRequest) -> Result<String, KrishivError> {
@@ -508,6 +512,7 @@ pub(super) fn sink_of(
         mode,
         write_id: write_id(request)?,
         idempotency_key: request.idempotency_key(),
+        ingest_marks: request.ingest_marks()?,
         reads_target: request
             .options
             .get(READS_TARGET_OPTION)
@@ -555,6 +560,7 @@ pub(super) fn row_level_sink(
         mode: Mode::RowLevel(Arc::new(plan)),
         write_id,
         idempotency_key,
+        ingest_marks: IngestMarks::default(),
         reads_target: true,
         limits,
         files,
@@ -578,6 +584,7 @@ pub(crate) fn stage_sink(
         mode: Mode::Stage(staged, order),
         write_id: super::files::file_uuid(),
         idempotency_key: None,
+        ingest_marks: IngestMarks::default(),
         reads_target: true,
         limits: table.retry_limits(),
         files,
@@ -648,6 +655,8 @@ pub struct DeltaWriteSink {
     write_id: String,
     /// `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
+    /// `krishiv.write.ingestMark`: only an append of an existing table has one.
+    ingest_marks: IngestMarks,
     reads_target: bool,
     limits: RetryLimits,
     files: FileLimits,

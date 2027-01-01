@@ -394,7 +394,16 @@ impl<'a> LoopCore<'a> {
                 continue;
             }
             match self.delete(gone).await {
-                Ok(Some(true)) => released = Some(gone.epoch),
+                Ok(Some(true)) => {
+                    released = Some(gone.epoch);
+                    // After the manifest: one that is there finds the files it names.
+                    let io = self.io;
+                    match self.race(io.manifest_released(gone.epoch), false).await {
+                        Ok(Some(())) => {}
+                        Ok(None) => stop = Some(Ok(None)),
+                        Err(e) => stop = Some(Err(e)),
+                    }
+                }
                 Ok(Some(false)) => back.release.push(gone),
                 Ok(None) => {
                     back.release.push(gone);
@@ -771,6 +780,7 @@ impl<'a> LoopCore<'a> {
                 }
                 self.stale_losses += 1;
             }
+            CoordinatorEvent::SinkFailed(error) => return Err(error),
             CoordinatorEvent::Stop => self.stopping = true,
             CoordinatorEvent::Cancel => return Ok(false),
         }

@@ -127,6 +127,7 @@ impl SinkTables for RestSinkTables {
             catalog: catalog.clone(),
             caller: self.caller.clone(),
             inputs: self.inputs.clone(),
+            alters: false,
             registrations: Mutex::default(),
         };
         let table = tables

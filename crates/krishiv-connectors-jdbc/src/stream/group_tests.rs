@@ -276,14 +276,18 @@ async fn a_claim_gives_the_epoch_and_touches_no_row_of_the_target() {
     };
     let limits = limits();
     let session = Box::new(Fake(Arc::clone(&store)));
-    let (_, epoch) = row.claim(session, &limits, true).await.unwrap();
+    let (_, epoch) = row.claim(session, &limits, Some(4)).await.unwrap();
     assert_eq!(epoch, Some(4));
     let log = store.lock().unwrap().log.join(" ");
     assert_eq!(log, "BEGIN INSERT SELECT UPDATE COMMIT");
 }
 
 /// Claims the row of a mark table that the sink checked as `oid`.
-async fn claim(store: Store, oid: u32, prove: bool) -> (Result<Option<i64>, Failure>, String) {
+async fn claim(
+    store: Store,
+    oid: u32,
+    prove: Option<i64>,
+) -> (Result<Option<i64>, Failure>, String) {
     let store = Arc::new(Mutex::new(store));
     let owner = owner();
     let row = MarkRow {
@@ -301,19 +305,23 @@ async fn claim(store: Store, oid: u32, prove: bool) -> (Result<Option<i64>, Fail
 
 #[tokio::test]
 async fn a_claim_that_needs_a_proof_makes_no_row() {
-    let (done, log) = claim(Store::default(), 9, true).await;
+    let (done, log) = claim(Store::default(), 9, Some(4)).await;
     let refused = matches!(done, Err(Failure::Refused(Refusal::Unproven)));
     assert!(refused, "{done:?}");
     assert_eq!(log, "BEGIN INSERT SELECT", "the new row is not committed");
 
-    let (done, _) = claim(Store::default(), 9, false).await;
+    let (done, _) = claim(Store::default(), 9, None).await;
     assert_eq!(done.unwrap(), None);
-    let there = Store {
-        mark: mark(None),
-        ..Store::default()
-    };
-    let (done, _) = claim(there, 9, true).await;
-    assert_eq!(done.unwrap(), None);
+    // A row that is there proves only what it holds: it may be a copy from before the commit.
+    for (stored, proven) in [(None, false), (Some("3"), false), (Some("4"), true)] {
+        let there = Store {
+            mark: mark(stored),
+            ..Store::default()
+        };
+        let (done, log) = claim(there, 9, Some(4)).await;
+        assert_eq!(done.is_ok(), proven, "{stored:?} {done:?}");
+        assert_eq!(log.contains("COMMIT"), proven, "{stored:?} {log}");
+    }
 }
 
 #[tokio::test]
@@ -326,7 +334,7 @@ async fn a_mark_table_made_again_is_not_the_one_that_was_checked() {
             ..Store::default()
         }
     };
-    let (claimed, log) = claim(made_again(), 9, false).await;
+    let (claimed, log) = claim(made_again(), 9, None).await;
     assert!(matches!(claimed, Err(Failure::Table(_))), "{claimed:?}");
     assert_eq!(log, "BEGIN INSERT SELECT");
     let (committed, log) = commit(made_again(), true).await;

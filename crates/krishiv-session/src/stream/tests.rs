@@ -551,6 +551,7 @@ fn a_query_keeps_one_progress_fewer_than_the_limit() {
                         compactions_lost: 0,
                         compactions_failed: 0,
                         compacted_bytes: 0,
+                        metrics: std::collections::BTreeMap::new(),
                     },
                 );
             }
@@ -589,6 +590,7 @@ fn the_newest_progress_reports_are_kept() {
                         compactions_lost: 0,
                         compactions_failed: 0,
                         compacted_bytes: 0,
+                        metrics: std::collections::BTreeMap::new(),
                     },
                 );
             }

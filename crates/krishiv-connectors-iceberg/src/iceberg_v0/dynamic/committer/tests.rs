@@ -118,6 +118,7 @@ impl Setup {
             on_lost: OnLost::Fail,
             max_age: Duration::from_secs(3600),
             observer: None,
+            fence: None,
         }
     }
 
@@ -178,6 +179,7 @@ impl Setup {
     fn recover(&self, keep: &[PreparedTxn], writers: &BTreeSet<WriterId>) -> LeftStaged {
         let cleanup = StagedCleanup {
             generation: 2,
+            writer: WRITER,
             committed_through: Some(EpochId(3)),
             floor: None,
             keep,

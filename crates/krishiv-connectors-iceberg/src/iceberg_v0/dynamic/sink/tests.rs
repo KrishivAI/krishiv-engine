@@ -98,6 +98,8 @@ fn start(setup: &Setup, spill: &Spill) -> Start {
         zone: Arc::new(FixedOffset(0)),
         spill: Some(spill.manager.scope().unwrap()),
         observer: None,
+        token: None,
+        scope: None,
     }
 }
 
@@ -134,7 +136,7 @@ fn the_rows_of_two_groups_are_two_snapshots() {
     });
     let sink = sink.unwrap();
     let closed = Arc::clone(&setup.closed) as Arc<dyn ClosedGroups>;
-    setup.run(sink.open(1, closed, false)).unwrap();
+    setup.run(sink.open_run(1, closed, false)).unwrap();
     let mut writer = sink.task_writer(&TASK).unwrap();
     // A task's writer is polled on the compute runtime, not on the one for I/O.
     let compute = tokio::runtime::Builder::new_current_thread()

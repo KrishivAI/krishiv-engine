@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What makes a run of the SlateDB backend repeat (feature `test-store`; krishiv-sim): the clock and the random seed
+//! What makes a run of the SlateDB backend repeat (feature `test-slatedb`; krishiv-sim): the clock and the random seed
 //! every SlateDB object of the backend gets.
 //!
 //! SlateDB's own clock starts at the machine's time. [`Simulation`]'s starts where the test says and moves with

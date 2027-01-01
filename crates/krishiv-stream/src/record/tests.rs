@@ -315,18 +315,20 @@ fn support_page_lists_the_pinned_settings() {
 fn support_page_restart_changes_name_their_tests() {
     let rows = support_rows("Changes to a query");
     for row in &rows {
-        assert_eq!(
-            row[2].starts_with("refused"),
-            !row[3].is_empty(),
-            "{}",
-            row[0]
-        );
+        // Only a change that nothing looks at has no test.
+        assert_eq!(row[2] != "not checked", !row[3].is_empty(), "{}", row[0]);
         if row[3].is_empty() {
             continue;
         }
         let (file, name) = row[3].trim_matches('`').split_once("::").unwrap();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/");
-        let source = std::fs::read_to_string(format!("{path}{file}")).unwrap();
+        // A path of this crate's `src`, or one that starts with another crate's directory.
+        let from = if file.starts_with("krishiv-") {
+            "/../"
+        } else {
+            "/src/"
+        };
+        let path = env!("CARGO_MANIFEST_DIR");
+        let source = std::fs::read_to_string(format!("{path}{from}{file}")).unwrap();
         assert!(source.contains(&format!("fn {name}()")), "{file}::{name}");
     }
 }

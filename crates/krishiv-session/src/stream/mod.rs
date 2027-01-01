@@ -6,6 +6,7 @@
 //! driver's future is not `Send`; its tasks run on the engine runtime's executor. A handle holds
 //! no session: a session that is dropped stops its queries, and dropping a handle stops nothing.
 
+mod dynamic_target;
 mod env;
 mod manager;
 mod registry;
@@ -17,7 +18,7 @@ mod table_target;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -410,6 +411,8 @@ pub struct SinkProgress {
     pub compactions_failed: u64,
     /// Bytes of the files that the committed compactions replaced.
     pub compacted_bytes: u64,
+    /// What the sink itself reports, by name; empty for most sinks.
+    pub metrics: BTreeMap<String, String>,
 }
 
 /// What a streaming query is doing.

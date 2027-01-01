@@ -53,6 +53,9 @@ pub enum CoordinatorEvent {
         /// Why.
         error: KrishivError,
     },
+    /// The sink's [`background`](crate::sink::StreamSink::background) work failed: the run fails with
+    /// its error.
+    SinkFailed(KrishivError),
     /// The query stops: the epochs in flight finish, the durable checkpoints no sink commit covers
     /// yet are committed, then the loop ends.
     Stop,
@@ -234,6 +237,40 @@ pub trait CoordinatorIo: Send + Sync {
 
     /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.
     fn epoch_facts(&self, _epoch: EpochId, _facts: &EpochFacts) {}
+
+    /// Every group of an earlier run is committed: the sink's work between groups may begin. Once per run.
+    fn recovered(&self) {}
+
+    /// The marker of the group that ends with `epoch` is durable; `oldest_manifest` is the oldest
+    /// one kept. What fails in the sink is not the run's failure. Dropped on `Cancel`.
+    ///
+    /// # Errors
+    /// The run fails with it.
+    fn group_closed(
+        &self,
+        _epoch: EpochId,
+        _oldest_manifest: EpochId,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The manifest of `epoch` is durable: what its tasks staged and it does not name can go.
+    /// Dropped on `Cancel`.
+    ///
+    /// # Errors
+    /// The run fails with it.
+    fn manifest_durable(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// The manifest of `epoch` left the retention and is deleted: what only it named can go.
+    /// Dropped on `Cancel`.
+    ///
+    /// # Errors
+    /// The run fails with it.
+    fn manifest_released(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// An epoch dropped late rows: that epoch's counts, and the totals per operator so far.
     fn late_rows(&self, _alert: &LateRowsAlert, _totals: &BTreeMap<StatefulOpId, u64>) {}

@@ -152,6 +152,7 @@ impl DeltaMvTable {
                 table: name.clone(),
                 write_id: file_uuid(),
                 idempotency_key: Some(key.clone()),
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
                 operation: CommitOperation::Custom("RESTORE"),
                 operation_parameters: vec![
                     ("version".to_owned(), Some(target.to_string())),
@@ -212,8 +213,9 @@ impl DeltaMvTable {
     }
 
     /// The version of this start's earlier restore `key` to `target`, from the commit files above
-    /// `target` up to `head`. What no checkpoint shows any more is there: first the newest writer
-    /// and fence of the sink are checked, as [`Self::holds_mark`] does with the snapshot's.
+    /// `target` up to `head`. What no checkpoint shows any more is there: first the sink's
+    /// newest writer and the fence of each of its commits are checked. The newest fence is not
+    /// enough: with the record of a newer run expired, an older run may have written after it.
     ///
     /// # Errors
     /// A newer run's commit; a commit file that is gone, so that neither is proven absent.
@@ -227,11 +229,15 @@ impl DeltaMvTable {
         // nothing below it matters.
         let mut newest: Vec<(String, Option<i64>)> = Vec::new();
         let (mut done, mut missing) = (None, None);
+        let name = self.label();
         for version in (target.saturating_add(1)..=head).rev() {
             let Some(commit) = self.read(version).await? else {
                 missing = Some(version);
                 break;
             };
+            if let Some(fence) = &key.fence {
+                fence.check_txns(&commit.txns, &name)?;
+            }
             for txn in commit.txns {
                 if newest.iter().all(|(id, _)| *id != txn.0) {
                     newest.push(txn);
@@ -242,12 +248,8 @@ impl DeltaMvTable {
                 break;
             }
         }
-        let name = self.label();
         if let Some(writer) = &key.writer {
             writer.check_txns(&newest, &name)?;
-        }
-        if let Some(fence) = &key.fence {
-            fence.check_txns(&newest, &name)?;
         }
         match missing {
             Some(missing) => Err(self.cleaned_up(target, missing)),

@@ -209,6 +209,20 @@ pub(crate) fn job_uuid() -> String {
 }
 
 impl Session {
+    /// A spill scope for a command's own sorts (the query's directory, removed with it).
+    ///
+    /// # Errors
+    /// The spill directory cannot be set up; the error names the setting.
+    #[cfg(any(feature = "delta", feature = "streaming"))]
+    pub(crate) fn command_spill(&self, env: &QueryEnv) -> Result<SpillScope, KrishivError> {
+        QuerySpill {
+            state: Arc::clone(&self.state),
+            failure: Arc::clone(&env.spill_failure),
+        }
+        .scope()
+        .map_err(|e| Self::name_spill_failure(e, &env.spill_failure))
+    }
+
     /// `error`, when it is a memory error of a query whose spill directory could not be set up,
     /// as that failure (the memory error stays its cause): the query may have needed to spill
     /// (PY-078). A refused reservation and an arbitration abort are both such errors: which

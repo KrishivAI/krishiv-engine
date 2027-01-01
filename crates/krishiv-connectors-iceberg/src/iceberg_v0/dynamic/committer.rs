@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use iceberg::io::FileIO;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::mv_table::SinkCommitObserver;
+use krishiv_exec::mv_table::{SinkCommitObserver, SinkFence};
 use krishiv_stream::sink::{
     LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
 };
@@ -51,6 +51,7 @@ struct Shared {
     query_id: String,
     sink_id: String,
     observer: Option<Arc<dyn SinkCommitObserver>>,
+    fence: Option<SinkFence>,
 }
 
 /// The parts of an opened table that a commit uses.
@@ -112,8 +113,7 @@ impl OwnTable {
             intents: &shared.intents,
             query_id: &shared.query_id,
             sink_id: &shared.sink_id,
-            // No start gives this sink a writer token yet.
-            fence: None,
+            fence: shared.fence.as_ref(),
             told: shared.observer.as_deref().map(|observer| Told {
                 observer,
                 table: quoted(&self.target),
@@ -225,6 +225,9 @@ pub(crate) struct Parts {
     pub(crate) max_age: Duration,
     /// Told about each commit to a table's main branch.
     pub(crate) observer: Option<Arc<dyn SinkCommitObserver>>,
+    /// What every commit checks and records, so that an older run cannot write any more. `None`
+    /// checks nothing.
+    pub(crate) fence: Option<SinkFence>,
 }
 
 /// The committing half of one sink id in one generation.
@@ -254,6 +257,7 @@ impl Committer {
                 query_id: parts.query_id,
                 sink_id: parts.sink_id,
                 observer: parts.observer,
+                fence: parts.fence,
             }),
             tables: SinkTables::shared(parts.records.clone(), parts.clock, parts.max_age),
             records: parts.records,

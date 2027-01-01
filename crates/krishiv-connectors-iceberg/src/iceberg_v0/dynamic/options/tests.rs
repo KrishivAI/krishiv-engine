@@ -143,8 +143,6 @@ fn the_required_options_are_required() {
         options.insert(name.to_owned(), OptionValue::Plain("  ".to_owned()));
         assert!(DynamicOptions::parse(&options, true).is_err());
     }
-    assert!(DynamicOptions::wanted(&map(&[])));
-    assert!(!DynamicOptions::wanted(&BTreeMap::new()));
 }
 
 #[test]

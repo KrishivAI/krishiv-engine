@@ -85,8 +85,6 @@ pub struct Mark {
     pub writer: Option<String>,
     /// Its fencing token.
     pub token: Option<i64>,
-    /// Whether the transaction that reads the row wrote it, because the sink had none.
-    pub made: bool,
 }
 
 /// Whether the run that a mark names may be followed by the committing run.
@@ -113,10 +111,9 @@ pub enum OnLostMark {
 pub enum StagedFor {
     /// The mark that the commit reads.
     Here,
-    /// Another one, which alone says whether the rows are stored.
+    /// Another one, which alone says whether the rows are stored; or nothing, in an older format.
+    /// This query's row does not make up for that: it may be a copy from before the rows were stored.
     Elsewhere,
-    /// Nothing: an older format does not hold it.
-    Unsaid,
 }
 
 /// The group that a commit is for.
@@ -219,13 +216,6 @@ pub fn epoch_of(mark: &Mark, ours: &Owner) -> Option<i64> {
         .filter(|_| mark.query_id == ours.query_id && mark.target_oid == ours.target_oid)
 }
 
-/// Whether the sink had this row before, for this query and this table. A run makes the row before its
-/// first epoch, so without it the rows that wait were staged for another mark.
-#[must_use]
-pub fn known(mark: &Mark, ours: &Owner) -> bool {
-    !mark.made && mark.query_id == ours.query_id && mark.target_oid == ours.target_oid
-}
-
 /// What the commit of `group` does with the locked row `mark`.
 ///
 /// # Errors
@@ -248,12 +238,6 @@ pub fn decide(
         // This mark cannot say that the rows are stored, whatever it holds below the group.
         (StagedFor::Elsewhere, OnLostMark::Skip) => return Ok(Step::MarkOnly),
         (StagedFor::Elsewhere, OnLostMark::Fail) => return Err(Refusal::Unproven),
-        // With an epoch known to be committed, the mark is a lost one below.
-        (StagedFor::Unsaid, OnLostMark::Fail | OnLostMark::Skip)
-            if group.committed_through.is_none() && !known(mark, ours) =>
-        {
-            return Err(Refusal::Unproven);
-        }
         _ => {}
     }
     let Some(expected) = group
