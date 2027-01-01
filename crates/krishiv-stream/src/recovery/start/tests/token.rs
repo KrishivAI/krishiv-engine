@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Starts with a writer token, and starts that name their checkpoint.
 
+use std::collections::VecDeque;
+
+use futures::stream::BoxStream;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    PutMultipartOptions, PutOptions, PutResult,
+};
+
 use super::*;
 use crate::log_entry::OperatorBody;
 use crate::recovery::{NamedOutcome, StateFormatUpgrade};
@@ -303,6 +311,135 @@ async fn a_claim_is_checked_without_a_write() {
         check(allowed).await.unwrap();
     }
     assert_eq!(head_of(&log).await, before);
+}
+
+/// The store of a query that writes its next checkpoint each time someone reads an entry of its log.
+#[derive(Debug)]
+struct BusyQuery {
+    inner: Arc<InMemory>,
+    next: Mutex<VecDeque<(Path, Vec<u8>)>>,
+}
+
+impl std::fmt::Display for BusyQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BusyQuery")
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for BusyQuery {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &Path,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
+        let next = self.next.lock().unwrap().pop_front();
+        if let Some((path, bytes)) = next {
+            self.inner.put(&path, PutPayload::from(bytes)).await?;
+        }
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<Path>>,
+    ) -> BoxStream<'static, object_store::Result<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &Path,
+        to: &Path,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
+/// A listing from the hint does not hold the running query's `start` entry, and the head moves before the whole log is
+/// listed.
+#[tokio::test]
+async fn a_claim_is_checked_while_the_running_query_keeps_writing() {
+    let (store, log) = ran(&[1]).await;
+    let ok = Fake::default();
+    start(&log, &requested(5, "a"), &ok).await.unwrap();
+    checkpoint_after(&log, 2).await;
+    let (slot, mut head) = head_of(&log).await;
+    log.create_hint(slot).await.unwrap();
+    let generation = head.generation.unwrap();
+    let mut next = VecDeque::new();
+    for more in 1..=100 {
+        let epoch = 2 + more;
+        head = EntryHeader::checkpoint(&head, head.token, generation, EpochId(epoch));
+        let body = EntryBody::Checkpoint(Box::new(manifest(epoch, generation)));
+        let path = Path::from(format!("q/{}", entry_path(slot + more)));
+        next.push_back((path, encode_entry(&head, &body, W).unwrap()));
+    }
+    let busy = Arc::new(BusyQuery {
+        inner: store,
+        next: Mutex::new(next),
+    });
+    let log = CheckpointLog::new(
+        CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
+        W,
+    );
+    requested(5, "a").claim.check_start(&log).await.unwrap();
+    refused_as(requested(5, "b").claim.check_start(&log).await, IN_USE);
+    assert!(
+        !busy.next.lock().unwrap().is_empty(),
+        "the checks ended while the query still wrote"
+    );
+}
+
+#[test]
+fn a_claim_is_behind_a_higher_token_and_another_request_with_its_own() {
+    let claim = |token, id: Option<&str>| WriterClaim {
+        token,
+        update_id: id.map(str::to_owned),
+        ..WriterClaim::default()
+    };
+    let active = claim(Some(5), Some("a"));
+    for behind in [
+        claim(None, None),
+        claim(Some(4), Some("a")),
+        claim(Some(5), Some("b")),
+    ] {
+        assert!(behind.is_behind(&active), "{behind:?}");
+    }
+    for level in [
+        claim(Some(5), Some("a")),
+        claim(Some(5), None),
+        claim(Some(6), Some("b")),
+    ] {
+        assert!(!level.is_behind(&active), "{level:?}");
+    }
+    assert!(!claim(None, None).is_behind(&claim(None, None)));
 }
 
 #[tokio::test]
