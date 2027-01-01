@@ -17,8 +17,6 @@ deletes and an overwrite, iceberg-iceberg and iceberg-Parquet joins, aggregates.
 
 Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
 
-- Time travel (`VERSION AS OF`, `TIMESTAMP AS OF`) on an Iceberg table is refused in 0.3 (`docs/connectors/iceberg.md`);
-  `test_time_travel_is_refused_not_ignored` pins the refusal, a strict `xfail` the intended result.
 - Krishiv's data files embed an Arrow schema whose string columns are `string_view`. pyarrow cannot filter one by a
   string literal, nor merge it with a `string` column of a file PyIceberg wrote, so a PyIceberg row filter on a string
   column and a scan over files of both writers fail (`test_string_filter_reads_krishiv_written_rows`,
@@ -53,11 +51,10 @@ summary (`.github/workflows/iceberg-interop.yml`). The container the suite start
 PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `catalog.db` (IF-2a PR 1).
 
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
-  later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
-  `VERSION AS OF` on declared tables).
+  later PyIceberg commit, and time-travels to the first snapshot with `VERSION AS OF`.
 - `test_b_*`: PyIceberg creates the table, Krishiv appends, PyIceberg reads. A strict `xfail`: the `sql` catalog type
-  has no `write` option on main (`KRISHIV_INVALID_CONFIG_VALUE`), only `iceberg-rest` does. It fails, and the marker
-  is removed, when writes through the `sql` catalog land (IF-2a step 3).
+  refuses table writes on purpose (`UNSUPPORTED_FEATURE.TABLE_OPERATION`; its `option.write` covers views only). Only that
+  refusal counts as the expected failure. The marker goes when writes through the `sql` catalog land (IF-2a step 3).
 
 PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
 

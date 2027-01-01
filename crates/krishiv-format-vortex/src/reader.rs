@@ -9,7 +9,6 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,15 +25,16 @@ use arrow_select::filter::filter_record_batch;
 use bytes::Bytes;
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
+use krishiv_arrow_bridge::{schema_60_to_59, struct_59_to_60};
 use krishiv_io::{
     AsyncDecoder, ColumnPath, Decoder, FormatError, FormatResult, PushReadAt, ROW_INDEX_COLUMN,
     RowSelection, ScanRequest, ScanUnit, ScanUnitMetrics, Step, UnitPlan, project_batch,
 };
 use vortex_array::dtype::{FieldName, Nullability};
+use vortex_array::expr::{get_item, pack, root};
 use vortex_array::{ArrayRef, VortexSessionExecute};
-use vortex_arrow::ExecuteArrowExt;
+use vortex_arrow::ArrowSessionExt;
 use vortex_error::VortexResult;
-use vortex_expr::{get_item, pack, root};
 use vortex_file::{Footer, OpenOptionsSessionExt, VortexFile};
 use vortex_session::VortexSession;
 
@@ -342,12 +342,15 @@ impl Scan {
     fn export(&self, slice: ArrayRef) -> FormatResult<RecordBatch> {
         let rows = slice.len();
         let mut ctx = self.session.create_execution_ctx();
-        let arrow = slice
-            .execute_arrow(Some(&self.target), &mut ctx)
+        let target =
+            schema_60_to_59(&Schema::new(vec![self.target.clone()])).map_err(|e| corrupt(&e))?;
+        let exported = self
+            .session
+            .arrow()
+            .execute_arrow(slice, Some(target.field(0)), &mut ctx)
             .map_err(|e| corrupt(&e))?;
+        let arrow = struct_59_to_60(&exported).map_err(|e| corrupt(&e))?;
         let columns = arrow
-            .as_struct_opt()
-            .ok_or_else(|| FormatError::Corrupt("Vortex exported no struct".to_owned()))?
             .columns()
             .iter()
             .zip(self.schema.fields())
@@ -446,7 +449,7 @@ fn unit_stream(
         .with_projection(projection)
         .with_row_range(rows.clone())
         .with_natural_splits(Arc::from([rows.start, rows.end]))
-        .with_some_max_splits_in_flight(Some(NonZeroUsize::MIN))
+        .with_concurrency(1)
         .into_stream()?
         .boxed())
 }
