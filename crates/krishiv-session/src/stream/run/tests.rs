@@ -18,6 +18,7 @@ use krishiv_stream::lower::{SourceBinding, lower};
 use krishiv_stream::sinks::foreach::ForeachBatchSink;
 use krishiv_stream::sinks::memory::OutputMode;
 use krishiv_stream::sources::memory::MemorySource;
+use krishiv_stream::trigger::StreamTrigger;
 use krishiv_types::DataType;
 use krishiv_types::stream::SourceId;
 
