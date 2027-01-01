@@ -108,10 +108,9 @@ impl PlanFeatures {
     }
 }
 
-/// The epoch and features of an encoded plan, read from its header without
-/// decoding the plan (the header is checked against the plan on decode, so
-/// it can be trusted). A plan written before the header existed is decoded
-/// under the default [`Limits`] to find its features.
+/// The epoch and features of an encoded plan, read from its header without decoding the plan (the
+/// header is checked against the plan on decode, so it can be trusted). A plan written before the
+/// header existed is decoded under the default [`Limits`] to find its features.
 ///
 /// # Errors
 /// [`CodecError::Corrupt`] for a malformed header,
@@ -746,6 +745,7 @@ impl Decoder {
             Kind::HashJoin(j) => PhysNode::HashJoin(self.hash_join(j)?),
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
+            Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
@@ -757,6 +757,7 @@ impl Decoder {
             }
             Kind::StreamSource(s) => stream_source(s)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
+            Kind::StreamLookupJoin(j) => self.stream_lookup_join(j)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
             Kind::NestedLoopJoin(j) => PhysNode::NestedLoopJoin(NestedLoopPlan {
                 probe: self.boxed(j.probe)?,
@@ -1160,6 +1161,7 @@ impl Decoder {
                 thread_safe: u.thread_safe,
                 arg_names: u.arg_names.iter().map(|n| n.name.clone()).collect(),
             },
+            pb::function::Id::WasmUdf(u) => crate::decode_udf::wasm(u)?,
         };
         let names = id.arg_names().len();
         if names != 0 && names != f.args.len() {

@@ -74,6 +74,11 @@ pub enum IvmOp {
     /// Keeps both sides of an inner or cross join with no equality key and joins each Δ with the other side; `of` is
     /// the join and the inputs are its left Δ, then its right Δ.
     DeltaThetaJoin,
+    /// Keeps, per row of an outer, semi, anti or existence join's preserved side, how many rows of the other side
+    /// match it, and emits a row's output when that count leaves or reaches zero; `of` is the join and the inputs
+    /// are its two [`Arrange`](Self::Arrange)d sides, left then right. A join with no equality arranges both sides
+    /// by no key.
+    DeltaMatchJoin,
     /// Keeps the rows of each round of a recursive CTE and applies the recursive term to each
     /// round's changes; `of` is the `UnionLoop`, the inputs are the anchor's Δ, then the term's.
     DeltaLoop,
@@ -103,6 +108,7 @@ impl IvmOp {
             Self::TopN { .. } => "TopN",
             Self::DeltaAsOf => "DeltaAsOf",
             Self::DeltaThetaJoin => "DeltaThetaJoin",
+            Self::DeltaMatchJoin => "DeltaMatchJoin",
             Self::DeltaLoop => "DeltaLoop",
             Self::LoopDelta => "LoopDelta",
             Self::ServeIndex { .. } => "ServeIndex",
@@ -121,10 +127,26 @@ impl IvmOp {
                 | Self::TopN { .. }
                 | Self::DeltaAsOf
                 | Self::DeltaThetaJoin
+                | Self::DeltaMatchJoin
                 | Self::DeltaLoop
                 | Self::ServeIndex { .. }
         )
     }
+}
+
+/// Whether a join of `kind` is maintained by [`IvmOp::DeltaMatchJoin`]: its output depends on whether a row has a
+/// match. A [`JoinKind::Single`] is not one: it raises on a second match, which a match count does not do.
+#[must_use]
+pub fn counts_matches(kind: JoinKind) -> bool {
+    matches!(
+        kind,
+        JoinKind::LeftOuter
+            | JoinKind::RightOuter
+            | JoinKind::FullOuter
+            | JoinKind::LeftSemi
+            | JoinKind::LeftAnti
+            | JoinKind::Existence(_)
+    )
 }
 
 /// One node of ΔQ.
@@ -164,6 +186,7 @@ impl IvmPlan {
     /// inner or cross join, with fewer than two inputs or an input that is not an `Arrange`, an aggregate operator
     /// over a non-aggregate, a `TopN` over anything but a global sort, a `DeltaAsOf` of anything but an as-of join of
     /// two inputs, a `DeltaThetaJoin` of anything but an inner or cross join of two inputs, a
+    /// `DeltaMatchJoin` of anything but an outer, semi, anti or existence join of two `Arrange` inputs, a
     /// `DeltaLoop` of anything but a recursive CTE of two inputs, a `LoopDelta` of anything but
     /// its reference or with inputs, a unary operator with other than one input, or a
     /// `ServeIndex` below another node (it is only ever the root).
@@ -259,6 +282,21 @@ impl IvmPlan {
                     return Err(shape(
                         "DeltaThetaJoin maintains an inner or cross join of two inputs",
                     ));
+                }
+            }
+            IvmOp::DeltaMatchJoin => {
+                let counted =
+                    matches!(&of.node, PlanNode::Join { kind, .. } if counts_matches(*kind));
+                if !counted || inputs.len() != 2 {
+                    return Err(shape(
+                        "DeltaMatchJoin maintains an outer, semi, anti or existence join of two inputs",
+                    ));
+                }
+                if inputs
+                    .iter()
+                    .any(|i| !matches!(i.op, IvmOp::Arrange { .. }))
+                {
+                    return Err(shape("every DeltaMatchJoin input is an Arrange"));
                 }
             }
             IvmOp::DeltaLoop => {
@@ -421,6 +459,7 @@ impl Display for IvmPlan {
                 | IvmOp::DeltaJoin
                 | IvmOp::DeltaAsOf
                 | IvmOp::DeltaThetaJoin
+                | IvmOp::DeltaMatchJoin
                 | IvmOp::DeltaLoop
                 | IvmOp::LoopDelta
                 | IvmOp::IncAggregate

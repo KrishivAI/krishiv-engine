@@ -79,6 +79,7 @@ use crate::{
     ResolvedExpr, ResolvedFunction, SortDirection, SqlArgs, Star, SubqueryKind, YearMonthField,
 };
 
+mod function;
 mod plan_ids;
 mod source;
 mod tags;
@@ -398,43 +399,6 @@ impl<'k, 'a> Encoder<'k, 'a> {
 
     fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());
-    }
-
-    /// A function's identity in a key: its canonical name, never a registry
-    /// id (see `FunctionId`), and for a UDF its version, so a re-registered
-    /// UDF never shares a key with the version it replaced. Kept out of line
-    /// so the recursive expression encoder's frame stays small.
-    #[inline(never)]
-    fn function_id(&mut self, id: &crate::FunctionId) {
-        self.str(id.name());
-        match id {
-            crate::FunctionId::Udf { version, .. } => self.u32(*version),
-            crate::FunctionId::PythonUdf {
-                version,
-                eval_type,
-                thread_safe,
-                arg_names,
-                ..
-            } => {
-                // A tag no Rust UDF key has, so the two never share a key.
-                self.u32(u32::MAX);
-                self.u32(*version);
-                self.u32(eval_type.code().unsigned_abs());
-                self.u32(u32::from(*thread_safe));
-                // Only a call by name writes names: a positional call keeps
-                // the key it had. The tag is no argument count, which is what
-                // follows a positional call.
-                if !arg_names.is_empty() {
-                    self.u32(u32::MAX);
-                    self.len(arg_names.len());
-                    for name in arg_names {
-                        self.bool(name.is_some());
-                        self.str(name.as_deref().unwrap_or_default());
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 
     /// A relation node's Python UDF and its declared result columns.

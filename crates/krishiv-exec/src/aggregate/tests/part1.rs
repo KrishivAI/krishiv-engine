@@ -972,6 +972,80 @@ async fn a_spill_write_holds_the_spilling_guard() {
     }
 }
 
+/// The headroom a table lends to its run's writer never passes through the
+/// pool (issue #1150): another consumer that takes every free byte as the
+/// writer starts gets only what was free before the spill, and the write
+/// succeeds without the pool's spill-scratch floor. The lent bytes are back
+/// in the pool afterwards, not left as the driver's credit.
+#[tokio::test]
+async fn another_consumer_cannot_take_the_lent_headroom() {
+    const LIMIT: usize = 4 << 20;
+    let (s, b) = grouped_input(1_000, 1_000);
+    for rows_layout in [false, true] {
+        let (_m, scope) = spill_dir();
+        let root = TreePool::new(&MemoryConfig {
+            limit: Some(LIMIT),
+            quantum: 16 << 10,
+            spill_scratch_reserve: 0,
+            ..MemoryConfig::default()
+        });
+        let q = QueryContext::new(
+            QueryId(10),
+            WorkloadClass::Batch,
+            ExecConfig {
+                agg_row_layout: rows_layout,
+                ..ExecConfig::default()
+            },
+            root.child("q", Some(LIMIT)),
+        );
+        let executor: Arc<dyn Executor> = TokioExecutor::deterministic(1).unwrap();
+        let ctx = TaskContext::new(
+            Arc::clone(&q),
+            executor,
+            SpillOwner::new(),
+            OperatorId(0),
+            "agg",
+        );
+        let hog = krishiv_memory::ConsumerHandle::register(Arc::clone(q.pool()), "hog", None);
+        let hog = Arc::new(std::sync::Mutex::new(hog.reservation()));
+        scope.set_test_writer_hook(Arc::new({
+            let (hog, root) = (Arc::clone(&hog), Arc::clone(&root));
+            move || {
+                // Writers may start on several threads: the lock is held
+                // over the look and the growth, and a writer that reserves
+                // scratch in between makes this look again.
+                let mut hog = hog.lock().unwrap();
+                while hog.try_grow(LIMIT - root.reserved()).is_err() {}
+            }
+        }));
+        let mut sp = spec(&s, vec![0], grouped_aggs(&s));
+        sp.spill = Some(scope);
+        let agg = HashAggregate::new(sp).unwrap();
+        let g = Sink::global_state(&*agg, &ctx).unwrap();
+        let mut l = Sink::local_state(&*agg, &ctx, &g).unwrap();
+        let batch = Batch::new(RecordBatch::try_new(Arc::clone(&s), b[0].clone()).unwrap());
+        agg.sink(batch, &mut l, &g).unwrap();
+        // Credit the driver still holds is free to nobody else.
+        let free = LIMIT - root.reserved();
+        let credit = ctx.consumer().consumer().credit();
+        let freed = agg.spill(&mut l, 1, &ctx).await.unwrap();
+        assert!(freed > 0);
+        let taken = hog.lock().unwrap().size();
+        assert!(
+            taken > 0 && taken <= free,
+            "rows layout {rows_layout}: {taken} of {free}"
+        );
+        assert!(ctx.consumer().consumer().credit() <= credit);
+        {
+            let mut hog = hog.lock().unwrap();
+            let taken = hog.size();
+            hog.shrink(taken);
+        }
+        drop((l, g, agg, hog, ctx));
+        assert_eq!(root.reserved(), 0, "rows layout {rows_layout}");
+    }
+}
+
 /// A LIMIT upstream of a partial aggregate stops the scan, but the partial
 /// table is still flushed; a partial phase of a DISTINCT/UNION spec rejects
 /// weights; a bad grouping column is an error, not a panic.

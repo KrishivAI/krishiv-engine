@@ -77,6 +77,7 @@ variants!(
     TableWrite,
     StreamDeltaScan,
     StreamDeltaJoin,
+    StreamMatchJoin,
     StreamSymmetricJoin,
     StreamDedup,
     StreamLimit,
@@ -85,6 +86,7 @@ variants!(
     StreamIncAggregate,
     StreamDistinct,
     StreamRecomputeGroups,
+    StreamLookupJoin,
     StreamSource,
     UnmatchedBuild,
 );
@@ -132,6 +134,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::TableWrite { .. } => Variant::TableWrite,
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
+        PhysNode::StreamMatchJoin(_) => Variant::StreamMatchJoin,
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamDedup(_) => Variant::StreamDedup,
         PhysNode::StreamLimit(_) => Variant::StreamLimit,
@@ -140,6 +143,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
         PhysNode::StreamDistinct(_) => Variant::StreamDistinct,
         PhysNode::StreamRecomputeGroups(_) => Variant::StreamRecomputeGroups,
+        PhysNode::StreamLookupJoin(_) => Variant::StreamLookupJoin,
         PhysNode::StreamSource(_) => Variant::StreamSource,
     }
 }
@@ -817,7 +821,11 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
             | "ivm_recompute_groups"
+            | "ivm_match_join"
             | "ivm_distinct"
+            | "lookup_join_ordered_cached"
+            | "lookup_join_left_unordered"
+            | "lookup_join_uncached"
             | "stream_source_format"
             | "stream_source_table"
             | "aggregate_collects"
@@ -893,7 +901,8 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "write_files_bucketed"
             | "write_files_with_plan"
             | "keyed_merge"
-            | "keyed_merge_commit_time" => POST_MIGRATION_READER_VERSION,
+            | "keyed_merge_commit_time"
+            | "wasm_udf" => POST_MIGRATION_READER_VERSION,
             n if n.starts_with("generate_") || n.starts_with("union_loop") => 6,
             _ => MIN_READER_VERSION,
         };

@@ -557,7 +557,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ),
     ("SELECT q.* FROM t", ErrorClass::CannotResolveStarExpand),
     ("SELECT zz.* FROM t", ErrorClass::CannotResolveStarExpand),
-    ("SELECT a.* FROM t", ErrorClass::CannotResolveStarExpand),
+    ("SELECT a.* FROM t", ErrorClass::LegacyErrorTemp1050),
     (
         "SELECT * FROM t WHERE * > 1",
         ErrorClass::InvalidUsageOfStarOrRegex,
@@ -924,7 +924,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
     ("SELECT st.zz FROM t", ErrorClass::FieldNotFound),
     (
         "SELECT arr.p FROM t",
-        ErrorClass::InvalidExtractBaseFieldType,
+        ErrorClass::DatatypeMismatchUnexpectedInputType,
     ),
     (
         "SELECT arr['x'] FROM t",

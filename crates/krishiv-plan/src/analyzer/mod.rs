@@ -984,6 +984,7 @@ pub struct AnalysisTimings {
 /// Equality ignores [`Self::timings`], [`Self::output_declared`], [`Self::output_comments`] and
 /// [`Self::output_metadata`] (which follow from the plan, the catalog and `spark.sql.legacy.charVarcharAsString`, all in the fingerprint).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AnalyzedPlan {
     /// The resolved plan.
     pub plan: Plan,
@@ -1025,6 +1026,19 @@ pub struct AnalyzedPlan {
     /// The view side table: the views inlined before binding, located in [`Self::plan`] (filled by the
     /// session that inlines them; see [`views::ViewExpansion`]).
     pub views: Vec<views::ViewExpansion>,
+    /// The base tables read through views, one entry per table and path of views (filled by the session, as
+    /// [`Self::views`] is; see [`views::ViewRead`]). It names tables the caller may not be allowed to see:
+    /// nothing prints it. A table read directly is in [`Self::securables`] only.
+    pub view_reads: Vec<views::ViewRead>,
+}
+
+impl AnalyzedPlan {
+    /// This analysis with `plan` in its plan's place (a cached subplan substituted, input files bound): what
+    /// the query read, [`Self::view_reads`] included, stays what the analysis found.
+    #[must_use]
+    pub fn with_plan(self, plan: Plan) -> Self {
+        Self { plan, ..self }
+    }
 }
 
 impl PartialEq for AnalyzedPlan {
@@ -1041,6 +1055,7 @@ impl PartialEq for AnalyzedPlan {
             && self.warnings == other.warnings
             && self.single_partition == other.single_partition
             && self.views == other.views
+            && self.view_reads == other.view_reads
     }
 }
 
@@ -1343,10 +1358,16 @@ async fn analyze_in_release(
     Box::pin(analyze_with(plan, ctx, slot))
         .await
         .map_err(|mut e| {
+            if ctx.profile < SparkProfile::V4_0 {
+                e.error = e.error.with_numeric_param_index();
+            }
             if ctx.profile < SparkProfile::V4_3 {
                 e.error = e
                     .error
                     .in_release(krishiv_common::error::SparkRelease::V4_2);
+            }
+            if ctx.profile < SparkProfile::V4_2 {
+                e.error = e.error.without_search_path();
             }
             e
         })
@@ -1510,5 +1531,6 @@ async fn analyze_with(
         warnings,
         single_partition,
         views: Vec::new(),
+        view_reads: Vec::new(),
     })
 }

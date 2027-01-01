@@ -110,6 +110,7 @@ pub mod profile;
 pub mod python_eval;
 pub mod python_relation;
 pub mod python_udtf;
+pub mod result_ipc;
 // Row layout (P2-T157): the join's key index (P2-T158) and the aggregate's
 // row tables (P2-T159); the key-page prototypes inside stay behind the
 // `row-table-prototype` feature.
@@ -163,11 +164,12 @@ pub use operators::{
     BoundScan, BoundScanId, BoundsRefusal, DEFAULT_MAX_MERGE_FAN_IN, DecidedScan, ExecutionReads,
     Expand, FetchSlot, FileScan, FileScanMetrics, FileScanSource, FileSelections, FileWrite,
     FileWriteSink, Filter, FilterPushdown, FnPredicate, Generate, KeyedMerge, KeyedMergePlan,
-    LateFetch, Limit, METADATA_COLUMN, MemoryScan, MergeRule, NullOf, OfferedConjunct, PathRoots,
-    Predicate, Project, ProjectItem, PushedFilter, ROW_FILE_COLUMN, ROW_POSITION_COLUMN,
-    ReplicateRows, RowKind, RowStageSettings, RuntimeFilters, Sample, ScalarExpr, ScanDecision,
-    ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics, SortedBounds, SortedBoundsTarget,
-    SourceConjunct, SourceFilter, SourceRows, SpilledScan, TakeRows, TopN, UnionAlign,
+    LateFetch, Limit, METADATA_COLUMN, MemoryScan, MergeRule, NullOf, OfferedConjunct,
+    PartitionedRead, PartitionedScan, PathRoots, Predicate, Project, ProjectItem, PushedFilter,
+    ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ReplicateRows, RowKind, RowStageSettings, RuntimeFilters,
+    Sample, ScalarExpr, ScanDecision, ScanPushdown, ScanPushdowns, Sort, SortKey, SortMetrics,
+    SortedBounds, SortedBoundsTarget, SourceConjunct, SourceFilter, SourceRows, SpilledScan,
+    TakeRows, TopN, UnionAlign,
 };
 pub use pipeline::{ExecNode, PipelineBuilder};
 pub use runner::{QueryRunner, Scheduler};

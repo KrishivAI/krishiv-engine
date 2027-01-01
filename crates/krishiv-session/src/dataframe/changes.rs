@@ -23,10 +23,9 @@ impl DataFrameReader {
     /// `readChangeFeed` option.
     ///
     /// ```
-    /// use krishiv_common::error::ErrorClass;
     /// # let s = krishiv_session::Session::new()?;
     /// let e = s.read().option("startingVersion", "1").changes("t").unwrap_err();
-    /// assert_eq!(e.error_class(), "UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE");
+    /// assert_eq!(e.error_class().name(), "UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE");
     /// # Ok::<(), krishiv_common::error::KrishivError>(())
     /// ```
     ///

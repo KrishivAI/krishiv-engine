@@ -292,9 +292,15 @@ fn aliases() {
         matches!(&e.node, ExprNode::Alias { expr, .. } if matches!(expr.node, ExprNode::WithMetadata { .. })),
         "{e:?}"
     );
-    let e = err(&alias(&["x", "y"], None));
-    assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
-    assert!(e.message().contains("several names"), "{}", e.message());
+    assert_eq!(text(&alias(&["x", "y"], None)), "a AS (x, y)");
+    for metadata in ["{\"k\":1}", ""] {
+        let e = err(&alias(&["x", "y"], Some(metadata)));
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::ConnectInvalidPlanAliasWithMultipleIdentifiersAndMetadata,
+            "Spark takes no metadata with several names"
+        );
+    }
     let e = err(&alias(&[], None));
     assert_eq!(
         e.error_class(),

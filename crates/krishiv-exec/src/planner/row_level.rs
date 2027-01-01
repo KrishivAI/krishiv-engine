@@ -380,6 +380,13 @@ pub trait RewriteTransform: Send + Sync + fmt::Debug {
     /// # Errors
     /// A value the transform cannot take.
     fn apply(&self, columns: &[arrow_array::ArrayRef]) -> Result<arrow_array::ArrayRef>;
+
+    /// The bytes [`apply`](Self::apply) allocates for the rows of `columns`, its result
+    /// included: the read reserves them before the call.
+    fn memory_bytes(&self, columns: &[arrow_array::ArrayRef]) -> usize {
+        let _ = columns;
+        0
+    }
 }
 
 /// One key of a rewrite's sort.
@@ -634,7 +641,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// Whether a statement of this table's operation with `condition` (parsed, unresolved;
     /// `None`: every row) records its changed rows as deletes instead of rewriting their files
     /// (merge-on-read). `qualifier` is the name the statement reads the table under, which the
-    /// condition's column names may carry.     ///
+    /// condition's column names may carry.
+    ///
     /// A merge-on-read rewrite ([`MERGE_ON_READ_OPTION`] set in its request) receives the rows
     /// the statement changes or inserts, never the rows it keeps: the table's columns, then
     /// [`ROW_FILE_COLUMN`] and [`ROW_POSITION_COLUMN`] (the target row deleted or replaced, NULL
@@ -642,7 +650,8 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
     ///
     /// This is the find-then-mark path (Delta deletion vectors). A table whose
     /// [`RowLevelCapabilities::merge_on_read`] is set takes the session's one-query path instead
-    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there.
+    /// (Iceberg position deletes) for `DELETE` and `UPDATE`, and never reaches this method there;
+    /// a `MERGE` asks every table.
     /// The default is `false`: copy-on-write.
     fn merge_on_read(&self, condition: Option<&Expr>, qualifier: Option<&str>) -> bool {
         let _ = (condition, qualifier);

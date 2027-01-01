@@ -811,6 +811,7 @@ fn the_file_floor_follows_the_memory_limit() {
     assert!(floor > SPILL_MIN && floor < FILE_FLOOR_MAX);
     assert!(floor * drivers * fanout <= limit / 4);
     assert_eq!(floor_of(0, drivers, fanout), SPILL_MIN);
+    assert_eq!(floor_of(4 << 20, drivers, fanout), 0);
     assert_eq!(floor_of(usize::MAX, 1, fanout), FILE_FLOOR_MAX);
     assert_eq!(floor_of(limit, 0, 0), FILE_FLOOR_MAX);
 }

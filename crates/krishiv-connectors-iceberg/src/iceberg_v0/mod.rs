@@ -31,7 +31,9 @@ pub(crate) mod lineage;
 pub(crate) mod maintenance;
 mod manifest_avro;
 pub(crate) mod manifest_cache;
+mod manifest_read;
 pub(crate) mod merge;
+mod merge_schema;
 pub(crate) mod metadata_answer;
 pub(crate) mod metadata_files;
 mod metadata_position_deletes;
@@ -44,6 +46,7 @@ pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
 pub(crate) mod puffin_stats;
+mod read_format;
 pub(crate) mod rest_commit;
 pub(crate) mod rewrite_batch;
 pub(crate) mod rolling;
@@ -65,6 +68,7 @@ pub(crate) mod types;
 pub(crate) mod uuid;
 pub(crate) mod validate;
 pub(crate) mod write;
+mod write_format;
 pub(crate) mod write_metrics;
 pub(crate) mod write_outcome;
 
@@ -104,11 +108,15 @@ mod evolution_tests;
 #[cfg(test)]
 mod expire_marks_tests;
 #[cfg(test)]
+mod file_format_tests;
+#[cfg(test)]
 mod filter_tests;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod merge_schema_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
