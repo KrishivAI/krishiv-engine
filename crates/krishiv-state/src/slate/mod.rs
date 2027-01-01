@@ -21,14 +21,32 @@
 //! - The flushed objects of an epoch that never commits stay in the old instance; the restore never reads them
 //!   (it clones a checkpoint into a new instance), and the sweep of a later generation removes the instance (`retention.rs`).
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "a restore calls it once snapshots name their manifest"
+    )
+)]
+mod clone_check;
 mod compaction_store;
 mod handle_bytes;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the sweep calls it once snapshots name their manifest"
+    )
+)]
+mod needed;
 mod retention;
 #[cfg(feature = "test-store")]
 mod simulation;
 mod verify;
+mod versions;
 
 use std::collections::VecDeque;
+use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,7 +80,7 @@ use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
 use crate::backend::{
-    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+    Causes, InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
@@ -165,12 +183,16 @@ impl Default for SlateDbOptions {
     }
 }
 
+/// The directory of every instance under the backend root. The backend reaches nothing outside it.
+const STATE_DIR: &str = "state";
+
 /// A source of instance ids. Two calls must never return the same id.
 type InstanceIds = Arc<dyn Fn() -> u128 + Send + Sync>;
 
 /// The SlateDB state backend: instances under `root` in `store`, one per open handle.
 #[derive(Clone)]
 pub struct SlateDbBackend {
+    /// Limited to [`STATE_DIR`] under `root`.
     store: Arc<dyn ObjectStore>,
     root: Path,
     cache: Arc<dyn DbCache>,
@@ -199,7 +221,8 @@ impl fmt::Debug for SlateDbBackend {
 }
 
 impl SlateDbBackend {
-    /// A backend keeping its instances under `root` in `store`.
+    /// A backend keeping its instances under `root` in `store`. It refuses every file outside `root/state`, also
+    /// one that a state file names.
     #[must_use]
     pub fn new(store: StateStore, root: Path, options: &SlateDbOptions) -> Self {
         let cache = MokaCache::new_with_opts(MokaCacheOptions {
@@ -211,7 +234,7 @@ impl SlateDbBackend {
             .max_unflushed_bytes
             .max(SlateDbOptions::MIN_UNFLUSHED_BYTES);
         Self {
-            store: store.into_inner(),
+            store: store.confined(root.clone().join(STATE_DIR)),
             root,
             cache: Arc::new(cache),
             next_cache_id: Arc::new(AtomicU64::new(1)),
@@ -382,7 +405,7 @@ impl SlateDbBackend {
         }
         let restored = entered.filter(|_| !owned.is_empty());
         let rel = Path::from_iter([
-            "state".to_owned(),
+            STATE_DIR.to_owned(),
             ns.operator.to_string(),
             format!("{}-{}", groups.start, groups.end),
             format!("g{generation}-{}", Uuid::from_u128((self.instance_ids)())),
@@ -397,7 +420,7 @@ impl SlateDbBackend {
             }
             depth = depth.max(src.depth.saturating_add(1));
             let src_path =
-                Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
+                Path::parse(&src.path).map_err(|e| failed_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
             // SlateDB refuses a union of ranges that meet, so each of several is cut to its own.
             if part != src.groups || sources.len() > 1 {
@@ -420,18 +443,18 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
+                failed_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
             })?;
         }
         let db = self
             .open_writer(&rel)
             .await
-            .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+            .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
         if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
-                .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+                .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
@@ -534,12 +557,18 @@ fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     crate::backend::load_err(&format!("SlateDB state {what}"), why)
 }
 
+/// [`load_err`] with the errors below `e` in the text.
+fn failed_err(what: &str, e: &(dyn Error + 'static)) -> KrishivError {
+    load_err(what, &Causes(e))
+}
+
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
 fn write_err(what: &str, e: &::slatedb::Error) -> KrishivError {
+    let causes = Causes(e);
     let why = if e.kind() == ErrorKind::Closed(CloseReason::Fenced) {
-        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {e}")
+        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {causes}")
     } else {
-        format!("SlateDB state {what}: {e}")
+        format!("SlateDB state {what}: {causes}")
     };
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: PROVIDER.to_owned(),
@@ -853,7 +882,7 @@ impl SlateDbHandle {
                 async move { snap.get(k).await }
             })
             .buffered(GET_CONCURRENCY)
-            .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
+            .map_err(|e| failed_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
             .await
     }
@@ -990,7 +1019,7 @@ impl StateHandle for SlateDbHandle {
             Bytes::copy_from_slice(to.0),
         );
         stream::try_unfold(start, move |state| async move {
-            let read = |e: ::slatedb::Error| load_err(&format!("scan of {ns:?}"), &e);
+            let read = |e: ::slatedb::Error| failed_err(&format!("scan of {ns:?}"), &e);
             let mut it = match state {
                 Scan::Start(snap, from, to) => {
                     let Some(snap) = snap? else { return Ok(None) };

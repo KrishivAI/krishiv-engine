@@ -317,6 +317,35 @@ async fn nothing_is_made_or_synced_through_a_link() {
 }
 
 #[tokio::test]
+async fn found_files_are_synced_without_their_directories() {
+    let (f, s) = fixture();
+    create(&s, &obj(&f, "t/log/0")).await.unwrap();
+    create(&s, &obj(&f, "t/log/1")).await.unwrap();
+    synced(&s);
+    let files = ["t/log/0", "t/log/gone", "t/none/0", "t/log/1"];
+    s.sync_files(files.map(|rel| obj(&f, rel)).to_vec())
+        .await
+        .unwrap();
+    let ino = |rel: &str| inode(&f.base.join(rel));
+    assert_eq!(synced(&s), [ino("t/log/0"), ino("t/log/1")]);
+
+    symlink(f.base.join("t/log/0"), f.base.join("t/log/link")).unwrap();
+    for not_a_file in ["t/log/link", "t/log"] {
+        let e = s.sync_files(vec![obj(&f, not_a_file)]).await.unwrap_err();
+        assert!(
+            matches!(e, object_store::Error::PermissionDenied { .. }),
+            "{not_a_file}: {e}"
+        );
+    }
+    fail_next(&s, &f.base.join("t/log/1"));
+    let e = s.sync_files(vec![obj(&f, "t/log/1")]).await.unwrap_err();
+    assert!(is_sync_failure(&e));
+    assert!(is_sync_failure(
+        &s.sync_files(Vec::new()).await.unwrap_err()
+    ));
+}
+
+#[tokio::test]
 async fn a_range_reads_only_its_bytes() {
     let (f, s) = fixture();
     std::fs::create_dir(f.base.join("t")).unwrap();

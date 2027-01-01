@@ -21,6 +21,7 @@ use krishiv_stream::coordinator::cut::NoDataRule;
 use krishiv_stream::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
+use krishiv_stream::coordinator::retention::Retention;
 use krishiv_stream::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig, Resume};
 use krishiv_stream::coordinator::store::CheckpointStore as _;
 use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
@@ -49,6 +50,7 @@ use crate::query::{Kind, ROWS, apply, operator, places};
 use crate::sink::{FileSink, Mode, PARTITIONS, sink_id};
 use crate::skipped_entry;
 use crate::store::{Files, KillStore, ROOT};
+use crate::syncs::Disk;
 
 const QUERY: QueryId = QueryId(0x5eed);
 /// The one task: it hosts every partition.
@@ -64,6 +66,8 @@ pub(crate) struct Job {
     pub(crate) kind: Kind,
     pub(crate) mode: Mode,
     pub(crate) trap: Trap,
+    /// On a location as a session opens it, and the sync that fails there (0: none).
+    pub(crate) sync: Option<u64>,
     /// The number of this process, from 1.
     pub(crate) process: u8,
     /// The last epoch to commit.
@@ -93,6 +97,7 @@ struct Io {
     trap: Trap,
     generation: u32,
     store: Arc<KillStore>,
+    state: QueryState,
     sink: Arc<FileSink>,
     ledger: SinkLedger,
     worker: tokio::sync::Mutex<Worker>,
@@ -327,7 +332,16 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -386,7 +400,14 @@ async fn resume(
 
 /// Runs the query in `dir` until `job.until` is committed, or until its kill point holds it.
 pub(crate) async fn run(dir: &DirPath, job: Job) {
-    let store = Arc::new(KillStore::new(dir, job.trap));
+    let disk = match job.sync {
+        Some(nth) => Some(Disk::open(dir, nth).await),
+        None => None,
+    };
+    let store = Arc::new(match &disk {
+        Some(disk) => KillStore::over(disk.below(), job.trap),
+        None => KillStore::new(dir, job.trap),
+    });
     let writer = WriterId([job.process; 16]);
     let sink = Arc::new(FileSink {
         root: dir.join("sink"),
@@ -394,17 +415,23 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         writer,
         trap: job.trap,
     });
-    let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from(ROOT));
+    let root = match &disk {
+        Some(disk) => disk.root(),
+        None => CheckpointRoot::new(Arc::clone(&store) as _, Path::from(ROOT)),
+    };
     let log = CheckpointLog::new(root, writer);
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
     };
-    let state = QueryState::slatedb(SlateDbBackend::new(
-        StateStore::for_tests(Arc::clone(&store) as _),
-        Path::from(ROOT),
-        &options,
-    ));
+    let state = match &disk {
+        Some(disk) => disk.state(),
+        None => QueryState::slatedb(SlateDbBackend::new(
+            StateStore::for_tests(Arc::clone(&store) as _),
+            Path::from(ROOT),
+            &options,
+        )),
+    };
     let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig {
         limit: Some(8192 * MIB),
         ..MemoryConfig::default()
@@ -438,6 +465,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         trap: job.trap,
         generation,
         store: Arc::clone(&store),
+        state,
         sink,
         ledger,
         worker: tokio::sync::Mutex::new(Worker {
@@ -473,6 +501,12 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         NoDataRule::new(true, false),
         EpochId::FIRST,
     )
+    // As the driver: else the sweep below reads no checkpoint of an earlier process.
+    .with_retention(
+        Retention::read(&log, 100, started.start_slot)
+            .await
+            .unwrap(),
+    )
     .resume(resume)
     .unwrap();
     let mut now = 1_000_000 * i64::from(generation);
@@ -484,9 +518,17 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
             other => panic!("the source always has rows: {other:?}"),
         }
     }
+    if let Some(disk) = &disk {
+        disk.epochs_over();
+    }
     // The state of killed generations goes too, and what is left still restores (the next process checks that).
-    let backend = state.backend().unwrap();
-    let sweeper = Sweeper::new(Arc::new(Files(store)), backend, generation);
+    let backend = io.state.backend().unwrap();
+    let sweeper = Sweeper::new(
+        Arc::new(Files(store)),
+        backend,
+        generation,
+        epochs.log_position(),
+    );
     let swept = sweeper.sweep().await;
     // A damaged checkpoint stops every sweep while its entry is in the log: what it names is unknown.
     match (skipped_entry(dir), &swept) {

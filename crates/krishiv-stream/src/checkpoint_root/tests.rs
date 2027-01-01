@@ -37,6 +37,8 @@ struct Faults {
     get_fails: bool,
     /// A create overwrites, as on a store that ignores `If-None-Match`.
     ignore_create: bool,
+    /// Listings leave out the names that end so, until a GET of one.
+    unlisted: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -105,6 +107,11 @@ impl ObjectStore for FaultStore {
         if self.faults.lock().is_ok_and(|f| f.get_fails) {
             return Err(generic("503 after retries"));
         }
+        if let Ok(mut f) = self.faults.lock()
+            && f.unlisted.is_some_and(|n| location.as_ref().ends_with(n))
+        {
+            f.unlisted = None;
+        }
         self.inner.get_opts(location, options).await
     }
 
@@ -120,7 +127,13 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
-        self.inner.list_with_delimiter(prefix).await
+        let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        if let Some(name) = self.faults.lock().ok().and_then(|f| f.unlisted) {
+            listed
+                .objects
+                .retain(|o| !o.location.as_ref().ends_with(name));
+        }
+        Ok(listed)
     }
 
     async fn copy_opts(
@@ -153,6 +166,22 @@ pub(crate) fn root_ignoring_create() -> CheckpointRoot {
         },
     );
     root
+}
+
+/// A root whose listings leave out the names ending in `name` from the call of the function on,
+/// until someone reads such a file by its name.
+pub(crate) fn root_with_a_late_listing(name: &'static str) -> (CheckpointRoot, impl Fn()) {
+    let (store, root) = root();
+    let hide = move || {
+        set(
+            &store,
+            Faults {
+                unlisted: Some(name),
+                ..Faults::default()
+            },
+        );
+    };
+    (root, hide)
 }
 
 fn set(store: &FaultStore, f: Faults) {

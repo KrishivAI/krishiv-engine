@@ -594,7 +594,7 @@ impl StreamAggregate {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
-        task.overlay.drain_into(task.handle.as_mut());
+        task.overlay.drain_into(task.handle.as_mut()).await?;
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshot = commit.await?;
         task.settle_memory();

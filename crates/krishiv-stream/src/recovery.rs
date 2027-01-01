@@ -8,6 +8,7 @@ use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
 mod operator;
+mod recorded;
 mod replay;
 mod sinks;
 #[cfg(feature = "slatedb")]
@@ -23,6 +24,7 @@ pub use background::{
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };
+pub use recorded::{RecordedStore, recorded_store};
 pub use replay::{ConfSource, Replay, ReplayError, ReplayFiles, StoredRecord, plan_replay};
 pub(crate) use sinks::left_staged_warning;
 pub use sinks::{PlanSinks, SinkLedger, manifest_offsets};
@@ -32,6 +34,7 @@ pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
     start_named,
 };
+pub(crate) use state::SLATEDB;
 pub use state::{
     CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
     StatePlan, StateStart, instance_budget,

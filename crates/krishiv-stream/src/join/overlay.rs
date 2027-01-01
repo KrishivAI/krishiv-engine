@@ -18,6 +18,20 @@ use krishiv_types::stream::EpochId;
 
 /// What one entry costs beyond its key and value: two `Bytes` and its share of a tree node.
 const ENTRY_OVERHEAD: usize = 96;
+/// What a state handle may buffer before an operator has it write the buffer out.
+const BUFFERED_BYTES: usize = 1 << 20;
+
+/// Has `state` write its buffered writes out once they pass 1 MiB. A handle cannot refuse a write, so whoever hands it
+/// many calls this after each of them; the writes stay invisible until the commit.
+///
+/// # Errors
+/// What [`StateHandle::flush`] returns.
+pub async fn flush_when_full(state: &mut dyn StateHandle) -> Result<()> {
+    if state.buffered_bytes() >= BUFFERED_BYTES {
+        state.flush().await?;
+    }
+    Ok(())
+}
 
 /// Uncommitted writes of one state: a put (`Some`) or a delete (`None`) by key.
 #[derive(Debug, Default)]
@@ -127,15 +141,22 @@ impl Overlay {
         covered
     }
 
-    /// Hands every write to `state`, for the caller to commit, and is empty afterwards.
-    pub fn drain_into(&mut self, state: &mut dyn StateHandle) {
+    /// Hands every write to `state`, for the caller to commit, and is empty afterwards. `state` writes its buffer out
+    /// on the way, so the writes are not all in memory a second time.
+    ///
+    /// # Errors
+    /// What [`StateHandle::flush`] returns. The writes are gone then: the attempt must end, and the next one starts
+    /// from the last checkpoint.
+    pub async fn drain_into(&mut self, state: &mut dyn StateHandle) -> Result<()> {
+        self.held = 0;
         for (key, value) in std::mem::take(&mut self.points) {
             match value {
                 Some(value) => state.put(key, value),
                 None => state.delete(key),
             }
+            flush_when_full(state).await?;
         }
-        self.held = 0;
+        Ok(())
     }
 
     /// The live entries of `at_span`: those committed at `at` with this overlay's writes on top.

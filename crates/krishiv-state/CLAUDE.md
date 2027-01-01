@@ -104,8 +104,15 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
-  `slate/verify.rs` (+ `slate/verify/`): the read-only
+  `confined.rs`: the adapter around every store of the SlateDB backend. It refuses each name outside `<root>/state` before
+  the store sees it (a clone's manifest and a snapshot name files), can put an anchored store's directory in front of
+  every name (`StateStore::anchored`), and logs "no storage space left ..." at most once a minute while writes fail on a
+  full disk, because SlateDB repeats them without an error. `slate/verify.rs` (+ `slate/verify/`): the read-only
   snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
+  `slate/versions.rs`: the version fields of SlateDB's own files, asked before a file it refuses is called damaged;
+  the lists are kept by hand, a test compares them with what SlateDB writes. `slate/clone_check.rs`: a new clone must
+  name exactly the files, order, ranges and pins that its sources give it. `slate/needed.rs`: which files of which
+  instances the retained snapshots need, for the sweep.
   `slate/simulation.rs` (feature `test-store`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
 - Feature `test-store` (tests, benches and krishiv-sim only): `StateStore::for_tests` over any store, and the above.

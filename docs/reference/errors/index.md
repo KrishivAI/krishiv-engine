@@ -2023,6 +2023,7 @@ Krishiv raises.
 | [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
 | [`KRISHIV_STATE_SLOTS_EXHAUSTED`](krishiv.md#krishiv_state_slots_exhausted) | `54000` |
+| [`KRISHIV_STATE_STORE_MISMATCH`](krishiv.md#krishiv_state_store_mismatch) | `0A000` |
 | [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |
 | [`KRISHIV_STATE_TTL_CLOCK_CHANGED`](krishiv.md#krishiv_state_ttl_clock_changed) | `22023` |
 | [`KRISHIV_STATE_TTL_COMPLETE_MODE`](krishiv.md#krishiv_state_ttl_complete_mode) | `0A000` |

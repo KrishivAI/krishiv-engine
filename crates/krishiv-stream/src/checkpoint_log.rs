@@ -16,7 +16,9 @@ use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
+use crate::checkpoint_level::SYNCED_LEVEL;
 use crate::checkpoint_root::CheckpointRoot;
+use crate::coordinator::retention::Inherited;
 use crate::generation::{self, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart};
 use crate::log_entry::{
     EntryBody, EntryHeader, EntryKind, LOG_DIR, decode_entry, encode_entry, entry_path, entry_slot,
@@ -30,6 +32,9 @@ use crate::recovery::{ReplayFiles, StoredRecord};
 
 /// The directory of the hints: empty files, named by the slot of a durable checkpoint.
 pub(crate) const HINT_DIR: &str = "log-hints";
+
+/// How many slots [`CheckpointLog::whole`] asks for at once.
+const ASKED_AT_ONCE: usize = 64;
 
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
@@ -106,6 +111,17 @@ impl CheckpointLog {
     /// As [`CheckpointRoot::sync_found`].
     pub async fn sync_entry(&self, slot: u64) -> Result<(), KrishivError> {
         self.root.sync_found(&entry_path(slot)).await
+    }
+
+    /// Makes durable what a start found under the root ([`CheckpointRoot::sync_all_found`]):
+    /// `level` is the newest [checkpoint level](crate::checkpoint_level) that wrote there. `true`
+    /// when the caller has to read everything again.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_all_found(&self, level: Option<u16>) -> Result<bool, KrishivError> {
+        let synced = level.is_some_and(|l| l >= SYNCED_LEVEL);
+        self.root.sync_all_found(!synced).await
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
@@ -194,6 +210,67 @@ impl CheckpointLog {
         };
         view.push(&bytes);
         Ok(true)
+    }
+
+    /// The whole log, every entry read, for a run whose own start is in slot `start`: the listing may
+    /// miss any entry, also that one and the checkpoint before it.
+    ///
+    /// The slots the listing does not show are asked for by name, from the newest down until an entry
+    /// says that no checkpoint from the release limit on is below it. An empty slot says nothing: a
+    /// checkpoint, a start or a fence may be lost where a checkpoint below it is not. The limit is the
+    /// epoch of a checkpoint that is kept, so the walk ends there, above everything that was removed.
+    /// Only when that checkpoint is lost does it go on to an older start.
+    ///
+    /// # Errors
+    /// As [`read_next`](Self::read_next).
+    pub async fn whole(&self, start: u64) -> Result<LogView, KrishivError> {
+        let mut slots = self.slots(None).await?;
+        slots.push(start);
+        let mut view = LogView::new(slots, None);
+        while self.read_next(&mut view).await? {}
+        let mut kept_from = Inherited::of(&view).kept_from.0;
+        let mut below = (0..=view.head_slot().unwrap_or(start)).rev();
+        loop {
+            let mut asked = Vec::new();
+            let mut more = false;
+            for slot in below.by_ref() {
+                if view.lists(slot) {
+                    if (view.header(slot)).is_some_and(|h| h.is_last_from(kept_from)) {
+                        break;
+                    }
+                } else {
+                    asked.push(slot);
+                    if asked.len() == ASKED_AT_ONCE {
+                        more = true;
+                        break;
+                    }
+                }
+            }
+            let entries = asked.iter().map(|slot| {
+                let path = entry_path(*slot);
+                async move { self.root.get(&path).await }
+            });
+            let entries = futures::future::try_join_all(entries).await?;
+            for (slot, bytes) in asked.into_iter().zip(entries) {
+                let Some(bytes) = bytes else { continue };
+                view.push_unlisted(slot, &bytes);
+                kept_from = Inherited::of(&view).kept_from.0;
+                if (view.header(slot)).is_some_and(|h| h.is_last_from(kept_from)) {
+                    return Ok(view);
+                }
+            }
+            if !more {
+                return Ok(view);
+            }
+        }
+    }
+
+    /// Whether an entry is in `slot`, asked by its name: a listing can miss one.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn has_entry(&self, slot: u64) -> Result<bool, KrishivError> {
+        Ok(self.root.get(&entry_path(slot)).await?.is_some())
     }
 
     /// What the entries above `slot` say about the start at `slot` with `token`: replaced by the
@@ -695,8 +772,9 @@ impl CheckpointLog {
         &self,
         after: Option<u32>,
         reads: u16,
+        stores: &[String],
     ) -> Result<(), KrishivError> {
-        generation::check_downgrade(&self.generations(after).await?, after, reads)
+        generation::check_downgrade(&self.generations(after).await?, after, reads, stores)
     }
 }
 

@@ -21,7 +21,7 @@ workspace = true
 default = ["slatedb"]
 # Our own shared store (docs/own-store.md), under construction. It must build without `slatedb`.
 native = ["dep:krishiv-store", "dep:lz4_flex", "dep:object_store", "dep:prost", "dep:tokio", "dep:uuid", "tokio/time"]
-slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:tokio", "dep:uuid"]
+slatedb = ["dep:async-trait", "dep:krishiv-store", "dep:slatedb", "dep:object_store", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:uuid"]
 # `StateStore::for_tests` (a backend over any object store: in-memory, fault-injecting) and
 # `SlateDbBackend::with_simulation` (its clock and seed). Never on in a product build.
 test-store = ["slatedb", "dep:chrono", "dep:slatedb-common", "tokio/time"]
@@ -48,7 +48,9 @@ serde = { workspace = true, features = ["derive"] }
 # (a flush writes L0 SSTs, `commit_epoch` makes them durable).
 slatedb = { workspace = true, optional = true, features = ["moka", "wal_disable"] }
 slatedb-common = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "sync"] }
+tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true, features = ["v4"] }
 
 [dev-dependencies]

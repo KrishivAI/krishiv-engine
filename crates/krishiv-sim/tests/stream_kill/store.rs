@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -30,7 +30,7 @@ pub(crate) const ROOT: &str = "q";
 
 #[derive(Debug)]
 pub(crate) struct KillStore {
-    inner: LocalFileSystem,
+    inner: Arc<dyn ObjectStore>,
     trap: Trap,
     /// The epoch whose state commit is running, and the objects it has started to write.
     committing: Mutex<Option<(u64, u32)>>,
@@ -67,8 +67,15 @@ fn checkpoint_epoch(path: &str, payload: &PutPayload) -> Option<u64> {
 
 impl KillStore {
     pub(crate) fn new(dir: &std::path::Path, trap: Trap) -> Self {
+        Self::over(
+            Arc::new(LocalFileSystem::new_with_prefix(dir).unwrap()),
+            trap,
+        )
+    }
+
+    pub(crate) fn over(inner: Arc<dyn ObjectStore>, trap: Trap) -> Self {
         Self {
-            inner: LocalFileSystem::new_with_prefix(dir).unwrap(),
+            inner,
             trap,
             committing: Mutex::new(None),
             wrote_state: AtomicBool::new(false),

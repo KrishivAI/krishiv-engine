@@ -39,16 +39,17 @@ async fn the_marker_is_durable_when_a_source_is_told() {
 async fn a_cancel_between_the_marker_and_the_source_call_keeps_the_marker_and_releases_nothing() {
     let io = FakeIo::new(1);
     let store = MemoryCheckpointStore::new();
-    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, [], Inherited::FRESH));
     next_epoch(&mut run, &io, 0).await;
+    next_epoch(&mut run, &io, 1).await;
     io.told_cancels.store(true, Ordering::SeqCst);
-    io.end.store(2, Ordering::SeqCst);
+    io.end.store(3, Ordering::SeqCst);
     assert_eq!(
-        run.run_epoch(1, &[]).await.ok(),
+        run.run_epoch(2, &[]).await.ok(),
         Some(EpochOutcome::Cancelled)
     );
-    assert_eq!(told(&io).len(), 2);
-    assert!(store.get(&marker_path(EpochId(1))).is_some());
+    assert_eq!(told(&io).len(), 3);
+    assert!(store.get(&marker_path(EpochId(2))).is_some());
     assert!(store.get(&manifest_path(0)).is_some());
     assert!(io.releases().is_empty());
 }

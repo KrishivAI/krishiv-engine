@@ -197,8 +197,7 @@ pub trait StateHandle: Send + Sync {
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
     /// Commits the epoch's writes. What the snapshot names is durable once [`StateBackend::seal`] has returned it, not
-    /// always before. `epoch` is
-    /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
+    /// always before. `epoch` is above every epoch this was called for before, and above the epoch of the restored checkpoint.
     ///
     /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
     /// and returns the last snapshot again. The first commit after the open always stores one: the state
@@ -224,6 +223,29 @@ pub trait StateHandle: Send + Sync {
 pub(crate) fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     KrishivError::from(krishiv_common::error::CannotLoadStateStoreUncategorized {})
         .with_cause(internal(format!("{what}: {why}")))
+}
+
+/// An error followed by the errors that caused it. `SlateDB` shows only the first of them, and that one often says
+/// no more than "object store error"; the file and the reason stand further down.
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub(crate) struct Causes<'a>(pub(crate) &'a (dyn std::error::Error + 'static));
+
+#[cfg(any(feature = "slatedb", feature = "native"))]
+impl fmt::Display for Causes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = self.0.to_string();
+        let mut cause = self.0.source();
+        while let Some(e) = cause {
+            let next = e.to_string();
+            // Many errors already end with their cause.
+            if !text.contains(&next) {
+                text.push_str(": ");
+                text.push_str(&next);
+            }
+            cause = e.source();
+        }
+        f.write_str(&text)
+    }
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.
