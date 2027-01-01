@@ -16,12 +16,17 @@ use crate::store::CatalogStore as _;
 const UNAVAILABLE: &str = "KRISHIV_PIPELINE_CATALOG_UNAVAILABLE";
 const REPLACED: &str = "KRISHIV_PIPELINE_CATALOG_REPLACED";
 
-/// A server whose pipelines are kept in `<dir>/catalog`.
-pub(in crate::pipelines) fn build(dir: &Path) -> Result<Session, KrishivError> {
+/// The warehouse folder of a server on `dir`, made if it is missing.
+fn warehouse(dir: &Path) -> String {
     let warehouse = dir.join("warehouse");
     std::fs::create_dir_all(&warehouse).unwrap();
+    warehouse.to_str().unwrap().to_owned()
+}
+
+/// A server whose pipelines are kept in `<dir>/catalog`.
+pub(in crate::pipelines) fn build(dir: &Path) -> Result<Session, KrishivError> {
     Session::builder()
-        .config("spark.sql.warehouse.dir", warehouse.to_str().unwrap())
+        .config("spark.sql.warehouse.dir", warehouse(dir))
         .config(
             "krishiv.pipeline.catalogLocation",
             format!("file://{}/catalog", dir.display()),
@@ -101,7 +106,7 @@ async fn a_damaged_catalog_stops_the_start() {
     for head in std::fs::read_dir(dir.path().join("catalog/heads")).unwrap() {
         std::fs::write(head.unwrap().path(), "{").unwrap();
     }
-    let error = build(dir.path()).err().expect("the start must fail");
+    let error = build(dir.path()).expect_err("the start must fail");
     assert_eq!(class(&error), "KRISHIV_PIPELINE_RECORD_UNREADABLE");
     assert!(error.to_string().contains("heads/"), "{error}");
 }
