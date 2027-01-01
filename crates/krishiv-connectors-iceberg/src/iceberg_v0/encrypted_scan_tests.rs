@@ -172,7 +172,7 @@ fn javas_encrypted_avro_table_is_read() {
     let run = |edit: &dyn Fn(&mut ContentFile)| {
         let mut plan = plan.clone();
         each_file(&mut plan, edit);
-        let p = IcebergTableProvider::open_planned(&table, snapshot.clone(), plan)?;
+        let p = IcebergTableProvider::open_with_plan(&table, snapshot.clone(), plan)?;
         let rows = provider_session(p).run("SELECT id, s FROM t ORDER BY id")?;
         Ok::<_, KrishivError>(render(&rows))
     };

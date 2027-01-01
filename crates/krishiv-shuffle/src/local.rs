@@ -16,8 +16,9 @@
 //!   is `KRISHIV_SPILL_FILE_CORRUPT`, never wrong rows.
 //!
 //! In memory, committed frames are not charged to any pool: that mode is for
-//! tests and the simulation, whose stages are small. Files are not counted
-//! against the spill cap.
+//! tests and the simulation, whose stages are small. Files count against the
+//! spill cap (`krishiv.spill.maxBytes`) from before each frame is written
+//! until the file is deleted.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -36,7 +37,7 @@ use krishiv_exec::exchange::{
     Exchange, ExchangeFrame, ExchangeReader, ExchangeWriter, MapOutputId,
 };
 use krishiv_exec::physical::ExchangeId;
-use krishiv_memory::SpillScope;
+use krishiv_memory::{DiskCharge, DiskUse, SpillScope};
 
 use crate::frame::{self, FrameHeader, FrameKind, HEADER_BYTES};
 
@@ -84,6 +85,9 @@ struct OutputFile {
     /// Open while the output is written; each reader opens its own, so a
     /// committed output holds no descriptor.
     file: Option<File>,
+    /// The file's bytes under the spill cap: given back after `drop` below
+    /// has deleted the file.
+    charge: DiskCharge,
 }
 
 impl Drop for OutputFile {
@@ -171,6 +175,9 @@ impl Exchange for LocalShuffle {
         }
         let file = match &self.inner.scope {
             Some(scope) => {
+                let charge = scope
+                    .charge(DiskUse::Shuffle, 0)
+                    .map_err(|e| KrishivError::from(&e))?;
                 let n = self.inner.next_file.fetch_add(1, Ordering::Relaxed);
                 let path = scope.dir().join(format!(
                     "x{}-s{}-m{}-a{}-{n}.frames",
@@ -185,6 +192,7 @@ impl Exchange for LocalShuffle {
                 Some(OutputFile {
                     path,
                     file: Some(file),
+                    charge,
                 })
             }
             None => None,
@@ -278,10 +286,11 @@ impl LocalWriter {
                     .file
                     .as_mut()
                     .ok_or_else(|| internal("a frame written after its commit".to_owned()))?;
+                let len = (head.len() + body.len()) as u64;
+                f.charge.grow(len).map_err(|e| KrishivError::from(&e))?;
                 file.write_all(&head)
                     .and_then(|()| file.write_all(body))
                     .map_err(|e| io("write", &f.path, &e))?;
-                let len = (head.len() + body.len()) as u64;
                 frames.push(Location::File {
                     offset: self.offset,
                     len,
