@@ -15,7 +15,7 @@ use krishiv_stream::sinks::foreach::ForeachWriter;
 use super::{Options, flag, is_file_format, is_known, one_path, option, set_option};
 use krishiv_stream::trigger::StreamTrigger as Trigger;
 
-use crate::stream::{Request, StreamingQuery, Target};
+use crate::stream::{Request, StreamingQuery, Target, real_time};
 use crate::{DataFrame, Session};
 
 const CHECKPOINT: &str = "spark.sql.streaming.checkpointLocation";
@@ -352,6 +352,13 @@ impl DataStreamWriter {
             }
             .into());
         }
+        // Spark looks at the sink and the interval before it looks for a checkpoint location.
+        let real_time = matches!(self.trigger, Trigger::RealTime { .. });
+        if real_time {
+            real_time::check_sink(&session, &sink)?;
+            let settings = session.state.conf.explicit_entries().into_iter().collect();
+            self.trigger.check_at_start(&settings)?;
+        }
         // These sinks take a temporary checkpoint folder.
         let temporary = match &self.function {
             Some(function) => !matches!(function, Target::Table(_)),
@@ -377,7 +384,14 @@ impl DataStreamWriter {
                 .get("spark.sql.streaming.stateStore.encodingFormat")
                 .is_some_and(|v| v.eq_ignore_ascii_case("avro")),
         };
+        let profile = session.state.conf.profile();
+        if real_time && rules.unsupported_operations {
+            real_time::check_mode(profile, root, mode)?;
+        }
         check_streaming(root, mode, rules)?;
+        if real_time {
+            real_time::check_async(profile, &self.options)?;
+        }
         for setting in [super::SOURCE_EVOLUTION, super::SINK_EVOLUTION] {
             if flag(&session, setting) {
                 return Err(super::unsupported(format!(

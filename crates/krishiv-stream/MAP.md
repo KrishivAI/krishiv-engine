@@ -201,7 +201,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   code. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
-  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it. A continuous run starts in two steps: the
+  loop plans the source's units, then `LocalIo::launch` starts the tasks with them; its manifest takes the epoch's ends from the loop. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
@@ -214,7 +215,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   operators ask for an epoch without data (`with_no_data_epochs`, compared with the one global watermark). The session's only entry; reads the `recovery::SourceFacts` for the start's
   source check; `Stateless` is the `RunState` (`StartChecks` and the state assignment) of a
   query without state, `StateStart` that of one with state. The watermark starts at the later of the newest record's
-  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. Refuses continuous triggers and fall-back.
+  eviction value and the manifest's (`watermarks`), so the rows of the last epoch before a restart count. Refuses `Trigger.Continuous` and fall-back.
+- `query/continuous.rs` (+ `query/tests/continuous.rs`, S4 §4): a real-time trigger through `run_query`: the restored group is
+  closed, the loop plans the units, the tasks start, and `ContinuousLoop` runs until the query is stopped or fails; every epoch is a checkpoint and
+  reports its progress (`EpochHooks`). `check_run` refuses state, watermarks, batch-scoped sinks and `Trigger.Continuous`, `check_profile` a
+  checkpoint of the other kind of trigger (its epochs have cut files, the others end offsets), both before anything is written.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
@@ -237,6 +242,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `source_commit.rs` (+ `source_commit/tests.rs`) `SourceCommits`: which manifest's positions a source's `committed`
   gets after a commit marker (its own epoch's; one manifest behind for a destructive source under
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).
+  `continuous.rs` tells its caller of each epoch through `EpochHooks` (`continuous/tests/hooks.rs`) and closes a restored group first
+  (`commit_restored`);
   `continuous.rs` holds a due barrier back while the checkpoints in flight are at their maximum and counts each held
   tick (`ContinuousLoop::held_ticks`; no product reader yet),
   After a fall-back the loops (`run.rs`, `continuous.rs`, `Resume`) replay the skipped epochs from their records as

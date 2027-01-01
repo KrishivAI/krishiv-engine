@@ -1793,9 +1793,11 @@ Each line names what does not work and what to use instead.
   written (not the files under them) and needs `Select` on them.
 - **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
   sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
-  temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
+  temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` trigger,
   `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
-  checks. `DataStreamReader.name` and `changes`,
+  checks. The `realTime` trigger runs projections and filters from Kafka into `console` or `foreach`; what Spark
+  refuses there gives Spark's error, and state, a watermark, a join with a table and a change between this trigger
+  and another one on the same checkpoint end in `KRISHIV_UNSUPPORTED_FEATURE`. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
   [Streaming queries in Python](../guides/streaming-queries-python.md).

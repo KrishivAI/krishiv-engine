@@ -15,6 +15,7 @@ pub const HONOURED_STREAMING_CONFS: &[&str] = &[
     "spark.sql.streaming.noDataProgressEventInterval",
     "spark.sql.streaming.numRecentProgressUpdates",
     "spark.sql.streaming.pollingDelay",
+    "spark.sql.streaming.realTimeMode.allowlistCheck",
     "spark.sql.streaming.realTimeMode.minBatchDuration",
     "spark.sql.streaming.schemaInference",
     "spark.sql.streaming.stateStore.encodingFormat",

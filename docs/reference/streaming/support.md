@@ -10,7 +10,7 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 - **`true` refused**: the value is stored and read back, and warns once. With `true`, a streaming query does not start: it fails with `KRISHIV_UNSUPPORTED_FEATURE`.
 - **refused**: the setting is static in Spark, so `SET` fails with `CANNOT_MODIFY_STATIC_CONFIG`.
 
-16 honoured, 82 with no effect, 2 with `true` refused, 5 refused.
+17 honoured, 81 with no effect, 2 with `true` refused, 5 refused.
 
 | Setting | Default | Spark | Result |
 |---|---|---|---|
@@ -59,7 +59,7 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
 | `spark.sql.streaming.queryEvolution.enableSinkEvolution` | `false` | 4.2-4.3 | `true` refused |
 | `spark.sql.streaming.queryEvolution.enableSourceEvolution` | `false` | 4.2-4.3 | `true` refused |
 | `spark.sql.streaming.ratioExtraSpaceAllowedInCheckpoint` | `0.3` | 4.0-4.3 | no effect |
-| `spark.sql.streaming.realTimeMode.allowlistCheck` | `true` | 4.1-4.3 | no effect |
+| `spark.sql.streaming.realTimeMode.allowlistCheck` | `true` | 4.1-4.3 | honoured |
 | `spark.sql.streaming.realTimeMode.asyncProgressTrackingByDefault.enabled` | `true` | 4.3 | no effect |
 | `spark.sql.streaming.realTimeMode.dangerouslyAllowCheckpointV1.enabled` | `false` | 4.3 | no effect |
 | `spark.sql.streaming.realTimeMode.minBatchDuration` | `5000ms` | 4.1-4.3 | honoured |
@@ -185,7 +185,7 @@ checkpoint that holds state is refused for a query that keeps none.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-28 raised, 137 never raised, 18 not applicable.
+37 raised, 128 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -344,15 +344,15 @@ checkpoint that holds state is refused for a query that keeps none.
 | `STREAMING_QUERY_EVOLUTION_ERROR.UNNAMED_STREAMING_SINKS_WITH_ENFORCEMENT` | 4.2.1, 4.3.0 | never raised |  |
 | `STREAMING_QUERY_EVOLUTION_ERROR.UNNAMED_STREAMING_SOURCES_WITH_ENFORCEMENT` | 4.2.1, 4.3.0 | never raised |  |
 | `STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_CHECKPOINTING_INTERVAL_NON_ZERO` | 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_NOT_SUPPORTED` | 4.2.1 | never raised |  |
+| `STREAMING_REAL_TIME_MODE.ASYNC_PROGRESS_TRACKING_NOT_SUPPORTED` | 4.2.1 | raised |  |
 | `STREAMING_REAL_TIME_MODE.CHECKPOINT_FORMAT_V1_NOT_SUPPORTED` | 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.IDENTICAL_SOURCES_IN_UNION_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.SINK_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |
+| `STREAMING_REAL_TIME_MODE.IDENTICAL_SOURCES_IN_UNION_NOT_SUPPORTED` | 4.2.1, 4.3.0 | raised |  |
+| `STREAMING_REAL_TIME_MODE.INPUT_STREAM_NOT_SUPPORTED` | 4.2.1, 4.3.0 | raised |  |
+| `STREAMING_REAL_TIME_MODE.OPERATOR_OR_SINK_NOT_IN_ALLOWLIST` | 4.2.1, 4.3.0 | raised |  |
+| `STREAMING_REAL_TIME_MODE.OUTPUT_MODE_NOT_SUPPORTED` | 4.2.1, 4.3.0 | raised |  |
+| `STREAMING_REAL_TIME_MODE.SINK_NOT_SUPPORTED` | 4.2.1, 4.3.0 | raised |  |
 | `STREAMING_REAL_TIME_MODE.SQL_CONFIGURATION_NOT_SUPPORTED` | 4.3.0 | never raised |  |
-| `STREAMING_REAL_TIME_MODE.STATEFUL_OPERATORS_BEFORE_UNION_NOT_SUPPORTED` | 4.3.0 | never raised |  |
+| `STREAMING_REAL_TIME_MODE.STATEFUL_OPERATORS_BEFORE_UNION_NOT_SUPPORTED` | 4.3.0 | raised |  |
 | `STREAMING_SHUFFLE_CHECKSUM_VERIFICATION_FAILED` | 4.3.0 | never raised |  |
 | `STREAMING_SHUFFLE_INCORRECT_SEQUENCE_NUMBER` | 4.3.0 | never raised |  |
 | `STREAMING_SHUFFLE_UNEXPECTED_MESSAGE_TYPE` | 4.3.0 | never raised |  |

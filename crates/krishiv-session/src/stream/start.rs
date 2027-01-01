@@ -10,8 +10,8 @@ use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, LegacyErrorTemp1299};
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize};
+use krishiv_plan::{ReadSource, StreamScan};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -30,6 +30,7 @@ use krishiv_types::stream::{SinkId, SourceId};
 
 use super::StreamingQuery;
 use super::env::Reported;
+use super::real_time;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
@@ -92,6 +93,23 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
 
+    if matches!(request.trigger, StreamTrigger::RealTime { .. }) {
+        let describe = |scan: &StreamScan| {
+            let scan = StreamSourcePlan {
+                source: scan.source.clone(),
+                output: scan.output.clone(),
+            };
+            Ok(source(&session, &scan)?.2)
+        };
+        let root = analysis.analyzed.plan.root();
+        if let Some(error) = real_time::refusal(&session, root, request.target.name(), describe)? {
+            let root = match &request.checkpoint {
+                Some(text) => Some(session.checkpoint_root(text, &analysis.env).await?.0),
+                None => None,
+            };
+            return run::fail(&session.state, request.name, root, error).await;
+        }
+    }
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(

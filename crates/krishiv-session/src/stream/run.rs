@@ -186,6 +186,55 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
     }
 }
 
+/// The checkpoint's query id, written when it has none: a restart from it is the same query.
+async fn open_metadata(
+    state: &SessionState,
+    root: &CheckpointRoot,
+    now_ms: i64,
+) -> Result<CheckpointMetadata, KrishivError> {
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
+    let new = CheckpointMetadata {
+        query_id: new_query_id(),
+        created_at_ms: now_ms,
+    };
+    state
+        .runtime
+        .executor()
+        .io_handle()
+        .spawn(async move { log.open_metadata(new).await })
+        .await
+        .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))?
+}
+
+/// Starts a query that ends at once with `error`: what Spark finds only on the query's thread is the query's
+/// exception, not the start's. The checkpoint at `root` gets its query id, as in Spark, and nothing else.
+pub(super) async fn fail(
+    state: &SessionState,
+    name: Option<String>,
+    root: Option<CheckpointRoot>,
+    error: KrishivError,
+) -> Result<StreamingQuery, KrishivError> {
+    let id = match &root {
+        Some(root) => {
+            open_metadata(state, root, crate::system::now_ms())
+                .await?
+                .query_id
+        }
+        None => new_query_id(),
+    };
+    let new = NewQuery {
+        id: id.to_string(),
+        run_id: new_query_id().to_string(),
+        name,
+        guarantee: DeliveryGuarantee::AtLeastOnce,
+    };
+    launch(state, new, move |launch: Launch| {
+        launch.started();
+        Err(error)
+    })
+    .await
+}
+
 /// Starts a query and returns once its source and sink are open.
 ///
 /// # Errors
@@ -224,17 +273,7 @@ pub(super) async fn start(
             (Some(temp), root, None)
         }
     };
-    // The checkpoint knows the query's id: a restart from it is the same query.
-    let log = CheckpointLog::new(root.clone(), WriterId::random());
-    let new = CheckpointMetadata {
-        query_id: new_query_id(),
-        created_at_ms: started_at_ms,
-    };
-    let metadata = executor
-        .io_handle()
-        .spawn(async move { log.open_metadata(new).await })
-        .await
-        .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))??;
+    let metadata = open_metadata(state, &root, started_at_ms).await?;
 
     let query_id = QueryId(state.runtime.next_index());
     let pool = state
@@ -330,6 +369,7 @@ pub(super) async fn start(
             launch: launch.clone(),
             rights,
             reported,
+            real_time: matches!(trigger, StreamTrigger::RealTime { .. }),
         };
         let started = Cell::new(false);
         let on_started = |cancel: LocalCancel| {

@@ -58,7 +58,7 @@ pub(crate) fn is_built_in(name: &str) -> bool {
 }
 
 /// Whether `name` (from [`provider`]) is a file format.
-fn is_file_format(name: &str) -> bool {
+pub(crate) fn is_file_format(name: &str) -> bool {
     [
         "parquet",
         "csv",
