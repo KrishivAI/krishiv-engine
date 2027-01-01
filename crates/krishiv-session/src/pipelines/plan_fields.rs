@@ -60,6 +60,7 @@ impl Facts {
                 .chain(member.flows.iter().map(|flow| &flow.source))
                 .any(|definition| match definition {
                     StoredDefinition::Sql(_) | StoredDefinition::Connect { .. } => false,
+                    StoredDefinition::AutoCdc(_) => true,
                 }),
             check_actions: check_actions(&member.options.table_properties),
             connections: sink(kind, member.sink_format.as_deref()),
@@ -85,6 +86,7 @@ impl Facts {
                 .chain(member.flows.iter().map(|flow| &flow.source))
                 .any(|definition| match definition {
                     Definition::Sql(_) | Definition::Connect { .. } => false,
+                    Definition::AutoCdc(_) => true,
                 }),
             check_actions: check_actions(&member.table_properties),
             connections,

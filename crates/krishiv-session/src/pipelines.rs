@@ -19,7 +19,7 @@ use std::fmt;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
-use crate::pipeline_graph::{NameScope, RunSelection, parse_name};
+use crate::pipeline_graph::{AutoCdcSpec, NameScope, RunSelection, parse_name};
 use crate::{DataFrame, PrincipalKind, Session};
 
 use store::runs::StateChange;
@@ -162,6 +162,8 @@ pub enum Definition {
         /// The Spark protocol version it was sent under.
         spark_version: String,
     },
+    /// The changes of a source, applied to the target by key (`AUTO CDC INTO`).
+    AutoCdc(Box<AutoCdcSpec>),
 }
 
 impl fmt::Debug for Definition {
@@ -176,6 +178,7 @@ impl fmt::Debug for Definition {
                 .field("relation_bytes", &relation.len())
                 .field("spark_version", spark_version)
                 .finish(),
+            Self::AutoCdc(spec) => spec.fmt(f),
         }
     }
 }

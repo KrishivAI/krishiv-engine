@@ -17,7 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/flow_plan.rs` a flow's query as a stream; `pipelines/flows.rs` runs, keeps and stops the flows; `pipelines/resume.rs` continuous runs again after a restart; `pipelines/work.rs` the work of a run that can still write; `pipelines/marker.rs` the marker at a pipeline's storage
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/flow_plan.rs` a flow's query as a stream; `pipelines/flows.rs` runs, keeps and stops the flows; `pipelines/resume.rs` continuous runs again after a restart; `pipelines/auto_cdc.rs` applies a microbatch of an AUTO CDC flow (SCD type 1); `pipelines/auto_cdc/tables.rs` its target and auxiliary table; `pipelines/work.rs` the work of a run that can still write; `pipelines/marker.rs` the marker at a pipeline's storage
 - `src/pipelines/catalog_file.rs` `CatalogFile`, the pipeline catalog in files (`catalog_file/{files,format,clean}.rs`, `store/image.rs`); `pipelines/durable.rs` its one writer and the start of a server on it; `access/pipeline_catalog.rs` keeps every session away from its files
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
@@ -54,6 +54,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/streaming.rs`, `src/streaming/{reader,writer}.rs` (feature `streaming`, DS-2) `Session::read_stream` / `DataFrame::{is_streaming,write_stream}`: `DataStreamReader` and `DataStreamWriter` with Spark's refusals
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
 - `src/stream/table_target.rs` the table `toTable` writes: access, column matching, the opened `StreamTarget`
+- `src/stream/cdc_sink.rs` the sink of an AUTO CDC flow: epochs kept until the commit, applied strictly in order
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/stream_sinks.rs` `StreamSinkFactory` and the stream sinks registered on the runtime
 - `src/catalog.rs` session catalog

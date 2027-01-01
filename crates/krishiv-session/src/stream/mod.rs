@@ -6,6 +6,7 @@
 //! driver's future is not `Send`; its tasks run on the engine runtime's executor. A handle holds
 //! no session: a session that is dropped stops its queries, and dropping a handle stops nothing.
 
+mod cdc_sink;
 mod env;
 mod manager;
 mod registry;

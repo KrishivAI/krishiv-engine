@@ -295,18 +295,16 @@ impl DataStreamWriter {
         self.check(None, None).await
     }
 
-    /// Starts the query as `flow` of a pipeline run, into `table` or, without one, the format's sink.
+    /// Starts the query as `flow` of a pipeline run, into `target` or, without one, the format's sink.
     ///
     /// # Errors
     /// Those of [`Self::start`] and [`Self::to_table`], and `OPERATION_CANCELED` when the run has ended.
     pub(crate) async fn start_flow(
         mut self,
-        table: Option<&str>,
+        target: Option<Target>,
         flow: FlowStart,
     ) -> Result<StreamingQuery, KrishivError> {
-        if let Some(name) = table {
-            self.function = Some(Target::Table(name.to_owned()));
-        }
+        self.function = target;
         self.check(None, Some(flow)).await
     }
 
@@ -351,8 +349,10 @@ impl DataStreamWriter {
         if partitioned && ["memory", "foreach", "foreachBatch"].contains(&sink.as_str()) {
             return Err(LegacyErrorTemp1197 { operation: sink }.into());
         }
-        if matches!(self.function, Some(Target::ForeachBatch(_)))
-            && matches!(self.trigger, Trigger::Continuous { .. })
+        if matches!(
+            self.function,
+            Some(Target::ForeachBatch(_) | Target::AutoCdc(_))
+        ) && matches!(self.trigger, Trigger::Continuous { .. })
         {
             return Err(LegacyErrorTemp1195 { source: sink }.into());
         }
@@ -378,7 +378,9 @@ impl DataStreamWriter {
                 .into());
             }
         }
-        if matches!(self.function, Some(Target::Table(_))) && mode != OutputMode::Append {
+        if matches!(self.function, Some(Target::Table(_) | Target::AutoCdc(_)))
+            && mode != OutputMode::Append
+        {
             // The table is made in the session's default format, as Spark's is.
             let format = session.conf().get("spark.sql.sources.default");
             return Err(StreamingOutputModeUnsupportedDatasource {
@@ -389,7 +391,7 @@ impl DataStreamWriter {
         }
         // These sinks take a temporary checkpoint folder.
         let temporary = match &self.function {
-            Some(function) => !matches!(function, Target::Table(_)),
+            Some(function) => !matches!(function, Target::Table(_) | Target::AutoCdc(_)),
             None => ["memory", "console", "noop"].contains(&sink.as_str()),
         };
         if !temporary

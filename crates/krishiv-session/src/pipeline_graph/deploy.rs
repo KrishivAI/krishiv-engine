@@ -14,7 +14,6 @@ use krishiv_types::DataType;
 
 use super::{
     FlowQuery, GraphFlow, GraphName, GraphTableKind, RegisteredGraph, RunSelection, SourceLocation,
-    auto_cdc,
 };
 use crate::Session;
 use crate::pipelines::{
@@ -316,8 +315,8 @@ fn inputs(flow: &GraphFlow) -> AnalysisInputs {
     }
 }
 
-fn definition(flow: &GraphFlow) -> Result<Definition, KrishivError> {
-    Ok(match &flow.query {
+fn definition(flow: &GraphFlow) -> Definition {
+    match &flow.query {
         FlowQuery::Sql(text) => Definition::Sql(text.clone()),
         FlowQuery::Connect {
             relation,
@@ -326,8 +325,8 @@ fn definition(flow: &GraphFlow) -> Result<Definition, KrishivError> {
             relation: relation.clone(),
             spark_version: spark_version.clone(),
         },
-        FlowQuery::AutoCdc(_) => return Err(auto_cdc::not_applied()),
-    })
+        FlowQuery::AutoCdc(spec) => Definition::AutoCdc(spec.clone()),
+    }
 }
 
 /// The flows of a graph by target; each dataset takes its own out, so what is left has no dataset.
@@ -362,7 +361,7 @@ impl<'g> Flows<'g> {
             }
             .into());
         };
-        member.source = Some(definition(flow)?);
+        member.source = Some(definition(flow));
         member.analysis = Some(inputs(flow));
         Ok(())
     }
@@ -373,7 +372,7 @@ impl<'g> Flows<'g> {
             .take(target)?
             .into_iter()
             .map(|flow| {
-                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow)?);
+                let mut spec = FlowSpec::new(dataset(&flow.name), definition(flow));
                 spec.analysis = Some(inputs(flow));
                 spec.location = location(&flow.location);
                 Ok(spec)

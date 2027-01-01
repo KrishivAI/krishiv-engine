@@ -2,7 +2,7 @@
 //! An Auto CDC flow as its definition says it, the same for SQL and Spark Connect, and the checks of such
 //! flows against the finished graph.
 //!
-//! Nothing applies the changes yet, so a graph with a flow that passes every check is refused as well.
+//! Only type 1 is applied; a graph with another flow is refused as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -106,12 +106,18 @@ impl AutoCdcSpec {
     }
 }
 
-/// The refusal of every Auto CDC flow until something applies the changes.
-pub(super) fn not_applied() -> KrishivError {
-    KrishivUnsupportedFeature {
+/// Refuses a flow whose changes nothing applies.
+#[cfg(feature = "streaming")]
+fn applied(spec: &AutoCdcSpec) -> Result<(), KrishivError> {
+    crate::pipelines::auto_cdc::supported(spec)
+}
+
+#[cfg(not(feature = "streaming"))]
+fn applied(_: &AutoCdcSpec) -> Result<(), KrishivError> {
+    Err(KrishivUnsupportedFeature {
         feature: "AUTO CDC flows".to_owned(),
     }
-    .into()
+    .into())
 }
 
 /// Checks the Auto CDC flows of `graph` against their targets, in definition order.
@@ -122,12 +128,10 @@ pub(super) fn check(graph: &PipelineGraphBuilder, flows: &[GraphFlow]) -> Result
     for flow in flows {
         by_target.entry(&flow.target).or_default().push(flow);
     }
-    let mut found = false;
     for flow in flows {
         let FlowQuery::AutoCdc(spec) = &flow.query else {
             continue;
         };
-        found = true;
         if graph.is_temporary_view(&flow.target) {
             return Err(InvalidFlowQueryTypeAutocdcRelationForTemporaryView {
                 flow_identifier: flow.name.quoted(),
@@ -164,8 +168,9 @@ pub(super) fn check(graph: &PipelineGraphBuilder, flows: &[GraphFlow]) -> Result
             }
             .into());
         }
+        applied(spec)?;
     }
-    if found { Err(not_applied()) } else { Ok(()) }
+    Ok(())
 }
 
 fn quoted_list(columns: &[String]) -> String {

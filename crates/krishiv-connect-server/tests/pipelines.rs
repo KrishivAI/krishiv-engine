@@ -19,7 +19,10 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_connect::proto::v4_3 as pb;
 use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
-use krishiv_connect::proto::v4_3::expression::{ExprType, UnresolvedAttribute};
+use krishiv_connect::proto::v4_3::expression::literal::LiteralType;
+use krishiv_connect::proto::v4_3::expression::{
+    ExprType, ExpressionString, Literal, UnresolvedAttribute, UnresolvedFunction,
+};
 use krishiv_connect::proto::v4_3::pipeline_command::define_flow::{
     AutoCdcFlowDetails, Details, WriteRelationFlowDetails,
 };
@@ -548,10 +551,28 @@ fn auto_cdc(
     })
 }
 
-/// An Auto CDC flow is part of the graph, with Spark's errors for its definition; a run of it is refused, never
-/// applied in part.
+/// `name = 'd'`, built from functions as `col(name) == 'd'` is.
+fn equals_d(name: &str) -> pb::Expression {
+    let literal = pb::Expression {
+        expr_type: Some(ExprType::Literal(Literal {
+            literal_type: Some(LiteralType::String("d".to_owned())),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    pb::Expression {
+        expr_type: Some(ExprType::UnresolvedFunction(UnresolvedFunction {
+            function_name: "==".to_owned(),
+            arguments: vec![column(name), literal],
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// An Auto CDC flow is part of the graph, with Spark's errors for its definition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_auto_cdc_flow_is_defined_and_its_run_is_refused() {
+async fn an_auto_cdc_flow_is_defined_with_sparks_errors() {
     let run = start().await;
     let g = create(&run).await;
     assert_eq!(
@@ -562,18 +583,51 @@ async fn an_auto_cdc_flow_is_defined_and_its_run_is_refused() {
         refused(&run, auto_cdc(&g, "t", |d| d.keys.clear())).await,
         "AUTOCDC_EMPTY_KEYS"
     );
-    pipeline(&run, output(&g, "t", pb::OutputType::Table))
-        .await
-        .expect("output");
     pipeline(&run, auto_cdc(&g, "t", |_| ()))
         .await
         .expect("the flow is accepted");
-    let status = pipeline(&run, run_of(&g, |_| ()))
+}
+
+/// The status a run of one Auto CDC flow fails with, after `change` to the flow.
+async fn run_failure(change: impl FnOnce(&mut AutoCdcFlowDetails)) -> tonic::Status {
+    let run = start().await;
+    let g = create(&run).await;
+    pipeline(&run, output(&g, "t", pb::OutputType::Table))
         .await
-        .expect_err("nothing applies the changes yet");
+        .expect("output");
+    pipeline(&run, auto_cdc(&g, "t", change))
+        .await
+        .expect("the flow is accepted");
+    pipeline(&run, run_of(&g, |_| ()))
+        .await
+        .expect_err("the run fails")
+}
+
+/// A flow applies expressions that are columns or SQL text; one built from functions is refused, never left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_cdc_expression_is_a_column_or_sql_text() {
+    let status = run_failure(|d| d.apply_as_deletes = Some(equals_d("op"))).await;
     assert_eq!(error_class(&status), "KRISHIV_UNSUPPORTED_FEATURE");
     assert!(
         status.message().contains("AUTO CDC flows"),
+        "{}",
+        status.message()
+    );
+    if !cfg!(feature = "streaming") {
+        return;
+    }
+    // The source does not exist, so the run still fails, but no longer for its expressions.
+    let status = run_failure(|d| {
+        d.apply_as_deletes = Some(pb::Expression {
+            expr_type: Some(ExprType::ExpressionString(ExpressionString {
+                expression: "op = 'd'".to_owned(),
+            })),
+            ..Default::default()
+        });
+    })
+    .await;
+    assert!(
+        !status.message().contains("AUTO CDC flows"),
         "{}",
         status.message()
     );
@@ -763,8 +817,7 @@ impl FunctionRegistry for WithUserFunction {
 }
 
 /// Every member of a dry run says whether it runs user code, whether an Auto CDC flow writes it, which checks it
-/// declares and what it uses outside the catalog. A graph with an Auto CDC flow has no plan yet
-/// (`an_auto_cdc_flow_is_defined_and_its_run_is_refused`), so `auto_cdc` is false on every member.
+/// declares and what it uses outside the catalog. No member here has an Auto CDC flow, so `auto_cdc` is false on each.
 /// No flow of a client can write a sink yet either: what a sink reports is tested in `krishiv-session`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dry_run_says_what_each_member_runs_and_uses() {

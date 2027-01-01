@@ -27,6 +27,7 @@ use krishiv_plan::analyzer::AccessPolicy;
 use krishiv_stream::trigger::StreamTrigger;
 
 use super::analysis::{self, Form, Graph, flow_of};
+use super::auto_cdc::Type1;
 use super::diff::quoted;
 use super::flow_start::FlowStart;
 use super::policy::OwnFolder;
@@ -42,6 +43,9 @@ use crate::{DataFrame, Session};
 
 /// The folder below a pipeline's storage that holds its flows' checkpoints.
 const FOLDER: &str = "_krishiv_flows";
+
+/// The format of the streaming tables' catalogs, which an AUTO CDC flow's auxiliary table has too.
+const TABLE_FORMAT: &str = "iceberg";
 
 /// How often a wait looks whether the run may go on.
 const LOOK: Duration = Duration::from_millis(250);
@@ -68,6 +72,8 @@ const RESTARTS: Restarts = Restarts {
 enum Target {
     /// A table, its name as SQL text.
     Table(String),
+    /// The table of an AUTO CDC flow, and its auxiliary table.
+    AutoCdc(Arc<Type1>),
     Sink {
         format: String,
         options: BTreeMap<String, String>,
@@ -99,7 +105,14 @@ impl Flow {
             .trigger(trigger)
             .option("checkpointLocation", &self.checkpoint);
         match &self.target {
-            Target::Table(table) => writer.start_flow(Some(table), start).await,
+            Target::Table(table) => {
+                let target = crate::stream::Target::Table(table.clone());
+                writer.start_flow(Some(target), start).await
+            }
+            Target::AutoCdc(type1) => {
+                let target = crate::stream::Target::AutoCdc(Arc::clone(type1));
+                writer.start_flow(Some(target), start).await
+            }
             Target::Sink { format, options } => {
                 let options = options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
                 let writer = writer.format(format).options(options);
@@ -328,7 +341,7 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
         .chain(member.flows.iter().map(|f| &f.source));
     if sources
         .into_iter()
-        .any(|source| !matches!(source, StoredDefinition::Sql(_)))
+        .any(|source| matches!(source, StoredDefinition::Connect { .. }))
     {
         return Err(unsupported(
             "running a pipeline flow whose query is not SQL text",
@@ -378,8 +391,20 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
                 Arc::clone(&owner.state.policy),
             );
             empty(&session, run, member).await?;
+            for flow in &flows {
+                if let Target::AutoCdc(type1) = &flow.target {
+                    type1
+                        .create_auxiliary(&session, &flow.df, TABLE_FORMAT)
+                        .await?;
+                }
+            }
         }
     } else {
+        for flow in &flows {
+            if let Target::AutoCdc(type1) = &flow.target {
+                type1.check_state(&flow.df.session, &flow.df).await?;
+            }
+        }
         for (flow, known) in flows.iter_mut().zip(known) {
             flow.checkpoint = match known {
                 Some(known) => known.checkpoint_root,
@@ -481,7 +506,13 @@ async fn frames(
             Arc::clone(policy),
         );
         let df = analysis::prepare_definition(&session, members, graph, definition, Form::Stream);
-        let target = target(member)?;
+        let target = match &definition.cdc {
+            Some(spec) => Target::AutoCdc(Arc::new(Type1::new(
+                member.ident.clone(),
+                spec.as_ref().clone(),
+            )?)),
+            None => target(member)?,
+        };
         let in_memory =
             matches!(&target, Target::Sink { format, .. } if format.eq_ignore_ascii_case("memory"));
         flows.push(Flow {

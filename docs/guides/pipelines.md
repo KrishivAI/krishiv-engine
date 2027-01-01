@@ -24,9 +24,8 @@ Three limits apply:
   aggregates, joins and `DISTINCT` are refused at the deploy.
 - **Members defined by Python functions are refused.** The decorators exist with PySpark's signatures and register
   the definition, but the engine does not run the function.
-- **Auto CDC flows are checked, not run.** With Spark 4.3 selected, `CREATE STREAMING TABLE ... FLOW AUTO CDC` and
-  `CREATE FLOW ... AS AUTO CDC INTO` are parsed and validated, then refused with `KRISHIV_UNSUPPORTED_FEATURE`.
-  Python's `create_auto_cdc_flow` is refused too.
+- **Auto CDC flows deploy as SCD type 1 only**, and a run fails like that of any flow over `STREAM t`. `STORED AS SCD
+  TYPE 2` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. See [Apply a change feed](#apply-a-change-feed).
 
 ## A project
 
@@ -143,6 +142,38 @@ and keeps them running. It is a property of the run, not of the pipeline: in Rus
 - After a restart, a server without authentication starts the runs again that its end cut off. It leaves alone a
   pipeline that is stopped or paused, and a run that an orchestrator started with a writer token. **A server with
   authentication starts none itself**: the owner has to start the run again.
+
+## Apply a change feed
+
+With Spark 4.3 selected, an AUTO CDC flow keeps one row per key in a streaming table: the newest by `SEQUENCE BY`.
+
+<!-- no-run: a run cannot read a table as a stream yet -->
+```sql
+CREATE STREAMING TABLE customers;
+CREATE FLOW customers_cdc AS AUTO CDC INTO customers
+FROM STREAM customer_changes
+KEYS (id)
+APPLY AS DELETE WHEN op = 'DELETE'
+SEQUENCE BY changed_at
+COLUMNS * EXCEPT (op)
+STORED AS SCD TYPE 1;
+```
+
+- Changes may arrive late or twice. A change older than the stored one is dropped; so is one older than the key's
+  last delete.
+- A null key or a null sequence fails the run. The sequence needs a type that has an order.
+- The target must be an Iceberg table of a declared catalog. It gets the column `__spark_autocdc_metadata`, as in
+  Spark, and `SELECT *` shows it.
+- The deletes are kept in a second table, `__spark_autocdc_aux_state_<target>`, in the same namespace. The pipeline's
+  owner needs the right to create, read and modify it. It has no retention: it holds one row for each deleted key until
+  the key is written again. Dropping the pipeline leaves it; a full refresh makes it anew. If it is missing, run a full
+  refresh.
+- Every batch merges into both tables and rewrites the data files it touches, so a longer trigger interval costs less.
+- The source must be able to send the same rows again after a failure. Other sources are refused.
+- A writer token is checked before each batch, not inside the two merges, so a batch that a replaced run already started
+  can still be written.
+- In Python, `sequence_by` and `apply_as_deletes` take a column name or `expr("...")`. Other column expressions, such
+  as `col("op") == "DELETE"`, are refused. So are subqueries and case-sensitive names.
 
 ## Manage a pipeline
 

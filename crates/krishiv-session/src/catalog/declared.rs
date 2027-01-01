@@ -176,7 +176,9 @@ impl QueryCatalog {
         name: &[String],
         version: Option<TableVersion>,
     ) -> Option<std::collections::BTreeMap<String, String>> {
-        let table = self.declared_loads().loaded(&Self::declared_key(name, version))?;
+        let table = self
+            .declared_loads()
+            .loaded(&Self::declared_key(name, version))?;
         Some(table.properties())
     }
 }

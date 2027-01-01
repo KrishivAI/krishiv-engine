@@ -34,11 +34,13 @@ use krishiv_types::stream::{SinkId, SourceId};
 use krishiv_types::{DataType, StructType};
 
 use super::StreamingQuery;
+use super::cdc_sink;
 use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
 use super::table_target::{self, TableTarget};
+use crate::pipelines::auto_cdc::Type1;
 use crate::pipelines::flow_start::FlowStart;
 use crate::stream_sinks::StreamSinkFactory;
 use crate::stream_target::StreamWrite;
@@ -54,6 +56,8 @@ pub(crate) enum Target {
     ForeachBatch(BatchFunction),
     /// `to_table`, resolved when the query starts.
     Table(String),
+    /// The table and the auxiliary table of an AUTO CDC flow.
+    AutoCdc(Arc<Type1>),
     /// `format("postgresql")`, until the start checked it and made it a [`Self::Connector`].
     #[cfg(feature = "jdbc")]
     Postgres,
@@ -74,7 +78,7 @@ impl Target {
             Self::Noop => "noop",
             Self::Foreach(_) => "foreach",
             Self::ForeachBatch(_) => "foreachBatch",
-            Self::Table(_) => "table",
+            Self::Table(_) | Self::AutoCdc(_) => "table",
             #[cfg(feature = "jdbc")]
             Self::Postgres => crate::jdbc_stream::POSTGRESQL,
             Self::Connector(factory) => factory.name(),
@@ -121,6 +125,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if let Some(table) = &mut table {
         uses.append(&mut table.uses);
     }
+    if let Target::AutoCdc(type1) = &request.target {
+        uses.extend(cdc_sink::uses(&session, &analysis.analyzed, type1).await?);
+    }
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let (requested, asked_by) = requested(&session, &request.options)?;
@@ -136,6 +143,12 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         may_lose = source_may_lose(&*binding.source);
         Ok(binding)
     })?;
+    if may_lose && matches!(request.target, Target::AutoCdc(_)) {
+        // A change that is lost leaves a wrong row in the target for good.
+        return Err(crate::streaming::unsupported(
+            "an AUTO CDC flow over a source that may lose rows or cannot be read again".to_owned(),
+        ));
+    }
     let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
@@ -488,7 +501,9 @@ fn described_sink(target: &Target) -> (&str, bool) {
         Target::Foreach(_) => ("ForeachWriterTable", true),
         Target::Noop => ("NoopTable", true),
         Target::ForeachBatch(_) => ("ForeachBatchSink", false),
-        Target::Table { .. } => ("Table", true),
+        Target::Table(_) => ("Table", true),
+        // A merge writes fewer rows than the batch has.
+        Target::AutoCdc(_) => ("Table", false),
         #[cfg(feature = "jdbc")]
         Target::Postgres => (target.name(), true),
         Target::Connector(factory) => (factory.description(), true),
@@ -554,6 +569,7 @@ fn sink(
                 "the table `{name}` of a streaming query was not opened"
             )));
         }
+        Target::AutoCdc(type1) => cdc_sink::factory(session, id, Arc::clone(schema), type1),
         #[cfg(feature = "jdbc")]
         Target::Postgres => {
             return Err(crate::partitions::internal(

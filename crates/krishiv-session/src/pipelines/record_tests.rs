@@ -217,3 +217,36 @@ fn an_owner_is_who_not_which_groups_and_never_a_definer() {
 fn a_full_refresh_is_stronger_than_a_keep() {
     assert!(StoredDecision::FullRefresh > StoredDecision::Keep);
 }
+
+/// An Auto CDC flow is stored in full and read back the same; `Debug` shows none of its expressions.
+#[test]
+fn an_auto_cdc_flow_is_stored_in_full() {
+    use crate::pipeline_graph::{AutoCdcSpec, CdcColumns, CdcExpr, ScdType};
+
+    let spec = AutoCdcSpec {
+        source: "STREAM changes".to_owned(),
+        keys: vec!["id".to_owned(), "Region".to_owned()],
+        sequence_by: CdcExpr::Sql("struct(ts, 'hunter2')".to_owned()),
+        delete_when: Some(CdcExpr::Connect {
+            expression: b"hunter2".to_vec(),
+            spark_version: "4.3".to_owned(),
+        }),
+        columns: Some(CdcColumns::Except(vec!["op".to_owned()])),
+        scd_type: ScdType::Type2,
+        track_history: Some(CdcColumns::Only(vec!["v".to_owned()])),
+        case_sensitive: true,
+    };
+    let stored = StoredDefinition::from(Definition::AutoCdc(Box::new(spec.clone())));
+    assert!(!format!("{stored:?}").contains("hunter2"), "{stored:?}");
+
+    let mut deployment = sample();
+    deployment.members[1].flows[0].source = stored;
+    let bytes = deployment.encode().unwrap();
+    let read = PipelineDeployment::decode(&bytes).unwrap();
+    assert_eq!(read, deployment);
+    let Definition::AutoCdc(back) = Definition::from(read.members[1].flows[0].source.clone())
+    else {
+        panic!("another kind of definition");
+    };
+    assert!(*back == spec);
+}

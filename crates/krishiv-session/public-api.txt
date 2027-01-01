@@ -2836,6 +2836,7 @@ pub fn krishiv_session::pipelines::Decision::fmt(&self, &mut core::fmt::Formatte
 impl core::marker::Copy for krishiv_session::pipelines::Decision
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::Decision
 #[non_exhaustive] pub enum krishiv_session::pipelines::Definition
+pub krishiv_session::pipelines::Definition::AutoCdc(alloc::boxed::Box<krishiv_session::pipeline_graph::AutoCdcSpec>)
 pub krishiv_session::pipelines::Definition::Connect
 pub krishiv_session::pipelines::Definition::Connect::relation: alloc::vec::Vec<u8>
 pub krishiv_session::pipelines::Definition::Connect::spark_version: alloc::string::String

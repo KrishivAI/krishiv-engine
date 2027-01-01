@@ -32,7 +32,7 @@ use krishiv_common::error::{
 use krishiv_plan::analyzer::orderable;
 use krishiv_types::DataType;
 
-use super::analysis::same_name;
+use super::analysis::{METADATA, same_name};
 use crate::catalog::quote_parts;
 use crate::column::Column;
 use crate::dataframe::{DataFrame, JoinType};
@@ -48,8 +48,6 @@ pub(crate) mod tables;
 
 /// The prefix Spark keeps for its own columns and tables.
 pub(super) const RESERVED_PREFIX: &str = "__spark_autocdc_";
-/// The struct column of both tables.
-pub(super) const METADATA: &str = "__spark_autocdc_metadata";
 pub(super) const DELETE_SEQUENCE: &str = "deleteSequence";
 pub(super) const UPSERT_SEQUENCE: &str = "upsertSequence";
 
@@ -78,21 +76,17 @@ impl Type1 {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for type 2, case-sensitive names and an expression that is not SQL text.
     pub(crate) fn new(target: Vec<String>, spec: AutoCdcSpec) -> Result<Self, KrishivError> {
-        if spec.scd_type != ScdType::Type1 {
-            return Err(super::unsupported("AUTO CDC flows stored as SCD type 2"));
-        }
-        if spec.case_sensitive {
-            return Err(super::unsupported(
-                "AUTO CDC flows with case-sensitive names",
-            ));
-        }
-        sql_text(&spec.sequence_by)?;
-        spec.delete_when.as_ref().map(sql_text).transpose()?;
+        supported(&spec)?;
         Ok(Self {
             auxiliary: tables::auxiliary_name(&target)?,
             target,
             spec,
         })
+    }
+
+    /// The tables a batch writes, by their name parts.
+    pub(crate) fn tables(&self) -> [&[String]; 2] {
+        [&self.target, &self.auxiliary]
     }
 
     /// Applies the change rows of batch `batch`. Batches must be applied one after the other.
@@ -286,6 +280,24 @@ fn shape(spec: &AutoCdcSpec, source: Vec<String>) -> Result<Shape, KrishivError>
         keys,
         selected,
     })
+}
+
+/// Refuses a flow that nothing applies.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for type 2, case-sensitive names and an expression that is not SQL text.
+pub(crate) fn supported(spec: &AutoCdcSpec) -> Result<(), KrishivError> {
+    if spec.scd_type != ScdType::Type1 {
+        return Err(super::unsupported("AUTO CDC flows stored as SCD type 2"));
+    }
+    if spec.case_sensitive {
+        return Err(super::unsupported(
+            "AUTO CDC flows with case-sensitive names",
+        ));
+    }
+    sql_text(&spec.sequence_by)?;
+    spec.delete_when.as_ref().map(sql_text).transpose()?;
+    Ok(())
 }
 
 /// `rows` with the sequence and whether each row is a delete.

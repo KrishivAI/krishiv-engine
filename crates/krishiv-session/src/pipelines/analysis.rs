@@ -4,12 +4,15 @@
 //! Each definition is analysed in a clean session of its own, over the catalog as it is plus the
 //! members analysed before it. Nothing is executed and no table is created.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use krishiv_common::config::{lookup, resolve_alternative};
-use krishiv_common::error::{KrishivError, KrishivPipelineGraphInvalid};
+use krishiv_common::error::{
+    AutocdcMultipleFlowsToTarget, KrishivError, KrishivPipelineGraphInvalid,
+};
 use krishiv_common::principal::Principal;
 use krishiv_common::redact::RedactedSql;
 use krishiv_plan::analyzer::{AccessPolicy, SecurableUse};
@@ -26,8 +29,12 @@ use super::{AnalysisInputs, DatasetName, Definition, DeployRequest, MemberKind, 
 use crate::Session;
 use crate::dataframe::DataFrame;
 use crate::partitions::quote_identifier;
+use crate::pipeline_graph::{AutoCdcSpec, CdcExpr};
 use crate::run_site::sql_context;
 use crate::store::{CatalogTable, InMemoryCatalogStore, StoreColumn, TableLayout};
+
+/// The column of an Auto CDC target that holds the sequence of the change each row comes from.
+pub(super) const METADATA: &str = "__spark_autocdc_metadata";
 
 pub(super) fn graph_invalid(reason: impl Into<String>) -> KrishivError {
     KrishivPipelineGraphInvalid {
@@ -95,6 +102,8 @@ pub(super) struct Lowered {
     pub(super) unqualified: BTreeSet<String>,
     /// The client code it calls.
     pub(super) code: BTreeSet<String>,
+    /// What an Auto CDC flow applies to the target; the plan then reads its source.
+    pub(super) cdc: Option<Box<AutoCdcSpec>>,
 }
 
 /// The graph with its definitions lowered.
@@ -224,10 +233,18 @@ pub(super) async fn lower_graph(
     let mut applied: Option<AnalysisInputs> = None;
     for (index, member) in members.iter().enumerate() {
         for (definition, own) in member_definitions(member) {
-            let Definition::Sql(sql) = definition else {
-                return Err(super::unsupported(
-                    "a pipeline definition given as a Spark Connect relation",
-                ));
+            let (sql, cdc) = match definition {
+                Definition::Sql(sql) => (Cow::Borrowed(sql.as_str()), None),
+                Definition::AutoCdc(spec) => {
+                    check_cdc(member, spec)?;
+                    let sql = format!("SELECT * FROM {}", spec.source);
+                    (Cow::Owned(sql), Some(spec.clone()))
+                }
+                Definition::Connect { .. } => {
+                    return Err(super::unsupported(
+                        "a pipeline definition given as a Spark Connect relation",
+                    ));
+                }
             };
             let inputs = effective_inputs(&request.analysis, own);
             apply(session, applied.as_ref(), &inputs).await?;
@@ -236,7 +253,7 @@ pub(super) async fn lower_graph(
                 plan,
                 streams,
                 text,
-            } = lower_text(session, sql)?;
+            } = lower_text(session, &sql)?;
             let nested = |sql: &str, args: &SqlArgs| match args {
                 SqlArgs::None => lower_text(session, sql).map(|query| query.plan),
                 _ => Err(super::unsupported(
@@ -246,7 +263,16 @@ pub(super) async fn lower_graph(
             check_plan(&quoted(&member.name), &plan, &nested)?;
             // A definition may name things by a case rule of its own.
             let sensitive = case_sensitivity(&inputs.conf).unwrap_or(case_sensitive);
-            let found = names(&plan, sensitive, &nested)?;
+            let mut found = names(&plan, sensitive, &nested)?;
+            if let Some(spec) = &cdc {
+                // The expressions may call functions, but what they read would be missing in the graph.
+                let text = with_expressions(spec);
+                let all = names(&lower_text(session, &text)?.plan, sensitive, &nested)?;
+                if all.tables.len() != found.tables.len() {
+                    return Err(super::unsupported("a subquery in an AUTO CDC flow"));
+                }
+                found.code = all.code;
+            }
             let mut reads = BTreeSet::new();
             let mut unqualified = BTreeSet::new();
             for table in &found.tables {
@@ -276,6 +302,7 @@ pub(super) async fn lower_graph(
                 reads,
                 unqualified,
                 code: found.code,
+                cdc,
             });
         }
     }
@@ -309,6 +336,74 @@ fn member_definitions(
         .iter()
         .map(|f| (&f.source, f.analysis.as_ref().or(member.analysis.as_ref())));
     source.chain(flows)
+}
+
+/// Refuses an Auto CDC flow that is not the only flow of a streaming table or of a kind nothing applies.
+fn check_cdc(member: &MemberSpec, spec: &AutoCdcSpec) -> Result<(), KrishivError> {
+    if member.kind != MemberKind::StreamingTable {
+        return Err(super::unsupported(&format!(
+            "an AUTO CDC flow into {}, which is not a streaming table",
+            quoted(&member.name)
+        )));
+    }
+    if member_definitions(member).count() > 1 {
+        let own = member.source.iter().map(|_| &member.name);
+        let flows = own.chain(member.flows.iter().map(|flow| &flow.name));
+        return Err(AutocdcMultipleFlowsToTarget {
+            table_name: quoted(&member.name),
+            flows: flows.map(quoted).collect::<Vec<_>>().join(", "),
+        }
+        .into());
+    }
+    supported(spec)
+}
+
+#[cfg(feature = "streaming")]
+fn supported(spec: &AutoCdcSpec) -> Result<(), KrishivError> {
+    super::auto_cdc::supported(spec)
+}
+
+#[cfg(not(feature = "streaming"))]
+fn supported(_: &AutoCdcSpec) -> Result<(), KrishivError> {
+    Err(super::unsupported("AUTO CDC flows"))
+}
+
+/// A query over the source of `spec` with its expressions in it, to find what they name.
+fn with_expressions(spec: &AutoCdcSpec) -> String {
+    let mut text = "SELECT *".to_owned();
+    for expression in std::iter::once(&spec.sequence_by).chain(&spec.delete_when) {
+        if let CdcExpr::Sql(sql) = expression {
+            // On a line of its own, so that a comment at its end stays its own.
+            text.push_str(&format!(", (\n{sql}\n)"));
+        }
+    }
+    text.push_str(&format!(" FROM {}", spec.source));
+    text
+}
+
+/// `df`, or for an Auto CDC flow the columns of its target over `df`, its source.
+#[cfg(feature = "streaming")]
+async fn output_frame(definition: &Lowered, df: DataFrame) -> Result<DataFrame, KrishivError> {
+    match &definition.cdc {
+        Some(spec) => super::auto_cdc::target_frame(spec, &df).await,
+        None => Ok(df),
+    }
+}
+
+#[cfg(not(feature = "streaming"))]
+#[expect(clippy::unused_async, reason = "the same form as with streaming")]
+async fn output_frame(_: &Lowered, df: DataFrame) -> Result<DataFrame, KrishivError> {
+    Ok(df)
+}
+
+/// The fingerprint `plan_fp` of a definition, with what an Auto CDC flow adds to its plan.
+fn definition_fp(definition: &Lowered, plan_fp: Fp128) -> Fp128 {
+    let Some(spec) = &definition.cdc else {
+        return plan_fp;
+    };
+    let mut parts = vec![hex(&plan_fp), format!("{:?}", spec.scd_type)];
+    parts.extend(spec.keys.iter().map(|key| key.to_lowercase()));
+    text_fingerprint(&parts)
 }
 
 /// The full name of a table written as `parts`.
@@ -479,6 +574,7 @@ async fn analyse(
     definition: &Lowered,
 ) -> Result<Found, KrishivError> {
     let df = prepare_definition(deploy, members, graph, definition, Form::Batch).await?;
+    let df = output_frame(definition, df).await?;
     let env = deploy.query_env();
     let conf = env.analysis.conf;
     let catalog = Arc::clone(&env.catalog);
@@ -486,14 +582,14 @@ async fn analyse(
         .analyzed_in_with_text(env, Some(&definition.text))
         .await?;
     let analyzed = &analysis.analyzed;
+    let plan_fp = plan_fingerprint(&analyzed.plan, deploy.state.profile, &conf).into();
     Ok(Found {
-        schema: StructType::new(
-            analyzed
-                .output
-                .iter()
-                .map(|c| StructField::new(c.name.clone(), c.data_type.clone(), c.nullable)),
-        ),
-        plan_fp: plan_fingerprint(&analyzed.plan, deploy.state.profile, &conf).into(),
+        schema: StructType::new(analyzed.output.iter().map(|c| {
+            // The engine writes the metadata; Spark adds the column as nullable.
+            let nullable = c.nullable || (definition.cdc.is_some() && c.name == METADATA);
+            StructField::new(c.name.clone(), c.data_type.clone(), nullable)
+        })),
+        plan_fp: definition_fp(definition, plan_fp),
         securables: analyzed.securables.clone(),
         user_code: !definition.code.is_empty()
             || krishiv_plan::user_function(analyzed.plan.root()).is_some()
@@ -542,6 +638,10 @@ fn or_nullable(field: &StructField, nullable: bool) -> StructField {
         field.nullable() || nullable,
     )
     .with_metadata(field.metadata().clone())
+}
+
+fn is_cdc(member: &MemberSpec) -> bool {
+    member_definitions(member).any(|(d, _)| matches!(d, Definition::AutoCdc(_)))
 }
 
 /// The schema of `member`: the declared one, which every flow must fit, else the columns of its
@@ -599,7 +699,17 @@ fn member_schema(
     let Some(declared) = &member.schema else {
         return Ok(StructType::new(fields));
     };
+    let mut declared = declared.clone();
     for field in &fields {
+        if is_cdc(member) && field.name() == METADATA {
+            // Of the engine, not of the user's declaration. A declared one fails below when it does not fit.
+            let mut known = declared.fields().iter();
+            if !known.any(|d| same_name(d.name(), METADATA, case_sensitive)) {
+                let all = declared.fields().iter().cloned();
+                declared = StructType::new(all.chain([field.clone()]));
+                continue;
+            }
+        }
         let fits = declared.fields().iter().any(|d| {
             same_name(d.name(), field.name(), case_sensitive) && d.data_type() == field.data_type()
         });
@@ -612,7 +722,7 @@ fn member_schema(
             )));
         }
     }
-    Ok(declared.clone())
+    Ok(declared)
 }
 
 /// `columns` as `schema` spells them.
