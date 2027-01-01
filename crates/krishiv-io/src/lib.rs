@@ -168,6 +168,6 @@ pub use xml_format::XmlFormat;
 #[cfg(test)]
 mod bad_record_tests;
 #[cfg(test)]
-mod iceberg_test_files;
+mod iceberg_file_tests;
 #[cfg(test)]
 mod tests;

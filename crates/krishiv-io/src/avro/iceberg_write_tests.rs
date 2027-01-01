@@ -13,7 +13,7 @@ use object_store::ObjectStoreExt;
 use object_store::path::Path;
 
 use super::*;
-use crate::iceberg_test_files::{Env, STORE, golden, uuid_fixed_as_written};
+use crate::iceberg_file_tests::{Env, STORE, golden, uuid_fixed_as_written};
 use crate::io::{ByteRange, FileRef, StoreId};
 use crate::parquet::ParquetFormat;
 use crate::request::{FieldMapping, ScanRequest, WithoutFieldIds};
