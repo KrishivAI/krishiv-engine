@@ -1218,10 +1218,13 @@ impl Inner {
     /// Stops `victim` (an idle worker taken with `take_oldest_idle`, the state lock released), then releases
     /// its charge and wakes the waiters; returns the re-taken lock.
     fn evicted(&self, victim: (Worker, Owner)) -> MutexGuard<'_, State> {
-        let (worker, owner) = victim;
+        let (mut worker, owner) = victim;
+        let charge = worker.idle_memory.take();
         drop(worker);
         let mut state = self.lock();
         state.forget(&owner);
+        // Last: a query granted these bytes finds the worker gone from the counts too.
+        drop(charge);
         self.freed.notify_all();
         state
     }

@@ -256,3 +256,50 @@ fn a_worker_becomes_idle_without_room_for_it_twice() {
     child.kill().expect("kill");
     child.wait().expect("wait");
 }
+
+/// A query that needs the room of an idle worker asks for it, and gets it once the worker is stopped.
+#[test]
+fn a_query_asks_the_idle_workers_for_room() {
+    let (mut child, fd) = victim();
+    let bytes = 64 * MIB;
+    let root = TreePool::new(&MemoryConfig {
+        limit: Some(bytes + bytes / 2),
+        quantum: 1,
+        spill_wait_timeout: Duration::from_secs(60),
+        abort_release_timeout: Duration::from_millis(200),
+        spill_scratch_reserve: 0,
+        resident_guard: false,
+    });
+    let memory = Memory::new(false);
+    memory
+        .thread
+        .set(std::thread::current())
+        .expect("not started");
+    memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
+    let meter = memory.lease(own_pid(), fd, None).expect("lease");
+    meter.resident.store(bytes, Ordering::Relaxed);
+    memory.end(&meter);
+    let idle = memory.idle(&meter).expect("fits");
+
+    let query = root.child("q", None);
+    let asking = std::thread::spawn(move || {
+        let charge = ConsumerHandle::register(query, "sort", None);
+        let mut held = charge.reservation();
+        block_on(held.grow_without_abort(bytes)).map(|()| held.size())
+    });
+    let signal = &memory.idle.get().expect("attached").signal;
+    // The pool's thread, which this test stands in for.
+    let service = loop {
+        if let Some(service) = signal.begin() {
+            break service;
+        }
+        assert!(!asking.is_finished(), "the query never asked");
+        std::thread::park_timeout(Duration::from_millis(10));
+    };
+    assert!(service.target() > 0);
+    drop(idle);
+    service.complete(bytes);
+    assert_eq!(asking.join().expect("thread").expect("room"), bytes);
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+}

@@ -336,6 +336,8 @@ impl Spillable for IdleSpill {
 
 struct IdlePool {
     signal: Arc<SpillSignal>,
+    /// The memory pool refers to it weakly: without this one, idle workers are never asked to stop.
+    _spill: Arc<dyn Spillable>,
     handle: Arc<ConsumerHandle>,
 }
 
@@ -375,14 +377,15 @@ impl Memory {
         };
         self.idle.get_or_init(|| {
             let signal = Arc::new(SpillSignal::new());
-            let spill = Arc::new(IdleSpill {
+            let spill: Arc<dyn Spillable> = Arc::new(IdleSpill {
                 signal: Arc::clone(&signal),
                 total: Arc::clone(&self.idle_total),
                 thread: thread.clone(),
             });
             IdlePool {
                 signal,
-                handle: ConsumerHandle::register(pool, "python-idle", Some(spill)),
+                handle: ConsumerHandle::register(pool, "python-idle", Some(Arc::clone(&spill))),
+                _spill: spill,
             }
         });
     }

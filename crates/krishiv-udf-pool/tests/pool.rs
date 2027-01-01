@@ -1353,10 +1353,10 @@ fn idle_workers_make_room_for_a_query() {
     let idle = root.reserved();
     assert!(idle > 0, "the idle worker is charged to the process");
 
-    // All but half of what the idle worker holds (and the pool's spill floor).
+    // All but half of what the idle worker holds (and the pool's spill floor), in the whole MiB the pool counts in.
     let consumer = ConsumerHandle::register(Arc::clone(&query), "sort", None);
     let mut held = consumer.reservation();
-    let wanted = limit - MIB - idle / 2;
+    let wanted = limit - MIB - (idle / 2).next_multiple_of(MIB);
     block_on(held.grow_without_abort(wanted)).expect("the idle worker stops");
     assert_eq!(pool.live_workers(), 0);
     assert_eq!(root.reserved(), held.size());
