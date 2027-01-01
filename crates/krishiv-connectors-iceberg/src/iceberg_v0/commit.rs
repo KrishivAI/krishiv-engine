@@ -357,6 +357,8 @@ pub(crate) async fn commit_validated(
         unresolved: Vec::new(),
         searching: false,
         ever_unknown: false,
+        attempt_version: base.format_version(),
+        attempt_sequence: base.last_sequence_number(),
         last_answer: String::new(),
     };
     match run.drive(base.clone(), new).await {
@@ -517,6 +519,10 @@ struct Loop<'a> {
     /// still land if another writer rolls the branch back to that base, so a
     /// write that then fails keeps its files (review-1 pass 2, P1).
     ever_unknown: bool,
+    /// The format version and the last sequence number of the metadata the current attempt was
+    /// built on ([`Self::check_staged`]).
+    attempt_version: FormatVersion,
+    attempt_sequence: i64,
     /// The last answer that was not a commit, for messages.
     last_answer: String,
 }
@@ -608,6 +614,8 @@ impl Loop<'_> {
             }
             self.lists.push(attempt.snapshot.manifest_list().to_owned());
             let base = attempt_base(&attempt);
+            self.attempt_version = current.format_version();
+            self.attempt_sequence = current.last_sequence_number();
             let mut unknown = false;
             let mut first = true;
             loop {
@@ -929,14 +937,13 @@ impl Loop<'_> {
     /// After a request based on `base` whose snapshot is not in `m`: "not applied" follows only
     /// from a whole history. An expiry since may have removed the snapshot, so a gap ends the
     /// write as unknown, an append too, and before any conflict check (a conflict would tell the
-    /// client to run the write again). A replaced table is left to [`Self::check_rebase`].
-    ///
-    /// A limit of a staged write (`WriteIds::staged`): no ref reaches its snapshot, so an expiry
-    /// that removed it leaves no gap to see, and the write is staged a second time.
+    /// client to run the write again). A replaced table is left to [`Self::check_rebase`]. A
+    /// staged write has no history to look at: [`Self::check_staged`].
     fn check_history(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
         if m.uuid().to_string() != self.s0_uuid {
             return Ok(());
         }
+        self.check_staged(m)?;
         let Some(head) = self.head(m) else {
             return Ok(());
         };
@@ -952,6 +959,32 @@ impl Loop<'_> {
             text(base),
             text(head)
         )))
+    }
+
+    /// [`Self::check_history`] for a staged write (`WriteIds::staged`): no ref reaches its
+    /// snapshot, so an expiry that removed it leaves no gap to see. After an unknown answer "not
+    /// applied" follows only when no snapshot was added since the attempt's base. From format
+    /// version 2 on each one raises the table's last sequence number, which an expiry never lowers;
+    /// version 1 has no such number, so there the write always ends as unknown. Another write's
+    /// snapshot ends it too: nothing tells the two apart.
+    ///
+    /// A limit: without an unknown answer a 409 is taken at its word, so a request that was
+    /// delivered twice, its first copy applied and expired again before the look, is staged again.
+    fn check_staged(&self, m: &TableMetadata) -> Result<(), End> {
+        if self.ids.staged.is_none() || !self.ever_unknown {
+            return Ok(());
+        }
+        let numbered =
+            self.attempt_version != FormatVersion::V1 && m.format_version() != FormatVersion::V1;
+        if numbered && m.last_sequence_number() == self.attempt_sequence {
+            return Ok(());
+        }
+        Err(End::HistoryGap(
+            "the history of the table's staged snapshots is not complete: no branch holds them, and \
+             snapshots may have been added and expired after the request was sent, this write's \
+             among them"
+                .to_owned(),
+        ))
     }
 
     /// §7.3 step 4a.0 for an append: a rebase across a v2 → v3 upgrade only.

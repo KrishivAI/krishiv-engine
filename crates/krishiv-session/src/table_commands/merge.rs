@@ -65,6 +65,7 @@ use arrow_array::types::Int64Type;
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::DataType as ArrowType;
 use futures::StreamExt;
+use krishiv_common::config::Config;
 use krishiv_common::error::{
     KrishivError, KrishivUnsupportedFeature, UnsupportedFeatureTableOperation,
 };
@@ -349,12 +350,14 @@ fn first_of(branches: Vec<(Column, Column)>, otherwise: Column) -> Column {
 
 impl Session {
     /// Runs `m` if its target's provider offers a row-level table for `MERGE`; `None` leaves the
-    /// statement to the caller's refusal. Its queries (find, rewrite) share one query start.
+    /// statement to the caller's refusal. Its queries (find, rewrite) share one query start, and
+    /// every read of the target the branch settings of `conf`, the statement's first configuration.
     pub(crate) async fn run_merge(
         &self,
         m: &MergeStatement,
+        conf: &Config,
     ) -> Result<Option<DataFrame>, KrishivError> {
-        let done = Box::pin(self.at_one_start().run_merge_queries(m)).await?;
+        let done = Box::pin(self.at_one_start().run_merge_queries(m, conf)).await?;
         Ok(done.map(|frame| self.hand_back(frame)))
     }
 
@@ -366,9 +369,10 @@ impl Session {
     async fn run_merge_queries(
         &self,
         m: &MergeStatement,
+        conf: &Config,
     ) -> Result<Option<DataFrame>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_row_level(&m.target);
+        let plain = self.for_row_level(&m.target, conf);
         let Ok(probe) = plain
             .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
             .await
@@ -1303,7 +1307,7 @@ impl Session {
         let explicit_alias = m.target_alias.is_some();
         let target_key = |parts: &[&str]| -> (String, Vec<String>) {
             if let Some(written) = &written {
-                let rest = super::declared_writes::unqualified(parts, written);
+                let rest = super::declared_writes::unqualified(parts, written, false);
                 return (
                     rest.join("."),
                     rest.iter().map(|p| (*p).to_owned()).collect(),
@@ -1468,7 +1472,7 @@ impl Session {
         // a cancelled one's too.
         let ran = super::row_level::Swept::new(
             Arc::clone(&self.state.catalog),
-            self.run_merge(&statement),
+            self.run_merge(&statement, &env.config),
         )
         .await;
         if let Some(done) = ran? {
@@ -1503,6 +1507,7 @@ impl Session {
             target,
             None,
             "MERGE INTO TABLE",
+            &env,
             &changes,
             original,
         )

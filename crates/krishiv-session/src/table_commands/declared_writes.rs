@@ -152,15 +152,12 @@ pub(super) fn write_branch(
     }
 }
 
-/// What the read of `name` as a row-level statement's target asks for: `None` when no setting can
-/// send the statement anywhere else than its name says.
-pub(crate) fn row_level_read(name: &str, conf: &Config) -> Option<Arc<RowLevelTarget>> {
-    let request = write_branch(&mut BTreeMap::new(), conf);
-    (request != WriteBranchRequest::default()).then(|| {
-        Arc::new(RowLevelTarget {
-            name: name.to_owned(),
-            request,
-        })
+/// What the read of `name` as a row-level statement's target asks for under `conf`. Without any
+/// branch setting it asks for `main` by an empty request, so a setting made later is not followed.
+pub(crate) fn row_level_read(name: &str, conf: &Config) -> Arc<RowLevelTarget> {
+    Arc::new(RowLevelTarget {
+        name: name.to_owned(),
+        request: write_branch(&mut BTreeMap::new(), conf),
     })
 }
 
@@ -190,13 +187,20 @@ pub(crate) struct DeclaredTarget {
 }
 
 /// `column` (a `SET` or `INSERT` column) without its qualifier: the longest ending of `target`, the
-/// parts of the target's name as written, that it starts with (any case). A branch qualifies a column by
-/// `branch_b` or `t.branch_b`, never by `t`, as its reads do.
-pub(super) fn unqualified<'a, 'c>(column: &'a [&'c str], target: &[String]) -> &'a [&'c str] {
+/// parts of the target's name as written, that it starts with (under the session's case rule). A
+/// branch qualifies a column by `branch_b` or `t.branch_b`, never by `t`, as its reads do.
+pub(super) fn unqualified<'a, 'c>(
+    column: &'a [&'c str],
+    target: &[String],
+    case_sensitive: bool,
+) -> &'a [&'c str] {
     (0..target.len())
         .map(|from| &target[from..])
         .find(|q| {
-            column.len() > q.len() && q.iter().zip(column).all(|(a, b)| a.eq_ignore_ascii_case(b))
+            column.len() > q.len()
+                && q.iter()
+                    .zip(column)
+                    .all(|(a, b)| super::assign::names_match(a, b, case_sensitive))
         })
         .map_or(column, |q| &column[q.len()..])
 }
@@ -1030,12 +1034,19 @@ mod tests {
             &["db", "t", "branch_b", "c"],
             &["lake", "db", "t", "branch_b", "c"],
         ] {
-            assert_eq!(super::unqualified(column, &target), ["c"], "{column:?}");
+            assert_eq!(
+                super::unqualified(column, &target, false),
+                ["c"],
+                "{column:?}"
+            );
         }
-        assert_eq!(super::unqualified(&["t", "c"], &target), ["t", "c"]);
-        assert_eq!(super::unqualified(&["branch_b"], &target), ["branch_b"]);
+        assert_eq!(super::unqualified(&["t", "c"], &target, false), ["t", "c"]);
         assert_eq!(
-            super::unqualified(&["branch_b", "s", "f"], &target),
+            super::unqualified(&["branch_b"], &target, false),
+            ["branch_b"]
+        );
+        assert_eq!(
+            super::unqualified(&["branch_b", "s", "f"], &target, false),
             ["s", "f"]
         );
     }

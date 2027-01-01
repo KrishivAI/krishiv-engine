@@ -245,7 +245,7 @@ pub(super) fn updated<'a>(
 ) -> Vec<(String, Assigned)> {
     let mut next = 0;
     let mut out: Vec<(usize, String, Assigned)> = assignments
-        .filter_map(|(a, bare_default)| {
+        .map(|(a, bare_default)| {
             // A field assignment (`s.a`) rewrites the whole column `s`.
             let target = match a.parts.first() {
                 Some(first) if a.nested() => first,
@@ -270,13 +270,8 @@ pub(super) fn updated<'a>(
             } else {
                 Assigned::Unset
             };
-            // A known table has no such column: the assignment of a row lineage column, which the
-            // statement drops.
-            if column.is_none() && !columns.is_empty() {
-                return None;
-            }
             let name = column.map_or_else(|| target.clone(), |c| c.name.clone());
-            Some((at.unwrap_or(usize::MAX), name, assigned))
+            (at.unwrap_or(usize::MAX), name, assigned)
         })
         .collect();
     // Stable: columns the store does not know keep the statement's order.

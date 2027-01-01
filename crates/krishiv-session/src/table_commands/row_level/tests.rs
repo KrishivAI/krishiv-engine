@@ -387,8 +387,15 @@ fn try_run(
     let alias = alias.to_owned();
     let condition = condition.map(str::to_owned);
     block_on(session.on_executor(async move {
-        s.run_row_level(op, &quoted, &alias, condition.as_deref(), &assignments)
-            .await
+        s.run_row_level(
+            op,
+            &quoted,
+            &alias,
+            condition.as_deref(),
+            &assignments,
+            &s.query_env().config,
+        )
+        .await
     }))
 }
 
@@ -1192,7 +1199,7 @@ mod merge {
         block_on(session.on_executor(async move {
             crate::table_commands::row_level::Swept::new(
                 Arc::clone(&s.state.catalog),
-                s.run_merge(&m),
+                s.run_merge(&m, &s.query_env().config),
             )
             .await
         }))

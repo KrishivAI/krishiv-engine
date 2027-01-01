@@ -183,7 +183,7 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   `wap_branch(conf)` gives the analysis context the same setting for reads.
   A name that selects a fixed version is refused (`refuse_version_target`). `declared_row_level_target` (`DELETE`, `UPDATE`, `MERGE`) takes the branch from the name or, on a table with `write.wap.enabled`, from
   `spark.wap.branch`; `row_level_read` puts the same request in the analysis context as `RowLevelTarget` (`Session::for_row_level`), so every read of the target in the
-  statement's find and rewrite queries is of that branch, or of `main`'s head when the write makes the branch. With `spark.wap.id` they read `main` and the commit is staged. `access.rs` `branch_write_securable` asks the policy about the base table, not
+  statement's find and rewrite queries is of that branch, or of `main`'s head when the write makes the branch. With `spark.wap.id` they read `main` and the commit is staged. The request is made once, from the configuration the statement started with, so a `SET` or `RESET` on another thread never moves a running statement to another branch. `access.rs` `branch_write_securable` asks the policy about the base table, not
   the branch's name.
   Overwrites: `DeclaredMode::Replace` is `REPLACE WHERE` / `writeTo.overwrite(cond)` (`overwrite_filter` analyzes the condition against the target alone; in both
   `partitionOverwriteMode`s); a `PARTITION` clause becomes a filter over its static values (`static_condition`), which dynamic mode ignores as Spark's Iceberg does.

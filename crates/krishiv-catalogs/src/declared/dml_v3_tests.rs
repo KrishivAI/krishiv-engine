@@ -372,6 +372,37 @@ fn a_lineage_target_needs_names_that_resolve_and_a_v3_table() {
     }
 }
 
+/// The qualifier and the lineage column follow `spark.sql.caseSensitive`, as every other name does.
+/// Spark was not asked about `_ROW_ID` under the case-sensitive rule.
+#[test]
+fn a_lineage_target_follows_the_case_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    table.metadata["format-version"] = 3.into();
+    table.metadata["next-row-id"] = 0.into();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+    for target in ["A._row_id", "_ROW_ID", "a._ROW_ID"] {
+        let sql = format!("UPDATE lake.db.t AS a SET {target} = 123L WHERE id = 2");
+        let e = run(&s, &sql).unwrap_err().to_string();
+        assert!(e.contains("UNRESOLVED_COLUMN"), "{sql}: {e}");
+    }
+    assert_eq!(operations(&server).len(), 0);
+    run(
+        &s,
+        "UPDATE lake.db.t AS a SET a._row_id = 123L WHERE id = 2",
+    )
+    .unwrap();
+    run(&s, "SET spark.sql.caseSensitive=false").unwrap();
+    run(
+        &s,
+        "UPDATE lake.db.t AS a SET A._ROW_ID = 123L WHERE id = 2",
+    )
+    .unwrap();
+    assert_eq!(operations(&server).len(), 2);
+}
+
 /// An insert-only `MERGE` is an append, whose rows take their row ids as an `INSERT`'s do.
 #[test]
 fn an_insert_only_merge_appends_with_new_row_ids() {

@@ -359,7 +359,7 @@ impl Checks<'_> {
                             .position(|c| c.name.eq_ignore_ascii_case(&a.column))
                         else {
                             let lineage = self.table.capabilities().row_lineage;
-                            if hidden_columns::is_lineage(lineage, &a.column) {
+                            if hidden_columns::is_lineage(lineage, &a.column, false) {
                                 dropped.extend(a.value.clone());
                                 continue;
                             }

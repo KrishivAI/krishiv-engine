@@ -57,6 +57,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// Run when the table is loaded, before the answer.
+    pub(super) at_load: Option<Box<dyn FnMut() + Send>>,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -142,6 +144,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        at_load: None,
     })
 }
 
@@ -157,6 +160,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        at_load: None,
     })
 }
 
@@ -165,7 +169,13 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
-        ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
+        ("GET", TABLE) => {
+            let mut lake = state.lock().unwrap();
+            if let Some(f) = lake.at_load.as_mut() {
+                f();
+            }
+            Reply::Json(200, lake.load_body())
+        }
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(
             404,

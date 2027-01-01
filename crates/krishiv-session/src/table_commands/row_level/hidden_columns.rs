@@ -4,6 +4,7 @@
 //! version 3): a row that only moves keeps its row id and its sequence number, an updated row
 //! keeps its row id and gets the commit's sequence number, an inserted row gets both anew.
 
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::{
     RowLevelOperation, RowLevelTable, RowLineage, TableProviderResolver as _,
@@ -15,15 +16,20 @@ use krishiv_types::DataType;
 use super::{Assignment, ident, logical_scan};
 use crate::Column;
 use crate::session::Session;
+use crate::table_commands::assign::names_match;
 
 /// Whether `name` is one of the columns `lineage` names. They are metadata columns: a statement may
 /// assign one, and the assignment is dropped (a Spark 4.1.0 + Iceberg 1.12.0 run), as the table
-/// gives every row its own.
-pub(in crate::table_commands) fn is_lineage(lineage: Option<RowLineage>, name: &str) -> bool {
+/// gives every row its own. The name matches under the session's case rule, as any column's.
+pub(in crate::table_commands) fn is_lineage(
+    lineage: Option<RowLineage>,
+    name: &str,
+    case_sensitive: bool,
+) -> bool {
     lineage.is_some_and(|l| {
         [l.row_id, l.last_updated]
             .iter()
-            .any(|c| c.eq_ignore_ascii_case(name))
+            .any(|c| names_match(c, name, case_sensitive))
     })
 }
 
@@ -32,13 +38,14 @@ pub(super) fn without_lineage(
     assignments: &[Assignment],
     columns: &[TableColumn],
     lineage: Option<RowLineage>,
+    case_sensitive: bool,
 ) -> Vec<Assignment> {
     let dropped = |a: &Assignment| {
         !a.nested()
-            && is_lineage(lineage, &a.column)
+            && is_lineage(lineage, &a.column, case_sensitive)
             && !columns
                 .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&a.column))
+                .any(|c| names_match(&c.name, &a.column, case_sensitive))
     };
     assignments
         .iter()
@@ -48,14 +55,15 @@ pub(super) fn without_lineage(
 }
 
 impl Session {
-    /// The lineage columns an `op` on the table `quoted` has, `None` when it has none or cannot be
+    /// The lineage columns an `op` on the table `quoted` has under the settings `conf`, `None` when it has none or cannot be
     /// opened (the statement then fails for its own reason).
     pub(in crate::table_commands) async fn row_lineage(
         &self,
         op: RowLevelOperation,
         quoted: &str,
+        conf: &Config,
     ) -> Option<RowLineage> {
-        let plain = self.for_row_level(quoted);
+        let plain = self.for_row_level(quoted, conf);
         let probe = plain
             .analyze_variable_query(&format!("SELECT * FROM {quoted}"))
             .await

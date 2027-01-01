@@ -4,7 +4,11 @@
 //! and a write under `spark.wap.id` adds a snapshot no ref points at, which `publish_changes` brings
 //! to `main` later. The `INSERT`s under `spark.wap.branch` are in `branch_write_tests.rs`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use krishiv_plan::analyzer::SparkProfile;
+use krishiv_session::Session;
 
 use super::branch_write_tests::{Table, branch, main_rows, refused};
 use super::dml_tests::{operations, read_back, run, writable, writable_as};
@@ -60,6 +64,86 @@ fn a_row_level_statement_makes_the_wap_branch_from_main() {
         assert_eq!(branch(&s, "audit"), left, "{sql}");
         assert_eq!(t.head("main"), main, "{sql}");
         assert_eq!(read_back(&s), main_rows(), "{sql}");
+    }
+}
+
+/// Runs `sql` with `change` applied to the session at the statement's `nth` load of the table;
+/// whether the statement loaded it that often.
+fn run_changing(
+    t: &Table,
+    s: &Session,
+    sql: &str,
+    nth: usize,
+    change: impl Fn(&Session) + Send + 'static,
+) -> bool {
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (seen, session) = (Arc::clone(&loads), s.clone());
+    t.lake.lock().unwrap().at_load = Some(Box::new(move || {
+        if seen.fetch_add(1, Ordering::SeqCst) + 1 == nth {
+            change(&session);
+        }
+    }));
+    let result = run(s, sql);
+    t.lake.lock().unwrap().at_load = None;
+    result.unwrap();
+    loads.load(Ordering::SeqCst) >= nth
+}
+
+/// Where a statement writes is fixed when it starts. Another thread of the session that resets the
+/// setting, at any of the statement's loads of the table, never turns an audited write into one on
+/// `main`.
+#[test]
+fn a_setting_reset_during_a_statement_does_not_move_it_to_main() {
+    for (key, value) in [("spark.wap.branch", "audit"), ("spark.wap.id", "w1")] {
+        for (sql, _) in statements() {
+            let mut nth = 1;
+            loop {
+                let t = Table::new(true);
+                let main = t.head("main");
+                let s = writable(&t.server);
+                s.conf().set(key, value).unwrap();
+                let hit = run_changing(&t, &s, sql, nth, move |s| s.conf().unset(key).unwrap());
+                let what = format!("{key}, load {nth}: {sql}");
+                assert_eq!(t.head("main"), main, "{what}");
+                if key == "spark.wap.id" {
+                    assert_eq!(staged(&t, "w1").len(), 1, "{what}");
+                } else {
+                    assert!(t.head("audit").is_some(), "{what}");
+                }
+                if !hit {
+                    break;
+                }
+                nth += 1;
+            }
+            assert!(nth > 1, "{sql}: the table was never loaded");
+        }
+    }
+}
+
+/// The other way round: a setting made during a statement is for the next one.
+#[test]
+fn a_setting_made_during_a_statement_does_not_move_it_from_main() {
+    for (key, value) in [("spark.wap.branch", "audit"), ("spark.wap.id", "w1")] {
+        for (sql, left) in statements() {
+            let mut nth = 1;
+            loop {
+                let t = Table::new(true);
+                let s = writable(&t.server);
+                let hit = run_changing(&t, &s, sql, nth, move |s| {
+                    s.conf().set(key, value).unwrap();
+                });
+                s.conf().unset(key).unwrap();
+                let what = format!("{key}, load {nth}: {sql}");
+                assert_eq!(read_back(&s), left, "{what}");
+                assert_eq!(t.head("audit"), None, "{what}");
+                assert!(staged(&t, "w1").is_empty(), "{what}");
+                if !hit {
+                    break;
+                }
+                nth += 1;
+            }
+            assert!(nth > 1, "{sql}: the table was never loaded");
+        }
     }
 }
 
@@ -169,6 +253,8 @@ fn a_staged_write_is_seen_only_once_it_was_brought_to_main() {
         let s = writable(&t.server);
         run(&s, "SET spark.wap.id=w1").unwrap();
         run(&s, sql).unwrap();
+        // A read does not follow the setting.
+        assert_eq!(read_back(&s), main_rows(), "{sql}");
         run(&s, "RESET spark.wap.id").unwrap();
         assert_eq!(t.refs(), refs, "{sql}");
         let snapshots = staged(&t, "w1");

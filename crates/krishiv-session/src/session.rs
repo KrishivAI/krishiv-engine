@@ -126,9 +126,9 @@ pub struct Session {
     /// The queries this handle runs open declared tables as write targets: only the handle a
     /// table rewrite reads through (`CALL ... rewrite_data_files`).
     pub(crate) write_open: bool,
-    /// The quoted name of the table a row-level statement changes: only the handle that reads it as
-    /// the target ([`Session::for_row_level`]).
-    pub(crate) row_level_target: Option<Arc<str>>,
+    /// The table a row-level statement changes, with the branch settings it started under: only the
+    /// handle that reads it as the target ([`Session::for_row_level`]).
+    pub(crate) row_level_target: Option<Arc<krishiv_plan::RowLevelTarget>>,
     /// The statement's request tags ([`crate::QueryOptions::tags`]).
     pub(crate) request_tags: Arc<[Arc<str>]>,
     /// The trace of the request that started the statement ([`crate::QueryOptions::inbound_trace`]):
@@ -1320,10 +1320,7 @@ impl Session {
             ))),
             variables: Arc::clone(&variables),
             wap_branch: crate::table_commands::wap_branch(&config),
-            row_level_target: self
-                .row_level_target
-                .as_deref()
-                .and_then(|name| crate::table_commands::row_level_read(name, &config)),
+            row_level_target: self.row_level_target.clone(),
             // `DataFrame::analyzed_for_metadata` / `schema_for_metadata` switch one analysis to
             // `Metadata`; every other analysis may run the plan.
             mode: krishiv_plan::analyzer::AnalysisMode::Execute,

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of staged writes (`WriteBranch::Staged`, `spark.wap.id`; design 0.4 branches and tags §4): the snapshot is
 //! added on top of `main`'s and no ref moves; a retried key stages nothing more (§4.1); `main` moving first, a lost
-//! answer; `DELETE` in both row-level modes; and that no push-ingest mark moves with a write `main` does not show.
+//! answer, its snapshot expired before the look or staged by two runs at once; `DELETE` in both row-level modes; and that no push-ingest mark moves with a write `main` does not show.
 
 use std::sync::Arc;
 
 use iceberg::spec::Snapshot;
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, RowLevelOperation, TableProvider,
 };
@@ -15,11 +15,16 @@ use super::append::{BRANCH_PROP, IDEMPOTENCY_KEY_PROP, WAP_ID_PROP};
 use super::branch_write_tests::{
     append, append_to, existing, head_id, meanwhile, open, or_new, point, prop, snapshots, table,
 };
-use super::commit_tests::{Fault, INIT, OURS, When, case, exists};
+use super::commit::{CommitContext, CommitTable};
+use super::commit_history_tests::{assert_unknown_error, expire};
+use super::commit_tests::{Fault, INIT, OURS, When, case, case_with, exists};
 use super::cow_tests::Dml;
+use super::maintenance::cherrypick;
 use super::provider::WriteBranch;
-use super::provider_tests::{env, ixn_schema};
+use super::provider_tests::{Env, env, ixn_schema};
+use super::sink::io_clock;
 use super::sink_tests::{Catalog, create, expected, parquet_files, read_back, request};
+use super::table::IcebergTable;
 
 fn staged(id: &str) -> WriteBranch {
     WriteBranch::Staged(id.to_owned())
@@ -137,6 +142,118 @@ fn a_staged_write_with_a_lost_answer_is_found() {
         } else {
             c.check(&[INIT]);
         }
+    }
+}
+
+/// The snapshot landed, its answer was lost and it was expired before the look. No ref ever held it, so only the
+/// table's sequence number tells: staging it again would give the client two writes for one.
+#[test]
+fn a_staged_write_expired_after_a_lost_answer_is_unknown() {
+    for version in [1, 2, 3] {
+        for moved in [false, true] {
+            let mut c = case_with(version, &[]);
+            c.cat.script(&[Fault::LostResponse]);
+            if moved {
+                c.cat
+                    .on(When::AfterRequest(1), c.foreign("f.parquet", 902, "main"));
+            }
+            c.cat.on(When::AfterRequest(1), expire(vec![OURS]));
+            let e = c.run_as(Some("w1")).unwrap_err();
+            assert_unknown_error(&c, &e);
+        }
+    }
+}
+
+/// The request never arrived. From version 2 on the unchanged sequence number proves it and the write is sent
+/// again; version 1 has no such number, so the write ends as unknown.
+#[test]
+fn a_staged_write_that_did_not_arrive_is_sent_again_when_that_is_certain() {
+    for version in [2, 3] {
+        let mut c = case_with(version, &[]);
+        c.cat.script(&[Fault::ServerErrorBeforeApply]);
+        let m = c.run_as(Some("w1")).unwrap();
+        assert!(m.snapshot_by_id(OURS).is_some(), "v{version}");
+        assert_eq!(c.cat.requests(), 2, "v{version}");
+    }
+    let mut c = case_with(1, &[]);
+    c.cat.script(&[Fault::ServerErrorBeforeApply]);
+    let e = c.run_as(Some("w1")).unwrap_err();
+    assert_unknown_error(&c, &e);
+}
+
+/// `publish_changes(wap_id)` on `catalog`'s table.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "the Result is the procedure's answer under test; the set-up may panic"
+)]
+fn bring_to_main(
+    env: &Env,
+    catalog: &Arc<Catalog>,
+    wap_id: &str,
+) -> Result<(i64, i64), KrishivError> {
+    let table = env
+        .rt
+        .block_on(IcebergTable::load(&env.reg, &catalog.location(), "db", "t"))
+        .unwrap()
+        .with_committer(Arc::clone(catalog) as Arc<dyn CommitTable>);
+    let (_, io, clock) = table.maintenance_parts(io_clock).unwrap();
+    let cx = CommitContext {
+        io: &io,
+        clock: clock.as_ref(),
+        max_metadata_bytes: 1 << 24,
+    };
+    env.rt
+        .block_on(cherrypick::publish(catalog.as_ref(), cx, wap_id))
+}
+
+/// Two runs of one write stage at once. On an empty table nothing refuses the second (no head to assert, no parent
+/// whose sequence number would be too old), so both land; they are one write and reach `main` once.
+#[test]
+fn a_write_staged_by_two_runs_at_once_reaches_main_once() {
+    let env = env();
+    let catalog = Catalog::new(&create(&env, ixn_schema(), false, &[]));
+    let first = open(&env, &catalog, &staged("w1")).unwrap();
+    let second = open(&env, &catalog, &staged("w1")).unwrap();
+    let before = catalog.state();
+    append_to(&env, &first, 0..5, Some("job"));
+    let after = catalog.state();
+    catalog.restore(before);
+    meanwhile(&catalog, after);
+    append_to(&env, &second, 0..5, Some("job"));
+    let ids: Vec<i64> = catalog
+        .metadata()
+        .snapshots()
+        .map(|s| s.snapshot_id())
+        .collect();
+    assert_eq!(ids.len(), 2);
+
+    let (picked, current) = bring_to_main(&env, &catalog, "w1").unwrap();
+    assert_eq!(Some(picked), ids.iter().copied().min());
+    assert_eq!(head_id(&catalog, "main"), current);
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
+
+    let e = bring_to_main(&env, &catalog, "w1").unwrap_err();
+    assert!(e.to_string().contains("already"), "{e}");
+    assert_eq!(read_back(&env, &catalog), expected(0..5));
+}
+
+/// Different writes under one WAP id, or writes without a key to compare, stay refused as in Java.
+#[test]
+fn a_wap_id_of_several_writes_is_refused() {
+    for keys in [
+        [Some("a"), Some("b")],
+        [Some("a"), None],
+        [None, Some("a")],
+        [None, None],
+    ] {
+        let env = env();
+        let catalog = table(&env);
+        let base = head_id(&catalog, "main");
+        append(&env, &catalog, &staged("w1"), 10..20, keys[0]);
+        append(&env, &catalog, &staged("w1"), 20..30, keys[1]);
+        let e = bring_to_main(&env, &catalog, "w1").unwrap_err();
+        assert!(e.to_string().contains("non-unique WAP ID"), "{keys:?}: {e}");
+        assert_eq!(head_id(&catalog, "main"), base, "{keys:?}");
     }
 }
 

@@ -14,8 +14,10 @@
 //! The picked snapshot's data files stay referenced by that snapshot, so a failed copy must never
 //! delete them: they are not handed to the loop as files of this write.
 //!
-//! Divergence: when `main` moves during a copy so that a fast-forward became possible, a copy is
-//! still made. The rows are the same.
+//! Divergences: two snapshots staged by two runs of one write (one WAP id and one idempotency key)
+//! are published as one, where Java refuses a WAP id that is not unique ([`publish`]). And when
+//! `main` moves during a copy so that a fast-forward became possible, a copy is still made. The rows
+//! are the same.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -27,7 +29,9 @@ use iceberg::spec::{
 use krishiv_common::error::KrishivError;
 
 use super::refs::{RefChange, ancestors, change_refs, refused};
-use crate::iceberg_v0::append::{WAP_ID_PROP as WAP_ID, WriteIds, write_new_manifests};
+use crate::iceberg_v0::append::{
+    IDEMPOTENCY_KEY_PROP, WAP_ID_PROP as WAP_ID, WriteIds, write_new_manifests,
+};
 use crate::iceberg_v0::commit::{CommitContext, CommitTable, commit_validated};
 use crate::iceberg_v0::filter::{PartitionKey, Removals, partition_key};
 use crate::iceberg_v0::manifest_avro;
@@ -272,25 +276,33 @@ fn decimal_text(unscaled: i128, scale: usize) -> String {
     }
 }
 
-/// `publish_changes(table, wap_id)`: [`pick`] of the one snapshot staged as `wap_id`.
+/// `publish_changes(table, wap_id)`: [`pick`] of the snapshot staged as `wap_id`. Two runs of one
+/// write can both stage their snapshot (a staged write moves no ref, so nothing refuses the second);
+/// both then carry the write's idempotency key and hold the same rows, and the lowest id is picked.
 ///
 /// # Errors
-/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when no snapshot, or more than one, has the id; as
-/// [`pick`].
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when no snapshot has the id, or several that are not all of
+/// one write; as [`pick`].
 pub(crate) async fn publish(
     table: &dyn CommitTable,
     cx: CommitContext<'_>,
     wap_id: &str,
 ) -> Result<(i64, i64), KrishivError> {
     let meta = table.load(true).await?;
-    let mut staged = meta
+    let staged: Vec<i64> = meta
         .snapshots()
         .map(|s| s.snapshot_id())
-        .filter(|id| property(&meta, *id, WAP_ID) == Some(wap_id));
-    let Some(id) = staged.next() else {
+        .filter(|id| property(&meta, *id, WAP_ID) == Some(wap_id))
+        .collect();
+    let Some(id) = staged.iter().copied().min() else {
         return refused(format!("Cannot apply unknown WAP ID '{wap_id}'"));
     };
-    if staged.next().is_some() {
+    let key = property(&meta, id, IDEMPOTENCY_KEY_PROP);
+    let one_write = key.is_some()
+        && staged
+            .iter()
+            .all(|other| property(&meta, *other, IDEMPOTENCY_KEY_PROP) == key);
+    if staged.len() > 1 && !one_write {
         return refused(format!(
             "Cannot apply non-unique WAP ID. Found multiple snapshots with WAP ID '{wap_id}'"
         ));

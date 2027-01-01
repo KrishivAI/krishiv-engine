@@ -133,8 +133,10 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   the rows they change from the branch. The first write makes a missing branch from the head of `main`.
 - On such a table `SET spark.wap.id=w1` stages a write: its snapshot is added to the table and no branch moves, until
   `CALL lake.system.publish_changes('sales.orders', 'w1')` brings it to `main`. A write with a
-  `krishiv.write.idempotencyKey` is staged once: a retry finds the staged snapshot. Reads are refused while
-  `spark.wap.id` is set, so run `RESET spark.wap.id` first. Both settings together are an error.
+  `krishiv.write.idempotencyKey` is staged once: a retry finds the staged snapshot. Two runs of one write at the same
+  time can both stage it on a table without snapshots, or on a format version 1 table. `publish_changes` then takes one
+  of the two, because both carry the same key. Iceberg's own procedure refuses an id with two snapshots. Reads do not
+  follow `spark.wap.id`: they return the current snapshot, without the staged rows. Both settings together are an error.
 - A write to a tag or a snapshot is refused with `KRISHIV_UNSUPPORTED_FEATURE`. So is
   [push ingest](push-ingest.md) into a branch or as a staged write.
 
