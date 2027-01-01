@@ -28,7 +28,8 @@ impl Analysis {
     /// # Errors
     /// `KRISHIV_MCP_STATEMENT_NOT_ALLOWED` naming why it is not a complete read.
     pub fn check_read_only(&self) -> Result<(), KrishivError> {
-        if self.calls_a_model {
+        // A statement of another class is refused below, by the name of its class.
+        if self.calls_a_model && self.info.class == StatementClass::Read {
             return Err(KrishivMcpStatementNotAllowed {
                 statement_class: "READ, but it calls a model (an ai_* function)".to_owned(),
             }
@@ -82,6 +83,17 @@ mod tests {
     use krishiv_sql::StatementClass;
 
     use super::read_only_parts;
+
+    /// A write that calls a model is refused as a write, not as a read.
+    #[test]
+    fn a_write_that_calls_a_model_is_refused_by_its_class() {
+        let s = crate::Session::new().unwrap();
+        let sql = "CREATE TABLE t AS SELECT ai_complete('hello', 'm') AS a";
+        let analysis = futures::executor::block_on(s.analyze(sql)).unwrap();
+        assert!(analysis.calls_a_model);
+        let e = analysis.check_read_only().unwrap_err().to_string();
+        assert!(!e.contains("calls a model"), "{e}");
+    }
 
     /// Refuses `Monitor` and `Usage` (others' `system.*` rows, sending code the server runs), and
     /// anything that is not a complete read; allows `Select` and `Browse`. A unit test: no SQL
