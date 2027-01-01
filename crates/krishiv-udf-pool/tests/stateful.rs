@@ -473,3 +473,43 @@ async fn a_task_without_a_free_worker_fails_at_once() {
     let out = first.epoch(1_100, &[(Some("a"), 1)]).await.unwrap();
     assert_eq!(out, [row("a", 2)]);
 }
+
+/// A `foreach` function of a query that keeps the session's only worker for its state.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreach_beside_a_stateful_task_runs_or_is_refused() {
+    const FOREACH: &str = "
+def f(partition, rows):
+    assert [r.v for r in rows] == [1, 2]
+    return iter(())
+";
+    let Some(python) = python() else { return };
+    let kind = ProcessorKind::GroupState(GroupStateTimeout::ProcessingTime);
+    for max_per_session in [1, 2] {
+        let udfs = udfs(&pool_of(&python, max_per_session));
+        let mut task = Task::new(&udfs, command(&python, GROUPS, 208), kind).await;
+        task.epoch(1_000, &[(Some("a"), 1)]).await.unwrap();
+        let payload = command(&python, FOREACH, 0);
+        let foreach = udfs.foreach_function(payload.command, &payload.python_ver);
+        let rows = input(&[(Some("a"), 1), (Some("b"), 2)]);
+        let rows = rows.project(&[1]).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(foreach.run(vec![rows], 0)));
+        let result = result
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("foreach ends while the stateful task is open");
+        if max_per_session == 1 {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.error_class(),
+                ErrorClass::KrishivPythonWorkerLimit,
+                "{error}"
+            );
+            assert!(error.to_string().contains("foreach"), "{error}");
+        } else {
+            result.unwrap();
+        }
+        // The stateful task is not disturbed.
+        let out = task.epoch(1_100, &[(Some("a"), 1)]).await.unwrap();
+        assert_eq!(out, [row("a", 2)]);
+    }
+}

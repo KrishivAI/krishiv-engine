@@ -49,7 +49,8 @@ Paths are relative to this crate.
   `batch.rs` `transformWithState` of a batch query as a relation call (`RelationCallSpec::stateful`): a `BatchTask`
   runs krishiv-stream's operator for one epoch over a state in memory. It opens with its first frame, joins frames to
   about 8,192 rows or 16 MiB in fresh buffers (`joined_frames`: the operator charges whole buffers; a waiting frame is
-  charged its rows' bytes, and no room for the next one ends the wait), reads -1 as the watermark,
+  charged the buffers it keeps, a slice much smaller than those is copied first, and no room for the next one ends the
+  wait), reads -1 as the watermark,
   fires the timers up to the time of `prepare` once after the rows, and ends the worker in order (`Order::End`), so
   that it is back in the pool; it needs `SessionUdfs::with_schema_parser` (PySpark sends state schemas as DDL).
   `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a worker: one worker and one relation
@@ -136,8 +137,11 @@ Paths are relative to this crate.
   their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
   (`take_slots`, never queued). Such a slot comes back only when its query ends, so `take_slots` refuses a request
   that only that could serve (`SlotTake::TooMany`, `KRISHIV_PYTHON_WORKER_LIMIT`) instead of letting it wait, and
-  `try_take_now` wakes the waiters it may have blocked, which then refuse themselves. A task with its slot is
-  submitted ahead of the queue (`submit_task`); with
+  `try_take_now` wakes the waiters it may have blocked, which then refuse themselves (the check and the
+  waiter's place in the queue are under one lock). A `foreach` call holds no slot but its caller waits for it on a
+  thread (`submit_waited`): it is refused when the streaming queries' slots leave it no call, and dropped from the
+  queue when a later query takes the last one (`foreach.rs` reports both as `KRISHIV_PYTHON_WORKER_LIMIT`). A task with
+  its slot is submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`
   with its `#fragment` alias): paths checked by the first call that needs them, not when set (absolute, lexically canonical, a regular file opened by

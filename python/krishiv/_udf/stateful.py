@@ -242,6 +242,11 @@ def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
 
     batch = _spark_batch(batch, conf.timezone)
     row = Row(*batch.schema.names)
+    if batch.num_columns == 0:
+        # As PySpark, which counts the batch's rows: one empty row for each.
+        for _ in range(batch.num_rows):
+            yield row()
+        return
     # Cell by cell, as PySpark does: the user's code may read only the first rows of a large batch.
     for values in zip(*batch.columns, strict=True):
         yield row(*(value.as_py() for value in values))

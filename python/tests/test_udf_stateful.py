@@ -389,6 +389,13 @@ class _RowTotal(_Total):
         self.total.update((initialState.v,))
 
 
+class _RowCount(_Total):
+    def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+        rows = list(rows)
+        assert all(len(row) == 0 for row in rows)
+        yield Row(k=key[0], n=self._add(1 for _ in rows))
+
+
 class _PandasTotal(_Total):
     def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
         import pandas as pd
@@ -425,6 +432,15 @@ def test_processor_keeps_state_over_epochs(processor: Any, eval_type: int) -> No
     assert task.state.handle_states[-1] == messages.CLOSED
     # A new epoch unpickles the processor again and finds the state.
     assert task.call("data", keys=[("a", 1)], frames=[_rows(("a", 4))])[0] == [{"k": "a", "n": 10}]
+    task.end()
+
+
+def test_rows_without_a_column_are_counted() -> None:
+    task = _Task(_processor(_RowCount(), 213), {"key": KEY.jsonValue()}, max_rows=2)
+    task.call("open")
+    frame = _rows(("a", 1), ("a", 2), ("a", 3)).select([])
+    assert (frame.num_columns, frame.num_rows) == (0, 3)
+    assert task.call("data", keys=[("a", 3)], frames=[frame])[0] == [{"k": "a", "n": 3}]
     task.end()
 
 
