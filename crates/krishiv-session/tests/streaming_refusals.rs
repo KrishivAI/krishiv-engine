@@ -686,8 +686,8 @@ fn a_memory_query_with_a_reserved_view_name_never_starts() {
     });
 }
 
-/// `dropDuplicates` keeps state, as `DISTINCT` and `GROUP BY` do: a stream that uses it is refused at the start, on some
-/// columns as on whole rows.
+/// `dropDuplicates` keeps state, as `DISTINCT` and `GROUP BY` do: until it has a streaming form it follows their rules,
+/// so an append query that uses it is refused at the start, on some columns as on whole rows.
 #[test]
 fn drop_duplicates_on_a_stream_is_refused_at_the_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -705,8 +705,11 @@ fn drop_duplicates_on_a_stream_is_refused_at_the_start() {
         })
         .err()
         .unwrap();
-        assert_eq!(error.error_class().name(), ACCEPTED, "{id}: {error}");
-        assert!(error.to_string().contains("streaming query"), "{error}");
+        assert_eq!(
+            error.error_class().name(),
+            "STREAMING_OUTPUT_MODE.UNSUPPORTED_OPERATION",
+            "{id}: {error}"
+        );
         assert!(!checkpoint.exists(), "{id}: the refused start wrote files");
     }
 }

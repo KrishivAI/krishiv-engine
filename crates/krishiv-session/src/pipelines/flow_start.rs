@@ -58,12 +58,14 @@ impl FlowStart {
         &self.pipeline
     }
 
-    /// The claim the flow's query starts with: the run's token, for the run's request.
-    pub(crate) fn claim(&self) -> WriterClaim {
+    /// The claim the flow's query starts with: the run's token, for the run's request. What does
+    /// not name the writer (`krishiv.stream.stateFormatUpgrade`) stays as the session's settings
+    /// have it in `settings`.
+    pub(crate) fn claim(&self, settings: &WriterClaim) -> WriterClaim {
         WriterClaim {
             token: self.writer.as_ref().map(|writer| writer.token),
             update_id: self.writer.as_ref().map(|w| w.request_id.clone()),
-            ..WriterClaim::default()
+            ..*settings
         }
     }
 
