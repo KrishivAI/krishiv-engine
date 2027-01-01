@@ -248,19 +248,58 @@ async fn closed_runs_move_to_files_and_keep_their_order() {
         let (mut writer, catalog) = open(&files, "two").await;
         assert_eq!(catalog.image("p").unwrap().runs, p.runs);
 
-        // The first run ends, and the runs of the first file are dropped but for one: the file stays whole.
+        // The first run ends, and the runs of the first file are dropped but for one: the file stays whole, and a restart
+        // does not bring them back.
         p.runs[0] = run("p", 0, false);
         p.runs.drain(1..20);
         writer.commit(std::slice::from_ref(&p)).await.unwrap();
         let (mut writer, catalog) = open(&files, "three").await;
-        let runs = catalog.image("p").unwrap().runs;
-        assert_eq!(runs.len(), 46);
-        assert_eq!(runs[0], p.runs[0]);
+        assert_eq!(catalog.image("p").unwrap().runs, p.runs);
         // With the last one the file goes.
         p.runs.remove(1);
         writer.commit(std::slice::from_ref(&p)).await.unwrap();
         let (_, catalog) = open(&files, "four").await;
         assert_eq!(catalog.image("p").unwrap().runs, p.runs);
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_is_settled_before_anything_is_deleted() {
+    let (_dir, places) = places();
+    for files in places {
+        let (mut writer, _) = open(&files, "one").await;
+        let old = image("p", 1);
+        writer.commit(std::slice::from_ref(&old)).await.unwrap();
+        let new = image("p", 2);
+        // The commit whose lost answer is that of its head, after those of its other files.
+        let heads = files.list(HEADS).await.unwrap().len();
+        for after in 0.. {
+            files.faults.set(after, true);
+            let failed = writer.commit(std::slice::from_ref(&new)).await;
+            assert!(!files.faults.clear(), "no head was written");
+            failed.unwrap_err();
+            if files.list(HEADS).await.unwrap().len() > heads {
+                break;
+            }
+        }
+        // The next commit finds that head, and the one it then tries to write fails.
+        files.faults.set(1, false);
+        writer.commit(std::slice::from_ref(&old)).await.unwrap_err();
+        assert!(!files.faults.clear());
+        let listing = list(&files, now() + 2 * DAY).await.unwrap();
+        assert_eq!(writer.stale(listing), Vec::<String>::new());
+
+        // A commit without a change still takes the head back that was reported as failed.
+        writer.commit(std::slice::from_ref(&old)).await.unwrap();
+        let listing = list(&files, now() + 2 * DAY).await.unwrap();
+        let stale = writer.stale(listing);
+        assert!(!stale.is_empty());
+        delete(&files, &stale).await.unwrap();
+        let before = paths(&files).await;
+        writer.commit(std::slice::from_ref(&old)).await.unwrap();
+        assert_eq!(paths(&files).await, before);
+        let (_, catalog) = open(&files, "two").await;
+        assert_eq!(catalog.image("p").unwrap(), old);
     }
 }
 

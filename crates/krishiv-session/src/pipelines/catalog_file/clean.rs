@@ -42,8 +42,9 @@ pub(crate) async fn list(files: &Files, now: i64) -> Result<Listing, KrishivErro
 
 impl CatalogFile {
     /// The files of `listing` to delete: those older than a day that this server's last head does not name, and all
-    /// but the newest heads. None when the listing has a head after that one: of a newer server, or of a commit that
-    /// was reported as failed, whose files the next commit makes stale.
+    /// but the newest heads. None when the listing has a head after that one, which is of a newer server, and none
+    /// while the newest head can be the one of a commit that was reported as failed: a restart would read it, and the
+    /// next commit that succeeds makes its files stale.
     pub(crate) fn stale(&self, listing: Listing) -> Vec<String> {
         let mut heads: Vec<u64> = listing
             .files
@@ -51,7 +52,10 @@ impl CatalogFile {
             .filter_map(|file| head_number(&file.path))
             .collect();
         heads.sort_unstable();
-        if self.replaced || heads.last().is_none_or(|newest| *newest > self.number) {
+        if self.replaced
+            || self.unsettled
+            || heads.last().is_none_or(|newest| *newest > self.number)
+        {
             return Vec::new();
         }
         heads.truncate(heads.len().saturating_sub(KEPT_HEADS));

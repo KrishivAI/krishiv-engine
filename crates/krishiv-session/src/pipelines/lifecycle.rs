@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
-    KrishivError, KrishivPipelineAwaitingOwner, KrishivPipelineConcurrentDeploy,
+    ErrorClass, KrishivError, KrishivPipelineAwaitingOwner, KrishivPipelineConcurrentDeploy,
     KrishivPipelineNotFound, KrishivPipelinePaused, KrishivPipelineUserCodeRequiresOwner,
     KrishivPipelineWriterInvalidRequestExpired, KrishivPipelineWriterInvalidRequestInUse,
 };
@@ -190,6 +190,49 @@ pub(super) struct Target {
     pub(super) owned: bool,
 }
 
+/// The right a [`Target`] was found with, to check again where the catalog is changed: a transfer may have come between.
+#[derive(Debug, Clone)]
+pub(super) struct StillAllowed {
+    id: String,
+    /// The caller, when being the owner is what allowed it.
+    owner: Option<OwnerIdentity>,
+}
+
+impl StillAllowed {
+    pub(super) fn check(&self, catalog: &PipelineCatalog) -> Result<(), LifecycleRefused> {
+        let Some(owner) = &self.owner else {
+            return Ok(());
+        };
+        match catalog.row(&self.id) {
+            Some(row) if row.owner == *owner => Ok(()),
+            _ => Err(LifecycleRefused::NotFound),
+        }
+    }
+}
+
+impl Target {
+    pub(super) fn still(&self) -> StillAllowed {
+        StillAllowed {
+            id: self.id.clone(),
+            owner: self.owned.then(|| self.caller.clone()),
+        }
+    }
+
+    /// Whether to try again after `error`: the caller was the owner when the pipeline was looked up, may not be any
+    /// more, and holds `MANAGE` on the cluster. They act by that right from here on.
+    pub(super) async fn manages_instead(
+        &mut self,
+        session: &Session,
+        error: &KrishivError,
+    ) -> bool {
+        if !self.owned || error.error_class() != ErrorClass::KrishivPipelineNotFound {
+            return false;
+        }
+        self.owned = false;
+        manages(session).await
+    }
+}
+
 /// The pipeline of `key`, for its owner or a holder of `MANAGE` on the cluster. Everyone else gets the error of a
 /// pipeline that does not exist, and both take the same path through the policy.
 pub(super) async fn resolve(session: &Session, key: &PipelineKey) -> Result<Target, KrishivError> {
@@ -314,14 +357,29 @@ pub(super) async fn change(
     change: StateChange,
 ) -> Result<PipelineStatus, KrishivError> {
     writable(session)?;
-    let target = resolve(session, key).await?;
-    let (id, caller) = (target.id, target.caller);
+    let mut target = resolve(session, key).await?;
+    match apply(session, &target, change).await {
+        Err(error) if target.manages_instead(session, &error).await => {
+            apply(session, &target, change).await
+        }
+        applied => applied,
+    }
+}
+
+/// The write of [`change`], for the right that `target` was found with.
+pub(super) async fn apply(
+    session: &Session,
+    target: &Target,
+    change: StateChange,
+) -> Result<PipelineStatus, KrishivError> {
+    let (id, caller, still) = (target.id.clone(), target.caller.clone(), target.still());
     let now = crate::table_commands::now_ms();
     session
         .state
         .runtime
         .catalog_store
         .commit_pipelines(move |catalog| {
+            still.check(catalog)?;
             catalog.change_state(&id, &caller, change, foreign_code, now)?;
             status_of(catalog, &id).ok_or(LifecycleRefused::NotFound)
         })

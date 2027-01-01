@@ -26,7 +26,7 @@ use super::store::PipelineCatalog;
 use super::store::image::PipelineImage;
 use crate::session::job_uuid;
 use files::Files;
-use format::{FileRef, Head, NumberedRun, PipelineRecord, RunFile, unreadable};
+use format::{FileRef, Head, KeptRuns, NumberedRun, PipelineRecord, RunFile, unreadable};
 
 pub(crate) mod clean;
 pub(crate) mod files;
@@ -71,10 +71,15 @@ struct Upload {
 /// The one writer of a durable pipeline catalog.
 pub(crate) struct CatalogFile {
     files: Files,
-    /// The number of the newest head this server wrote.
+    /// The number of the newest head known to be of this server.
     number: u64,
+    /// The last head whose commit succeeded.
     head: Head,
+    /// What `head` names.
     written: BTreeMap<String, Written>,
+    /// The newest stored head can be another one than `head`: of a commit that was reported as failed. Until the next
+    /// head is written, nothing tells which files the stored one names.
+    unsettled: bool,
     /// Set once another server took the catalog over, and never cleared.
     replaced: bool,
 }
@@ -121,6 +126,7 @@ impl CatalogFile {
                     pipelines,
                 },
                 written,
+                unsettled: false,
                 replaced: false,
             };
             let next = after(this.number)?;
@@ -138,7 +144,7 @@ impl CatalogFile {
     }
 
     /// Makes `images` the state of their pipelines, all in one step, and leaves the others as they are. Writes nothing
-    /// when nothing changed.
+    /// when nothing changed, unless the commit before this one failed and may have left its head behind.
     ///
     /// After an error the catalog on disk is the old one, or rarely the new one, when only the answer was lost; the
     /// next commit that succeeds writes what this server then holds in either case. Stopping to poll the future is
@@ -182,7 +188,7 @@ impl CatalogFile {
             head.pipelines.insert(image.id.clone(), file);
             written.push((image.id.clone(), now));
         }
-        if written.is_empty() {
+        if written.is_empty() && !self.unsettled {
             return Ok(());
         }
         futures::stream::iter(uploads)
@@ -191,6 +197,8 @@ impl CatalogFile {
             .try_collect::<()>()
             .await?;
         head.commit = job_uuid();
+        // Before the first request, so that it also holds when this future is dropped while one is under way.
+        self.unsettled = true;
         loop {
             let next = after(self.number)?;
             match self.create_head(next, &head).await? {
@@ -198,6 +206,7 @@ impl CatalogFile {
                     self.number = next;
                     self.head = head;
                     self.written.extend(written);
+                    self.unsettled = false;
                     return Ok(());
                 }
                 // Its change was reported as failed; the head after it takes it back.
@@ -208,6 +217,24 @@ impl CatalogFile {
                 }
             }
         }
+    }
+
+    /// Whether the head `newest`, seen in the store, shows that another server took the catalog over; every later
+    /// commit then fails. A head that cannot be read for a failure of the store shows nothing yet.
+    pub(crate) async fn taken_over(&mut self, newest: u64) -> bool {
+        if self.replaced || newest <= self.number {
+            return false;
+        }
+        let path = head_path(newest);
+        let Ok(found) = self.files.read(&path).await else {
+            return false;
+        };
+        // This server deletes no head above its own, and writes none it cannot read.
+        let own = found
+            .and_then(|bytes| format::decode::<Head>(&path, &bytes).ok())
+            .is_some_and(|head| head.instance == self.head.instance);
+        self.replaced = !own;
+        !own
     }
 
     async fn upload(&self, upload: Upload) -> Result<(), KrishivError> {
@@ -271,7 +298,8 @@ fn head_number(path: &str) -> Option<u64> {
         .flatten()
 }
 
-async fn newest_head(files: &Files) -> Result<Option<u64>, KrishivError> {
+/// The number of the newest stored head.
+pub(crate) async fn newest_head(files: &Files) -> Result<Option<u64>, KrishivError> {
     let heads = files.list(HEADS).await?;
     Ok(heads
         .iter()
@@ -368,14 +396,21 @@ fn plan(
             placed.file = Some(file.clone());
         }
     }
-    // A file goes with the last run in it that the catalog keeps. Until then it brings back, at a restart, runs the
-    // catalog dropped; the next run drops them again.
-    let run_files: BTreeSet<_> = runs.values().filter_map(|run| run.file.clone()).collect();
+    // A file goes with the last run in it that the catalog keeps. Until then the record tells which of its runs those
+    // are, so that a restart does not bring the others back.
+    let mut kept: BTreeMap<FileRef, BTreeSet<u64>> = BTreeMap::new();
+    for run in runs.values() {
+        if let Some(file) = &run.file {
+            kept.entry(file.clone()).or_default().insert(run.seq);
+        }
+    }
     let record = PipelineRecord::new(
         image,
         deployments.clone(),
         loose.iter().map(numbered).collect(),
-        run_files.into_iter().collect(),
+        kept.into_iter()
+            .map(|(file, seqs)| KeptRuns { file, seqs })
+            .collect(),
     );
     Ok((record, Written { deployments, runs }, uploads))
 }
@@ -479,12 +514,18 @@ async fn load_pipeline(
         Ok(())
     };
     place(std::mem::take(&mut record.runs), None, &path)?;
-    for file in std::mem::take(&mut record.run_files) {
+    for KeptRuns { file, seqs } in std::mem::take(&mut record.run_files) {
         let path = format!("{RUNS}/{id}/{}", plain(&file.name, &path)?);
-        let found: RunFile = format::decode(&path, &read_checked(files, &path, &file).await?)?;
+        let mut found: RunFile = format::decode(&path, &read_checked(files, &path, &file).await?)?;
         if found.pipeline_id != id {
             return Err(unreadable(format!(
                 "the file {path} is of another pipeline"
+            )));
+        }
+        found.runs.retain(|run| seqs.contains(&run.seq));
+        if found.runs.len() != seqs.len() {
+            return Err(unreadable(format!(
+                "the file {path} does not hold the runs it is named for"
             )));
         }
         place(found.runs, Some(&file), &path)?;

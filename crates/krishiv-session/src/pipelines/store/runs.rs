@@ -282,7 +282,7 @@ impl PipelineCatalog {
         }
     }
 
-    /// Records what became of one member of a running run.
+    /// Records what became of one member of a running run, once: a run refreshes a member one time.
     pub(crate) fn record_member(
         &mut self,
         pipeline_id: &str,
@@ -293,7 +293,9 @@ impl PipelineCatalog {
             .run_mut(pipeline_id, run_id)
             .filter(|run| run.status == RunStatus::Running)
         {
-            run.members.push(outcome);
+            if run.members.iter().all(|done| done.member != outcome.member) {
+                run.members.push(outcome);
+            }
         }
     }
 

@@ -14,21 +14,26 @@ Paths are relative to this crate.
   random `commit` id. `catalog_file/files.rs` the folder or object store (an object store without conditional create is refused);
   `catalog_file/format.rs` the versioned documents (goldens `pipelines/golden/catalog-*-v1.json`; an unknown field or version is
   refused, and an error never quotes the content); `catalog_file/clean.rs` removes files older than one day that this server's own
-  state does not name, and nothing while the location has a newer head than its last one. `pipelines/store/image.rs`
+  state does not name, and nothing while the location has a newer head than its last one or may hold the head of a commit that was
+  reported as failed (`unsettled`; the next commit settles it, also one without a change). A record names, per file of closed runs,
+  the runs in it that the catalog still keeps, so a restart brings back no dropped run. `pipelines/store/image.rs`
   `PipelineImage`: one pipeline's whole state as the catalog in memory gives it to the file and takes it back at start
 - `src/pipelines/durable.rs` the server's use of `CatalogFile` when `krishiv.pipeline.catalogLocation` is set. `open`, the last
   step of a runtime's start, loads the catalog, takes it over and closes the open runs of the servers before it
   (`KRISHIV_PIPELINE_RUN_ABANDONED`); a catalog that cannot be read fails the start. `Writer` is the one task that changes it:
   a change is made on a copy, written, and only then shown to readers (`InMemoryCatalogStore::show_pipelines`); the changes that
   arrive during a write share the next head; one that changes nothing writes nothing. A failed write changes nothing and is
-  `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE`. A server that lost its place stops its runs and answers every pipeline call with
-  `KRISHIV_PIPELINE_CATALOG_REPLACED` (`check_pipelines`). Change pipelines only through `deploy_pipeline`, `commit_pipelines` or,
+  `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE`. A server that lost its place (its next commit fails, or
+  `watch_place`, which looks at the newest head every `PLACE_CHECK`, finds another server's) stops its runs, answers every
+  pipeline call with `KRISHIV_PIPELINE_CATALOG_REPLACED` (`check_pipelines`) and shows no row in `system.pipelines`. Change pipelines only through `deploy_pipeline`, `commit_pipelines` or,
   where nothing can wait, `hand_over` of `store.rs`: the next write drops a change made around the writer. A handed-over
   change is owed: it is tried again every `OWED_RETRY` and with each other change until it is written or the server is
   replaced, so it may run more than once and must find its own place in the catalog it is given
 - `src/access/pipeline_catalog.rs` `CatalogPlace` and `KeepsPipelineCatalog`: the policy around every session of a runtime with a
   durable pipeline catalog, which refuses every path in the catalog, above it, or that may match it (a glob, a percent escape,
-  another scheme name of the same store), admins included, whatever the session's own policy says
+  another scheme name of the same store, a link), admins included, whatever the session's own policy says. What a listing
+  meets is not asked of a policy, so on Unix the local store keeps out of the folder too (`SettledLocalFileSystem::keeping_out`,
+  set in `runtime.rs`; `EngineRuntime::local_confined`), and the catalog opens its own local files without that store
 - `src/pipelines/refresh.rs` `FullRefresher`, the refresher of `Pipelines::run`: every refresh kind recomputes the member's whole
   query in this process and replaces the rows of its Iceberg table in one marked commit (`Session::declared_mv_sink`,
   `commit_overwrite`; mark = pipeline id and dataset name, epoch = the newest own epoch + 1). A member the run planned

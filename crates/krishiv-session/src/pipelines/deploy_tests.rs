@@ -16,6 +16,7 @@ use crate::Session;
 use crate::catalog::CATALOG;
 use crate::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use crate::pipelines::deploy::{GATE, Gate, Point};
+use crate::pipelines::store::DeployNames;
 use crate::pipelines::{
     DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
     MemberKind, MemberSpec, PipelineGraph, PipelineKey, Surface,
@@ -1354,6 +1355,33 @@ async fn an_unchanged_deploy_answers_with_the_version_recorded_for_its_id() {
     )
     .await;
     assert_eq!(held.version, Some(2));
+}
+
+#[tokio::test]
+async fn an_unchanged_deploy_overtaken_by_a_transfer_records_nothing() {
+    let f = Fixture::new().await;
+    let first = deploy(&f.session, keyed(&f, 0, None, None)).await;
+    let id = first.pipeline_id.unwrap();
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    let key = PipelineKey::Id(id.clone());
+    let (held, ()) = overtaken(
+        Point::BeforeWrite,
+        Box::pin(owner.pipelines().deploy(keyed(&f, 0, Some("x"), None))),
+        async {
+            let pipelines = f.session.pipelines();
+            let moved = pipelines.transfer(&key, PrincipalKind::User, "heir").await;
+            assert_eq!(moved.unwrap().owner, "heir");
+        },
+    )
+    .await;
+    let class = held.unwrap_err().error_class().name();
+    assert_eq!(class, "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED");
+    let names = DeployNames {
+        deploy_id: Some("x".to_owned()),
+        writer: None,
+    };
+    let store = &f.session.state.runtime.catalog_store;
+    assert_eq!(store.pipelines(|c| c.version_of_deploy(&id, &names)), None);
 }
 
 #[tokio::test]
