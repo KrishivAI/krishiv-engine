@@ -3,7 +3,7 @@
 //! reference over random epochs, restarts and watermarks.
 
 use arrow_array::builder::{Int64Builder, ListBuilder};
-use arrow_array::{BooleanArray, StructArray, TimestampMicrosecondArray};
+use arrow_array::{BooleanArray, StringViewArray, StructArray, TimestampMicrosecondArray};
 use arrow_schema::{Fields, TimeUnit};
 
 use super::goldens::{goldens, list, mode};
@@ -547,10 +547,27 @@ async fn a_slice_is_split_with_the_memory_of_its_own_lists() {
     assert_eq!(late_groups(&mut run, 2).await, (50, 50));
 }
 
-/// A batch whose rows are all late is not copied, so it needs no memory for its lists.
+/// `batch` and a column of strings in views, ten in each data buffer.
+fn with_views(batch: &RecordBatch) -> RecordBatch {
+    let words =
+        |buffer| (0..10).map(move |i| format!("a word longer than a view holds {buffer} {i}"));
+    let words: Vec<_> = (0..batch.num_rows() / 10)
+        .map(|buffer| StringViewArray::from_iter_values(words(buffer)))
+        .collect();
+    let words: Vec<&dyn Array> = words.iter().map(|words| words as &dyn Array).collect();
+    let views = arrow_select::concat::concat(&words).expect("the views");
+    let mut fields = batch.schema().fields().to_vec();
+    fields.push(Arc::new(Field::new("w", views.data_type().clone(), true)));
+    let mut columns = batch.columns().to_vec();
+    columns.push(views);
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("a batch")
+}
+
+/// A batch whose rows are all late is not copied, so it needs no memory for its lists, nor for the 4,000 data buffers
+/// of its views.
 #[tokio::test]
 async fn a_batch_of_late_rows_only_is_not_paid_for() {
-    let whole = with_lists(40_000, 0);
+    let whole = with_views(&with_lists(40_000, 0));
     let late: BooleanArray = (0..40_000).map(|i| Some(i % 2 == 0)).collect();
     let batch = Batch::new(whole).filter(&late).expect("the late rows");
     let mut run = Run::with(over_lists(batch.data()), Some(1 << 20), 0..KEY_GROUPS).await;
@@ -562,8 +579,7 @@ async fn a_batch_of_late_rows_only_is_not_paid_for() {
     let step = (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("an answer");
     assert_eq!(step, PrefetchStep::Ready);
     let task = run.task();
-    assert_eq!(task.unsplit_bytes, 0);
-    assert!(task.split_bytes < 1_024, "{}", task.split_bytes);
+    assert_eq!((task.unsplit_bytes, task.split_bytes), (0, 0));
     run.task().scratch.release();
     let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
     assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
