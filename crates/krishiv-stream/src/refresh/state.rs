@@ -393,9 +393,10 @@ const fn join_name(join_type: Option<JoinType>) -> &'static str {
     }
 }
 
-/// The columns each side of a join returns. A column that two sides have, as in a join of a table with itself, is
-/// known by its side too: what reads the one is not what reads the other.
-fn told_apart(sides: Vec<Vec<u128>>) -> Vec<Vec<u128>> {
+/// The columns each side of the join of `lineage` returns. A column that two sides have, as in a join of a table with
+/// itself, is known by the join and its side too: what reads the one is not what reads the other. The side alone does
+/// not do: a join above this one can have the column again, on the same side.
+fn told_apart(lineage: u128, sides: Vec<Vec<u128>>) -> Vec<Vec<u128>> {
     let mut of_sides: HashMap<u128, BTreeSet<usize>> = HashMap::new();
     for (at, columns) in sides.iter().enumerate() {
         for &column in columns {
@@ -411,6 +412,7 @@ fn told_apart(sides: Vec<Vec<u128>>) -> Vec<Vec<u128>> {
                         return column;
                     }
                     DefinitionHasher::new("side-column")
+                        .hash(lineage)
                         .number(at as u64)
                         .hash(column)
                         .finish()
@@ -469,7 +471,7 @@ fn join(
         kept.push(columns);
     }
     let lineage = lineage.finish();
-    let mut kept = told_apart(kept);
+    let mut kept = told_apart(lineage, kept);
     if let Some(residual) = residual {
         let by_id = by_id(&residual.layout, &kept.concat())?;
         let conjuncts = (residual.conjuncts.iter())
@@ -576,7 +578,7 @@ fn as_of_join(plan: &StreamAsOfJoinPlan, inputs: &[Input]) -> Result<(OperatorDe
         states.insert(name.to_owned(), schemas(key, row));
     }
     let lineage = lineage.finish();
-    let kept = told_apart(kept);
+    let kept = told_apart(lineage, kept);
     if let Some(residual) = &plan.residual {
         let by_id = by_id(&residual.layout, &kept.concat())?;
         let conjuncts = (residual.conjuncts.iter())

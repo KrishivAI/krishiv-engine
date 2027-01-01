@@ -647,6 +647,29 @@ fn the_sides_of_a_self_join_are_told_apart() {
         assert_ne!(hashes(largest(over([1, 0]), 2)), kept);
     }
 
+    // Each join above has the column once more, on the same side as the one below.
+    let nested = |order: [usize; 4]| {
+        let two = (product(), 2);
+        let three = (crate::refresh::lower::tests::product(two, (scan(), 1)), 3);
+        PhysNode::Project {
+            input: Box::new(crate::refresh::lower::tests::product(three, (scan(), 1))),
+            layout: (1..=4).map(AttrId).collect(),
+            items: (order.into_iter())
+                .map(|index| ProjectItemPlan::Column { index, name: None })
+                .collect(),
+            nullable: None,
+            subqueries: Vec::new(),
+        }
+    };
+    let kept = hashes(largest(nested([0, 1, 2, 3]), 2));
+    assert_eq!(hashes(largest(nested([0, 1, 2, 3]), 2)), kept);
+    for (one, other) in [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+        let mut order = [0, 1, 2, 3];
+        order.swap(one, other);
+        let moved = hashes(largest(nested(order), 2));
+        assert_ne!(moved, kept, "{order:?}");
+    }
+
     // The condition reads the one side or the other.
     let on = |id| {
         let mut node = inner();

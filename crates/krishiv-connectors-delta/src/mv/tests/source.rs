@@ -236,6 +236,19 @@ fn a_version_is_built_from_a_whole_checkpoint_or_the_first_commit() {
     ];
     assert!(builds(&parts, 2));
     assert!(!builds(&parts[1..], 2));
+    // Names that a reader of the log passes over.
+    for stray in [
+        &["1.checkpoint.tmp.parquet"][..],
+        &["1.checkpoint.1.1.parquet"],
+        &["1.checkpoint.0000000000.0000000001.parquet"],
+        &["1.checkpoint.+000000001.0000000001.parquet"],
+        &[
+            "1.checkpoint.0000000001.0000000002.parquet",
+            "1.checkpoint.0000000003.0000000002.parquet",
+        ],
+    ] {
+        assert!(!builds(&[stray, &["2.json"]].concat(), 2), "{stray:?}");
+    }
 }
 
 /// What a view that reads the columns `read` does about the commits after `since`.

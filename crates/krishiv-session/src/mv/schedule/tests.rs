@@ -326,6 +326,28 @@ fn a_view_keeps_the_evaluation_settings_it_was_created_under() {
     assert_eq!(other.conf().get("krishiv.sql.binaryOutputStyle"), None);
 }
 
+/// The record of a view that an older version made has no setting that only the evaluation reads.
+#[test]
+fn a_view_of_an_older_version_is_evaluated_under_the_settings_of_the_session() {
+    let w = world();
+    let mut old = w.session.meaning_settings();
+    let evaluation = [
+        "krishiv.sql.legacy.statisticalAggregate",
+        "krishiv.io.text.secondOffsets",
+    ];
+    for key in evaluation {
+        assert!(old.remove(key).is_some());
+    }
+    w.ok("SET krishiv.sql.legacy.statisticalAggregate = true");
+    w.ok("SET krishiv.sql.binaryOutputStyle = HEX");
+    w.ok("SET spark.sql.caseSensitive = true");
+    let other = w.session.with_meaning_settings(&old).unwrap();
+    let get = |key| other.conf().get(key);
+    assert_eq!(get(evaluation[0]).as_deref(), Some("true"));
+    assert_eq!(get("krishiv.sql.binaryOutputStyle").as_deref(), Some("HEX"));
+    assert_eq!(get("spark.sql.caseSensitive").as_deref(), Some("false"));
+}
+
 /// Spark 3.5 casts without errors, which no setting of the session says.
 #[test]
 fn a_view_keeps_the_defaults_of_the_release_it_was_created_under() {

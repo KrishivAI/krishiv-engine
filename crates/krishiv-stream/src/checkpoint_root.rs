@@ -14,7 +14,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::TryStreamExt as _;
 use futures::future::BoxFuture;
-use krishiv_common::error::{InternalError, KrishivError, KrishivObjectStoreCreateNotExclusive};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivObjectStoreCreateNotExclusive,
+    KrishivObjectStoreRequestFailed,
+};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 
@@ -325,11 +328,18 @@ impl CheckpointStore for CheckpointRoot {
 
 /// A store failure: an internal error naming the operation and the file. S7's error-class pass
 /// (S0 §5.4) gives recovery's cases their own classes.
+/// The error of a request the store failed. Its cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, tells it from a fault of
+/// the engine.
 fn store_error(op: &str, rel: &str, e: &object_store::Error) -> KrishivError {
-    InternalError {
+    let failed = KrishivError::from(KrishivObjectStoreRequestFailed {
+        path: rel.to_owned(),
+        attempts: "1".to_owned(),
+        reason: e.to_string(),
+    });
+    KrishivError::from(InternalError {
         message: format!("checkpoint store {op} of `{rel}` failed: {e}"),
-    }
-    .into()
+    })
+    .with_cause(failed)
 }
 
 #[cfg(test)]

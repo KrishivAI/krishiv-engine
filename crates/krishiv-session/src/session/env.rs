@@ -157,6 +157,12 @@ impl Session {
         if self.meaning_settings() == *settings {
             return Ok(self.clone());
         }
+        // Older versions recorded no key of `EVALUATION_KEYS`: a refresh evaluated under the settings of its session,
+        // and still does. A record of this version has the ones with a default, so there a missing key was not set.
+        let evaluates = EVALUATION_KEYS
+            .iter()
+            .any(|key| settings.contains_key(*key));
+        let kept = |key: &str| !evaluates && EVALUATION_KEYS.contains(&key);
         // Settings recorded without a release keep the session's.
         let profile = match settings.get(RELEASE) {
             Some(line) => SparkProfile::from_line(line)
@@ -175,7 +181,10 @@ impl Session {
         copy.inbound_baggage = Arc::clone(&self.inbound_baggage);
         copy.request_inbound = self.inbound();
         copy.state.conf.update(|config| {
-            for key in now.keys().filter(|key| !settings.contains_key(*key)) {
+            for key in now
+                .keys()
+                .filter(|key| !settings.contains_key(*key) && !kept(key))
+            {
                 config.unset(key);
             }
             for (key, value) in settings

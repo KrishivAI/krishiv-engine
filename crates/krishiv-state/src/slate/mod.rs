@@ -633,13 +633,17 @@ fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
 /// [`load_err`] for a request the object store at `what` failed: nothing says that the state is damaged, and the next
 /// cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, tells so.
 fn store_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
-    let failed = KrishivError::from(KrishivObjectStoreRequestFailed {
+    let cause = internal(format!("SlateDB state {what}: {why}"));
+    KrishivError::from(CannotLoadStateStoreUncategorized {})
+        .with_cause(cause.with_cause(request_failed(what, why)))
+}
+
+fn request_failed(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    KrishivError::from(KrishivObjectStoreRequestFailed {
         path: format!("SlateDB state {what}"),
         attempts: "1".to_owned(),
         reason: why.to_string(),
-    });
-    KrishivError::from(CannotLoadStateStoreUncategorized {})
-        .with_cause(internal(format!("SlateDB state {what}: {why}")).with_cause(failed))
+    })
 }
 
 /// The error of a read SlateDB failed: [`store_err`] when it could not reach its data, else [`load_err`].
@@ -651,17 +655,22 @@ fn db_err(what: &str, e: &::slatedb::Error) -> KrishivError {
     }
 }
 
-/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
+/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so, and a store that failed the
+/// request is the next cause, as in [`store_err`].
 fn write_err(what: &str, e: &::slatedb::Error) -> KrishivError {
     let why = if e.kind() == ErrorKind::Closed(CloseReason::Fenced) {
         format!("SlateDB state {what}: fenced, a newer writer opened this instance: {e}")
     } else {
         format!("SlateDB state {what}: {e}")
     };
+    let mut cause = internal(why);
+    if e.kind() == ErrorKind::Unavailable {
+        cause = cause.with_cause(request_failed(what, e));
+    }
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: PROVIDER.to_owned(),
     })
-    .with_cause(internal(why))
+    .with_cause(cause)
 }
 
 impl StateBackend for SlateDbBackend {

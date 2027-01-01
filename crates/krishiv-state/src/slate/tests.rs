@@ -52,6 +52,22 @@ fn backend() -> SlateDbBackend {
     )
 }
 
+#[test]
+fn a_write_the_store_failed_says_so() {
+    let store = ErrorClass::KrishivObjectStoreRequestFailed;
+    for (error, failed) in [
+        (::slatedb::Error::unavailable("503".to_owned()), true),
+        (::slatedb::Error::data("checksum".to_owned()), false),
+    ] {
+        let error = write_err("commit", &error);
+        assert_eq!(
+            error.error_class(),
+            ErrorClass::CannotWriteStateStoreCannotCommit
+        );
+        assert_eq!(error.causes().any(|c| c.error_class() == store), failed);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn flushed_writes_are_invisible_until_commit_and_restore_sees_the_epoch() {
     let b = backend();

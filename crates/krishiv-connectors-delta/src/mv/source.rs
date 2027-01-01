@@ -140,18 +140,21 @@ impl DeltaMvTable {
     }
 }
 
+/// The number `field` of a log file's name is, written with `len` digits.
+fn digits(field: &str, len: usize) -> Option<u64> {
+    let is_number = field.len() == len && field.bytes().all(|b| b.is_ascii_digit());
+    field.parse().ok().filter(|_| is_number)
+}
+
 /// Whether a log of the files `names` builds `version`: from its newest complete checkpoint up to `version`, or from
-/// the first commit when it has none, every commit is there.
+/// the first commit when it has none, every commit is there. A file counts only under a name the kernel reads too.
 pub(super) fn log_builds(names: &[String], version: u64) -> bool {
     let mut commits = BTreeSet::new();
     let mut checkpoints = BTreeSet::new();
     let mut parts: HashMap<(u64, u64), BTreeSet<u64>> = HashMap::new();
     for name in names {
         let mut fields = name.split('.');
-        let Some(at) = fields.next().filter(|v| v.len() == 20) else {
-            continue;
-        };
-        let Ok(at) = at.parse::<u64>() else {
+        let Some(at) = fields.next().and_then(|at| digits(at, 20)) else {
             continue;
         };
         match fields.collect::<Vec<_>>()[..] {
@@ -159,11 +162,16 @@ pub(super) fn log_builds(names: &[String], version: u64) -> bool {
                 commits.insert(at);
             }
             // A classic checkpoint, or one named with a UUID.
-            ["checkpoint", "parquet"] | ["checkpoint", _, "parquet" | "json"] => {
+            ["checkpoint", "parquet"] => {
+                checkpoints.insert(at);
+            }
+            ["checkpoint", uuid, "parquet" | "json"] if uuid.len() == 36 => {
                 checkpoints.insert(at);
             }
             ["checkpoint", part, of, "parquet"] => {
-                if let (Ok(part), Ok(of)) = (part.parse(), of.parse()) {
+                if let (Some(part), Some(of)) = (digits(part, 10), digits(of, 10))
+                    && (1..=of).contains(&part)
+                {
                     parts.entry((at, of)).or_default().insert(part);
                 }
             }
