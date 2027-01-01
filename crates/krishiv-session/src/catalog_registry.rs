@@ -1802,6 +1802,21 @@ impl crate::Session {
             .unwrap_or_else(PoisonError::into_inner) = Some(Inbound { method, credential });
     }
 
+    /// A handle of this session for one request: whatever it runs reaches the `delegated` catalogs
+    /// with that request's authentication and user token (see [`Self::set_inbound_credential`],
+    /// which records the session's latest instead). Two requests of one session at the same time
+    /// each use their own. The session's state is shared, as with every clone.
+    #[must_use]
+    pub fn with_inbound_credential(
+        &self,
+        method: Method,
+        credential: Option<InboundCredential>,
+    ) -> Self {
+        let mut handle = self.clone();
+        handle.request_inbound = Some(Inbound { method, credential });
+        handle
+    }
+
     /// The namespaces directly under `parent` of the declared catalog `catalog` (any letter case)
     /// as the current caller sees them (design P3-T067 §3.5, PR-58b), only those this session's
     /// principal may list (P3-T062 §2.4: the rule of [`Self::declared_namespace_listed`]);

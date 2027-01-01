@@ -406,6 +406,68 @@ async fn oidc_session_reaches_delegated_catalog_with_the_exchanged_token() {
     }
 }
 
+/// The SQL statement API asks a delegated catalog as Connect does: with the token exchanged for
+/// the user of that request, and not at all for a caller without a user token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_reaches_the_delegated_catalog_with_the_exchanged_token() {
+    use tower::ServiceExt as _;
+    let (base, seen) = fake_catalog(None);
+    let (manager, denials) = manager(&base, DeclMode::Server, &[]);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let router = krishiv_connect_server::StatementApi::new(
+        manager,
+        Arc::new(ConnectAuth::new(Arc::new(TestAuth)).with_denials(denials)),
+        Arc::default(),
+        krishiv_connect_server::StatementConfig::from_config(
+            &Config::new(),
+            dir.path().join("results"),
+        ),
+    )
+    .expect("statement api")
+    .router();
+    let refusal = async |token: &str| {
+        let mut request = axum::http::Request::post("/api/sql/v1/statements")
+            .header("host", "localhost:15002")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::from(
+                r#"{"statement": "SELECT * FROM lake.db.t"}"#,
+            ))
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(krishiv_connect_server::server::PeerInfo {
+                remote: Some(std::net::SocketAddr::from(([127, 0, 0, 1], 40_000))),
+                leaf: None,
+            });
+        let response = router.clone().oneshot(request).await.expect("answer");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        json["error"]["error_class"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no error class: {json}"))
+            .to_owned()
+    };
+    // Found for alice (and not readable: the fake has no files), absent for bob.
+    assert_eq!(refusal("alice-jwt").await, "KRISHIV_CATALOG_FAILURE");
+    assert_eq!(refusal("bob-jwt").await, "TABLE_OR_VIEW_NOT_FOUND");
+    let before = seen.lock().expect("seen").len();
+    assert_eq!(
+        refusal("static-service-token").await,
+        "KRISHIV_CATALOG_DELEGATION_UNAVAILABLE"
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), before, "the catalog was asked without a user");
+    let loads: Vec<&str> = seen
+        .iter()
+        .filter(|(p, _, _)| p == "/v1/namespaces/db/tables/t")
+        .map(|(_, a, _)| a.as_str())
+        .collect();
+    assert_eq!(loads, ["Bearer x-alice-jwt", "Bearer x-bob-jwt"]);
+}
+
 /// Review 58b1-r3 R3: AnalyzePlan reads a delegated catalog with its own request's token, not
 /// with whatever another request of the session stored last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
