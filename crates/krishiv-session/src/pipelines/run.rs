@@ -1006,7 +1006,7 @@ async fn drive(
 }
 
 /// Refreshes the run's members in order; a continuous run then keeps their flows running until it may not go on. What
-/// the catalog did not take of the members' ends is left in `unwritten`.
+/// the catalog did not take of the members' ends is left in `ends`.
 async fn refresh_members(
     session: &Session,
     snapshot: &Snapshot,
@@ -1066,7 +1066,7 @@ async fn refresh_members(
             kind: Some(kind),
             reasons,
         };
-        unwritten.push((failed, None));
+        ends.unwritten.push((failed, None));
         return Err(error);
     }
     let mut streams = Vec::new();
@@ -1076,7 +1076,7 @@ async fn refresh_members(
         steps,
         events,
         refresher,
-        unwritten,
+        ends,
         &mut streams,
     )
     .await;
@@ -1098,7 +1098,7 @@ async fn refresh_steps(
     steps: Vec<Step>,
     events: &Events,
     refresher: &dyn Refresher,
-    unwritten: &mut Vec<Unwritten>,
+    ends: &mut Ends<'_>,
     streams: &mut Vec<Box<dyn Streams>>,
 ) -> Result<Driven, KrishivError> {
     let run = &snapshot.run;
