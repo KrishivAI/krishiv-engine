@@ -127,7 +127,7 @@ async fn run_until(
 
 /// The epoch of the manifest that `generation` ended with.
 async fn last_manifest(query: &Query, generation: u32) -> EpochId {
-    query.end(generation).await.last_manifest.unwrap()
+    EpochId(query.end(generation).await.last_manifest.unwrap())
 }
 
 async fn refusal(run: QueryRun) -> String {
