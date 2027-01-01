@@ -376,6 +376,32 @@ fn having_and_distinct_rewrites_keep_the_udaf() {
 }
 
 #[test]
+fn a_udaf_named_like_an_ordered_aggregate_keeps_its_arguments_beside_distinct_calls() {
+    let s = session_with(&[], Fault::None);
+    for (name, args) in [("mode", 2), ("percentile_cont", 3), ("percentile_disc", 3)] {
+        let mut udaf = UdSum::new(name, Fault::None);
+        udaf.signature = Signature::Exact(vec![UdfInputType::Exact(DataType::Long); args]);
+        s.register_udaf(udaf).unwrap();
+    }
+    register_t(&s, 5);
+    let want = run(&s, "SELECT k, sum(v) FROM t GROUP BY k ORDER BY k");
+    for call in [
+        "session.mode(v, k)",
+        "session.percentile_cont(v, k, k + 1)",
+        "session.percentile_disc(v, k, k + 1)",
+    ] {
+        let got = run(
+            &s,
+            &format!(
+                "SELECT k, m FROM (SELECT k, count(DISTINCT v), count(DISTINCT v + k), {call} AS m \
+                 FROM t GROUP BY k) ORDER BY k"
+            ),
+        );
+        assert_eq!(pairs(&got), pairs(&want), "{call}");
+    }
+}
+
+#[test]
 fn a_distinct_rewrite_never_merges_or_loses_a_udaf() {
     let s = session_with(&[], Fault::None);
     s.register_udaf(UdSum::new("max", Fault::None)).unwrap();

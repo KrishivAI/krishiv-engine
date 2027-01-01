@@ -165,9 +165,9 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
-        if let Some(pending) = &mut entry.state.pending_root {
-            // The run goes on to these versions.
-            pending.source_reads = view.maintained.reads();
+        // `VACUUM` keeps the versions noted here until the run is recorded.
+        if entry.state.pending_root.is_some() {
+            entry.state.take_over_pending(view.maintained.reads());
         } else {
             let (location, query_id) = new_root(view.location)?;
             let pending = PendingRoot {
@@ -179,6 +179,7 @@ impl Session {
                 overwrite: true,
                 source_rows: view.source_rows.clone(),
                 source_reads: view.maintained.reads(),
+                taken_over_at: Vec::new(),
             };
             entry.state.begin_pending(pending, now_us());
         }
@@ -358,7 +359,12 @@ async fn changed_source(
             ));
         };
         let read = (catalog.delta.mv_table(&table.source)?)
-            .source_changes(read.version, &read.table_id, table.columns.as_ref())
+            .source_changes(
+                read.version,
+                Some(now.version),
+                &read.table_id,
+                table.columns.as_ref(),
+            )
             .await?;
         match read.change {
             SourceChange::SchemaChanged => return Ok(Some(RefreshReason::SourceSchemaChanged)),

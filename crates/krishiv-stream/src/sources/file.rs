@@ -895,6 +895,25 @@ fn apply_limit(limit: &ReadLimit, files: &mut Option<u64>, bytes: &mut Option<u6
     }
 }
 
+/// Spark's `JavaUtils.timeStringAsMs`: a number with an optional unit, milliseconds by default.
+pub(crate) fn parse_duration_ms(text: &str) -> Option<i64> {
+    let text = text.trim().to_ascii_lowercase();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let n: i64 = digits.parse().ok()?;
+    match unit {
+        "" | "ms" => Some(n),
+        "us" => Some(n / 1000),
+        "s" => n.checked_mul(1000),
+        "m" | "min" => n.checked_mul(60_000),
+        "h" => n.checked_mul(3_600_000),
+        "d" => n.checked_mul(86_400_000),
+        _ => None,
+    }
+}
+
 impl StreamSource for FileSource {
     fn id(&self) -> SourceId {
         self.id

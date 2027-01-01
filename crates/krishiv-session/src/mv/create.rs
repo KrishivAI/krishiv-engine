@@ -74,7 +74,7 @@ impl Session {
             .get(query.span.start..query.span.end)
             .unwrap_or_default();
         // `check_view_query` names what only this session knows, with the spans of the statement.
-        let (df, analysis) = self.view_query(text, None).await?;
+        let (df, analysis) = self.mv_query(text, None).await?;
         self.check_view_query(&name, query, &analysis.analyzed, env)
             .await?;
         let (current_catalog, current_namespace) = self.state.catalog.position_parts();

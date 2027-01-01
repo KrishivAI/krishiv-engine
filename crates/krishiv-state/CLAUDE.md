@@ -50,7 +50,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
-- `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
+- `StateHandle::close` waits until the handle's background work has stopped; a drop, also of a close that was cancelled,
+  closes without waiting, and `settled` waits for it.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
   path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
@@ -66,7 +67,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   per key group; `pending.rs` holds the ranges whose rows are not all deleted: a commit deletes about
   `range_deletes_per_commit` rows (4,096; doubled while some are left), 16 ranges at a time, reads and restores hide the
   rest, a put into a pending range finishes it first, and an epoch with some left is not idle. Scans fill the block
-  cache. Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
+  cache. `multi_get` takes its keys in any order: it reads each different key once, in key order, 64 at a time
+  (`GET_CONCURRENCY`, reasoned and not measured). Up to 64 L0 files (`L0_MAX_SSTS`) before a commit waits for the compactor, which polls every 500 ms. Restore = one clone over the checkpoints of every snapshot that owns some of the handle's key
   groups into a new instance, each projected to its part (the ancestry depth is the deepest source's plus one). A failed flush/commit (fenced, store error) breaks the handle. `handle_bytes.rs`: the format versions this build
   reads (`reads_format`, the one check of open, verify and sweep; one outside the range is the version error, never damage) and snapshot handle format 1
   (epoch, groups, checkpoint id, pending ranges (at most 16 KiB), ancestry depth for S7's restart limit, instance path relative to the root, so a
@@ -83,7 +85,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   backend's own root is empty for both and a directory can be moved; any other
   store must come from the store registry for a remote scheme). `slate/local_store.rs`: in a directory a refused access
   fails at once; SlateDB repeats every other failed operation without end. `slate/verify.rs` (+ `slate/verify/`): the read-only
-  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
+  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage; `Missing` only when every
+  other file is good).
   `slate/simulation.rs` (feature `test-slatedb`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
 - Test features (tests, benches and krishiv-sim only), one per backend: `test-store` is `StateStore::for_tests` over any

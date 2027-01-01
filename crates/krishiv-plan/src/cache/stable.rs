@@ -18,8 +18,9 @@ use krishiv_types::{
 use super::Encoder;
 use crate::analyzer::CtePrecedencePolicy;
 use crate::{
-    AsOfDirection, CastMode, FrameBound, FrameUnits, JoinKind, JoinStrategy, Literal, NullOrdering,
-    PipeClause, SetOperation, SortDirection, TableVersionSpec, TypedLiteralKind,
+    AsOfDirection, Canonical, CastMode, FrameBound, FrameUnits, JoinKind, JoinStrategy, Literal,
+    NullOrdering, PipeClause, SetOperation, SortDirection, TableVersionSpec, TypedLiteralKind,
+    VersionClause,
 };
 
 pub(crate) const fn cte_precedence(v: CtePrecedencePolicy) -> &'static str {
@@ -162,6 +163,41 @@ impl Encoder {
             TableVersionSpec::TimestampMicros(us) => {
                 self.tag("timestamp");
                 self.inum(*us);
+            }
+            TableVersionSpec::ReaderOptions { clause, options } => {
+                self.tag("reader_options");
+                self.flag(clause.is_some());
+                match clause {
+                    Some(VersionClause::Version(v)) => {
+                        self.tag("version");
+                        self.text(v);
+                    }
+                    Some(VersionClause::TimestampMicros(us)) => {
+                        self.tag("timestamp");
+                        self.inum(*us);
+                    }
+                    None => {}
+                }
+                self.num(options.len() as u64);
+                for (key, value) in options {
+                    self.text(key);
+                    self.text(value);
+                }
+            }
+        }
+    }
+
+    /// What a resolved time-travel clause reads.
+    pub(super) fn canonical(&mut self, v: &Canonical) {
+        match v {
+            Canonical::Current => self.tag("current"),
+            Canonical::Branch(name) => {
+                self.tag("branch");
+                self.text(name);
+            }
+            Canonical::Snapshot(id) => {
+                self.tag("snapshot");
+                self.inum(*id);
             }
         }
     }

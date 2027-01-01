@@ -4,15 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::PrincipalKind;
 
 use super::*;
+#[cfg(feature = "streaming-state")]
+use crate::mv::maintain::tests::{GROUPED, World, root};
 use crate::mv::store::{
     CheckRecord, ENTRY_FORMAT_VERSION, MemoryMvStore, MvDefinition, MvEntry, MvFormat, MvOwner,
-    MvState, MvStorage, RefreshRecord, SourceMark, StoredMv,
+    MvState, MvStorage, PendingRoot, RefreshRecord, SourceMark, StoredMv,
 };
 use crate::runtime::EngineRuntime;
 use crate::session::Session;
@@ -89,6 +91,41 @@ fn an_entry_without_marks_is_read_by_its_versions() {
     history_floors(&store, "t").unwrap_err();
 }
 
+#[test]
+fn an_unfinished_full_refresh_holds_what_it_began_at() {
+    let pending = |version| PendingRoot {
+        location: "file:///v/state".to_owned(),
+        query_id: "q".to_owned(),
+        def_fp: "f".to_owned(),
+        deployment_version: None,
+        reasons: Vec::new(),
+        overwrite: true,
+        source_rows: BTreeMap::new(),
+        source_reads: read("file:///t", "t", version).source_reads,
+        taken_over_at: Vec::new(),
+    };
+    let store = MemoryMvStore::new();
+    let first = MvState {
+        pending_root: Some(pending(4)),
+        ..MvState::default()
+    };
+    add(&store, "first", first);
+    assert_eq!(floors(&store, "t"), [(4, "`first`".to_owned())]);
+    let again = MvState {
+        pending_root: Some(pending(9)),
+        ..read("file:///t", "t", 6)
+    };
+    add(&store, "again", again);
+    let mut found = floors(&store, "t");
+    found.sort();
+    let again = || "`again`".to_owned();
+    assert_eq!(
+        found,
+        [(4, "`first`".to_owned()), (6, again()), (9, again())]
+    );
+    assert_eq!(floors(&store, "other"), []);
+}
+
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
 fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -160,6 +197,8 @@ fn vacuum_retain_zero_keeps_what_a_view_reads_until_its_refresh() {
 struct NoList {
     views: MemoryMvStore,
     broken: AtomicBool,
+    /// Every entry saved over an older one.
+    replaced: Mutex<Vec<MvEntry>>,
 }
 
 impl MvStore for NoList {
@@ -181,6 +220,10 @@ impl MvStore for NoList {
     }
 
     fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
+        self.replaced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry.clone());
         self.views.replace(entry, revision)
     }
 
@@ -237,4 +280,57 @@ fn vacuum_fails_when_views_unreadable() {
     store.broken.store(false, Ordering::Relaxed);
     sql(&session, &vacuum).unwrap();
     assert_eq!(data_files(&source).len(), 1);
+}
+
+/// A refresh crashed before its first epoch, and the one that takes it over reads a newer version. Should that one
+/// crash after its commit, the log may have lost the older version by the next `VACUUM`.
+#[cfg(feature = "streaming-state")]
+#[test]
+fn a_refresh_that_takes_over_holds_its_own_versions_too() {
+    let store = Arc::new(NoList::default());
+    let w = World::on(EngineRuntime::builder().mv_store(Arc::clone(&store) as Arc<dyn MvStore>));
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let done = w.state();
+    let query_id = uuid::Uuid::new_v4().to_string();
+    let folder = Path::new(&root(&done).location).with_file_name(&query_id);
+    let unfinished = PendingRoot {
+        location: folder.to_str().unwrap().to_owned(),
+        query_id: query_id.clone(),
+        def_fp: done.plan_fp.clone().unwrap(),
+        deployment_version: None,
+        reasons: vec!["initial_refresh".to_owned()],
+        overwrite: true,
+        source_rows: root(&done).source_rows.clone(),
+        source_reads: done.source_reads.clone(),
+        taken_over_at: Vec::new(),
+    };
+    w.edit(|entry| {
+        entry.state = MvState {
+            pending_root: Some(unfinished),
+            ..MvState::default()
+        };
+    });
+    w.ok("INSERT INTO s VALUES (3, 30)");
+    store.replaced.lock().unwrap().clear();
+
+    w.refresh(GROUPED);
+    let state = w.state();
+    assert_eq!(root(&state).query_id, query_id);
+    let (began, now) = (
+        done.source_reads.values().next().unwrap(),
+        state.source_reads.values().next().unwrap(),
+    );
+    assert!(began.version < now.version);
+    // The entry as a crash during the run leaves it.
+    let left = MemoryMvStore::new();
+    let running = store.replaced.lock().unwrap().iter().rev().find_map(|e| {
+        let pending = e.state.pending_root.is_some();
+        pending.then(|| e.clone())
+    });
+    left.create(running.unwrap()).unwrap();
+    let held: Vec<u64> = floors(&left, &now.table_id)
+        .into_iter()
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(held, [began.version, now.version]);
 }

@@ -67,7 +67,7 @@ fn change_after(query: &str, statements: &[&str]) -> (SourceChange, bool) {
         assert_eq!(read.len(), 1);
         let columns = read.into_values().next().unwrap().columns;
         let change = table(env, &root)
-            .source_changes(mark.version, &mark.table_id, columns.as_ref())
+            .source_changes(mark.version, None, &mark.table_id, columns.as_ref())
             .await
             .unwrap()
             .change;
