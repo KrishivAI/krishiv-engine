@@ -9,11 +9,11 @@ use arrow_array::{ArrayRef, StringArray, TimestampMicrosecondArray};
 use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::MemoryBackend;
-use krishiv_types::DataType;
+use krishiv_state::{MemoryBackend, StateSnapshot};
 use krishiv_types::stream::{QueryId, TaskId};
 
 use super::*;
+use crate::state_layout::test_layout;
 
 const HOUR: i64 = 3_600_000_000;
 
@@ -45,23 +45,22 @@ fn batch(arrivals: &[i64], rows: &[Row<'_>]) -> RecordBatch {
 }
 
 /// Remembers the first key column, or both, for an hour.
-fn spec(
-    backend: &Arc<MemoryBackend>,
-    keys: usize,
-    restore: Vec<StateSnapshot>,
-) -> ArrivalDedupSpec {
+fn spec(backend: &Arc<MemoryBackend>, keys: usize, restore: &[StateSnapshot]) -> ArrivalDedupSpec {
     let key = |ordinal| DedupKeyPart {
         ordinal,
         field: None,
         data_type: DataType::String,
     };
+    let keys: Vec<DedupKeyPart> = (0..keys).map(key).collect();
+    let names = ArrivalDedup::state_names(&keys, HOUR).expect("the names");
     ArrivalDedupSpec {
         operator: StateOperatorId(3),
         schema: schema(),
-        keys: (0..keys).map(key).collect(),
+        keys,
         window_us: HOUR,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore,
+        layout: test_layout(&names),
+        restore: RestoreFrom::for_tests(restore),
     }
 }
 
@@ -93,7 +92,7 @@ struct Run {
 
 impl Run {
     async fn new(keys: usize) -> Self {
-        Self::with(spec(&Arc::default(), keys, Vec::new()), None, 0).await
+        Self::with(spec(&Arc::default(), keys, &[]), None, 0).await
     }
 
     async fn with(spec: ArrivalDedupSpec, memory: Option<usize>, epoch: u64) -> Self {
@@ -235,13 +234,13 @@ async fn several_batches_of_an_epoch_and_an_empty_one() {
 async fn a_restart_keeps_the_keys_and_their_windows() {
     for (arrival, passed) in [(HOUR - 1, vec!["3"]), (HOUR, vec!["2", "3"])] {
         let backend = Arc::default();
-        let mut run = Run::with(spec(&backend, 1, Vec::new()), None, 0).await;
+        let mut run = Run::with(spec(&backend, 1, &[]), None, 0).await;
         run.begin().await;
         assert_eq!(run.push(0, &[(Some("x"), None, "1")]).await, ["1"]);
         let snapshots = run.end().await;
         let epoch = run.epoch;
         drop(run);
-        let mut run = Run::with(spec(&backend, 1, snapshots), None, epoch).await;
+        let mut run = Run::with(spec(&backend, 1, &snapshots), None, epoch).await;
         assert_eq!(run.epoch(arrival, &[("x", "2"), ("y", "3")]).await, passed);
     }
 }
@@ -249,7 +248,7 @@ async fn a_restart_keeps_the_keys_and_their_windows() {
 /// The driver frees memory and offers the same batch again, without another prefetch.
 #[tokio::test]
 async fn a_batch_that_does_not_fit_stays_open() {
-    let mut run = Run::with(spec(&Arc::default(), 1, Vec::new()), Some(64), 0).await;
+    let mut run = Run::with(spec(&Arc::default(), 1, &[]), Some(64), 0).await;
     run.begin().await;
     let data = batch(
         &[0; 3],
@@ -298,7 +297,7 @@ async fn input_that_no_file_source_makes_is_refused() {
 
 #[test]
 fn a_spec_without_window_key_or_arrival_time_is_refused() {
-    let good = || spec(&Arc::default(), 1, Vec::new());
+    let good = || spec(&Arc::default(), 1, &[]);
     assert!(ArrivalDedup::new(good()).is_ok());
     let window_us = 0;
     assert!(
@@ -311,7 +310,7 @@ fn a_spec_without_window_key_or_arrival_time_is_refused() {
     let keys = Vec::new();
     assert!(ArrivalDedup::new(ArrivalDedupSpec { keys, ..good() }).is_err());
     // The arrival time itself.
-    assert!(ArrivalDedup::new(spec(&Arc::default(), 4, Vec::new())).is_err());
+    assert!(ArrivalDedup::new(spec(&Arc::default(), 4, &[])).is_err());
     let schema = Arc::new(schema().project(&[0, 1, 2]).expect("a schema"));
     assert!(ArrivalDedup::new(ArrivalDedupSpec { schema, ..good() }).is_err());
 }

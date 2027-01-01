@@ -551,12 +551,13 @@ async fn one_task_restores_the_state_of_two() {
             assert_eq!(run.push(&mine).await.len(), mine.len());
             restore.extend(run.checkpoint().await);
         }
-        assert_eq!(restore.len(), if within { 4 } else { 2 });
+        assert_eq!(restore.len(), 2);
 
         // One of the two tasks' snapshots does not cover all key groups.
         let first = restore.iter().filter(|s| s.groups.start == 0).cloned();
+        let first: Vec<_> = first.collect();
         let partial = StreamDedupSpec {
-            restore: first.collect(),
+            restore: RestoreFrom::for_tests(&first),
             ..spec.clone()
         };
         let op = StreamDedup::new(partial).expect("an operator");

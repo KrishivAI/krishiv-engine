@@ -26,7 +26,8 @@ use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
+use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, WatermarkView};
 
@@ -36,6 +37,7 @@ use super::{
 use crate::columns::key_column;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// No row is late and nothing is evicted.
 const NO_WATERMARK: WatermarkView = WatermarkView {
@@ -56,8 +58,10 @@ pub struct ArrivalDedupSpec {
     pub window_us: i64,
     /// Where the state is kept.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots to start from; empty for new state.
-    pub restore: Vec<StateSnapshot>,
+    /// Where its states are ([`ArrivalDedup::state_names`]).
+    pub layout: OperatorLayout,
+    /// The checkpoint to start from; `None` for new state.
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The first row of every key in a window of arrival time.
@@ -85,6 +89,13 @@ struct Split {
     /// `None` when no row has a key.
     keyed: Option<Batch>,
     keyless: Option<RecordBatch>,
+}
+
+/// How the inner operator deduplicates.
+fn kind(window_us: i64) -> DedupKind {
+    DedupKind::WithinWatermark {
+        delay_us: window_us,
+    }
 }
 
 impl ArrivalDedup {
@@ -127,13 +138,21 @@ impl ArrivalDedup {
                     ordinal: arrival,
                     window: false,
                 }),
-                kind: DedupKind::WithinWatermark {
-                    delay_us: spec.window_us,
-                },
+                kind: kind(spec.window_us),
                 backend: spec.backend,
+                layout: spec.layout,
                 restore: spec.restore,
             })?,
         })
+    }
+
+    /// The names of the states of a deduplication on `keys` in a window of `window_us`, which its layout must place.
+    ///
+    /// # Errors
+    /// A key type that has no key encoding.
+    pub fn state_names(keys: &[DedupKeyPart], window_us: i64) -> Result<Vec<String>> {
+        let types: Vec<DataType> = keys.iter().map(|key| key.data_type.clone()).collect();
+        StreamDedup::state_names(&types, kind(window_us))
     }
 
     /// The rows dropped and stored so far; rows without a key are in neither count.
