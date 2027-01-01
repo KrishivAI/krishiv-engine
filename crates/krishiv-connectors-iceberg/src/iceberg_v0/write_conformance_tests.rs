@@ -41,8 +41,8 @@ fn out_dir() -> PathBuf {
     )
 }
 
-/// Table name (with `avro`: `write.format.default` is Avro), format version, identity-partitioned by `x`.
-const TABLES: [(&str, u8, bool); 7] = [
+/// Table name (with `avro` or `orc`: `write.format.default` is that), format version, identity-partitioned by `x`.
+const TABLES: [(&str, u8, bool); 10] = [
     ("unpart", 2, false),
     ("part", 2, true),
     ("v3", 3, false),
@@ -50,7 +50,15 @@ const TABLES: [(&str, u8, bool); 7] = [
     ("avro", 2, false),
     ("avropart", 2, true),
     ("v3avro", 3, false),
+    ("orc", 2, false),
+    ("orcpart", 2, true),
+    ("v3orc", 3, false),
 ];
+
+/// The `write.format.default` of the table `name`, when it is not Parquet.
+fn format_of(name: &str) -> Option<&'static str> {
+    ["avro", "orc"].into_iter().find(|f| name.contains(f))
+}
 
 fn create(
     env: &super::provider_tests::Env,
@@ -67,11 +75,12 @@ fn create(
     };
     let builder = iceberg::TableCreation::builder()
         .name(name.to_owned())
-        .properties(if name.contains("avro") {
-            HashMap::from([("write.format.default".to_owned(), "avro".to_owned())])
-        } else {
-            HashMap::new()
-        })
+        .properties(
+            format_of(name)
+                .map(|f| ("write.format.default".to_owned(), f.to_owned()))
+                .into_iter()
+                .collect::<HashMap<_, _>>(),
+        )
         .format_version(format);
     let creation = if partitioned {
         let spec = PartitionSpec::builder(schema.clone())
@@ -176,13 +185,14 @@ fn krishiv_writes_the_warehouse() {
         let input = Batches::new(input_schema(), vec![Batch::new(range(100, 130))]);
         run(&env, sink, input, None).0.unwrap();
 
-        // Avro position delete files, one per data file with a deleted row.
-        let deleted = if name.starts_with("avro") {
+        // Position delete files of the table's format, one per data file with a deleted row.
+        let deleted = if let (Some(format), 2) = (format_of(name), version) {
             let m = Mor::open(&env, &catalog, RowLevelOperation::Delete)
                 .delete("id IN (3, 4, 104)")
                 .unwrap();
             let files = delete_entries(&env, &m);
-            assert!(files.iter().all(|d| d.name.ends_with("-deletes.avro")));
+            let suffix = format!("-deletes.{format}");
+            assert!(files.iter().all(|d| d.name.ends_with(&suffix)));
             files.iter().map(|d| d.records).sum::<u64>()
         } else {
             0

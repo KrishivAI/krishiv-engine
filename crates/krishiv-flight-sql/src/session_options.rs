@@ -246,7 +246,7 @@ impl FlightSqlServer {
         let mut errors = HashMap::new();
         {
             let _gate = entry.shared().await;
-            let session = entry.session();
+            let session = &call.session;
             for (name, value) in &options {
                 if let Err((error, cause)) =
                     set_option(session, name, value.option_value.as_ref()).await
@@ -284,7 +284,7 @@ impl FlightSqlServer {
         let call = self.call_session(metadata, caller).await?;
         let entry = std::sync::Arc::clone(&call.entry);
         let _gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
         let mut options: HashMap<String, SessionOptionValue> = session
             .conf()
             .entries()

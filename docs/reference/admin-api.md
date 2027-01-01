@@ -36,6 +36,7 @@ fields); a breaking change ships as `krishiv.admin.v2` next to it.
 | `RunPipeline` | `POST /pipelines/{pipeline_id}:run` | queue a run and return its id |
 | `RefreshPipeline` | `POST /pipelines/{pipeline_id}:refresh` | run every member and answer when the run has ended |
 | `StopPipeline`, `PausePipeline`, `ResumePipeline` | `POST /pipelines/{pipeline_id}:stop`, `:pause`, `:resume` | end the current run and start no more, only start no more, allow runs again |
+| `TransferPipeline` | `POST /pipelines/{pipeline_id}:transfer` | give the pipeline to another owner: `ownerKind` (`user` or `service`) and `ownerName` (at most 256 bytes, without control or invisible characters and without spaces around it); needs `Manage` on the cluster, owning the pipeline is not enough. Its runs end and none starts until the new owner resumes or runs it; the owner it already has changes nothing. Whether the new owner exists is not checked, and no grant is changed |
 
 `GetQuery` answers for your own queries, or for everyone's with `Monitor`; any other id is not found, whether it exists or
 not. It knows the queries of `ListQueries`: one that only the kept history still has, for example after a restart, is not

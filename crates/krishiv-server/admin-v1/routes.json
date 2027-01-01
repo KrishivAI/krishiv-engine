@@ -34,5 +34,6 @@
   {"rpc": "StopPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:stop", "privilege": "authenticated"},
   {"rpc": "PausePipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:pause", "privilege": "authenticated"},
   {"rpc": "ResumePipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:resume", "privilege": "authenticated"},
+  {"rpc": "TransferPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:transfer", "privilege": "authenticated"},
   {"rpc": "RefreshPipeline", "method": "POST", "path": "/pipelines/{pipeline_id}:refresh", "privilege": "authenticated"}
 ]

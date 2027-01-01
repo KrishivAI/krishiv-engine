@@ -53,6 +53,7 @@ use super::{
     ListPipelineRunsRequest, ListPipelineRunsResponse, ListPipelinesRequest, ListPipelinesResponse,
     PausePipelineRequest, PausePipelineResponse, ResumePipelineRequest, ResumePipelineResponse,
     RunPipelineRequest, RunPipelineResponse, StopPipelineRequest, StopPipelineResponse,
+    TransferPipelineRequest, TransferPipelineResponse,
 };
 use crate::drain::{DrainController, DrainState, Exiting, MAX_GRACE, MIN_GRACE};
 use crate::readiness::{CheckState, Readiness};
@@ -697,6 +698,15 @@ impl AdminApi for SessionAdmin {
     ) -> BoxFuture<'_, AdminResult<ResumePipelineResponse>> {
         let call = call.clone();
         async move { self.do_resume_pipeline(&call, &request).await }.boxed()
+    }
+
+    fn transfer_pipeline(
+        &self,
+        call: &Call,
+        request: TransferPipelineRequest,
+    ) -> BoxFuture<'_, AdminResult<TransferPipelineResponse>> {
+        let call = call.clone();
+        async move { self.do_transfer_pipeline(&call, &request).await }.boxed()
     }
 
     fn idempotency_scope(&self, call: &Call) -> String {
