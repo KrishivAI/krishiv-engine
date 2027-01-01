@@ -342,7 +342,7 @@ fn check_sinks(sinks: &[RootSink], newest: &Manifest) -> Result<(), KrishivError
 fn accepted(view: &LogView) -> Vec<(u64, &LogEntry)> {
     let mut rule = Accepted::default();
     view.entries()
-        .filter_map(|(slot, entry)| Some((slot, entry.as_ref().ok()?)))
+        .filter_map(|(slot, entry)| Some((slot, entry.ok()?)))
         .filter(|(_, entry)| rule.takes(entry))
         .collect()
 }

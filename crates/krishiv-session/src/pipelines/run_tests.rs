@@ -664,7 +664,7 @@ async fn a_run_claims_its_storage_and_refuses_another_pipelines() {
         .iter()
         .find(|(path, _)| path.ends_with(super::super::deploy::MARKER))
         .unwrap();
-    assert_eq!(marker.1, marker_of(&f.session, &id));
+    assert_eq!(*marker.1, marker_of(&f.session, &id));
 
     std::fs::write(marker.0, "someone-else").unwrap();
     recorder.take();
@@ -731,7 +731,7 @@ async fn racing_first_deploys_one_marker() {
 
 /// The marker of the pipeline `id` in the catalog of `session`.
 fn marker_of(session: &Session, id: &str) -> Vec<u8> {
-    marker::content(session.state.runtime.pipeline_runs.instance(), id)
+    crate::pipelines::marker::content(session.state.runtime.pipeline_runs.instance(), id)
 }
 
 #[tokio::test]
