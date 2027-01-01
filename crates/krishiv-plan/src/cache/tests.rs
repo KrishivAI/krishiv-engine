@@ -844,7 +844,7 @@ fn the_unversioned_hash_leaves_out_scan_versions_only() {
 /// not enter, and neither does an id in the unversioned hash.
 #[test]
 fn the_hash_and_the_table_ids_tell_a_recreated_table_apart() {
-    use crate::{TableFormatIdentity, TableIdentity, TableStorage};
+    use crate::{TableFormatIdentity, TableIdentity, TableStorage, TableVersion};
     use krishiv_common::secret::OptionValue;
     let plan = |format: Option<TableFormatIdentity>| {
         let mut s = scan(&[1], &["a"]);

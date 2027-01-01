@@ -157,7 +157,7 @@ impl Session {
                     variant_requests: Vec::new(),
                     source,
                     output: bound(&columns),
-                    version: Some(version),
+                    version: Some(version.into()),
                     identity: Some(identity),
                 };
                 (scan, df.clone(), Some(a))
