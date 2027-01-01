@@ -401,6 +401,7 @@ impl Caller {
         let header = json!({
             "t": "call",
             "mode": call.mode,
+            "epoch": server.epoch(),
             "batch_ms": server.batch_timestamp_ms(),
             "watermark_ms": if self.batch {
                 BATCH_WATERMARK_MS

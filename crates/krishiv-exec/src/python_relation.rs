@@ -191,6 +191,13 @@ pub fn joined_frames(frames: &[RecordBatch]) -> Result<RecordBatch> {
     Ok(RecordBatch::try_new_with_options(rows.schema(), columns, &options).map_err(failed)?)
 }
 
+/// The bytes of a frame's own rows, for a runtime that charges the frames it keeps: not the whole buffers of the input
+/// batch it is a slice of.
+#[must_use]
+pub fn frame_bytes(frame: &RecordBatch) -> usize {
+    crate::channel::held_bytes(&krishiv_types::batch::Batch::new(frame.clone()))
+}
+
 /// One prepared relation call site.
 pub trait PreparedRelationUdf: Send + Sync {
     /// One task per driver: the frames in, the result batches out.

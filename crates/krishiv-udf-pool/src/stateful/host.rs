@@ -63,7 +63,7 @@ impl std::fmt::Debug for LaunchedTask {
 /// A call of the user's code.
 #[derive(Debug)]
 pub struct TaskCall {
-    /// An object with `mode` (`open`, `init`, `data`, `timers`, `timed_out` or `complete`), `batch_ms`,
+    /// An object with `mode` (`open`, `init`, `data`, `timers`, `timed_out` or `complete`), `epoch`, `batch_ms`,
     /// `watermark_ms` and `watermark_present`.
     pub header: Value,
     /// The call's keys, and after them a column with the rows of each or the time at which it expired.

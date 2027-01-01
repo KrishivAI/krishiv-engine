@@ -644,3 +644,26 @@ fn a_dictionary_owns_its_values() {
     let data = owned.column(0).to_data();
     assert_ne!(data.child_data()[0].buffers()[1].as_ptr(), source);
 }
+
+/// The C Data Interface ends a zone's text at its first NUL, so a zone with one
+/// would arrive cut, or as none: both directions refuse it.
+#[test]
+fn a_time_zone_with_a_nul_is_refused() {
+    for zone in ["\0", "UTC\0", "UTC\0+01:00"] {
+        let t = arrow_schema::DataType::Timestamp(
+            arrow_schema::TimeUnit::Microsecond,
+            Some(zone.into()),
+        );
+        let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new("t", t, true)]);
+        let e = schema_60_to_59(&schema).unwrap_err().to_string();
+        assert!(e.contains("NUL character"), "{zone:?}: {e}");
+
+        let t = arrow_schema_59::DataType::Timestamp(
+            arrow_schema_59::TimeUnit::Microsecond,
+            Some(zone.into()),
+        );
+        let schema = arrow_schema_59::Schema::new(vec![arrow_schema_59::Field::new("t", t, true)]);
+        let e = schema_59_to_60(&schema).unwrap_err().to_string();
+        assert!(e.contains("NUL character"), "{zone:?}: {e}");
+    }
+}

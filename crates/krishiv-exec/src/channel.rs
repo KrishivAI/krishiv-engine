@@ -343,7 +343,7 @@ impl Order {
     clippy::cast_possible_truncation,
     reason = "a view's low 32 bits are its value's length"
 )]
-fn held_bytes(batch: &Batch) -> usize {
+pub(crate) fn held_bytes(batch: &Batch) -> usize {
     use arrow_array::cast::AsArray;
     use arrow_schema::DataType;
     let views = |lens: &mut dyn Iterator<Item = u32>, n: usize| {

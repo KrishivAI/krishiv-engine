@@ -13,7 +13,6 @@ use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
@@ -412,6 +411,17 @@ impl Query {
     }
 }
 
+fn epoch_start(epoch: u64, times: Times) -> EmitTrigger {
+    EmitTrigger::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: times.batch,
+        watermark: WatermarkView {
+            for_late_events_us: times.late,
+            for_eviction_us: times.eviction,
+        },
+    }))
+}
+
 struct TaskRun {
     operator: StatefulOperator,
     local: LocalState,
@@ -442,15 +452,17 @@ fn watermark_ms(ms: i64) -> Times {
 }
 
 impl TaskRun {
+    /// A task whose user's code has run `init`, which the start of its first epoch does.
+    async fn opened(operator: StatefulOperator, groups: std::ops::Range<u32>) -> Result<Self> {
+        let local = operator.local_state(&context(groups)).await?;
+        let mut task = Self { operator, local };
+        let start = epoch_start(0, at_ms(0));
+        task.operator.emit(&start, &mut task.local).await?;
+        Ok(task)
+    }
+
     async fn start(&mut self, epoch: u64, times: Times) {
-        let start = EmitTrigger::EpochStart(Arc::new(EpochContext {
-            epoch: EpochId(epoch),
-            batch_timestamp_us: times.batch,
-            watermark: WatermarkView {
-                for_late_events_us: times.late,
-                for_eviction_us: times.eviction,
-            },
-        }));
+        let start = epoch_start(epoch, times);
         let step = self.operator.emit(&start, &mut self.local).await.unwrap();
         assert!(matches!(step, EmitStep::Done(None)));
     }
@@ -1178,8 +1190,7 @@ async fn a_restart_refuses_a_variable_of_another_kind_or_schema() {
             ..checks_spec(&query)
         })
         .unwrap();
-        let local = operator.local_state(&context(0..KEY_GROUPS)).await?;
-        Ok::<_, KrishivError>(TaskRun { operator, local })
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
     };
     let (seen, by_name) = (
         variable("seen", VariableKind::Value),
@@ -1273,8 +1284,7 @@ async fn a_restart_refuses_another_time_or_output_mode() {
         spec.restore = RestoreFrom::for_tests(restore);
         spec.callers = Arc::new(|| Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>));
         let operator = StatefulOperator::new(spec).unwrap();
-        let local = operator.local_state(&context(0..KEY_GROUPS)).await?;
-        Ok::<_, KrishivError>(TaskRun { operator, local })
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
     };
     let mut task = open(PROCESSING, OutputMode::Update, &[]).await.unwrap();
     let (_, first) = task.epoch(0, at_ms(1), &[(1, 1, None)]).await;
@@ -1400,4 +1410,56 @@ async fn a_task_keeps_the_initial_rows_of_its_key_groups() {
         started += out.len();
     }
     assert_eq!(started, keys.len());
+}
+
+/// A caller may hold the session's last Python worker for the query's life, and the plan of the initial rows may need
+/// one: all the stages of a chain read before the first takes a caller.
+#[tokio::test]
+async fn the_initial_rows_of_every_stage_are_read_before_a_caller_is_taken() {
+    let free = Arc::new(AtomicUsize::new(1));
+    let query = Query::new(PROCESSING, Script::default());
+    let stage = || {
+        let (reads, takes) = (Arc::clone(&free), Arc::clone(&free));
+        let mut spec = checks_spec(&query);
+        spec.processor.initial_state_schema = Some(initial_schema());
+        spec.initial_state_key_ordinals = vec![0];
+        spec.callers = Arc::new(move || {
+            takes.store(0, Ordering::Relaxed);
+            Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>)
+        });
+        let rows: Arc<dyn InitialRows> = Arc::new(NeedsWorker(reads));
+        (StatefulOperator::new(spec).unwrap())
+            .with_initial_rows(rows)
+            .unwrap()
+    };
+    let mut tasks = Vec::new();
+    for operator in [stage(), stage()] {
+        let local = operator.local_state(&context(0..KEY_GROUPS)).await.unwrap();
+        tasks.push(TaskRun { operator, local });
+    }
+    assert_eq!(free.load(Ordering::Relaxed), 1);
+    for task in &mut tasks {
+        task.start(0, at_ms(1)).await;
+    }
+    assert_eq!(free.load(Ordering::Relaxed), 0);
+}
+
+/// Initial rows, none, that can be read only while a worker is free.
+#[derive(Debug)]
+struct NeedsWorker(Arc<AtomicUsize>);
+
+impl InitialRows for NeedsWorker {
+    fn read<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<RecordBatch>>>> {
+        let free = self.0.load(Ordering::Relaxed) > 0;
+        Box::pin(async move {
+            if free {
+                Ok(futures::stream::empty().boxed())
+            } else {
+                Err(super::layout::internal("no worker is free"))
+            }
+        })
+    }
 }

@@ -330,6 +330,52 @@ def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
         yield row(*(value.as_py() for value in values))
 
 
+class _CurrentKey:
+    """Names the key a processor works on to the server by its number in the call: of the call's keys, or of its expired
+    timers.
+
+    PySpark sends back the values it shows the function. Those do not always lead to the key: a timestamp is a local
+    time in the session's zone, not in the process's, a clock change can repeat it, and a null can be ``nan``."""
+
+    def __init__(self, client: Any) -> None:
+        self._shown: Any = None
+        self._at = -1
+        self._timers = 0
+        set_key, next_timer, to_bytes = (
+            client.set_implicit_key,
+            client.get_expiry_timers_iterator,
+            client._serialize_to_bytes,
+        )
+
+        def set_implicit_key(key: Any) -> None:
+            set_key(_KeyNumber(self._at) if key is self._shown else key)
+
+        def get_expiry_timers_iterator(*args: Any) -> Any:
+            timer = next_timer(*args)
+            self.show(timer[0], self._timers)
+            self._timers += 1
+            return timer
+
+        def serialize_to_bytes(schema: Any, data: Any) -> bytes:
+            return pickle.dumps(data.number) if isinstance(data, _KeyNumber) else to_bytes(schema, data)
+
+        client.set_implicit_key = set_implicit_key
+        client.get_expiry_timers_iterator = get_expiry_timers_iterator
+        client._serialize_to_bytes = serialize_to_bytes
+
+    def show(self, key: Any, at: int) -> None:
+        self._shown, self._at = key, at
+
+    def start_timers(self) -> None:
+        """Starts a call for expired timers, whose first timer has number 0."""
+        self._timers = 0
+
+
+class _KeyNumber:
+    def __init__(self, number: int) -> None:
+        self.number = number
+
+
 class _Processor:
     """One epoch of a ``transformWithState`` processor: its object and its state client."""
 
@@ -339,11 +385,7 @@ class _Processor:
         self._processor = getattr(getattr(func, "__self__", None), "_stateful_processor", None)
         self._func = fail_on_stopiteration(func)
         self._client = _state_client(state, key_schema)
-        # PySpark names a call's key to the server by what it shows the function, where a null can be ``nan``.
-        self._set_key = self._client.set_implicit_key
-        self._client.set_implicit_key = lambda key: self._set_key(self._real if key is self._shown else key)
-        self._shown: Any = None
-        self._real: Any = None
+        self._key = _CurrentKey(self._client)
         self._calls = calls
         self._max_rows = max_rows
         self._rows_kind = udf.eval_type in ROW_KINDS
@@ -366,6 +408,7 @@ class _Processor:
         Mode = _streaming("stateful_processor_util").TransformWithStateInPandasFuncMode
         mode = call["mode"]
         if mode == "timers":
+            self._key.start_timers()
             self._results.add(self._func(self._client, Mode.PROCESS_TIMER, None, iter([])))
         elif mode == "complete":
             self._results.add(self._func(self._client, Mode.COMPLETE, None, iter([])))
@@ -383,11 +426,9 @@ class _Processor:
             values = list(zip(*columns, strict=True)) if columns else [()] * keys.num_rows
         else:
             values = _pandas_keys(keys, self._conf)
-        valid = [column.is_valid().to_pylist() for column in keys.columns]
         rows = _Rows(self._calls, self._max_rows)
         for at, (key, count) in enumerate(zip(values, counts, strict=True)):
-            self._shown = key
-            self._real = tuple(value if valid[i][at] else None for i, value in enumerate(key))
+            self._key.show(key, at)
             chunks = self._chunks(rows.of_key(count))
             if not self._takes_init:
                 result = self._func(self._client, mode, key, chunks)
@@ -577,8 +618,12 @@ class _GroupStates:
 
 def _run_group_states(udf: AnyStateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
     function = _GroupStates(udf, spec, calls, max_rows)
+    epoch: int | None = None
     while (call := calls.next_call()) is not None:
         if call["mode"] != "open":
+            if epoch is not None and call["epoch"] != epoch:
+                function = _GroupStates(udf, spec, calls, max_rows)
+            epoch = call["epoch"]
             function.run(call)
         calls.finished()
 

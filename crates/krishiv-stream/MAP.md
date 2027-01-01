@@ -224,7 +224,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   first one stays when a later start changes it in an accepted way) and the modes of `transformWithState` (0x0b),
   `initial.rs` the initial
   state of a stream: a batch plan of its own, read whole by every task when a new query opens its state (each keeps the
-  rows of its key groups), never by one that restores; `lower.rs` the stages of `PhysNode::PythonStateful` and the
+  rows of its key groups), never by one that restores. `local_state` reads it and loads the definitions, due timers and
+  expiries; the user's code gets its worker and runs `init` only at the first `EpochStart`, when every task of the query
+  has read its initial rows: that plan may need a worker itself; `lower.rs` the stages of `PhysNode::PythonStateful` and the
   frames the user's code gets. A key with a collation is refused.
   `expiry.rs` the time to live of a state variable (`transformWithState` in processing time, and in event time with
   `krishiv.stream.transformWithState.eventTimeTtl`, where the watermark takes the place of the batch time): a value is

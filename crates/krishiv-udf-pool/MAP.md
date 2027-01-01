@@ -45,14 +45,18 @@ Paths are relative to this crate.
   `worker_host.rs` (Linux) the host over the pool: a thread per task that copies between a port and a worker.
   `batch.rs` `transformWithState` of a batch query as a relation call (`RelationCallSpec::stateful`): a `BatchTask`
   runs krishiv-stream's operator for one epoch over a state in memory. It opens with its first frame, joins frames to
-  about 8,192 rows in fresh buffers (`joined_frames`: the operator charges whole buffers), reads -1 as the watermark,
+  about 8,192 rows or 16 MiB in fresh buffers (`joined_frames`: the operator charges whole buffers; a waiting frame is
+  charged its rows' bytes, and no room for the next one ends the wait), reads -1 as the watermark,
   fires the timers up to the time of `prepare` once after the rows, and ends the worker in order (`Order::End`), so
   that it is back in the pool; it needs `SessionUdfs::with_schema_parser` (PySpark sends state schemas as DDL).
   `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a host: with the pool one worker and one
   relation slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
-  hang the query); dropping the caller kills the worker. `protocol.rs` `StateProtocol`: answers PySpark's own
-  `StatefulProcessorApiClient` from a `KeyedStateServer`; it refuses keys outside the current call, ended iterators
-  and another protocol version, and pages lists and maps (1 MiB or 1,000 rows; a
+  hang the query); dropping the caller kills the worker. Each call's header has the epoch's number: the worker loads
+  the function again for each epoch. `protocol.rs` `StateProtocol`: answers PySpark's own
+  `StatefulProcessorApiClient` from a `KeyedStateServer`; our worker names a key by its
+  number in the call or among its expired timers (`key_at`), since the values the code sees (a local time, `nan` for a
+  null) may not lead back to it; it refuses keys outside the current call, ended iterators and another protocol version,
+  and pages lists and maps (1 MiB or 1,000 rows; a
   page whose entries have all expired is skipped, not sent empty). A variable's TTL goes to krishiv-stream as it came. An error of the user's code (SQLSTATE
   class 0A, 22 or 42, or a reproduced Spark internal error) is answered with status 1 and raised by PySpark in that
   code, which may catch it; any other error (a breach, state, memory, cancellation) ends the attempt. `socket.rs` the framed state socket: a
@@ -127,7 +131,10 @@ Paths are relative to this crate.
   room for (`served_by_waiting`) and the owner's next callbacks (they may wait behind an owner that waits for the
   running one). The callback's slot itself is taken in arrival order, so the passed waiters get
   their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
-  (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
+  (`take_slots`, never queued). Such a slot comes back only when its query ends, so `take_slots` refuses a request
+  that only that could serve (`SlotTake::TooMany`, `KRISHIV_PYTHON_WORKER_LIMIT`) instead of letting it wait, and
+  `try_take_now` wakes the waiters it may have blocked, which then refuse themselves. A task with its slot is
+  submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`
   with its `#fragment` alias): paths checked by the first call that needs them, not when set (absolute, lexically canonical, a regular file opened by

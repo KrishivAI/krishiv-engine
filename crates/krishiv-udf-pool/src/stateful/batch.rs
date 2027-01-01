@@ -10,13 +10,15 @@
 //!
 //! **Memory.** The rows of a partition and its state are charged to the query, on a consumer of the task's own; the
 //! query fails with `UNABLE_TO_ACQUIRE_MEMORY` when they do not fit. Frames of less than [`JOINED_ROWS`] rows wait to
-//! be copied into one batch and are not charged until then, as the operator would charge each its whole input buffers.
+//! be copied into one batch, as the operator would charge each its whole input buffers. They are charged their rows'
+//! bytes until the operator takes the copy and charges that; at [`JOINED_BYTES`], or when there is no room for the next
+//! frame, they wait no longer.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{Field, Schema, SchemaRef};
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -26,10 +28,11 @@ use krishiv_exec::carrier::recarried_array;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::python_relation::{
     Frame, PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots, StatefulCall,
-    UdfTask, joined_frames,
+    UdfTask, frame_bytes, joined_frames,
 };
 use krishiv_exec::{LocalState, OperatorOutput, TaskContext};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_memory::Reservation;
 use krishiv_plan::StatefulKind;
 use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
@@ -55,6 +58,8 @@ type Result<T, E = KrishivError> = std::result::Result<T, E>;
 
 /// Frames are joined up to this many rows before the operator takes them.
 const JOINED_ROWS: usize = 8_192;
+/// And up to this many bytes.
+const JOINED_BYTES: usize = 16 << 20;
 /// A call of the user's code ends with the key that brings it to so many rows.
 const MAX_ROWS_PER_CALL: usize = 10_000;
 /// The only epoch of a task.
@@ -203,6 +208,7 @@ impl PreparedRelationUdf for BatchCall {
     ) -> Result<Box<dyn UdfTask>> {
         let launch = self.factory.reserve_in(slot)?;
         let (ended, end) = oneshot::channel();
+        let exec = context();
         Ok(Box::new(BatchTask {
             two_sided: self.processor.initial_state_schema.is_some(),
             ended: Mutex::new(Some(ended)),
@@ -213,7 +219,8 @@ impl PreparedRelationUdf for BatchCall {
                 initial: self.processor.initial_state_schema.clone(),
                 keys: self.key_types.len(),
                 now: self.now,
-                exec: context(),
+                held: exec.consumer().reservation(),
+                exec,
                 local: None,
                 waiting: [Waiting::default(), Waiting::default()],
             }),
@@ -278,6 +285,8 @@ struct BatchTask {
 struct Waiting {
     frames: Vec<RecordBatch>,
     rows: usize,
+    /// Their part of [`Epoch::held`].
+    bytes: usize,
 }
 
 /// The operator and its one epoch.
@@ -292,6 +301,8 @@ struct Epoch {
     local: Option<LocalState>,
     /// By the operator's input: the rows, then the initial state.
     waiting: [Waiting; 2],
+    /// The bytes of the waiting frames.
+    held: Reservation,
 }
 
 impl Epoch {
@@ -333,10 +344,17 @@ impl Epoch {
         if rows == 0 {
             return Ok(());
         }
+        let bytes = frame_bytes(&frame);
+        if self.held.try_grow(bytes).is_err() {
+            self.flush(INITIAL_STATE)?;
+            self.flush(0)?;
+            self.held.try_grow(bytes)?;
+        }
         let waiting = self.waiting(port);
         waiting.rows += rows;
+        waiting.bytes += bytes;
         waiting.frames.push(frame);
-        if waiting.rows >= JOINED_ROWS {
+        if waiting.rows >= JOINED_ROWS || waiting.bytes >= JOINED_BYTES {
             self.flush(port)?;
         }
         Ok(())
@@ -361,7 +379,11 @@ impl Epoch {
             (Some(initial), INITIAL_STATE) => initial,
             _ => &self.input,
         };
-        let batch = Batch::new(self.stored(&joined_frames(&waiting.frames)?, schema)?);
+        let rows = joined_frames(&waiting.frames)?;
+        let batch = Batch::new(stored(&rows, schema, self.keys)?);
+        // The operator charges the copy.
+        self.held.shrink(waiting.bytes);
+        drop(waiting);
         let local = self
             .local
             .as_mut()
@@ -372,28 +394,6 @@ impl Epoch {
             make_room(&self.exec, bytes)?;
         }
         Ok(())
-    }
-
-    /// `rows` with their keys as the engine stores them.
-    fn stored(&self, rows: &RecordBatch, schema: &SchemaRef) -> Result<RecordBatch> {
-        let columns = rows
-            .columns()
-            .iter()
-            .zip(schema.fields())
-            .enumerate()
-            .map(|(i, (column, field))| {
-                if i < self.keys {
-                    recarried_array(column, field.data_type())
-                } else {
-                    Ok(Arc::clone(column))
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        RecordBatch::try_new(Arc::clone(schema), columns).map_err(|e| {
-            internal(format!(
-                "the rows of a stateful Python call differ from its schema: {e}"
-            ))
-        })
     }
 
     /// The next rows of the output; `None` at its end, when the task holds nothing any more.
@@ -419,6 +419,30 @@ impl Epoch {
             }
         }
     }
+}
+
+/// `rows` with their first `keys` columns as the engine stores them.
+fn stored(rows: &RecordBatch, schema: &SchemaRef, keys: usize) -> Result<RecordBatch> {
+    let columns = rows
+        .columns()
+        .iter()
+        .zip(schema.fields())
+        .enumerate()
+        .map(|(i, (column, field))| {
+            if i < keys {
+                recarried_array(column, field.data_type())
+            } else {
+                Ok(Arc::clone(column))
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // Rows without a column still count.
+    let options = RecordBatchOptions::new().with_row_count(Some(rows.num_rows()));
+    RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options).map_err(|e| {
+        internal(format!(
+            "the rows of a stateful Python call differ from its schema: {e}"
+        ))
+    })
 }
 
 /// Fails unless the query has `bytes` more now, which the operator then asks for again.
@@ -473,3 +497,7 @@ impl UdfTask for BatchTask {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "batch_tests.rs"]
+mod tests;

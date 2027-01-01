@@ -30,6 +30,7 @@ use krishiv_types::{DataType, StructType};
 use prost::Message;
 
 use super::convert::RowCodec;
+use super::pickle;
 use super::wire;
 
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -214,6 +215,8 @@ pub(crate) struct StateProtocol {
     fixed: bool,
     /// The call's keys as `RowValue` bytes, to their place in the call.
     keys: HashMap<Bytes, usize>,
+    /// How many keys the call has.
+    rows: usize,
     /// The timers of a call for expired timers, by time.
     expired: Vec<(Bytes, i64)>,
     /// `None`: read to its end.
@@ -239,6 +242,7 @@ impl StateProtocol {
             earlier: Vec::new(),
             fixed: false,
             keys: HashMap::new(),
+            rows: 0,
             expired: Vec::new(),
             cursors: HashMap::new(),
             expired_cursors: BTreeMap::new(),
@@ -281,6 +285,7 @@ impl StateProtocol {
             }
             .into());
         }
+        self.rows = rows;
         for row in 0..rows {
             let mut bytes = Vec::new();
             encode_row(columns, row, &mut bytes)
@@ -298,6 +303,7 @@ impl StateProtocol {
     /// Ends the call: the worker has no key until the next one.
     pub(crate) fn end_call(&mut self) {
         self.keys.clear();
+        self.rows = 0;
         self.expired.clear();
         self.expired_cursors.clear();
         self.cursors.clear();
@@ -347,6 +353,27 @@ impl StateProtocol {
         }
     }
 
+    /// The place in the call of the key that a request names.
+    ///
+    /// Krishiv's worker names a key by its number, a pickled `int`: of the call's keys, or of its expired timers. What
+    /// the code sees of a key does not always lead back to it: a timestamp is shown in the session's zone, as a local
+    /// time that a clock change can repeat, and a null may be shown as `nan`. A key by its values is a row, so the two
+    /// cannot be mixed up.
+    fn key_at(&self, named: &[u8]) -> Result<Option<usize>> {
+        let Some(number) = pickle::number(named) else {
+            return Ok(self.keys.get(&decode_one(&self.key, named)?).copied());
+        };
+        let Ok(number) = usize::try_from(number) else {
+            return Ok(None);
+        };
+        Ok(if self.expired.is_empty() {
+            (number < self.rows).then_some(number)
+        } else {
+            let timer = self.expired.get(number);
+            timer.and_then(|(key, _)| self.keys.get(key)).copied()
+        })
+    }
+
     fn key_call(
         &mut self,
         state: &mut KeyedStateServer,
@@ -356,12 +383,10 @@ impl StateProtocol {
         self.cursors.clear();
         match call.method {
             Some(Method::SetImplicitKey(set)) => {
-                let key = decode_one(&self.key, &set.key)?;
                 let at = self
-                    .keys
-                    .get(&key)
+                    .key_at(&set.key)?
                     .ok_or_else(|| misuse("the key is not one of the call's keys"))?;
-                state.set_key(*at)?;
+                state.set_key(at)?;
             }
             Some(Method::RemoveImplicitKey(_)) => state.clear_key(),
             None => return Err(misuse("Invalid method call")),

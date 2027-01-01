@@ -248,7 +248,9 @@ impl Task {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().expect("context"),
         };
-        let local = operator.local_state(&context).await?;
+        let mut local = operator.local_state(&context).await?;
+        // The start of the first epoch takes the worker and runs `init`.
+        operator.emit(&epoch_start(0, 0), &mut local).await?;
         Ok(Self {
             operator,
             local,
@@ -264,15 +266,9 @@ impl Task {
     ) -> Result<Rows, KrishivError> {
         let epoch = EpochId(self.epoch);
         self.epoch += 1;
-        let start = EmitTrigger::EpochStart(Arc::new(EpochContext {
-            epoch,
-            batch_timestamp_us: now_ms * 1_000,
-            watermark: WatermarkView {
-                for_late_events_us: i64::MIN,
-                for_eviction_us: i64::MIN,
-            },
-        }));
-        self.operator.emit(&start, &mut self.local).await?;
+        self.operator
+            .emit(&epoch_start(epoch.0, now_ms), &mut self.local)
+            .await?;
         if !rows.is_empty() {
             self.operator
                 .process(0, &Batch::new(input(rows)), &mut self.local)?;
@@ -301,6 +297,17 @@ impl Task {
         out.sort();
         Ok(out)
     }
+}
+
+fn epoch_start(epoch: u64, now_ms: i64) -> EmitTrigger {
+    EmitTrigger::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: now_ms * 1_000,
+        watermark: WatermarkView {
+            for_late_events_us: i64::MIN,
+            for_eviction_us: i64::MIN,
+        },
+    }))
 }
 
 /// `rows` as the operator's input batch.

@@ -177,6 +177,11 @@ impl StatefulOperator {
         Ok(NormKeyEncoder::new(key_types)?.state_name(STATE_NAME))
     }
 
+    /// Opens the state of a task and reads its initial rows, but takes no caller: a caller may hold a Python worker for
+    /// the query's life, and the plan of the initial rows may need one of the same session. The stages of a chain all
+    /// open before the first [`EmitTrigger::EpochStart`], which takes the callers ([`Self::start_caller`]). Tasks that
+    /// run side by side would need the same order between them; a stateful query has one task
+    /// ([`LoweredQuery::tasks`](crate::lower::LoweredQuery::tasks)).
     async fn open(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
@@ -212,12 +217,6 @@ impl StatefulOperator {
                 .await?;
             server.load_due().await?;
         }
-        let mut caller = spec.callers.caller()?;
-        caller.open(&spec.processor, &mut server).await?;
-        // After `init`: Spark names a changed variable before a changed mode.
-        server.check_modes(spec.processor.output_mode)?;
-        server.handle_state = HandleState::Initialized;
-        server.set_keys(Vec::new());
         let takes_initial = !restores && spec.processor.initial_state_schema.is_some();
         let initial = match &self.initial_rows {
             Some(rows) if takes_initial => {
@@ -228,7 +227,7 @@ impl StatefulOperator {
         };
         Ok(Task {
             server,
-            caller,
+            caller: None,
             encoder,
             input: Buffer::default(),
             initial,
@@ -241,10 +240,28 @@ impl StatefulOperator {
         })
     }
 
+    /// Takes the caller of a task and runs the user's `init`, once.
+    async fn start_caller(&self, task: &mut Task) -> Result<()> {
+        if task.caller.is_some() {
+            return Ok(());
+        }
+        let processor = &self.spec.processor;
+        let mut caller = self.spec.callers.caller()?;
+        caller.open(processor, &mut task.server).await?;
+        // After `init`: Spark names a changed variable before a changed mode.
+        task.server.check_modes(processor.output_mode)?;
+        task.server.handle_state = HandleState::Initialized;
+        task.server.set_keys(Vec::new());
+        task.caller = Some(caller);
+        Ok(())
+    }
+
     async fn barrier(&self, task: &mut Task) -> Result<Option<Batch>> {
+        let no_caller = || internal("a stateful operator got a barrier before its first epoch");
         loop {
             if let Some(expired) = &task.running {
-                match task.caller.step(&mut task.server).await? {
+                let caller = task.caller.as_mut().ok_or_else(no_caller)?;
+                match caller.step(&mut task.server).await? {
                     CallStep::Output(rows) => {
                         let schema = &self.spec.processor.output_schema;
                         if rows.schema().fields() != schema.fields() {
@@ -268,7 +285,7 @@ impl StatefulOperator {
             let Some((call, expired)) = self.next_call(task).await? else {
                 return Ok(None);
             };
-            task.caller.start(call)?;
+            task.caller.as_mut().ok_or_else(no_caller)?.start(call)?;
             task.running = Some(expired);
         }
     }
@@ -553,7 +570,8 @@ enum Phase {
 /// The local state of one task.
 struct Task {
     server: KeyedStateServer,
-    caller: Box<dyn ProcessorCaller>,
+    /// Taken at the first epoch.
+    caller: Option<Box<dyn ProcessorCaller>>,
     encoder: NormKeyEncoder,
     input: Buffer,
     initial: Buffer,
@@ -577,6 +595,7 @@ impl Task {
     fn start_epoch(&mut self, epoch: &Arc<EpochContext>) {
         // Spark's times are whole milliseconds, and 0 stands for no watermark.
         let ms = |us: i64| us.div_euclid(1_000).max(0);
+        self.server.epoch = epoch.epoch.0;
         self.server.batch_ms = ms(epoch.batch_timestamp_us);
         self.server.watermark_ms = ms(epoch.watermark.for_eviction_us);
         self.server.handle_state = HandleState::Initialized;
@@ -670,6 +689,7 @@ impl StreamStateOp for StatefulOperator {
             let task = Task::of(local)?;
             let frame = match trigger {
                 EmitTrigger::EpochStart(epoch) => {
+                    self.start_caller(task).await?;
                     task.start_epoch(epoch);
                     return Ok(EmitStep::Done(None));
                 }
