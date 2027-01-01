@@ -15,7 +15,7 @@ use krishiv_exec::physical::{ExprEnv, PhysNode, PhysicalPlan, StreamSourcePlan, 
 use krishiv_exec::planner::{ExplainNode, MemoryTables};
 use krishiv_plan::{AttrId, BoundColumn, ReadSource};
 use krishiv_stream::lower::{SourceBinding, lower};
-use krishiv_stream::sinks::foreach::ForeachBatchSink;
+use krishiv_stream::sinks::foreach::{ForeachBatchSink, ForeachSink, ForeachWriter};
 use krishiv_stream::sinks::memory::OutputMode;
 use krishiv_stream::sources::memory::MemorySource;
 use krishiv_stream::trigger::StreamTrigger;
@@ -316,6 +316,56 @@ fn a_restart_from_a_location_is_the_same_query_and_reads_only_what_is_new() {
     assert_eq!(first.id(), second.id());
     assert_ne!(first.run_id(), second.run_id());
     assert_eq!(*seen.lock().unwrap(), [(0, vec![1]), (1, vec![2])]);
+}
+
+/// Takes every row and keeps none.
+struct NoRows;
+
+impl ForeachWriter for NoRows {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &RecordBatch, _row: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A real-time query never waits between two epochs, so it does not say that it waits.
+#[test]
+fn a_real_time_query_is_processing_once_it_reported_an_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let min = "spark.sql.streaming.realTimeMode.minBatchDuration";
+    let s = session(&dir, &[(min, "0")]);
+    let trigger = StreamTrigger::RealTime {
+        batch_duration_ms: 20,
+    };
+    let seen = Seen::default();
+    let mut new = starting(source(&[1]), trigger, Checkpoint::Temporary, &seen, None);
+    new.sink = Box::new(|_| {
+        let writer = Arc::new(|| -> Box<dyn ForeachWriter> { Box::new(NoRows) });
+        Ok(Arc::new(ForeachSink::new(SinkId::default_single(), writer)))
+    });
+    let q = block_on(start(&s.state, new)).unwrap();
+    // A report sets the status of a triggered query for a moment, so this waits for the other one.
+    let processing = || {
+        let status = q.status();
+        q.last_progress().is_some()
+            && status.message == "Processing new data"
+            && status.is_data_available
+            && status.is_trigger_active
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !processing() {
+        assert!(q.is_active(), "{:?}", q.exception());
+        assert!(std::time::Instant::now() < deadline, "{:?}", q.status());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    block_on(q.stop()).unwrap();
 }
 
 #[test]

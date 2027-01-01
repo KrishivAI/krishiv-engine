@@ -3,8 +3,10 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 mod continuous;
+mod latency;
 mod stateful;
 mod switch;
+mod triggers;
 mod watermark;
 
 use std::sync::Mutex;
