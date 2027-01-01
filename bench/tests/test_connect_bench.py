@@ -672,9 +672,9 @@ def test_the_delays_are_of_the_rows_the_stream_wrote():
     assert "unix_micros(_metadata.file_modification_time) <= 2000000" in spark.selected
 
 
-@pytest.mark.parametrize(("own", "late"), [(10, False), (9, True)])
-def test_a_row_of_the_window_that_only_the_drain_wrote_gives_no_delay(servers, monkeypatch, own, late):
-    counts = iter((10, 10, own, 10))  # due and caught up before the stop; the stream's own and the topic's at the end
+@pytest.mark.parametrize(("seen", "late"), [((10, 10, 10, 10), False), ((9, 9, 9, 10), True)])
+def test_a_row_of_the_window_that_only_the_drain_wrote_gives_no_delay(servers, monkeypatch, seen, late):
+    counts = iter(seen)  # due and caught up before the stop; the stream's own and the topic's at the end
     monkeypatch.setattr(connect_bench, "ids_where", lambda *_: next(counts))
     monkeypatch.setattr(connect_bench, "has_output", lambda *_: True)
     rows = iter((0, 100))

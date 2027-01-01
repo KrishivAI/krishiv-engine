@@ -133,7 +133,7 @@ def descriptor() -> bytes:
 def _message_class():
     from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-    pool = descriptor_pool.DescriptorPool()
+    pool = descriptor_pool.DescriptorPool()  # ty: ignore[possibly-missing-implicit-call]
     sets = descriptor_pb2.FileDescriptorSet  # ty: ignore[unresolved-attribute]
     for file in sets.FromString(descriptor()).file:
         pool.Add(file)
