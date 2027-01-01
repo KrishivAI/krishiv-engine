@@ -51,11 +51,10 @@ summary (`.github/workflows/iceberg-interop.yml`). The container the suite start
 PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `catalog.db` (IF-2a PR 1).
 
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
-  later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
-  `VERSION AS OF` on declared tables).
+  later PyIceberg commit, and time-travels to the first snapshot with `VERSION AS OF`.
 - `test_b_*`: PyIceberg creates the table, Krishiv appends, PyIceberg reads. A strict `xfail`: the `sql` catalog type
-  has no `write` option on main (`KRISHIV_INVALID_CONFIG_VALUE`), only `iceberg-rest` does. It fails, and the marker
-  is removed, when writes through the `sql` catalog land (IF-2a step 3).
+  refuses table writes on purpose (`UNSUPPORTED_FEATURE.TABLE_OPERATION`; its `option.write` covers views only). Only that
+  refusal counts as the expected failure. The marker goes when writes through the `sql` catalog land (IF-2a step 3).
 
 PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
 

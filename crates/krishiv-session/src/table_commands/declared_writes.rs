@@ -136,7 +136,10 @@ pub(crate) fn wap_branch(conf: &Config) -> Option<Arc<str>> {
 /// The branch settings of a write: the option [`BRANCH_OPTION`] (any letter case), taken out of
 /// `options`, and the session's write-audit-publish settings, which only a table with
 /// `write.wap.enabled` follows.
-fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteBranchRequest {
+pub(super) fn write_branch(
+    options: &mut BTreeMap<String, String>,
+    conf: &Config,
+) -> WriteBranchRequest {
     let key = options
         .keys()
         .find(|k| k.eq_ignore_ascii_case(BRANCH_OPTION))
@@ -267,7 +270,7 @@ fn ident(parts: &[String]) -> Option<TableIdent> {
 /// session's resolver): type and nested nullability changes, then removed, then added columns.
 /// Divergence: the rows go to the table by position, so a reorder of the same columns, which
 /// Spark accepts, is refused here with a further line naming both orders.
-fn refuse_changed_columns(
+pub(super) fn refuse_changed_columns(
     quoted: &str,
     matched: &[TableColumn],
     current: &[TableColumn],
