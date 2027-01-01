@@ -865,6 +865,10 @@ writes nothing, as in Spark. A failure while one of the clauses runs (a cast of 
 leaves the clauses written before it in both engines: Spark 4.3.0 also keeps them (checked with Parquet tables, in
 two, three and reversed clause orders), so this is the same behaviour, not a difference. Neither engine undoes them.
 
+On a declared catalog's table each clause is a commit of its own. A clause that reads such a table after an earlier
+clause writes it is refused with `KRISHIV_UNSUPPORTED_FEATURE`, before anything is written: it would see that clause's
+rows, which Spark's single statement does not.
+
 ## Correlated subqueries with `spark.sql.optimizer.decorrelateInnerQuery.enabled` off
 
 With inner-query decorrelation off, Spark refuses some shapes of correlated subquery that it answers with the framework
