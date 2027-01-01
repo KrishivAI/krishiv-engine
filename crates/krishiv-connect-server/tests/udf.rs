@@ -54,6 +54,9 @@ use tonic::transport::Channel;
 
 #[path = "udf/data_source.rs"]
 mod data_source;
+#[cfg(feature = "streaming")]
+#[path = "udf/stateful_streams.rs"]
+mod stateful_streams;
 
 const SESSION: &str = "5b2d9a3e-1c4f-4e8a-9d6b-7f0e3a2c1b94";
 /// Erin's session: a session id belongs to the principal that made it.
