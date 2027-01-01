@@ -376,3 +376,19 @@ fn a_carried_full_refresh_is_pending_too() {
     assert!(at(4));
     assert!(!at(5));
 }
+
+#[test]
+fn a_pipeline_keeps_its_first_hundred_display_names() {
+    let mut catalog = PipelineCatalog::default();
+    catalog.deploy(write("p", 1, &[])).unwrap();
+    for n in (0..MAX_ALIASES).rev() {
+        catalog.offer_alias("p", format!("n{n:03}"));
+    }
+    let full = catalog.clone();
+    catalog.offer_alias("p", "a".to_owned());
+    catalog.offer_alias("p", "n000".to_owned());
+    assert!(catalog.changed_since(&full).is_empty());
+    assert_eq!(catalog.id_of_name_or_alias("a"), None);
+    assert_eq!(catalog.id_of_name_or_alias("n099"), Some("p"));
+    assert_eq!(catalog.alias_of("p"), Some("n000"));
+}

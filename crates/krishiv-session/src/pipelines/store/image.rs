@@ -10,16 +10,16 @@ use super::super::record::{DefFp, PipelineDeployment, StoredKind};
 use super::super::run_record::RunRecord;
 use super::{DeployNames, PipelineCatalog, PipelineRow, PipelineState};
 
-/// Everything the catalog knows of one pipeline, except the display names after its first one and which runs were asked
-/// to stop: a run does not outlive its process, so that is over when the catalog is read again.
+/// Everything the catalog knows of one pipeline, except which runs were asked to stop: a run does not outlive its
+/// process, so that is over when the catalog is read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineImage {
     pub(crate) id: String,
     pub(crate) row: PipelineRow,
     /// The explicit name of a pipeline keyed by one.
     pub(crate) name: Option<String>,
-    /// The display name a storage-keyed pipeline is shown under.
-    pub(crate) alias: Option<String>,
+    /// The display names of a storage-keyed pipeline. Each finds it; the first in order is the one it is shown under.
+    pub(crate) aliases: BTreeSet<String>,
     /// The id in the marker of an adopted location. The location itself is `row.storage`.
     pub(crate) adopted_marker: Option<String>,
     /// The datasets the pipeline owns.
@@ -72,7 +72,7 @@ impl PipelineImage {
                 untag_pending: BTreeSet::new(),
             },
             name: None,
-            alias: None,
+            aliases: BTreeSet::new(),
             adopted_marker,
             members: BTreeSet::new(),
             deployments: BTreeMap::new(),
@@ -170,10 +170,10 @@ impl PipelineCatalog {
         {
             return conflict("name", &other);
         }
-        if let Some(alias) = &image.alias
-            && let Some(other) = self.aliases.insert(alias.clone(), id.clone())
-        {
-            return conflict("display name", &other);
+        for alias in &image.aliases {
+            if let Some(other) = self.aliases.insert(alias.clone(), id.clone()) {
+                return conflict("display name", &other);
+            }
         }
         for member in &image.members {
             if let Some(other) = self.owners.insert(member.clone(), id.clone()) {
