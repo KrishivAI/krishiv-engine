@@ -28,8 +28,9 @@ use krishiv_exec::{LocalState, OperatorOutput, SortKey};
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_plan::AttrId;
 use krishiv_state::{MemoryBackend, StateSnapshot};
+use krishiv_stream::state_layout::{OperatorLayout, RestoreFrom};
 use krishiv_stream::topn::StreamTopN;
-use krishiv_stream::topn::lower::topn_spec;
+use krishiv_stream::topn::lower::{topn_spec, topn_state_name};
 use krishiv_stream::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp as _, StreamTaskContext};
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
@@ -414,7 +415,17 @@ impl Task {
     ) -> Self {
         let schema: SchemaRef = batch(schedule, &[]).data().schema();
         let backend = Arc::clone(backend);
-        let spec = topn_spec(&schedule.plan(), schema, backend, restore).unwrap();
+        let names = [topn_state_name(&schedule.plan(), &schema).unwrap()];
+        let names = names.iter().map(String::as_str);
+        let layout = OperatorLayout::assign(names, &BTreeMap::new(), &mut 0).unwrap();
+        let spec = topn_spec(
+            &schedule.plan(),
+            schema,
+            backend,
+            layout,
+            RestoreFrom::for_tests(&restore),
+        )
+        .unwrap();
         let op = StreamTopN::new(spec).unwrap();
         let context = StreamTaskContext {
             query: QueryId(1),

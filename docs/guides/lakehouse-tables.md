@@ -95,11 +95,12 @@ table of the catalog is read-only: `INSERT`, `DELETE`, `UPDATE` and `MERGE` are 
 `UNSUPPORTED_FEATURE.TABLE_OPERATION` (for an insert, a WARN line in the server log names the option). With it,
 `INSERT INTO`, `INSERT OVERWRITE` (the whole table), `DataFrame.writeTo(...).append()`, `insertInto` and append-mode
 `saveAsTable` write through the catalog, and `DELETE`, `UPDATE` and `MERGE INTO` rewrite the data files they touch
-(copy-on-write). A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
+(copy-on-write), or write position delete files beside new data (merge-on-read) where the table's `write.delete.mode`,
+`write.update.mode` or `write.merge.mode` says so. A `MERGE` with only `WHEN NOT MATCHED` clauses appends instead, so it does not conflict with other
 appends, and two such statements running at once can both insert the same key, as in Spark. A `DELETE` whose condition selects whole data files (by partition or by column statistics) removes them without
 rewriting anything, as Spark does. `USE lake.ns` makes `ns` the current namespace, so bare names resolve there. Not
-yet available: a multi-table insert, `REPLACE TABLE`, a writer's create or replace, and `MERGE INTO` a table whose
-format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or
+yet available: a multi-table insert, `REPLACE TABLE`, a writer's create or replace, and `UPDATE` or `MERGE INTO` a table
+whose format version is 3 (refused with `KRISHIV_UNSUPPORTED_FEATURE`). Use Spark for those, or write the table as Delta or
 Parquet.
 
 On an Iceberg REST catalog, `option.write` also allows `CREATE`, `ALTER` and `DROP SCHEMA`, `CREATE TABLE` and `DROP

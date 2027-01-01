@@ -558,11 +558,11 @@ fn a_failed_or_cancelled_merge_leaves_nothing() {
             let mut columns = good.columns().to_vec();
             let at = columns.len() - 2;
             columns[at] = Arc::new(Int64Array::from(vec![None; good.num_rows()]));
-            // The query declares the column non-null; the bad driver does not.
+            // Nullable, as an insert's row id is: Arrow refuses the nulls otherwise.
             let mut fields = good.schema().fields().to_vec();
             fields[at] = Arc::new(fields[at].as_ref().clone().with_nullable(true));
-            let lax = Arc::new(Schema::new(fields));
-            batches.push(RecordBatch::try_new(lax, columns).unwrap());
+            let schema = Arc::new(Schema::new(fields));
+            batches.push(RecordBatch::try_new(schema, columns).unwrap());
         }
         let stop: Option<Box<dyn Fn() -> bool + Send>> = cancelled.then(|| Box::new(|| true) as _);
         let rows = input(schema, batches, cancelled);

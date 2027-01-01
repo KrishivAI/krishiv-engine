@@ -58,6 +58,7 @@ impl<'a> Resolver<'a> {
             folded_limits: Vec::new(),
             declared: HashMap::new(),
             comments: HashMap::new(),
+            field_metadata: HashMap::new(),
             session_ranges: std::collections::HashSet::new(),
             window_columns: std::collections::HashSet::new(),
             saw_hint: false,

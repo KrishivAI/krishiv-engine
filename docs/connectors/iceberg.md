@@ -26,7 +26,7 @@ spark.sql("SELECT region, sum(amount) FROM lake.sales.orders GROUP BY region").s
 | A multi-table insert | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
 | `CREATE TABLE` (columns), `DROP TABLE`, schema DDL | yes, with `option.write = true`: see [Schemas and tables](iceberg-rest-catalog.md#schemas-and-tables) |
 | `REPLACE TABLE`, a writer's create or replace | no: refused with `KRISHIV_UNSUPPORTED_FEATURE` |
-| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
+| `DELETE`, `UPDATE` | yes, with `option.write = true`: copy-on-write, or merge-on-read where the table's `write.delete.mode` or `write.update.mode` says so; a `DELETE` whose condition selects whole data files removes them without rewriting; `UPDATE` of a format version 3 table: refused with `KRISHIV_UNSUPPORTED_FEATURE`, until it writes row lineage; read-only: `UNSUPPORTED_FEATURE.TABLE_OPERATION` |
 | `ALTER TABLE` columns (add, drop, rename, widen a type, comment, move, drop `NOT NULL`; nested fields can be added), `SET` / `UNSET TBLPROPERTIES`, `COMMENT ON TABLE` | yes, with `option.write = true`: only the table's metadata changes, no data file is rewritten; column names match in any case; two writers that set the same property at the same time: the last one wins; errors have Spark 4's classes and texts whatever the Spark version of the session; `format-version` goes up to 3; read-only: `KRISHIV_UNSUPPORTED_FEATURE` |
 | `ALTER TABLE` that adds a `NOT NULL` or `VARIANT` column, or a column default; `SET LOCATION` | no: refused |
 | `ALTER TABLE ... REPLACE COLUMNS`, `ADD` / `DROP` / `REPLACE PARTITION FIELD`, `WRITE [LOCALLY] ORDERED BY`, `WRITE UNORDERED`, `WRITE DISTRIBUTED BY PARTITION`, `SET` / `DROP IDENTIFIER FIELDS` | yes, with `option.write = true`: only the table's metadata changes; files already written keep their partition spec and their order; on a Glue or Hive catalog, a second time transform of the same column (`hours(ts)` beside `days(ts)`) and dropping an identity partition field of a format version 1 table are refused; read-only: `KRISHIV_UNSUPPORTED_FEATURE` |
@@ -93,7 +93,7 @@ Spark; the option `krishiv.read-delete-files` set to `true` reads it.
   written in another letter case or in back quotes.
 - `t.changes` has no `_pos`, `_spec_id` or `_deleted` column.
 
-**Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE` or `UPDATE` fails with a commit
+**Concurrent changes.** Under `serializable` isolation (Iceberg's default) a `DELETE`, `UPDATE` or `MERGE` fails with a commit
 conflict when another writer added rows during the statement that its condition may select; files whose statistics rule
 the condition out do not conflict. Under `serializable` and `snapshot` isolation, a copy-on-write statement also fails
 when another writer deleted rows from a file it rewrites, including rows its condition does not select. If the table's schema changed during the statement, every added file conflicts. A

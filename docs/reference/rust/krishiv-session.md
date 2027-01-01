@@ -15781,10 +15781,34 @@ pub use dataframe::GroupedData;
 pub use dataframe::JoinType;
 ```
 
+### Re-export `MergeIntoWriter`
+
+```rust
+pub use dataframe::MergeIntoWriter;
+```
+
 ### Re-export `StorageLevel`
 
 ```rust
 pub use dataframe::StorageLevel;
+```
+
+### Re-export `WhenMatched`
+
+```rust
+pub use dataframe::WhenMatched;
+```
+
+### Re-export `WhenNotMatched`
+
+```rust
+pub use dataframe::WhenNotMatched;
+```
+
+### Re-export `WhenNotMatchedBySource`
+
+```rust
+pub use dataframe::WhenNotMatchedBySource;
 ```
 
 ### Re-export `Estimate`
@@ -16115,6 +16139,12 @@ pub use partitioned_source::PartitionedSource;
 
 ```rust
 pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `ReadStop`
+
+```rust
+pub use partitioned_source::ReadStop;
 ```
 
 ### Re-export `SourceRead`

@@ -7,9 +7,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int64Type;
 use krishiv_connectors_iceberg::testing::metadata_json;
 use serde_json::Value;
 
+use super::sql_tests::run;
 use super::view_session_tests::{Answer, WAREHOUSE, World, connection, expected, same};
 use super::view_tests::GOLDEN;
 
@@ -343,4 +346,38 @@ fn a_catalog_declared_without_write_refuses_every_view_statement() {
         assert_eq!(class, "KRISHIV_UNSUPPORTED_FEATURE", "{sql}: {text}");
     }
     assert_eq!(documents(&world), before);
+}
+
+#[test]
+fn a_view_over_an_excel_read_files_call_is_read() {
+    let world = World::with_settings(|dir| {
+        vec![
+            (
+                "krishiv.catalog.cat.warehouse",
+                format!("file://{}", dir.display()),
+            ),
+            ("krishiv.catalog.cat.option.write", "true".to_owned()),
+        ]
+    });
+    let book = world.dir.path().join("book");
+    let book = book.to_str().unwrap();
+    futures::executor::block_on(async {
+        let rows = world.session.sql("SELECT id FROM range(5)").await?;
+        rows.write()
+            .format("excel")
+            .option("headerRows", "1")
+            .save(book)
+            .await
+    })
+    .unwrap();
+    run(
+        &world.session,
+        &format!(
+            "CREATE VIEW cat.db.v AS SELECT * FROM \
+             read_files('{book}', format => 'excel', headerRows => 1)"
+        ),
+    )
+    .unwrap();
+    let batches = run(&world.session, "SELECT count(*) FROM cat.db.v").unwrap();
+    assert_eq!(batches[0].column(0).as_primitive::<Int64Type>().value(0), 5);
 }

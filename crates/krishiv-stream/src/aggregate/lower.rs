@@ -3,14 +3,15 @@
 
 use std::sync::Arc;
 
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use krishiv_exec::Result;
 use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec, MomentRules, UdafEnv};
 use krishiv_exec::physical::StreamAggregatePlan;
-use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
-use super::{StreamAggregateOutput, StreamAggregateSpec, internal};
+use super::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, internal};
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 /// How a query evaluates its aggregate functions: what the plan node does not carry.
 #[derive(Debug, Clone, Default)]
@@ -21,6 +22,30 @@ pub struct StreamAggregateEval {
     pub moments: MomentRules,
     /// The query's user-defined aggregate functions.
     pub udafs: Option<UdafEnv>,
+}
+
+/// The types of the grouping columns of `plan` over `input`.
+fn key_types(plan: &StreamAggregatePlan, input: &Schema) -> Result<Vec<DataType>> {
+    plan.aggregate
+        .group_by
+        .iter()
+        .map(|&ordinal| {
+            let field = input.fields().get(ordinal).ok_or_else(|| {
+                internal(format!(
+                    "grouping key {ordinal} of a stream aggregate is not a column of its input"
+                ))
+            })?;
+            DataType::from_arrow_field(field)
+        })
+        .collect()
+}
+
+/// The name of the state of `plan` over `input`.
+///
+/// # Errors
+/// As [`aggregate_spec`]; the errors of [`StreamAggregate::state_name`].
+pub fn aggregate_state_name(plan: &StreamAggregatePlan, input: &Schema) -> Result<String> {
+    StreamAggregate::state_name(&key_types(plan, input)?)
 }
 
 /// The spec of the aggregate `plan` over rows of the schema `input`.
@@ -34,7 +59,8 @@ pub fn aggregate_spec(
     output: StreamAggregateOutput,
     eval: StreamAggregateEval,
     backend: Arc<dyn StateBackend>,
-    restore: Vec<StateSnapshot>,
+    layout: OperatorLayout,
+    restore: Option<RestoreFrom>,
 ) -> Result<StreamAggregateSpec> {
     let aggregate = &plan.aggregate;
     if aggregate.distinct.contains(&true) {
@@ -43,18 +69,7 @@ pub fn aggregate_spec(
     if !matches!(aggregate.output, AggregateOutput::Final) {
         return Err(internal("a stream aggregate returns final values"));
     }
-    let key_types = aggregate
-        .group_by
-        .iter()
-        .map(|&ordinal| {
-            let field = input.fields().get(ordinal).ok_or_else(|| {
-                internal(format!(
-                    "grouping key {ordinal} of a stream aggregate is not a column of its input"
-                ))
-            })?;
-            DataType::from_arrow_field(field)
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let key_types = key_types(plan, &input)?;
     Ok(StreamAggregateSpec {
         operator: StateOperatorId(plan.operator_id.0),
         aggregate: AggregateSpec {
@@ -72,6 +87,7 @@ pub fn aggregate_spec(
         key_types,
         output,
         backend,
+        layout,
         restore,
     })
 }

@@ -135,6 +135,21 @@ fn get_conf_reads_set_values_and_defaults() {
 }
 
 #[test]
+fn pool_bytes_report_what_a_grouping_query_held() {
+    let session = open();
+    let query = NativeQuery::new(
+        session.session().unwrap(),
+        "SELECT id % 1000 AS k, count(*) FROM range(100000) GROUP BY 1".to_owned(),
+    );
+    drain(&query).unwrap();
+    let (reserved, peak) = session.pool_bytes().unwrap();
+    assert!(peak > 0 && peak >= reserved, "{reserved} {peak}");
+    session.shut();
+    let e = session.pool_bytes().unwrap_err();
+    assert_eq!(e.error_class().name(), "INVALID_HANDLE.SESSION_CLOSED");
+}
+
+#[test]
 fn the_handles_debug_without_their_state() {
     let session = open();
     assert_eq!(format!("{session:?}"), "NativeSession { .. }");
