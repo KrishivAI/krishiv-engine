@@ -272,7 +272,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use krishiv_common::error::KrishivError;
-    use krishiv_plan::TableVersion;
+    use krishiv_plan::TableRead;
     use krishiv_plan::analyzer::{BoxFuture, NameForm, TableIdent, TableMeta};
     use krishiv_session::auth::{AuthConfig, Method};
     use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
@@ -344,7 +344,7 @@ mod tests {
             &'a self,
             _: &'a CatalogCaller,
             _: &'a TableIdent,
-            _: Option<TableVersion>,
+            _: TableRead,
             _: NameForm,
         ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
             Box::pin(async {
