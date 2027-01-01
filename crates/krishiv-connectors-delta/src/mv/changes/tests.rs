@@ -52,6 +52,7 @@ fn add_batch(rows: &mut Rows, batch: &Batch) {
             .collect();
         *rows.entry(key).or_default() += match batch.weights() {
             Weights::Column(w) => w.value(r),
+            Weights::Const(w) => *w,
             _ => 1,
         };
     }
@@ -272,15 +273,76 @@ fn neighbouring_removing_commits_are_one_unit() {
     );
 }
 
+/// The feed is turned on at version 2 and off at version 4: version 3 updates with it, version 5 deletes without.
 #[test]
-fn without_the_feed_appends_are_read_and_removes_fail() {
+fn a_commit_without_a_feed_is_read_from_the_files_it_rewrote() {
     let env = fixture("enabled-later");
-    let columns = ["id"];
-    let changes = changes(&env, &columns);
-    assert_eq!(read(&env, &changes, Some(0), 1), scanned(&env, &columns, 1));
-    try_read(&env, &changes, Some(1), 3).unwrap();
-    let err = try_read(&env, &changes, Some(3), 5).unwrap_err();
+    every_range_applies(&env, &["id", "name", "v"], 5);
+    let changes = changes(&env, &["id", "name", "v"]);
+    assert_eq!(
+        units(&env, &changes, Some(2), 3),
+        [Unit::Feed { start: 3, end: 3 }]
+    );
+    let planned = units(&env, &changes, Some(4), 5);
+    assert!(
+        matches!(planned[..], [Unit::Rewrite { version: 5, .. }]),
+        "{planned:?}"
+    );
+}
+
+/// A commit that writes two rows again beside one it changes gives only the changed one.
+#[test]
+fn copied_rows_are_no_changes() {
+    let env = fixture("enabled-later");
+    let changes = changes(&env, &["id"]);
+    let rows = env.block_on(async {
+        let mut rows = 0;
+        for unit in changes.units(Some(version(4)), version(5)).await.unwrap() {
+            let mut reader = changes.reader(unit).await.unwrap();
+            while let Some(batch) = reader.next().await.unwrap() {
+                assert_eq!(batch.weights(), &Weights::Const(-1));
+                rows += batch.num_rows();
+            }
+        }
+        rows
+    });
+    let count = |v| scanned(&env, &["id"], v).values().sum::<i64>();
+    assert_eq!(i64::try_from(rows).unwrap(), count(4) - count(5));
+}
+
+/// A vacuumed file of an older version is missing change data, not a broken table: the view is computed again.
+#[test]
+fn a_removed_file_that_is_gone_is_missing_change_data() {
+    let env = fixture("enabled-later");
+    let changes = changes(&env, &["id"]);
+    let planned = units(&env, &changes, Some(4), 5);
+    let Unit::Rewrite { removed, .. } = &planned[0] else {
+        panic!("{planned:?}");
+    };
+    let root = env.engine.table_root().to_file_path().unwrap();
+    std::fs::remove_file(root.join(&removed[0])).unwrap();
+    let err = try_read(&env, &changes, Some(4), 5).unwrap_err();
     assert_eq!(err.error_class().name(), "DELTA_MISSING_CHANGE_DATA");
+}
+
+/// A reader of the first form still reads the units that have not changed.
+#[test]
+fn only_a_rewrite_has_the_second_unit_version() {
+    let rewrite = Unit::Rewrite {
+        version: 2,
+        removed: vec!["a".to_owned()],
+        added: Vec::new(),
+    };
+    for (unit, version) in [
+        (Unit::Feed { start: 1, end: 2 }, 1),
+        (rewrite, REWRITE_VERSION),
+    ] {
+        let mut encoded = encode(&unit).unwrap();
+        assert_eq!(encoded.version, version);
+        assert_eq!(decode(&encoded).unwrap(), unit);
+        encoded.version = 3;
+        decode(&encoded).unwrap_err();
+    }
 }
 
 #[test]

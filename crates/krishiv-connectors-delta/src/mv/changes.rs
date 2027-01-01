@@ -7,8 +7,12 @@
 //! version are walked in log order, and a commit is read in the cheapest way that gives its rows:
 //! - one that changes no data (a compaction, a property) gives nothing;
 //! - one that only adds rows gives its added files, each row an insertion. It needs no change data feed;
-//! - one that removes rows is read from the change data feed, neighbouring commits as one range. Without the
-//!   feed the read fails with `DELTA_MISSING_CHANGE_DATA`; it never returns fewer changes.
+//! - one that removes rows is read from the change data feed, neighbouring commits as one range;
+//! - one that removes rows while the table has no feed is read from the files it removed and added, partition by
+//!   partition, without the rows it only copied ([`rewrite`](super::rewrite)).
+//!
+//! When `VACUUM` deleted a file a later version no longer holds, or the log no longer gives the version it was in,
+//! the read fails with `DELTA_MISSING_CHANGE_DATA` or `DELTA_LOG_FILE_NOT_FOUND`; it never returns fewer changes.
 //!
 //! An added file is read as its commit wrote it: a deletion vector a later commit put on it is that commit's
 //! change, read from the feed. The file is found through the table at the last version when no later commit of
@@ -27,7 +31,7 @@ use std::sync::Arc;
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::{DeltaLogFileNotFound, InternalError, KrishivError};
+use krishiv_common::error::{DeltaLogFileNotFound, ErrorClass, InternalError, KrishivError};
 use krishiv_exec::ScanPushdowns;
 use krishiv_exec::change_source::{ChangeReader, ChangeSource, ChangeUnit};
 use krishiv_io::{ColumnPath, project_batch};
@@ -37,7 +41,8 @@ use krishiv_types::batch::Batch;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::cdf::{ChangeBatches, ChangeFeed, ChangeRange, missing};
+use super::rewrite::{Group, RewriteReader, Side, groups};
+use crate::cdf::{ChangeBatches, ChangeFeed, ChangeRange, ENABLE_KEY, missing};
 use crate::commit::column_mapping::walk;
 use crate::commit::winner::{WinningCommit, read_one};
 use crate::engine::DeltaEngine;
@@ -45,8 +50,10 @@ use crate::engine::relabel::relabel;
 use crate::table::scan::UnitReader;
 use crate::table::{DeltaScanSource, DeltaTable, hadoop_path};
 
-/// The version of [`Unit`]'s form.
+/// The version of [`Unit`]'s form without [`Unit::Rewrite`], and the one with it. A unit has the lowest that can say
+/// it, so a reader that knows only the first refuses nothing but a rewrite.
 const UNIT_VERSION: u16 = 1;
+const REWRITE_VERSION: u16 = 2;
 
 /// The tables kept open at other versions: each holds its file listing.
 const OPEN_TABLES: usize = 4;
@@ -69,6 +76,13 @@ enum Unit {
     File { version: u64, path: String },
     /// The change data feed of the commits `start` to `end`.
     Feed { start: u64, end: u64 },
+    /// The rows of the files `removed` as the version before `version` holds them, against the rows of the files
+    /// `added` as `version` does.
+    Rewrite {
+        version: u64,
+        removed: Vec<String>,
+        added: Vec<String>,
+    },
 }
 
 impl DeltaChanges {
@@ -161,12 +175,19 @@ impl DeltaChanges {
                 "the changes of a Delta table from version {from} back to {to}"
             )));
         }
+        let mut commits = Vec::new();
+        for version in from + 1..=to {
+            commits.push(self.commit(version).await?);
+        }
+        // Without a metadata change the last version, which is most often open, tells for the whole range.
+        let changed = commits.iter().any(|c| c.metadata_changed);
+        let mut feed = self.has_feed(if changed { from } else { to }).await?;
         let mut units = Vec::new();
         // The last commit of the range that names each file.
         let mut named = HashMap::new();
         let mut columns = None;
-        for version in from + 1..=to {
-            let commit = self.commit(version).await?;
+        for commit in commits {
+            let version = commit.version;
             if commit.metadata_changed {
                 let before = match &columns {
                     Some(before) => before,
@@ -175,11 +196,13 @@ impl DeltaChanges {
                 if *before != self.stored_columns(version).await? {
                     return Err(missing(from + 1, to, version));
                 }
+                // The feed is written, or not, as the commit's own metadata says.
+                feed = self.has_feed(version).await?;
             }
             for file in commit.adds.iter().chain(&commit.removes) {
                 named.insert(file.path.clone(), version);
             }
-            plan_commit(&mut units, commit);
+            plan_commit(&mut units, commit, feed);
         }
         for unit in &mut units {
             if let Unit::File { version, path } = unit
@@ -191,18 +214,63 @@ impl DeltaChanges {
         Ok(units)
     }
 
-    fn reservation(&self) -> Reservation {
+    /// Whether the table at `version` keeps a change data feed.
+    async fn has_feed(&self, version: u64) -> Result<bool, KrishivError> {
+        let table = self.table_at(version).await?;
+        let metadata = table.inner().snapshot.table_configuration().metadata();
+        let enabled = metadata.configuration().get(ENABLE_KEY);
+        Ok(enabled.is_some_and(|v| v.eq_ignore_ascii_case("true")))
+    }
+
+    fn memory(&self) -> Arc<ConsumerHandle> {
         let io = self.engine().io();
         // As the kernel's own reads: the query's pool, else the process's, else one of the read's own.
         let pool: Arc<dyn MemoryPool> = io
             .memory_pool()
             .or_else(|| io.runtime_memory().cloned())
             .unwrap_or_else(|| TreePool::new(&MemoryConfig::default()));
-        ConsumerHandle::register(pool, "delta changes", None).reservation()
+        ConsumerHandle::register(pool, "delta changes", None)
+    }
+
+    fn reservation(&self) -> Reservation {
+        self.memory().reservation()
+    }
+
+    /// The files `paths` of the table at `version`.
+    async fn side(&self, version: u64, paths: &[String]) -> Result<Side, KrishivError> {
+        let table = self.table_at(version).await?;
+        Side::new(&table, scan_source(&table, &self.projection)?, paths)
+    }
+
+    /// The table before `version`, for the files that commit removed.
+    async fn side_before(&self, version: u64, paths: &[String]) -> Result<Side, KrishivError> {
+        let before = version
+            .checked_sub(1)
+            .ok_or_else(|| internal("version 0 of a Delta table removes files".to_owned()))?;
+        match self.side(before, paths).await {
+            Ok(side) => Ok(side),
+            // A cleaned log is the reason to name: with it the caller reads the whole table again.
+            Err(e) => Err(self.commit(before).await.err().unwrap_or(e)),
+        }
     }
 
     async fn open(&self, unit: Unit) -> Result<Reading, KrishivError> {
-        let rows = match unit {
+        // The commit whose files `VACUUM` may have deleted since.
+        let expires = match &unit {
+            Unit::File { version, .. } if *version != self.table.version() => Some(*version),
+            Unit::Rewrite { version, .. } => Some(*version),
+            Unit::File { .. } | Unit::Feed { .. } => None,
+        };
+        let rows = self.open_rows(unit).await;
+        Ok(Reading {
+            rows: rows.map_err(|e| expired(e, expires))?,
+            schema: Arc::clone(&self.schema),
+            expires,
+        })
+    }
+
+    async fn open_rows(&self, unit: Unit) -> Result<Rows, KrishivError> {
+        Ok(match unit {
             Unit::File { version, path } => {
                 let table = self.table_at(version).await?;
                 let source = scan_source(&table, &self.projection)?;
@@ -236,10 +304,17 @@ impl DeltaChanges {
                     memory: self.reservation(),
                 }
             }
-        };
-        Ok(Reading {
-            rows,
-            schema: Arc::clone(&self.schema),
+            Unit::Rewrite {
+                version,
+                removed,
+                added,
+            } => Rows::Rewrite(Box::new(RewriteReader::new(
+                self.engine().clone(),
+                self.memory(),
+                &self.schema,
+                self.side_before(version, &removed).await?,
+                self.side(version, &added).await?,
+            ))),
         })
     }
 }
@@ -279,13 +354,28 @@ impl ChangeSource for DeltaChanges {
     }
 }
 
-/// Adds the units of `commit` to those of the commits before it. A file's version is its commit's.
-fn plan_commit(units: &mut Vec<Unit>, commit: WinningCommit) {
+/// Adds the units of `commit` to those of the commits before it. A file's version is its commit's. `feed`: the
+/// commit wrote a change data feed.
+fn plan_commit(units: &mut Vec<Unit>, commit: WinningCommit, feed: bool) {
     if !commit.data_change {
         return;
     }
     let version = commit.version;
     let removes = commit.removes.iter().any(|f| f.data_change);
+    if removes && !feed {
+        for Group { removed, added } in groups(commit) {
+            if removed.is_empty() {
+                units.extend(added.into_iter().map(|path| Unit::File { version, path }));
+            } else {
+                units.push(Unit::Rewrite {
+                    version,
+                    removed,
+                    added,
+                });
+            }
+        }
+        return;
+    }
     let mut added = commit.adds.into_iter().filter(|f| f.data_change).peekable();
     // A commit whose only change is a `cdc` action is the feed's to explain, too.
     if !removes && added.peek().is_some() {
@@ -357,6 +447,8 @@ impl ChangeReader for Reader {
 struct Reading {
     rows: Rows,
     schema: SchemaRef,
+    /// See [`expired`].
+    expires: Option<u64>,
 }
 
 enum Rows {
@@ -367,10 +459,26 @@ enum Rows {
         /// Holds the last batch until the next is read.
         memory: Reservation,
     },
+    Rewrite(Box<RewriteReader>),
+}
+
+/// A file that is gone is missing change data when it was read for the commit `version`, as another version's.
+fn expired(error: KrishivError, version: Option<u64>) -> KrishivError {
+    match version {
+        Some(v) if error.error_class() == ErrorClass::FailedReadFileFileNotExist => {
+            missing(v, v, v)
+        }
+        _ => error,
+    }
 }
 
 impl Reading {
     async fn next(&mut self) -> Result<Option<Batch>, KrishivError> {
+        let expires = self.expires;
+        self.next_rows().await.map_err(|e| expired(e, expires))
+    }
+
+    async fn next_rows(&mut self) -> Result<Option<Batch>, KrishivError> {
         match &mut self.rows {
             Rows::File(file) => {
                 let Some(batch) = file.next().await? else {
@@ -391,12 +499,16 @@ impl Reading {
                 let data = conform(&self.schema, &project_batch(batch.data(), projection)?)?;
                 Ok(Some(Batch::with_weights(data, batch.weights().clone())?))
             }
+            Rows::Rewrite(rewrite) => rewrite.next(&self.schema).await,
         }
     }
 }
 
 /// `batch`, read from the table at another version, under `schema`. The columns must be the same ones.
-fn conform(schema: &SchemaRef, batch: &RecordBatch) -> Result<RecordBatch, KrishivError> {
+pub(super) fn conform(
+    schema: &SchemaRef,
+    batch: &RecordBatch,
+) -> Result<RecordBatch, KrishivError> {
     let from = batch.schema();
     let names = |s: &SchemaRef| {
         s.fields()
@@ -430,15 +542,18 @@ fn encode(unit: &Unit) -> Result<ChangeUnit, KrishivError> {
     let bytes = serde_json::to_vec(unit)
         .map_err(|e| internal(format!("a unit of changes cannot be written: {e}")))?;
     Ok(ChangeUnit {
-        version: UNIT_VERSION,
+        version: match unit {
+            Unit::File { .. } | Unit::Feed { .. } => UNIT_VERSION,
+            Unit::Rewrite { .. } => REWRITE_VERSION,
+        },
         descriptor: bytes.into(),
     })
 }
 
 fn decode(unit: &ChangeUnit) -> Result<Unit, KrishivError> {
-    if unit.version != UNIT_VERSION {
+    if !(UNIT_VERSION..=REWRITE_VERSION).contains(&unit.version) {
         return Err(internal(format!(
-            "a unit of Delta changes has version {}, not {UNIT_VERSION}",
+            "a unit of Delta changes has version {}, not {UNIT_VERSION} to {REWRITE_VERSION}",
             unit.version
         )));
     }
@@ -455,7 +570,7 @@ fn signed(version: u64) -> Result<i64, KrishivError> {
     i64::try_from(version).map_err(|_| internal(format!("{version} is not a Delta table version")))
 }
 
-fn internal(message: String) -> KrishivError {
+pub(super) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
 

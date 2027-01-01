@@ -42,6 +42,8 @@ serde_json = { workspace = true, features = ["std"] }
 object_store.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true, features = ["std"] }
+# Row hashes that stand for the row (`ivm::copied_rows`).
+twox-hash = { workspace = true, features = ["xxhash3_128"] }
 # Live async-task diagnostics (`tokio-console`, P2-T129): enabled only by the
 # `tokio-console` feature, so default builds link none of it.
 console-subscriber = { workspace = true, optional = true }
