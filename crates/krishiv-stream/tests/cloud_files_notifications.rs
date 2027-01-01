@@ -454,9 +454,10 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
 fn a_cut_counts_the_files_that_messages_name() -> TestResult {
     let query = Query::default();
     let mut running = query.started(&[])?;
-    let keys: Vec<String> = (0..3_000).map(|i| format!("data/{i}")).collect();
-    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    for _ in 0..100 {
+    // The store is asked once for a file that several messages name, so each names its own.
+    for message in 0..100 {
+        let keys: Vec<String> = (0..3_000).map(|i| format!("data/{message}-{i}")).collect();
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         query.queue.created(&keys);
     }
     running.cut()?;
