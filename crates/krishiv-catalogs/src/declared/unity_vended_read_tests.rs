@@ -315,7 +315,7 @@ fn a_vended_delta_table_is_named_without_its_credential() {
     config.set("fs.s3a.region", "us-east-1").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let meta = loaded_in_a_query(&catalog, dir.path(), config);
-    assert_eq!(meta.version, Some(TableVersion(0)));
+    assert_eq!(meta.version(), Some(TableVersion(0)));
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Vended);
     let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {

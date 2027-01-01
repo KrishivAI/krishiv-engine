@@ -430,7 +430,7 @@ fn a_location_with_a_secret_never_enters_a_plan() {
         for format in formats {
             let mut node = identified_scan(delta_identity(TableStorage::Node), Some(1));
             node.scan.identity = Some(Arc::new(TableIdentity::new(format, TableStorage::Node)));
-            assert_eq!(node.scan.version, Some(TableVersion(1)));
+            assert_eq!(node.scan.version, Some(TableVersion(1).into()));
             let err = encode(&plan_of(PhysNode::Scan(node))).unwrap_err();
             let text = format!("{err} {err:?}");
             assert!(

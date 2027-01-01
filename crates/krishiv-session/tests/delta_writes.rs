@@ -1871,7 +1871,7 @@ fn scan_states(s: &Session, sql: &str) -> Vec<ScanState> {
     let mut left = vec![analyzed.plan.root()];
     while let Some(plan) = left.pop() {
         if let krishiv_plan::PlanNode::Scan(scan) = &plan.node {
-            out.push((scan.version, scan.identity.clone()));
+            out.push((scan.version.map(|pin| pin.version), scan.identity.clone()));
         }
         plan.for_each_child(&mut |child| left.push(child));
     }

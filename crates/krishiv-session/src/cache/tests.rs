@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-
-//! Unit tests of the relation cache.
+//! Tests of the relation cache.
 
 use std::sync::Arc;
 
@@ -8,8 +7,8 @@ use arrow_array::{Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use krishiv_plan::TableVersion;
-use krishiv_plan::analyzer::{PolicyVersion, ResolutionConf, TableIdent};
+use krishiv_plan::analyzer::{PinKey, PolicyVersion, ResolutionConf, TableIdent};
+use krishiv_plan::{Canonical, TableVersion};
 
 use super::{CacheKey, FillLimits, Registration, RelationCache, Snapshot};
 use crate::StorageLevel;
@@ -32,12 +31,16 @@ fn pinned(version: i64) -> CacheKey {
     CacheKey {
         plan: 7,
         pins: std::collections::BTreeMap::from([(
-            TableIdent {
-                catalog: "spark_catalog".to_owned(),
-                namespace: vec!["default".to_owned()],
-                name: "src".to_owned(),
+            PinKey {
+                table: TableIdent {
+                    catalog: "spark_catalog".to_owned(),
+                    namespace: vec!["default".to_owned()],
+                    name: "src".to_owned(),
+                },
+                canonical: Canonical::Current,
+                schema_id: None,
             },
-            TableVersion(version),
+            TableVersion(version).into(),
         )]),
         table_ids: Vec::new(),
         principal: "p".to_owned(),

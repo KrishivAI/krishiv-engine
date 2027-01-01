@@ -65,11 +65,9 @@ use krishiv_common::config::{CACHE_MAX_BYTES, Config, ConfigValue};
 use krishiv_exec::planner::{MemoryTable, SpilledTable, TableProvider};
 use krishiv_memory::{ConsumerId, MemoryPool, Reservation, Spillable};
 use krishiv_plan::analyzer::AnalyzedPlan;
-use krishiv_plan::analyzer::TableIdent;
+use krishiv_plan::analyzer::PinKey;
 use krishiv_plan::cache::{CacheKey, unversioned_subtree_hash};
-use krishiv_plan::{
-    BoundColumn, Expr, ExprNode, LogicalPlan, PlanNode, ReadSource, Scan, TableVersion,
-};
+use krishiv_plan::{BoundColumn, Expr, ExprNode, LogicalPlan, Pin, PlanNode, ReadSource, Scan};
 use krishiv_types::batch::Batch;
 
 use crate::StorageLevel;
@@ -312,7 +310,7 @@ pub(crate) struct CacheEntry {
     pub(crate) tables: Vec<String>,
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
-    pins: BTreeMap<TableIdent, TableVersion>,
+    pins: BTreeMap<PinKey, Pin>,
     /// The ids of those tables, compared as the pins are: a table dropped and created again
     /// can be at the same version.
     table_ids: Vec<String>,
@@ -351,9 +349,9 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         analyzed
             .pins
             .iter()
-            .filter(|(id, _)| {
+            .filter(|(key, _)| {
                 tables
-                    .binary_search(&krishiv_types::fold_name(&id.name))
+                    .binary_search(&krishiv_types::fold_name(&key.table.name))
                     .is_ok()
             })
             .map(|(id, v)| (id.clone(), *v))
@@ -1155,7 +1153,7 @@ impl RelationCache {
                     || entry
                         .pins
                         .keys()
-                        .any(|id| matches(&krishiv_types::fold_name(&id.name)))
+                        .any(|key| matches(&krishiv_types::fold_name(&key.table.name)))
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -1539,7 +1537,8 @@ pub(crate) fn batch_bytes(batch: &RecordBatch) -> usize {
 
 /// The table names (last parts, as [`name_key`] gives them) the resolved `plan` reads, for
 /// [`RelationCache::invalidate_table`] and [`RelationCache::forget_view`]: every scan's
-/// table, subquery plans included.
+/// table, subquery plans included. A branch read (`t.branch_b`) is a read of `t` too, so
+/// that its pin stays in the cache key and writes to `t` clear it.
 pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<String> {
     enum Step<'a> {
         Plan(&'a Arc<LogicalPlan>),
@@ -1557,6 +1556,11 @@ pub(crate) fn read_tables(plan: &Arc<LogicalPlan>, case_sensitive: bool) -> Vec<
                     && let Some(last) = name.last()
                 {
                     out.push(name_key(last, case_sensitive).into_owned());
+                    if last.to_ascii_lowercase().starts_with("branch_")
+                        && let Some(table) = name.iter().rev().nth(1)
+                    {
+                        out.push(name_key(table, case_sensitive).into_owned());
+                    }
                 }
                 p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
                 p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));

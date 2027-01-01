@@ -373,11 +373,18 @@ pub struct TableRef {
     pub output: ::prost::alloc::vec::Vec<BoundColumn>,
     #[prost(sint64, optional, tag = "3")]
     pub version: ::core::option::Option<i64>,
-    /// 4 is taken by a feature in review.
+    /// As `ScanNode.schema_id`.
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "4")]
+    pub schema_id: ::core::option::Option<i32>,
     /// Which table is written, for a process without its catalog.
     /// feature: table_identity
     #[prost(message, optional, tag = "5")]
     pub identity: ::core::option::Option<TableIdentity>,
+    /// The branch the write commits to. Absent: the table's main branch.
+    /// feature: table_write_branch
+    #[prost(string, optional, tag = "6")]
+    pub branch: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// Which table a scan reads or a write changes, so that a process without its
 /// catalog opens the same one (design 0.4-scan-version).
@@ -2163,7 +2170,11 @@ pub struct ScanNode {
     /// feature: variant_scan_request
     #[prost(message, repeated, tag = "10")]
     pub variant_requests: ::prost::alloc::vec::Vec<VariantScanRequest>,
-    /// 11 is taken by a feature in review.
+    /// The schema `version` is read with, set only when it is not the version's
+    /// own (ADR 0037 §4).
+    /// feature: pinned_schema
+    #[prost(sint32, optional, tag = "11")]
+    pub schema_id: ::core::option::Option<i32>,
     /// Which table is read, for a process without its catalog; its version is
     /// `version`.
     /// feature: table_identity

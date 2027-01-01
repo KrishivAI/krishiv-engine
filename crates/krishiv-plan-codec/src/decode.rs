@@ -27,7 +27,7 @@ use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
     Literal, Origin, PlanId, PythonEvalType, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
-    TableVersion, YearMonthField,
+    YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
@@ -43,7 +43,7 @@ use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
 use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
 use crate::secrets::{SecretSlots, TaskSecrets};
-use crate::source::{decode_read_source, decode_stored_options};
+use crate::source::decode_stored_options;
 use crate::write_base::{decode_base, decode_conflict, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
@@ -877,16 +877,13 @@ impl Decoder<'_> {
             input: self.boxed(t.input)?,
             table: checked(
                 Scan {
-                    source: decode_read_source(
-                        required(&table.source, "a written table's source")?,
-                        &self.secrets,
-                    )?,
+                    source: crate::decode_scan::write_source(table, &self.secrets)?,
                     output: table
                         .output
                         .iter()
                         .map(bound_column)
                         .collect::<Result<_>>()?,
-                    version: table.version.map(TableVersion),
+                    version: crate::decode_scan::pin(table.version, table.schema_id)?,
                     variant_requests: Vec::new(),
                     identity: decode_identity(table.identity.as_ref())?,
                 },

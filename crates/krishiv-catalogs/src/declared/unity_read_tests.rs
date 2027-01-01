@@ -12,7 +12,7 @@ use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::LocalIo;
 use krishiv_plan::analyzer::TableMeta;
-use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
+use krishiv_plan::{TableFormatIdentity, TableRead, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogFactory, CatalogSetup, ScanInputs, ScopedStores,
@@ -100,14 +100,16 @@ pub(super) fn loaded_in_a_query(
     dir: &Path,
     config: Config,
 ) -> TableMeta {
-    loaded_at(catalog, dir, config, None).unwrap().unwrap()
+    loaded_at(catalog, dir, config, TableRead::Current)
+        .unwrap()
+        .unwrap()
 }
 
 fn loaded_at(
     catalog: &Arc<dyn CallerCatalog>,
     dir: &Path,
     config: Config,
-    version: Option<TableVersion>,
+    read: TableRead,
 ) -> Result<Option<TableMeta>, KrishivError> {
     let io = LocalIo::new(dir)?;
     let config = Arc::new(config);
@@ -115,8 +117,7 @@ fn loaded_at(
     let inputs = ScanInputs::new(io.io(), io.paths(), config, 1, stores);
     let caller = CatalogCaller::server("lake");
     let table = ident(&["db"], "t");
-    let loaded =
-        block_on(catalog.load_declared_with(&caller, &table, version, FORM, Some(inputs)))?;
+    let loaded = block_on(catalog.load_declared_with(&caller, &table, read, FORM, Some(inputs)))?;
     Ok(loaded.map(|loaded| loaded.meta))
 }
 
@@ -144,18 +145,30 @@ fn a_delta_table_names_its_version_and_its_id() {
         .unwrap();
     // Outside a query (`DESCRIBE`) no log is read.
     let caller = CatalogCaller::server("lake");
-    let described = block_on(built.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(described.version, None);
+    let described =
+        block_on(built.load_table(&caller, &ident(&["db"], "t"), TableRead::Current, FORM))
+            .unwrap()
+            .unwrap();
+    assert_eq!(described.version(), None);
     let meta = loaded_in_a_query(&built, &dir, Config::new());
-    assert_eq!(meta.version, Some(TableVersion(0)));
+    assert_eq!(meta.version(), Some(TableVersion(0)));
     // A plan analysed again asks for the version it pinned; another one is time travel.
-    let pinned = loaded_at(&built, &dir, Config::new(), meta.version)
-        .unwrap()
-        .unwrap();
-    assert_eq!(pinned.version, meta.version);
-    let e = loaded_at(&built, &dir, Config::new(), Some(TableVersion(1))).unwrap_err();
+    let pinned = loaded_at(
+        &built,
+        &dir,
+        Config::new(),
+        TableRead::Pinned(meta.pin.unwrap()),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pinned.pin, meta.pin);
+    let e = loaded_at(
+        &built,
+        &dir,
+        Config::new(),
+        TableRead::Pinned(TableVersion(1).into()),
+    )
+    .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
     let identity = meta.identity.unwrap();
     assert_eq!(identity.storage, TableStorage::Node);

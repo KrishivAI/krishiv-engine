@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use krishiv_common::secret::{OptionValue, SecretValue};
-use krishiv_plan::{ConnectorVersion, ReadSource};
+use krishiv_plan::{ConnectorVersion, ReadSource, TimeTravel};
 use krishiv_types::{DataType, StructType};
 
 use crate::arrow::schema_from;
@@ -88,16 +88,18 @@ pub(crate) fn read_source(
     secrets: &SecretSink,
 ) -> Result<pb::ReadSource> {
     use pb::read_source::Kind;
-    // A time travel clause has no codec feature yet (ADR 0040): refused, never read at the current version.
+    // A resolved selector is not written: the scan's pin holds what it selected, and a worker never
+    // resolves names. Any other clause was never answered by a catalog: refused, never read at the
+    // current version.
     if matches!(
         source,
         ReadSource::Table {
-            time_travel: Some(_),
+            time_travel: Some(t),
             ..
         } | ReadSource::Files {
-            time_travel: Some(_),
+            time_travel: Some(t),
             ..
-        }
+        } if !matches!(t, TimeTravel::Resolved(_))
     ) {
         return Err(CodecError::Unsupported(
             "a read with a time travel clause".to_owned(),

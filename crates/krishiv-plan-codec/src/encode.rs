@@ -29,6 +29,7 @@ use crate::encode_agg::aggregate_expr;
 use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
 use crate::encode_options::map_entry;
+use crate::encode_source::write_branch;
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
@@ -897,7 +898,9 @@ impl Encoder {
             table: Some(pb::TableRef {
                 source: Some(read_source(source, &self.nested, &self.secrets)?),
                 output: bound_columns(output, &self.nested)?,
-                version: version.map(|v| v.0),
+                version: version.map(|p| p.version.0),
+                schema_id: version.and_then(|p| p.schema_id),
+                branch: write_branch(source)?,
                 identity: encode_identity(table, Some(request_base))?,
             }),
             request: Some(request),
@@ -943,7 +946,8 @@ impl Encoder {
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
                 .collect::<Result<_>>()?,
-            version: version.map(|v| v.0),
+            version: version.map(|p| p.version.0),
+            schema_id: version.and_then(|p| p.schema_id),
             projection: node.projection.iter().map(column_path).collect(),
             filter,
             runtime_filters: node

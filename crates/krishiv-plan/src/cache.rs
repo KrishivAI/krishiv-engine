@@ -30,10 +30,10 @@ use std::sync::Arc;
 use krishiv_common::secret::{OptionValue, SecretValue, UrlPart};
 use twox_hash::XxHash3_128;
 
-use crate::analyzer::{PolicyVersion, TableIdent};
+use crate::analyzer::{PinKey, PolicyVersion};
 use crate::{
     AttrId, BoundColumn, Expr, ExprNode, FieldOp, Grouping, JoinCondition, LogicalPlan, Plan,
-    PlanNode, ReadSource, ResolvedExpr, SqlArgs, TableVersion,
+    PlanNode, ReadSource, ResolvedExpr, SqlArgs,
 };
 
 /// A cache key: the normalized hash, the pinned table versions, who runs
@@ -42,8 +42,8 @@ use crate::{
 pub struct CacheKey {
     /// [`normalized_plan_hash`] of the resolved plan.
     pub plan: u128,
-    /// The pinned version per table.
-    pub pins: BTreeMap<TableIdent, TableVersion>,
+    /// What was pinned per table and version read.
+    pub pins: BTreeMap<PinKey, crate::Pin>,
     /// The id of each table read ([`table_ids`]): a table dropped and created again can be at
     /// the version the old one was at.
     pub table_ids: Vec<String>,
@@ -465,6 +465,10 @@ impl Encoder {
                 self.expr(e, bias);
             }
             Some(crate::TimeTravel::Unlowered) => self.tag("time_travel_unlowered"),
+            Some(crate::TimeTravel::Resolved(c)) => {
+                self.tag("time_travel_resolved");
+                self.canonical(c);
+            }
         }
     }
 
@@ -954,7 +958,11 @@ impl Encoder {
                 if !self.unversioned {
                     self.flag(s.version.is_some());
                     if let Some(v) = &s.version {
-                        self.inum(v.0);
+                        self.inum(v.version.0);
+                        if let Some(id) = v.schema_id {
+                            self.tag("schema_id");
+                            self.inum(i64::from(id));
+                        }
                     }
                     // The table's id and not its metadata file, which every commit changes.
                     let id = s.identity.as_ref().and_then(|i| i.table_id());

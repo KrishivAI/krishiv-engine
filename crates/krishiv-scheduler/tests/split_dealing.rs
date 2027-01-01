@@ -31,11 +31,14 @@ use krishiv_exec::{
 use krishiv_io::csv::CsvFormat;
 use krishiv_io::{FileFormat, FileRef, FormatOptions, IoConfig, IoScheduler, StoreId};
 use krishiv_memory::{MemoryConfig, MemoryPool, RelationStore, TreePool};
-use krishiv_plan::analyzer::testing::{block_on, context};
+use krishiv_plan::analyzer::testing::{OneCatalog, block_on, context};
 use krishiv_plan::analyzer::{
-    Analyzer as _, DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
+    Analyzer as _, BoxFuture, Catalog, DefaultAnalyzer, MemoryCatalog, NameForm, ResolutionConf,
+    TableColumn, TableIdent, TableMeta,
 };
-use krishiv_plan::{Plan, ReadSource, Scan, SourceId, TableVersionSpec, TimeTravel};
+use krishiv_plan::{
+    Canonical, Plan, ReadSource, Scan, SourceId, TableRead, TableVersionSpec, TimeTravel,
+};
 use krishiv_scheduler::{ScanDealer, StageRunner, StageSplits as _, fragment, streaming_scans};
 use krishiv_types::batch::Batch;
 use object_store::memory::InMemory;
@@ -64,7 +67,7 @@ impl Tables {
             panic!("not a table: {:?}", scan.source);
         };
         let version = time_travel.as_ref().map(|t| match t {
-            TimeTravel::Spec(TableVersionSpec::Version(v)) => v.clone(),
+            TimeTravel::Resolved(Canonical::Snapshot(v)) => v.to_string(),
             other => panic!("not a version: {other:?}"),
         });
         &self.0[&(name.last().unwrap().clone(), version)]
@@ -193,6 +196,38 @@ fn folder(rt: &tokio::runtime::Runtime) -> FileTable {
     .unwrap()
 }
 
+/// A catalog with time travel: `VERSION AS OF n` answers snapshot `n` with the table's columns, and
+/// [`Tables`] picks the rows by that snapshot.
+struct Versioned(MemoryCatalog);
+
+impl Catalog for Versioned {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn epoch(&self) -> u64 {
+        self.0.epoch()
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        id: &'a TableIdent,
+        read: TableRead,
+        form: NameForm,
+    ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let canonical = match read {
+            TableRead::Spec(TableVersionSpec::Version(v)) => {
+                Canonical::Snapshot(v.parse().unwrap())
+            }
+            _ => Canonical::Current,
+        };
+        Box::pin(async move {
+            let found = self.0.load_table(id, TableRead::Current, form).await?;
+            Ok(found.map(|meta| TableMeta { canonical, ..meta }))
+        })
+    }
+}
+
 impl Fixture {
     fn plan(&self, sql: &str) -> PhysicalPlan {
         let mut catalog = MemoryCatalog::new("spark_catalog");
@@ -205,7 +240,14 @@ impl Fixture {
             };
             catalog = catalog.with_table(&["default"], table, vec![id], None);
         }
-        let ctx = context(catalog, ResolutionConf::default());
+        let mut ctx = context(
+            MemoryCatalog::new("spark_catalog"),
+            ResolutionConf::default(),
+        );
+        ctx.catalogs = Arc::new(OneCatalog(
+            Arc::new(Versioned(catalog)),
+            vec!["default".to_owned()],
+        ));
         let options = krishiv_sql::ParserOptions::default();
         let plan = krishiv_sql::parse_and_lower(sql, &options, SourceId(0)).unwrap();
         let plan: Plan = block_on(DefaultAnalyzer.analyze(&plan, &ctx)).unwrap().plan;
