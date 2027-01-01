@@ -773,9 +773,17 @@ impl Lowerer {
                 }
                 inner
             }
-            TableFactorKind::Stream(s) if self.streams => {
+            TableFactorKind::Stream(s) if self.streams.is_some() => {
                 if let Some(w) = &s.watermark {
                     return Err(unsupported("WATERMARK in a pipeline definition", w.span));
+                }
+                let read = match &s.relation.kind {
+                    TableFactorKind::Table { name, .. } => name.span,
+                    _ => s.relation.span,
+                };
+                let read = self.origin(read);
+                if let Some(streams) = &mut self.streams {
+                    streams.push(read);
                 }
                 self.deeper(|l| l.factor_relation(&s.relation))?
             }

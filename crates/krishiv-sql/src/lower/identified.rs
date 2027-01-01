@@ -4,7 +4,7 @@
 //! [`by_identifier`](krishiv_plan::ColumnRef::by_identifier), so the analyzer names a select
 //! item of one as Spark names the clause (by the SQL of what it resolves to).
 
-use krishiv_plan::{Plan, SourceId};
+use krishiv_plan::{Origin, Plan, SourceId};
 
 use super::{Lowerer, R, err};
 use crate::ast::{Query, Span};
@@ -35,15 +35,25 @@ pub fn lower_identified(
 
 /// [`lower`](crate::lower) for the query of a pipeline's dataset or flow, where `STREAM t` is a read
 /// of `t`: the plan names what the definition reads and has the schema it produces. Whether a read
-/// is streaming stays in the definition's own text.
+/// is streaming stays in the definition's own text; [`lower_definition_streams`] tells it.
 ///
 /// # Errors
 /// As for [`lower`](crate::lower), and `KRISHIV_UNSUPPORTED_FEATURE` for a `WATERMARK` on a stream.
 pub fn lower_definition(query: &Query, source: SourceId) -> R<Plan> {
+    lower_definition_streams(query, source).map(|(plan, _)| plan)
+}
+
+/// [`lower_definition`], with the origin of every relation the definition reads through `STREAM`. A
+/// streamed table is the plan's read node of that origin; an origin no read node has is that of a table function.
+///
+/// # Errors
+/// As for [`lower_definition`].
+pub fn lower_definition_streams(query: &Query, source: SourceId) -> R<(Plan, Vec<Origin>)> {
     let mut l = Lowerer::new(source, query.span, false, Vec::new());
-    l.streams = true;
+    l.streams = Some(Vec::new());
     let plan = l.query(query)?;
-    Plan::try_new(plan).map_err(|e| err(e, query.span))
+    let plan = Plan::try_new(plan).map_err(|e| err(e, query.span))?;
+    Ok((plan, l.streams.unwrap_or_default()))
 }
 
 impl Lowerer {
@@ -61,7 +71,7 @@ impl Lowerer {
             recursive: 0,
             case_sensitive,
             identifier_spans,
-            streams: false,
+            streams: None,
         }
     }
 
