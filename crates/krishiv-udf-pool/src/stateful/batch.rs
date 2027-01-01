@@ -347,7 +347,7 @@ impl Epoch {
         if rows == 0 {
             return Ok(());
         }
-        let bytes = frame_bytes(&frame);
+        let (frame, bytes) = waiting_frame(frame)?;
         if self.held.try_grow(bytes).is_err() {
             self.flush(INITIAL_STATE)?;
             self.flush(0)?;
@@ -422,6 +422,18 @@ impl Epoch {
             }
         }
     }
+}
+
+/// `frame` as it waits, and the bytes it keeps alive. A frame is a slice of its input batch, whose whole buffers it
+/// keeps: one much smaller than those is copied.
+fn waiting_frame(frame: RecordBatch) -> Result<(RecordBatch, usize)> {
+    let kept = frame.get_array_memory_size();
+    if kept / 2 <= frame_bytes(&frame) {
+        return Ok((frame, kept));
+    }
+    let copy = joined_frames(std::slice::from_ref(&frame))?;
+    let kept = copy.get_array_memory_size();
+    Ok((copy, kept))
 }
 
 /// `rows` with their first `keys` columns as the engine stores them.

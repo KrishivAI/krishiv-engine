@@ -127,6 +127,30 @@ async fn frames_that_wait_cannot_pass_the_querys_memory() {
     );
 }
 
+/// A frame is a slice of its input batch. One row of each of many large batches must not keep them all.
+#[tokio::test]
+async fn a_small_slice_does_not_keep_its_batch() {
+    let mut epoch = epoch(4 << 20);
+    for _ in 0..64 {
+        let rows = 1 << 17;
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from(vec![1; rows])),
+            Arc::new(StringArray::from(vec!["x"; rows])),
+        ];
+        let batch = RecordBatch::try_new(schema(), columns).unwrap();
+        epoch.take(0, batch.slice(7, 1)).await.unwrap();
+    }
+    assert_eq!(epoch.waiting(0).rows, 64);
+    let kept: usize = epoch
+        .waiting(0)
+        .frames
+        .iter()
+        .map(RecordBatch::get_array_memory_size)
+        .sum();
+    assert!(kept < 1 << 20, "{kept} bytes wait");
+    assert_eq!(epoch.held.size(), kept);
+}
+
 #[test]
 fn rows_without_a_column_keep_their_count() {
     let none: SchemaRef = Arc::new(Schema::empty());

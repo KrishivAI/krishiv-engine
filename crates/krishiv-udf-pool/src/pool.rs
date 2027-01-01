@@ -598,8 +598,22 @@ impl Pool {
             .map_err(|r| self.refused(r, owner))
     }
 
-    fn refused(&self, refused: Refused, owner: &Owner) -> KrishivError {
+    /// Runs `job`, a call of `owner` without a slot whose caller waits for it on its thread, ahead of the queued
+    /// calls. A `job` dropped unrun was refused later, as [`Refused::Lasting`].
+    pub(crate) fn submit_waited(&self, owner: &Owner, job: Job) -> Result<(), KrishivError> {
+        self.inner
+            .calls
+            .submit_waited(owner.clone(), job)
+            .map_err(|r| self.refused(r, owner))
+    }
+
+    pub(crate) fn refused(&self, refused: Refused, owner: &Owner) -> KrishivError {
         match refused {
+            Refused::Lasting => self.worker_limit(
+                "foreach beside streaming queries that keep a Python worker",
+                2,
+                owner,
+            ),
             Refused::NoThread(why) => internal(why),
             Refused::Reserve => self.worker_limit(
                 "A scalar Python UDF call beside an open Python UDF task",

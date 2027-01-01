@@ -99,6 +99,8 @@ struct Queued {
     job: Job,
     /// Its arrival, in the sequence of slot tickets ([`Queue::next_ticket`]).
     seq: u64,
+    /// A thread waits for it ([`CallThreads::submit_waited`]), so it does not stay behind a streaming query.
+    waited: bool,
 }
 
 /// Why a call was not submitted.
@@ -108,6 +110,8 @@ pub(crate) enum Refused {
     NoThread(String),
     /// A scalar call of an owner whose one call (`max_per_session` 1) a relation task holds.
     Reserve,
+    /// A call that could run only once a streaming query gives up its worker ([`CallThreads::submit_waited`]).
+    Lasting,
 }
 
 /// What [`CallThreads::take_slots`] did.
@@ -320,7 +324,7 @@ impl CallThreads {
             drop(job);
             return Err(Refused::Reserve);
         }
-        self.push(queue, owner, job, false)
+        self.push(queue, owner, job, false, false)
     }
 
     /// Runs `job`, a relation task of `owner` holding one of its slots, on a call thread: ahead of every
@@ -330,7 +334,23 @@ impl CallThreads {
     /// As [`Self::submit`], without the reserve.
     pub(crate) fn submit_task(&self, owner: Owner, job: Job) -> Result<(), Refused> {
         let queue = self.shared.lock();
-        self.push(queue, owner, job, true)
+        self.push(queue, owner, job, true, false)
+    }
+
+    /// [`Self::submit_task`] for a job without a slot whose caller waits for it on its thread (`foreach`). It never
+    /// waits for the end of a streaming query, which may be the caller's own.
+    ///
+    /// # Errors
+    /// As [`Self::submit_task`], and [`Refused::Lasting`] when the streaming queries of now leave no call for it.
+    /// When a later one takes the last call, the queued `job` is dropped unrun.
+    pub(crate) fn submit_waited(&self, owner: Owner, job: Job) -> Result<(), Refused> {
+        let queue = self.shared.lock();
+        if !self.call_served_by_waiting(&queue, &owner) {
+            drop(queue);
+            drop(job);
+            return Err(Refused::Lasting);
+        }
+        self.push(queue, owner, job, true, true)
     }
 
     /// Whether something waits for the pool that a running call of `owner` may hold back: a call for a thread, or
@@ -362,11 +382,17 @@ impl CallThreads {
         owner: Owner,
         job: Job,
         first: bool,
+        waited: bool,
     ) -> Result<(), Refused> {
         let shared = &self.shared;
         let seq = queue.next_ticket;
         queue.next_ticket += 1;
-        let call = Queued { owner, job, seq };
+        let call = Queued {
+            owner,
+            job,
+            seq,
+            waited,
+        };
         if first {
             queue.calls.push_front(call);
         } else {
@@ -427,9 +453,10 @@ impl CallThreads {
         }
     }
 
-    /// Whether the group's cap, not the owner's share or the threads, bounds [`Self::slot_limit_for`].
+    /// Whether the group's cap, not the owner's share or the threads, bounds the calls of `owner`, and so
+    /// [`Self::slot_limit_for`].
     pub(crate) fn tenant_bound(&self, owner: &Owner) -> bool {
-        owner.group().is_some() && self.tenant_slot_limit() < self.slot_limit()
+        owner.group().is_some() && self.shared.max_per_tenant < self.owner_calls()
     }
 
     /// The most relation task slots one tenant's owners hold together: one less than its calls, so a tenant's
@@ -472,15 +499,13 @@ impl CallThreads {
         // refused too: the two cannot be told apart here.) So is what only the end of a streaming query would
         // free: its tasks keep their slots for its life, and it may be the query that asks. The callbacks of
         // other sessions may each be asking too, so none of them ends first either.
-        let asker = {
-            let queue = self.shared.lock();
-            let inside = queue.callback_slots.contains_key(owner);
-            if !self.served_by_waiting(&queue, owner, n, inside) {
-                return (SlotTake::TooMany, Vec::new());
-            }
-            if inside { Asker::Inside } else { Asker::Task }
-        };
-        self.queue_slots(owner, n, ticket, waker, asker)
+        let queue = self.shared.lock();
+        let inside = queue.callback_slots.contains_key(owner);
+        if !self.served_by_waiting(&queue, owner, n, inside) {
+            return (SlotTake::TooMany, Vec::new());
+        }
+        let asker = if inside { Asker::Inside } else { Asker::Task };
+        self.queue_slots(queue, owner, n, ticket, waker, asker)
     }
 
     /// One slot of `owner` for a task whose code calls back into the engine, waiting on this thread for it. `None`
@@ -489,11 +514,13 @@ impl CallThreads {
         let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
         let mut ticket = None;
         loop {
-            if !self.served_by_waiting(&self.shared.lock(), owner, 1, false) {
+            // Declared after `ticket`, whose drop takes the lock, so released before it.
+            let queue = self.shared.lock();
+            if !self.served_by_waiting(&queue, owner, 1, false) {
                 return None;
             }
             if let Some(slot) = self
-                .queue_slots(owner, 1, &mut ticket, &waker, Asker::Callback)
+                .queue_slots(queue, owner, 1, &mut ticket, &waker, Asker::Callback)
                 .1
                 .pop()
             {
@@ -511,15 +538,18 @@ impl CallThreads {
     /// callbacks: those keep arrival order, so they may themselves wait behind another owner that waits for
     /// the running callback. A callback takes its slot in arrival order, so the waiters it passed get their
     /// turn.
+    ///
+    /// `queue` is the lock under which the caller found that waiting can serve the request: a streaming query that
+    /// takes a slot after that wakes the waiter registered here, which then asks again.
     fn queue_slots(
         &self,
+        mut queue: MutexGuard<'_, Queue>,
         owner: &Owner,
         n: usize,
         ticket: &mut Option<TaskTicket>,
         waker: &Waker,
         asker: Asker,
     ) -> (SlotTake, Vec<TaskSlot>) {
-        let mut queue = self.shared.lock();
         let at = ticket.as_ref().and_then(|t| {
             queue
                 .waiting_slots
@@ -604,9 +634,17 @@ impl CallThreads {
         *queue.lasting_slots.entry(owner.clone()).or_default() += 1;
         group_add(&mut queue.slots_by_group, owner, 1);
         queue.slots_total += 1;
-        // What waits may now wait for the end of a streaming query: it asks again and is refused.
+        // What waits may now wait for the end of a streaming query: it asks again and is refused. A call has no one to
+        // ask again, so it is dropped, after the lock: it may hold the last reference to the pool.
+        let (stuck, calls) = std::mem::take(&mut queue.calls)
+            .into_iter()
+            .partition::<VecDeque<_>, _>(|c| {
+                c.waited && !self.call_served_by_waiting(&queue, &c.owner)
+            });
+        queue.calls = calls;
         let wakers = queue.slot_wakers();
         drop(queue);
+        drop(stuck);
         wakers.into_iter().for_each(Waker::wake);
         Some(TaskSlot {
             shared: Arc::clone(&self.shared),
@@ -623,6 +661,15 @@ impl CallThreads {
             && (owner.group().is_none()
                 || queue.pinned_slots(inside, |o| o.same_group(owner)) + n
                     <= self.tenant_slot_limit())
+    }
+
+    /// Whether a call of `owner` without a slot can run while the streaming queries of now keep theirs. It may use the
+    /// call that the slots leave free.
+    fn call_served_by_waiting(&self, queue: &Queue, owner: &Owner) -> bool {
+        queue.pinned_slots(false, |o| o == owner) < self.owner_calls()
+            && queue.pinned_slots(false, |_| true) < self.shared.max_threads
+            && (owner.group().is_none()
+                || queue.pinned_slots(false, |o| o.same_group(owner)) < self.shared.max_per_tenant)
     }
 
     /// Whether `n` slots can go to `owner`, behind the first `ahead` waiters, for a request that arrived as
@@ -893,20 +940,38 @@ mod tests {
         let (take, _) = calls.take_slots(&b, 2, &mut other, Waker::noop());
         assert_eq!(take, SlotTake::Wait, "the callback holds one of the two");
         let mut second = None;
-        let (take, _) =
-            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
+        let (take, _) = calls.queue_slots(
+            calls.shared.lock(),
+            &a,
+            1,
+            &mut second,
+            Waker::noop(),
+            super::Asker::Callback,
+        );
         assert_eq!(take, SlotTake::Wait, "behind the other session");
         let (take, slots) = calls.take_slots(&a, 1, &mut None, Waker::noop());
         assert_eq!(take, SlotTake::Taken, "from inside the first callback");
         drop((slots, first));
-        let (take, _) =
-            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
+        let (take, _) = calls.queue_slots(
+            calls.shared.lock(),
+            &a,
+            1,
+            &mut second,
+            Waker::noop(),
+            super::Asker::Callback,
+        );
         assert_eq!(take, SlotTake::Wait, "still behind it");
         let (take, slots) = calls.take_slots(&b, 2, &mut other, Waker::noop());
         assert_eq!(take, SlotTake::Taken);
         drop(slots);
-        let (take, _slots) =
-            calls.queue_slots(&a, 1, &mut second, Waker::noop(), super::Asker::Callback);
+        let (take, _slots) = calls.queue_slots(
+            calls.shared.lock(),
+            &a,
+            1,
+            &mut second,
+            Waker::noop(),
+            super::Asker::Callback,
+        );
         assert_eq!(take, SlotTake::Taken);
     }
 
@@ -983,6 +1048,109 @@ mod tests {
         assert!(woken.0.load(std::sync::atomic::Ordering::SeqCst));
         let (take, _) = calls.take_slots(&a, 2, &mut wide, &waker);
         assert_eq!(take, SlotTake::TooMany);
+    }
+
+    /// A callback and a streaming query ask for the last slot at once: the callback gets it or is refused, in every
+    /// order. (Its check and its place in the queue were two locks once, and a query between them left it waiting.)
+    #[test]
+    fn a_callback_slot_is_granted_or_refused_beside_a_streaming_query() {
+        const ROUNDS: usize = 20_000;
+        let calls = Arc::new(CallThreads::new(4, 2, Duration::from_secs(60)));
+        let round = Arc::new(Barrier::new(2));
+        let (answered, answers) = mpsc::channel();
+        let callback = std::thread::spawn({
+            let (calls, round) = (Arc::clone(&calls), Arc::clone(&round));
+            move || {
+                for _ in 0..ROUNDS {
+                    round.wait();
+                    let slot = calls.take_callback_slot(&owner("a"));
+                    let _ = answered.send(slot.is_some());
+                    // Both keep what they got until the other has its answer.
+                    round.wait();
+                }
+            }
+        });
+        for n in 0..ROUNDS {
+            round.wait();
+            let lasting = calls.try_take_now(&owner("a"));
+            let granted = answers.recv_timeout(Duration::from_secs(20));
+            assert_eq!(granted, Ok(lasting.is_none()), "round {n}");
+            drop(lasting);
+            round.wait();
+        }
+        callback.join().expect("the callback's thread");
+    }
+
+    /// A `foreach` call is refused when only the end of a streaming query would let it run.
+    #[test]
+    fn a_waited_call_does_not_wait_for_a_streaming_query() {
+        let (s1, s2) = (tenant_owner("t", "s1"), tenant_owner("t", "s2"));
+        let idle = Duration::from_secs(60);
+        // The threads, one owner's calls and one tenant's, `n` of each in turn.
+        for (bounded, holder, asker) in [
+            ("threads", owner("b"), owner("a")),
+            ("owner", owner("a"), owner("a")),
+            ("tenant", s1, s2),
+        ] {
+            for n in [1, 2] {
+                let calls = match bounded {
+                    "threads" => CallThreads::new(n, 4, idle),
+                    "owner" => CallThreads::new(4, n, idle),
+                    _ => CallThreads::with_tenant_cap(4, 4, n, idle),
+                };
+                let query = calls.try_take_now(&holder).expect("a slot");
+                let run = || {
+                    let (done, finished) = mpsc::channel();
+                    let job = Box::new(move || {
+                        let _ = done.send(());
+                    });
+                    (calls.submit_waited(asker.clone(), job), finished)
+                };
+                let (submitted, finished) = run();
+                if n == 1 {
+                    assert!(matches!(submitted, Err(Refused::Lasting)), "{bounded}");
+                } else {
+                    submitted.expect(bounded);
+                    assert_eq!(finished.recv_timeout(idle), Ok(()), "{bounded} {n}");
+                }
+                drop(query);
+                let (submitted, finished) = run();
+                submitted.expect(bounded);
+                assert_eq!(finished.recv_timeout(idle), Ok(()), "{bounded} {n}");
+            }
+        }
+    }
+
+    /// A queued `foreach` call ends unrun when a streaming query takes the call it waits for.
+    #[test]
+    fn a_queued_waited_call_is_dropped_when_a_streaming_query_takes_its_call() {
+        let calls = CallThreads::new(4, 1, Duration::from_secs(60));
+        let (go, wait) = mpsc::channel::<()>();
+        let (start, started) = mpsc::channel();
+        calls
+            .submit(
+                owner("a"),
+                Box::new(move || {
+                    let _ = start.send(());
+                    let _ = wait.recv();
+                }),
+            )
+            .expect("submitted");
+        // A waited call goes ahead of a queued one, so this one must be running.
+        started.recv().expect("the first call runs");
+        let (done, finished) = mpsc::channel();
+        let job = Box::new(move || {
+            let _ = done.send(());
+        });
+        calls.submit_waited(owner("a"), job).expect("queued");
+        assert_eq!(finished.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let query = calls.try_take_now(&owner("a"));
+        assert!(query.is_some());
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        go.send(()).expect("the first call ends");
     }
 
     /// A `foreachBatch` callback's slot: what its own queries would wait for is refused.

@@ -7,7 +7,7 @@
 //! same sandbox as every UDF, so it cannot open a network socket.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use arrow_array::RecordBatch;
@@ -16,6 +16,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::python_relation::Frame;
 
 use crate::artifacts::ArtifactSet;
+use crate::calls::Refused;
 use crate::pool::{Owner, Pool};
 use crate::runtime::{CallState, NEXT_PAYLOAD, Registered, with_worker};
 use crate::worker::{PythonPayload, TaskEvent, Worker};
@@ -158,6 +159,7 @@ impl ForeachFunction {
         let registered = self.registered.clone();
         let call = Arc::new(Mutex::new(CallState::default()));
         let (done, result) = mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
         // A callback's own queries make scalar calls on this pool, so its task holds a slot: the threads
         // keep one for them, and an owner with one call is refused them instead of waiting for itself.
         let _slot = match rpc {
@@ -173,9 +175,11 @@ impl ForeachFunction {
                 }
             },
         };
-        self.pool.submit_task(
-            &self.owner,
+        let has_slot = rpc.is_some();
+        let job = {
+            let started = Arc::clone(&started);
             Box::new(move || {
+                started.store(true, Ordering::Release);
                 let answer = with_worker(
                     &pool,
                     &owner,
@@ -196,9 +200,19 @@ impl ForeachFunction {
                     },
                 );
                 let _ = done.send(answer);
-            }),
-        )?;
+            })
+        };
+        if has_slot {
+            self.pool.submit_task(&self.owner, job)?;
+        } else {
+            // Without a slot it takes any free call, but it never waits for a streaming query to end: that may be
+            // the query that runs this function.
+            self.pool.submit_waited(&self.owner, job)?;
+        }
         result.recv().unwrap_or_else(|_| {
+            if !has_slot && !started.load(Ordering::Acquire) {
+                return Err(self.pool.refused(Refused::Lasting, &self.owner));
+            }
             Err(InternalError {
                 message: "a foreach function's task ended without a result".to_owned(),
             }
