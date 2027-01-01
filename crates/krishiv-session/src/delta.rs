@@ -230,8 +230,8 @@ impl FileSchemaResolver for SessionFiles {
         #[cfg(feature = "streaming")]
         if crate::state_source::handles(format) {
             return Box::pin(async {
-                Err(krishiv_common::error::KrishivUnsupportedFeature {
-                    feature: "a user-specified schema on a read of streaming state".to_owned(),
+                Err(krishiv_common::error::LegacyErrorTemp2242 {
+                    provider: "StateDataSource".to_owned(),
                 }
                 .into())
             });
