@@ -910,8 +910,9 @@ class DataFrame:
         if subset is None:
             return self._new(self._df.distinct())
         keys = _subset_names(subset)
-        if not keys:
-            # No key: every row is in one group, of which one row stays.
+        if not keys and not self.isStreaming:
+            # No key: every row is in one group, of which one row stays. Spark starts a stream like this and fails its
+            # first batch.
             return self.limit(1)
         return self._new(self._df.drop_duplicates(keys))
 
@@ -943,7 +944,8 @@ class DataFrame:
         >>> df.dropDuplicatesWithinWatermark(["value"]).isStreaming  # doctest: +SKIP
         True
         """
-        keys = [] if subset is None else _subset_names(subset)
+        # An empty list is not None: Spark starts such a query and fails its first batch.
+        keys = None if subset is None else _subset_names(subset)
         return self._new(self._df.drop_duplicates_within_watermark(keys))
 
     def drop(self, *cols: ColumnOrName) -> DataFrame:

@@ -11,15 +11,22 @@
 //! `buffered_bytes` counts all it holds, and the framework ends the file when
 //! that memory cannot be had.
 
+use std::collections::VecDeque;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use arrow_array::RecordBatch;
-use arrow_schema::{Field, Schema, SchemaRef};
+use arrow_schema::{Field, Schema};
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::{FutureExt, stream};
+use futures::{FutureExt, StreamExt, stream};
+use krishiv_arrow_bridge::arrow59::{
+    Array as _, ArrayRef as StoredArray, SchemaRef as StoredSchema, StructArray as StoredStruct,
+};
+use krishiv_arrow_bridge::{record_batch_60_to_59_owned, schema_59_to_60, schema_60_to_59};
 use krishiv_common::error::UnsupportedDataTypeForDatasource;
 use krishiv_io::{Encoder, FormatError, FormatResult, WrittenFile};
 use krishiv_types::DataType as SparkType;
@@ -30,8 +37,13 @@ use vortex_arrow::ArrowSessionExt;
 use vortex_btrblocks::BtrBlocksCompressorBuilder;
 use vortex_error::VortexResult;
 use vortex_file::{WriteOptionsSessionExt, WriteStrategyBuilder, WriteSummary};
-use vortex_io::{Backpressure, IoBuf, VortexWrite};
-use vortex_layout::LayoutStrategy;
+use vortex_io::{IoBuf, VortexWrite};
+use vortex_layout::layouts::flat::writer::FlatLayoutStrategy;
+use vortex_layout::segments::SegmentSinkRef;
+use vortex_layout::sequence::{
+    SendableSequentialStream, SequencePointer, SequentialStreamAdapter, SequentialStreamExt,
+};
+use vortex_layout::{BufferedBytesTracker, LayoutRef, LayoutStrategy, LayoutWriterContext};
 use vortex_session::VortexSession;
 
 use crate::contain::caught;
@@ -68,13 +80,15 @@ impl Input {
     }
 }
 
-/// Bytes Vortex wrote and the framework has not taken.
+/// Bytes Vortex wrote and the framework has not taken, and how many it wrote in all.
 #[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
+struct Sink(Arc<Mutex<Vec<u8>>>, Arc<AtomicU64>);
 
 impl VortexWrite for Sink {
     async fn write_all<B: IoBuf>(&mut self, buffer: B) -> io::Result<B> {
         locked(&self.0).extend_from_slice(buffer.as_slice());
+        self.1
+            .fetch_add(buffer.as_slice().len() as u64, Ordering::Relaxed);
         Ok(buffer)
     }
 
@@ -90,29 +104,7 @@ impl VortexWrite for Sink {
 /// The uncompressed size of a boolean column's blocks: 1,048,576 rows.
 const BOOLEAN_BLOCK_BYTES: u64 = 128 << 10;
 
-/// The compressed bytes a column gathers before they are written side by side:
-/// Vortex's default, and the least a wide schema is given.
-const COLUMN_BUFFER_BYTES: u64 = 2 << 20;
-const LEAST_COLUMN_BUFFER_BYTES: u64 = 128 << 10;
-
-/// What the buffers of all columns together are sized for. A column holds up
-/// to twice its share.
-const ALL_COLUMN_BUFFER_BYTES: u64 = 128 << 20;
-
-/// The buffer of each of `columns` columns: the default for up to 64 of them.
-pub(crate) fn column_buffer_bytes(columns: u64) -> u64 {
-    (ALL_COLUMN_BUFFER_BYTES / columns.max(1)).clamp(LEAST_COLUMN_BUFFER_BYTES, COLUMN_BUFFER_BYTES)
-}
-
-/// The columns Vortex writes one by one: a struct's fields each count.
-fn column_count(dtype: &DType) -> u64 {
-    dtype.as_struct_fields_opt().map_or(1, |columns| {
-        columns.fields().map(|c| column_count(&c)).sum()
-    })
-}
-
-/// Vortex's default layout, with smaller blocks for boolean columns and
-/// smaller buffers for a schema of many columns.
+/// Vortex's default layout, with smaller blocks for boolean columns.
 ///
 /// Segments leave in the order of their rows, and a column's block holds back
 /// all later segments of the file until the column's next block is full. At the default of
@@ -120,12 +112,118 @@ fn column_count(dtype: &DType) -> u64 {
 /// eight million for one of bits, all kept in memory for every column.
 ///
 /// `compact` picks Zstd and Pco where they are smaller, as vortex-spark's option does.
+/// The leaf layout, counting the segment it holds until it is written: Vortex
+/// 0.93 does not count a compressed segment that waits for its turn in the file.
+struct CountedLeaf(FlatLayoutStrategy);
+
+#[async_trait]
+impl LayoutStrategy for CountedLeaf {
+    async fn write_stream(
+        &self,
+        ctx: LayoutWriterContext,
+        segment_sink: SegmentSinkRef,
+        stream: SendableSequentialStream,
+        eof: SequencePointer,
+        session: &VortexSession,
+    ) -> VortexResult<LayoutRef> {
+        let tracker = ctx.buffered_bytes_tracker().clone();
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let reservations = Arc::clone(&held);
+        let dtype = stream.dtype().clone();
+        let stream = stream.inspect(move |chunk| {
+            if let Ok((_, chunk)) = chunk {
+                locked(&reservations).push(tracker.reserve(chunk.nbytes()));
+            }
+        });
+        let stream = SequentialStreamAdapter::new(dtype, stream).sendable();
+        let layout = self
+            .0
+            .write_stream(ctx, segment_sink, stream, eof, session)
+            .await;
+        drop(held);
+        layout
+    }
+}
+
+/// Rows of a row block. A batch goes to Vortex in slices of at most this many,
+/// each with buffers of its own: what Vortex keeps of a batch keeps all of it.
+const BLOCK_ROWS: usize = 8192;
+
+/// The rows two repartition layouts hold before a row block leaves.
+const HELD_ROWS: u64 = 2 * BLOCK_ROWS as u64;
+
+/// What a batch's constant validity array of one struct column takes.
+const VALIDITY_ARRAY_BYTES: u64 = 256;
+
+/// The newest batches, enough of them to cover [`HELD_ROWS`], and the bytes of
+/// all input. An average over the file would not bound what is held: wide
+/// values can follow many narrow ones.
+#[derive(Default)]
+pub(crate) struct Recent {
+    batches: VecDeque<(u64, u64)>,
+    rows: u64,
+    bytes: u64,
+    total: u64,
+}
+
+impl Recent {
+    pub(crate) fn push(&mut self, rows: u64, bytes: u64) {
+        self.batches.push_back((rows, bytes));
+        self.rows = self.rows.saturating_add(rows);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.total = self.total.saturating_add(bytes);
+        while let Some(&(rows, bytes)) = self.batches.front() {
+            if self.rows.saturating_sub(rows) < HELD_ROWS {
+                break;
+            }
+            self.rows = self.rows.saturating_sub(rows);
+            self.bytes = self.bytes.saturating_sub(bytes);
+            self.batches.pop_front();
+        }
+    }
+
+    /// An upper bound on the bytes of input the repartition layouts hold, which
+    /// Vortex 0.93 does not count: in each column the newest rows up to a row
+    /// block, which the newest batches cover, and a data block (1 MiB) twice.
+    pub(crate) fn repartitioned(&self, leaves: u64) -> u64 {
+        let data_blocks = leaves.saturating_mul(2 << 20);
+        self.total.min(self.bytes.saturating_add(data_blocks))
+    }
+}
+
+/// The bytes of the validity of the structs in `array`, which Vortex collects
+/// until the file ends: for a `nullable` struct an array per batch, also when
+/// the batch has no null.
+fn struct_validity(array: &StoredArray, nullable: bool) -> u64 {
+    let Some(columns) = array.as_any().downcast_ref::<StoredStruct>() else {
+        return 0;
+    };
+    let bitmap = array.nulls().map_or(0, |_| array.len().div_ceil(8) as u64);
+    let own = if nullable {
+        VALIDITY_ARRAY_BYTES.saturating_add(bitmap)
+    } else {
+        0
+    };
+    columns
+        .columns()
+        .iter()
+        .zip(columns.fields())
+        .map(|(column, field)| struct_validity(column, field.is_nullable()))
+        .fold(own, u64::saturating_add)
+}
+
+fn leaf_columns(dtype: &DType) -> u64 {
+    dtype.as_struct_fields_opt().map_or(1, |columns| {
+        columns.fields().map(|f| leaf_columns(&f)).sum()
+    })
+}
+
 fn strategy(session: &VortexSession, dtype: &DType, compact: bool) -> Arc<dyn LayoutStrategy> {
     let mut paths = Vec::new();
     boolean_columns(dtype, &FieldPath::root(), &mut paths);
-    let buffer = column_buffer_bytes(column_count(dtype));
     let builder = || {
-        let layout = WriteStrategyBuilder::from_session(session).with_column_buffer_bytes(buffer);
+        let layout = WriteStrategyBuilder::from_session(session)
+            .with_flat_strategy(Arc::new(CountedLeaf(FlatLayoutStrategy::default())));
         if compact {
             let compressor = BtrBlocksCompressorBuilder::from_session(session).with_compact();
             layout.with_btrblocks_builder(compressor)
@@ -158,14 +256,31 @@ fn boolean_columns(dtype: &DType, at: &FieldPath, found: &mut Vec<FieldPath>) {
     }
 }
 
+/// (start, length) of the slices of a batch of `rows` rows that end where a row
+/// block ends, `in_block` rows into the block. Vortex then never cuts a slice,
+/// so a held row block holds no rows of the next one alive.
+pub(crate) fn slices(in_block: usize, rows: usize) -> impl Iterator<Item = (usize, usize)> {
+    let first = (BLOCK_ROWS - in_block % BLOCK_ROWS).min(rows);
+    let rest = (first..rows).step_by(BLOCK_ROWS);
+    let rest = rest.map(move |start| (start, BLOCK_ROWS.min(rows - start)));
+    (first > 0).then_some((0, first)).into_iter().chain(rest)
+}
+
 /// Encodes one Vortex file on the thread that calls it.
 pub(crate) struct VortexEncoder {
-    schema: SchemaRef,
+    schema: StoredSchema,
     session: VortexSession,
     input: Arc<Mutex<Input>>,
     sink: Sink,
-    /// Vortex's count of the bytes it holds and has written.
-    counted: Backpressure,
+    /// Vortex's count of the bytes its layouts hold.
+    counted: BufferedBytesTracker,
+    /// Leaf columns of the file.
+    leaves: u64,
+    recent: Recent,
+    /// Bytes of struct validity held until the file ends.
+    validity: u64,
+    /// Rows handed over of the row block being filled.
+    in_block: usize,
     /// Vortex's writer, until it ends or fails.
     writer: Option<BoxFuture<'static, VortexResult<WriteSummary>>>,
     runner: Runner,
@@ -174,28 +289,34 @@ pub(crate) struct VortexEncoder {
 }
 
 impl VortexEncoder {
-    pub(crate) fn new(schema: SchemaRef, compact: bool) -> FormatResult<Self> {
-        check_types(&schema)?;
+    pub(crate) fn new(schema: &Schema, compact: bool) -> FormatResult<Self> {
+        check_types(schema)?;
         let tasks = Tasks::new();
         let session = write_session(tasks.handle()).map_err(failed)?;
-        let dtype = session.arrow().from_arrow_schema(&schema).map_err(failed)?;
+        let stored = schema_60_to_59(schema).map_err(|e| failed(e.to_string()))?;
+        let dtype = session.arrow().from_arrow_schema(&stored).map_err(failed)?;
         let input = Arc::<Mutex<Input>>::default();
         let sink = Sink::default();
         // Vortex panics on two columns of one name.
         let layout = caught(|| strategy(&session, &dtype, compact)).map_err(failed)?;
         let options = session.write_options().with_strategy(layout);
-        let counted = options.backpressure();
+        let leaves = leaf_columns(&dtype);
+        let counted = options.buffered_bytes_tracker();
         let chunks = Arc::clone(&input);
         let chunks = stream::poll_fn(move |cx| locked(&chunks).poll_next(cx));
         let writer = options
             .write(sink.clone(), ArrayStreamAdapter::new(dtype, chunks))
             .boxed();
         Ok(Self {
-            schema,
+            schema: Arc::new(stored),
             session,
             input,
             sink,
             counted,
+            leaves,
+            recent: Recent::default(),
+            validity: 0,
+            in_block: 0,
             writer: Some(writer),
             runner: Runner::new(tasks),
             dead: None,
@@ -220,14 +341,21 @@ impl VortexEncoder {
     }
 
     fn push(&mut self, batch: &RecordBatch) -> Result<(), String> {
+        let batch = record_batch_60_to_59_owned(batch).map_err(|e| e.to_string())?;
+        let bytes = batch
+            .columns()
+            .iter()
+            .map(krishiv_arrow_bridge::arrow59::Array::get_array_memory_size);
+        self.recent
+            .push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
+        for (column, field) in batch.columns().iter().zip(self.schema.fields()) {
+            let validity = struct_validity(column, field.is_nullable());
+            self.validity = self.validity.saturating_add(validity);
+        }
         let (session, schema) = (&self.session, &self.schema);
-        let chunk = caught(|| {
-            session
-                .arrow()
-                .from_arrow_record_batch(batch.clone(), schema)
-        })
-        .map_err(|panic| format!("converting a batch panicked: {panic}"))?
-        .map_err(|e| e.to_string())?;
+        let chunk = caught(|| session.arrow().from_arrow_record_batch(batch, schema))
+            .map_err(|panic| format!("converting a batch panicked: {panic}"))?
+            .map_err(|e| e.to_string())?;
         let reader = {
             let mut input = locked(&self.input);
             input.chunk = Some(chunk);
@@ -281,11 +409,13 @@ impl VortexEncoder {
 impl Encoder for VortexEncoder {
     fn write(&mut self, batch: &RecordBatch) -> FormatResult<()> {
         self.alive()?;
-        if batch.num_rows() == 0 {
-            return Ok(());
+        let rows = batch.num_rows();
+        for (start, length) in slices(self.in_block, rows) {
+            let pushed = self.push(&batch.slice(start, length));
+            self.or_dead(pushed)?;
+            self.in_block = (self.in_block + length) % BLOCK_ROWS;
         }
-        let pushed = self.push(batch);
-        self.or_dead(pushed)
+        Ok(())
     }
 
     fn take_bytes(&mut self) -> Option<Bytes> {
@@ -305,16 +435,20 @@ impl Encoder for VortexEncoder {
     fn buffered_bytes(&self) -> usize {
         let held = self
             .counted
-            .pending_bytes()
-            .saturating_add(self.counted.buffered_bytes());
+            .buffered_bytes()
+            .saturating_add(self.recent.repartitioned(self.leaves))
+            .saturating_add(self.validity);
         usize::try_from(held)
             .unwrap_or(usize::MAX)
             .saturating_add(locked(&self.sink.0).capacity())
     }
 
     fn written_bytes(&self) -> u64 {
-        // Rows not yet compressed count at the ratio seen so far.
-        self.counted.estimated_size()
+        // Rows the layouts still hold count at their size in memory.
+        self.sink
+            .1
+            .load(Ordering::Relaxed)
+            .saturating_add(self.counted.buffered_bytes())
     }
 }
 
@@ -342,12 +476,18 @@ fn comes_back(session: &VortexSession, field: &Field) -> bool {
         return false;
     }
     let one = Schema::new(vec![field.clone()]);
+    let Ok(one) = schema_60_to_59(&one) else {
+        return false;
+    };
     let stored = caught(|| {
         let arrow = session.arrow();
         let dtype = arrow.from_arrow_schema(&one)?;
         arrow.to_arrow_schema(&dtype)
     });
     let Ok(Ok(stored)) = stored else {
+        return false;
+    };
+    let Ok(stored) = schema_59_to_60(&stored) else {
         return false;
     };
     let (_, read) = read_types(&stored);
