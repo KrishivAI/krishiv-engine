@@ -459,4 +459,6 @@ impl<T: Changer + 'static> Changer for OnIo<T> {
 }
 
 #[cfg(test)]
+mod crash_tests;
+#[cfg(test)]
 mod tests;

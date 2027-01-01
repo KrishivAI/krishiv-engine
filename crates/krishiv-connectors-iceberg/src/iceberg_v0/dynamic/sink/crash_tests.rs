@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The kill points of the design's recovery chapter, over 20 tables at once. The process ends at
+//! the point, another one starts on the same checkpoint folder, and every row has to be in its
+//! table once. The tables are in a catalog in memory, with real data files on disk.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use arrow_array::cast::AsArray as _;
+use arrow_array::types::Int64Type;
+use arrow_array::{ArrayRef, Int32Array, Int64Array, RecordBatch, StringArray};
+use arrow_schema::DataType as ArrowType;
+use futures::future::{Either, join, join3, select};
+use iceberg::spec::Manifest;
+use krishiv_common::config::Config;
+use krishiv_common::error::ErrorClass;
+use krishiv_kernels::cast::FixedOffset;
+use krishiv_stream::checkpoint_file::WriterId;
+use krishiv_types::batch::Batch;
+use krishiv_types::stream::EpochId;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use tokio::sync::Semaphore;
+
+use super::super::super::append_tests::MAX;
+use super::super::super::commit::CommitTable;
+use super::super::super::provider_tests::{Env, env, ixn_schema};
+use super::super::super::scan::read_manifest_files;
+use super::super::super::storage::{Registered, StorageRegistration};
+use super::super::committer::tests::{key, sink_id};
+use super::super::table::tests::{Answer, Catalog, ClosedBelow};
+use super::tests::{Spill, TASK, epoch, options, schema};
+use super::*;
+use crate::{IcebergMetadata, IcebergTable};
+
+const TABLES: usize = 20;
+/// Each writes one row to each table in each epoch.
+const TASKS: u32 = 2;
+
+struct LakeTable {
+    catalog: Arc<Catalog>,
+    location: String,
+}
+
+/// The tables of `db` by name. It does not hold the runtime, which a task must not drop.
+struct Names {
+    reg: Arc<StorageRegistration>,
+    tables: BTreeMap<String, LakeTable>,
+}
+
+impl fmt::Debug for Names {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Names")
+    }
+}
+
+#[async_trait]
+impl SinkTables for Names {
+    async fn open(&self, namespace: &[String], name: &str) -> Result<NamedTable> {
+        assert_eq!(namespace, ["db"]);
+        let Some(table) = self.tables.get(name) else {
+            return Ok(NamedTable::Missing);
+        };
+        let metadata = serde_json::to_value(table.catalog.now()).unwrap();
+        let opened = IcebergTable::from_metadata(
+            &self.reg,
+            &IcebergMetadata::from_json(metadata)?,
+            &table.location,
+            namespace,
+            name,
+            &Config::new(),
+        )?;
+        let opened = opened.with_committer(Arc::clone(&table.catalog) as Arc<dyn CommitTable>);
+        Ok(NamedTable::Table(Box::new(opened)))
+    }
+
+    async fn create_table(&self, _: &[String], _: &str, _: &Value) -> Result<CreateOutcome> {
+        Ok(CreateOutcome::Exists)
+    }
+
+    async fn create_namespace(&self, _: &[String]) -> Result<CreateOutcome> {
+        Ok(CreateOutcome::Exists)
+    }
+}
+
+/// What outlives a process: the catalog, the files and the checkpoint folder.
+struct Lake {
+    names: Arc<Names>,
+    closed: Arc<ClosedBelow>,
+    storage: Registered,
+    spill: Spill,
+    env: Env,
+}
+
+/// One run of the query.
+struct Process<'a> {
+    lake: &'a Lake,
+    generation: u32,
+    sink: DynamicSink,
+}
+
+fn writer(generation: u32) -> WriterId {
+    WriterId([u8::try_from(generation).unwrap(); 16])
+}
+
+/// The rows of `number` that `task` writes: one for each table.
+fn rows(number: u64, task: u32) -> Batch {
+    let names = (0..TABLES).map(|at| Some(format!("t{at:02}")));
+    let id = i64::try_from(number).unwrap() * 10 + i64::from(task);
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(names.collect::<StringArray>()),
+        Arc::new(Int64Array::from(vec![id; TABLES])),
+        Arc::new(Int32Array::from(vec![7; TABLES])),
+        Arc::new(StringArray::from(vec!["n"; TABLES])),
+    ];
+    Batch::new(RecordBatch::try_new(schema(ArrowType::Utf8), columns).unwrap())
+}
+
+impl Lake {
+    fn new() -> Self {
+        let env = env();
+        let table = |at| {
+            let name = format!("t{at:02}");
+            let made = env.create(&name, ixn_schema(), None);
+            let catalog = Catalog::new(&format!("db.{name}"), made.metadata().clone());
+            let table = LakeTable {
+                catalog: Arc::new(catalog),
+                location: made.metadata_location().unwrap().to_owned(),
+            };
+            (name, table)
+        };
+        Self {
+            names: Arc::new(Names {
+                reg: Arc::clone(&env.reg),
+                tables: (0..TABLES).map(table).collect(),
+            }),
+            closed: Arc::new(ClosedBelow(AtomicU64::new(0))),
+            storage: env.reg.registered().unwrap(),
+            spill: Spill::new(),
+            env,
+        }
+    }
+
+    fn run<T>(&self, work: impl Future<Output = T>) -> T {
+        self.env.rt.block_on(work)
+    }
+
+    fn catalogs(&self) -> impl Iterator<Item = (usize, &Catalog)> {
+        let tables = self.names.tables.values();
+        tables.map(|table| table.catalog.as_ref()).enumerate()
+    }
+
+    /// Scripts the answers of each table, by its number.
+    fn script<const N: usize>(&self, answers: impl Fn(usize) -> [Answer; N]) {
+        for (at, catalog) in self.catalogs() {
+            catalog.script(answers(at));
+        }
+    }
+
+    /// Every table, by its number, got as many requests as `wanted` says since the last start.
+    async fn requested(&self, wanted: impl Fn(usize) -> usize) {
+        let waiting = async {
+            for (at, catalog) in self.catalogs() {
+                while catalog.requests.load(Ordering::SeqCst) < wanted(at) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(20), waiting).await;
+        waited.expect("a table got no request");
+    }
+
+    fn start(&self, generation: u32) -> Process<'_> {
+        for (_, catalog) in self.catalogs() {
+            catalog.requests.store(0, Ordering::SeqCst);
+        }
+        let folder = self.env.at("cp/sinks/s");
+        let sink = DynamicSink::new(Start {
+            query: QueryId(5),
+            id: sink_id(),
+            options: options(&[]),
+            schema: schema(ArrowType::Utf8),
+            tables: Arc::clone(&self.names) as Arc<dyn SinkTables>,
+            io: self.storage.io.clone(),
+            folder: self.storage.paths.locate(&folder).unwrap(),
+            case_sensitive: false,
+            grammar: TypeGrammar::default(),
+            zone: Arc::new(FixedOffset(0)),
+            spill: Some(self.spill.manager.scope().unwrap()),
+        });
+        let sink = sink.unwrap();
+        let closed = Arc::clone(&self.closed) as Arc<dyn ClosedGroups>;
+        self.run(sink.open(generation, closed, generation > 1))
+            .unwrap();
+        Process {
+            lake: self,
+            generation,
+            sink,
+        }
+    }
+
+    fn local(&self, url: &str) -> PathBuf {
+        let root = self.env.at("");
+        self.env.dir.path().join(url.strip_prefix(&root).unwrap())
+    }
+
+    /// The data files that the newest snapshot of `catalog` reads.
+    fn live(&self, catalog: &Catalog) -> Vec<PathBuf> {
+        let io = self.env.reg.file_io();
+        let metadata = catalog.now();
+        let Some(snapshot) = metadata.current_snapshot() else {
+            return Vec::new();
+        };
+        self.run(async {
+            let list = read_manifest_files(&io, snapshot.manifest_list(), 2, MAX).await;
+            let mut files = Vec::new();
+            for manifest in list.unwrap() {
+                let input = io.new_input(&manifest.manifest_path).unwrap();
+                let bytes = input.read().await.unwrap();
+                let (entries, _) = Manifest::parse_avro(&bytes).unwrap().into_parts();
+                let live = entries.iter().filter(|entry| entry.is_alive());
+                files.extend(live.map(|entry| self.local(entry.file_path())));
+            }
+            files
+        })
+    }
+
+    /// Every table has the rows of `epochs`, each once.
+    fn check(&self, epochs: &[i64]) {
+        let tasks = 0..i64::from(TASKS);
+        let wanted = epochs
+            .iter()
+            .flat_map(|e| tasks.clone().map(move |t| e * 10 + t));
+        let wanted: Vec<i64> = wanted.collect();
+        for (at, catalog) in self.catalogs() {
+            assert_eq!(
+                catalog.unused(),
+                0,
+                "table {at} did not get to its kill point"
+            );
+            let files = self.live(catalog);
+            let mut ids: Vec<i64> = files.iter().flat_map(|file| ids(file)).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, wanted, "table {at}");
+        }
+    }
+
+    /// No data file is left that no table reads.
+    fn check_no_orphans(&self) {
+        let live = self.catalogs().flat_map(|(_, catalog)| self.live(catalog));
+        let live: BTreeSet<PathBuf> = live.collect();
+        let mut found = BTreeSet::new();
+        let mut folders = vec![self.env.dir.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "parquet") {
+                    found.insert(path);
+                }
+            }
+        }
+        assert_eq!(found, live);
+    }
+}
+
+fn ids(file: &Path) -> Vec<i64> {
+    let file = std::fs::File::open(file).unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    let batches = reader.build().unwrap().map(std::result::Result::unwrap);
+    let ids = batches.flat_map(|batch| {
+        let ids = batch.column_by_name("id").unwrap();
+        ids.as_primitive::<Int64Type>().values().to_vec()
+    });
+    ids.collect()
+}
+
+impl Process<'_> {
+    /// The tasks write the rows of `number` and stage them.
+    fn prepare(&self, number: u64) -> Vec<PreparedTxn> {
+        // A task's writer is polled on the compute runtime, not on the one for I/O.
+        let compute = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let staged = (0..TASKS).map(|task| {
+            let mut ctx = TASK.clone();
+            ctx.task.partition = task;
+            ctx.generation = self.generation;
+            ctx.writer = writer(self.generation);
+            let mut writer = self.sink.task_writer(&ctx).unwrap();
+            writer.start_epoch(epoch(number)).unwrap();
+            compute.block_on(async {
+                writer.write(&rows(number, task)).await.unwrap();
+                writer.prepare(EpochId(number)).await.unwrap()
+            })
+        });
+        staged.collect()
+    }
+
+    fn commit(&self, group: u64, recovered: bool, txns: &[PreparedTxn]) -> Result<()> {
+        let committed = self.sink.commit(key(group, recovered), txns.to_vec());
+        let outcome = self.lake.run(committed)?;
+        assert_eq!(outcome, StreamCommitOutcome::Committed);
+        Ok(())
+    }
+
+    /// Writes and commits epoch `number` as a group of its own.
+    fn epoch(&self, number: u64) {
+        let txns = self.prepare(number);
+        self.commit(number, false, &txns).unwrap();
+    }
+
+    /// The marker of `group` is written. The manifests from epoch 1 are kept.
+    fn close(&self, group: u64) {
+        self.lake.closed.0.store(group + 1, Ordering::SeqCst);
+        let key = key(group, false);
+        let closed = self.sink.coordinator().closed(&key, EpochId(1));
+        self.lake.run(closed).unwrap();
+    }
+
+    /// The process ends in the commit of group 1, when each table for which `asked` is true got a
+    /// request.
+    fn killed_in_commit(
+        self,
+        recovered: bool,
+        txns: &[PreparedTxn],
+        asked: impl Fn(usize) -> bool,
+    ) {
+        self.lake.run(async {
+            let commit = self.sink.commit(key(1, recovered), txns.to_vec());
+            let point = self.lake.requested(|at| usize::from(asked(at)));
+            let ended = select(commit, Box::pin(point)).await;
+            assert!(matches!(ended, Either::Right(_)), "the commit ended first");
+        });
+    }
+
+    fn recover(&self, keep: &[PreparedTxn]) {
+        let writers: BTreeSet<WriterId> = (1..=self.generation).map(writer).collect();
+        let cleanup = StagedCleanup {
+            generation: self.generation,
+            committed_through: None,
+            floor: None,
+            keep,
+            writers: &writers,
+        };
+        let id = sink_id();
+        let left = self.sink.recover(QueryId(5), &id, cleanup);
+        assert_eq!(self.lake.run(left).unwrap(), LeftStaged::default());
+    }
+}
+
+/// The next process finds `txns` in the manifest of epoch 1, and the query goes on.
+fn recovers(lake: &Lake, txns: &[PreparedTxn]) {
+    let next = lake.start(2);
+    next.commit(1, true, txns).unwrap();
+    lake.check(&[1]);
+    next.recover(txns);
+    next.close(1);
+    next.epoch(2);
+    lake.check(&[1, 2]);
+    lake.check_no_orphans();
+}
+
+#[test]
+fn killed_before_the_manifest_the_epoch_is_written_again_and_its_files_go() {
+    let lake = Lake::new();
+    drop(lake.start(1).prepare(1));
+    let next = lake.start(2);
+    next.epoch(1);
+    next.recover(&[]);
+    lake.check(&[1]);
+    lake.check_no_orphans();
+}
+
+#[test]
+fn killed_after_the_manifest_every_table_gets_the_group() {
+    let lake = Lake::new();
+    let txns = lake.start(1).prepare(1);
+    recovers(&lake, &txns);
+}
+
+#[test]
+fn killed_after_the_intents_every_table_gets_the_group() {
+    let lake = Lake::new();
+    let first = lake.start(1);
+    let txns = first.prepare(1);
+    lake.script(|_| [Answer::Killed { applied: false }]);
+    first.killed_in_commit(false, &txns, |_| true);
+    lake.check(&[]);
+    recovers(&lake, &txns);
+}
+
+#[test]
+fn killed_when_some_tables_have_the_group_the_others_get_it() {
+    let lake = Lake::new();
+    let first = lake.start(1);
+    let txns = first.prepare(1);
+    for (at, catalog) in lake.catalogs() {
+        match at % 4 {
+            // Committed and answered.
+            0 => {}
+            1 => catalog.script([Answer::Killed { applied: false }]),
+            2 => catalog.script([Answer::Killed { applied: true }]),
+            // The sink asks again, and is killed then.
+            _ => catalog.script([Answer::Conflict, Answer::Killed { applied: false }]),
+        }
+    }
+    first.killed_in_commit(false, &txns, |_| true);
+    recovers(&lake, &txns);
+}
+
+#[test]
+fn a_compaction_on_top_and_a_second_crash_write_no_row_twice() {
+    let lake = Lake::new();
+    let first = lake.start(1);
+    let txns = first.prepare(1);
+    lake.script(|at| {
+        [Answer::Killed {
+            applied: at % 2 == 0,
+        }]
+    });
+    first.killed_in_commit(false, &txns, |_| true);
+    let compact = |landed: &dyn Fn(usize) -> bool| {
+        let tables = lake.catalogs().filter(|(at, _)| landed(*at));
+        tables.for_each(|(_, catalog)| catalog.compact());
+    };
+    compact(&|at| at % 2 == 0);
+
+    let second = lake.start(2);
+    for (at, catalog) in lake.catalogs().filter(|(at, _)| at % 2 == 1) {
+        catalog.script([Answer::Killed {
+            applied: at % 4 == 1,
+        }]);
+    }
+    second.killed_in_commit(true, &txns, |at| at % 2 == 1);
+    compact(&|at| at % 4 != 3);
+
+    let third = lake.start(3);
+    third.commit(1, true, &txns).unwrap();
+    lake.check(&[1]);
+    third.epoch(2);
+    lake.check(&[1, 2]);
+}
+
+/// The query goes back behind two committed groups. `kept`: their transactions are still in a
+/// manifest and are committed again, as one group; otherwise both epochs are written again.
+fn falls_back(kept: bool) {
+    let lake = Lake::new();
+    let first = lake.start(1);
+    let mut txns = Vec::new();
+    for number in [1, 2] {
+        let staged = first.prepare(number);
+        first.commit(number, false, &staged).unwrap();
+        first.close(number);
+        txns.extend(staged);
+        for (_, catalog) in lake.catalogs().filter(|(at, _)| at % 2 == 0) {
+            catalog.compact();
+        }
+    }
+    drop(first);
+
+    let second = lake.start(2);
+    if kept {
+        second.commit(2, true, &txns).unwrap();
+    } else {
+        second.epoch(1);
+        second.epoch(2);
+    }
+    lake.check(&[1, 2]);
+    second.epoch(3);
+    lake.check(&[1, 2, 3]);
+}
+
+#[test]
+fn a_fall_back_behind_two_groups_drops_what_their_manifest_holds() {
+    falls_back(true);
+}
+
+#[test]
+fn a_fall_back_behind_two_groups_drops_their_epochs_when_they_run_again() {
+    falls_back(false);
+}
+
+#[test]
+fn a_deferred_group_goes_in_once_with_and_without_its_marker() {
+    for marker in [false, true] {
+        let lake = Lake::new();
+        let first = lake.start(1);
+        let txns = first.prepare(1);
+        let down = |down| {
+            for (_, catalog) in lake.catalogs().filter(|(at, _)| at % 2 == 1) {
+                catalog.down.store(down, Ordering::SeqCst);
+            }
+        };
+        down(true);
+        first.commit(1, false, &txns).unwrap();
+        let waiting = |process: &Process<'_>| {
+            let metrics = process.sink.coordinator().metrics();
+            metrics["deferredTables"].clone()
+        };
+        assert_eq!(waiting(&first), "10");
+        if marker {
+            first.close(1);
+        }
+        drop(first);
+        down(false);
+
+        let second = lake.start(2);
+        assert_eq!(waiting(&second), "10");
+        if !marker {
+            second.commit(1, true, &txns).unwrap();
+            lake.check(&[1]);
+        }
+        second.epoch(2);
+        assert_eq!(waiting(&second), "0");
+        lake.check(&[1, 2]);
+    }
+}
+
+/// Both coordinators send their request for group 1 to every table. `old_first`: the one of the
+/// older process arrives first.
+fn two_coordinators(old_first: bool) {
+    let lake = Lake::new();
+    let old = lake.start(1);
+    let txns = old.prepare(1);
+    let new = lake.start(2);
+    let gates = [(); 2].map(|()| Arc::new(Semaphore::new(0)));
+    lake.script(|_| [0, 1].map(|at| Answer::Held(Arc::clone(&gates[at]))));
+    let (older, newer) = lake.run(async {
+        let older = old.sink.commit(key(1, false), txns.clone());
+        let newer = async {
+            lake.requested(|_| 1).await;
+            new.sink.commit(key(1, true), txns.clone()).await
+        };
+        let order = async {
+            lake.requested(|_| 2).await;
+            let (first, second) = if old_first { (0, 1) } else { (1, 0) };
+            gates[first].add_permits(TABLES);
+            // Until each table has its snapshot.
+            while lake.catalogs().any(|(_, c)| c.history().is_empty()) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            gates[second].add_permits(TABLES);
+        };
+        let (older, newer, ()) = join3(older, newer, order).await;
+        (older, newer)
+    });
+    older.unwrap();
+    newer.unwrap();
+    lake.check(&[1]);
+    new.epoch(2);
+    lake.check(&[1, 2]);
+}
+
+#[test]
+fn an_old_coordinator_that_lands_first_has_written_the_group() {
+    two_coordinators(true);
+}
+
+#[test]
+fn an_old_coordinator_that_lands_last_writes_nothing() {
+    two_coordinators(false);
+}
+
+#[test]
+fn a_request_that_lands_after_its_timeout_counts_once() {
+    // After the second request.
+    let lake = Lake::new();
+    let process = lake.start(1);
+    lake.script(|_| [Answer::Late]);
+    process.epoch(1);
+    let landed: usize = lake.catalogs().map(|(_, c)| c.deliver()).sum();
+    assert_eq!(landed, 0);
+    lake.check(&[1]);
+
+    // Before it.
+    let lake = Lake::new();
+    let process = lake.start(1);
+    let txns = process.prepare(1);
+    let gate = Arc::new(Semaphore::new(0));
+    lake.script(|_| [Answer::Late, Answer::Held(Arc::clone(&gate))]);
+    let commit = process.sink.commit(key(1, false), txns);
+    let late = async {
+        lake.requested(|_| 2).await;
+        let landed: usize = lake.catalogs().map(|(_, c)| c.deliver()).sum();
+        gate.add_permits(TABLES);
+        landed
+    };
+    let (committed, landed) = lake.run(join(commit, late));
+    committed.unwrap();
+    assert_eq!(landed, TABLES);
+    lake.check(&[1]);
+}
+
+#[test]
+fn a_group_whose_marks_are_gone_is_refused_and_not_written_again() {
+    // With all of the sink's records, without the intents, and without their floor.
+    for removed in [None, Some("intents"), Some("intents/floor")] {
+        let lake = Lake::new();
+        let first = lake.start(1);
+        let txns = first.prepare(1);
+        first.commit(1, false, &txns).unwrap();
+        drop(first);
+        for (_, catalog) in lake.catalogs() {
+            catalog.compact();
+            catalog.expire();
+        }
+        if let Some(removed) = removed {
+            let folder = lake.env.dir.path().join("cp/sinks/s").join(removed);
+            std::fs::remove_dir_all(folder).unwrap();
+        }
+        let second = lake.start(2);
+        let error = second.commit(1, true, &txns).unwrap_err();
+        let class = ErrorClass::KrishivStreamCommitMarkLost;
+        assert_eq!(error.error_class(), class, "{removed:?}: {error}");
+        lake.check(&[1]);
+    }
+}

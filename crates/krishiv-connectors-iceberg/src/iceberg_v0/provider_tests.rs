@@ -51,7 +51,7 @@ pub(super) struct Env {
     pub(super) rt: tokio::runtime::Runtime,
     pub(super) dir: tempfile::TempDir,
     pub(super) _sched: Arc<krishiv_io::IoScheduler>,
-    pub(super) reg: StorageRegistration,
+    pub(super) reg: Arc<StorageRegistration>,
     pub(super) catalog: iceberg::memory::MemoryCatalog,
 }
 
@@ -111,7 +111,7 @@ pub(super) fn env_in(
         rt,
         dir,
         _sched: sched,
-        reg,
+        reg: Arc::new(reg),
         catalog,
     }
 }

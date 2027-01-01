@@ -3,11 +3,13 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
+use iceberg::spec::{Operation, Snapshot, Summary};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{KrishivCatalogDelegationUnavailable, KrishivCatalogFailure};
 use krishiv_io::ScalarValue;
+use tokio::sync::Semaphore;
 
 use super::super::super::append_tests::{MAX, create};
 use super::super::super::commit_tests::{TestClock, refs_only};
@@ -30,9 +32,20 @@ pub(crate) enum Answer {
     Classed {
         applied: bool,
     },
+    /// Never answered: the process that sent it is gone by then.
+    Killed {
+        applied: bool,
+    },
+    /// Takes effect when the gate opens, and is then answered.
+    Held(Arc<Semaphore>),
+    /// Timed out; [`Catalog::deliver`] brings it to the catalog.
+    Late,
 }
 
+type Request = (Vec<TableRequirement>, Vec<TableUpdate>);
+
 pub(crate) struct Catalog {
+    name: String,
     metadata: Mutex<TableMetadata>,
     /// The answers to the next requests; a request without one is applied.
     answers: Mutex<VecDeque<Answer>>,
@@ -41,9 +54,80 @@ pub(crate) struct Catalog {
     /// Loads fail after the next request.
     cut: AtomicBool,
     pub(crate) down: AtomicBool,
+    /// The commit requests so far. One that is applied at once is counted after that.
+    pub(crate) requests: AtomicUsize,
+    late: Mutex<Vec<Request>>,
 }
 
 impl Catalog {
+    pub(crate) fn new(name: &str, metadata: TableMetadata) -> Self {
+        Self {
+            name: name.to_owned(),
+            metadata: Mutex::new(metadata),
+            answers: Mutex::default(),
+            loads: Mutex::default(),
+            cut: AtomicBool::default(),
+            down: AtomicBool::default(),
+            requests: AtomicUsize::default(),
+            late: Mutex::default(),
+        }
+    }
+
+    /// The scripted answers that no request got yet.
+    pub(crate) fn unused(&self) -> usize {
+        self.answers.lock().unwrap().len()
+    }
+
+    /// Brings the late requests to the catalog, and says how many it applied.
+    pub(crate) fn deliver(&self) -> usize {
+        let late = std::mem::take(&mut *self.late.lock().unwrap());
+        late.into_iter().filter(|r| self.land(r.clone())).count()
+    }
+
+    /// Applies the request if its requirements hold.
+    fn land(&self, (requirements, updates): Request) -> bool {
+        let mut metadata = self.metadata.lock().unwrap();
+        match apply(&metadata, &requirements, updates) {
+            Ok(after) => {
+                *metadata = after;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Another engine compacts the table: a snapshot without a mark, over the same rows.
+    pub(crate) fn compact(&self) {
+        let mut metadata = self.metadata.lock().unwrap();
+        let head = metadata.current_snapshot().unwrap();
+        let snapshot = Snapshot::builder()
+            .with_snapshot_id(metadata.last_sequence_number() + 1)
+            .with_parent_snapshot_id(Some(head.snapshot_id()))
+            .with_sequence_number(metadata.last_sequence_number() + 1)
+            .with_timestamp_ms(metadata.last_updated_ms())
+            .with_manifest_list(head.manifest_list())
+            .with_summary(Summary {
+                operation: Operation::Replace,
+                additional_properties: HashMap::new(),
+            })
+            .with_schema_id(metadata.current_schema_id())
+            .build();
+        let builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
+        let builder = builder.set_branch_snapshot(snapshot, "main").unwrap();
+        *metadata = builder.build().unwrap().metadata;
+    }
+
+    /// Removes every snapshot but the newest.
+    pub(crate) fn expire(&self) {
+        let mut metadata = self.metadata.lock().unwrap();
+        let head = metadata.current_snapshot_id();
+        let old = metadata.snapshots().map(|s| s.snapshot_id());
+        let old: Vec<i64> = old.filter(|id| Some(*id) != head).collect();
+        let builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
+        let after = builder.remove_snapshots(&old).build().unwrap();
+        *metadata = after.metadata;
+    }
+
     pub(crate) fn now(&self) -> TableMetadata {
         self.metadata.lock().unwrap().clone()
     }
@@ -94,7 +178,7 @@ fn apply(
 #[async_trait]
 impl CommitTable for Catalog {
     fn name(&self) -> String {
-        "db.t".into()
+        self.name.clone()
     }
 
     async fn commit(
@@ -103,6 +187,36 @@ impl CommitTable for Catalog {
         updates: Vec<TableUpdate>,
     ) -> CommitOutcome {
         let answer = self.answers.lock().unwrap().pop_front();
+        let request = (requirements, updates);
+        let count = || self.requests.fetch_add(1, Ordering::SeqCst);
+        match answer {
+            Some(Answer::Killed { applied }) => {
+                if applied {
+                    assert!(self.land(request));
+                }
+                count();
+                return std::future::pending().await;
+            }
+            Some(Answer::Late) => {
+                self.late.lock().unwrap().push(request);
+                count();
+                return CommitOutcome::Unknown("timed out".into());
+            }
+            Some(Answer::Held(gate)) => {
+                count();
+                gate.acquire().await.unwrap().forget();
+                return if self.land(request) {
+                    CommitOutcome::Committed(Box::new(self.now()))
+                } else {
+                    CommitOutcome::Conflict {
+                        stale: true,
+                        class: None,
+                    }
+                };
+            }
+            _ => {}
+        }
+        let (requirements, updates) = request;
         self.down
             .store(self.cut.load(Ordering::SeqCst), Ordering::SeqCst);
         let refused = || CommitOutcome::Refused {
@@ -119,11 +233,15 @@ impl CommitTable for Catalog {
             Some(Answer::Dropped) => return CommitOutcome::Unknown("timed out".into()),
             Some(Answer::Refused(e)) => return CommitOutcome::Failed(e),
             Some(Answer::Classed { applied: false }) => return refused(),
-            Some(Answer::Applied | Answer::Classed { applied: true }) | None => {}
+            // Those of the first match are answered above.
+            _ => {}
         }
         let mut metadata = self.metadata.lock().unwrap();
         match apply(&metadata, &requirements, updates) {
-            Ok(after) => *metadata = after,
+            Ok(after) => {
+                *metadata = after;
+                count();
+            }
             Err(_) => {
                 return CommitOutcome::Conflict {
                     stale: true,
@@ -215,13 +333,7 @@ impl World {
                 max_jitter: AtomicBool::new(false),
             },
             uuid: metadata.uuid().to_string(),
-            catalog: Arc::new(Catalog {
-                metadata: Mutex::new(metadata),
-                answers: Mutex::default(),
-                loads: Mutex::default(),
-                cut: AtomicBool::default(),
-                down: AtomicBool::default(),
-            }),
+            catalog: Arc::new(Catalog::new("db.t", metadata)),
             closed: ClosedBelow(AtomicU64::new(0)),
             intents: IntentWriter::new(Memory::default(), 1),
             env,

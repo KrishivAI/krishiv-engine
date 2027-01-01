@@ -22,7 +22,7 @@ use super::super::task::Epoch;
 use super::*;
 
 /// Static, as its runtimes must not be dropped in a test's own.
-static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTaskContext {
+pub(super) static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTaskContext {
     query: QueryId(5),
     task: TaskId {
         fragment: 0,
@@ -36,13 +36,13 @@ static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTaskContext {
     exec: standalone_task_context().unwrap(),
 });
 
-struct Spill {
+pub(super) struct Spill {
     _dir: tempfile::TempDir,
-    manager: SpillManager,
+    pub(super) manager: SpillManager,
 }
 
 impl Spill {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         {
@@ -61,7 +61,7 @@ impl Spill {
     }
 }
 
-fn schema(name: ArrowType) -> Arc<Schema> {
+pub(super) fn schema(name: ArrowType) -> Arc<Schema> {
     Arc::new(Schema::new(vec![
         Field::new("Target", name, true),
         Field::new("id", ArrowType::Int64, true),
@@ -70,7 +70,7 @@ fn schema(name: ArrowType) -> Arc<Schema> {
     ]))
 }
 
-fn options(more: &[(&str, &str)]) -> DynamicOptions {
+pub(super) fn options(more: &[(&str, &str)]) -> DynamicOptions {
     let needed = [
         ("dynamicTableColumn", "target"),
         ("dynamicNamespace", "lake.db"),
@@ -111,7 +111,7 @@ fn rows(ids: std::ops::Range<i64>) -> Batch {
     Batch::new(RecordBatch::try_new(schema(ArrowType::Utf8), columns).unwrap())
 }
 
-fn epoch(number: u64) -> Epoch {
+pub(super) fn epoch(number: u64) -> Epoch {
     Epoch {
         number,
         at_micros: 0,
