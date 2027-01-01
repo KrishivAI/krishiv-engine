@@ -10,6 +10,8 @@ mod cost;
 pub(crate) mod create;
 #[cfg(feature = "delta")]
 mod data_time;
+#[cfg(feature = "delta")]
+pub(crate) mod home;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod maintain;
 #[cfg(feature = "delta")]
@@ -38,6 +40,8 @@ use std::collections::HashMap;
 #[cfg(feature = "delta")]
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+pub(crate) use refresher::{NO_SOURCE_CHANGE, Ran, RefreshMode};
 #[cfg(feature = "delta")]
 use store::{MemoryMvStore, MvName, MvStore};
 

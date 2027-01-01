@@ -210,7 +210,7 @@ fn rows_removed_without_a_change_data_feed_are_recomputed() {
     w.ok("INSERT INTO p VALUES (1, 12)");
     assert_eq!(w.refresh(query), [""; 0]);
     w.ok("UPDATE p SET v = v + 1 WHERE k = 1");
-    assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
+    assert_eq!(w.refresh(query), ["source_changes_unavailable"]);
     w.ok("INSERT INTO p VALUES (1, 13)");
     assert_eq!(w.refresh(query), [""; 0]);
 }

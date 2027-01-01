@@ -495,34 +495,6 @@ impl QueryCatalog {
         Ok(tables)
     }
 
-    /// Every Delta table `plan` reads at its latest version: its root, and when that version was
-    /// committed, `None` when that cannot be read.
-    ///
-    /// # Errors
-    /// As opening the tables.
-    #[cfg(feature = "delta")]
-    pub(crate) async fn delta_sources(
-        &self,
-        plan: &LogicalPlan,
-    ) -> Result<Vec<(String, Option<i64>)>, KrishivError> {
-        let mut scans = Vec::new();
-        collect_scans(plan, &mut scans);
-        let mut sources = Vec::new();
-        for scan in scans {
-            if is_pinned(scan) {
-                continue;
-            }
-            let Some((key, source, ..)) = self.file_scan(scan) else {
-                continue;
-            };
-            if crate::delta::is_delta(&source) {
-                let name = self.delta_name(&key);
-                sources.push(self.delta.root_commit_time(&source, name).await?);
-            }
-        }
-        Ok(sources)
-    }
-
     /// The scans of files in `plan`: what each reads, and the columns the
     /// analyzer bound (the view's, for a view), which the files map to by
     /// name.

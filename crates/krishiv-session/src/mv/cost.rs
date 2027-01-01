@@ -22,10 +22,11 @@ use krishiv_plan::{Scan, TableVersion};
 
 use crate::dataframe::Analysis;
 use crate::mv::choose::mode_of;
+use crate::mv::home::Told;
 use crate::mv::maintain::{Maintained, lost_source, root_at};
 use crate::mv::plan_reasons::DeltaPlan;
 use crate::mv::refresher::RefreshMode;
-use crate::mv::store::{MvEntry, MvState, PlanError, RefreshCost};
+use crate::mv::store::{MvEntry, MvState, RefreshCost};
 use crate::mv::upkeep::is_of_the_plan;
 use crate::session::Session;
 
@@ -44,21 +45,21 @@ pub(super) struct Asked<'a> {
     pub(super) versions: &'a BTreeMap<String, String>,
     pub(super) entry: &'a MvEntry,
     pub(super) mode: RefreshMode,
+    /// The versions to read sources at that the same pipeline run refreshed, by table id.
+    pub(super) pins: &'a BTreeMap<String, i64>,
 }
 
 impl Session {
-    /// The plan of this refresh, or `None` when this build cannot run it or cannot build it: `plan_error` then says
-    /// why it cannot be built. `reasons` gets the reason to recompute the view when only the planning or the sources
-    /// tell it, and `cost` what the cost rule found when it was asked.
+    /// The plan of this refresh, or `None` when this build cannot run it or cannot build it: `told` then says
+    /// why it cannot be built. The reasons get the one to recompute the view when only the planning or the sources tell
+    /// it, and `cost` what the cost rule found when it was asked.
     ///
     /// # Errors
     /// A source that cannot be opened, an optimizer rule's error, and those of `planning_failed`.
     pub(super) async fn prepared(
         &self,
         asked: &Asked<'_>,
-        reasons: &mut RefreshReasons,
-        plan_error: &mut Option<PlanError>,
-        cost: &mut Option<RefreshCost>,
+        told: &mut Told,
     ) -> Result<Option<Prepared>, KrishivError> {
         let analysis = asked.analysis;
         let state = &asked.entry.state;
@@ -71,36 +72,36 @@ impl Session {
             Some(pending) => pending.source_rows.clone(),
             None => source_rows(&tables, asked),
         };
-        let mut rows = match (&state.root, reasons.is_empty()) {
+        let mut rows = match (&state.root, told.reasons.is_empty()) {
             (Some(root), true) => root.source_rows.clone(),
             _ => new_state(),
         };
-        let Some(mut maintained) = self.ordered(asked, &tables, &rows, reasons, plan_error)? else {
+        let Some(mut maintained) = self.ordered(asked, &tables, &rows, told)? else {
             return Ok(None);
         };
-        if !reasons.is_empty() {
+        if !told.reasons.is_empty() {
             return Ok(Some(Prepared {
                 maintained,
                 source_rows: rows,
             }));
         }
-        let found = if let Some(lost) = lost_source(state, &maintained) {
+        let found = if let Some(lost) = lost_source(state, &maintained).await? {
             Some(lost)
         } else if asked.mode == RefreshMode::Auto
             && mode_of(&asked.entry.definition) == IncrementalMode::Auto
         {
             let (full, numbers) = self.worth(asked, &tables, &maintained).await;
-            *cost = Some(numbers);
+            told.cost = Some(numbers);
             full.then_some(RefreshReason::CostModelFull)
         } else {
             None
         };
         if let Some(reason) = found {
-            *reasons = RefreshReasons::new([reason]);
+            told.reasons = RefreshReasons::new([reason]);
             let now = new_state();
             if now != rows {
                 rows = now;
-                match self.ordered(asked, &tables, &rows, reasons, plan_error)? {
+                match self.ordered(asked, &tables, &rows, told)? {
                     Some(again) => maintained = again,
                     None => return Ok(None),
                 }
@@ -120,9 +121,12 @@ impl Session {
         asked: &Asked<'_>,
         tables: &Arc<dyn TableProviderResolver>,
         rows: &BTreeMap<String, u64>,
-        reasons: &mut RefreshReasons,
-        plan_error: &mut Option<PlanError>,
+        told: &mut Told,
     ) -> Result<Option<Maintained>, KrishivError> {
+        let pinned = |mut maintained: Maintained| {
+            maintained.pin(asked.pins);
+            maintained
+        };
         let delta = asked.delta.ordered(&RecordedRows {
             tables,
             versions: asked.versions,
@@ -133,7 +137,7 @@ impl Session {
             match self.delta_plan(analysis, &delta) {
                 Ok(plan) => {
                     if let Some(maintained) = Self::maintained(analysis, &delta, plan, versions)? {
-                        return Ok(Some(maintained));
+                        return Ok(Some(pinned(maintained)));
                     }
                 }
                 Err(e) if is_of_the_plan(&e) => tracing::debug!(target: "krishiv::mv", error = %e,
@@ -142,12 +146,10 @@ impl Session {
             }
         }
         let written = asked.delta.written();
-        let Some(plan) =
-            self.delta_plan_or_reason(analysis, written, asked.entry, reasons, plan_error)?
-        else {
+        let Some(plan) = self.delta_plan_or_reason(analysis, written, asked.entry, told)? else {
             return Ok(None);
         };
-        Self::maintained(analysis, written, plan, versions)
+        Ok(Self::maintained(analysis, written, plan, versions)?.map(pinned))
     }
 
     /// Whether a recompute is cheaper than applying the changes since the saved state, and the numbers that say
