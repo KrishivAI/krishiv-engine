@@ -7,8 +7,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use arrow_array::RecordBatch;
 use arrow_array::cast::AsArray;
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
@@ -20,13 +20,13 @@ use krishiv_session::auth::{
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::functions::expr;
-use krishiv_session::{EngineRuntime, Session};
+use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session};
 use serde_json::{Value, json};
 
 use super::IcebergRestFactory;
 use super::read_tests::{pairs, rows, session, session_with};
 use super::tests::path;
-use super::write_tests::{catalog, fork};
+use super::write_tests::{Fault, catalog, fork};
 use crate::iceberg_rest::ACT_AS_USER;
 use crate::iceberg_rest::test_server::{Reply, Server, serve};
 
@@ -702,4 +702,78 @@ fn a_rewrite_does_not_go_on_over_a_table_restricted_since() {
     silent(sql, &text);
     assert_eq!(posts(&server), 1);
     assert!(lake.lock().unwrap().version() == after);
+}
+
+/// A commit whose outcome is unknown is looked for in the table before it is sent again. When that look finds
+/// restrictions the write was not planned with, it is not sent again: the write ends as unknown.
+#[test]
+fn an_uncertain_commit_is_not_sent_again_to_a_table_restricted_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, lake) = catalog(&table, &[Fault::Unavailable]);
+    lake.lock().unwrap().metadata["properties"]["commit.status-check.num-retries"] = json!("0");
+    let s = writer(&server);
+    assert_eq!(rows(&s, READ).len(), 3);
+    lake.lock().unwrap().restrictions = Some(json!({"required-row-filter": up_to(2)}));
+    let before = lake.lock().unwrap().version();
+    let sql = "CALL lake.system.rewrite_data_files(table => 'db.t', options => map('rewrite-all', 'true'))";
+    let e = run(&s, sql).map(|_| ()).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivIcebergCommitStateUnknown,
+        "{e}"
+    );
+    let text = e.to_string();
+    assert!(text.contains("read restrictions"), "{text}");
+    silent(sql, &text);
+    assert_eq!(posts(&server), 1);
+    assert!(lake.lock().unwrap().version() == before);
+}
+
+/// Push ingest into a restricted table only adds rows: its offsets and its second commit work, and the writer sees of
+/// the pushed rows what the restrictions allow.
+#[test]
+fn a_restricted_table_takes_push_ingest() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, lake) = catalog(&table, &[]);
+    lake.lock().unwrap().restrictions = Some(json!({
+        "required-row-filter": up_to(2),
+        "required-column-projections": masked("mask-alphanum"),
+    }));
+    let s = writer(&server);
+    let batch = |id: i64, name: &str| {
+        let ids: ArrayRef = Arc::new(Int64Array::from(vec![id]));
+        let names: ArrayRef = Arc::new(StringArray::from(vec![name]));
+        RecordBatch::try_from_iter([("id", ids), ("name", names)]).unwrap()
+    };
+    let target = || PushTarget {
+        catalog: Some("lake".to_owned()),
+        schema: Some("db".to_owned()),
+        table: "t".to_owned(),
+        stream: "a".to_owned(),
+    };
+    block_on(async {
+        let schema = batch(0, "").schema();
+        let mut push = s
+            .open_push(target(), Arc::clone(&schema), PushStart::New)
+            .await
+            .unwrap();
+        for (offset, id, name) in [(1, 0, "new"), (2, 9, "new")] {
+            let group = futures::stream::iter([Ok((batch(id, name), offset))]);
+            assert_eq!(push.append(group).await.unwrap(), 1);
+        }
+        drop(push);
+        let again = s
+            .open_push(target(), schema, PushStart::Resume)
+            .await
+            .unwrap();
+        assert_eq!(again.committed(), Some(2));
+    });
+    assert_eq!(posts(&server), 2);
+    run(&s, "REFRESH TABLE lake.db.t").unwrap();
+    assert_eq!(rows(&s, READ), pairs(&[(0, "xxx"), (1, "x"), (2, "x")]));
+    // Both rows are in the table, for a reader without restrictions.
+    lake.lock().unwrap().restrictions = None;
+    assert_eq!(rows(&writer(&server), READ).len(), 5);
 }

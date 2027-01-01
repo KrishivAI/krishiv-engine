@@ -3,7 +3,9 @@
 //! the prefix cache. `analyzer/restriction/tests.rs` has the shape of the filter and masks, and their refusals.
 
 use super::*;
-use crate::analyzer::{ColumnMask, PredicateOp, ReadRestriction, RowPredicate};
+use crate::PolicyRef;
+use crate::analyzer::{ColumnMask, PredicateOp, ReadRestriction, RowPredicate, TableIdent};
+use crate::tests::dsl::exists;
 
 /// The rows with `a > n`, and `b` as NULL.
 fn above(n: i32) -> ReadRestriction {
@@ -101,4 +103,77 @@ fn a_warm_prefix_does_not_outlive_a_change_of_the_restriction() {
     assert!(!seen[0].structurally_eq(&seen[1]));
     assert!(!seen[1].structurally_eq(&seen[2]));
     assert!(seen[0].structurally_eq(&seen[3]));
+}
+
+/// Decides columns: every read is allowed but the column `a`. `.0` puts a row policy on `t`.
+struct NotA(bool);
+
+impl AccessPolicy for NotA {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let decision = match securable {
+            Securable::Column { column, .. } if column == "a" => AccessDecision::Deny {
+                reason: "not a".to_owned(),
+            },
+            Securable::Table(t) if self.0 && t.name == "t" => {
+                AccessDecision::AllowWith(RowColumnPolicy {
+                    row_filter: Some(Arc::new(gt(c("a"), int(1)))),
+                    ..RowColumnPolicy::default()
+                })
+            }
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+
+    fn column_level(&self) -> bool {
+        true
+    }
+}
+
+/// The filter a policy or a catalog puts under its barrier is not the query's read. The
+/// expressions under a barrier the plan came with are, whatever guards the table itself.
+#[test]
+fn only_the_analyzers_own_barrier_hides_a_column_read() {
+    let t = || LogicalPlan::table(["t"]);
+    let barrier = |p: LogicalPlan| {
+        p.security_barrier(PolicyRef::new(
+            Securable::Table(TableIdent {
+                catalog: "spark_catalog".to_owned(),
+                namespace: vec!["default".to_owned()],
+                name: "t".to_owned(),
+            }),
+            krishiv_common::PrincipalKey::of(&ctx().principal),
+            1,
+        ))
+    };
+    let with_a = || gt(c("a"), int(1));
+    let refused = "KRISHIV_INSUFFICIENT_PERMISSIONS";
+    for (restricted, policy) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut ctx = ctx();
+        if restricted {
+            ctx = restrict(ctx, above(1));
+        }
+        ctx.policy = Arc::new(NotA(policy));
+        let class = |p: LogicalPlan| class(&run(p.project(vec![c("c")]), &ctx));
+        let of = format!("restricted {restricted}, policy {policy}");
+        assert_eq!(class(t()), "OK", "{of}");
+        assert_eq!(class(barrier(t())), "OK", "{of}");
+        assert_eq!(class(t().filter(with_a())), refused, "{of}");
+        assert_eq!(class(barrier(t().filter(with_a()))), refused, "{of}");
+        let twice = barrier(barrier(t().filter(with_a())));
+        assert_eq!(class(twice), refused, "{of}");
+        let computed = t().project(vec![c("c"), with_a()]);
+        assert_eq!(class(barrier(computed)), refused, "{of}");
+        let subquery = t().filter(exists(t().filter(with_a())));
+        assert_eq!(class(barrier(subquery)), refused, "{of}");
+    }
 }

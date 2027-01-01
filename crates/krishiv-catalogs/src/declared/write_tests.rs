@@ -40,6 +40,8 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Not applied: a 503, which does not say so.
+    Unavailable,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
 }
@@ -115,6 +117,9 @@ impl Lake {
             }});
             return Reply::Json(403, error.to_string());
         }
+        if matches!(fault, Fault::Unavailable) {
+            return Reply::Json(503, "{}".into());
+        }
         self.version += 1;
         let next = format!(
             "{}/metadata/v{}-rest.metadata.json",
@@ -126,8 +131,10 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
-                    // `RefusedWithClass` returned above.
-                    Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
+                    // The other two returned above.
+                    Fault::LostAfterApply | Fault::Unavailable | Fault::RefusedWithClass => {
+                        Reply::Raw(Vec::new())
+                    }
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),

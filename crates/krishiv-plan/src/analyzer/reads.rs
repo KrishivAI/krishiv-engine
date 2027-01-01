@@ -13,7 +13,9 @@
 //!
 //! What a row policy or a catalog put under a [`PlanNode::SecurityBarrier`] is not the query's
 //! own read ([`Walk::guarded`]): a filter's column is not read by it, and a masked column is read
-//! when the query reads the mask's output, whatever the mask itself looks at.
+//! when the query reads the mask's output, whatever the mask itself looks at. That holds only for a barrier Resolve
+//! placed, over a read of a table that is guarded ([`guarded_names`]): a plan's author can build a barrier too, and
+//! the expressions below that one are read as any other.
 //!
 //! Each scan is its own appearance: one that reads no column (as `count(*)` does) reads whole
 //! rows and asks the table, whatever other appearances of the same table read. A subtree shared
@@ -58,7 +60,10 @@ pub(super) fn column_reads(
     for (name, securable) in &b.scans {
         by_name.entry(name.clone()).or_default().push(*securable);
     }
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        guarded: guarded_names(b),
+        ..Walk::default()
+    };
     walk.refs.extend(hinted.0.iter().copied());
     walk.unproven |= hinted.1;
     walk.plan(root);
@@ -136,6 +141,27 @@ pub(super) fn hint_reads(plan: &LogicalPlan) -> (HashSet<u64>, bool) {
     (ids, unproven)
 }
 
+/// The tables Resolve puts a barrier of its own over, at every read: the policy answered a filter or masks for them,
+/// or their catalog restricts them. Bind refuses a scan of one that was resolved before, so the filters and
+/// projections between such a barrier and the scan are all Resolve's, and a barrier the plan came with never stands
+/// directly over the scan. A name that is also read unguarded is not one of them (that over-denies, never under).
+fn guarded_names(b: &Bindings) -> HashSet<Vec<String>> {
+    let mut names: HashMap<Vec<String>, bool> = HashMap::new();
+    for bound in b.tables.values() {
+        if let BoundTable::Found { meta, securable } = bound {
+            let guarded = meta.restriction.is_some() || b.policies.contains_key(securable);
+            *names.entry(meta.ident.parts()).or_insert(true) &= guarded;
+        }
+    }
+    for name in b.scans.keys() {
+        names.insert(name.clone(), false);
+    }
+    names
+        .into_iter()
+        .filter_map(|(name, guarded)| guarded.then_some(name))
+        .collect()
+}
+
 /// One scan of a table: its name parts and its columns (attribute id as seen from the root,
 /// name).
 struct Scan {
@@ -150,6 +176,8 @@ struct Walk {
     /// `(a, b)`: if `a` is read, so is `b` (positional consumption).
     edges: Vec<(u64, u64)>,
     scans: Vec<Scan>,
+    /// The tables whose reads Resolve guards ([`guarded_names`]).
+    guarded: HashSet<Vec<String>>,
     /// A node the walk does not prove: every read is whole rows.
     unproven: bool,
     /// Expressions visited, per offset (expressions are DAGs too).
@@ -186,8 +214,10 @@ impl Walk {
             if !seen.insert((std::ptr::from_ref(p), off)) {
                 continue;
             }
-            if let PlanNode::SecurityBarrier { input, .. } = &p.node {
-                stack.push((self.guarded(input, off), off));
+            if let PlanNode::SecurityBarrier { input, .. } = &p.node
+                && let Some(scan) = self.guarded(input, off)
+            {
+                stack.push((scan, off));
                 continue;
             }
             let mut subplans: Vec<&LogicalPlan> = Vec::new();
@@ -349,29 +379,39 @@ impl Walk {
         }
     }
 
-    /// The table read under a barrier, below the filters and projections that were put over it.
-    /// Their expressions are the policy's, not the query's: counted as reads, a filter on `id`
-    /// would turn `count(*)` into a read of `id` alone, and a mask that looks at no column would
-    /// hide that its column was asked for. Each projection keeps its input's columns by position,
-    /// so a column read above is the same column read below; one that does not proves nothing.
-    fn guarded<'a>(&mut self, mut p: &'a LogicalPlan, off: u64) -> &'a LogicalPlan {
+    /// The table read under a barrier Resolve placed, below the filters and projections it put over it; `None` for
+    /// any other barrier, whose input is walked as the query's own. Resolve's expressions are the policy's, not the
+    /// query's: counted as reads, a filter on `id` would turn `count(*)` into a read of `id` alone, and a mask that
+    /// looks at no column would hide that its column was asked for. Each projection keeps its input's columns by
+    /// position, so a column read above is the same column read below; one that does not proves nothing.
+    fn guarded<'a>(&mut self, input: &'a LogicalPlan, off: u64) -> Option<&'a LogicalPlan> {
+        let mut projections = Vec::new();
+        let mut p = input;
         loop {
             match &p.node {
                 PlanNode::Filter { input, .. } => p = input,
                 PlanNode::Project { input, .. } => {
-                    match (p.resolved_output(), input.resolved_output()) {
-                        (Some(above), Some(below)) if above.len() == below.len() => {
-                            for (a, b) in above.iter().zip(&below) {
-                                self.edge(a.id.0, b.id.0, off, off);
-                            }
-                        }
-                        _ => self.unproven = true,
-                    }
+                    projections.push((p, input));
                     p = input;
                 }
-                _ => return p,
+                PlanNode::Scan(crate::Scan {
+                    source: ReadSource::Table { name, .. },
+                    ..
+                }) if self.guarded.contains(name) => break,
+                _ => return None,
             }
         }
+        for (above, below) in projections {
+            match (above.resolved_output(), below.resolved_output()) {
+                (Some(above), Some(below)) if above.len() == below.len() => {
+                    for (a, b) in above.iter().zip(&below) {
+                        self.edge(a.id.0, b.id.0, off, off);
+                    }
+                }
+                _ => self.unproven = true,
+            }
+        }
+        Some(p)
     }
 
     fn edge(&mut self, from: u64, to: u64, from_off: u64, to_off: u64) {

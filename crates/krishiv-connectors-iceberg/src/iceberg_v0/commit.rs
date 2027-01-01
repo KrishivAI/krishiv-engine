@@ -13,7 +13,10 @@
 //!   neither found means "not applied", final, and the write is rebased; the
 //!   branch still at the base means the same attempt (same snapshot id, base
 //!   and manifest list) is resent. At most one request of a write can apply:
-//!   all carry one snapshot id, and each asserts its base.
+//!   all carry one snapshot id, and each asserts its base. A load that answers
+//!   and is refused (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`, such as read
+//!   restrictions set since the write was planned) is no failed probe: nothing
+//!   more is sent, and the write ends `KRISHIV_ICEBERG_COMMIT_STATE_UNKNOWN`.
 //! - **Own-key search first** (§7.3 step 1). Every conflict refreshes the
 //!   table and looks for this write's snapshot before rebasing, which closes
 //!   "lost response, then 409" and "duplicated request, then 409". A 409 is
@@ -108,7 +111,7 @@ use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Snapshot, TableMetadata};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
-    KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
+    ErrorClass, KrishivError, KrishivIcebergCommitConflict, KrishivIcebergCommitFailed,
     KrishivIcebergCommitRefused, KrishivIcebergCommitStateUnknown,
     KrishivIcebergOverwritePartialFile, KrishivUnsupportedFeature,
 };
@@ -751,6 +754,7 @@ impl Loop<'_> {
         loop {
             match self.table.load(true).await {
                 Ok(m) => return Ok(m),
+                Err(e) if refuses(&e) => return Err(End::Error(e)),
                 Err(e) => {
                     failures += 1;
                     if failures > self.budget.status_checks {
@@ -768,9 +772,13 @@ impl Loop<'_> {
             if n > 0 {
                 self.wait(self.budget.status, n).await?;
             }
-            let Ok(m) = self.table.load(true).await else {
-                // A failed probe is "still unknown" (§7.2.1 step 1).
-                continue;
+            let m = match self.table.load(true).await {
+                Ok(m) => m,
+                // Nothing is sent again to a table this write may no longer change. The request
+                // stays unresolved, so the files stay and the write ends as unknown.
+                Err(e) if refuses(&e) => return Err(End::Error(e)),
+                // Any other failed probe is "still unknown" (§7.2.1 step 1).
+                Err(_) => continue,
             };
             if self.found(&m)?.is_some() {
                 return Ok(Probe::Found(m));
@@ -1216,6 +1224,13 @@ const KEPT: &str = "the written files were kept, since an earlier request of thi
      base: look for the write id in the table's snapshots before running the write \
      again, or its rows may appear twice (remove_orphan_files removes the files if \
      it never lands)";
+
+/// Whether a load failed because of what the catalog said of the table (such as read restrictions
+/// it set after the write was planned), not because no answer arrived: no later load changes that
+/// for this write, and it must not be sent again.
+fn refuses(e: &KrishivError) -> bool {
+    e.error_class() == ErrorClass::KrishivCatalogTableUnsupported
+}
 
 /// Removes `attempt`'s `set-statistics`; whether it had one.
 fn drop_statistics(attempt: &mut Attempt) -> bool {

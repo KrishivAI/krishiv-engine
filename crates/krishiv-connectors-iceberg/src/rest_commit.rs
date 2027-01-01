@@ -86,6 +86,7 @@ pub trait RestCommitTransport: Send + Sync {
     /// `all_snapshots` (`snapshots=all`), else `snapshots=refs`. Never served from a cache.
     ///
     /// # Errors
-    /// The load failed.
+    /// The load failed. `KRISHIV_CATALOG_TABLE_UNSUPPORTED` says the catalog answered and the write
+    /// must not go on: the commit loop sends nothing after it. Any other error may be retried.
     async fn load(&self, all_snapshots: bool) -> Result<Vec<u8>, KrishivError>;
 }

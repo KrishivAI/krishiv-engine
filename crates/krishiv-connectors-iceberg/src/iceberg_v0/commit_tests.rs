@@ -25,7 +25,9 @@ use iceberg::spec::{
     FormatVersion, SnapshotReference, SnapshotRetention, TableMetadata, TableMetadataBuilder,
 };
 use iceberg::{TableRequirement, TableUpdate};
-use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_common::error::{
+    ErrorClass, InternalError, KrishivCatalogTableUnsupported, KrishivError,
+};
 
 use super::append::{NewManifests, WRITE_ID_PROP, WriteIds, prepare_attempt, write_new_manifests};
 use super::append_tests::{MAX, create, file, iceberg_rust_files, ids, rows};
@@ -120,6 +122,8 @@ pub(super) struct State {
     loads: Vec<bool>,
     /// Loads still to fail (a 503 on `loadTable`).
     failing_loads: usize,
+    /// Every load answers a table this write may no longer change.
+    refusing: bool,
     foreign: Vec<(When, Action)>,
 }
 
@@ -299,6 +303,7 @@ impl TestCatalog {
                 requests: 0,
                 loads: Vec::new(),
                 failing_loads: 0,
+                refusing: false,
                 foreign: Vec::new(),
             }),
         }
@@ -413,7 +418,14 @@ impl CommitTable for TestCatalog {
         };
         self.foreign(When::BeforeLoad(n)).await;
         let mut s = self.state.lock().unwrap();
-        let answer = if s.failing_loads > 0 {
+        let answer = if s.refusing {
+            Err(KrishivCatalogTableUnsupported {
+                catalog: "`lake`".to_owned(),
+                relation_name: "`t`".to_owned(),
+                feature: "a write planned before".to_owned(),
+            }
+            .into())
+        } else if s.failing_loads > 0 {
             s.failing_loads -= 1;
             Err(error("503 on loadTable"))
         } else if all_snapshots {
@@ -1030,6 +1042,36 @@ fn a_5xx_before_apply_resends_the_same_attempt() {
     assert_eq!(c.cat.requests(), 2);
     assert!(!exists(&c.list(2)));
     c.check(&[INIT, MINE]);
+}
+
+/// A table this write may no longer change gets no second request, whatever became of the first
+/// (lost after it was applied, late, never applied, a conflict): unknown at the first load, the
+/// reason named, nothing deleted.
+#[test]
+fn a_refused_table_gets_no_second_request() {
+    for (fault, landed) in [
+        (Fault::ServerErrorBeforeApply, false),
+        (Fault::Held, false),
+        (Fault::LostResponse, true),
+        (Fault::Conflict409, false),
+    ] {
+        let mut c = case();
+        c.cat.script(&[fault]);
+        c.cat.state.lock().unwrap().refusing = true;
+        let e = c.run().unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivIcebergCommitStateUnknown,
+            "{fault:?}: {e}"
+        );
+        assert!(
+            e.to_string().contains("a write planned before"),
+            "{fault:?}: {e}"
+        );
+        assert_eq!((c.cat.requests(), c.cat.loads().len()), (1, 1), "{fault:?}");
+        assert!(exists(&c.list(1)) && exists(&c.manifest()) && exists(&c.data()));
+        c.check(if landed { &[INIT, MINE] } else { &[INIT] });
+    }
 }
 
 /// §10 36a: a request delivered twice is applied once; the client sees the
