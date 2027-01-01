@@ -349,12 +349,21 @@ fn first_of(branches: Vec<(Column, Column)>, otherwise: Column) -> Column {
 
 impl Session {
     /// Runs `m` if its target's provider offers a row-level table for `MERGE`; `None` leaves the
-    /// statement to the caller's refusal.
+    /// statement to the caller's refusal. Its queries (find, rewrite) share one query start.
+    pub(crate) async fn run_merge(
+        &self,
+        m: &MergeStatement,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let done = Box::pin(self.at_one_start().run_merge_queries(m)).await?;
+        Ok(done.map(|frame| self.hand_back(frame)))
+    }
+
+    /// [`Self::run_merge`] on a session whose query start is fixed.
     #[expect(
         clippy::too_many_lines,
         reason = "the statement's steps in order: analysis, source, find, check, rewrite"
     )]
-    pub(crate) async fn run_merge(
+    async fn run_merge_queries(
         &self,
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
@@ -430,7 +439,12 @@ impl Session {
         // (only the target probe above runs without them).
         let source = match &m.source {
             MergeSourceFrame::Query(query) => self.nested_frame(query).await?,
-            MergeSourceFrame::Frame(frame) => frame.as_ref().clone(),
+            // A frame plans on its own session: it reads the statement's clock too.
+            MergeSourceFrame::Frame(frame) => {
+                let mut source = frame.as_ref().clone();
+                source.session.query_start = self.query_start;
+                source
+            }
         };
         let source_schema = source.schema().await?;
         let source_columns: Vec<String> = source_schema

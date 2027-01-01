@@ -206,7 +206,9 @@ fn a_row_a_merge_repeats_keeps_its_row_id_once() {
                 assert!(ids.insert(*row_id), "{what}: a row id twice: {twos:?}");
                 assert!(*sequence > newest, "{what}: {twos:?}");
             }
+            let others = rest.len();
             let mut rest: Lineage = rest.into_iter().collect();
+            assert_eq!(rest.len(), others, "{what}: another id twice");
             rest.insert(2, twos[0].1.clone());
             check(&what, &before, &rest, &[2, 3, 4, 5], &[(1, "gone")], &[]);
         }
@@ -227,6 +229,24 @@ fn a_by_source_clause_reads_the_targets_lineage_columns() {
                  100L AS _last_updated_sequence_number) s ON t.id = s.id \
                  WHEN NOT MATCHED BY SOURCE AND _row_id = {row_id} \
                  AND _last_updated_sequence_number < 100 THEN UPDATE SET name = 'gone'"
+            )],
+        );
+        check(mode, &before, &got, &[1, 3, 4, 5], &[(2, "gone")], &[]);
+    }
+}
+
+/// So is one named as the target's alias.
+#[test]
+fn a_by_source_clause_reads_a_column_named_as_the_alias() {
+    for mode in MODES {
+        let (before, _) = after(mode, &[]);
+        let row_id = before[&2].1;
+        let (got, _) = after(
+            mode,
+            &[&format!(
+                "MERGE INTO lake.db.t _row_id USING (SELECT 1L AS id, 100L AS _row_id) s \
+                 ON _row_id.id = s.id WHEN NOT MATCHED BY SOURCE AND _row_id = {row_id} \
+                 AND _row_id._row_id = {row_id} THEN UPDATE SET name = 'gone'"
             )],
         );
         check(mode, &before, &got, &[1, 3, 4, 5], &[(2, "gone")], &[]);

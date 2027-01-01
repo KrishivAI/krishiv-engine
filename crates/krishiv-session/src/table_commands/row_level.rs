@@ -238,7 +238,24 @@ impl Session {
     /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
     /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
     /// table's own last name part; `condition` and the assignments are SQL text of the statement.
+    /// Its queries (find, rewrite) share one query start.
     pub(crate) async fn run_row_level(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        assignments: &[Assignment],
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let done = self
+            .at_one_start()
+            .run_row_level_queries(op, quoted, alias, condition, assignments)
+            .await?;
+        Ok(done.map(|frame| self.hand_back(frame)))
+    }
+
+    /// [`Self::run_row_level`] on a session whose query start is fixed.
+    async fn run_row_level_queries(
         &self,
         op: RowLevelOperation,
         quoted: &str,
