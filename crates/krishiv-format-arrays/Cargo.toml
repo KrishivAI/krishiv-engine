@@ -18,28 +18,28 @@ workspace = true
 [features]
 # Off by default until the reader is registered as a data source and its size is measured.
 zarr = [
-  "dep:bzip2",
-  "dep:flate2",
-  "dep:half",
-  "dep:krishiv-common",
-  "dep:krishiv-io",
-  "dep:lz4_flex",
-  "dep:serde_json",
-  "dep:snap",
-  "dep:zstd",
+    "dep:bzip2",
+    "dep:flate2",
+    "dep:half",
+    "dep:krishiv-common",
+    "dep:krishiv-io",
+    "dep:lz4_flex",
+    "dep:serde_json",
+    "dep:snap",
+    "dep:zstd",
 ]
 
 # Off by default until size and build time are measured (ADR 0028, update of 2026-12-22).
 hdf5 = [
-  "dep:bzip2",
-  "dep:flate2",
-  "dep:futures",
-  "dep:hdf5-reader",
-  "dep:krishiv-common",
-  "dep:krishiv-io",
-  "dep:lz4_flex",
-  "dep:snap",
-  "dep:zstd",
+    "dep:bzip2",
+    "dep:flate2",
+    "dep:futures",
+    "dep:hdf5-reader",
+    "dep:krishiv-common",
+    "dep:krishiv-io",
+    "dep:lz4_flex",
+    "dep:snap",
+    "dep:zstd",
 ]
 
 [dependencies]

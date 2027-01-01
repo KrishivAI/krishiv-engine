@@ -23,6 +23,7 @@ mod strict_tests;
 pub(crate) mod theta_value;
 pub(crate) mod transform;
 pub(crate) mod types;
+pub(crate) mod version;
 
 #[cfg(test)]
 mod eq_narrow_tests;
@@ -36,6 +37,8 @@ pub(crate) mod tests;
 mod theta_value_tests;
 #[cfg(test)]
 mod transform_conformance_tests;
+#[cfg(test)]
+mod version_tests;
 
 pub use bounds::{decode, encode};
 pub use deletes::{DELETE_FILE_PATH_ID, DELETE_FILE_POS_ID, DeleteIndex, TaskDeletes};
@@ -53,3 +56,5 @@ pub use transform::apply as apply_transform;
 pub use types::{
     IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
 };
+pub(crate) use version::choose_write_branch;
+pub use version::{ReadDialect, ReadRequest, RefOptions, Selector};
