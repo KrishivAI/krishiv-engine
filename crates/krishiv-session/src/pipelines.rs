@@ -31,7 +31,7 @@ pub(crate) use run_record::{MemberOutcome, RunRecord as StoredRun};
 
 pub use lifecycle::{LifecycleState, MemberRun, PipelineStatus, RunRecord};
 pub use run::RefreshKind;
-pub use writer::RunWriter;
+pub use writer::{FirstSent, RunWriter};
 
 mod analysis;
 mod assemble;
@@ -712,8 +712,9 @@ impl Pipelines<'_> {
     pub(crate) async fn repeated(
         &self,
         request: &RunRequest,
+        first: Option<&FirstSent>,
     ) -> Result<Option<DeployPlan>, KrishivError> {
-        run::repeated(self.session, request).await
+        run::repeated(self.session, request, first).await
     }
 
     /// Stops a pipeline: no run starts, and one at work ends before its next member.

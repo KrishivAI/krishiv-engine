@@ -102,7 +102,7 @@ pub(super) fn deployment(
         engine_version: env!("CARGO_PKG_VERSION").to_owned(),
         source_locations: specs.iter().flat_map(locations).collect(),
         deploy_id: stamp.names.deploy_id,
-        request_id: stamp.names.request_id,
+        writer: stamp.names.writer,
         expected_parent_version: stamp.expected_parent_version,
     }
 }

@@ -95,18 +95,18 @@ pub(crate) struct Retention {
 pub(crate) struct DeployNames {
     /// The id the client gave the deploy.
     pub(crate) deploy_id: Option<String>,
-    /// The request id of the writer the deploy is made for.
-    pub(crate) request_id: Option<String>,
+    /// The writer the deploy is made for.
+    pub(crate) writer: Option<RunWriter>,
 }
 
 impl DeployNames {
-    fn name(&self, deploy_id: Option<&String>, request_id: Option<&String>) -> bool {
-        let same = |ours: &Option<String>, other| ours.is_some() && ours.as_ref() == other;
-        same(&self.deploy_id, deploy_id) || same(&self.request_id, request_id)
+    fn name(&self, deploy_id: Option<&String>, writer: Option<&RunWriter>) -> bool {
+        (self.deploy_id.is_some() && self.deploy_id.as_ref() == deploy_id)
+            || (self.writer.is_some() && self.writer.as_ref() == writer)
     }
 
     fn is_empty(&self) -> bool {
-        self.deploy_id.is_none() && self.request_id.is_none()
+        self.deploy_id.is_none() && self.writer.is_none()
     }
 }
 
@@ -116,8 +116,6 @@ pub(crate) struct DeployWrite {
     /// The version the deploy was prepared against; `None` for the first one.
     pub(crate) expected: Option<u64>,
     pub(crate) deployment: Arc<PipelineDeployment>,
-    /// The writer whose start the deploy belongs to: once its request has a run, its graph is not deployed.
-    pub(crate) writer: Option<RunWriter>,
     /// The explicit name, for a first deploy of a pipeline keyed by one.
     pub(crate) name: Option<String>,
     /// The name a pipeline keyed by storage was defined with: it finds the pipeline unless another
@@ -147,7 +145,7 @@ pub(crate) enum DeployRefused {
 /// How many deploy ids of unchanged deploys a pipeline keeps.
 const MAX_UNCHANGED_DEPLOY_IDS: usize = 1_000;
 
-/// How many request ids of dropped runs a pipeline keeps.
+/// How many request ids of dropped runs and dropped starts a pipeline keeps.
 const MAX_DROPPED_REQUESTS: usize = 1_000;
 
 /// The pipelines of one catalog.
@@ -180,8 +178,11 @@ pub(crate) struct PipelineCatalog {
     stopping: BTreeSet<String>,
     /// The names of deploys that changed nothing, with the version each returned, oldest first.
     unchanged_deploys: BTreeMap<String, VecDeque<(DeployNames, u64)>>,
-    /// The request ids of runs the history dropped, oldest first: such a request never starts a second run.
+    /// The request ids of runs the history dropped, and of starts that got no run and whose version is no longer
+    /// kept, oldest first: such a request starts nothing.
     dropped_requests: BTreeMap<String, VecDeque<String>>,
+    /// How many ids each pipeline's `dropped_requests` gave up, oldest first.
+    forgotten_requests: BTreeMap<String, u64>,
 }
 
 impl PipelineCatalog {
@@ -210,13 +211,13 @@ impl PipelineCatalog {
         let versions = self.deployments.get(pipeline_id)?;
         let made = versions
             .values()
-            .find(|d| names.name(d.deploy_id.as_ref(), d.request_id.as_ref()))
+            .find(|d| names.name(d.deploy_id.as_ref(), d.writer.as_ref()))
             .map(|d| d.version);
         made.or_else(|| {
             let unchanged = self.unchanged_deploys.get(pipeline_id)?;
             unchanged
                 .iter()
-                .find(|(sent, _)| names.name(sent.deploy_id.as_ref(), sent.request_id.as_ref()))
+                .find(|(sent, _)| names.name(sent.deploy_id.as_ref(), sent.writer.as_ref()))
                 .map(|(_, version)| *version)
         })
     }
@@ -230,16 +231,13 @@ impl PipelineCatalog {
         }
     }
 
-    /// Whether an earlier send of a deploy was recorded, or `writer`'s request already has a run (also one of another
+    /// Whether an earlier send of a deploy was recorded, or its writer's request was used before (also with another
     /// token): its graph must not be deployed again.
-    pub(crate) fn sent_before(
-        &self,
-        pipeline_id: &str,
-        names: &DeployNames,
-        writer: Option<&RunWriter>,
-    ) -> bool {
+    pub(crate) fn sent_before(&self, pipeline_id: &str, names: &DeployNames) -> bool {
         self.version_of_deploy(pipeline_id, names).is_some()
-            || writer
+            || names
+                .writer
+                .as_ref()
                 .is_some_and(|writer| !matches!(self.run_of_request(pipeline_id, writer), Ok(None)))
     }
 
@@ -260,7 +258,8 @@ impl PipelineCatalog {
             .or_default();
         unchanged.push_back((names.clone(), version));
         if unchanged.len() > MAX_UNCHANGED_DEPLOY_IDS {
-            unchanged.pop_front();
+            let given_up = unchanged.pop_front().and_then(|(names, _)| names.writer);
+            self.drop_starts(pipeline_id, given_up);
         }
     }
 
@@ -396,7 +395,6 @@ impl PipelineCatalog {
         let DeployWrite {
             expected: _,
             deployment,
-            writer: _,
             name,
             alias,
             storage,
@@ -452,10 +450,11 @@ impl PipelineCatalog {
             self.owners.insert((*member).clone(), id.clone());
         }
 
-        let versions = self.deployments.entry(id).or_default();
+        let versions = self.deployments.entry(id.clone()).or_default();
         versions.insert(version, Arc::clone(&deployment));
         let dropped = age_out(versions, &members, &retention);
         carry(row, &dropped, &members, &retention.refreshed);
+        self.drop_starts(&id, dropped.iter().filter_map(|old| old.writer.clone()));
         Ok(())
     }
 
@@ -511,9 +510,9 @@ impl PipelineCatalog {
         // Another send of this deploy was recorded first, or only its run was: neither needs to have moved the version.
         let names = DeployNames {
             deploy_id: deployment.deploy_id.clone(),
-            request_id: deployment.request_id.clone(),
+            writer: deployment.writer.clone(),
         };
-        if self.sent_before(id, &names, write.writer.as_ref()) {
+        if self.sent_before(id, &names) {
             return Err(DeployRefused::Moved { version: current });
         }
         if let Some(other) = write.name.as_ref().and_then(|name| self.names.get(name))

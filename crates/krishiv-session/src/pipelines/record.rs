@@ -15,7 +15,9 @@ use krishiv_common::error::{KrishivError, KrishivPipelineRecordUnreadable};
 use krishiv_plan::PlanFingerprint;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalysisInputs, DatasetName, Decision, Definition, Keys, MemberKind, Surface};
+use super::{
+    AnalysisInputs, DatasetName, Decision, Definition, Keys, MemberKind, RunWriter, Surface,
+};
 use crate::{Principal, PrincipalKind};
 
 /// The version [`PipelineDeployment::encode`] writes. A build reads this one and the one before.
@@ -468,9 +470,9 @@ pub(crate) struct PipelineDeployment {
     /// The id the client gave the deploy that made this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deploy_id: Option<String>,
-    /// The request id of the writer whose start made this version.
+    /// The writer whose start made this version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) request_id: Option<String>,
+    pub(crate) writer: Option<RunWriter>,
     /// The version the client expected to replace, 0 for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_parent_version: Option<u64>,

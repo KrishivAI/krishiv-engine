@@ -22,7 +22,6 @@ fn write(id: &str, version: u64, members: &[(&str, Option<StoredDecision>)]) -> 
     DeployWrite {
         expected: deployment.parent_version,
         deployment: Arc::new(deployment),
-        writer: None,
         name: None,
         alias: None,
         storage: None,

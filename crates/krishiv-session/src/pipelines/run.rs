@@ -41,8 +41,9 @@ use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
-    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
-    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
+    DatasetName, DeployPlan, DeployRequest, FirstSent, FlowSpec, MemberSpec, PipelineGraph,
+    PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker,
+    refresh,
 };
 use crate::Session;
 
@@ -343,9 +344,13 @@ fn ended(status: RunStatus) -> RunEnd {
 
 /// The deployment of the run that `request`'s writer started before, and `None` for a new request, one without a
 /// writer, or a pipeline the caller cannot see: the deploy that follows makes that pipeline or refuses the caller.
+///
+/// `first`: when the caller's start was first sent. The same request sent again so late that the catalog may have
+/// forgotten it is refused as `REQUEST_EXPIRED`.
 pub(super) async fn repeated(
     session: &Session,
     request: &RunRequest,
+    first: Option<&FirstSent>,
 ) -> Result<Option<DeployPlan>, KrishivError> {
     let Some(writer) = &request.writer else {
         return Ok(None);
@@ -354,6 +359,9 @@ pub(super) async fn repeated(
     let target = match lifecycle::resolve(session, &request.key).await {
         Ok(target) => target,
         Err(error) if error.error_class() == ErrorClass::KrishivPipelineNotFound => {
+            if let Some(first) = first {
+                first.at(0);
+            }
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -363,6 +371,11 @@ pub(super) async fn repeated(
     let version = store
         .pipelines(|catalog| {
             let run = catalog.run_of_request(&target.id, writer)?;
+            let (dropped, forgotten) = catalog.requests_dropped(&target.id);
+            if run.is_none() && first.is_some_and(|first| forgotten > first.at(dropped)) {
+                let request = writer.request_id.clone();
+                return Err(LifecycleRefused::RequestExpired(request));
+            }
             Ok(run.map(|run| run.version))
         })
         .map_err(|why| lifecycle::refusal(why, &target.shown))?;

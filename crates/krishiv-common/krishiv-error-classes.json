@@ -1016,12 +1016,12 @@
       },
       "REQUEST_EXPIRED" : {
         "message" : [
-          "the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start."
+          "the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start."
         ]
       },
       "REQUEST_IN_USE" : {
         "message" : [
-          "the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start."
+          "the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start."
         ]
       },
       "SCOPE_MISMATCH" : {

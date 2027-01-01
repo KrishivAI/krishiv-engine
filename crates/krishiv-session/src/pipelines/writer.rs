@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The writer a pipeline run is started for (ADR 0085): a token, the pipeline it is valid for and the id of the start.
 
+use std::sync::{Arc, OnceLock};
+
 use krishiv_common::config::{PIPELINES_REQUEST_ID, STREAM_WRITER_SCOPE, STREAM_WRITER_TOKEN};
 use krishiv_common::error::{
     KrishivError, KrishivPipelineWriterInvalidIncomplete,
@@ -27,6 +29,20 @@ pub struct RunWriter {
     pub scope: String,
     /// The id of this start, chosen by the caller.
     pub request_id: String,
+}
+
+/// When a start was first sent, kept by a caller that may send it again: clones share it.
+///
+/// The catalog remembers a limited number of request ids. With this it can tell that a start comes so late that its id
+/// may be forgotten, and refuse it, where it would else run a second time.
+#[derive(Debug, Clone, Default)]
+pub struct FirstSent(Arc<OnceLock<u64>>);
+
+impl FirstSent {
+    /// How many request ids the pipeline had dropped at the first send, which is this one if none was before.
+    pub(super) fn at(&self, dropped: u64) -> u64 {
+        *self.0.get_or_init(|| dropped)
+    }
 }
 
 /// A stored or sent writer before its parts are checked.

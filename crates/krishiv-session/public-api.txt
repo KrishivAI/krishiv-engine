@@ -2789,6 +2789,7 @@ pub fn krishiv_session::pipeline_graph::PipelineStart::forced(self, bool) -> Sel
 pub fn krishiv_session::pipeline_graph::PipelineStart::named(self, core::option::Option<alloc::string::String>) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineStart::new(&krishiv_session::pipeline_graph::RegisteredGraph, alloc::string::String, krishiv_session::pipeline_graph::RunSelection, bool) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipeline_graph::PipelineStart::run(self, &krishiv_session::Session, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<(krishiv_session::pipelines::DeployPlan, core::option::Option<krishiv_session::pipelines::PipelineRun>), krishiv_common::error::KrishivError>
+pub fn krishiv_session::pipeline_graph::PipelineStart::sent_again(self, &krishiv_session::pipelines::FirstSent) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineStart::written_by(self, core::option::Option<krishiv_session::pipelines::RunWriter>) -> Self
 impl core::fmt::Debug for krishiv_session::pipeline_graph::PipelineStart
 pub fn krishiv_session::pipeline_graph::PipelineStart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -3033,6 +3034,13 @@ impl core::clone::Clone for krishiv_session::pipelines::DeployRequest
 pub fn krishiv_session::pipelines::DeployRequest::clone(&self) -> krishiv_session::pipelines::DeployRequest
 impl core::fmt::Debug for krishiv_session::pipelines::DeployRequest
 pub fn krishiv_session::pipelines::DeployRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::pipelines::FirstSent(_)
+impl core::clone::Clone for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::clone(&self) -> krishiv_session::pipelines::FirstSent
+impl core::default::Default for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::default() -> krishiv_session::pipelines::FirstSent
+impl core::fmt::Debug for krishiv_session::pipelines::FirstSent
+pub fn krishiv_session::pipelines::FirstSent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct krishiv_session::pipelines::FlowSpec
 pub krishiv_session::pipelines::FlowSpec::analysis: core::option::Option<krishiv_session::pipelines::AnalysisInputs>
 pub krishiv_session::pipelines::FlowSpec::location: core::option::Option<krishiv_session::pipelines::SourceLocation>

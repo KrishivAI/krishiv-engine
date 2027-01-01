@@ -34,7 +34,6 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
         .deploy(DeployWrite {
             expected: deployment.parent_version,
             deployment: Arc::new(deployment),
-            writer: None,
             name: None,
             alias: None,
             storage: None,
@@ -426,6 +425,10 @@ fn the_request_of_a_dropped_run_starts_no_other() {
     run(&mut catalog, MAX_DROPPED_REQUESTS + 1);
     assert_eq!(catalog.dropped_requests["p"].len(), MAX_DROPPED_REQUESTS);
     assert!(!catalog.dropped_requests["p"].contains(&"q0".to_owned()));
+    // And it is known how many were forgotten; the run still in the history has its id there.
+    let all = MAX_DROPPED_REQUESTS as u64 + 1;
+    assert_eq!(catalog.requests_dropped("p"), (all, 1));
+    assert_eq!(catalog.requests_dropped("other"), (0, 0));
 }
 
 #[test]

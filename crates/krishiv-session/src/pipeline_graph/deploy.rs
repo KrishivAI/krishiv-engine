@@ -18,9 +18,9 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::{
-    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
-    MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest,
-    RunStatus, RunTrigger, RunWriter, Surface,
+    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FirstSent, FlowSpec,
+    MemberKind, MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent,
+    RunRequest, RunStatus, RunTrigger, RunWriter, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -30,6 +30,7 @@ pub struct PipelineStart {
     deploy: DeployRequest,
     /// `None` for a dry run.
     run: Option<RunRequest>,
+    first_sent: Option<FirstSent>,
 }
 
 impl PipelineStart {
@@ -99,6 +100,7 @@ impl PipelineStart {
         Ok(Self {
             deploy,
             run: (!dry).then_some(run),
+            first_sent: None,
         })
     }
 
@@ -141,6 +143,14 @@ impl PipelineStart {
         self
     }
 
+    /// For a caller that may send this start again and must not get a second run: `first` belongs to all its sends. One
+    /// so late that the catalog may have forgotten its request id is refused as `REQUEST_EXPIRED`.
+    #[must_use]
+    pub fn sent_again(mut self, first: &FirstSent) -> Self {
+        self.first_sent = Some(first.clone());
+        self
+    }
+
     /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run has no run
     /// and reports nothing.
     ///
@@ -172,7 +182,7 @@ impl PipelineStart {
     ) -> Result<(DeployPlan, Option<PipelineRun>, Option<KrishivError>), KrishivError> {
         let pipelines = session.pipelines();
         let repeated = match &self.run {
-            Some(run) => pipelines.repeated(run).await?,
+            Some(run) => pipelines.repeated(run, self.first_sent.as_ref()).await?,
             None => None,
         };
         let plan = match repeated {

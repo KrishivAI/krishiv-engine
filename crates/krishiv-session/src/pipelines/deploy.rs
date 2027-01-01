@@ -285,11 +285,11 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         formats,
         names: DeployNames {
             deploy_id,
-            request_id: None,
+            writer: None,
         },
         expected_parent,
     };
-    prepared.names.request_id = prepared.writer().map(|writer| writer.request_id.clone());
+    prepared.names.writer = prepared.writer().cloned();
     if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
         return Err(KrishivPipelineStorageRequired {}.into());
     }
@@ -398,7 +398,9 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
 
 /// The version an earlier send of this deploy got: by the run its writer's request started, else by its names.
 ///
-/// `KRISHIV_PIPELINE_WRITER_INVALID` when that run has another token or left the history.
+/// A start found by its deploy id alone has its request recorded: later sends are found by either.
+///
+/// `KRISHIV_PIPELINE_WRITER_INVALID` when the request was used with another token or left the history.
 /// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
 /// now would be one of that other graph.
 fn made_before(
@@ -408,22 +410,26 @@ fn made_before(
 ) -> Result<Option<u64>, KrishivError> {
     let request = &prepared.request;
     let store = &session.state.runtime.catalog_store;
-    store.pipelines(|catalog| {
-        let deployed = catalog.version_of_deploy(id, &prepared.names);
+    let refused = |why| super::lifecycle::refusal(why, &key_text(request));
+    store.change_pipelines(|catalog| {
         let Some(writer) = prepared.writer() else {
-            return Ok(deployed);
+            return Ok(catalog.version_of_deploy(id, &prepared.names));
         };
-        let run = catalog
-            .run_of_request(id, writer)
-            .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))?;
-        if let Some(run) = run {
+        if let Some(run) = catalog.run_of_request(id, writer).map_err(refused)? {
             return Ok(Some(run.version));
         }
+        let known = catalog.version_of_request(id, writer).map_err(refused)?;
+        let Some(version) = known.or_else(|| catalog.version_of_deploy(id, &prepared.names)) else {
+            return Ok(None);
+        };
         let current = catalog.row(id).map(|row| row.current_version);
-        if deployed.is_some() && deployed != current {
+        if current != Some(version) {
             return Err(concurrent(request, current));
         }
-        Ok(deployed)
+        if known.is_none() {
+            catalog.record_unchanged_deploy(id, &prepared.names, version);
+        }
+        Ok(Some(version))
     })
 }
 
@@ -642,7 +648,7 @@ async fn attempt(
                 let current = catalog.row(id).map(|row| row.current_version);
                 // A start runs what is current, so its graph must still be that.
                 let moved = prepared.writer().is_some() && current != Some(version);
-                if moved || catalog.sent_before(id, &prepared.names, prepared.writer()) {
+                if moved || catalog.sent_before(id, &prepared.names) {
                     return Err(current);
                 }
                 // A new display name of an unchanged pipeline is still registered.
@@ -672,7 +678,6 @@ async fn attempt(
     let write = DeployWrite {
         expected: existing.as_ref().map(|e| e.row.current_version),
         deployment: Arc::new(new),
-        writer: prepared.writer().cloned(),
         name: match (&existing, &request.key) {
             (None, PipelineKey::Name(name)) => Some(name.clone()),
             _ => None,
