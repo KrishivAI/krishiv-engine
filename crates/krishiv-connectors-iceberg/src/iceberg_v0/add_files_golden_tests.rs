@@ -782,6 +782,11 @@ fn migrate_is_refused_outside_the_session_catalog() {
                 e.to_string().contains(java),
                 "{version}: {e} (Java `{java}`)"
             );
+            // A named table's refusal also says what to use instead.
+            let text = e.to_string();
+            let named = !sql.contains("('')");
+            assert_eq!(text.contains("CREATE TABLE ... AS SELECT"), named, "{e}");
+            assert_eq!(text.contains("`snapshot`"), named, "{e}");
         }
     }
 }
