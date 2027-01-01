@@ -12,17 +12,22 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
+};
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{DataFrame, Session};
 
-use super::read_tests::{rows, session_with};
-use super::write_tests::{Fault, LEASE_LOST, catalog};
+use super::dml_tests::run;
+use super::read_tests::{rows, session_under, session_with};
+use super::write_tests::{Fault, LEASE_LOST, catalog, catalog_beside};
 use crate::iceberg_rest::test_server::Server;
 
 /// What the table holds before a query writes it.
@@ -82,9 +87,19 @@ fn evens(s: &Session) -> DataFrame {
 
 /// The rows a query added, once there are `n` or more.
 fn added(s: &Session, query: Option<&StreamingQuery>, n: usize) -> Vec<(i64, String)> {
+    added_to("lake.db.t", s, query, n)
+}
+
+/// [`added`], for the table `table`.
+fn added_to(
+    table: &str,
+    s: &Session,
+    query: Option<&StreamingQuery>,
+    n: usize,
+) -> Vec<(i64, String)> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let mut found = rows(s, "SELECT id, name FROM lake.db.t");
+        let mut found = rows(s, &format!("SELECT id, name FROM {table}"));
         for (id, name) in BEFORE {
             let at = found.iter().position(|r| *r == (id, name.to_owned()));
             found.remove(at.expect("a row from before the query is gone"));
@@ -307,4 +322,146 @@ fn a_start_that_cannot_write_the_table_is_refused_and_writes_nothing() {
     );
     assert_eq!(data_files(lake.path()), before);
     assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_start_into_a_branch_is_refused_and_leaves_main_alone() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut table = write_table(lake.path()).unwrap();
+    let head = table.metadata["current-snapshot-id"].clone();
+    table.metadata["refs"] = serde_json::json!({
+        "main": {"snapshot-id": head, "type": "branch"},
+        "b": {"snapshot-id": head, "type": "branch"},
+    });
+    table.metadata["properties"]["write.wap.enabled"] = "true".into();
+    let before = data_files(lake.path());
+    let (server, _state) = catalog(&table, &[]);
+    let s = session(&server, true);
+    let df = evens(&s);
+    let refused = |table: &str, options: &[(&str, &str)], why: &str| {
+        let e = start(&df, checkpoint.path(), table, options).err().unwrap();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_UNSUPPORTED_FEATURE",
+            "{table}: {e}"
+        );
+        assert!(e.to_string().contains(why), "{table}: {e}");
+    };
+    refused("lake.db.t.branch_b", &[], "the branch b");
+    refused("lake.db.t", &[("Branch", "b")], "the option `branch`");
+    run(&s, "SET spark.wap.branch=b").unwrap();
+    refused("lake.db.t", &[], "spark.wap.branch");
+    assert_eq!(data_files(lake.path()), before);
+    assert_eq!(std::fs::read_dir(checkpoint.path()).unwrap().count(), 0);
+
+    // Nor does a refused start stop the query that runs from its checkpoint.
+    run(&s, "RESET spark.wap.branch").unwrap();
+    let query = start(&df, checkpoint.path(), "lake.db.t", &[]).unwrap();
+    added(&s, Some(&query), 3);
+    refused("lake.db.t.branch_b", &[], "the branch b");
+    let so_far = added(&s, None, 3).len();
+    added(&s, Some(&query), so_far + 5);
+    block_on(query.stop()).unwrap();
+    assert!(query.exception().is_none());
+}
+
+/// Allows every read, and a write only to the tables whose full names it holds.
+struct WriteOnly(Mutex<(u64, &'static [&'static str])>);
+
+impl WriteOnly {
+    fn allow(&self, names: &'static [&'static str]) {
+        let mut held = self.0.lock().unwrap();
+        *held = (held.0 + 1, names);
+    }
+}
+
+impl AccessPolicy for WriteOnly {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(self.0.lock().unwrap().0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> futures::future::BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let denied = match securable {
+            Securable::Table(t) if privilege == Privilege::Modify => {
+                let name = format!("{}.{}.{}", t.catalog, t.namespace.join("."), t.name);
+                !self.0.lock().unwrap().1.contains(&name.as_str())
+            }
+            _ => false,
+        };
+        Box::pin(async move {
+            Ok(if denied {
+                AccessDecision::Deny {
+                    reason: "not the writable table".to_owned(),
+                }
+            } else {
+                AccessDecision::Allow
+            })
+        })
+    }
+}
+
+/// `t.branch_main` is the table `t` to a policy, at the start and for as long as the query runs.
+#[test]
+fn a_query_into_the_main_branch_by_name_keeps_asking_for_the_table() {
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let policy = Arc::new(WriteOnly(Mutex::new((1, &["lake.db.t"]))));
+    let pairs = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let asked: Arc<dyn AccessPolicy> = Arc::<WriteOnly>::clone(&policy);
+    let s = session_under(Some(asked), DeclMode::Embedded, &pairs, &[]);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.t.branch_main", &[]).unwrap();
+    added(&s, Some(&query), 3);
+    // Every change of the grants makes the next epoch ask again.
+    policy.allow(&["lake.db.t"]);
+    let so_far = added(&s, Some(&query), 3).len();
+    added(&s, Some(&query), so_far + 5);
+    policy.allow(&["lake.db.t.branch_main"]);
+    assert_ended_by(
+        &query,
+        "lacks the MODIFY privilege on table `lake`.`db`.`t`.",
+    );
+}
+
+/// `T.branch_main` is the table `T`, and the same name folded is a table of its own: the running
+/// query asks for the two its start asked for, not for the base of the second.
+#[test]
+fn a_query_asks_again_for_what_each_spelling_of_its_table_stood_for() {
+    const BOTH: [&str; 2] = ["lake.db.T", "lake.db.t.branch_main"];
+    let (lake, checkpoint) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog_beside(
+        &table,
+        "/v1/namespaces/db/tables/T",
+        "/v1/namespaces/db%1Ft/tables/branch_main",
+    );
+    let policy = Arc::new(WriteOnly(Mutex::new((1, &BOTH))));
+    let pairs = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ("krishiv.catalog.lake.option.write", "true"),
+    ];
+    let asked: Arc<dyn AccessPolicy> = Arc::<WriteOnly>::clone(&policy);
+    let s = session_under(Some(asked), DeclMode::Embedded, &pairs, &[]);
+    let query = start(&evens(&s), checkpoint.path(), "lake.db.T.branch_main", &[]).unwrap();
+    added_to(BOTH[0], &s, Some(&query), 3);
+    policy.allow(&BOTH);
+    let so_far = added_to(BOTH[0], &s, Some(&query), 3).len();
+    added_to(BOTH[0], &s, Some(&query), so_far + 5);
+    policy.allow(&["lake.db.T", "lake.db.t"]);
+    assert_ended_by(
+        &query,
+        "lacks the MODIFY privilege on table `lake`.`db`.`t`.`branch_main`.",
+    );
 }

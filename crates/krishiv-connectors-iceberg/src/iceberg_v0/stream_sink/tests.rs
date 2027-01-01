@@ -70,7 +70,19 @@ impl Fixture {
 
     fn with(partitioned: bool, properties: &[(&str, &str)]) -> Self {
         let env = env();
-        let catalog = Catalog::new(&create(&env, ixn_schema(), partitioned, properties));
+        let table = create(&env, ixn_schema(), partitioned, properties);
+        Self::over(env, &table)
+    }
+
+    /// A table of format version 1.
+    fn v1() -> Self {
+        let env = env();
+        let table = super::super::append_tests::create(&env, 1);
+        Self::over(env, &table)
+    }
+
+    fn over(env: Env, table: &iceberg::table::Table) -> Self {
+        let catalog = Catalog::new(table);
         let lossy = Arc::new(Lossy {
             inner: Arc::clone(&catalog),
             lose: AtomicBool::new(false),
@@ -460,6 +472,170 @@ fn a_rollback_below_an_expired_parent_is_a_lost_mark() {
     let next = f.prepare(&sink, 1, 1, (30, 40));
     assert_mark_lost(f.commit(&sink, 1, false, &[next]));
     assert_eq!(head(), sibling, "nothing is committed");
+}
+
+/// As above, but the snapshot with the mark grew from another one, which expired too: the history
+/// of the mark and that of the branch share no snapshot that is known.
+#[test]
+fn a_rollback_past_two_expired_snapshots_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (0, 10));
+    let oldest = head();
+    append_as_another(&f, 1, (10, 20));
+    let parent = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (20, 30));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((put_back(metadata, oldest), location));
+    append_as_another(&f, 2, (30, 40));
+    let (metadata, location) = f.catalog.state();
+    let metadata = without(without(metadata, parent), oldest);
+    assert!(metadata.snapshot_by_id(marked).is_some());
+    f.catalog.restore((metadata, location));
+    let sibling = head();
+    let next = f.prepare(&sink, 1, 1, (40, 50));
+    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    assert_eq!(head(), sibling, "nothing is committed");
+}
+
+/// The branch is put back below the mark, and the snapshots around it expire, so that a number is
+/// free above it. A tagged snapshot made on top of the same expired one shows that this one is
+/// older than the mark.
+#[test]
+fn a_rollback_that_a_kept_sibling_shows_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    let back_to = |id: i64| {
+        let (metadata, location) = f.catalog.state();
+        f.catalog.restore((put_back(metadata, id), location));
+    };
+    append_as_another(&f, 0, (0, 10));
+    let parent = head();
+    append_as_another(&f, 1, (10, 20));
+    let kept = head();
+    back_to(parent);
+    append_as_another(&f, 2, (20, 30));
+    let below = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (30, 40));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    append_as_another(&f, 3, (40, 50));
+    let above = head();
+    back_to(parent);
+    append_as_another(&f, 4, (50, 60));
+    let sibling = head();
+    let (metadata, location) = f.catalog.state();
+    let expired = [parent, below, above].into_iter().fold(metadata, without);
+    assert!(expired.snapshot_by_id(marked).is_some());
+    assert!(expired.snapshot_by_id(kept).is_some());
+    let next = f.prepare(&sink, 1, 1, (60, 70));
+    f.catalog.restore((expired.clone(), location.clone()));
+    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    assert_eq!(head(), sibling, "nothing is committed");
+
+    // Without it, the free number may be the expired one's, and the mark below it: no proof.
+    f.catalog.restore((without(expired, kept), location));
+    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+}
+
+/// Format version 1 has only timestamps, and a writer's clock may be behind: a kept sibling of the
+/// expired parent that looks older than the mark below that parent is no rollback.
+#[test]
+fn a_version_1_sibling_with_a_late_clock_is_no_lost_mark() {
+    let f = Fixture::v1();
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (0, 10));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    append_as_another(&f, 1, (10, 20));
+    let parent = head();
+    append_as_another(&f, 2, (20, 30));
+    let sibling = head();
+    let (metadata, location) = f.catalog.state();
+    f.catalog.restore((put_back(metadata, parent), location));
+    append_as_another(&f, 3, (30, 40));
+    let (metadata, location) = f.catalog.state();
+    let at = metadata.snapshot_by_id(marked).unwrap().timestamp_ms();
+    let mut json = serde_json::to_value(without(metadata, parent)).unwrap();
+    assert_eq!(json["format-version"], 1);
+    for snapshot in json["snapshots"].as_array_mut().unwrap() {
+        if snapshot["snapshot-id"] == sibling {
+            snapshot["timestamp-ms"] = (at - 1).into();
+        }
+    }
+    let skewed: TableMetadata = serde_json::from_value(json).unwrap();
+    assert!(skewed.snapshot_by_id(marked).is_some());
+    assert_eq!(
+        skewed.snapshot_by_id(sibling).unwrap().timestamp_ms(),
+        at - 1
+    );
+    f.catalog.restore((skewed, location));
+    let next = f.prepare(&sink, 1, 1, (40, 50));
+    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    // The sibling's rows are on no branch.
+    assert_eq!(f.rows(), expected((0..20).chain(30..50)));
+}
+
+/// In format version 1 too, a mark made on top of what the branch still holds is a lost one.
+#[test]
+fn a_version_1_rollback_to_the_marks_parent_is_a_lost_mark() {
+    let f = Fixture::v1();
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (0, 10));
+    let oldest = head();
+    append_as_another(&f, 1, (10, 20));
+    let back = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (20, 30));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let (metadata, location) = f.catalog.state();
+    f.catalog
+        .restore((put_back(without(metadata, oldest), back), location));
+    let next = f.prepare(&sink, 1, 1, (30, 40));
+    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    assert_eq!(head(), back, "nothing is committed");
+}
+
+/// The mark is lost when a recovered group is decided, and the history that comes back under the
+/// request holds the group: nothing was lost, so `skip` leaves out nothing of the next group.
+#[test]
+fn a_group_that_comes_back_under_the_request_is_no_loss_for_the_next() {
+    let f = Fixture::new(false);
+    let mut o = options();
+    o.on_lost_mark = OnLostMark::Skip;
+    let first = f.sink(o.clone());
+    let (mut older, mut last) = (None, None);
+    for epoch in 0..3 {
+        let from = i64::try_from(epoch).unwrap() * 10;
+        let txn = f.prepare(&first, 1, epoch, (from, from + 10));
+        f.commit(&first, epoch, false, std::slice::from_ref(&txn))
+            .unwrap();
+        older = older.or(f.catalog.metadata().current_snapshot_id());
+        last = Some(txn);
+    }
+    let next = f.prepare(&first, 1, 3, (30, 40));
+    let (metadata, location) = f.catalog.state();
+    let lost = put_back(metadata.clone(), older.unwrap());
+    f.catalog.restore((lost, location.clone()));
+    let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+    *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            catalog.restore((metadata.clone(), location.clone()));
+        }
+    }));
+    let second = f.sink(o);
+    let again = f.commit(&second, 2, true, &[last.unwrap()]).unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    let done = f.commit(&second, 3, true, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert_eq!(f.rows(), expected(0..40));
 }
 
 /// The mark is lost when a recovered group is decided, and back before the catalog applies the

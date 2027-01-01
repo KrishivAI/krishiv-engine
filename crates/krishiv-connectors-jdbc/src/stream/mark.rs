@@ -106,13 +106,16 @@ pub enum OnLostMark {
     Commit,
 }
 
-/// What the staged rows of a group say about the mark that they were staged for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the staged rows of a group say about the mark that they were staged for. The greatest of
+/// its rows' answers is the group's: one transaction writes them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StagedFor {
     /// The mark that the commit reads.
     Here,
-    /// Another one, which alone says whether the rows are stored; or nothing, in an older format.
-    /// This query's row does not make up for that: it may be a copy from before the rows were stored.
+    /// The rows up to this epoch do not say, in an older format. A mark that holds the epoch has
+    /// them stored; one below it says nothing, as it may be a copy from before they were stored.
+    Unsaid(i64),
+    /// Another one, which alone says whether the rows are stored.
     Elsewhere,
 }
 
@@ -234,10 +237,16 @@ pub fn decide(
         return Ok(Step::Done);
     }
     let apply = Step::Apply { above: stored };
-    match (group.staged_for, on_lost) {
+    let proven = match group.staged_for {
+        StagedFor::Here => true,
+        // Those rows are stored then, and `apply` leaves them out.
+        StagedFor::Unsaid(epoch) => stored >= Some(epoch),
+        StagedFor::Elsewhere => false,
+    };
+    match on_lost {
         // This mark cannot say that the rows are stored, whatever it holds below the group.
-        (StagedFor::Elsewhere, OnLostMark::Skip) => return Ok(Step::MarkOnly),
-        (StagedFor::Elsewhere, OnLostMark::Fail) => return Err(Refusal::Unproven),
+        OnLostMark::Skip if !proven => return Ok(Step::MarkOnly),
+        OnLostMark::Fail if !proven => return Err(Refusal::Unproven),
         _ => {}
     }
     let Some(expected) = group

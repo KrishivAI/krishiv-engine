@@ -395,8 +395,8 @@ impl Shared {
     /// which mark the rows were staged for.
     ///
     /// The options for a lost mark answer that question too: `skip` leaves the rows out and `commit`
-    /// writes them (`mark::decide`). Rows of a format that names no destination count as staged for
-    /// another mark, and are refused only under the lock of the mark row, which may hold their epoch.
+    /// writes them (`mark::decide`). Rows of a format that names no destination are judged only under
+    /// the lock of the mark row, which may hold their epoch.
     fn check_destination(
         &self,
         epoch: EpochId,
@@ -408,7 +408,7 @@ impl Shared {
             return Ok(StagedFor::Here);
         }
         let Some(staged) = staged else {
-            return Ok(StagedFor::Elsewhere);
+            return Ok(StagedFor::Unsaid(number(epoch)?));
         };
         if staged.same_mark(&self.destination) {
             return Ok(StagedFor::Here);
@@ -514,9 +514,7 @@ impl Shared {
                 let found =
                     self.check_destination(txn.epoch, destination.as_ref(), key.committed_through)?;
                 // One transaction is one answer, so the rows that prove the least decide.
-                if found == StagedFor::Elsewhere {
-                    staged_for = found;
-                }
+                staged_for = staged_for.max(found);
                 rows.push((txn.epoch.0, staged));
             }
         }
@@ -588,10 +586,9 @@ impl Shared {
     ///
     /// `unsaid`: the newest epoch whose waiting rows do not say where they were to go, and that only
     /// a row which holds it can answer for.
-    async fn claim(&self, unsaid: Option<EpochId>) -> Result<()> {
+    async fn claim(&self, unsaid: Option<i64>) -> Result<()> {
         let mut wait = self.options.retry_backoff;
         let mut left = self.options.max_retries;
-        let prove = unsaid.map(number).transpose()?;
         loop {
             let session = match self.take().await {
                 Some(session) => Ok(session),
@@ -605,7 +602,7 @@ impl Shared {
                     error,
                     mark_read: false,
                 },
-                Ok(session) => match self.mark().claim(session, &self.limits, prove).await {
+                Ok(session) => match self.mark().claim(session, &self.limits, unsaid).await {
                     Ok((session, _)) => {
                         self.keep(session).await;
                         return Ok(());
@@ -620,7 +617,7 @@ impl Shared {
                 _ => false,
             };
             if let (Failure::Refused(Refusal::Unproven), Some(epoch)) = (&error, unsaid) {
-                return Err(self.unproven(epoch.0.to_string()));
+                return Err(self.unproven(epoch.to_string()));
             }
             if !again || left == 0 {
                 return Err(self.failure(None, &error));
@@ -691,11 +688,10 @@ impl StreamSink for PostgresSink {
                         destination.as_ref(),
                         cleanup.committed_through,
                     )?;
-                    if destination.is_none()
-                        && staged_for == StagedFor::Elsewhere
+                    if let StagedFor::Unsaid(epoch) = staged_for
                         && shared.options.on_lost_mark == OnLostMark::Fail
                     {
-                        unsaid = unsaid.max(Some(txn.epoch));
+                        unsaid = unsaid.max(Some(epoch));
                     }
                 }
                 keep.push(staged);

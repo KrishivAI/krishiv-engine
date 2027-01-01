@@ -221,8 +221,11 @@ impl HeldMark {
     /// its first snapshot when there is none. A history that ends at an expired snapshot says
     /// nothing by itself: the mark may have been below. It is a loss all the same when a snapshot
     /// with a mark is still in the table off that history and cannot be below the gap: it is
-    /// newer than the history's oldest one, or it was made on top of a snapshot of that history,
-    /// the expired one at its end included. Any other may be below the gap, kept by a tag.
+    /// newer by its sequence number than a snapshot made on top of the expired one, on whatever
+    /// branch, no expired snapshot fits between it and the first of those, or it was made on top
+    /// of a snapshot of that history, the expired one at its end included. Any other may be below
+    /// the gap, kept by a tag. Timestamps say nothing: a snapshot may be older than its parent by
+    /// the clock. So in format version 1, without sequence numbers, only the parents show a loss.
     pub(crate) fn on(
         m: &TableMetadata,
         branch: &str,
@@ -239,8 +242,22 @@ impl HeldMark {
             .filter_map(|id| m.snapshot_by_id(*id).map(AsRef::as_ref))
             .collect();
         let epoch = known.iter().find_map(|s| epoch_of(s));
-        // Format version 1 has no sequence numbers: all are 0, and the time decides.
-        let age = |s: &Snapshot| (s.sequence_number(), s.timestamp_ms());
+        // Whether `s` is not below the expired parent of `oldest`, by its sequence number alone. That
+        // parent is older than each snapshot made on top of it, so the first of them bounds its
+        // number. That number is between that one's and `s`'s if `s` is below it, and no snapshot of
+        // the table has it.
+        let above_gap = |s: &Snapshot, oldest: &Snapshot| {
+            let end = m
+                .snapshots()
+                .filter(|s| s.parent_snapshot_id() == oldest.parent_snapshot_id())
+                .map(|s| s.sequence_number())
+                .min()
+                .unwrap_or_else(|| oldest.sequence_number());
+            let own = s.sequence_number();
+            let taken: HashSet<i64> = m.snapshots().map(|s| s.sequence_number()).collect();
+            // Number 0 is of every snapshot of format version 1, also after an upgrade: no proof.
+            own > end || (own > 0 && (own + 1..end).all(|number| taken.contains(&number)))
+        };
         let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
             && (epoch.is_some()
                 || known.len() == history.len()
@@ -248,7 +265,7 @@ impl HeldMark {
                     m.snapshots().any(|s| {
                         !history.contains(&s.snapshot_id())
                             && epoch_of(s).is_some()
-                            && (age(s) > age(oldest)
+                            && (above_gap(s, oldest)
                                 || ancestry(m, s.parent_snapshot_id())
                                     .iter()
                                     .any(|id| history.contains(id)))
