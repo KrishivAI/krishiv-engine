@@ -25,6 +25,7 @@ use crate::local::tests::{Setup, new_loop, runtime, sink_id};
 use crate::recovery::StateAssignment;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
+use crate::state_layout::test_layout;
 
 fn ints(names: &[&str]) -> SchemaRef {
     let fields: Vec<_> = (names.iter())
@@ -568,10 +569,15 @@ fn equal_floats_and_nested_values_are_not_always_identical() {
 fn in_partitions(query: &LoweredQuery, partitions: u32) -> Result<Vec<LocalTask>, KrishivError> {
     let state = StateAssignment {
         operators: (query.stateful().into_iter().zip(0..))
-            .map(|(descriptor, id)| crate::recovery::AssignedState {
-                id: StateOperatorId(id),
-                descriptor,
-                restore: Vec::new(),
+            .map(|(descriptor, id)| {
+                let names: Vec<_> = descriptor.states.keys().cloned().collect();
+                crate::recovery::AssignedState {
+                    id: StateOperatorId(id),
+                    descriptor,
+                    layout: test_layout(&names),
+                    new_states: names,
+                    restore: None,
+                }
             })
             .collect(),
         partitions,
