@@ -128,12 +128,7 @@ impl ThetaJoin {
                 nulls_first: true,
             });
             let code = SortCode::new(column.into_iter().collect())?;
-            Ok(OrderedSet::new(
-                operator_id,
-                base,
-                NormKeyEncoder::new(&[])?,
-                code,
-            ))
+            OrderedSet::new(operator_id, base, NormKeyEncoder::new(&[])?, code)
         };
         Ok(Self {
             left: side("theta_left")?,

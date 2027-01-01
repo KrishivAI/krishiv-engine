@@ -14,10 +14,11 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
-use krishiv_plan::{AttrId, Expr, is_deterministic};
+use krishiv_plan::{AttrId, Expr, GeneratorKind, is_deterministic};
 use krishiv_types::batch::Batch;
 
-use super::compile::{Values, filter_op, project_op};
+use super::compile::{Values, filter_op, generate_op, project_op};
+use super::expand::expand_op;
 use super::finalize::finalize_state;
 use super::{EvalEnv, WorkerContext};
 use crate::aggregate::{MomentRules, UdafEnv};
@@ -83,7 +84,32 @@ pub fn stream_operators<'a>(
 /// # Errors
 /// Those of [`stream_operators`].
 pub fn stream_operators_over<'a>(
+    node: &'a PhysNode,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+    input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
+) -> Result<StreamOperators<'a>> {
+    operators_over(node, false, env, worker, input_schema)
+}
+
+/// [`stream_operators_over`] for a plan over changes, whose chain may also have generators and expansions: each
+/// gives a change's rows its weight.
+///
+/// # Errors
+/// Those of [`stream_operators`].
+pub fn change_operators_over<'a>(
+    node: &'a PhysNode,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+    input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
+) -> Result<StreamOperators<'a>> {
+    operators_over(node, true, env, worker, input_schema)
+}
+
+/// The chain that ends with `node`; `changes` takes generators and expansions into it.
+fn operators_over<'a>(
     mut node: &'a PhysNode,
+    changes: bool,
     env: &ExprEnv,
     worker: &WorkerContext,
     input_schema: impl FnOnce(&'a PhysNode) -> Result<SchemaRef>,
@@ -111,17 +137,44 @@ pub fn stream_operators_over<'a>(
                 nullable,
                 subqueries,
             } => {
-                if items.iter().any(|i| finalize_state(i).is_some()) {
-                    return Err(unsupported("an aggregate in a streaming query"));
-                }
-                let exprs = items.iter().filter_map(|i| match i {
-                    ProjectItemPlan::Expr { expr, .. } => Some(expr.as_ref()),
-                    ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. } => None,
-                });
-                check("Project", subqueries, exprs)?;
+                check_items("Project", subqueries, items)?;
                 steps.push(Step::Project {
                     layout: layout.clone(),
                     items: items.clone(),
+                    nullable: nullable.clone(),
+                });
+                input
+            }
+            PhysNode::Generate {
+                input,
+                layout,
+                kind,
+                outer,
+                arg,
+                subqueries,
+            } if changes => {
+                check("Generate", subqueries, std::iter::once(arg.as_ref()))?;
+                steps.push(Step::Generate {
+                    layout: layout.clone(),
+                    kind: *kind,
+                    outer: *outer,
+                    arg: Arc::clone(arg),
+                });
+                input
+            }
+            PhysNode::Expand {
+                input,
+                layout,
+                projections,
+                nullable,
+                subqueries,
+            } if changes => {
+                for items in projections {
+                    check_items("Expand", subqueries, items)?;
+                }
+                steps.push(Step::Expand {
+                    layout: layout.clone(),
+                    projections: projections.clone(),
                     nullable: nullable.clone(),
                 });
                 input
@@ -144,7 +197,19 @@ pub fn stream_operators_over<'a>(
     })
 }
 
-/// Refuses what a streaming filter or projection cannot evaluate.
+/// [`check`] of the projection `items`.
+fn check_items(node: &str, subqueries: &[SubqueryPlan], items: &[ProjectItemPlan]) -> Result<()> {
+    if items.iter().any(|i| finalize_state(i).is_some()) {
+        return Err(unsupported("an aggregate in a streaming query"));
+    }
+    let exprs = items.iter().filter_map(|i| match i {
+        ProjectItemPlan::Expr { expr, .. } => Some(expr.as_ref()),
+        ProjectItemPlan::Column { .. } | ProjectItemPlan::NullOf { .. } => None,
+    });
+    check(node, subqueries, exprs)
+}
+
+/// Refuses what a stateless streaming operator cannot evaluate.
 fn check<'e>(
     node: &str,
     subqueries: &[SubqueryPlan],
@@ -171,7 +236,7 @@ fn unsupported(feature: &str) -> KrishivError {
     .into()
 }
 
-/// One filter or projection as plan data.
+/// One stateless operator as plan data.
 enum Step {
     Filter {
         layout: Vec<AttrId>,
@@ -181,6 +246,17 @@ enum Step {
         layout: Vec<AttrId>,
         items: Vec<ProjectItemPlan>,
         nullable: Option<Vec<bool>>,
+    },
+    Generate {
+        layout: Vec<AttrId>,
+        kind: GeneratorKind,
+        outer: bool,
+        arg: Arc<Expr>,
+    },
+    Expand {
+        layout: Vec<AttrId>,
+        projections: Vec<Vec<ProjectItemPlan>>,
+        nullable: Vec<bool>,
     },
 }
 
@@ -200,6 +276,17 @@ impl Step {
                 nullable,
             } => project_op(input, layout, items, nullable.as_deref(), &v)
                 .map(|p| p as Arc<dyn Operator>),
+            Self::Generate {
+                layout,
+                kind,
+                outer,
+                arg,
+            } => generate_op(input, layout, *kind, *outer, arg, &v).map(|g| g as Arc<dyn Operator>),
+            Self::Expand {
+                layout,
+                projections,
+                nullable,
+            } => expand_op(input, layout, projections, nullable, &v),
         };
         // Compiling recurses once per expression level, as planning does.
         krishiv_common::stack::on_big_stack(run)
@@ -207,7 +294,7 @@ impl Step {
     }
 }
 
-/// A filter or projection whose expressions are compiled per epoch.
+/// A stateless operator whose expressions are compiled per epoch.
 struct EpochOperator {
     step: Step,
     input: SchemaRef,
@@ -239,6 +326,8 @@ impl Operator for EpochOperator {
         match self.step {
             Step::Filter { .. } => "Filter",
             Step::Project { .. } => "Project",
+            Step::Generate { .. } => "Generate",
+            Step::Expand { .. } => "Expand",
         }
     }
 
@@ -247,7 +336,7 @@ impl Operator for EpochOperator {
     }
 
     fn keeps_partitioning(&self) -> bool {
-        true
+        !matches!(self.step, Step::Expand { .. })
     }
 
     fn stream_safe(&self) -> bool {

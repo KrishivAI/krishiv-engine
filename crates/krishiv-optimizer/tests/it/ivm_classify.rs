@@ -2,7 +2,7 @@
 //! `ivm::classify` over a corpus of reason queries: one query per row of the operator rule table
 //! (design `0.4-M1-incrementalization.md` §2), each with the classification it must get.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use krishiv_common::config::Config;
@@ -417,6 +417,10 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u)",
         "full: non_incremental_operator(semi_join)",
     ),
+    (
+        "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u)",
+        "full: non_incremental_operator(anti_join)",
+    ),
     ("SELECT a FROM t WHERE a IN (SELECT a FROM u)", INCREMENTAL),
     (
         "SELECT a FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.a = t.a)",
@@ -457,6 +461,20 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
     (
         "SELECT a FROM t ORDER BY b DESC LIMIT 3 OFFSET 2",
         INCREMENTAL,
+    ),
+    // A column without an order: nothing decides which of two tied rows stays.
+    (
+        "SELECT a, map(a, c) AS m FROM t ORDER BY a LIMIT 3",
+        "full: non_incremental_operator(sort_limit)",
+    ),
+    // A forward match on numbers has a distance, which reads the whole right side.
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a <= u.a) ON t.b = u.d",
+        "full: non_incremental_operator(asof_join)",
     ),
     (
         "SELECT a, row_number() OVER (ORDER BY c) FROM t",
@@ -725,6 +743,50 @@ fn every_named_operator_of_the_classifier_has_words() {
             "{name} has no words"
         );
     }
+}
+
+/// A key whose type no version of the routing hash routes. Spark refuses `DISTINCT` and `GROUP BY` of a variant, so the
+/// plan is made by hand.
+fn unroutable_distinct() -> Plan {
+    let input = crate::as_of::resolve("SELECT parse_json('1') AS v FROM t");
+    Plan::try_new(LogicalPlan::new(PlanNode::Distinct {
+        input: Arc::clone(input.root()),
+    }))
+    .expect("a plan")
+}
+
+/// Design oracle item 6: every operator `classify` refuses by name is given by a query of the corpus, or by a plan SQL
+/// cannot write, and `incrementalize` gives the same reason for it.
+#[test]
+fn every_refused_operator_has_a_query() {
+    let op = |plan: &Plan| match classify(plan) {
+        Classification::Full(RefreshReason::NonIncrementalOperator(op)) => Some(op),
+        _ => None,
+    };
+    let unroutable = unroutable_distinct();
+    assert_eq!(op(&unroutable), Some(NonIncrementalOp::UnroutableKeyType));
+    let rewrite = incrementalize(&unroutable, &IvmOptions::default()).expect("a rewrite");
+    assert!(
+        matches!(
+            &rewrite,
+            Rewrite::Full(RefreshReason::NonIncrementalOperator(
+                NonIncrementalOp::UnroutableKeyType
+            ))
+        ),
+        "{rewrite:?}"
+    );
+    // `PythonUdtf`: `a_deterministic_python_table_function_is_a_constant_relation`.
+    let mut given = BTreeSet::from(["UnroutableKeyType".to_owned(), "PythonUdtf".to_owned()]);
+    for (sql, _) in CORPUS {
+        given.extend(op(&crate::as_of::resolve(sql)).map(|op| format!("{op:?}")));
+    }
+    let missing: BTreeSet<&str> = include_str!("../../src/ivm/classify.rs")
+        .split("NonIncrementalOp::")
+        .skip(1)
+        .filter_map(|rest| rest.split(|c: char| !c.is_alphanumeric()).next())
+        .filter(|name| *name != "Other" && !given.contains(*name))
+        .collect();
+    assert!(missing.is_empty(), "no query gives {missing:?}");
 }
 
 /// A Python table function in `FROM` is a constant relation when it is deterministic and one call sees no input row;

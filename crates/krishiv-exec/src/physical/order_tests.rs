@@ -5,15 +5,18 @@ use std::sync::Arc;
 
 use arrow_schema::DataType;
 use krishiv_functions::registry::builtins;
-use krishiv_plan::{ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr, ResolvedFunction};
+use krishiv_plan::{
+    AttrId, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr, ResolvedFunction,
+};
 
 use super::*;
 use crate::aggregate::AggregateOutput;
 use crate::join::JoinType;
 use crate::operators::SortKey;
 use crate::physical::{
-    DeltaJoinInput, HashScheme, LookupJoinType, LookupOutputMode, MarksId, NestedLoopPlan,
-    OperatorId, StreamLookupJoinPlan, StreamMatchJoinPlan, WindowPlan,
+    DeltaJoinInput, HashScheme, LookupJoinType, LookupOutputMode, LoopLimits, MarksId,
+    NestedLoopPlan, OperatorId, StreamAsOfJoinPlan, StreamDeltaLoopPlan, StreamLookupJoinPlan,
+    StreamMatchJoinPlan, WindowPlan,
 };
 
 fn input() -> Box<PhysNode> {
@@ -293,6 +296,34 @@ fn a_stream_join_that_reads_state_or_an_outside_source_does_not_hold() {
         });
         assert!(!join.order_insensitive(true, None), "{join_type:?}");
     }
+    let join = PhysNode::StreamAsOfJoin(StreamAsOfJoinPlan {
+        operator_id: OperatorId(1),
+        inputs: vec![side(), side()],
+        left_value: 0,
+        right_value: 0,
+        ties: vec![0],
+        forward: false,
+        allow_exact: true,
+        left_outer: false,
+        residual: None,
+    });
+    assert!(!join.order_insensitive(true, None));
+    let recursion = PhysNode::StreamDeltaLoop(StreamDeltaLoopPlan {
+        operator_id: OperatorId(1),
+        inputs: vec![side().input],
+        term: Box::new(PhysNode::LoopRef {
+            id: 0,
+            layout: vec![AttrId(1)],
+        }),
+        layout: vec![AttrId(1)],
+        nullable: vec![false],
+        limits: LoopLimits {
+            level: 1,
+            rows: 1,
+            pushed_limit: None,
+        },
+    });
+    assert!(!recursion.order_insensitive(true, None));
     // Not even with ordered output and no cache: the source itself may answer differently.
     for output_mode in [LookupOutputMode::Ordered, LookupOutputMode::Unordered] {
         let join = PhysNode::StreamLookupJoin(Box::new(StreamLookupJoinPlan {

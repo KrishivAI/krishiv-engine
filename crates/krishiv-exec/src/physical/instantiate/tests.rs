@@ -400,12 +400,13 @@ fn unique_keys_only_run_as_one_hash_aggregate() {
 #[test]
 fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
     use crate::physical::{
-        DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, PhysNode,
-        StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDeltaJoinPlan,
-        StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinKey,
-        StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
-        StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
-        StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+        DeltaJoinInput, LookupJoinType, LookupOutputMode, LoopLimits, OperatorId, PhysNode,
+        StreamAggregatePlan, StreamAsOfJoinPlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+        StreamDeltaJoinPlan, StreamDeltaLoopPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+        StreamJoinBound, StreamJoinColumn, StreamJoinKey, StreamJoinRange, StreamJoinSide,
+        StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
+        StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
+        StreamWindowOutput, StreamWindowPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -501,6 +502,41 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
                 join_type: crate::join::JoinType::FullOuter,
                 null_safe: vec![false],
                 residual: None,
+            }),
+            vec![0, 1],
+        ),
+        (
+            PhysNode::StreamAsOfJoin(StreamAsOfJoinPlan {
+                operator_id: OperatorId(1),
+                inputs: (0..2)
+                    .map(|i| DeltaJoinInput {
+                        input: feed(i),
+                        keys: vec![0],
+                        projection: vec![0],
+                    })
+                    .collect(),
+                left_value: 0,
+                right_value: 0,
+                ties: vec![0],
+                forward: false,
+                allow_exact: true,
+                left_outer: false,
+                residual: None,
+            }),
+            vec![0, 1],
+        ),
+        (
+            PhysNode::StreamDeltaLoop(StreamDeltaLoopPlan {
+                operator_id: OperatorId(1),
+                inputs: vec![feed(0)],
+                term: Box::new(feed(1)),
+                layout: vec![krishiv_plan::AttrId(1)],
+                nullable: vec![false],
+                limits: LoopLimits {
+                    level: 1,
+                    rows: 1,
+                    pushed_limit: None,
+                },
             }),
             vec![0, 1],
         ),

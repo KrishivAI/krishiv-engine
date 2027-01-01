@@ -158,6 +158,10 @@ impl Operator for UnionRelabel {
         "UnionRelabel"
     }
 
+    fn stream_safe(&self) -> bool {
+        true
+    }
+
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.output)
     }

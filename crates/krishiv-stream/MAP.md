@@ -45,13 +45,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
   all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
   the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
-  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`. A view's refresh runs it over weighted changes with no
+  event time.
 - `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
   from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
   partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
   under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
   `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
   more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
+  A view's refresh runs it over weighted changes with no event time.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
@@ -290,6 +292,23 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   has changed nothing, so it runs again; the same holds for the three operators below. The residual sees net pairs only: a
   pair that no snapshot has never reaches it. `delta_join/lower.rs`: `delta_join_spec`, the
   plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
+  A join with no equality is this operator with no key: all rows are one key group, so one task holds both inputs and the
+  condition is the residual of every pair. Limit: a refresh costs `|ΔL|·|R| + |L|·|ΔR|`; krishiv-exec's `ThetaJoin` with its
+  `Band` would read less, and no operator uses it yet. `delta_join/pairs.rs`: the pairs of a barrier in chunks.
+- `asof_join.rs` (0.4 M1): `StreamAsOfJoin`, the as-of join of two change streams over the delta join's task and barrier,
+  with krishiv-exec's `AsOf` as its state. Of right rows with the nearest value the last (backward) or first (forward) by the
+  plan's ties matches, as in a full refresh (`krishiv_optimizer::ivm::total_order`). The residual sees a left row's
+  candidates from the nearest on and stops at the match. Limit: it is evaluated pair by pair. `asof_join/lower.rs`:
+  `as_of_join_spec`, the plan node to a `StreamAsOfJoinSpec`. `asof_join/tests.rs`: against a full join for every way to
+  match, restores, a full pool.
+- `delta_loop.rs` (0.4 M1): `StreamDeltaLoop`, a `UNION ALL` recursive CTE over changing inputs. The sum of the levels is the
+  result; the term (`Term`: inputs, stateless chains, unions, delta joins) runs over the change of each level. States:
+  `loop_levels.k1` (level, 4 bytes big-endian, to its number of rows) and `loop_<join>_<side>` per side of each join of the
+  term, whose keys start with the level when the side reads the loop. All rows are in the one key group of rows without a
+  key. An epoch's rows are held until its barrier and every write is applied at the end, so a refused reservation or an
+  error leaves the state as it was and the barrier can be tried again. The bounds are those of the batch loop.
+  `delta_loop/lower.rs`: the spec from a `StreamDeltaLoopPlan`. `delta_loop/tests.rs`: epochs, restores and bounds, and a
+  proptest against the levels computed from the whole inputs.
 - `match_join.rs` (0.4 M1): `StreamMatchJoin`, the outer, left semi, left anti and existence join of two change streams over
   the delta join's state: a preserved row is shown, padded or flagged by whether it has a match, read before the epoch's
   changes are stored. A residual adds one namespace and one snapshot per preserved side, the match counts; other join types
@@ -297,11 +316,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   against a full join for every type and condition, restores, a full pool.
 - `recompute.rs` (0.4 M1): `StreamRecomputeGroups`, `GROUP BY` over a change stream with aggregates that cannot be inverted
   (`min`, `max`, a float `sum`): the groups an epoch touches are evaluated again from their stored rows at the barrier, a chunk
-  of rows at a time, a row with a large weight by doubling; two namespaces and two snapshots, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
+  of rows at a time, a row with a large weight by doubling; two namespaces and two snapshots, the rows and the last output. The `DISTINCT` calls are folded apart, over the
+  first stored row of each argument value, whatever its weight. `recompute/lower.rs`: `recompute_spec`,
   the plan node to a `StreamRecomputeSpec`. `recompute/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `aggregate/incremental.rs` (0.4 M1): `StreamIncAggregate`, `GROUP BY` over a change stream with aggregates that can take a
   row out (`count`, `sum`, `avg` and their `try_` forms, over exact types): a group's totals are changed at the barrier and
-  its old and new rows sent when they differ; one namespace, and one more for the spellings of a collated key. A late
+  its old and new rows sent when they differ; one namespace, and one more for the spellings of a collated key. `DISTINCT` calls share one set of arguments, kept by an inner `StreamDistinct`
+  on the group's keys and the arguments (two more namespaces and snapshots): its changes of weight 1 and -1 move those calls and never the
+  group's row count. A barrier refused for memory keeps what the inner one already gave, so a retry does not fold it twice. A late
   retraction is an error under every policy. `aggregate/incremental/lower.rs`: `inc_aggregate_spec`, the plan node to a
   `StreamIncAggregateSpec`. `aggregate/incremental/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
@@ -321,6 +343,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `RefreshState` the backend and the snapshots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
   range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
   keys over several refreshes and task counts, against the rows' summed weights.
+  A `UNION ALL` is no fragment: each branch sends to the operator above it over its own edge, or is its own output of the view.
+  `refresh/inputs.rs`: `InputsOfEdges` gives an operator whose input comes over several edges each batch under that input's number.
+  `refresh/constant.rs`: the rows of a `VALUES` or a one-row relation as a source that stays at version 0: insertions in the
+  first refresh, nothing after it, and no operator state.
+  `refresh/state/recursion.rs`: the descriptor of a recursive CTE: its inputs and the joins of its term are its lineage, its
+  bounds are no part. The joins of the term have no id of their own in a checkpoint.
   `refresh/state.rs`: the descriptor of each stateful operator (`LoweredRefresh::operators`, the one nearest the view
   first). Its hashes follow a column from its table's name, never from a source id or an attribute id, because the next
   plan may order a join's inputs in another way; the hashes are stored, so a change of what is hashed needs a new

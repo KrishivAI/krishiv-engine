@@ -56,14 +56,14 @@ use self::partition::{Entry, Ranker, TAG_HEADER, TAG_ROW, Visit, Walk, split_key
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
-use crate::ivm_state::sources;
+use crate::ivm_state::{sources, taken_back, unreadable};
 use crate::join::layout::{NULL_TIME, expired_buckets};
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 
 /// The state table's base name.
-const STATE_NAME: &str = "topn_rows";
+pub(crate) const STATE_NAME: &str = "topn_rows";
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 /// Bytes a scan reads first; every later read doubles, up to [`STEP_BYTES`].
@@ -349,6 +349,12 @@ impl StreamTopN {
         )
     }
 
+    /// `error` of the entry stored under `key`, as this operator reports it.
+    fn unreadable(&self, key: &[u8], error: KrishivError) -> KrishivError {
+        let closes = self.spec.time.is_some();
+        unreadable(self.spec.operator, &self.state_name(), closes, key, error)
+    }
+
     fn ranker(&self) -> Ranker {
         Ranker::new(self.spec.function, self.spec.limit)
     }
@@ -534,7 +540,8 @@ impl StreamTopN {
         for (index, (key, entry)) in cursor.entries.iter_mut().enumerate() {
             match task.overlay.get(key) {
                 Some(Some(value)) => {
-                    cursor.were_negative += combine(entry, value)?;
+                    cursor.were_negative +=
+                        combine(entry, value).map_err(|e| self.unreadable(key, e))?;
                 }
                 Some(None) => {}
                 None => unknown.push(index),
@@ -549,8 +556,9 @@ impl StreamTopN {
             let read = task.handle.multi_get(&keys, LAST_COMMIT);
             let values = read.await?;
             for (index, value) in unknown.into_iter().zip(values) {
-                if let (Some((_, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
-                    cursor.were_negative += combine(entry, &value)?;
+                if let (Some((key, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
+                    cursor.were_negative +=
+                        combine(entry, &value).map_err(|e| self.unreadable(key, e))?;
                 }
             }
         }
@@ -767,8 +775,8 @@ impl StreamTopN {
 
     /// Applies one entry of a scan.
     fn visit(&self, walk: &mut Walk, key: &Bytes, value: &[u8], edits: &mut Edits) -> Result<()> {
-        let entry = Entry::decode(value)?;
-        let split = split_key(key, &entry)?;
+        let entry = Entry::decode(value).map_err(|e| self.unreadable(key, e))?;
+        let split = split_key(key, &entry).map_err(|e| self.unreadable(key, e))?;
         if walk.partition.as_deref() != Some(split.partition) {
             walk.partition = Some(Bytes::copy_from_slice(split.partition));
             walk.ranker.restart();
@@ -780,9 +788,8 @@ impl StreamTopN {
             }
             TAG_ROW => {}
             tag => {
-                return Err(corrupt(format!(
-                    "a stream top-N has a key with the tag {tag}"
-                )));
+                let error = corrupt(format!("a stream top-N has a key with the tag {tag}"));
+                return Err(self.unreadable(key, error));
             }
         }
         let kept = walk.ranker.keep(split.order, entry.copies);
@@ -877,11 +884,13 @@ impl StreamTopN {
         task.settle_memory();
         let values = rows.iter().map(AsRef::as_ref).collect::<Vec<&[u8]>>();
         let arrays = decode_rows(self.spec.schema.fields(), &values)
-            .map_err(|e| corrupt(format!("a stored row is unreadable: {e}")))?;
+            .map_err(|e| corrupt(format!("a stored row is unreadable: {e}")))
+            .map_err(|e| self.unreadable(&[], e))?;
         let options = RecordBatchOptions::new().with_row_count(Some(values.len()));
         let schema = Arc::clone(&self.spec.schema);
         let data = RecordBatch::try_new_with_options(schema, arrays, &options)
-            .map_err(|e| corrupt(format!("the stored rows do not fit the schema: {e}")))?;
+            .map_err(|e| corrupt(format!("the stored rows do not fit the schema: {e}")))
+            .map_err(|e| self.unreadable(&[], e))?;
         if weighted {
             Ok(Batch::with_weights(
                 data,
@@ -904,10 +913,12 @@ impl StreamTopN {
                 )));
             }
             if task.negative > 0 {
-                return Err(internal(format!(
-                    "{} rows of a stream top-N were taken back more often than they came",
-                    task.negative
-                )));
+                return Err(taken_back(
+                    self.spec.operator,
+                    self.state_name(),
+                    self.spec.time.is_some(),
+                    task.negative,
+                ));
             }
             task.emission = Some(Emission {
                 phase: if self.spec.output == TopNOutput::Complete {

@@ -19,8 +19,9 @@ pub static IVM_LATE_RETRACTION: ConfigEntry = ConfigEntry {
           the view's operator state does not hold (a late retraction): `error` fails the refresh \
           with KRISHIV_IVM_LATE_RETRACTION, `full_refresh` recomputes the view and records \
           `late_retraction_full_refresh` as the refresh reason, `warn_drop` drops the \
-          retraction, logs a warning and counts it in the refresh metrics (the view may then \
-          differ from its query until a full refresh). One default for every source: 0.4's \
+          retraction and logs a warning with the count (the view may then differ from its query \
+          until a full refresh); an operator that cannot tell which row to drop, such as an \
+          aggregate, a window function or a top-N, recomputes the view as `full_refresh` does. One default for every source: 0.4's \
           sources are lake tables, for which the default is `error`.",
     scope: Scope::Session,
     settable_by: SettableBy::User,

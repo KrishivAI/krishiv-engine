@@ -8,6 +8,8 @@
 //! The rows between those nodes are weighted changes (design §2); the plan holds no weight column of its own.
 //!
 //! [`StreamMatchJoinPlan`] is the outer, semi, anti or existence join of two change streams, under `ivm_match_join_v1`.
+//! [`StreamAsOfJoinPlan`] is the as-of join of two change streams, under `ivm_asof_join_v1`.
+//! [`StreamDeltaLoopPlan`] is a recursive common table expression over change streams, under `ivm_loop_v1`.
 //! [`StreamSourcePlan`] is the leaf of a streaming query instead (design 0.4-DS-2), under the codec feature
 //! `stream_source`: its rows are appended ones, and krishiv-stream's `lower` binds it to a running source.
 //!
@@ -21,11 +23,11 @@
 //! processing-time join of each input row with the rows an external lookup source answers for its key.
 
 use arrow_schema::SchemaRef;
-use krishiv_plan::{BoundColumn, ReadSource, TableVersion};
+use krishiv_plan::{AttrId, BoundColumn, ReadSource, TableVersion};
 use krishiv_types::DataType;
 
 use super::data::plan_data;
-use super::{AggregatePlan, PhysNode, Residual, ScanNode};
+use super::{AggregatePlan, LoopLimits, PhysNode, Residual, ScanNode};
 use crate::SortKey;
 use crate::join::JoinType;
 use crate::window::{RankLike, WindowFunction, WindowFunctionPlan};
@@ -119,6 +121,53 @@ impl StreamMatchJoinPlan {
             | JoinType::RightAnti => None,
         }
     }
+}
+
+/// The as-of join of two change streams: each left row with the nearest right row of its key, in one direction
+/// (design §2 "As-of join"). The states `asof_left` and `asof_right` hold each input's projection by key and as-of
+/// value. Keys compare with `=`; a null-safe equality is part of the residual. The output is both projections, left
+/// first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamAsOfJoinPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The left and the right input: exactly two, whose keys may be empty.
+    pub inputs: Vec<DeltaJoinInput>,
+    /// The left input's column that holds the as-of value.
+    pub left_value: usize,
+    /// The right input's column that holds the as-of value, of the left one's type.
+    pub right_value: usize,
+    /// The right input's columns that order the right rows of one value, ascending with NULLs first: the last row
+    /// going backward and the first going forward is the match.
+    pub ties: Vec<usize>,
+    /// The least right value at or after the left one instead of the greatest at or before it.
+    pub forward: bool,
+    /// Whether equal values match.
+    pub allow_exact: bool,
+    /// Whether a left row without a match is kept, with NULLs.
+    pub left_outer: bool,
+    /// Conjuncts of the join condition over both projections, left first; a right row that fails them is passed over.
+    pub residual: Option<Residual>,
+}
+
+/// A recursive common table expression over change streams: the change of the sum of its levels (design §2
+/// "Recursion", codec feature `ivm_loop_v1`). Level 0 is the anchor, and the term makes each next level from the one
+/// before it. The term is plan data that the operator runs itself, once per level: stateless nodes, unions and
+/// [`StreamDeltaJoinPlan`]s, whose state is kept under this operator's id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamDeltaLoopPlan {
+    /// The operator's stable id.
+    pub operator_id: OperatorId,
+    /// The anchor, then the relations the term reads that do not read the loop.
+    pub inputs: Vec<PhysNode>,
+    /// The recursive term. Its [`PhysNode::LoopRef`]s read the previous level (id 0) or the input of that place.
+    pub term: Box<PhysNode>,
+    /// The attribute of each output column.
+    pub layout: Vec<AttrId>,
+    /// Whether each output column may be null (the anchor's or the term's may be).
+    pub nullable: Vec<bool>,
+    /// The bounds of the recursion, without a pushed limit.
+    pub limits: LoopLimits,
 }
 
 /// An aggregate maintained per touched group: invertible accumulators for
@@ -408,7 +457,8 @@ pub struct StreamTopNPlan {
 
 impl StreamTopNPlan {
     /// Why the plan is no top-N an operator can run, if it is not. The plan codec refuses such a plan both ways.
-    /// Input that takes rows back keeps every row in state, so its partitions must close.
+    /// Input that takes rows back keeps every row in state, so a streaming query's partitions must close; the refresh
+    /// of a view has no event time, keeps its input and sends changes.
     #[must_use]
     pub fn fault(&self) -> Option<&'static str> {
         if self.limit == 0 {
@@ -418,7 +468,7 @@ impl StreamTopNPlan {
             return Some("a stream top-N without an order");
         }
         match self.time {
-            None if self.retracts => {
+            None if self.retracts && self.output != StreamTopNOutput::Changelog => {
                 Some("a stream top-N over input that takes rows back, without an event time")
             }
             None if self.output == StreamTopNOutput::Append => {
@@ -514,7 +564,8 @@ pub enum StreamWindowOutput {
 /// Window functions over the partitions of a stream (P4-T034): each partition a barrier finds changed is computed again
 /// from its rows in state. The output is the input's columns, then one column per function.
 ///
-/// Every row of a partition stays in state until the watermark closes the partition, so `time` is required.
+/// Every row of a partition stays in state until the watermark closes the partition, so a streaming query needs `time`.
+/// The refresh of a view has none: it keeps its input, and sends changes of an input that takes rows back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamWindowPlan {
     /// The operator's stable id.
@@ -529,7 +580,7 @@ pub struct StreamWindowPlan {
     pub functions: Vec<WindowFunctionPlan>,
     /// Whether the input takes rows back.
     pub retracts: bool,
-    /// The partition column whose event time closes a partition; [`Self::fault`] refuses a plan without one.
+    /// The partition column whose event time closes a partition; `None` only in the refresh of a view.
     pub time: Option<StreamDedupTime>,
     /// What is emitted.
     pub output: StreamWindowOutput,
@@ -554,12 +605,14 @@ impl StreamWindowPlan {
             }
         }
         match self.time {
-            None => Some("a stream window without an event time"),
+            None if !self.retracts || self.output != StreamWindowOutput::Changelog => {
+                Some("a stream window without an event time")
+            }
             Some(time) if !self.partition_by.iter().any(|k| k.column == time.column) => {
                 Some("a stream window whose event time is not a partition column")
             }
             // The window operator partitions by whole columns, so the state key must too.
-            Some(_)
+            None | Some(_)
                 if self.partition_by.iter().any(|k| {
                     k.field.is_some()
                         && ![0, 1].iter().all(|&part| {
@@ -571,7 +624,7 @@ impl StreamWindowPlan {
             {
                 Some("a stream window partitioned by a part of a window column")
             }
-            Some(_) => None,
+            None | Some(_) => None,
         }
     }
 }
@@ -582,6 +635,10 @@ plan_data!(struct StreamDeltaScanPlan { scan, from, to });
 plan_data!(struct DeltaJoinInput { input, keys, projection });
 plan_data!(struct StreamDeltaJoinPlan { operator_id, inputs, null_safe, residual });
 plan_data!(struct StreamMatchJoinPlan { operator_id, inputs, join_type, null_safe, residual });
+plan_data!(struct StreamAsOfJoinPlan {
+    operator_id, inputs, left_value, right_value, ties, forward, allow_exact, left_outer, residual
+});
+plan_data!(struct StreamDeltaLoopPlan { operator_id, inputs, term, layout, nullable, limits });
 plan_data!(struct StreamAggregatePlan { input, operator_id, aggregate });
 plan_data!(struct StreamDistinctPlan { input, operator_id, keys, args });
 plan_data!(

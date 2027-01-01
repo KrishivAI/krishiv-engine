@@ -25,6 +25,7 @@ use krishiv_plan::TableVersion;
 use krishiv_state::{InstanceBudget, MemoryBackend};
 use krishiv_types::stream::{EpochId, SinkId, SourceId};
 
+use super::constant::{Constant, VERSION, leaves};
 use super::io::{RefreshIo, SinkState, is_part};
 use super::lower::{
     ChangeBinding, LoweredRefresh, RefreshState, SourceRange, lower_refresh, unsupported,
@@ -56,6 +57,7 @@ use crate::sinks::mv::{MvCommitReport, MvSinkSpec, MvStreamSink, MvWrite};
 use crate::source::ReadLimit;
 use crate::trigger::{Profile, TriggeredKind};
 use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::ivm::weighted::LateRetraction;
 
 #[cfg(test)]
 mod tests;
@@ -81,7 +83,9 @@ pub struct RefreshRun {
     pub worker: WorkerContext,
     /// How the aggregates are evaluated.
     pub eval: StreamAggregateEval,
-    /// One per scan of the plan, left to right.
+    /// What a retraction the saved state does not hold does (`krishiv.ivm.lateRetraction`).
+    pub late: LateRetraction,
+    /// One per scan of the plan, left to right. The constant relations of the plan are not among them.
     pub sources: Vec<RefreshSource>,
     /// The view's table. Its `root` is the checkpoint; its `source_versions` are set here.
     pub sink: MvSinkSpec,
@@ -140,6 +144,9 @@ pub struct RefreshEnd {
     pub rows_read: Vec<u64>,
     /// The refresh finished one that a crash left, at that one's versions; the asked ones were not read.
     pub finished_open: bool,
+    /// The late retractions this refresh dropped ([`LateRetraction::WarnDrop`]), by weight. Above 0 the view may
+    /// differ from its query until a full refresh.
+    pub late_dropped: u64,
 }
 
 /// Runs one refresh. `None` when it was cancelled through the handle `on_started` gets.
@@ -155,6 +162,7 @@ pub async fn run_refresh(
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<Option<RefreshEnd>> {
     run.start.sources = source_names(&run.plan)?;
+    let tables = with_constants(&mut run)?;
     let log = CheckpointLog::new(run.sink.root.clone(), WriterId::random());
     let metadata = log.open_metadata(run.metadata).await?;
     let state = state_plan(
@@ -184,6 +192,7 @@ pub async fn run_refresh(
             }
             Box::pin(run_generation(
                 run,
+                &tables,
                 &log,
                 &metadata,
                 &started,
@@ -213,12 +222,38 @@ pub async fn run_refresh(
     Ok(end)
 }
 
+/// Puts the constant relations of the plan among its sources, in the plan's order. The answer says which sources are
+/// tables: the caller knows only those.
+fn with_constants(run: &mut RefreshRun) -> Result<Vec<bool>> {
+    let leaves = leaves(&run.plan);
+    // Where the view has its tables at some version without a checkpoint, it has the constants as well.
+    let from = (run.sources.iter().any(|s| s.range.from.is_some())).then_some(VERSION);
+    let mut given = std::mem::take(&mut run.sources).into_iter();
+    let mut tables = Vec::with_capacity(leaves.len());
+    for leaf in leaves {
+        let constant = Constant::of(leaf);
+        tables.push(constant.is_none());
+        run.sources.push(match constant {
+            Some(constant) => RefreshSource {
+                source: Arc::new(constant),
+                range: SourceRange { from, to: VERSION },
+            },
+            None => given.next().ok_or_else(sources_do_not_fit)?,
+        });
+    }
+    if given.next().is_some() {
+        return Err(sources_do_not_fit());
+    }
+    Ok(tables)
+}
+
 /// The plan lowered only to learn its operators: nothing runs it.
 fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
         eval: run.eval.clone(),
+        late: run.late,
     };
     let mut scans = (0..).map(SourceId).zip(&run.sources);
     let lowered = lower_refresh(&run.plan, &run.worker, &state, |_| {
@@ -328,6 +363,7 @@ fn warn_of_start(started: &Started, assignment: &StateAssignment, env: &dyn Driv
 )]
 async fn run_generation(
     run: RefreshRun,
+    tables: &[bool],
     log: &CheckpointLog,
     metadata: &CheckpointMetadata,
     started: &Started,
@@ -399,7 +435,11 @@ async fn run_generation(
         }
         work => work,
     };
-    let versions: Vec<TableVersion> = ranges.iter().map(|range| range.to).collect();
+    let versions: Vec<TableVersion> = (ranges.iter().zip(tables))
+        .filter(|(_, table)| **table)
+        .map(|(range, _)| range.to)
+        .collect();
+    let view = run.sink.mv.clone();
     let sink = Arc::new(MvStreamSink::new(MvSinkSpec {
         source_versions: (run.source_versions)(&versions),
         ..run.sink
@@ -415,7 +455,7 @@ async fn run_generation(
     let lowered = lower_assigned(
         &run.plan,
         &run.worker,
-        run.eval,
+        (run.eval, run.late),
         assignment,
         restored.is_some(),
         |_| {
@@ -543,11 +583,22 @@ async fn run_generation(
         return Ok(None);
     };
     clean_staged(&io, &sink, log, started.generation, &sink_id, env).await;
+    let late_dropped = io.late_dropped();
+    if late_dropped > 0 {
+        env.warn(&format!(
+            "the refresh of {view} dropped {late_dropped} late retractions (krishiv.ivm.lateRetraction = warn_drop): \
+             the view may differ from its query until a full refresh"
+        ));
+    }
     Ok(Some(RefreshEnd {
         epoch,
         commit: sink.take_report(),
-        rows_read: (sources.iter().map(|(id, _)| io.rows_read(*id))).collect(),
+        rows_read: (sources.iter().zip(tables))
+            .filter(|(_, table)| **table)
+            .map(|((id, _), _)| io.rows_read(*id))
+            .collect(),
         finished_open: work.is_left_over(),
+        late_dropped,
     }))
 }
 

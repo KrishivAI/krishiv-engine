@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The window over batches, barriers, restores and more tasks, against a reference model.
 
+use krishiv_common::error::ErrorClass;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -942,25 +943,28 @@ async fn a_full_pool_leaves_the_state_as_it_was() {
 
 #[tokio::test]
 async fn a_row_taken_back_too_often_fails_at_the_barrier() {
-    let row = (Some(1), None, ZERO, 1);
-    let spec = StreamWindowSpec {
-        retracts: true,
-        ..total(false)
-    };
-    let mut run = Run::new(spec).await;
-    run.begin(-1, -1).await;
-    // Within the epoch the order of an insert and its retraction does not matter.
-    run.push(&[(row, -1)]).await;
-    run.push(&[(row, 1)]).await;
-    assert_eq!(run.checkpoint().await, Outs::new());
-    run.begin(-1, -1).await;
-    run.push(&[(row, -1)]).await;
-    let error = run.try_barrier(BarrierKind::Checkpoint).await;
-    let error = error.expect_err("a negative count").to_string();
-    assert!(
-        error.contains("taken back more often than they came"),
-        "{error}"
-    );
+    // Without an event time the state is a view's, and a full refresh repairs it.
+    for (timed, class) in [
+        (false, ErrorClass::KrishivIvmLateRetraction),
+        (true, ErrorClass::InternalError),
+    ] {
+        let row = (Some(1), timed.then_some(10), ZERO, 1);
+        let spec = StreamWindowSpec {
+            retracts: true,
+            ..total(timed)
+        };
+        let mut run = Run::new(spec).await;
+        run.begin(-1, -1).await;
+        // Within the epoch the order of an insert and its retraction does not matter.
+        run.push(&[(row, -1)]).await;
+        run.push(&[(row, 1)]).await;
+        assert_eq!(run.checkpoint().await, Outs::new());
+        run.begin(-1, -1).await;
+        run.push(&[(row, -1)]).await;
+        let error = run.try_barrier(BarrierKind::Checkpoint).await;
+        let error = error.expect_err("a negative count");
+        assert_eq!(error.error_class(), class, "{error}");
+    }
 }
 
 #[tokio::test]
@@ -1054,5 +1058,32 @@ fn a_spec_that_cannot_run_is_refused() {
     for (spec, text) in bad {
         let error = StreamWindow::new(spec).expect_err(text).to_string();
         assert!(error.contains(text), "{error}");
+    }
+}
+
+/// A damaged row fails the epoch that reads it: a view's with the view's own error, which makes an automatic refresh
+/// recompute it, and a stream's with Spark's.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    use krishiv_common::error::ErrorClass;
+    for (timed, class) in [
+        (false, ErrorClass::KrishivIvmStateCorrupt),
+        (true, ErrorClass::CannotLoadStateStoreUncategorized),
+    ] {
+        crate::ivm_state::damage::refuses_damage(1, class, async |backend| {
+            let mut run = Run::new(StreamWindowSpec {
+                backend,
+                ..total(timed)
+            })
+            .await;
+            for value in [1, 2] {
+                run.begin(-1, -1).await;
+                let row = (Some(1), Some(0), ZERO, value);
+                run.try_push(&[(row, 1)]).await?;
+                run.try_barrier(BarrierKind::Checkpoint).await?;
+            }
+            Ok(())
+        })
+        .await;
     }
 }

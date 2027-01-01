@@ -802,18 +802,36 @@ impl GroupState {
     /// [`AggStateError::Calls`] when a row does not have one value per call; [`AggStateError::Invalid`] when the row
     /// count would go below zero or below a call's non-NULL count, or as [`AggState::apply`].
     pub fn apply_delta(&mut self, rows: &[(&[Option<i128>], i64)]) -> Result<(), AggStateError> {
+        self.apply_deltas(rows, &[])
+    }
+
+    /// [`Self::apply_delta`] of a group with `DISTINCT` calls: `rows` are the group's changed rows, with no value for
+    /// such a call, and `distinct` the changes of its set of distinct arguments (weight 1 for a new one, -1 for one
+    /// whose last row left), with values only for such calls. Only `rows` change the row count.
+    ///
+    /// # Errors
+    /// As [`Self::apply_delta`].
+    pub fn apply_deltas(
+        &mut self,
+        rows: &[(&[Option<i128>], i64)],
+        distinct: &[(&[Option<i128>], i64)],
+    ) -> Result<(), AggStateError> {
         let mut net_rows = 0_i128;
         let mut net: Vec<NetCall> = self.calls.iter().map(NetCall::of).collect();
-        for &(values, w) in rows {
+        let counted = rows.iter().map(|row| (row, true));
+        let uncounted = distinct.iter().map(|row| (row, false));
+        for (&(values, w), is_row) in counted.chain(uncounted) {
             if values.len() != net.len() {
                 return Err(AggStateError::Calls {
                     expected: net.len(),
                     found: values.len(),
                 });
             }
-            net_rows = net_rows
-                .checked_add(w.into())
-                .ok_or(AggStateError::Overflow("row count"))?;
+            if is_row {
+                net_rows = net_rows
+                    .checked_add(w.into())
+                    .ok_or(AggStateError::Overflow("row count"))?;
+            }
             for (call, &x) in net.iter_mut().zip(values) {
                 call.add(x, w)?;
             }

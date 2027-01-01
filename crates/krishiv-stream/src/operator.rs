@@ -90,6 +90,10 @@ pub trait StreamStateOp: Send + Sync {
     /// after one that asked for memory, so an operator counts rows when it takes the batch.
     /// Counted are input rows, before any partial aggregation; Spark's
     /// `numRowsDroppedByWatermark` is a separate count.
+    ///
+    /// The task asks once more at each barrier, after the last `emit` step: an operator of a view's refresh meets
+    /// its state only there, and answers with the retractions it dropped
+    /// ([`LateRetraction::WarnDrop`](krishiv_exec::ivm::weighted::LateRetraction::WarnDrop)).
     fn take_late(&self, _local: &mut LocalState) -> Vec<LateRows> {
         Vec::new()
     }

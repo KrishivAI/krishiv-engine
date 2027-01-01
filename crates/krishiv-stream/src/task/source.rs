@@ -179,7 +179,7 @@ pub(super) fn idle_sleep(
 pub(super) const WATERMARK_RUN: usize = 64;
 
 /// Returns `Pending` once (waking itself at once), then `Ready`: one turn back to the executor.
-pub(super) async fn yield_once() {
+pub(crate) async fn yield_once() {
     let mut yielded = false;
     futures::future::poll_fn(|cx| {
         if yielded {

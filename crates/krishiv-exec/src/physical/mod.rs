@@ -86,9 +86,10 @@ pub(crate) use instantiate::{
 };
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
-    WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
-    match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
-    stream_join_predicates, stream_operators, stream_operators_over,
+    WorkerContext, as_of_join_residual, change_operators_over, delta_join_residual,
+    exchange_schemas, instantiate, instantiate_task, match_join_residual, plan_schemas,
+    planned_exchange_schemas, stream_aggregate_rules, stream_join_predicates, stream_operators,
+    stream_operators_over, union_relabel,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -97,12 +98,12 @@ pub use splits::{
 };
 pub use stream::{
     DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
-    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
-    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamAggregatePlan, StreamAsOfJoinPlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaLoopPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
+    StreamLookupJoinPlan, StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -472,6 +473,28 @@ impl ExprEnv {
         self.zone_name.as_deref().is_none_or(|name| {
             krishiv_kernels::cast::FixedOffset::parse(name).map(|o| o.0) == self.zone
         })
+    }
+
+    /// The rules of the session's zone: its fixed offset, else the region `zone_name` names.
+    ///
+    /// # Errors
+    /// `INVALID_TIMEZONE` when the name is no zone id.
+    pub fn zone_rules(&self) -> crate::error::Result<krishiv_kernels::datetime::ZoneRef> {
+        zone_rules(self.zone, self.zone_name.as_deref())
+    }
+}
+
+/// The rules of the fixed offset `zone`, else of the region `name`; UTC without either.
+pub(crate) fn zone_rules(
+    zone: Option<i32>,
+    name: Option<&str>,
+) -> crate::error::Result<krishiv_kernels::datetime::ZoneRef> {
+    use krishiv_kernels::cast::FixedOffset;
+    use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
+    match (zone, name) {
+        (Some(offset), _) => Ok(ZoneRef::Fixed(FixedOffset(offset))),
+        (None, Some(name)) => Ok(resolve_zone(name)?),
+        (None, None) => Ok(ZoneRef::Fixed(FixedOffset(0))),
     }
 }
 
@@ -877,6 +900,10 @@ pub enum PhysNode {
     StreamDeltaJoin(StreamDeltaJoinPlan),
     /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
     StreamMatchJoin(StreamMatchJoinPlan),
+    /// The as-of join of two change streams (`ivm_asof_join_v1`).
+    StreamAsOfJoin(StreamAsOfJoinPlan),
+    /// A recursive common table expression over change streams (`ivm_loop_v1`).
+    StreamDeltaLoop(StreamDeltaLoopPlan),
     /// An incremental aggregate of invertible accumulators: of an incremental view (`ivm_v1`), or
     /// of a streaming query, whose plan is never encoded.
     StreamIncAggregate(StreamAggregatePlan),

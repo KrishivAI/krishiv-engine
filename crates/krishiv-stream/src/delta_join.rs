@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-//! [`StreamDeltaJoin`]: the inner equi-join of two or more changing inputs, kept up to date (0.4 M1).
+//! [`StreamDeltaJoin`]: the inner join of two or more changing inputs, kept up to date (0.4 M1).
 //!
 //! Every input has one arrangement, its rows by join key with their weights. The rows of an epoch are held until its
 //! barrier; there `Δ(R₁ ⋈ … ⋈ Rₙ)` is computed from the epoch's changes and the arrangements of the keys they touch,
 //! and the changes are added to the arrangements. The output is a change set too: a row and its retraction may both be
 //! in one batch, so a consumer adds the weights up.
+//!
+//! Two inputs may have no key at all (a cross join, or a join on a condition alone): one task then has every row, and
+//! `pairs.rs` makes the change chunk by chunk.
 //!
 //! The writes are held in memory until a checkpoint barrier commits them. They cannot be spilled: a task that has no
 //! room for an epoch's changes asks for memory before it takes the batch.
@@ -33,12 +36,14 @@ use krishiv_types::stream::EpochId;
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
     Evaluated, Table, arrow_error, concat, epoch_scratch, internal, own_group, refused, resize,
-    weight_value,
+    take_dropped, weight_value,
 };
 use crate::join::overlay::Overlay;
+use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
+mod pairs;
 #[cfg(test)]
 mod tests;
 
@@ -259,7 +264,7 @@ pub(crate) struct Changes {
 
 impl Changes {
     /// The changes at `rows`.
-    fn take(&self, rows: &[u32]) -> Result<Self> {
+    pub(crate) fn take(&self, rows: &[u32]) -> Result<Self> {
         let index = UInt32Array::from(rows.to_vec());
         let take = |columns: &[ArrayRef]| -> Result<Vec<ArrayRef>> {
             columns
@@ -286,7 +291,7 @@ pub(crate) struct Touched {
     /// The join keys, encoded.
     pub(crate) keys: BTreeSet<Vec<u8>>,
     /// Each input's rows, by their place in its [`Changes`].
-    rows: Vec<Vec<u32>>,
+    pub(crate) rows: Vec<Vec<u32>>,
 }
 
 /// The change of the join in one epoch, before the residual condition.
@@ -295,7 +300,7 @@ pub(crate) struct Joined {
     pub(crate) batches: Vec<RecordBatch>,
     pub(crate) weights: Vec<i64>,
     /// The bytes of both.
-    bytes: usize,
+    pub(crate) bytes: usize,
 }
 
 impl Joined {
@@ -303,14 +308,22 @@ impl Joined {
     pub(crate) fn output_bytes(&self) -> usize {
         2 * self.bytes
     }
+
+    fn push(&mut self, batch: RecordBatch, weights: &[i64]) -> usize {
+        let bytes = batch.get_array_memory_size() + size_of_val(weights);
+        self.batches.push(batch);
+        self.weights.extend_from_slice(weights);
+        self.bytes += bytes;
+        bytes
+    }
 }
 
 impl StreamDeltaJoin {
     /// The operator for `spec`.
     ///
     /// # Errors
-    /// Fewer than two inputs, a column that does not exist, key columns that differ in number or type between the
-    /// inputs, or a key type that cannot be a state key.
+    /// Fewer than two inputs, more than two without a key, a column that does not exist, key columns that differ in
+    /// number or type between the inputs, or a key type that cannot be a state key.
     pub fn new(spec: StreamDeltaJoinSpec) -> Result<Self> {
         if spec.inputs.len() < 2 {
             return Err(internal(format!(
@@ -354,6 +367,12 @@ impl StreamDeltaJoin {
                     .into(),
             );
         }
+        if spec.null_safe.is_empty() && spec.inputs.len() != 2 {
+            return Err(internal(format!(
+                "a stream delta join of {} inputs has no key",
+                spec.inputs.len()
+            )));
+        }
         let keys = keys
             .unwrap_or_default()
             .into_iter()
@@ -376,14 +395,6 @@ impl StreamDeltaJoin {
         Ok(join)
     }
 
-    /// How many retractions of rows the state did not hold this task has dropped.
-    ///
-    /// # Errors
-    /// `local` is not this operator's state.
-    pub fn late_dropped(&self, local: &mut LocalState) -> Result<u64> {
-        Ok(task_of(local)?.late_dropped)
-    }
-
     /// Every input's arrangement, empty.
     pub(crate) fn arrangements(&self) -> Result<Vec<Arrangement>> {
         (0..self.spec.inputs.len())
@@ -392,12 +403,23 @@ impl StreamDeltaJoin {
     }
 
     pub(crate) async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let mut tables = Vec::with_capacity(self.spec.inputs.len());
-        for arrangement in self.arrangements()? {
+        let arrangements = self.arrangements()?;
+        let names = arrangements.iter().map(|a| a.state_name().to_owned());
+        self.start_with(names.collect(), ctx).await
+    }
+
+    /// A task whose tables have these state names, one per input.
+    pub(crate) async fn start_with(
+        &self,
+        names: Vec<String>,
+        ctx: &StreamTaskContext,
+    ) -> Result<Task> {
+        let mut tables = Vec::with_capacity(names.len());
+        for name in names {
             let namespace = StateNamespace {
                 query: ctx.query,
                 operator: self.spec.operator,
-                name: arrangement.state_name().to_owned().into(),
+                name: name.into(),
             };
             let backend = self.spec.backend.as_ref();
             tables.push(Table::open(backend, &self.spec.restore, namespace, ctx).await?);
@@ -453,7 +475,7 @@ impl StreamDeltaJoin {
     }
 
     /// The held changes of `input`: its key columns, its stored columns and the weights.
-    fn changes(&self, input: usize, pending: &[Batch]) -> Result<Changes> {
+    pub(crate) fn changes(&self, input: usize, pending: &[Batch]) -> Result<Changes> {
         let side = self
             .spec
             .inputs
@@ -589,11 +611,7 @@ impl StreamDeltaJoin {
         let inputs: Vec<&Arrangement> = arrangements.iter().collect();
         let (columns, weights) = joined_columns(&rows, &inputs, &self.fields, raw)?;
         let batch = counted_batch(&self.spec.schema, columns, weights.len())?;
-        let bytes = batch.get_array_memory_size() + weights.len() * size_of::<i64>();
-        joined.batches.push(batch);
-        joined.bytes += bytes;
-        joined.weights.extend(weights);
-        Ok(bytes)
+        Ok(joined.push(batch, &weights))
     }
 
     /// The join's change for the held batches, which it adds to the state; `None` when no row changed.
@@ -613,12 +631,31 @@ impl StreamDeltaJoin {
                 return Ok(task.refused(missing));
             }
             let (_, deltas) = self.deltas(&changes, &touched, &arrangements)?;
-            let (rows, bytes) = joined_size(&arrangements, &deltas);
-            let width = self.spec.schema.fields().len();
-            if let Some(missing) = task.charge(build_bytes(rows, bytes, width)) {
-                return Ok(task.refused(missing));
+            if self.keys.is_empty() {
+                let missing = self
+                    .pairs(
+                        &mut task.memory,
+                        &arrangements,
+                        &deltas,
+                        raw,
+                        &mut joined,
+                        &mut kept,
+                    )
+                    .await?;
+                if let Some(missing) = missing {
+                    return Ok(task.refused(missing));
+                }
+                for (arrangement, delta) in arrangements.iter_mut().zip(&deltas) {
+                    arrangement.integrate(delta)?;
+                }
+            } else {
+                let (rows, bytes) = joined_size(&arrangements, &deltas);
+                let width = self.spec.schema.fields().len();
+                if let Some(missing) = task.charge(build_bytes(rows, bytes, width)) {
+                    return Ok(task.refused(missing));
+                }
+                kept += self.join(&mut arrangements, &deltas, raw, &mut joined)?;
             }
-            kept += self.join(&mut arrangements, &deltas, raw, &mut joined)?;
             for ((delta, arrangement), written) in
                 deltas.iter().zip(&arrangements).zip(&mut written)
             {
@@ -635,32 +672,59 @@ impl StreamDeltaJoin {
             return Ok(task.refused(missing));
         }
         // The output may fail on its residual condition, so the state is written after it.
-        let output = self.output(joined)?;
+        let output = if self.keys.is_empty() {
+            self.rows(joined)?
+        } else {
+            self.output(joined)?
+        };
         task.apply(written, late_dropped);
         Ok(Evaluated::Done(output))
     }
 
     /// The rows of `joined` that pass the residual condition.
     pub(crate) fn output(&self, joined: Joined) -> Result<Option<Batch>> {
-        if joined.batches.is_empty() {
+        let Some((data, weights)) = self.whole(joined)? else {
             return Ok(None);
-        }
-        let mut data = arrow_select::concat::concat_batches(&self.spec.schema, &joined.batches)
-            .map_err(|e| arrow_error(&e))?;
-        let mut weights = Int64Array::from(joined.weights);
-        if let Some(residual) = &self.spec.residual {
-            // A NULL condition is no match, as in a WHERE; the filter drops both.
-            let mask = residual.evaluate(&data)?;
-            data = arrow_select::filter::filter_record_batch(&data, &mask)
-                .map_err(|e| arrow_error(&e))?;
-            let kept =
-                arrow_select::filter::filter(&weights, &mask).map_err(|e| arrow_error(&e))?;
-            weights = Int64Array::from(kept.to_data());
-        }
+        };
+        let (data, weights) = self.matching(data, weights)?;
         if data.num_rows() == 0 {
             return Ok(None);
         }
         Ok(Some(Batch::with_weights(data, Weights::Column(weights))?))
+    }
+
+    /// The rows of `joined`, which passed the residual condition already.
+    pub(crate) fn rows(&self, joined: Joined) -> Result<Option<Batch>> {
+        self.whole(joined)?
+            .map(|(data, weights)| Ok(Batch::with_weights(data, Weights::Column(weights))?))
+            .transpose()
+    }
+
+    /// The batches of `joined` as one; `None` when it has none.
+    fn whole(&self, joined: Joined) -> Result<Option<(RecordBatch, Int64Array)>> {
+        if joined.batches.is_empty() {
+            return Ok(None);
+        }
+        let data = arrow_select::concat::concat_batches(&self.spec.schema, &joined.batches)
+            .map_err(|e| arrow_error(&e))?;
+        Ok(Some((data, Int64Array::from(joined.weights))))
+    }
+
+    /// The rows of `data` that pass the residual condition, with their weights.
+    fn matching(
+        &self,
+        data: RecordBatch,
+        weights: Int64Array,
+    ) -> Result<(RecordBatch, Int64Array)> {
+        let Some(residual) = &self.spec.residual else {
+            return Ok((data, weights));
+        };
+        // A NULL condition is no match, as in a WHERE; the filter drops both.
+        let mask = residual.evaluate(&data)?;
+        let data =
+            arrow_select::filter::filter_record_batch(&data, &mask).map_err(|e| arrow_error(&e))?;
+        let kept = arrow_select::filter::filter(&weights, &mask).map_err(|e| arrow_error(&e))?;
+        Ok((data, Int64Array::from(kept.to_data())))
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut Task) -> Result<EmitStep> {
@@ -748,5 +812,12 @@ impl StreamStateOp for StreamDeltaJoin {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn take_late(&self, local: &mut LocalState) -> Vec<LateRows> {
+        task_of(local).map_or_else(
+            |_| Vec::new(),
+            |task| take_dropped(self.spec.operator, &mut task.late_dropped),
+        )
     }
 }

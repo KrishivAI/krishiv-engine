@@ -31,6 +31,11 @@ pub(crate) fn aggregate_expr(a: &AggregateExpr, nested: &Cell<bool>) -> Result<p
 /// [`CodecError::Unsupported`] for an aggregate no plan can hold.
 pub fn aggregate_definition(a: &AggregateExpr) -> Result<Vec<u8>> {
     use prost::Message as _;
+    Ok(named_function(a)?.encode_to_vec())
+}
+
+/// `a` as [`aggregate_definition`] writes it.
+pub(crate) fn named_function(a: &AggregateExpr) -> Result<pb::AggregateExpr> {
     let mut expr = aggregate_function(a, &Cell::new(false))?;
     expr.args.clear();
     expr.arg_type.clear();
@@ -43,7 +48,7 @@ pub fn aggregate_definition(a: &AggregateExpr) -> Result<Vec<u8>> {
         call.state.clear();
         call.nullable = false;
     }
-    Ok(expr.encode_to_vec())
+    Ok(expr)
 }
 
 fn aggregate_function(a: &AggregateExpr, nested: &Cell<bool>) -> Result<pb::AggregateExpr> {

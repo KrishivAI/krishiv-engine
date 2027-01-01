@@ -78,16 +78,26 @@ pub fn delta_scan(
             "a delta scan's filter is exact, but its change source does not apply it",
         ));
     }
-    Ok(StreamDeltaScan {
-        id,
-        schema: source.schema(),
-        from: plan.from,
-        to,
-        source,
-    })
+    Ok(StreamDeltaScan::new(id, source, plan.from, to))
 }
 
 impl StreamDeltaScan {
+    /// Reads what `source` has after `from`, up to and including `to`.
+    pub(crate) fn new(
+        id: SourceId,
+        source: Arc<dyn ChangeSource>,
+        from: Option<TableVersion>,
+        to: TableVersion,
+    ) -> Self {
+        Self {
+            id,
+            schema: source.schema(),
+            from,
+            to,
+            source,
+        }
+    }
+
     async fn plan_units(
         &self,
         split: SplitId,

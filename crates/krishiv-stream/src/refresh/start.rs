@@ -14,12 +14,12 @@ use krishiv_common::error::{
 };
 use krishiv_common::names::quote_parts;
 use krishiv_exec::Result;
-use krishiv_exec::physical::{
-    OperatorId, PhysNode, PhysicalPlan, StreamDeltaScanPlan, WorkerContext,
-};
+use krishiv_exec::ivm::weighted::LateRetraction;
+use krishiv_exec::physical::{OperatorId, PhysNode, PhysicalPlan, WorkerContext};
 use krishiv_state::{MemoryBackend, StateBackend, StateOperatorId};
 use krishiv_types::stream::QueryId;
 
+use super::constant::{Constant, leaves};
 use super::lower::{ChangeBinding, LoweredRefresh, RefreshState, lower_refresh};
 use super::state::{table_name, with_state_ids};
 use crate::aggregate::lower::StreamAggregateEval;
@@ -31,28 +31,29 @@ use crate::source_ids::PlanSources;
 #[cfg(test)]
 mod tests;
 
-/// The names of the plan's change scans, left to right: what a checkpoint knows their offsets by.
+/// The names of the plan's change scans and constant relations, left to right: what a checkpoint knows their offsets
+/// by.
 ///
 /// The next plan may read the tables in another order. Scans of one table are numbered: all of them are at one
-/// version, so it does not matter which is which.
+/// version, so it does not matter which is which. A constant is named by its rows, so another one is another source.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a scan the refresh cannot follow: of something that is not a table, of an older
 /// version, or with read options. The lowering refuses the same ones.
 pub fn source_names(plan: &PhysicalPlan) -> Result<PlanSources> {
-    fn visit<'p>(node: &'p PhysNode, scans: &mut Vec<&'p StreamDeltaScanPlan>) {
-        if let PhysNode::StreamDeltaScan(scan) = node {
-            scans.push(scan);
-        }
-        for child in node.children() {
-            visit(child, scans);
-        }
-    }
-    let mut scans = Vec::new();
-    visit(plan.root(), &mut scans);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let names = scans.into_iter().map(|scan| {
-        let name = quote_parts(table_name(&scan.scan.scan.source)?);
+    let names = leaves(plan).into_iter().map(|leaf| {
+        let name = match (leaf, Constant::of(leaf)) {
+            (PhysNode::StreamDeltaScan(scan), _) => {
+                quote_parts(table_name(&scan.scan.scan.source)?)
+            }
+            (_, Some(constant)) => constant.name(),
+            _ => {
+                return Err(internal(
+                    "a refresh's source is neither a scan nor a constant",
+                ));
+            }
+        };
         let nth = seen.entry(name.clone()).or_default();
         *nth += 1;
         Ok(match *nth {
@@ -96,10 +97,10 @@ pub fn state_plan(
 pub fn lower_assigned(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
-    eval: StreamAggregateEval,
+    (eval, late): (StreamAggregateEval, LateRetraction),
     assignment: &StateAssignment,
     restored: bool,
-    mut bind: impl FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>,
+    mut bind: impl FnMut(&PhysNode) -> Result<ChangeBinding>,
 ) -> Result<LoweredRefresh> {
     let ids: Vec<StateOperatorId> = assignment.operators.iter().map(|op| op.id).collect();
     let plan = with_state_ids(plan, &ids)?;
@@ -118,11 +119,12 @@ pub fn lower_assigned(
             .map(|op| (OperatorId(op.id.0), op.restore.clone()))
             .collect(),
         eval,
+        late,
     };
     // Whether rows were read before this refresh, which only the state still has.
     let mut read_before = restored;
-    let lowered = lower_refresh(&plan, worker, &state, |scan| {
-        let binding = bind(scan)?;
+    let lowered = lower_refresh(&plan, worker, &state, |leaf| {
+        let binding = bind(leaf)?;
         read_before |= binding.range.from.is_some();
         Ok(binding)
     })?;

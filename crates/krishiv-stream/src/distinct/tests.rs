@@ -21,6 +21,7 @@ use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::ivm_state::dropped;
 
 /// A change: a row of two nullable strings and its weight.
 type Change = (Option<&'static str>, Option<&'static str>, i64);
@@ -214,7 +215,7 @@ async fn a_late_retraction_follows_the_policy() {
         .await
         .expect("dropped");
     assert_eq!(out, Vec::<i64>::new());
-    assert_eq!(run.op.late_dropped(&mut run.local).expect("the task"), 1);
+    assert_eq!(dropped(run.op.take_late(&mut run.local)), 1);
 }
 
 #[tokio::test]
@@ -708,4 +709,22 @@ async fn representatives_are_read_in_charged_slices() {
         "{reads:?}"
     );
     assert_eq!(sink.len(), values.len());
+}
+
+/// A damaged weight, spelling or representative fails the epoch that reads it.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    let class = ErrorClass::KrishivIvmStateCorrupt;
+    crate::ivm_state::damage::refuses_damage(2, class, async |backend| {
+        let mut run = Run::new(StreamDistinctSpec {
+            backend,
+            ..spec(&Arc::default())
+        })
+        .await;
+        let mut sink = Sink::new();
+        let kind = BarrierKind::Checkpoint;
+        run.epoch(&[&[X]], kind, &mut sink).await?;
+        run.epoch(&[&[NOT_X]], kind, &mut sink).await.map(drop)
+    })
+    .await;
 }

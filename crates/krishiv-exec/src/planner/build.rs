@@ -244,7 +244,9 @@ pub(crate) struct Planner<'a> {
     /// The estimates of every relation of the plan, computed once.
     pub(crate) stats: PlanStats,
     /// The schema of each loop being planned, by id, for its `LoopRef`s.
-    loops: HashMap<u32, SchemaRef>,
+    pub(super) loops: HashMap<u32, SchemaRef>,
+    /// The recursive term of an incremental refresh being planned (`incremental`).
+    pub(super) term: Option<super::incremental::LoopTerm>,
     /// Build-side projections requested and applied (`build_project`).
     pub(crate) moves: super::build_project::Moves,
     /// The unseeded samples planned so far (each draws its own seed).
@@ -307,6 +309,7 @@ impl<'a> Planner<'a> {
             next_exchange: 0,
             scan_filters: HashMap::new(),
             loops: HashMap::new(),
+            term: None,
             moves: super::build_project::Moves::default(),
             unseeded_samples: 0,
             unobserved: 0,
@@ -720,17 +723,7 @@ impl<'a> Planner<'a> {
         if anchor.schema.fields().len() != output.len() {
             return Err(internal("a recursive CTE whose anchor has another width"));
         }
-        let fields: Vec<arrow_schema::Field> = anchor
-            .schema
-            .fields()
-            .iter()
-            .zip(output)
-            .map(|(f, c)| {
-                arrow_schema::Field::new(c.name.clone(), f.data_type().clone(), c.nullable)
-                    .with_metadata(f.metadata().clone())
-            })
-            .collect();
-        let schema: SchemaRef = Arc::new(Schema::new(fields));
+        let schema = loop_schema(&anchor.schema, output);
         self.loops.insert(id, Arc::clone(&schema));
         let recursive = self.plan(recursive);
         self.loops.remove(&id);
@@ -767,7 +760,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The recursive term's read of the previous round.
-    fn loop_ref(&mut self, id: u32, output: &[BoundColumn]) -> Result<Planned> {
+    pub(super) fn loop_ref(&mut self, id: u32, output: &[BoundColumn]) -> Result<Planned> {
         let schema = self
             .loops
             .get(&id)
@@ -962,20 +955,37 @@ impl<'a> Planner<'a> {
     /// yields the union carrier ([`union_carriers`]): the branches that store
     /// it otherwise cast it.
     fn union(&mut self, p: &Arc<LogicalPlan>, inputs: &[Arc<LogicalPlan>]) -> Result<Planned> {
+        let planned = inputs
+            .iter()
+            .map(|input| self.plan(input))
+            .collect::<Result<_>>()?;
+        self.union_of(p, inputs, planned)
+    }
+
+    /// The union `p` of `inputs`, which are planned already as `planned`.
+    pub(super) fn union_of(
+        &self,
+        p: &LogicalPlan,
+        inputs: &[Arc<LogicalPlan>],
+        planned: Vec<Planned>,
+    ) -> Result<Planned> {
+        if planned.len() != inputs.len() {
+            return Err(internal("a union was planned without an input"));
+        }
         let out = p
             .resolved_output()
             .ok_or_else(|| internal("a union without output"))?;
         let layout: Vec<AttrId> = out.iter().map(|c| c.id).collect();
         let mut nullable: Vec<bool> = out.iter().map(|c| c.nullable).collect();
         let mut branches = Vec::with_capacity(inputs.len());
-        for input in inputs {
+        for (input, planned) in inputs.iter().zip(planned) {
             let cols = input
                 .resolved_output()
                 .ok_or_else(|| internal("a union input without output"))?;
             if cols.len() != out.len() {
                 return Err(internal("union inputs of different widths"));
             }
-            branches.push((cols, self.plan(input)?));
+            branches.push((cols, planned));
         }
         let carriers = union_carriers(&out, &branches)?;
         // A branch's expression can be nullable where the union's column is not (an array holding a NULL
@@ -1461,7 +1471,7 @@ impl<'a> Planner<'a> {
 
     /// Each row once per element of `arg` (`explode`, `posexplode`,
     /// `inline`): the input's columns, then the generated ones.
-    fn generate(
+    pub(super) fn generate(
         &mut self,
         input: Planned,
         kind: krishiv_plan::GeneratorKind,
@@ -1524,7 +1534,7 @@ impl<'a> Planner<'a> {
 
     /// Each row once per projection (`ROLLUP`, `CUBE`, `GROUPING SETS`):
     /// plain columns pass through without a copy.
-    fn expand(
+    pub(super) fn expand(
         &mut self,
         input: Planned,
         projections: &[Vec<Arc<Expr>>],

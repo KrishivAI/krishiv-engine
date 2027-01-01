@@ -1016,6 +1016,8 @@ fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical::ScanNode>,
             | PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamMatchJoin(_)
+            | PhysNode::StreamAsOfJoin(_)
+            | PhysNode::StreamDeltaLoop(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)

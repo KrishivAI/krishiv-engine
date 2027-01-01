@@ -25,6 +25,6 @@ pub use cost::{CostEstimate, CostThresholds, SourceDelta, refresh_cost};
 pub use join_condition::{MaintainedJoinCondition, maintained_join_condition};
 pub use join_order::order_joins;
 pub use keys::{output_key, unique_keys};
-pub use ordered::total_order;
+pub use ordered::{as_of_ties, total_order};
 pub use rewrite::{IncrementalPlan, IvmOptions, Rewrite, incrementalize};
 pub use temporal::{BoundUnit, TemporalBound, TemporalFilter, temporal_filter};

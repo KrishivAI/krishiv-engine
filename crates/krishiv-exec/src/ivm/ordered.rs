@@ -6,19 +6,21 @@
 //! All keep rows under one key layout, so one lookup key's rows are one range in sort order:
 //!
 //! ```text
-//! norm(key) ‖ sort code ‖ RowValue(row) ‖ length of the sort code, u32 BE   →  weight
+//! norm(key) ‖ sort code ‖ tie code ‖ RowValue(row) ‖ length of the tie code ‖ length of the sort code   →  weight
 //! ```
 //!
 //! The **sort code** ([`SortCode`]) is `norm v1` per sort column, whose byte order is the ascending order of the
 //! values (Spark's: `-0.0` equals `0.0`, NaN is the greatest, a string by its collation key), with two changes: a
 //! descending column's value bytes are inverted, and the NULL sentinel is `0x00` for `NULLS FIRST` and `0x02` for
 //! `NULLS LAST`. It is prefix-free, as `norm v1` is, so comparing concatenated codes compares column by column.
-//! Rows of one code are in the order of their `RowValue` bytes.
+//! The **tie code**, empty but for the right rows of an as-of join, orders the rows of one sort code the same way, and
+//! rows of one tie code are in the order of their `RowValue` bytes. Both lengths are u32, big-endian.
 //!
 //! **Ties (G3).** A `LIMIT` that cuts through rows its `ORDER BY` ties may keep any of them. The incremental and
 //! the full refresh must keep the same ones, so the plan is made total first: the remaining output columns follow
 //! as the last sort keys (`krishiv_optimizer::ivm::total_order`), in both paths. The `RowValue` bytes then only
-//! separate rows equal in every sort key, such as `0.0` and `-0.0`.
+//! separate rows equal in every sort key, such as `0.0` and `-0.0`. The right rows an as-of join ties get their order
+//! from the same rewrite, as the tie code.
 
 mod asof;
 mod code;
@@ -37,7 +39,7 @@ use crate::error::{Result, internal};
 use crate::rows::norm_key::{NormKeyEncoder, state_name};
 use crate::rows::row_value::encode_row;
 
-/// Bytes of the sort code's length at the end of an entry.
+/// Bytes of one code's length at the end of an entry.
 const CODE_LEN: usize = 4;
 
 /// One stored row, without its lookup key.
@@ -47,12 +49,19 @@ struct Entry<'a> {
     row: &'a [u8],
 }
 
-/// Splits what follows `norm(key)` in a state key into the sort code and the row.
+/// Splits what follows `norm(key)` in a state key into the sort code and the row, leaving out the tie code.
 fn split(rest: &[u8]) -> Result<Entry<'_>> {
     let corrupt = || internal("an ordered state's key is shorter than its layout".to_owned());
-    let (body, len) = rest.split_last_chunk::<CODE_LEN>().ok_or_else(corrupt)?;
-    let len = usize::try_from(u32::from_be_bytes(*len)).map_err(|_| corrupt())?;
-    let (code, row) = body.split_at_checked(len).ok_or_else(corrupt)?;
+    let length = |rest: &mut &[u8]| {
+        let (body, len) = rest.split_last_chunk::<CODE_LEN>()?;
+        *rest = body;
+        usize::try_from(u32::from_be_bytes(*len)).ok()
+    };
+    let mut body = rest;
+    let code = length(&mut body).ok_or_else(corrupt)?;
+    let ties = length(&mut body).ok_or_else(corrupt)?;
+    let (code, body) = body.split_at_checked(code).ok_or_else(corrupt)?;
+    let row = body.get(ties..).ok_or_else(corrupt)?;
     Ok(Entry { code, row })
 }
 
@@ -61,6 +70,8 @@ fn split(rest: &[u8]) -> Result<Entry<'_>> {
 struct OrderedSet {
     key: NormKeyEncoder,
     code: SortCode,
+    /// The order of the rows of one code; no column for none.
+    ties: SortCode,
     set: WeightedSet,
 }
 
@@ -69,7 +80,7 @@ struct OrderedSet {
 pub struct OrderedBatch<'a> {
     /// The lookup key's columns: the partition of a top-N, the `=` keys of an as-of join.
     pub key: &'a [ArrayRef],
-    /// The sort columns, one per [`SortColumn`].
+    /// The sort columns, one per [`SortColumn`]; those that order tied rows come last.
     pub sort: &'a [ArrayRef],
     /// Every column of the row.
     pub columns: &'a [ArrayRef],
@@ -78,12 +89,29 @@ pub struct OrderedBatch<'a> {
 }
 
 impl OrderedSet {
-    fn new(operator_id: u32, base: &str, key: NormKeyEncoder, code: SortCode) -> Self {
-        let collated = key.collated() || code.collated();
+    fn new(operator_id: u32, base: &str, key: NormKeyEncoder, code: SortCode) -> Result<Self> {
+        Ok(Self::with_ties(
+            operator_id,
+            base,
+            key,
+            code,
+            SortCode::new(Vec::new())?,
+        ))
+    }
+
+    fn with_ties(
+        operator_id: u32,
+        base: &str,
+        key: NormKeyEncoder,
+        code: SortCode,
+        ties: SortCode,
+    ) -> Self {
+        let collated = key.collated() || code.collated() || ties.collated();
         let name = state_name(base, collated);
         Self {
             key,
             code,
+            ties,
             set: WeightedSet::new(operator_id, name),
         }
     }
@@ -99,7 +127,7 @@ impl OrderedSet {
         let num_rows = batch.weights.len();
         let lengths = batch.key.iter().chain(batch.sort).chain(batch.columns);
         if batch.key.len() != self.key.types().len()
-            || batch.sort.len() != self.code.len()
+            || batch.sort.len() != self.code.len() + self.ties.len()
             || lengths.into_iter().any(|c| c.len() != num_rows)
         {
             return Err(internal(format!(
@@ -110,10 +138,17 @@ impl OrderedSet {
             )));
         }
         let norm = self.key.encode(batch.key, num_rows)?;
-        let codes = self.code.encode(batch.sort, num_rows)?;
+        let (sort, ties) = batch.sort.split_at(self.code.len());
+        let codes = self.code.encode(sort, num_rows)?;
+        let ties = self.ties.encode(ties, num_rows)?;
+        let length = |code: &[u8]| u32::try_from(code.len()).map_err(|e| internal(e.to_string()));
         let mut delta = PreparedDelta::default();
-        for (row, ((key, code), &weight)) in
-            norm.into_iter().zip(codes).zip(batch.weights).enumerate()
+        for (row, (((key, code), tie), &weight)) in norm
+            .into_iter()
+            .zip(codes)
+            .zip(ties)
+            .zip(batch.weights)
+            .enumerate()
         {
             if weight == 0 {
                 continue;
@@ -122,10 +157,12 @@ impl OrderedSet {
                 delta.null_keys_dropped = delta.null_keys_dropped.saturating_add(1);
                 continue;
             }
-            let len = u32::try_from(code.len()).map_err(|e| internal(e.to_string()))?;
+            let (code_len, tie_len) = (length(&code)?, length(&tie)?);
             let mut rest = code;
+            rest.extend_from_slice(&tie);
             encode_row(batch.columns, row, &mut rest).map_err(|e| internal(e.to_string()))?;
-            rest.extend_from_slice(&len.to_be_bytes());
+            rest.extend_from_slice(&tie_len.to_be_bytes());
+            rest.extend_from_slice(&code_len.to_be_bytes());
             self.set.add_encoded(&mut delta, key, &rest, weight)?;
         }
         self.set.check(&mut delta, policy)?;

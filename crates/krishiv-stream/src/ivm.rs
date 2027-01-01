@@ -13,16 +13,20 @@ use arrow_schema::{Schema, SchemaRef};
 use krishiv_exec::Result;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::physical::{
-    DeltaJoinInput, ExprEnv, OperatorId, PhysNode, WorkerContext, delta_join_residual,
-    match_join_residual,
+    DeltaJoinInput, ExprEnv, OperatorId, PhysNode, WorkerContext, as_of_join_residual,
+    delta_join_residual, match_join_residual,
 };
 use krishiv_state::{StateBackend, StateSnapshot};
 
 use crate::aggregate::incremental::StreamIncAggregate;
 use crate::aggregate::incremental::lower::inc_aggregate_spec;
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::asof_join::StreamAsOfJoin;
+use crate::asof_join::lower::as_of_join_spec;
 use crate::delta_join::StreamDeltaJoin;
 use crate::delta_join::lower::delta_join_spec;
+use crate::delta_loop::StreamDeltaLoop;
+use crate::delta_loop::lower::delta_loop_spec;
 use crate::distinct::StreamDistinct;
 use crate::distinct::lower::distinct_spec;
 use crate::ivm_state::internal;
@@ -31,6 +35,10 @@ use crate::match_join::lower::match_join_spec;
 use crate::operator::StreamStateOp;
 use crate::recompute::StreamRecomputeGroups;
 use crate::recompute::lower::recompute_spec;
+use crate::topn::StreamTopN;
+use crate::topn::lower::topn_spec;
+use crate::window::StreamWindow;
+use crate::window::lower::{WindowSession, window_spec};
 
 #[cfg(test)]
 mod tests;
@@ -84,6 +92,19 @@ pub fn ivm_operator(
             let spec = match_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
             Arc::new(StreamMatchJoin::new(spec)?)
         }
+        PhysNode::StreamAsOfJoin(plan) => {
+            let schema = joined_schema(&plan.inputs, &inputs)?;
+            let residual = as_of_join_residual(plan, &schema, env.expr, env.worker)?;
+            let restore = env.restore(plan.operator_id);
+            let spec = as_of_join_spec(plan, inputs, residual, schema, env.late, backend, restore)?;
+            Arc::new(StreamAsOfJoin::new(spec)?)
+        }
+        PhysNode::StreamDeltaLoop(plan) => {
+            let restore = env.restore(plan.operator_id);
+            Arc::new(StreamDeltaLoop::new(delta_loop_spec(
+                plan, inputs, env, restore,
+            )?)?)
+        }
         PhysNode::StreamRecomputeGroups(plan) => {
             let input = only_input(inputs)?;
             let restore = env.restore(plan.operator_id);
@@ -102,6 +123,23 @@ pub fn ivm_operator(
             let restore = env.restore(plan.operator_id);
             let spec = distinct_spec(plan, input, env.late, backend, restore)?;
             Arc::new(StreamDistinct::new(spec)?)
+        }
+        PhysNode::StreamWindow(plan) => {
+            let input = only_input(inputs)?;
+            let restore = env.restore(plan.operator_id);
+            let session = WindowSession {
+                ansi: env.eval.ansi,
+                zone: env.expr.zone_rules()?,
+                moments: env.eval.moments,
+                spill: env.worker.spill_scope()?,
+            };
+            let spec = window_spec(plan, input, session, backend, restore)?;
+            Arc::new(StreamWindow::new(spec)?)
+        }
+        PhysNode::StreamTopN(plan) => {
+            let input = only_input(inputs)?;
+            let restore = env.restore(plan.operator_id);
+            Arc::new(StreamTopN::new(topn_spec(plan, input, backend, restore)?)?)
         }
         _ => {
             return Err(internal(
@@ -123,7 +161,7 @@ fn only_input(inputs: Vec<SchemaRef>) -> Result<SchemaRef> {
 }
 
 /// The columns a join keeps of each input, in input order.
-fn joined_schema(sides: &[DeltaJoinInput], inputs: &[SchemaRef]) -> Result<SchemaRef> {
+pub(crate) fn joined_schema(sides: &[DeltaJoinInput], inputs: &[SchemaRef]) -> Result<SchemaRef> {
     if sides.len() != inputs.len() {
         return Err(internal(format!(
             "an incremental join of {} inputs has the schemas of {}",

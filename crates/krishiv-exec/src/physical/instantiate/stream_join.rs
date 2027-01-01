@@ -8,7 +8,8 @@ use arrow_schema::{Schema, SchemaRef};
 
 use super::{WorkerContext, compile};
 use crate::physical::{
-    ExprEnv, Residual, StreamDeltaJoinPlan, StreamMatchJoinPlan, StreamSymmetricJoinPlan,
+    ExprEnv, Residual, StreamAsOfJoinPlan, StreamDeltaJoinPlan, StreamMatchJoinPlan,
+    StreamSymmetricJoinPlan,
 };
 use crate::planner::eval::EvalEnv;
 use crate::{Predicate, Result};
@@ -65,6 +66,19 @@ pub fn delta_join_residual(
 /// When an expression does not compile over its columns.
 pub fn match_join_residual(
     plan: &StreamMatchJoinPlan,
+    joined: &SchemaRef,
+    env: &ExprEnv,
+    worker: &WorkerContext,
+) -> Result<Option<Arc<dyn Predicate>>> {
+    joined_residual(plan.residual.as_ref(), joined, env, worker)
+}
+
+/// Compiles the residual of `plan` over `joined`: the left projection, then the right one.
+///
+/// # Errors
+/// When an expression does not compile over its columns.
+pub fn as_of_join_residual(
+    plan: &StreamAsOfJoinPlan,
     joined: &SchemaRef,
     env: &ExprEnv,
     worker: &WorkerContext,

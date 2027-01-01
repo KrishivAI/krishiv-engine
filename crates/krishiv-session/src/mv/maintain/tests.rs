@@ -6,6 +6,8 @@ use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
+use krishiv_common::error::ErrorClass;
+
 use crate::mv::refresh::tests::sql;
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;
@@ -366,6 +368,216 @@ fn an_older_copy_of_the_checkpoint_is_not_used() {
     assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
     w.ok("INSERT INTO s VALUES (2, 23)");
     assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+/// Changes the middle byte of `file`.
+fn damage(file: &std::path::Path) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let middle = bytes.len() / 2;
+    if let Some(byte) = bytes.get_mut(middle) {
+        *byte ^= 0x55;
+    }
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Damages the newest checkpoint of `v`; an older one is there too.
+fn damage_newest_checkpoint(w: &World) {
+    let epochs = std::path::Path::new(&root(&w.state()).location).join("epochs");
+    let mut numbers: Vec<u64> = std::fs::read_dir(&epochs)
+        .unwrap()
+        .filter_map(|file| file.unwrap().path().file_stem()?.to_str()?.parse().ok())
+        .collect();
+    numbers.sort_unstable();
+    assert!(numbers.len() > 1, "{numbers:?}");
+    let newest = numbers.pop().unwrap();
+    damage(&epochs.join(format!("{newest}.json")));
+}
+
+/// The refresh goes on from the checkpoint before, reads the lost changes again and applies none of them twice.
+#[test]
+fn a_damaged_newest_checkpoint_costs_one_checkpoint() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let first = root(&w.state()).query_id.clone();
+    for change in [
+        "INSERT INTO s VALUES (2, 21)",
+        "INSERT INTO s VALUES (2, 22), (3, 30)",
+        "DELETE FROM s WHERE k = 2",
+    ] {
+        w.ok(change);
+        assert_eq!(w.refresh(GROUPED), [""; 0], "{change}");
+    }
+    damage_newest_checkpoint(&w);
+    w.ok("INSERT INTO s VALUES (1, 12), (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(root(&w.state()).query_id, first);
+}
+
+/// With `fail` the damage is reported and the view keeps its rows; the refresh after it starts new state.
+#[test]
+fn a_damaged_checkpoint_is_reported_when_asked_for() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    let held = texts(&w.ok("SELECT * FROM v ORDER BY ALL"));
+    damage_newest_checkpoint(&w);
+    w.ok("SET krishiv.stream.recovery.onCorruptCheckpoint = fail");
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert_eq!(texts(&w.ok("SELECT * FROM v ORDER BY ALL")), held);
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    w.ok("INSERT INTO s VALUES (2, 23)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+const DISTINCT: &str = "SELECT DISTINCT k, v FROM s";
+
+/// A view of `s` whose change feed then removes the row `(2, 20)` a second time: the commit that deleted it is
+/// written to the log again, as a faulty writer would.
+fn removed_twice(mode: &str, query: &str) -> World {
+    let w = World::new();
+    w.ok(NO_COST_RULE);
+    w.create(mode, query);
+    w.ok("DELETE FROM s WHERE k = 2");
+    assert_eq!(w.refresh(query), [""; 0]);
+    let log = w.dir.path().join("wh/s/_delta_log");
+    let newest = (0..)
+        .take_while(|version| log.join(format!("{version:020}.json")).is_file())
+        .last()
+        .unwrap();
+    let [from, to] = [newest, newest + 1].map(|version| log.join(format!("{version:020}.json")));
+    std::fs::copy(from, to).unwrap();
+    w
+}
+
+#[test]
+fn a_late_retraction_fails_the_refresh_by_default() {
+    for query in [DISTINCT, GROUPED] {
+        let w = removed_twice("INCREMENTAL AUTO", query);
+        let error = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+        assert_eq!(error.error_class(), ErrorClass::KrishivIvmLateRetraction);
+        w.assert_holds(query);
+        assert_eq!(w.refresh(query), ["missing_operator_state"]);
+    }
+}
+
+#[test]
+fn a_late_retraction_recomputes_the_view_when_asked_to() {
+    for mode in ["INCREMENTAL AUTO", "INCREMENTAL ALWAYS"] {
+        let w = removed_twice(mode, DISTINCT);
+        w.ok("SET krishiv.ivm.lateRetraction = full_refresh");
+        assert_eq!(
+            w.refresh(DISTINCT),
+            ["late_retraction_full_refresh"],
+            "{mode}"
+        );
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(
+            w.refresh(DISTINCT),
+            [""; 0],
+            "{mode}: the new state goes on"
+        );
+    }
+}
+
+/// An aggregate cannot drop a retraction from its totals, so its view is recomputed.
+#[test]
+fn a_late_retraction_is_dropped_where_it_can_be() {
+    for (query, reasons) in [
+        (DISTINCT, &[][..]),
+        (GROUPED, &["late_retraction_full_refresh"][..]),
+    ] {
+        let w = removed_twice("INCREMENTAL AUTO", query);
+        w.ok("SET krishiv.ivm.lateRetraction = warn_drop");
+        assert_eq!(w.refresh(query), reasons, "{query}");
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        assert_eq!(w.refresh(query), [""; 0], "{query}");
+    }
+}
+
+/// Damages every file under `folder`; returns how many.
+fn damage_all(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| {
+            if path.is_dir() {
+                damage_all(&path)
+            } else {
+                damage(&path);
+                1
+            }
+        })
+        .sum()
+}
+
+/// No checkpoint can be used when the state itself is damaged: nothing wrong is committed, and a recompute, which
+/// reads no state, mends the view.
+#[test]
+fn damaged_state_files_commit_nothing() {
+    for full in ["", " FULL"] {
+        let w = World::new();
+        w.create("INCREMENTAL AUTO", GROUPED);
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+        let held = texts(&w.ok("SELECT * FROM v ORDER BY ALL"));
+        let folder = std::path::Path::new(&root(&w.state()).location).join("state");
+        assert!(damage_all(&folder) > 0);
+        w.ok("INSERT INTO s VALUES (2, 22)");
+        if full.is_empty() {
+            sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+            assert_eq!(texts(&w.ok("SELECT * FROM v ORDER BY ALL")), held);
+        }
+        w.ok(&format!("REFRESH MATERIALIZED VIEW v{full}"));
+        w.assert_holds(GROUPED);
+        w.ok("INSERT INTO s VALUES (2, 23)");
+        assert_eq!(w.refresh(GROUPED), [""; 0]);
+    }
+}
+
+/// It reads no state, so damage there cannot stop it.
+#[test]
+fn a_never_incremental_view_is_refreshed_over_a_damaged_root() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert!(damage_all(std::path::Path::new(&root(&w.state()).location)) > 0);
+    w.edit(|entry| entry.definition.incremental = "NEVER".to_owned());
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), ["incremental_never"]);
+}
+
+/// `CREATE .. INCREMENTAL ALWAYS` refuses exactly the queries whose refresh is a recompute.
+#[test]
+fn a_create_and_a_refresh_classify_a_query_alike() {
+    for (query, incremental) in [
+        (GROUPED, true),
+        (DISTINCT, true),
+        ("SELECT s.k, d.name FROM s LEFT JOIN d ON s.k = d.k", true),
+        ("SELECT k, v, rand() AS r FROM s", false),
+        ("SELECT k, current_timestamp() AS at FROM s", false),
+    ] {
+        let w = World::new();
+        w.ok(NO_COST_RULE);
+        let always = format!("CREATE MATERIALIZED VIEW w INCREMENTAL ALWAYS AS {query}");
+        match sql(&w.session, &always) {
+            Ok(_) => assert!(incremental, "{query}"),
+            Err(error) => {
+                assert!(!incremental, "{query}: {error}");
+                let class = error.error_class().name();
+                assert_eq!(class, "KRISHIV_MV_NOT_INCREMENTALIZABLE", "{query}");
+            }
+        }
+        w.create("INCREMENTAL AUTO", query);
+        w.ok("INSERT INTO s VALUES (2, 21)");
+        w.ok("REFRESH MATERIALIZED VIEW v");
+        let reasons = w.last().reasons;
+        assert_eq!(reasons.is_empty(), incremental, "{query}: {reasons:?}");
+    }
 }
 
 /// The view's table serves the declared key; its operators are those of the view without one.

@@ -115,6 +115,7 @@ fn a_plan_no_operator_can_run_is_refused() {
         (
             StreamTopNPlan {
                 time: None,
+                output: StreamTopNOutput::Complete,
                 ..plan()
             },
             "takes rows back, without an event time",

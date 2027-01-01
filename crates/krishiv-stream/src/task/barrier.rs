@@ -63,7 +63,7 @@ use crate::context::StreamTaskContext;
 use crate::data_loss::SourceGap;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
 use crate::key_load::KeyLoad;
-use crate::late_rows::LateRowsWriter;
+use crate::late_rows::{LateRows, LateRowsWriter};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::propagate::StatefulOpId;
 use crate::sink::PreparedTxn;
@@ -671,8 +671,7 @@ impl BarrierStep {
                 }
                 settle(&mut self.granted[s], &self.task.exec);
                 for late in op.take_late(local) {
-                    let count = self.late_rows.entry(late.operator).or_default();
-                    *count = count.saturating_add(late.rows);
+                    count_late(&mut self.late_rows, &late);
                     if let (Some(side), Some((epoch, _))) = (&mut self.side, self.rows_of) {
                         side.write(late, epoch).await?;
                     }
@@ -736,6 +735,10 @@ impl BarrierStep {
                         let snapshots = snapshots.unwrap_or_default();
                         if matches!(trigger, EmitTrigger::Barrier(_)) {
                             self.key_load.extend(op.take_key_load(local));
+                            // Retractions a refresh dropped: counted, with no row for the side table.
+                            for late in op.take_late(local) {
+                                count_late(&mut self.late_rows, &late);
+                            }
                         }
                         match trigger {
                             EmitTrigger::Barrier(BarrierFrame {
@@ -920,6 +923,12 @@ async fn reserve(ctx: &TaskContext, bytes: usize, may_abort: bool) -> Result<(),
         Err(MemoryError::Exhausted { .. }) if !may_abort => Ok(()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Adds what a stateful stage dropped as late to the epoch's counts.
+fn count_late(counts: &mut BTreeMap<StatefulOpId, u64>, late: &LateRows) {
+    let count = counts.entry(late.operator).or_default();
+    *count = count.saturating_add(late.rows);
 }
 
 /// The retry a grant was for asked for no more: unused credit goes back to the pool.

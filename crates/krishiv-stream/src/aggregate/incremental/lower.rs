@@ -17,8 +17,7 @@ use crate::aggregate::lower::StreamAggregateEval;
 /// The spec of `plan` over `input`.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` for a DISTINCT aggregate, an output that is not final or a grouping column the input does not
-/// have; the error of a grouping column whose type has no Krishiv type.
+/// `INTERNAL_ERROR` for an output that is not final or a grouping column the input does not have; the error of a grouping column whose type has no Krishiv type.
 pub fn inc_aggregate_spec(
     plan: &StreamAggregatePlan,
     input: SchemaRef,
@@ -28,11 +27,6 @@ pub fn inc_aggregate_spec(
     restore: Vec<StateSnapshot>,
 ) -> Result<StreamIncAggregateSpec> {
     let aggregate = &plan.aggregate;
-    if aggregate.distinct.contains(&true) {
-        return Err(internal(
-            "a DISTINCT aggregate reached an incremental aggregate without its distinct step",
-        ));
-    }
     if !matches!(aggregate.output, AggregateOutput::Final) {
         return Err(internal(
             "an incremental aggregate's aggregate is not final",
@@ -64,6 +58,7 @@ pub fn inc_aggregate_spec(
             unsorted_map_keys_from: aggregate.unsorted_map_keys_from.unwrap_or(usize::MAX),
             udafs: eval.udafs,
         },
+        distinct: aggregate.distinct.clone(),
         key_types,
         late,
         backend,

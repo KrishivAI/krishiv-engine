@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, IVM_SNAPSHOT_BYTES_PER_EPOCH, STREAM_RECOVERY_MAX_ANCESTORS,
-    STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
-    STREAM_RECOVERY_VERIFY_STATE,
+    Config, ConfigEntry, ConfigValue, IVM_LATE_RETRACTION, IVM_SNAPSHOT_BYTES_PER_EPOCH,
+    STREAM_RECOVERY_MAX_ANCESTORS, STREAM_RECOVERY_MAX_FAILED_STARTS,
+    STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, STREAM_RECOVERY_VERIFY_STATE,
 };
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, stream_aggregate_rules};
 use krishiv_exec::planner::{PlanningContext, TableProviderResolver, plan_incremental};
@@ -185,12 +186,23 @@ pub(super) fn lost_source(state: &MvState, maintained: &Maintained) -> Option<Re
     (!maintained.sources.iter().all(goes_on)).then_some(RefreshReason::ExpiredSourceSnapshot)
 }
 
+/// The session's `krishiv.ivm.lateRetraction`.
+pub(super) fn late_retraction(config: &Config) -> Result<LateRetraction, KrishivError> {
+    (config.get(&IVM_LATE_RETRACTION))
+        .and_then(ConfigValue::as_str)
+        .map_or(Ok(LateRetraction::Error), LateRetraction::from_config)
+}
+
 /// Why a refresh that failed with `error` can still succeed as a recompute with new state, if it can.
-pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
+pub(super) fn recompute_after(error: &KrishivError, late: LateRetraction) -> Option<RefreshReason> {
     if state_does_not_fit(error) {
         return Some(RefreshReason::MissingOperatorState);
     }
     match error.error_class() {
+        // Also under `warn_drop`: an operator that raises it, such as an aggregate, has no row it could drop.
+        ErrorClass::KrishivIvmLateRetraction if late != LateRetraction::Error => {
+            Some(RefreshReason::LateRetractionFullRefresh)
+        }
         ErrorClass::KrishivStreamCommitMarkLost => Some(RefreshReason::MissingOperatorState),
         ErrorClass::DeltaMissingChangeData | ErrorClass::DeltaLogFileNotFound => {
             Some(RefreshReason::ExpiredSourceSnapshot)
@@ -221,7 +233,7 @@ impl Session {
         let plan = match planned {
             Ok(plan) => plan,
             Err(e) => {
-                tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
+                tracing::info!(target: "krishiv::mv", "a view is recomputed: {e}");
                 return Ok(None);
             }
         };
@@ -345,6 +357,7 @@ impl Session {
         };
         Ok(RefreshRun {
             eval,
+            late: late_retraction(&config)?,
             sources: sources.collect(),
             sink: MvSinkSpec {
                 mv: job.mv,
@@ -561,7 +574,9 @@ impl DriverEnv for Surroundings {
     }
 }
 
-/// How the checkpoint of a view is opened, from the settings a streaming query uses.
+/// How the checkpoint of a view is opened, from the settings a streaming query uses. Unset, `onCorruptCheckpoint` is
+/// `previous` for a view: its changes are read again from the sources' versions, and the table leaves out the commits
+/// it has.
 fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
     let text = |entry: &ConfigEntry, value: &str| {
         config.get(entry).and_then(ConfigValue::as_str) == Some(value)
@@ -571,7 +586,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0)
     };
-    let previous = text(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, "previous");
+    let previous = !text(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, "fail");
     StartConfig {
         on_corrupt_checkpoint: if previous {
             OnCorruptCheckpoint::Previous

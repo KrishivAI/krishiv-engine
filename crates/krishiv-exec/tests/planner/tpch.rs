@@ -695,7 +695,19 @@ fn tpch_physical_plans() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tpch-sf0.01-parquet");
     let tpch = parquet_tables(&dir, &rt);
     for q in 1..=22 {
-        insta::assert_snapshot!(format!("q{q:02}"), tpch.plan(q).to_string());
+        let plan = tpch.plan(q);
+        assert_no_stream_node(&plan, &format!("q{q:02}"));
+        insta::assert_snapshot!(format!("q{q:02}"), plan.to_string());
+    }
+}
+
+/// A batch query pays nothing for incremental views (design `0.4-M1-incrementalization.md` §6 item 7): its plan, shared
+/// subplans included, holds no node of a stream or of a view's refresh.
+pub(super) fn assert_no_stream_node(plan: &krishiv_exec::physical::PhysicalPlan, query: &str) {
+    for root in plan.roots() {
+        // The names of the variants and of their plan types start with `Stream`.
+        let text = format!("{root:?}");
+        assert!(!text.contains("Stream"), "{query}: {text}");
     }
 }
 

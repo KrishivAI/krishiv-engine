@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The wire forms of the stream nodes: an incremental plan (feature `ivm_v1`, 0.4 M1 design §8), a stream join
+//! The wire forms of the stream nodes: an incremental plan (feature `ivm_v1`, 0.4 M1 design §8) with its
+//! outer, as-of and recursive operators (`ivm_match_join_v1`, `ivm_asof_join_v1`, `ivm_loop_v1`), a stream join
 //! (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication (`stream_dedup_v1`), a
 //! stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join (`lookup_join_v1`, 0.4 S18
 //! part B) and a stream window (`stream_window_v1`). Kept out of `encode.rs`, which is near the file-size cap.
 
-use crate::decode_stream::{batch_only_setting, lookup_join_problem, match_join_problem};
+use crate::decode_stream::{
+    as_of_join_problem, batch_only_setting, delta_loop_problem, lookup_join_problem,
+    match_join_problem,
+};
 use crate::encode::{
     Encoder, flagged_schema_bytes, indexes, join_type, rank_like, read_source, sort_key, spark_type,
 };
@@ -14,11 +18,12 @@ use crate::proto as pb;
 use crate::write_base::bound_column;
 use krishiv_exec::physical::{
     DeltaJoinInput, LookupJoinType, LookupOutputMode, OperatorId, StreamAggregatePlan,
-    StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan,
-    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
-    StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
-    StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
-    StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamAsOfJoinPlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
+    StreamDeltaJoinPlan, StreamDeltaLoopPlan, StreamDeltaScanPlan, StreamDistinctPlan,
+    StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinRange, StreamJoinSide,
+    StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan, StreamSourcePlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWindowOutput,
+    StreamWindowPlan,
 };
 
 fn stream_time(time: StreamDedupTime) -> pb::StreamDedupTime {
@@ -128,6 +133,51 @@ impl Encoder {
             join_type: join_type(j.join_type) as i32,
             null_safe: j.null_safe.clone(),
             residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    /// An as-of join of two change streams. What [`as_of_join_problem`] names is refused, on both sides.
+    pub(crate) fn stream_as_of_join(
+        &mut self,
+        j: &StreamAsOfJoinPlan,
+    ) -> Result<pb::StreamAsOfJoinNode> {
+        if let Some(problem) = as_of_join_problem(j) {
+            return Err(CodecError::Unsupported(problem.to_owned()));
+        }
+        Ok(pb::StreamAsOfJoinNode {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            left_value: j.left_value as u64,
+            right_value: j.right_value as u64,
+            ties: j.ties.iter().map(|&column| column as u64).collect(),
+            forward: j.forward,
+            allow_exact: j.allow_exact,
+            left_outer: j.left_outer,
+            residual: self.residual(j.residual.as_ref())?,
+        })
+    }
+
+    /// A recursive CTE over change streams. What [`delta_loop_problem`] names is refused, on both sides.
+    pub(crate) fn stream_delta_loop(
+        &self,
+        l: &StreamDeltaLoopPlan,
+    ) -> Result<pb::StreamDeltaLoopNode> {
+        if let Some(problem) = delta_loop_problem(l) {
+            return Err(CodecError::Unsupported(problem.to_owned()));
+        }
+        Ok(pb::StreamDeltaLoopNode {
+            operator_id: operator_id(l.operator_id)?,
+            inputs: (l.inputs.iter())
+                .map(|input| self.node_index(input))
+                .collect::<Result<_>>()?,
+            term: self.node_index(&l.term)?,
+            layout: l.layout.iter().map(|a| a.0).collect(),
+            nullable: l.nullable.clone(),
+            limits: Some(pb::LoopLimits {
+                level: l.limits.level,
+                rows: l.limits.rows,
+                pushed_limit: l.limits.pushed_limit,
+            }),
         })
     }
 

@@ -20,13 +20,13 @@ use krishiv_exec::physical::{
     SubqueryValueKind, TableWriteRequest, WritePlan,
 };
 use krishiv_exec::physical::{
-    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
-    StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDedupTime,
-    StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, LoopLimits, OperatorId,
+    StreamAggregatePlan, StreamAsOfJoinPlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
+    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaLoopPlan, StreamDeltaScanPlan,
+    StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd, StreamJoinKey,
+    StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType, StreamLimitPlan,
+    StreamLookupJoinPlan, StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan,
+    StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1225,6 +1225,56 @@ pub(crate) fn stream_window_append() -> StreamWindowPlan {
     window
 }
 
+/// An as-of join of two change feeds on a two-column key, backward and left outer, with ties and a residual.
+pub(crate) fn as_of_join() -> StreamAsOfJoinPlan {
+    let StreamDeltaJoinPlan {
+        operator_id,
+        mut inputs,
+        residual,
+        ..
+    } = delta_join();
+    inputs.truncate(2);
+    StreamAsOfJoinPlan {
+        operator_id,
+        inputs,
+        left_value: 1,
+        right_value: 2,
+        ties: vec![0, 2],
+        forward: false,
+        allow_exact: true,
+        left_outer: true,
+        residual,
+    }
+}
+
+/// A recursive CTE of a change feed, whose term joins the previous level with another feed.
+pub(crate) fn delta_loop() -> StreamDeltaLoopPlan {
+    let mut join = delta_join();
+    join.inputs.truncate(2);
+    join.residual = None;
+    let layout = vec![AttrId(1), AttrId(2), AttrId(3)];
+    let mut inputs = Vec::new();
+    for (id, side) in (0_u32..).zip(&mut join.inputs) {
+        let layout = layout.clone();
+        inputs.push(std::mem::replace(
+            &mut side.input,
+            PhysNode::LoopRef { id, layout },
+        ));
+    }
+    StreamDeltaLoopPlan {
+        operator_id: OperatorId(7),
+        inputs,
+        term: Box::new(PhysNode::StreamDeltaJoin(join)),
+        nullable: vec![false, true, true],
+        layout,
+        limits: LoopLimits {
+            level: 100,
+            rows: 1_000_000,
+            pushed_limit: None,
+        },
+    }
+}
+
 /// A match-count join of two change feeds on a two-column key, one key null-safe, with a residual.
 pub(crate) fn match_join(join_type: JoinType) -> StreamMatchJoinPlan {
     let StreamDeltaJoinPlan {
@@ -1882,6 +1932,8 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             "ivm_match_join",
             PhysNode::StreamMatchJoin(match_join(JoinType::FullOuter)),
         ),
+        ("ivm_as_of_join", PhysNode::StreamAsOfJoin(as_of_join())),
+        ("ivm_delta_loop", PhysNode::StreamDeltaLoop(delta_loop())),
         ("stream_dedup_window", PhysNode::StreamDedup(stream_dedup())),
         (
             "stream_dedup_within",

@@ -40,10 +40,11 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, corrupt, internal, own_group,
-    refused, weight_value,
+    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, internal, own_group, refused,
+    take_dropped, weight_value,
 };
 use crate::join::overlay::Overlay;
+use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
@@ -170,7 +171,10 @@ impl DistinctTask {
         let mut stored = Vec::with_capacity(wanted.len());
         for (norm_key, key) in wanted {
             match self.reps.overlay.get(key) {
-                Some(Some(value)) => load_rep(state, norm_key, value)?,
+                Some(Some(value)) => {
+                    let rep = self.reps.body(key, value)?;
+                    state.load_rep(norm_key.to_vec(), rep.to_vec());
+                }
                 Some(None) => {}
                 None => stored.push((*norm_key, key)),
             }
@@ -187,9 +191,10 @@ impl DistinctTask {
                 stored.len()
             )));
         }
-        for ((norm_key, _), value) in stored.iter().zip(&found) {
+        for ((norm_key, key), value) in stored.iter().zip(&found) {
             if let Some(value) = value {
-                load_rep(state, norm_key, value)?;
+                let rep = self.reps.body(key, value)?;
+                state.load_rep(norm_key.to_vec(), rep.to_vec());
             }
         }
         Ok(None)
@@ -208,16 +213,6 @@ impl DistinctTask {
     fn settle_memory(&mut self) {
         let held = self.held_bytes();
         self.memory.shrink(self.memory.size().saturating_sub(held));
-    }
-}
-
-fn load_rep(state: &mut DistinctRows, norm_key: &[u8], value: &[u8]) -> Result<()> {
-    match value.split_first() {
-        Some((&NO_TTL, rep)) => {
-            state.load_rep(norm_key.to_vec(), rep.to_vec());
-            Ok(())
-        }
-        _ => Err(corrupt("a distinct representative without its flag byte")),
     }
 }
 
@@ -253,14 +248,6 @@ impl StreamDistinct {
             types,
             router,
         })
-    }
-
-    /// The retracted weight `warn_drop` dropped in the task that owns `local`.
-    ///
-    /// # Errors
-    /// An internal error when `local` is another operator's.
-    pub fn late_dropped(&self, local: &mut LocalState) -> Result<u64> {
-        Ok(task_of(local)?.late_dropped)
     }
 
     async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
@@ -412,8 +399,8 @@ impl StreamDistinct {
             return Ok(Evaluated::Done(None));
         }
         let values: Vec<&[u8]> = output.iter().map(|row| row.row.as_slice()).collect();
-        let columns = decode_rows(self.output.fields(), &values)
-            .map_err(|e| corrupt(format!("a distinct row could not be decoded: {e}")))?;
+        let columns =
+            decode_rows(self.output.fields(), &values).map_err(|e| task.rows.corrupt(&[], e))?;
         let data = RecordBatch::try_new(Arc::clone(&self.output), columns)
             .map_err(|e| internal(format!("a stream distinct could not build its output: {e}")))?;
         let weights = Int64Array::from_iter_values(output.iter().map(|row| row.weight));
@@ -501,5 +488,12 @@ impl StreamStateOp for StreamDistinct {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn take_late(&self, local: &mut LocalState) -> Vec<LateRows> {
+        task_of(local).map_or_else(
+            |_| Vec::new(),
+            |task| take_dropped(self.spec.operator, &mut task.late_dropped),
+        )
     }
 }

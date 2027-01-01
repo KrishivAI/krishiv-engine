@@ -23,7 +23,8 @@ use crate::plan_check::{LINEAGE_VERSION, StoredOperator};
 use crate::recovery::{QueryState, StartConfig, StateStart, WriterClaim, start};
 use crate::refresh::lower::SourceRange;
 use crate::refresh::lower::tests::{
-    GROUPS, Restore, aggregate, apply, distinct, joined, lower, physical, rows, run, scan, total,
+    GROUPS, Restore, aggregate, apply, distinct, joined, lower, physical, range, rows, run, scan,
+    total, union,
 };
 
 const PARTITIONS: u32 = 2;
@@ -118,7 +119,7 @@ fn assigned_lower(
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
     let tables = tables();
     let mut sources = (0..).zip(tables.iter().zip(ranges));
-    let eval = StreamAggregateEval::default();
+    let eval = (StreamAggregateEval::default(), LateRetraction::Error);
     lower_assigned(&physical(root), &worker, eval, assignment, restored, |_| {
         let (id, (table, (from, to))) = sources.next().expect("a table for each scan");
         Ok(ChangeBinding {
@@ -208,6 +209,35 @@ async fn an_operator_the_checkpoint_does_not_have_is_refused() {
     }
 }
 
+/// A build with another `KEY_FORMAT` or `COLLATION_DATA` asks for states of other names (`rows::norm_key::state_name`),
+/// so the root of the older build does not fit and nothing in it is read.
+#[tokio::test]
+async fn state_with_other_key_formats_is_refused() {
+    let state = QueryState::memory();
+    for other in [".k0", ".k1.c0"] {
+        let (_, mut checkpoint) = first(&state, joined).await;
+        assert!(assigned(&state, joined(), Some(&checkpoint)).await.is_ok());
+        let (assignment, kept) = &mut checkpoint;
+        let renamed = |name: &str| {
+            assert!(name.ends_with(".k1"), "{name}");
+            name.replace(".k1", other)
+        };
+        for op in &mut assignment.operators {
+            let states = std::mem::take(&mut op.descriptor.states);
+            op.descriptor.states = (states.into_iter())
+                .map(|(name, schemas)| (renamed(&name), schemas))
+                .collect();
+        }
+        for snapshot in kept.values_mut().flatten() {
+            snapshot.namespace.name = renamed(&snapshot.namespace.name).into();
+        }
+        let error = assigned(&state, joined(), Some(&checkpoint))
+            .await
+            .unwrap_err();
+        assert!(state_does_not_fit(&error), "{other}: {error}");
+    }
+}
+
 #[tokio::test]
 async fn an_operator_that_computes_something_else_is_refused() {
     let state = QueryState::memory();
@@ -257,6 +287,16 @@ fn a_table_that_is_read_twice_has_two_names() {
     };
     assert_eq!(names(scan()), ["`t`"]);
     assert_eq!(names(joined()), ["`t`", "`t`#2"]);
+    // A constant is known by its rows, and no table has such a name.
+    let constants = union(vec![range(2), scan(), PhysNode::OneRow, range(3), range(2)]);
+    let expected = [
+        "range(0, 2, 1)",
+        "`t`",
+        "one row",
+        "range(0, 3, 1)",
+        "range(0, 2, 1)#2",
+    ];
+    assert_eq!(names(constants), expected);
     // A table of that name cannot be taken for the second scan.
     let mut hashed = scan();
     let PhysNode::StreamDeltaScan(plan) = &mut hashed else {

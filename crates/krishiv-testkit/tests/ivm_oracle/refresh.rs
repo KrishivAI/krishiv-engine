@@ -96,6 +96,7 @@ impl World {
             _warehouse: warehouse,
         };
         // The tables are tiny: without this nearly every change makes a recompute the cheaper way.
+        world.run("SET spark.sql.join.asofJoin.enabled = true");
         world.run("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
         world.run("SET krishiv.ivm.recomputeThreshold.dimensionPercent = 100");
         world
@@ -201,7 +202,7 @@ fn a_view_of_every_incremental_operator_equals_a_full_refresh() {
 }
 
 /// Rows equal in every ordered column are equal in all, so a cut at a limit or a rank has one answer.
-const SHAPES: [&str; 20] = [
+const SHAPES: [&str; 26] = [
     "SELECT count(*) AS n, sum(v) AS s, min(v) AS lo, max(k) AS hi FROM t",
     "SELECT count(DISTINCT v) AS d, count(v) AS n FROM t",
     "SELECT k, count(DISTINCT v) AS d, sum(v) AS s FROM t GROUP BY k",
@@ -221,6 +222,12 @@ const SHAPES: [&str; 20] = [
     "SELECT k, v, row_number() OVER (PARTITION BY k ORDER BY v) AS n FROM t",
     "SELECT k, v, sum(v) OVER (PARTITION BY k ORDER BY v) AS s, lag(v) OVER (PARTITION BY k ORDER BY v) AS p FROM t",
     "SELECT k, v FROM (SELECT k, v, row_number() OVER (PARTITION BY k ORDER BY v DESC) AS n FROM t) r WHERE n <= 2",
+    "SELECT k FROM t UNION ALL VALUES (1), (7)",
+    "SELECT t.k, c.x FROM t CROSS JOIN (VALUES (1), (2)) c (x)",
+    "SELECT t.k, t.v FROM t JOIN range(0, 3) r ON t.v = r.id",
+    "SELECT t.k, t.v, u.x FROM t ASOF JOIN u MATCH_CONDITION (t.v >= u.x) ON t.k = u.k",
+    "SELECT t.k, t.v, u.k AS uk, u.x FROM t LEFT ASOF JOIN u MATCH_CONDITION (t.v > u.x) ON t.k < u.k",
+    "SELECT t.k, l.s, u.x FROM t JOIN (SELECT k, CAST(v AS STRING) AS s FROM t) l ON t.k = l.k ASOF JOIN u MATCH_CONDITION (l.s <= CAST(u.x AS STRING)) ON l.k = u.k",
     "WITH RECURSIVE r (k, n) AS (SELECT k, 0 FROM t UNION ALL SELECT u.x, n + 1 FROM r JOIN u ON r.k = u.k WHERE n < 2) SELECT * FROM r",
 ];
 

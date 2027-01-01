@@ -134,7 +134,10 @@ pub use moments::MomentRules;
 pub(crate) use moments::arity;
 pub(crate) use node::distinct_count_at_merge;
 pub(crate) use node::distinct_plan_keeping;
-pub use node::{AggregateNode, PartialNode, distinct_plan, distinct_plan_with, union_distinct};
+pub use node::{
+    AggregateNode, PartialNode, distinct_arguments, distinct_plan, distinct_plan_with,
+    union_distinct,
+};
 pub(crate) use observe::{CollectMetrics, Finalizer};
 pub(crate) use output_filter::{OutputBound, OutputFilter};
 pub use partial::{BypassPolicy, PartialAggregate};

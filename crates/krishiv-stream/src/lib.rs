@@ -11,6 +11,7 @@
 
 pub mod ack;
 pub mod aggregate;
+pub mod asof_join;
 pub mod bad_records;
 pub mod checkpoint_file;
 pub mod checkpoint_log;
@@ -23,6 +24,7 @@ pub mod dedup;
 mod definition;
 pub mod delivery;
 pub mod delta_join;
+pub mod delta_loop;
 pub mod delta_scan;
 pub mod distinct;
 pub mod future_rows;

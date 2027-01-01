@@ -101,13 +101,16 @@ mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
 pub use stream_ops::{
-    StreamOperators, stream_aggregate_rules, stream_operators, stream_operators_over,
+    StreamOperators, change_operators_over, stream_aggregate_rules, stream_operators,
+    stream_operators_over,
 };
+pub use union::union_relabel;
 mod compile;
 mod observe;
 mod stream_join;
 pub use stream_join::{
-    StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
+    StreamJoinPredicates, as_of_join_residual, delta_join_residual, match_join_residual,
+    stream_join_predicates,
 };
 
 use bad_records::{bad_rows, item_exprs};
@@ -1097,6 +1100,8 @@ impl Instantiation<'_> {
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamMatchJoin(_)
+            | PhysNode::StreamAsOfJoin(_)
+            | PhysNode::StreamDeltaLoop(_)
             | PhysNode::StreamSymmetricJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)

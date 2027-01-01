@@ -11,6 +11,9 @@
 //! grouping columns come from the group's representative row, so keys that are equal but not identical (collated
 //! strings) stay one group.
 //!
+//! `DISTINCT` calls, which must share one set of arguments, are evaluated in a pass of their own over the same stored
+//! rows: each set of argument values is folded once, whatever its weight. The state does not differ for them.
+//!
 //! The input Δ of an epoch is held until the barrier and evaluated as one, so a retraction that arrives before its
 //! insertion in the same epoch is not late. The held batches are charged to the task's reservation and do not
 //! spill. Only the keys the Δ touches are read. Writes stay in the [`Overlay`] until a checkpoint barrier commits
@@ -18,7 +21,7 @@
 //!
 //! [`lower`] makes the operator's [`StreamRecomputeSpec`] from its plan node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -29,12 +32,13 @@ use arrow_schema::{Schema, SchemaRef};
 use arrow_select::take::take;
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::{KeyedAggregate, Reserve};
+use krishiv_exec::aggregate::{AggregateSpec, distinct_arguments};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::recompute::{Group, OutputRow, RecomputeGroups};
 use krishiv_exec::ivm::weighted::LateRetraction;
-use krishiv_exec::rows::row_value::{decode_rows, encode_row};
+use krishiv_exec::rows::norm_key::{NormKeyEncoder, normalize_floats};
+use krishiv_exec::rows::row_value::{RowValueError, decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
 use krishiv_memory::Reservation;
@@ -48,10 +52,11 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, NO_TTL, Table, arrow_error, concat, corrupt, epoch_scratch,
-    final_schema, internal, own_group, refused, weight_value,
+    Evaluated, LAST_COMMIT, NO_TTL, Table, arrow_error, concat, epoch_scratch, final_schema,
+    internal, own_group, refused, state_corrupt, take_dropped, weight_value,
 };
 use crate::join::overlay::Overlay;
+use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
@@ -65,6 +70,9 @@ const CHUNK_ROWS: usize = 8192;
 const COLUMN_BYTES: usize = 16;
 const ROW_BYTES: usize = 128;
 
+/// What an encoded argument set takes besides its bytes.
+const SEEN_BYTES: usize = 64;
+
 /// A recomputed aggregate over a change stream: its input and its state.
 #[derive(Debug, Clone)]
 pub struct StreamRecomputeSpec {
@@ -72,6 +80,8 @@ pub struct StreamRecomputeSpec {
     pub operator: StateOperatorId,
     /// The aggregate over the input: final output, no spill.
     pub aggregate: AggregateSpec,
+    /// Whether each call of `aggregate` is over its `DISTINCT` arguments.
+    pub distinct: Vec<bool>,
     /// The types of `aggregate.group_by`.
     pub key_types: Vec<DataType>,
     /// `krishiv.ivm.lateRetraction`.
@@ -93,8 +103,33 @@ pub struct StreamRecomputeGroups {
     /// The argument columns of the input (arguments and filters), each once.
     args: Vec<usize>,
     arg_schema: SchemaRef,
-    /// The aggregates over `arg_schema`, without grouping columns.
+    /// The calls over every row, then those over the distinct arguments; a part without calls is left out.
+    parts: Vec<Part>,
+}
+
+/// Calls that fold the same rows of a group.
+#[derive(Debug)]
+struct Part {
+    /// The calls over `arg_schema`, without grouping columns.
     evaluator: KeyedAggregate,
+    /// Which calls of the aggregate they are.
+    calls: Vec<usize>,
+    /// Set for the `DISTINCT` calls.
+    distinct: Option<DistinctArguments>,
+}
+
+/// The arguments the `DISTINCT` calls share: their columns in `arg_schema`, and what compares them.
+#[derive(Debug)]
+struct DistinctArguments {
+    columns: Vec<usize>,
+    encoder: NormKeyEncoder,
+}
+
+/// The argument sets of one group that were folded.
+#[derive(Default)]
+struct Seen {
+    keys: BTreeSet<Vec<u8>>,
+    bytes: usize,
 }
 
 /// One task's state.
@@ -153,7 +188,8 @@ impl RecomputeTask {
                     if self.memory.try_grow(bytes).is_err() {
                         return Ok(Some(bytes));
                     }
-                    load_out(state, norm_key, value)?;
+                    let row = self.out.body(&key, value)?;
+                    state.load_out(norm_key.clone(), row.to_vec());
                 }
                 Some(None) => {}
                 None => wanted.push((norm_key, key)),
@@ -176,9 +212,10 @@ impl RecomputeTask {
         if self.memory.try_grow(bytes).is_err() {
             return Ok(Some(bytes));
         }
-        for ((norm_key, _), value) in wanted.iter().zip(&found) {
+        for ((norm_key, key), value) in wanted.iter().zip(&found) {
             if let Some(value) = value {
-                load_out(state, norm_key, value)?;
+                let row = self.out.body(key, value)?;
+                state.load_out(norm_key.to_vec(), row.to_vec());
             }
         }
         Ok(None)
@@ -200,28 +237,57 @@ impl RecomputeTask {
     }
 }
 
-fn load_out(state: &mut RecomputeGroups, norm_key: &[u8], value: &[u8]) -> Result<()> {
-    match value.split_first() {
-        Some((&NO_TTL, row)) => {
-            state.load_out(norm_key.to_vec(), row.to_vec());
-            Ok(())
-        }
-        _ => Err(corrupt("a recompute output row without its flag byte")),
-    }
-}
-
 fn encode(columns: &[ArrayRef], row: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     encode_row(columns, row, &mut bytes).map_err(|e| internal(e.to_string()))?;
     Ok(bytes)
 }
 
+impl DistinctArguments {
+    /// Puts the rows of `entries` whose arguments the group did not have yet into `taken`, and returns `args` as the
+    /// calls see them (`-0.0` is `0.0`, every NaN the same one); `None` when `reserve` refused.
+    fn unseen(
+        &self,
+        args: &[ArrayRef],
+        entries: &[(&[u8], i64)],
+        seen: &mut Seen,
+        taken: &mut Vec<u32>,
+        reserve: Reserve<'_>,
+    ) -> Result<Option<Vec<ArrayRef>>> {
+        let mut args = args.to_vec();
+        let mut compared = Vec::with_capacity(self.columns.len());
+        for &column in &self.columns {
+            let arg = args
+                .get_mut(column)
+                .ok_or_else(|| internal("a DISTINCT argument is missing"))?;
+            *arg = normalize_floats(arg)?;
+            compared.push(Arc::clone(arg));
+        }
+        let keys = self.encoder.encode(&compared, entries.len())?;
+        let bytes: usize = keys.iter().map(|key| key.len() + SEEN_BYTES).sum();
+        if !reserve(seen.bytes.saturating_add(bytes)) {
+            return Ok(None);
+        }
+        for ((row, key), &(_, weight)) in (0u32..).zip(keys).zip(entries) {
+            if weight < 0 {
+                return Err(internal("a stored row with a negative weight"));
+            }
+            let bytes = key.len() + SEEN_BYTES;
+            if weight > 0 && seen.keys.insert(key) {
+                seen.bytes += bytes;
+                taken.push(row);
+            }
+        }
+        Ok(Some(args))
+    }
+}
+
 impl StreamRecomputeGroups {
     /// The operator of `spec`.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` for a column the input does not have or a grouping type that is never a key; the errors of
-    /// [`KeyedAggregate::new`].
+    /// `INTERNAL_ERROR` for a column the input does not have, or a grouping or `DISTINCT` argument type that is never
+    /// a key; the errors of [`KeyedAggregate::new`] and [`distinct_arguments`].
     pub fn new(spec: StreamRecomputeSpec) -> Result<Self> {
         if spec.key_types.len() != spec.aggregate.group_by.len() {
             return Err(internal(format!(
@@ -233,6 +299,7 @@ impl StreamRecomputeGroups {
         // Fails here, not in the first epoch, for types that cannot be keys.
         RecomputeGroups::new(spec.operator.0, &spec.key_types)?;
         let schema = final_schema(&spec.aggregate)?;
+        distinct_arguments(&spec.aggregate.aggregates, &spec.distinct)?;
 
         let mut args: Vec<usize> = Vec::new();
         let mut inner = spec.aggregate.clone();
@@ -265,23 +332,62 @@ impl StreamRecomputeGroups {
         inner.input = Arc::clone(&arg_schema);
         inner.group_by.clear();
         inner.spill = None;
-        let evaluator = KeyedAggregate::new(inner)?;
+        let parts = Self::parts(&inner, &spec.distinct)?;
         Ok(Self {
             schema,
             stored: Arc::new(Schema::new(stored)),
             args,
             arg_schema,
-            evaluator,
+            parts,
             spec,
         })
     }
 
-    /// The retracted weight `warn_drop` dropped in the task that owns `local`.
-    ///
-    /// # Errors
-    /// An internal error when `local` is another operator's.
-    pub fn late_dropped(&self, local: &mut LocalState) -> Result<u64> {
-        Ok(task_of(local)?.late_dropped)
+    /// The parts of `inner`, an aggregate over the argument columns.
+    fn parts(inner: &AggregateSpec, distinct: &[bool]) -> Result<Vec<Part>> {
+        let arguments = distinct_arguments(&inner.aggregates, distinct)?;
+        let part = |of_distinct: bool| {
+            let (calls, aggregates) = inner
+                .aggregates
+                .iter()
+                .zip(distinct)
+                .enumerate()
+                .filter(|(_, (_, distinct))| **distinct == of_distinct)
+                .map(|(at, (call, _))| (at, call.clone()))
+                .unzip();
+            let spec = AggregateSpec {
+                aggregates,
+                ..inner.clone()
+            };
+            Ok::<_, krishiv_common::error::KrishivError>(Part {
+                evaluator: KeyedAggregate::new(spec)?,
+                calls,
+                distinct: None,
+            })
+        };
+        let mut parts = Vec::new();
+        if arguments.is_none() || distinct.contains(&false) {
+            parts.push(part(false)?);
+        }
+        if let Some(columns) = arguments {
+            let types = columns
+                .iter()
+                .map(|&column| {
+                    let field = inner.input.fields().get(column);
+                    DataType::from_arrow_field(
+                        field.ok_or_else(|| internal("a DISTINCT argument is missing"))?,
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            parts.push(Part {
+                distinct: Some(DistinctArguments {
+                    columns: columns.to_vec(),
+                    encoder: NormKeyEncoder::new(&types)?,
+                }),
+                ..part(true)?
+            });
+        }
+        Ok(parts)
     }
 
     async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
@@ -461,7 +567,7 @@ impl StreamRecomputeGroups {
         }
         let values: Vec<&[u8]> = rows.iter().map(|row| row.row.as_slice()).collect();
         let columns = decode_rows(self.schema.fields(), &values)
-            .map_err(|e| corrupt(format!("a recompute output row could not be decoded: {e}")))?;
+            .map_err(|e| self.unreadable(RecomputeGroups::out_state_name, &e))?;
         let data = RecordBatch::try_new(Arc::clone(&self.schema), columns).map_err(|e| {
             internal(format!(
                 "a stream recompute could not build its output: {e}"
@@ -504,6 +610,36 @@ impl StreamRecomputeGroups {
 
     /// [`Self::evaluate_group`] under `reserve`; `None` when it refused.
     fn evaluate_rows(&self, group: &Group<'_>, reserve: Reserve<'_>) -> Result<Option<Vec<u8>>> {
+        let mut values: Vec<Option<ArrayRef>> = vec![None; self.spec.distinct.len()];
+        let mut held = 0;
+        for part in &self.parts {
+            let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
+            let Some(row) = self.evaluate_part(part, group, &mut reserve)? else {
+                return Ok(None);
+            };
+            held += row.get_array_memory_size();
+            for (&call, value) in part.calls.iter().zip(row.columns()) {
+                if let Some(slot) = values.get_mut(call) {
+                    *slot = Some(Arc::clone(value));
+                }
+            }
+        }
+        let mut columns = self.representative(group)?;
+        for value in values {
+            columns.push(value.ok_or_else(|| internal("an aggregate call was not evaluated"))?);
+        }
+        encode(&columns, 0).map(Some)
+    }
+
+    /// The values of `part`'s calls over `group`, one row; `None` when `reserve` refused.
+    fn evaluate_part(
+        &self,
+        part: &Part,
+        group: &Group<'_>,
+        reserve: Reserve<'_>,
+    ) -> Result<Option<RecordBatch>> {
+        let evaluator = &part.evaluator;
+        let mut seen = Seen::default();
         let mut state = None;
         let mut taken: Vec<u32> = Vec::new();
         for entries in group.rows.chunks(CHUNK_ROWS) {
@@ -511,14 +647,36 @@ impl StreamRecomputeGroups {
             let args = columns.get(self.spec.key_types.len()..).unwrap_or_default();
             let decoded: usize = columns.iter().map(|c| c.get_array_memory_size()).sum();
             let mut reserve = |bytes: usize| reserve(bytes.saturating_add(decoded));
+            if let Some(distinct) = &part.distinct {
+                let Some(args) =
+                    distinct.unseen(args, entries, &mut seen, &mut taken, &mut reserve)?
+                else {
+                    return Ok(None);
+                };
+                let held = seen.bytes;
+                let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
+                if !taken.is_empty()
+                    && !self.fold(evaluator, &args, &mut taken, &mut state, &mut reserve)?
+                {
+                    return Ok(None);
+                }
+                continue;
+            }
             for (row, &(_, weight)) in (0u32..).zip(entries) {
                 let mut left = usize::try_from(weight)
                     .map_err(|_| internal("a stored row with a negative weight"))?;
                 if left > CHUNK_ROWS {
                     // The rows before it first: the fold follows the order of the state keys.
                     if (!taken.is_empty()
-                        && !self.fold(args, &mut taken, &mut state, &mut reserve)?)
-                        || !self.fold_copies(args, row, left, &mut state, &mut reserve)?
+                        && !self.fold(evaluator, args, &mut taken, &mut state, &mut reserve)?)
+                        || !self.fold_copies(
+                            evaluator,
+                            args,
+                            row,
+                            left,
+                            &mut state,
+                            &mut reserve,
+                        )?
                     {
                         return Ok(None);
                     }
@@ -529,13 +687,15 @@ impl StreamRecomputeGroups {
                     taken.extend(std::iter::repeat_n(row, copies));
                     left -= copies;
                     if taken.len() == CHUNK_ROWS
-                        && !self.fold(args, &mut taken, &mut state, &mut reserve)?
+                        && !self.fold(evaluator, args, &mut taken, &mut state, &mut reserve)?
                     {
                         return Ok(None);
                     }
                 }
             }
-            if !taken.is_empty() && !self.fold(args, &mut taken, &mut state, &mut reserve)? {
+            if !taken.is_empty()
+                && !self.fold(evaluator, args, &mut taken, &mut state, &mut reserve)?
+            {
                 return Ok(None);
             }
         }
@@ -544,7 +704,7 @@ impl StreamRecomputeGroups {
             // An aggregate without grouping columns, of no rows.
             None => {
                 let empty = Batch::new(RecordBatch::new_empty(Arc::clone(&self.arg_schema)));
-                match self.evaluator.partial(&empty, &mut *reserve)? {
+                match evaluator.partial(&empty, &mut *reserve)? {
                     Some(state) => state,
                     None => return Ok(None),
                 }
@@ -552,17 +712,13 @@ impl StreamRecomputeGroups {
         };
         let held = state.get_array_memory_size();
         let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
-        let Some(values) = self.evaluator.finish(&state, &mut reserve)? else {
-            return Ok(None);
-        };
-        let mut columns = self.representative(group)?;
-        columns.extend(values.columns().iter().cloned());
-        encode(&columns, 0).map(Some)
+        evaluator.finish(&state, &mut reserve)
     }
 
     /// Folds the rows `taken` of `args` onto `state` and empties `taken`; `false` when `reserve` refused.
     fn fold(
         &self,
+        evaluator: &KeyedAggregate,
         args: &[ArrayRef],
         taken: &mut Vec<u32>,
         state: &mut Option<RecordBatch>,
@@ -583,12 +739,12 @@ impl StreamRecomputeGroups {
         let held = batch.get_array_memory_size()
             + old.as_ref().map_or(0, RecordBatch::get_array_memory_size);
         let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
-        let Some(new) = self.evaluator.partial(&Batch::new(batch), &mut reserve)? else {
+        let Some(new) = evaluator.partial(&Batch::new(batch), &mut reserve)? else {
             return Ok(false);
         };
         *state = match old {
             None => Some(new),
-            Some(old) => self.evaluator.merge(&old, &new, &mut reserve)?,
+            Some(old) => evaluator.merge(&old, &new, &mut reserve)?,
         };
         Ok(state.is_some())
     }
@@ -597,6 +753,7 @@ impl StreamRecomputeGroups {
     /// at most per bit of `copies`; `false` when `reserve` refused.
     fn fold_copies(
         &self,
+        evaluator: &KeyedAggregate,
         args: &[ArrayRef],
         row: u32,
         copies: usize,
@@ -606,7 +763,7 @@ impl StreamRecomputeGroups {
         let held = state.as_ref().map_or(0, RecordBatch::get_array_memory_size);
         let mut reserve = |bytes: usize| reserve(bytes.saturating_add(held));
         let mut power = None;
-        if !self.fold(args, &mut vec![row], &mut power, &mut reserve)? {
+        if !self.fold(evaluator, args, &mut vec![row], &mut power, &mut reserve)? {
             return Ok(false);
         }
         let mut left = copies;
@@ -616,7 +773,7 @@ impl StreamRecomputeGroups {
             if left & 1 == 1 {
                 let sum = match state.take() {
                     None => Some(double.clone()),
-                    Some(old) => self.evaluator.merge(&old, &double, &mut reserve)?,
+                    Some(old) => evaluator.merge(&old, &double, &mut reserve)?,
                 };
                 if sum.is_none() {
                     return Ok(false);
@@ -629,7 +786,7 @@ impl StreamRecomputeGroups {
             }
             let summed = state.as_ref().map_or(0, RecordBatch::get_array_memory_size);
             let mut reserve = |bytes: usize| reserve(bytes.saturating_add(summed));
-            power = self.evaluator.merge(&double, &double, &mut reserve)?;
+            power = evaluator.merge(&double, &double, &mut reserve)?;
             if power.is_none() {
                 return Ok(false);
             }
@@ -637,11 +794,23 @@ impl StreamRecomputeGroups {
         Ok(true)
     }
 
+    /// The error of a row of the state `name` that does not decode.
+    fn unreadable(
+        &self,
+        name: fn(&RecomputeGroups) -> &str,
+        error: &RowValueError,
+    ) -> krishiv_common::error::KrishivError {
+        match RecomputeGroups::new(self.spec.operator.0, &self.spec.key_types) {
+            Ok(names) => state_corrupt(self.spec.operator, name(&names), &[], error),
+            Err(e) => e,
+        }
+    }
+
     /// The columns of stored rows: grouping columns, then arguments.
     fn decode(&self, entries: &[(&[u8], i64)]) -> Result<Vec<ArrayRef>> {
         let values: Vec<&[u8]> = entries.iter().map(|(row, _)| *row).collect();
         decode_rows(self.stored.fields(), &values)
-            .map_err(|e| corrupt(format!("a stored recompute row could not be decoded: {e}")))
+            .map_err(|e| self.unreadable(RecomputeGroups::groups_state_name, &e))
     }
 
     /// The grouping columns of the output row, one row each: those of the last emitted row while a stored row still
@@ -657,7 +826,7 @@ impl StreamRecomputeGroups {
             return Ok(first);
         };
         let previous = decode_rows(self.schema.fields(), &[previous])
-            .map_err(|e| corrupt(format!("a recompute output row could not be decoded: {e}")))?;
+            .map_err(|e| self.unreadable(RecomputeGroups::out_state_name, &e))?;
         let previous = previous.get(..keys).unwrap_or_default();
         let wanted = encode(previous, 0)?;
         if encode(&first, 0)? == wanted {
@@ -757,5 +926,12 @@ impl StreamStateOp for StreamRecomputeGroups {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn take_late(&self, local: &mut LocalState) -> Vec<LateRows> {
+        task_of(local).map_or_else(
+            |_| Vec::new(),
+            |task| take_dropped(self.spec.operator, &mut task.late_dropped),
+        )
     }
 }

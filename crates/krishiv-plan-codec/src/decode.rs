@@ -742,6 +742,8 @@ impl Decoder {
             Kind::StreamDeltaScan(s) => self.stream_delta_scan(s)?,
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
+            Kind::StreamDeltaLoop(l) => self.stream_delta_loop(l)?,
+            Kind::StreamAsOfJoin(j) => self.stream_as_of_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,

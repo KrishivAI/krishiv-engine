@@ -112,6 +112,8 @@ impl PhysNode {
             // The same: what it emits is the change against the rows and match counts its state
             // held before the epoch, and it writes that state.
             | Self::StreamMatchJoin(_)
+            | Self::StreamAsOfJoin(_)
+            | Self::StreamDeltaLoop(_)
             // Asks an outside source at processing time: a second run may get another answer, from
             // the source or from a cache that the order of the rows filled.
             | Self::StreamLookupJoin(_) => false,

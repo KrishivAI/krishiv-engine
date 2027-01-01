@@ -134,7 +134,10 @@ impl Planner<'_> {
                     krishiv_optimizer::collation_key(&as_of.left)?,
                     krishiv_optimizer::collation_key(&as_of.right)?,
                 );
-                keeps(l, &left) && keeps(r, &right)
+                // A view's refresh sorts the right side by its value, then by what orders the
+                // rows of one value (`ivm::total_order`): still the values' order.
+                let tied = krishiv_optimizer::ivm::as_of_ties(as_of).is_some();
+                keeps(l, &left) && (tied || keeps(r, &right))
             }
         };
         // Out of sort order Spark casts a value per pair, only on the pairs its scan reaches (design

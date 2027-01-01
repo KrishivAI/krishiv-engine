@@ -13,7 +13,9 @@ use krishiv_exec::mv_table::{
 };
 use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason, RefreshReasons};
 
-use super::{Job, Maintained, Ran, Stopped, lost_source, new_root, recompute_after};
+use super::{
+    Job, Maintained, Ran, Stopped, late_retraction, lost_source, new_root, recompute_after,
+};
 use crate::dataframe::Analysis;
 use crate::delta::DeltaReads;
 use crate::mv::choose::mode_of;
@@ -136,8 +138,9 @@ impl Session {
                 Ok(done) => return Ok(done),
                 Err(stopped) => stopped,
             };
+            let late = late_retraction(&self.state.conf.snapshot())?;
             let again = (!stopped.cancelled)
-                .then(|| recompute_after(&stopped.error))
+                .then(|| recompute_after(&stopped.error, late))
                 .flatten();
             let Some(reason) = again else {
                 // The state holds the changes that failed, and every later refresh would meet them first, even

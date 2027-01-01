@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The ordered shapes a view maintains incrementally: `ORDER BY` under a `LIMIT`/`OFFSET` ([`top_n`]) and as-of
-//! joins ([`maintains_as_of`]), and the total order a limit needs ([`total_order`]).
+//! joins ([`maintains_as_of`]), and the total order both need ([`total_order`]).
 //!
 //! `ORDER BY a LIMIT 3` does not say which of the rows tied on `a` it returns, so a refresh from changes and a
 //! recompute could keep different ones. Both therefore run the plan [`total_order`] returns: the sort under a limit
 //! also orders by the remaining columns of its input, ascending with nulls first. Rows still tied then hold the same
 //! values, but for the sign of a floating-point zero and the payload of a NaN, which compare equal.
+//!
+//! An as-of join has the same choice among right rows of one as-of value: the nearest one in the order of the right
+//! input wins, and that order is the input's own. [`total_order`] makes its right side sort by the value and then by
+//! its remaining columns ([`as_of_ties`]), so the last of them matches going backward and the first going forward.
 
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::{AsOfDirection, BoundColumn, LogicalPlan, PlanNode, SortOrder};
-use krishiv_types::DataType;
+use krishiv_plan::{
+    AsOfDirection, AsOfMatch, BoundColumn, Expr, ExprNode, FunctionId, FunctionKind, Literal,
+    LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction, SortOrder,
+};
+use krishiv_types::{DataType, StructField, StructType};
 
+use crate::collation_keys::registry;
 use crate::dag;
-use crate::expr::{column, data_type, output_of, strip_alias};
+use crate::expr::{column, data_type, nullable, output_of, same, strip_alias};
 use crate::limit::limit_value;
 
 /// A global sort under a chain of `LIMIT` and `OFFSET`, and the rows of it the chain keeps.
@@ -89,6 +97,8 @@ enum Bound {
 /// keeps are a function of the input's rows alone. A refresh from changes and a full recompute of the view must both
 /// run the plan this returns, made from the same optimized plan.
 ///
+/// An as-of join a view maintains gets the order of its tied right rows the same way ([`as_of_ties`]).
+///
 /// The tree keeps its shape: only the sort's order grows. A sort whose order cannot be made total (a remaining
 /// column of a type without an order, or of a collated string, whose equal values differ in bytes) stays as it is;
 /// such a view refreshes in full. The same `Arc` comes back when nothing changes, also for a plan already rewritten.
@@ -100,6 +110,10 @@ pub fn total_order(plan: &Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, KrishivE
     dag::rewrite_up_lowering(Arc::clone(plan), &mut |p| {
         Ok(match p.node {
             PlanNode::Limit { .. } | PlanNode::Offset { .. } => extended(&p).unwrap_or(p),
+            PlanNode::AsOfJoin { .. } => match with_ties(&p)? {
+                Some(ordered) => Arc::new(ordered),
+                None => p,
+            },
             _ => p,
         })
     })
@@ -199,11 +213,82 @@ fn orderable(t: &DataType) -> bool {
     }
 }
 
+/// The `named_struct` a right side sorts by once [`total_order`] ordered its ties: the as-of value, then the columns
+/// that order the rows of one value.
+const TIES: &str = "named_struct";
+
+/// The right columns `as_of` orders rows of one as-of value by, in order: what [`total_order`] gave it, and nothing
+/// for a right side without another column. `None` when the join sorts by other operands than its values, as one
+/// whose comparison casts them.
+#[must_use]
+pub fn as_of_ties(as_of: &AsOfMatch) -> Option<Vec<Arc<Expr>>> {
+    let Some((left, right)) = &as_of.sort else {
+        return Some(Vec::new());
+    };
+    let ExprNode::Resolved(ResolvedExpr::Function(f)) = &right.node else {
+        return None;
+    };
+    let ties = matches!(f.id, FunctionId::Registry { .. }) && f.id.name() == TIES;
+    // Name and value in turn; the value is first. A comparison of structs the analyzer rebuilt has the as-of value
+    // of the whole struct, never that of its first field.
+    (ties && same(left, &as_of.left) && f.args.get(1).is_some_and(|v| same(v, &as_of.right)))
+        .then(|| f.args.iter().skip(3).step_by(2).cloned().collect())
+}
+
+/// `join`, an as-of join a view maintains, with its tied right rows in a total order; `None` when it is none, or has
+/// that order.
+fn with_ties(join: &LogicalPlan) -> Result<Option<LogicalPlan>, KrishivError> {
+    if !maintains_as_of(&join.node) {
+        return Ok(None);
+    }
+    let mut out = join.clone();
+    let PlanNode::AsOfJoin { right, as_of, .. } = &mut out.node else {
+        return Ok(None);
+    };
+    if as_of.sort.is_some() {
+        return Ok(None);
+    }
+    let Some(ties) = remaining(&[SortOrder::asc(Arc::clone(&as_of.right))], right) else {
+        return Ok(None);
+    };
+    if ties.is_empty() {
+        return Ok(None);
+    }
+    let values = std::iter::once(Arc::clone(&as_of.right)).chain(ties.iter().map(column));
+    let (mut args, mut fields) = (Vec::new(), Vec::new());
+    for (i, value) in values.enumerate() {
+        let Some(t) = data_type(&value) else {
+            return Ok(None);
+        };
+        let name = format!("col{}", i + 1);
+        fields.push(StructField::new(name.clone(), t, nullable(&value)));
+        args.extend([Arc::new(Expr::literal(Literal::String(name))), value]);
+    }
+    let order = Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id: registry(TIES)?,
+            kind: FunctionKind::Scalar,
+            args,
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: DataType::Struct(StructType::new(fields)),
+            nullable: false,
+            deterministic: true,
+        },
+    )));
+    let left = Arc::clone(&as_of.left);
+    Arc::make_mut(as_of).sort = Some((left, Arc::new(order)));
+    Ok(Some(out))
+}
+
 /// Whether the as-of state maintains `node`, an as-of join: a backward or forward match on two values of one type
-/// that sort as they compare. A nearest match, a tolerance and a distance (Spark evaluates it on the rows it passes,
-/// where it can raise) need the whole right side, so those joins are recomputed.
+/// that sort as they compare, over a right side whose tied rows have a total order. A nearest match, a tolerance and
+/// a distance (Spark evaluates it on the rows it passes, where it can raise) need the whole right side, so those
+/// joins are recomputed. SQL gives every forward match on values it subtracts (numbers, dates, times) a distance, so
+/// a forward match is maintained on strings, binary and booleans; on nested values the engine runs none.
 pub(super) fn maintains_as_of(node: &PlanNode) -> bool {
-    let PlanNode::AsOfJoin { as_of, .. } = node else {
+    let PlanNode::AsOfJoin { right, as_of, .. } = node else {
         return false;
     };
     matches!(
@@ -212,9 +297,16 @@ pub(super) fn maintains_as_of(node: &PlanNode) -> bool {
     ) && as_of.tolerance.is_none()
         && as_of.distance.is_none()
         && !as_of.distance_on_every_pair
-        && as_of.sort.is_none()
+        && as_of_ties(as_of).is_some()
+        && right
+            .resolved_output()
+            .is_some_and(|columns| columns.iter().all(|c| keeps_order(&c.data_type)))
         && match (data_type(&as_of.left), data_type(&as_of.right)) {
-            (Some(l), Some(r)) => l == r && keeps_order(&l),
+            (Some(l), Some(r)) => {
+                l == r
+                    && keeps_order(&l)
+                    && !(as_of.direction == AsOfDirection::Forward && l.is_nested())
+            }
             _ => false,
         }
 }

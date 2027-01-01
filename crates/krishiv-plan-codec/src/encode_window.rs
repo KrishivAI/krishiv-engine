@@ -6,7 +6,7 @@ use std::cell::Cell;
 use krishiv_exec::window::{FrameBound, FrameUnits, WindowFunction, WindowFunctionPlan};
 
 use crate::encode::arrow_bytes;
-use crate::encode_agg::aggregate_expr;
+use crate::encode_agg::{aggregate_expr, named_function};
 use crate::error::{CodecError, Result};
 use crate::proto as pb;
 
@@ -80,6 +80,44 @@ pub(crate) fn window_function(
     })
 }
 
+/// The bytes that name what `f` computes, for the definition hash of a checkpoint: the function with its parameters and
+/// its frame as `krishiv.plan.v1` writes them. The columns `f` reads, their types and the output name are left out; the
+/// caller hashes what the columns hold, and which of them are the filter, the default and the start time. The numbers
+/// of the proto never change (ADR 0040), so neither do these bytes.
+///
+/// # Errors
+/// [`CodecError::Unsupported`] for a function no plan can hold.
+pub fn window_function_definition(f: &WindowFunctionPlan) -> Result<Vec<u8>> {
+    use pb::window_function_plan::Function;
+    use prost::Message as _;
+    let mut plan = window_function(f, &Cell::new(false))?;
+    plan.name.clear();
+    plan.filter = None;
+    match &mut plan.function {
+        Some(Function::OffsetValue(offset)) => {
+            offset.input = 0;
+            offset.default = None;
+            offset.data_type.clear();
+        }
+        Some(Function::NthValue(nth)) => {
+            nth.input = 0;
+            nth.data_type.clear();
+        }
+        Some(Function::CounterDiff(diff)) => {
+            diff.counter = 0;
+            diff.start_time = None;
+            diff.data_type.clear();
+        }
+        Some(Function::Aggregate(call)) => {
+            if let WindowFunction::Aggregate(a) = &f.function {
+                **call = named_function(a)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(plan.encode_to_vec())
+}
+
 /// A `RANGE` value bound's distance: 16 big-endian bytes for an integer, 8 for a float's bits, 4 for a month count, 8 for a day-time
 /// interval's microseconds; empty
 /// for any other bound.
@@ -108,5 +146,53 @@ fn frame_bound(b: FrameBound) -> Result<pb::FrameBound> {
         _ => Err(CodecError::Unsupported(
             "a window frame bound the format does not know".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::DataType as ArrowType;
+    use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction};
+    use krishiv_exec::window::WindowFrame;
+
+    use super::*;
+
+    fn plan(function: WindowFunction) -> WindowFunctionPlan {
+        WindowFunctionPlan {
+            function,
+            frame: WindowFrame::running(FrameUnits::Rows),
+            filter: None,
+            name: "a".to_owned(),
+        }
+    }
+
+    fn lag(input: usize, offset: i64, default: Option<usize>) -> WindowFunctionPlan {
+        plan(WindowFunction::Offset {
+            input,
+            offset,
+            default,
+            ignore_nulls: false,
+            data_type: ArrowType::Int64,
+        })
+    }
+
+    #[test]
+    fn a_definition_is_the_function_and_not_what_it_reads() {
+        let bytes = |f: &WindowFunctionPlan| window_function_definition(f).unwrap();
+        let mut other = lag(4, -1, Some(2));
+        other.filter = Some(3);
+        other.name = "b".to_owned();
+        assert_eq!(bytes(&lag(1, -1, None)), bytes(&other));
+        assert_ne!(bytes(&lag(1, -1, None)), bytes(&lag(1, -2, None)));
+
+        let sum = |column, name| {
+            let call = AggregateExpr::new(AggregateFunction::Sum, column, ArrowType::Int64, name);
+            plan(WindowFunction::Aggregate(call))
+        };
+        assert_eq!(bytes(&sum(1, "a")), bytes(&sum(2, "b")));
+        let mut whole = sum(1, "a");
+        whole.frame.upper = FrameBound::UnboundedFollowing;
+        assert_ne!(bytes(&sum(1, "a")), bytes(&whole));
+        assert_ne!(bytes(&plan(WindowFunction::Rank)), bytes(&sum(1, "a")));
     }
 }

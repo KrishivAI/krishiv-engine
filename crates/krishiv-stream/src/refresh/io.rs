@@ -55,6 +55,8 @@ pub(super) struct SinkState {
     rows: BTreeMap<SourceId, u64>,
     /// The newest manifest stands inside the first snapshot of a table, so what is held is not yet the view.
     part: bool,
+    /// The late retractions the run's epochs dropped.
+    late_dropped: u64,
 }
 
 impl SinkState {
@@ -69,6 +71,7 @@ impl SinkState {
             entry,
             rows: BTreeMap::new(),
             part: false,
+            late_dropped: 0,
         }
     }
 
@@ -109,6 +112,11 @@ impl RefreshIo {
     /// Whether the newest epoch ended inside the first snapshot of a table.
     pub(super) fn is_part(&self) -> bool {
         self.state().part
+    }
+
+    /// The late retractions dropped in this run.
+    pub(super) fn late_dropped(&self) -> u64 {
+        self.state().late_dropped
     }
 
     async fn commit_group(&self, c: EpochId) -> Result<()> {
@@ -317,6 +325,10 @@ impl CoordinatorIo for RefreshIo {
     }
 
     fn late_rows(&self, alert: &LateRowsAlert, totals: &BTreeMap<StatefulOpId, u64>) {
+        {
+            let mut state = self.state();
+            state.late_dropped = state.late_dropped.saturating_add(alert.total);
+        }
         self.inner.late_rows(alert, totals);
     }
 
