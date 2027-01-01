@@ -24,6 +24,8 @@ fn table() -> TableSnapshot {
             },
         ),
         (5, "at", IcebergType::Timestamp),
+        (6, "ratio", IcebergType::Double),
+        (7, "share", IcebergType::Float),
     ] {
         table.fields.push(SchemaField {
             id,
@@ -217,6 +219,11 @@ fn a_form_that_is_not_known_is_refused() {
         json!({ "type": "eq", "left": { "type": "reference", "name": "id", "id": 1 }, "right": 1 }),
         json!({ "type": "eq", "left": { "type": "apply", "func-name": "abs", "arguments": [] }, "right": 1 }),
         json!({ "type": "in", "term": "id", "values": { "type": "literals" } }),
+        // A type that is not known, or a typed set without one.
+        json!({ "type": "in", "term": "id", "values": { "type": "literals", "values": [1] } }),
+        json!({ "type": "in", "term": "id", "values": { "type": "literals", "values": [1], "data-type": "variant" } }),
+        json!({ "type": "eq", "term": "id", "value": { "type": "literal", "value": 1, "data-type": "int32" } }),
+        json!({ "type": "eq", "term": "id", "value": { "type": "literal", "value": 1, "data-type": null } }),
         json!({}),
         json!("true"),
         json!(1),
@@ -325,6 +332,62 @@ fn both_forms_of_a_predicate_are_read() {
         json!({ "type": "in", "child": by_id(1), "values": typed(&[1]) }),
         NOT_SENT,
     );
+}
+
+/// A literal that names its type is a value of that type: the same digits can be another number.
+#[test]
+fn a_literal_is_read_as_the_type_it_names() {
+    let file = data("a");
+    let typed = |ty: &str, v: &Value| json!({ "type": "literal", "value": v, "data-type": ty });
+    let set = |ty: &str, v: &Value| json!({ "type": "literals", "values": [v], "data-type": ty });
+    // Each typed literal as an `eq`, as a typed set of one, and as a typed element of a bare list.
+    let forms = |column: &str, ty: &str, v: &Value| {
+        let of = |values: Value| json!({ "type": "in", "term": column, "values": values });
+        [
+            leaf("eq", column, typed(ty, v)),
+            of(set(ty, v)),
+            of(json!([typed(ty, v)])),
+        ]
+    };
+    let eq = |column: &str, v: ScalarValue| cmp(column, CmpOp::Eq, v);
+    let price = ScalarValue::Decimal128 {
+        unscaled: 1420,
+        precision: 9,
+        scale: 2,
+    };
+    let tenth = eq("ratio", ScalarValue::Float64(0.1));
+    let tenth_of_float = eq("ratio", ScalarValue::Float64(f64::from(0.1_f32)));
+    let share = eq("share", ScalarValue::Float32(0.1));
+    let price = eq("price", price);
+    let day = eq("day", ScalarValue::Date32(19_723));
+    let one = id(CmpOp::Eq, 1);
+    for (sent, column, ty, v, follows) in [
+        (&tenth, "ratio", "double", json!(0.1), true),
+        (&tenth, "ratio", "float", json!(0.1), false),
+        (&tenth_of_float, "ratio", "float", json!(0.1), true),
+        (&tenth_of_float, "ratio", "double", json!(0.1), false),
+        (&share, "share", "float", json!(0.1), true),
+        (&share, "share", "double", json!(0.1), false),
+        (&one, "id", "long", json!(1), true),
+        (&one, "id", "long", json!(4_294_967_297_i64), false),
+        (&one, "id", "double", json!(1), false),
+        (&price, "price", "decimal(9,2)", json!("14.20"), true),
+        (&price, "price", "decimal(3, 1)", json!("14.2"), true),
+        // No value of the type it names.
+        (&price, "price", "decimal(3,1)", json!("14.20001"), false),
+        (&price, "price", "string", json!("14.20"), false),
+        (&day, "day", "date", json!("2024-01-01"), true),
+        (&day, "day", "string", json!("2024-01-01"), false),
+        (&day, "day", "timestamp", json!("2024-01-01"), false),
+    ] {
+        for residual in forms(column, ty, &v) {
+            if follows {
+                accepted(sent, &file, residual);
+            } else {
+                refused(sent, &file, residual, NOT_SENT);
+            }
+        }
+    }
 }
 
 /// The work for one file is bounded, whatever the answer holds: a residual filter that does follow

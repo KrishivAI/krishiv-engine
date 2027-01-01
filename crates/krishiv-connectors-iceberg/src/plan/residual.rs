@@ -12,7 +12,9 @@
 //! - `false` says that no row of the file matches: the file is not read.
 //!
 //! Comparisons are the same when their operator, column and literals are; a literal is compared as
-//! a value of the column's type, since catalogs write dates and decimals in more than one way. Both
+//! a value of the column's type, since catalogs write dates and decimals in more than one way. A
+//! literal that names its own type is read as that type first: `0.1` as a `float` is another number
+//! than `0.1` as a `double`. Both
 //! forms of the spec are read: `left` and `right`, or `child`, with a reference by name or field id,
 //! and the older `term` and `value`, which Java's client library writes.
 
@@ -125,7 +127,14 @@ enum Column {
 struct Compare {
     op: String,
     column: Column,
-    values: Vec<Value>,
+    values: Vec<Literal>,
+}
+
+/// A literal as the catalog wrote it.
+struct Literal {
+    value: Value,
+    /// The type it names; without one it is in the form of the column.
+    ty: Option<IcebergType>,
 }
 
 /// `v` in any form of the spec without a `not`, which is never sent.
@@ -165,28 +174,43 @@ fn parse(v: &Value) -> Option<Left> {
         }
         "lt" | "lt-eq" | "gt" | "gt-eq" | "eq" | "not-eq" | "starts-with" | "not-starts-with" => {
             let column = column(v, "left")?;
-            // The literal is in the form of the column.
             let value = match (v.get("right"), v.get("value")) {
                 (Some(value), None) if v.get("left").is_some() => value,
                 (None, Some(value)) if v.get("term").is_some() => value,
                 _ => return None,
             };
-            Some(compare(op, column, vec![literal(value)]))
+            Some(compare(op, column, vec![literal(value)?]))
         }
         "in" => {
             let values = v.get("values")?;
             let values = match values.get("type") {
-                Some(ty) if ty == "literals" => values.get("values")?,
-                _ => values,
+                // One type for all, which the spec requires, and bare values.
+                Some(ty) if ty == "literals" => {
+                    let ty = named_type(values.get("data-type")?)?;
+                    let typed = |v: &Value| Literal {
+                        value: v.clone(),
+                        ty: Some(ty.clone()),
+                    };
+                    values
+                        .get("values")?
+                        .as_array()?
+                        .iter()
+                        .map(typed)
+                        .collect()
+                }
+                _ => values
+                    .as_array()?
+                    .iter()
+                    .map(literal)
+                    .collect::<Option<_>>()?,
             };
-            let values = values.as_array()?.iter().map(literal).collect();
             Some(compare(op, column(v, "child")?, values))
         }
         _ => None,
     }
 }
 
-fn compare(op: String, column: Column, values: Vec<Value>) -> Left {
+fn compare(op: String, column: Column, values: Vec<Literal>) -> Left {
     Left::Filter(Tree::Leaf(Compare { op, column, values }))
 }
 
@@ -211,12 +235,28 @@ fn column(v: &Value, key: &str) -> Option<Column> {
     }
 }
 
-/// A literal is bare or an object with its value.
-fn literal(v: &Value) -> Value {
-    match (v.get("type").and_then(Value::as_str), v.get("value")) {
-        (Some("literal"), Some(inner)) => inner.clone(),
-        _ => v.clone(),
-    }
+/// A literal is bare or an object with its value and, when it says so, its type. `None` for a type
+/// that is not known.
+fn literal(v: &Value) -> Option<Literal> {
+    Some(
+        match (v.get("type").and_then(Value::as_str), v.get("value")) {
+            (Some("literal"), Some(inner)) => Literal {
+                value: inner.clone(),
+                ty: match v.get("data-type") {
+                    Some(ty) => Some(named_type(ty)?),
+                    None => None,
+                },
+            },
+            _ => Literal {
+                value: v.clone(),
+                ty: None,
+            },
+        },
+    )
+}
+
+fn named_type(v: &Value) -> Option<IcebergType> {
+    IcebergType::from_name(v.as_str()?)
 }
 
 /// The search for a proof, for one file.
@@ -328,8 +368,23 @@ fn opposite(leaf: &Leaf) -> Option<Leaf> {
     })
 }
 
-/// `v` as the filter sent writes a value of `ty`. Days and microseconds are read as numbers too.
-fn canonical(v: &Value, ty: &IcebergType) -> Option<Value> {
+/// `literal` as the filter sent writes a value of `ty`, a column's type. `None` when it is no value
+/// of it, or names another type that does not hold the same numbers: a catalog may round then.
+/// Days and microseconds are read as numbers too.
+fn canonical(literal: &Literal, ty: &IcebergType) -> Option<Value> {
+    use IcebergType as T;
+    let v = &literal.value;
+    if let Some(named) = literal.ty.as_ref().filter(|named| *named != ty) {
+        let value = scalar(v, named)?;
+        match (named, ty, value) {
+            (T::Float, T::Double, ScalarValue::Float32(x)) => {
+                return json_value(&ScalarValue::Float64(f64::from(x)), ty);
+            }
+            (T::Int | T::Long, T::Int | T::Long, _) | (T::Decimal { .. }, T::Decimal { .. }, _) => {
+            }
+            _ => return None,
+        }
+    }
     let value = match (ty, v.as_i64()) {
         (IcebergType::Date, Some(days)) => ScalarValue::Date32(i32::try_from(days).ok()?),
         (IcebergType::Timestamp | IcebergType::Timestamptz, Some(micros)) => {
