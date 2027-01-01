@@ -53,7 +53,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
   two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
   `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
-  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve;
+  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve
+  (`Seen`: which stretches of the cut files a span can skip, and where it may end);
   `merge/pick.rs`: which runs to merge (a run = the files of one stamp whose valid parts meet; a job takes whole runs) and
   whether a seal must wait (`behind`); `merge/join.rs`: files with only cuts, in jobs of their own; `merge/windowed.rs`: the
   slots with windows, learnt from their cuts, whose rows get files of their own that wait 64 epochs for a merge. A row over

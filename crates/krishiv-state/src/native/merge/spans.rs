@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The merge of a job whose cuts the pool has no memory for. It goes through the keys in spans, each as long as the
-//! cuts that hide something in it fit into a fixed area. The cut files are read again for each span, so it is slow; but
-//! it ends with any number of cuts and a full pool, and a seal may wait for it.
+//! cuts that hide something in it fit into a fixed area. Each span reads the stretches of the
+//! cut files again that may say something about it ([`Seen`]), so it is slow; but it ends with any number of cuts and a
+//! full pool, and a seal may wait for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bytes::Bytes;
 
@@ -168,38 +170,204 @@ impl Envelope {
     }
 }
 
-/// The cuts that hide rows of the inputs of `job` from the key `from` on, as many as fit.
+/// How much of a bound [`Seen`] keeps.
+const SEEN_BOUND: usize = 32;
+/// The most that it takes for a stretch: a place in a map that may be half empty, and two bounds of their own.
+const SEEN_BYTES: usize = 320;
+/// The shortest stretch.
+const STRETCH: u64 = 16 << 10;
+
+/// Cuts hide no key below `first` and none from `end` on. Either may be too wide.
+struct Extent {
+    first: (Head, Bytes),
+    /// `None` if it is not known.
+    end: Option<(Head, Bytes)>,
+    /// What an [`Envelope`] takes for the cuts if none hides a part of another.
+    room: usize,
+}
+
+impl Extent {
+    fn of(cut: &Cut) -> Self {
+        let group = cut.groups.end.saturating_sub(1);
+        let end = match &cut.to {
+            Some(to) => above(to).map(|to| ((group, cut.slot), to)),
+            // Above the last slot there is no head to name.
+            None => {
+                (cut.slot.0.checked_add(1)).map(|slot| ((group, StateSlot(slot)), Bytes::new()))
+            }
+        };
+        let low = cut.from.get(..SEEN_BOUND).unwrap_or(&cut.from);
+        Self {
+            // The copies keep no piece in memory.
+            first: ((cut.groups.start, cut.slot), Bytes::copy_from_slice(low)),
+            end,
+            room: size(&cut.from, cut.to.as_ref()).saturating_mul(cut.groups.len()),
+        }
+    }
+
+    /// That of both.
+    fn and(self, other: Self) -> Self {
+        Self {
+            first: self.first.min(other.first),
+            end: self.end.zip(other.end).map(|(a, b)| a.max(b)),
+            room: self.room.saturating_add(other.room),
+        }
+    }
+}
+
+/// A short key that is not below `to`, if there is one of the same start.
+fn above(to: &[u8]) -> Option<Bytes> {
+    let Some(short) = to.get(..SEEN_BOUND).filter(|_| to.len() > SEEN_BOUND) else {
+        return Some(Bytes::copy_from_slice(to));
+    };
+    let mut short = short.to_vec();
+    let last = short.last_mut()?;
+    *last = last.checked_add(1)?;
+    Some(Bytes::from(short))
+}
+
+/// What the first span learnt about the cuts of each stretch of each file, so that the later ones read only what may
+/// say something about them. It takes its memory from the area of the cuts, at most half of it: the more cuts there
+/// are, the longer are the stretches. What finds no room all the same is read for every span.
+struct Seen {
+    /// By file and number. `None`: no cut of the stretch hides anything in this job.
+    stretches: BTreeMap<(usize, u64), Option<Extent>>,
+    /// The files that have all their stretches here.
+    whole: BTreeSet<usize>,
+    stretch: u64,
+    most: usize,
+}
+
+impl Seen {
+    /// For `files` files with `bytes` of cuts, in an area of `area` bytes.
+    fn new(files: usize, bytes: u64, area: usize) -> Self {
+        let most = area / 2 / SEEN_BYTES;
+        // The cuts of a file may begin and end within a stretch.
+        let inner = most.saturating_sub(2 * files) as u64;
+        Self {
+            stretches: BTreeMap::new(),
+            whole: BTreeSet::new(),
+            stretch: bytes
+                .checked_div(inner)
+                .map_or(u64::MAX, |n| n.max(STRETCH)),
+            most,
+        }
+    }
+
+    /// Adds a stretch of which every cut that hides anything was read; `false` if there is no room.
+    fn add(&mut self, stretch: (usize, u64), extent: Option<Extent>) -> bool {
+        if self.stretches.contains_key(&stretch) {
+            return true;
+        }
+        let room = self.stretches.len() < self.most;
+        if room {
+            self.stretches.insert(stretch, extent);
+        }
+        room
+    }
+
+    /// Where a span from `from` on may end, so that the stretches that begin in it fit into `max` bytes. Without this
+    /// limit a span would read, of each file that only has later keys, as much as fits before it comes to its own.
+    /// Stretches that begin before `from` do not count: if there are many of them, the envelope ends the span earlier.
+    fn limit(&self, from: Option<&(Head, Bytes)>, max: usize) -> Option<(Head, Bytes)> {
+        let from = from?;
+        let known = self.stretches.values().flatten();
+        let mut later: Vec<&Extent> = known.filter(|extent| extent.first >= *from).collect();
+        later.sort_unstable_by(|a, b| a.first.cmp(&b.first));
+        let mut room = 0_usize;
+        for extent in later {
+            room = room.saturating_add(extent.room);
+            // A span is never empty.
+            if room > max && extent.first > *from {
+                return Some(extent.first.clone());
+            }
+        }
+        None
+    }
+
+    /// Whether the piece at `at` of file `file` may have a cut for the keys that `envelope` is about.
+    fn wanted(&self, file: usize, at: u64, envelope: &Envelope) -> bool {
+        (self.stretches.get(&(file, at / self.stretch)))
+            .is_none_or(|extent| meets(extent.as_ref(), envelope))
+    }
+
+    /// The same for the whole file.
+    fn wants_file(&self, file: usize, envelope: &Envelope) -> bool {
+        let mut own = self.stretches.range((file, 0)..=(file, u64::MAX));
+        !self.whole.contains(&file) || own.any(|(_, extent)| meets(extent.as_ref(), envelope))
+    }
+}
+
+fn meets(extent: Option<&Extent>, envelope: &Envelope) -> bool {
+    extent.is_some_and(|Extent { first, end, .. }| {
+        let over =
+            (end.as_ref().zip(envelope.from.as_ref())).is_some_and(|(end, from)| end <= from);
+        let later = (envelope.limit.as_ref()).is_some_and(|limit| first >= limit);
+        !over && !later
+    })
+}
+
+/// The files of `job` that have cuts.
+fn with_cuts(job: &MergeJob) -> impl Iterator<Item = &Arc<FileEntry>> {
+    let own = job.inputs.iter().filter(|f| f.cuts > 0);
+    own.chain(&job.cut_files)
+}
+
+/// The cuts that hide rows of the inputs of `job` from the key `from` on, as many as fit into `max` bytes.
 async fn cuts_from(
     reader: &Reader,
     job: &MergeJob,
     from: &[u8],
+    seen: &mut Seen,
+    max: usize,
 ) -> Result<(CutIndex, Option<Bytes>), StoreError> {
     let with_rows = || job.inputs.iter().filter(|f| f.rows > 0);
     let of_files = with_rows().map(|f| groups_of(f));
     let all = of_files.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
     let all = all.unwrap_or(0..0);
     let all = all.start..all.end.min(1 << 16);
-    let mut envelope = Envelope::new(from, reader.budget().sizes.cuts);
+    let mut envelope = Envelope::new(from, max);
+    envelope.limit = seen.limit(envelope.from.as_ref(), max);
     let useful = |cut: &Cut| with_rows().any(|f| reaches(cut, f));
     for cut in job.cuts.iter().filter(|c| useful(c)) {
         envelope.add(cut, &all);
     }
-    let own = job.inputs.iter().filter(|f| f.cuts > 0);
-    for entry in own.chain(&job.cut_files) {
-        let group = |at: &Option<(Head, Bytes)>| at.as_ref().map(|((group, _), _)| *group);
-        let first = group(&envelope.from).unwrap_or(0).max(all.start);
-        let last = group(&envelope.limit).map_or(all.end, |g| all.end.min(g + 1));
+    let first = (envelope.from.as_ref()).map_or(all.start, |((group, _), _)| all.start.max(*group));
+    for (n, entry) in with_cuts(job).enumerate() {
+        if !seen.wants_file(n, &envelope) {
+            continue;
+        }
+        // What this leaves out no later span needs either, so a stretch is complete without it.
         let wanted = |slots: (StateSlot, StateSlot), groups: &Range<u32>| {
-            groups.start < last
+            groups.start < all.end
                 && first < groups.end
                 && with_rows()
                     .any(|f| (f.slots.iter()).any(|b| b.from <= slots.1 && slots.0 <= b.to))
         };
         let mut source = Source::open(reader, entry, 1, wanted).await?;
-        while let Some(cut) = source.next(reader).await? {
-            if useful(&cut) {
-                envelope.add(&cut, &all);
+        source.keep(|at| seen.wanted(n, at, &envelope));
+        // The stretch that is being read. One that was not seen before is read to its end.
+        let mut now: Option<(u64, Option<Extent>)> = None;
+        let mut whole = true;
+        while let Some((at, mut cuts)) = source.piece(reader).await? {
+            let number = at / seen.stretch;
+            if let Some((before, extent)) = now.take_if(|(now, _)| *now != number) {
+                whole &= seen.add((n, before), extent);
             }
+            cuts.retain(|cut| useful(cut));
+            let own = cuts.iter().map(Extent::of);
+            let (_, extent) = now.get_or_insert((number, None));
+            *extent = own.chain(extent.take()).reduce(Extent::and);
+            for cut in &cuts {
+                envelope.add(cut, &all);
+            }
+            source.keep(|at| seen.wanted(n, at, &envelope));
+        }
+        if let Some((number, extent)) = now {
+            whole &= seen.add((n, number), extent);
+        }
+        if whole {
+            seen.whole.insert(n);
         }
     }
     Ok(envelope.end())
@@ -234,8 +402,12 @@ pub(super) async fn rewrite(
     let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
     let written = async {
         let mut from = Bytes::new();
+        let area = budget.sizes.cuts;
+        let bytes = with_cuts(job).map(|f| f.cut_bytes).sum();
+        let mut seen = Seen::new(with_cuts(job).count(), bytes, area);
+        let room = area - seen.most * SEEN_BYTES;
         loop {
-            let (cuts, to) = cuts_from(reader, job, &from).await?;
+            let (cuts, to) = cuts_from(reader, job, &from, &mut seen, room).await?;
             let mut bounds = Bounds::merge(cuts);
             bounds.from = from;
             bounds.to.clone_from(&to);
@@ -293,12 +465,23 @@ mod tests {
         fn the_spans_together_say_what_all_cuts_say(
             cuts in proptest::collection::vec(cut(), 0..30),
             parts in 1usize..9,
+            // So long that only the first byte after it is in what `Seen` keeps of a bound.
+            long in any::<bool>(),
+            room in 0usize..12,
         ) {
+            let start = if long { &[2; SEEN_BOUND - 1][..] } else { &[] };
+            let longer = |bound: Bytes| Bytes::from([start, &bound[..]].concat());
+            let cuts = cuts.into_iter().map(|cut| Cut {
+                from: longer(cut.from),
+                to: cut.to.map(longer),
+                ..cut
+            });
+            let cuts: Vec<_> = cuts.collect();
             let mut keys = Vec::new();
             for group in 0..5 {
                 for slot in 0..2 {
                     for user in [&[][..], &[0], &[0, 3], &[1], &[1, 0], &[2, 2], &[3], &[3, 3, 3]] {
-                        keys.push(encode_key(KeyGroup::new(group).unwrap(), StateSlot(slot), user));
+                        keys.push(encode_key(KeyGroup::new(group).unwrap(), StateSlot(slot), &[start, user].concat()));
                     }
                 }
             }
@@ -307,11 +490,21 @@ mod tests {
                 let asked = split(key).is_some_and(|((group, _), _)| group < 4);
                 cuts.iter().filter(|c| asked && c.covers(key)).map(stamp).max()
             };
-            let (mut from, mut seen) = (Bytes::new(), 0);
+            let (mut from, mut checked) = (Bytes::new(), 0);
+            let mut seen = Seen::new(1, 0, 2 * room * SEEN_BYTES);
+            seen.stretch = 1;
             loop {
                 let mut envelope = Envelope::new(&from, parts * PART_BYTES);
-                for cut in &cuts {
-                    envelope.add(cut, &(0..4));
+                envelope.limit = seen.limit(envelope.from.as_ref(), parts * PART_BYTES);
+                for (n, piece) in (0..).zip(cuts.chunks(3)) {
+                    // A file whose stretches hold one piece each.
+                    if !seen.wanted(0, n, &envelope) {
+                        continue;
+                    }
+                    for cut in piece {
+                        envelope.add(cut, &(0..4));
+                    }
+                    seen.add((0, n), piece.iter().map(Extent::of).reduce(Extent::and));
                 }
                 let sizes = envelope.parts.iter().map(|((_, from), (to, _))| size(from, to.as_ref()));
                 prop_assert_eq!(sizes.sum::<usize>(), envelope.bytes);
@@ -320,13 +513,13 @@ mod tests {
                 let mut sweep = Sweep::default();
                 for key in keys.iter().filter(|k| **k >= from && to.as_ref().is_none_or(|to| *k < to)) {
                     prop_assert_eq!(sweep.newest(&index, key), newest(key));
-                    seen += 1;
+                    checked += 1;
                 }
                 let Some(next) = to else { break };
                 prop_assert!(next > from, "no span is empty");
                 from = next;
             }
-            prop_assert_eq!(seen, keys.len());
+            prop_assert_eq!(checked, keys.len());
         }
     }
 }

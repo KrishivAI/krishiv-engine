@@ -136,9 +136,16 @@ fn seventy_cut_files_just_under_the_limit_for_small_ones() {
             assert!(cut_size(&file) > CUT_ROOM / 4, "{}", file.cut_bytes);
             files.push(file);
         }
+        let stored: u64 = files.iter().map(|f| f.size).sum();
         let mut version = of_epoch(100, files);
         assert_eq!(store.data.behind(&version), count > PRESSED as u64);
+        store.files.reads.lock().unwrap().clear();
         assert!(!catch_up(&store, &mut version).is_empty());
+        // However many spans of keys the merges need, they do not read all cuts for each.
+        let reads = std::mem::take(&mut *store.files.reads.lock().unwrap());
+        let read: u64 = reads.iter().map(|(_, at)| at.end - at.start).sum();
+        println!("read {read} bytes of {stored} in {} requests", reads.len());
+        assert!(read < 6 * stored, "{read} bytes of {stored}");
         assert_eq!(scan_with_room(&store, &version), before);
     }
 }
