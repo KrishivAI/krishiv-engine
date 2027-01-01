@@ -164,7 +164,7 @@ pub(super) async fn join(
 
 /// Whether a cut that is not newer than `at` may hide rows of `file`.
 fn needs(file: &FileEntry, at: Stamp) -> bool {
-    file.at < at && file.cuts_applied < at.epoch
+    file.at < at && file.cuts_applied < Some(at.epoch)
 }
 
 /// Writes the cuts of the inputs of `job` that an older file still needs to files without rows. Their stamp is that of

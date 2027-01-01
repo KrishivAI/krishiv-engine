@@ -124,7 +124,7 @@ fn is_small(file: &FileEntry) -> bool {
 
 /// Whether `cuts` may have a cut that hides rows of `file`.
 fn needs(file: &FileEntry, cuts: &FileEntry) -> bool {
-    file.at < cuts.at && file.cuts_applied < cuts.at.epoch
+    file.at < cuts.at && file.cuts_applied < Some(cuts.at.epoch)
 }
 
 /// What a version has, sorted for the questions here.

@@ -44,7 +44,7 @@ fn entry(dir: StoreDir, number: u64, at: Stamp, valid: Valid) -> Arc<FileEntry> 
         features: 0,
         largest_block: 1 << 15,
         valid,
-        cuts_applied: EpochId(6),
+        cuts_applied: Some(EpochId(6)),
         cut_bytes: 1 << 40,
     })
 }
@@ -88,6 +88,25 @@ fn a_manifest_reads_back_as_written() {
     let m = sample();
     let name = m.dir.manifest(m.epoch);
     assert_eq!(Manifest::decode(&name, &m.encode().unwrap()).unwrap(), m);
+}
+
+#[test]
+fn no_cuts_applied_is_not_epoch_0() {
+    let with = |applied: Option<u64>| {
+        let mut m = sample();
+        for file in &mut m.files {
+            Arc::make_mut(file).cuts_applied = applied.map(EpochId);
+        }
+        m
+    };
+    let (none, zero) = (with(None), with(Some(0)));
+    let bytes = [&none, &zero].map(|m| m.encode().unwrap());
+    // A manifest without the field, as one written before the field existed, has no cuts applied.
+    assert!(bytes[0].len() < bytes[1].len());
+    for (m, bytes) in [&none, &zero].into_iter().zip(&bytes) {
+        let name = m.dir.manifest(m.epoch);
+        assert_eq!(&Manifest::decode(&name, bytes).unwrap(), m);
+    }
 }
 
 #[test]

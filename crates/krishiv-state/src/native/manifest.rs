@@ -192,8 +192,8 @@ struct FileMessage {
     largest_block: u32,
     #[prost(uint32, tag = "17")]
     valid: u32,
-    #[prost(uint64, tag = "18")]
-    cuts_applied: u64,
+    #[prost(uint64, optional, tag = "18")]
+    cuts_applied: Option<u64>,
     #[prost(uint64, tag = "19")]
     cut_bytes: u64,
 }
@@ -305,7 +305,7 @@ impl Manifest {
                 features: f.features,
                 largest_block: f.largest_block,
                 valid: part,
-                cuts_applied: f.cuts_applied.0,
+                cuts_applied: f.cuts_applied.map(|epoch| epoch.0),
                 cut_bytes: f.cut_bytes,
             });
         }
@@ -514,7 +514,7 @@ fn file_entry(m: FileMessage, dirs: &[StoreDir], valid: &[ValidSlots]) -> Option
             None => Valid::All,
             Some(i) => Valid::Slots(Arc::clone(valid.get(usize::try_from(i).ok()?)?)),
         },
-        cuts_applied: EpochId(m.cuts_applied),
+        cuts_applied: m.cuts_applied.map(EpochId),
         cut_bytes: m.cut_bytes,
     })
 }

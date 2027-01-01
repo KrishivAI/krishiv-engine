@@ -86,7 +86,7 @@ fn valid_meet(a: &Valid, b: &Valid) -> bool {
 fn reaches(cut: &Cut, file: &FileEntry) -> bool {
     let at = stamp(cut);
     file.at < at
-        && file.cuts_applied < at.epoch
+        && file.cuts_applied < Some(at.epoch)
         && ranges_meet(&groups_of(file), &cut.groups)
         && counts_in(&file.valid, (cut.slot, cut.slot), &cut.groups)
         && file.slots.iter().any(|bounds| bounds.may_overlap(cut))
@@ -504,7 +504,7 @@ fn finished(out: Outputs<'_>, part: &Part) -> Vec<FileEntry> {
         } else {
             Valid::All
         };
-        file.cuts_applied = part.job.epoch;
+        file.cuts_applied = Some(part.job.epoch);
     }
     files
 }

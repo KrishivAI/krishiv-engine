@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use krishiv_types::stream::EpochId;
 
 use super::block::{self, BlockBuilder, MAX_COMPRESSED_BODY};
 use super::cuts::CutsBuilder;
@@ -117,7 +116,7 @@ impl BuiltFile {
             features: self.footer.features,
             largest_block: self.footer.largest_block,
             valid: Valid::All,
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             cut_bytes: self.cut_bytes,
         }
     }

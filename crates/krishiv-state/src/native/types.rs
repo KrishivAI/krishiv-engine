@@ -217,9 +217,10 @@ pub struct FileEntry {
     /// Which of its rows count.
     pub valid: Valid,
     /// It holds no row that a cut up to this epoch hides, so it needs none of those any more: the epoch of the version
-    /// that the merge which wrote it was picked from, 0 for a commit or a spill. It covers every cut of that version,
-    /// also those in the cut blocks of files the merge did not read. A merge that only moves the file keeps it.
-    pub cuts_applied: EpochId,
+    /// that the merge which wrote it was picked from. It covers every cut of that version, also those in the cut blocks
+    /// of files the merge did not read. A merge that only moves the file keeps it. `None` for a commit or a spill, which
+    /// is not epoch 0: a spill of the first epoch may have rows that the same epoch cuts later.
+    pub cuts_applied: Option<EpochId>,
     /// The charged size of its cut block, as the file's writer counts it to decide which small cut files to join: what the
     /// cuts take in memory, not in the file. 0 without cuts.
     pub cut_bytes: u64,

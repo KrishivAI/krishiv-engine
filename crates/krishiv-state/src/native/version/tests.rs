@@ -43,7 +43,7 @@ fn file(epoch: u64, groups: Range<u32>, min: u8, max: u8) -> Arc<FileEntry> {
         features: 0,
         largest_block: 1,
         valid: Valid::All,
-        cuts_applied: EpochId(0),
+        cuts_applied: None,
         cut_bytes: 0,
     })
 }
@@ -90,18 +90,39 @@ fn a_cut_stays_while_an_older_file_may_have_rows_under_it() {
 
 #[test]
 fn a_file_needs_no_cut_that_its_merge_has_applied() {
-    let merged = |applied| {
+    let merged = |applied: Option<u64>| {
         Arc::new(FileEntry {
-            cuts_applied: EpochId(applied),
+            cuts_applied: applied.map(EpochId),
             ..FileEntry::clone(&file(3, 2..6, b'c', b'f'))
         })
     };
     let kept = |files: &[Arc<FileEntry>]| !needed(vec![cut(5, 0..9, None)], files).is_empty();
-    assert!(kept(&[merged(4)]), "a cut newer than the merge");
-    assert!(!kept(&[merged(5)]));
-    assert!(!kept(&[merged(6)]));
-    assert!(kept(&[merged(5), merged(0)]), "the other file needs it");
-    assert!(!kept(&[merged(5), file(5, 2..6, b'c', b'f')]), "not older");
+    assert!(kept(&[merged(Some(4))]), "a cut newer than the merge");
+    assert!(!kept(&[merged(Some(5))]));
+    assert!(!kept(&[merged(Some(6))]));
+    assert!(
+        kept(&[merged(Some(5)), merged(None)]),
+        "the other file needs it"
+    );
+    assert!(
+        !kept(&[merged(Some(5)), file(5, 2..6, b'c', b'f')]),
+        "not older"
+    );
+
+    // Epoch 0 is an epoch: a spill of it has had none of its cuts applied, a merge of it all.
+    let first = |applied: Option<u64>| {
+        let file = FileEntry {
+            at: Stamp {
+                epoch: EpochId(0),
+                part: 0,
+            },
+            cuts_applied: applied.map(EpochId),
+            ..FileEntry::clone(&file(0, 2..6, b'c', b'f'))
+        };
+        !needed(vec![cut(0, 0..9, None)], &[Arc::new(file)]).is_empty()
+    };
+    assert!(first(None));
+    assert!(!first(Some(0)));
 }
 
 #[test]
