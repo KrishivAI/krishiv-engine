@@ -161,9 +161,14 @@ fn the_token_and_the_vended_header_go_to_both_apis() {
         ],
     );
     let caller = CatalogCaller::server("lake");
-    let meta = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-        .unwrap()
-        .unwrap();
+    let meta = block_on(catalog.load_table(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Current,
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
     assert_eq!(meta.columns.len(), 2, "the columns are Iceberg's, not UC's");
     let token = format!("Bearer {}", std::env::var("PATH").unwrap());
     for at in [UC_TABLE, CONFIG, LOAD] {
@@ -190,10 +195,15 @@ fn time_travel_loads_an_older_snapshot_and_refresh_reloads() {
     // Any letter case: UC is asked folded, and so is the Iceberg endpoint.
     let t = ident(&["DB"], "T");
     let first = TableVersion(table.snapshots[0]);
-    let at = block_on(catalog.load_declared(&caller, &t, Some(first), FORM))
-        .unwrap()
-        .unwrap();
-    assert_eq!(at.meta.version, Some(first));
+    let at = block_on(catalog.load_declared(
+        &caller,
+        &t,
+        krishiv_plan::TableRead::Pinned(first.into()),
+        FORM,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(at.meta.pin, Some(first.into()));
     assert_eq!(at.meta.ident.name, "t");
     assert!(at.table.is_some());
     assert_eq!(sent(&server, LOAD).len(), 1);
@@ -221,7 +231,7 @@ fn one_refresh_drops_the_vended_answers_and_the_iceberg_entry() {
     let caller = CatalogCaller::server("lake");
     let t = ident(&["db"], "t");
     assert!(
-        block_on(catalog.load_table(&caller, &t, None, FORM))
+        block_on(catalog.load_table(&caller, &t, krishiv_plan::TableRead::Current, FORM))
             .unwrap()
             .is_some()
     );
@@ -251,8 +261,14 @@ fn a_metadata_table_of_an_iceberg_table_is_refused_by_name() {
     let server = server("EXTERNAL", Some(body(&table)));
     let catalog = built(&server, &[PREFIXES]);
     let caller = CatalogCaller::server("lake");
-    let load =
-        |ns: &[&str], name| block_on(catalog.load_table(&caller, &ident(ns, name), None, FORM));
+    let load = |ns: &[&str], name| {
+        block_on(catalog.load_table(
+            &caller,
+            &ident(ns, name),
+            krishiv_plan::TableRead::Current,
+            FORM,
+        ))
+    };
     let e = load(&["db", "t"], "Files").unwrap_err();
     assert_eq!(
         e.error_class(),
@@ -270,7 +286,13 @@ fn an_iceberg_view_is_refused_before_the_iceberg_endpoint() {
     let server = server("VIEW", None);
     let catalog = built(&server, &[PREFIXES]);
     let caller = CatalogCaller::server("lake");
-    let e = block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM)).unwrap_err();
+    let e = block_on(catalog.load_table(
+        &caller,
+        &ident(&["db"], "t"),
+        krishiv_plan::TableRead::Current,
+        FORM,
+    ))
+    .unwrap_err();
     assert_eq!(
         e.error_class(),
         ErrorClass::UnsupportedFeatureTableOperation,
@@ -326,9 +348,14 @@ fn a_client_credentials_grant_asks_for_unitys_scope() {
     let caller = CatalogCaller::server("lake");
     // The load goes on to the Iceberg endpoint (its answer is a 404, so no table): one grant per client.
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_none()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_none()
     );
     assert!(
         !sent(&server, CONFIG).is_empty(),
@@ -356,9 +383,14 @@ fn exchange_bodies(server: &Server, unity: &UnityConfig, at: &str) -> Vec<String
     .unwrap();
     let caller = oidc_caller("alice", "alice-jwt");
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_none()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_none()
     );
     assert!(
         !sent(server, CONFIG).is_empty(),
@@ -439,9 +471,14 @@ fn a_delegated_exchange_endpoint_query_survives_the_build_and_the_exchange_reque
     .unwrap();
     let caller = oidc_caller("alice", "alice-jwt");
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_none()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_none()
     );
     let exchanges = sent(&server, "/idp/token");
     assert!(!exchanges.is_empty(), "the IdP was asked");
@@ -496,9 +533,14 @@ fn a_token_endpoint_query_survives_validation_the_build_and_the_token_request() 
     let catalog = UnityFactory.build(&d, &dependencies).unwrap();
     let caller = CatalogCaller::server("lake");
     assert!(
-        block_on(catalog.load_table(&caller, &ident(&["db"], "t"), None, FORM))
-            .unwrap()
-            .is_some()
+        block_on(catalog.load_table(
+            &caller,
+            &ident(&["db"], "t"),
+            krishiv_plan::TableRead::Current,
+            FORM
+        ))
+        .unwrap()
+        .is_some()
     );
     let tokens = sent(&server, "/idp/token");
     assert!(!tokens.is_empty(), "the IdP was asked");
