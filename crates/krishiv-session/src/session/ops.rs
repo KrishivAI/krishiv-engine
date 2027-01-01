@@ -1039,7 +1039,7 @@ impl Session {
 
     /// A streaming query's checkpoint folder at `text`, authorized as a
     /// directory write, and the location as errors show it. A local one is anchored
-    /// as those writes are.
+    /// as those writes are, and its files are synced to disk with their names.
     #[cfg(feature = "streaming")]
     pub(crate) async fn checkpoint_root(
         &self,
@@ -1053,10 +1053,18 @@ impl Session {
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
         #[cfg(unix)]
         if let Some(anchored) = self.anchor(&checked)? {
+            // An earlier start may have made directories above the anchor and stopped before it
+            // synced them; the writes sync those from the anchor down.
+            anchored
+                .sync_above()
+                .await
+                .map_err(|e| anchor_failed(&checked.at, &e.to_string()))?;
+            let store = Arc::new(anchored.durable());
             let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
-                Arc::new(anchored),
+                Arc::<krishiv_io::BeneathStore>::clone(&store),
                 checked.at.path.clone(),
-            );
+            )
+            .with_sync(store);
             return Ok((root, checked.at.display));
         }
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(

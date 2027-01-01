@@ -28,6 +28,18 @@ pub(crate) fn mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// `len` bytes that no compression makes smaller.
+pub(crate) fn incompressible(seed: u64, len: usize) -> Bytes {
+    let mut x = mix(seed);
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        x = mix(x);
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out.truncate(len);
+    Bytes::from(out)
+}
+
 /// What the store does with requests from now on. "Nth" counts from the call of [`Faulty::set`], from 1.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mode {
@@ -38,6 +50,11 @@ pub(crate) enum Mode {
     Errors(u64),
     /// The nth write takes effect and answers with an error.
     LostAnswer(u64),
+    /// The nth step of uploads in parts fails; it took effect if `applied`. Steps are the begin, each part and the end.
+    UploadStep {
+        nth: u64,
+        applied: bool,
+    },
     /// No space from the nth write on: writes fail, reads and deletes work.
     FullFrom(u64),
     /// Every request takes `each`, and every `long_every`th one 60 s.
@@ -67,6 +84,7 @@ struct Inner {
     mode: Mode,
     requests: u64,
     writes: u64,
+    upload_steps: u64,
     seed: u64,
     seen: Seen,
 }
@@ -80,6 +98,8 @@ pub(crate) struct Seen {
     pub(crate) failed_writes: BTreeMap<String, u64>,
     /// The writes, by the name of the directory written to.
     pub(crate) writes: BTreeMap<String, u64>,
+    /// The steps of uploads in parts.
+    pub(crate) upload_steps: u64,
     in_flight: usize,
     /// The most bytes of writes that waited for the store at once.
     pub(crate) peak_in_flight: usize,
@@ -126,6 +146,7 @@ impl Faulty {
                 mode: Mode::Healthy,
                 requests: 0,
                 writes: 0,
+                upload_steps: 0,
                 seed,
                 seen: Seen::default(),
             })),
@@ -163,8 +184,13 @@ impl Faulty {
         self.lock().seen.clone()
     }
 
+    /// Requests since the mode was set.
+    pub(crate) fn requests(&self) -> u64 {
+        self.lock().requests
+    }
+
     /// Counts a request; the directory is that of a write. Returns its delay and its fault.
-    fn count(&self, write_to: Option<&Path>) -> (Duration, Option<Fault>) {
+    fn count(&self, write_to: Option<&Path>, in_parts: bool) -> (Duration, Option<Fault>) {
         let mut guard = self.lock();
         let inner = &mut *guard;
         inner.requests += 1;
@@ -179,7 +205,11 @@ impl Faulty {
             inner.writes += 1;
             *inner.seen.writes.entry(dir.clone()).or_default() += 1;
         }
-        let (n, w) = (inner.requests, inner.writes);
+        if in_parts {
+            inner.upload_steps += 1;
+            inner.seen.upload_steps += 1;
+        }
+        let (n, w, step) = (inner.requests, inner.writes, inner.upload_steps);
         let mut delay = Duration::ZERO;
         let fault = match inner.mode {
             Mode::Healthy => None,
@@ -194,6 +224,11 @@ impl Faulty {
                 })
             }
             Mode::LostAnswer(at) => (dir.is_some() && w == at).then_some(Fault::After),
+            Mode::UploadStep { nth, applied } => (in_parts && step == nth).then_some(if applied {
+                Fault::After
+            } else {
+                Fault::Before("a failed step of an upload")
+            }),
             Mode::FullFrom(at) => (dir.is_some() && w >= at).then_some(Fault::Before("full")),
             Mode::DiesAt { nth, applied } => (n >= nth).then_some(Fault::Dead {
                 applied: applied && n == nth,
@@ -221,7 +256,19 @@ impl Faulty {
         write_to: Option<&Path>,
         request: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        let (delay, fault) = self.count(write_to);
+        self.answer(self.count(write_to, false), request).await
+    }
+
+    /// A step of an upload in parts.
+    async fn step<T>(&self, to: &Path, request: impl Future<Output = Result<T>>) -> Result<T> {
+        self.answer(self.count(Some(to), true), request).await
+    }
+
+    async fn answer<T>(
+        &self,
+        (delay, fault): (Duration, Option<Fault>),
+        request: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
@@ -279,7 +326,7 @@ impl ObjectStore for Faulty {
         opts: PutMultipartOptions,
     ) -> Result<Box<dyn MultipartUpload>> {
         let inner = self
-            .ask(Some(location), self.data.put_multipart_opts(location, opts))
+            .step(location, self.data.put_multipart_opts(location, opts))
             .await?;
         Ok(Box::new(Upload {
             inner,
@@ -346,13 +393,13 @@ impl MultipartUpload for Upload {
         let (store, location) = (self.store.clone(), self.location.clone());
         Box::pin(async move {
             let _held = held;
-            store.ask(Some(&location), part).await
+            store.step(&location, part).await
         })
     }
 
     async fn complete(&mut self) -> Result<PutResult> {
         let done = self.inner.complete();
-        self.store.ask(Some(&self.location), done).await
+        self.store.step(&self.location, done).await
     }
 
     async fn abort(&mut self) -> Result<()> {

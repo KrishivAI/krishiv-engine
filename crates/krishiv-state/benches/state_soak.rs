@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The SlateDB state soak (P4-E05-01 step B; `krishiv-internal/design/0.4-DS-soak-recovery-plan.md`): the q5 and q8
+//! The state soak (P4-E05-01 step B; `krishiv-internal/design/0.4-DS-soak-recovery-plan.md`): the q5 and q8
 //! access patterns over `StateHandle`, open loop, one 1 s epoch per checkpoint, one task per state instance.
 //!
-//! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|memory] [--instances N]
-//! [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
+//! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|native|memory]
+//! [--instances N] [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
 //! `--s3 PREFIX` keeps the objects under a new `PREFIX` of the server of `KRISHIV_TEST_S3_ENDPOINT` (`tests/faults/s3.rs`;
 //! with `--features krishiv-store/cloud`), usually with `--model 0`.
 //! `DIR` gets `data/` (the object store, if local), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
@@ -28,10 +28,13 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures::future::join_all;
 use futures::stream::{self, StreamExt};
+use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::{encode_window_key, window_bound};
+use krishiv_state::native::plain::PlainFiles;
+use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
     KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
@@ -42,7 +45,6 @@ use slatedb::admin::Admin;
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
 use support::{Event, Hist, SEC, event, index, mix};
 
-const SLOT: StateSlot = StateSlot(0);
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
 /// Checkpoints this many epochs old are released.
@@ -62,11 +64,28 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    SlateDb,
+    Native,
+    Memory,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SlateDb => "slatedb",
+            Self::Native => "native",
+            Self::Memory => "memory",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Args {
     out: PathBuf,
     s3: Option<String>,
-    memory: bool,
+    backend: Backend,
     instances: u32,
     secs: u64,
     model: f64,
@@ -78,7 +97,7 @@ fn args() -> Option<Args> {
     let mut a = Args {
         out: PathBuf::new(),
         s3: None,
-        memory: false,
+        backend: Backend::SlateDb,
         instances: 600,
         secs: 600,
         model: 1.0,
@@ -95,7 +114,11 @@ fn args() -> Option<Args> {
         match flag.as_str() {
             "--out" => a.out = value.into(),
             "--s3" => a.s3 = Some(value),
-            "--backend" => a.memory = value == "memory",
+            "--backend" => {
+                a.backend = [Backend::SlateDb, Backend::Native, Backend::Memory]
+                    .into_iter()
+                    .find(|b| b.name() == value)?;
+            }
             "--instances" => a.instances = value.parse().ok()?,
             "--secs" => a.secs = value.parse().ok()?,
             "--model" => a.model = value.parse().ok()?,
@@ -115,6 +138,13 @@ enum Role {
     Persons,
     /// q8's auction side.
     Auctions,
+}
+
+impl Role {
+    /// The slot of its rows: no two operators of a query have the same one.
+    fn slot(self) -> StateSlot {
+        StateSlot(u16::from(self == Self::Auctions))
+    }
 }
 
 /// The key group of an id.
@@ -197,13 +227,14 @@ struct Instance {
 impl Instance {
     /// The keys an operation reads.
     fn reads(&self, op: Op, out: &mut Vec<Bytes>) {
+        let slot = self.role.slot();
         match op {
             Op::Count { auction, time } => {
                 let first = window_end(time, Q5_SLIDE);
                 for k in 0..5 {
                     out.push(encode_window_key(
                         kg(group(auction)),
-                        SLOT,
+                        slot,
                         first + k * Q5_SLIDE,
                         &auction.to_be_bytes(),
                     ));
@@ -211,7 +242,7 @@ impl Instance {
             }
             Op::FindPerson { id, time } => out.push(encode_window_key(
                 kg(group(id)),
-                SLOT,
+                slot,
                 window_end(time, Q8_SIZE),
                 &id.to_be_bytes(),
             )),
@@ -226,6 +257,7 @@ impl Instance {
     }
 
     async fn apply(&mut self, op: Op, at: EpochId, w: &mut Work) -> Res<()> {
+        let slot = self.role.slot();
         match op {
             Op::Count { .. } => {
                 let mut keys = Vec::with_capacity(5);
@@ -240,21 +272,21 @@ impl Instance {
             }
             Op::Person { id, time } => {
                 let end = window_end(time, Q8_SIZE);
-                let key = encode_window_key(kg(group(id)), SLOT, end, &id.to_be_bytes());
+                let key = encode_window_key(kg(group(id)), slot, end, &id.to_be_bytes());
                 self.write(key, Bytes::from(vec![1; 200]));
             }
             Op::Auction { id, seller, time } => {
                 let end = window_end(time, Q8_SIZE);
                 let mut user = seller.to_be_bytes().to_vec();
                 user.extend_from_slice(&id.to_be_bytes());
-                let key = encode_window_key(kg(group(seller)), SLOT, end, &user);
+                let key = encode_window_key(kg(group(seller)), slot, end, &user);
                 self.write(key, Bytes::from(vec![2; 500]));
             }
             Op::FindAuctions { seller, time } => {
                 let g = kg(group(seller));
                 let end = window_end(time, Q8_SIZE);
-                let from = encode_window_key(g, SLOT, end, &seller.to_be_bytes());
-                let to = encode_window_key(g, SLOT, end, &(seller + 1).to_be_bytes());
+                let from = encode_window_key(g, slot, end, &seller.to_be_bytes());
+                let to = encode_window_key(g, slot, end, &(seller + 1).to_be_bytes());
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
                     row.map_err(text)?;
@@ -268,7 +300,13 @@ impl Instance {
 
     /// Reads the epoch's keys a morsel at a time (the next morsel's read in flight while this one is applied),
     /// applies the operations, puts the writes, evicts closed windows and commits.
-    async fn epoch(&mut self, ops: &[Op], epoch: u64, watermark: i64, w: &mut Work) -> Res<()> {
+    async fn epoch(
+        &mut self,
+        ops: &[Op],
+        epoch: u64,
+        watermark: i64,
+        w: &mut Work,
+    ) -> Res<StateSnapshot> {
         let at = EpochId(epoch - 1);
         let mut seen = HashSet::new();
         let wanted: Vec<Vec<Bytes>> = ops
@@ -312,11 +350,7 @@ impl Instance {
         }
         self.cache.clear();
         self.evict(at, watermark, w).await?;
-        self.handle
-            .commit_epoch(EpochId(epoch))
-            .await
-            .map_err(text)?;
-        Ok(())
+        self.handle.commit_epoch(EpochId(epoch)).await.map_err(text)
     }
 
     /// Emits (q5) and deletes the windows the watermark closed. A closed window holds no write of this epoch
@@ -331,9 +365,10 @@ impl Instance {
         if closed <= self.evicted {
             return Ok(());
         }
+        let slot = self.role.slot();
         for g in self.groups.clone() {
-            let from = encode_window_key(kg(g), SLOT, 0, &[]);
-            let to = window_bound(kg(g), SLOT, closed + 1);
+            let from = encode_window_key(kg(g), slot, 0, &[]);
+            let to = window_bound(kg(g), slot, closed + 1);
             if self.role == Role::Q5 {
                 let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
                 while let Some(row) = rows.next().await {
@@ -424,7 +459,13 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
         for i in 0..n {
             let groups = i * GROUPS / n..(i + 1) * GROUPS / n;
             let handle = backend
-                .open(&ns, 1, groups.clone(), &StateSlots::new([SLOT], []), None)
+                .open(
+                    &ns,
+                    1,
+                    groups.clone(),
+                    &StateSlots::new([role.slot()], []),
+                    None,
+                )
                 .await
                 .map_err(text)?;
             out.push(Instance {
@@ -505,18 +546,27 @@ async fn query(
             tokio::spawn(async move {
                 let mut w = Work::default();
                 let done = inst.epoch(&ops, epoch, watermark, &mut w).await;
-                (inst, w, done, tokio::time::Instant::now())
+                (inst, w, done)
             })
         });
         let mut work = Work::default();
-        let mut committed = close;
+        let mut snapshots = Vec::with_capacity(args.instances as usize);
         instances = Vec::new();
         for task in join_all(tasks).await {
-            let (inst, w, done, at) = task.map_err(text)?;
-            done.map_err(|e| format!("epoch {epoch}: {e}"))?;
+            let (inst, w, done) = task.map_err(text)?;
+            snapshots.push(done.map_err(|e| format!("epoch {epoch}: {e}"))?);
             work.add(w);
-            committed = committed.max(at);
             instances.push(inst);
+        }
+        // The epoch is durable, and its checkpoint can be written, only now.
+        (backend.seal(EpochId(epoch), snapshots).await)
+            .map_err(|e| format!("sealing epoch {epoch}: {e}"))?;
+        let committed = tokio::time::Instant::now();
+        let wall = began.elapsed();
+        if args.backend == Backend::Native && epoch > KEEP {
+            for inst in &mut instances {
+                inst.handle.release(EpochId(epoch - KEEP)).await;
+            }
         }
         if let Some(store) = &admin {
             if epoch == 1 {
@@ -533,7 +583,7 @@ async fn query(
             query: if q5 { "q5" } else { "q8" },
             epoch,
             late_us: us(committed - close),
-            wall_us: us(began.elapsed()),
+            wall_us: us(wall),
             work,
         })
         .map_err(text)?;
@@ -608,7 +658,7 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         s,
         "# State soak\n\nbackend {}, {} instances, {} s, latency model x{}, {} events/s per query, seed {}\n\
          Latency model at x1, p50/p99 ms: GET, range GET, HEAD 15/60; LIST 30/30; PUT, DELETE, COPY 30/120.\n",
-        if args.memory { "memory" } else { "slatedb" },
+        args.backend.name(),
         args.instances,
         args.secs,
         args.model,
@@ -709,7 +759,7 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         }
     }
     s.push_str(
-        "\n`write amp`: bytes put under `compacted/` (memtable flushes and compaction share it) over the key and value \
+        "\n`write amp`: bytes put under `compacted/`, or `f/` of the native store (flushes and compaction share it), over the key and value \
          bytes written. Checkpoint releases use the store without counting or latency. An hour whose `other CPU` is \
          above 25% cannot fail the run: re-run it on a quiet box.\n",
     );
@@ -729,15 +779,35 @@ async fn run(args: Args) -> Res<()> {
     fs::create_dir_all(&args.out).map_err(text)?;
     let soak = SoakStore::new(Arc::clone(&local), Latency::new(args.model));
     let counters = soak.counters();
-    let (backend, admin): (Arc<dyn StateBackend>, _) = if args.memory {
-        (Arc::new(MemoryBackend::new()), None)
-    } else {
-        let slate = SlateDbBackend::new(
-            StateStore::for_tests(Arc::new(soak)),
-            Path::from(ROOT),
-            &SlateDbOptions::default(),
-        );
-        (Arc::new(slate), Some(Arc::clone(&local)))
+    let store = StateStore::for_tests(Arc::new(soak));
+    let mut admin = None;
+    // One backend for each query, as the native store wants it.
+    let [q5, q8]: [Arc<dyn StateBackend>; 2] = match args.backend {
+        Backend::Memory => [
+            Arc::new(MemoryBackend::new()),
+            Arc::new(MemoryBackend::new()),
+        ],
+        Backend::SlateDb => {
+            admin = Some(Arc::clone(&local));
+            let slate: Arc<dyn StateBackend> = Arc::new(SlateDbBackend::new(
+                store,
+                Path::from(ROOT),
+                &SlateDbOptions::default(),
+            ));
+            [Arc::clone(&slate), slate]
+        }
+        Backend::Native => {
+            let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+            // The roots tell the requests of the queries apart (`Counters::counts_of`).
+            let open = |query: &str| -> Res<Arc<dyn StateBackend>> {
+                let root = Path::from_iter([ROOT, "state", query]);
+                let files = Arc::new(PlainFiles::new(store.clone(), root));
+                let options = NativeOptions::default();
+                let native = NativeBackend::new(files, Arc::clone(&pool), options);
+                Ok(Arc::new(native.map_err(text)?))
+            };
+            [open("5")?, open("8")?]
+        }
     };
     let csv = |name: &str, head: &str| -> Res<File> {
         let mut f = File::create(args.out.join(name)).map_err(text)?;
@@ -755,13 +825,13 @@ async fn run(args: Args) -> Res<()> {
     let start = tokio::time::Instant::now();
     let q5 = tokio::spawn(query(
         args.clone(),
-        Arc::clone(&backend),
+        q5,
         admin.clone(),
         start,
         true,
         tx.clone(),
     ));
-    let q8 = tokio::spawn(query(args.clone(), backend, admin, start, false, tx));
+    let q8 = tokio::spawn(query(args.clone(), q8, admin, start, false, tx));
 
     let mut hours = BTreeMap::<u64, Hour>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -845,8 +915,8 @@ async fn run(args: Args) -> Res<()> {
 fn main() {
     let Some(args) = args() else {
         println!(
-            "state_soak --out DIR [--s3 PREFIX] [--backend slatedb|memory] [--instances N] [--secs S] [--model SCALE] \
-             [--rate EVENTS_PER_S] [--seed N]"
+            "state_soak --out DIR [--s3 PREFIX] [--backend slatedb|native|memory] [--instances N] [--secs S] \
+             [--model SCALE] [--rate EVENTS_PER_S] [--seed N]"
         );
         return;
     };

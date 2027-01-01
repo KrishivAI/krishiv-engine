@@ -89,7 +89,7 @@ pub use format::{
 #[cfg(target_os = "linux")]
 pub use io::anchored_dir::AnchoredDir;
 #[cfg(unix)]
-pub use io::beneath::{AnchorError, BeneathStore, TreeEntry, TreeEntryKind};
+pub use io::beneath::{AnchorError, BeneathStore, SyncFailed, TreeEntry, TreeEntryKind};
 pub use io::local_dirs::LocalDirsAsMissing;
 #[cfg(unix)]
 pub use io::local_listing::SettledLocalFileSystem;
