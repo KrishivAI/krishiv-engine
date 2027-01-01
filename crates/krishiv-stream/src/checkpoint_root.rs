@@ -21,6 +21,15 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutOptions};
 use crate::checkpoint_file::{concurrent_update, is_own_create};
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 
+/// How a create-if-absent ended ([`CheckpointRoot::create_or_read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Created {
+    /// The file holds the caller's bytes: written now, or by an earlier try of the same create.
+    Own,
+    /// The file existed with these other bytes; nothing was written.
+    Other(Bytes),
+}
+
 /// A checkpoint root: an object store and the root's path in it. Paths given to it are relative
 /// to the root (`epochs/3.json`).
 #[derive(Debug, Clone)]
@@ -104,10 +113,9 @@ impl CheckpointRoot {
     /// `CONCURRENT_STREAM_LOG_UPDATE` when the file exists with other bytes; the store's error
     /// (after its retries) for a failed write or read-back.
     pub async fn create(&self, rel: &str, bytes: Vec<u8>) -> Result<(), KrishivError> {
-        if self.create_if_free(rel, bytes).await? {
-            Ok(())
-        } else {
-            Err(concurrent_update(rel))
+        match self.create_or_read(rel, bytes.into()).await? {
+            Created::Own => Ok(()),
+            Created::Other(_) => Err(concurrent_update(rel)),
         }
     }
 
@@ -117,14 +125,26 @@ impl CheckpointRoot {
     /// # Errors
     /// The store's error (after its retries) for a failed write or read-back.
     pub async fn create_if_free(&self, rel: &str, bytes: Vec<u8>) -> Result<bool, KrishivError> {
+        Ok(matches!(
+            self.create_or_read(rel, bytes.into()).await?,
+            Created::Own
+        ))
+    }
+
+    /// Creates `rel` with `mine` if absent, and returns the bytes in the way when there are other
+    /// ones: the inbox decides by the generation in them who owns a lane.
+    ///
+    /// # Errors
+    /// The store's error (after its retries) for a failed write or read-back. The file may exist
+    /// after a failed write: only the same bytes at the same name may be tried again.
+    pub async fn create_or_read(&self, rel: &str, mine: Bytes) -> Result<Created, KrishivError> {
         let path = self.path(rel);
-        let mine = Bytes::from(bytes);
         let opts = PutOptions {
             mode: PutMode::Create,
             ..PutOptions::default()
         };
         match self.store.put_opts(&path, mine.clone().into(), opts).await {
-            Ok(_) => Ok(true),
+            Ok(_) => Ok(Created::Own),
             Err(object_store::Error::AlreadyExists { .. }) => {
                 let found = self
                     .store
@@ -134,7 +154,11 @@ impl CheckpointRoot {
                     .bytes()
                     .await
                     .map_err(|e| store_error("read back", rel, &e))?;
-                Ok(is_own_create(&mine, &found))
+                if is_own_create(&mine, &found) {
+                    Ok(Created::Own)
+                } else {
+                    Ok(Created::Other(found))
+                }
             }
             Err(e) => Err(store_error("create", rel, &e)),
         }
@@ -167,8 +191,9 @@ impl CheckpointRoot {
         }
     }
 
-    /// The names of the files directly in the directory `rel` (`epochs`), in no order.
-    /// Subdirectories are not listed; [`CheckpointStore::list`] does.
+    /// The names of the files directly in the directory `rel` (`manifests`), in no order.
+    /// Subdirectories are not listed ([`list_dirs`](Self::list_dirs) names them); recursive
+    /// listing belongs to retention (D7).
     ///
     /// # Errors
     /// The store's error (after its retries).
@@ -185,20 +210,53 @@ impl CheckpointRoot {
             .collect())
     }
 
-    /// The names in the directory `rel` that sort after `after`, in no order: a store that lists
-    /// in key order skips the earlier ones.
+    /// [`list`](Self::list) with each file's size in bytes.
     ///
     /// # Errors
     /// The store's error (after its retries).
-    pub async fn list_after(&self, rel: &str, after: &str) -> Result<Vec<String>, KrishivError> {
+    pub async fn list_sizes(&self, rel: &str) -> Result<Vec<(String, u64)>, KrishivError> {
+        let listed = self
+            .store
+            .list_with_delimiter(Some(&self.path(rel)))
+            .await
+            .map_err(|e| store_error("list", rel, &e))?;
+        Ok(listed
+            .objects
+            .into_iter()
+            .filter_map(|m| m.location.filename().map(|name| (name.to_owned(), m.size)))
+            .collect())
+    }
+
+    /// The names of the directories directly in the directory `rel`, in no order. A directory
+    /// exists while a file is in it.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_dirs(&self, rel: &str) -> Result<Vec<String>, KrishivError> {
+        let listed = self
+            .store
+            .list_with_delimiter(Some(&self.path(rel)))
+            .await
+            .map_err(|e| store_error("list", rel, &e))?;
+        Ok(listed
+            .common_prefixes
+            .into_iter()
+            .filter_map(|p| p.filename().map(str::to_owned))
+            .collect())
+    }
+
+    /// The names of the files in the directory `rel` that sort after `name`, in no order. `rel`
+    /// must have no subdirectories. A store that can, starts its listing at `name`.
+    ///
+    /// # Errors
+    /// The store's error (after its retries).
+    pub async fn list_after(&self, rel: &str, name: &str) -> Result<Vec<String>, KrishivError> {
         let dir = self.path(rel);
-        let after = dir.clone().join(after);
+        let after = dir.clone().join(name);
         self.store
             .list_with_offset(Some(&dir), &after)
-            .try_filter_map(|m| {
-                let name = m.location.filename().map(str::to_owned);
-                std::future::ready(Ok(name))
-            })
+            .map_ok(|m| m.location.filename().map(str::to_owned))
+            .try_filter_map(|name| std::future::ready(Ok(name)))
             .try_collect()
             .await
             .map_err(|e| store_error("list", rel, &e))

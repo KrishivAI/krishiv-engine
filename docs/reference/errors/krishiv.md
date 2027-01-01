@@ -1020,6 +1020,14 @@ SQLSTATE `54000`.
 The metric view <viewName> has <columnCount> dimensions and measures; its catalog keeps at most <limit> for one metric view. Split it into several metric views.
 ~~~
 
+## KRISHIV_MQTT_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The MQTT client could not <operation>: <reason>. Check the options of the topics and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_MV_CATALOG_UNREADABLE
 
 SQLSTATE `XX000`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1420,6 +1428,14 @@ SQLSTATE `58030`. Only operators see its details: a server sends a client the me
 A prepared Delta commit cannot be read: <reason>. Its bytes are damaged or were not written by Krishiv; nothing was committed from them.
 ~~~
 
+## KRISHIV_PUBSUB_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Google Pub/Sub client could not <operation>: <reason>. Check the options of the subscription and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_PULSAR_CLIENT_ERROR
 
 SQLSTATE `08000`.
@@ -1530,6 +1546,14 @@ SQLSTATE `HY008`.
 
 ~~~text
 The query <queryId> ran longer than its limit of <limit>, set by "<setting>", and was cancelled. <advice>
+~~~
+
+## KRISHIV_RABBITMQ_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The RabbitMQ client could not <operation>: <reason>. Check the options of the broker and that the service can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_REDIS_CLIENT_ERROR
@@ -1996,6 +2020,14 @@ SQLSTATE `54000`.
 The streaming query refused to start: its last <count> starts died without a checkpoint, and <key> is <limit>. The last cause: <cause>. Each such death leaves state behind that only a checkpoint cleans up. Fix the cause, then start once with <key> set above <count> (or to 0); the first checkpoint resets the count.
 ~~~
 
+## KRISHIV_STREAM_INBOX_DATA_LOSS
+
+SQLSTATE `22000`.
+
+~~~text
+The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
 
 SQLSTATE `0A000`.
@@ -2306,6 +2338,22 @@ SQLSTATE `0A000`.
 
 ~~~text
 The feature <feature> is not supported by Krishiv yet.
+~~~
+
+## KRISHIV_WEBHOOK_ADDRESS_REFUSED
+
+SQLSTATE `42501`.
+
+~~~text
+A webhook cannot be sent to <host>: <reason>
+~~~
+
+## KRISHIV_WEBHOOK_SIGNATURE_INVALID
+
+SQLSTATE `28000`.
+
+~~~text
+The webhook signature is not valid: <reason>
 ~~~
 
 ## KRISHIV_WRITE_COMMIT_STATE_UNKNOWN

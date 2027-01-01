@@ -143,10 +143,10 @@ pub(crate) use output_filter::{OutputBound, OutputFilter};
 pub use partial::{BypassPolicy, PartialAggregate};
 
 pub(crate) use quantile::decimal_to_double;
-pub(crate) use sink::SortedRuns;
 #[cfg(test)]
 use sink::row_merge_running;
 pub use sink::{AggregateMetrics, HashAggregate};
+pub(crate) use sink::{SortedRuns, copies_large_groups};
 pub use udf::UdafEnv;
 pub(crate) use udf::{accumulator_of, check_udaf, plan_udaf_state};
 
