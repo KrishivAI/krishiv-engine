@@ -290,7 +290,6 @@ impl Worker {
         return_type: &DataType,
         max_result: u64,
     ) -> Result<(ArrayRef, Option<Reservation>), KrishivError> {
-        refuse_variant(args)?;
         let input = reserve(self.charge.as_ref(), batch_bytes(args))?;
         let (file, len) = write_input(args)
             .map_err(|e| self.server_failure(&format!("cannot pass a batch: {e}")))?;

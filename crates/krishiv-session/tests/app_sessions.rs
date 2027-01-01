@@ -322,5 +322,10 @@ mod delta {
         let merge = "MERGE INTO d USING t ON d.a = t.a WHEN NOT MATCHED THEN INSERT *";
         let _ = run(&f.app, merge);
         assert_eq!(ok(&f.person, "DESCRIBE d"), 1, "the table's columns");
+        let wider = || f.app.table("t");
+        assert!(run(&f.app, "INSERT INTO d SELECT a, b FROM t").is_err());
+        assert!(block_on(wider().write().insert_into("d")).is_err());
+        assert!(block_on(wider().write_to_table("d").append()).is_err());
+        assert_eq!(ok(&f.person, "DESCRIBE d"), 1, "the table's columns");
     }
 }
