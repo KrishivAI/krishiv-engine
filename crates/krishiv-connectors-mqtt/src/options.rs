@@ -150,6 +150,12 @@ impl SinkOptions {
 }
 
 impl SourceOptions {
+    /// Whether the source may lose rows: QoS 0 keeps nothing for a lost session, and
+    /// `failOnDataLoss=false` goes on after a session is lost.
+    pub(crate) fn may_lose(&self) -> bool {
+        self.qos == Qos::AtMostOnce || !self.fail_on_data_loss
+    }
+
     pub(crate) fn parse(options: &BTreeMap<String, String>) -> Result<Self> {
         let reason = "an MQTT broker has no positions to read from; a stream gets the messages \
                       that arrive after its first start";

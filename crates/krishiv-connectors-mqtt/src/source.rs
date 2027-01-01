@@ -85,6 +85,7 @@ impl MqttSource {
         let schema = schema(options.include_headers);
         let prefix = name(&self.query, self.id);
         let max_bytes = options.limits.max_bytes;
+        let may_lose = options.may_lose();
         let inbox = Inbox {
             id: self.id,
             schema: Arc::clone(&schema),
@@ -94,7 +95,7 @@ impl MqttSource {
             receivers: lanes.serving,
             limits: options.limits,
             clock: Arc::clone(&self.clock),
-            may_lose: !kept,
+            may_lose,
             may_duplicate: kept,
         };
         let broker =
