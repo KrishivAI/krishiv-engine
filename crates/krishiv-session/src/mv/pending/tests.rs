@@ -13,6 +13,7 @@ fn pending(query_id: &str) -> PendingRoot {
         overwrite: false,
         source_rows: BTreeMap::new(),
         source_reads: at("t", 9),
+        taken_over_at: Vec::new(),
     }
 }
 
@@ -193,4 +194,19 @@ fn an_abandoned_root_is_forgotten_after_the_tables_retention() {
     assert_eq!(abandoned(&state), [("new", 0)]);
     state.forget_old_roots(REMEMBER_US + 1);
     assert!(state.abandoned_roots.is_empty());
+}
+
+#[test]
+fn every_take_over_notes_the_versions_it_reads_once() {
+    let mut state = MvState::default();
+    state.take_over_pending(at("t", 9));
+    assert_eq!(state, MvState::default());
+    state.pending_root = Some(pending("q"));
+    for version in [9, 12, 12, 15] {
+        state.take_over_pending(at("t", version));
+    }
+    let pending = state.pending_root.unwrap();
+    assert_eq!(pending.source_reads, at("t", 9));
+    let later: Vec<u64> = pending.taken_over_at.iter().map(|m| m.version).collect();
+    assert_eq!(later, [12, 15]);
 }

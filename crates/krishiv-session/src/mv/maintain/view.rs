@@ -165,9 +165,10 @@ impl Session {
         revision = self
             .view_table(&mut entry, revision, view.location, &view.schema)
             .await?;
-        // A root taken over keeps the versions it began at: an epoch it has open still reads them, and `VACUUM` must
-        // keep them until the run is recorded.
-        if entry.state.pending_root.is_none() {
+        // `VACUUM` keeps the versions noted here until the run is recorded.
+        if entry.state.pending_root.is_some() {
+            entry.state.take_over_pending(view.maintained.reads());
+        } else {
             let (location, query_id) = new_root(view.location)?;
             let pending = PendingRoot {
                 location,
@@ -178,6 +179,7 @@ impl Session {
                 overwrite: true,
                 source_rows: view.source_rows.clone(),
                 source_reads: view.maintained.reads(),
+                taken_over_at: Vec::new(),
             };
             entry.state.begin_pending(pending, now_us());
         }
