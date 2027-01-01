@@ -47,7 +47,7 @@ use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
-use crate::ttl::TtlStart;
+use crate::ttl::{StateBound, TtlOperator, TtlStart};
 
 /// The source a plan's leaf reads.
 #[derive(Debug, Clone)]
@@ -69,6 +69,8 @@ pub struct StageState {
     pub layout: OperatorLayout,
     /// The checkpoint it goes on from; `None` without one.
     pub restore: Option<RestoreFrom>,
+    /// How long its entries are kept.
+    pub ttl: TtlStart,
 }
 
 /// Makes a stage's operator, which opens its own state from what it is given.
@@ -82,6 +84,8 @@ pub struct StatefulStage {
     pub name: &'static str,
     /// Its kind and state schemas, which a restart checks against the checkpoint's.
     pub descriptor: OperatorDescriptor,
+    /// What removes old entries from its state.
+    pub bound: StateBound,
     /// Makes the operator, once per run.
     pub build: StageFactory,
 }
@@ -325,12 +329,19 @@ fn aggregate_stage(
     }
     let schema = Arc::clone(keyed.output_schema());
     let state_name = StreamAggregate::state_name(&key_types)?;
+    // The one group of an aggregate without keys never grows.
+    let bound = if key_types.is_empty() {
+        StateBound::Bounded
+    } else {
+        StateBound::Unbounded
+    };
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
             .with_state_name(state_name)
             .with_lineage(hashes.lineage)
             .with_detail(hashes.detail),
+        bound,
         build: Arc::new(move |state: StageState| {
             let operator = StreamAggregate::new(StreamAggregateSpec {
                 operator: state.operator,
@@ -341,7 +352,7 @@ fn aggregate_stage(
                 layout: state.layout,
                 restore: state.restore,
                 event_time: None,
-                ttl: TtlStart::default(),
+                ttl: state.ttl,
             })?;
             Ok(Arc::new(operator) as Arc<dyn StreamStateOp>)
         }),
@@ -409,10 +420,12 @@ fn dedup_stage(
     let stage = StatefulStage {
         name: "StreamDedup",
         descriptor,
+        bound: StateBound::of_dedup(&node),
         build: Arc::new(move |state: StageState| {
             let schema = Arc::clone(&schema);
             let mut spec = dedup_spec(&node, schema, state.backend, state.layout, state.restore)?;
             spec.operator = state.operator;
+            spec.ttl = state.ttl;
             Ok(Arc::new(StreamDedup::new(spec)?) as Arc<dyn StreamStateOp>)
         }),
     };
@@ -509,6 +522,20 @@ impl LoweredQuery {
             .collect()
     }
 
+    /// The same operators in the same order, as [`QueryTtl::new`](crate::ttl::QueryTtl::new) takes them.
+    #[must_use]
+    pub fn ttl_operators(&self) -> Vec<TtlOperator> {
+        (self.stages.iter().rev())
+            .filter_map(|stage| match stage {
+                StagePlan::Stateless(_) => None,
+                StagePlan::Stateful(stage) => Some(TtlOperator {
+                    name: stage.name.to_owned(),
+                    bound: stage.bound,
+                }),
+            })
+            .collect()
+    }
+
     /// The query's tasks: partitions `0..count` of fragment 0, whose stateful stages go on from what
     /// `state` gave them.
     ///
@@ -591,6 +618,7 @@ impl LoweredQuery {
                         backend: Arc::clone(backend),
                         layout: given.layout.clone(),
                         restore: given.restore.clone(),
+                        ttl: given.ttl,
                     })?)
                 }
             });

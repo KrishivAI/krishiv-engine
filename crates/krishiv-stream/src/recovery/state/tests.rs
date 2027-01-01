@@ -58,6 +58,7 @@ fn plan(partitions: u32) -> StatePlan {
         partitions,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
+        ttl: None,
     }
 }
 
@@ -1071,5 +1072,79 @@ mod durable {
         assert!(r.is_err());
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+}
+
+/// [`plan`] whose operator has the state TTL of `confs`; `None` for a plan where none can have one.
+fn plan_with_ttl(confs: Option<&[(&str, &str)]>) -> StatePlan {
+    use crate::ttl::{StateBound, TtlOperator, TtlQuery};
+
+    let ttl = confs.map(|confs| {
+        let mut config = Config::default();
+        for (key, value) in confs {
+            config.set(key, value).unwrap();
+        }
+        let query = TtlQuery {
+            has_watermark: true,
+            ..TtlQuery::default()
+        };
+        let operator = TtlOperator {
+            name: "op".to_owned(),
+            bound: StateBound::Ttl,
+        };
+        QueryTtl::new(&config, query, vec![operator]).unwrap()
+    });
+    StatePlan { ttl, ..plan(1) }
+}
+
+/// A start is checked against the TTL its checkpoint was written with, and the operators get both.
+#[tokio::test]
+async fn a_restart_checks_the_state_ttl_of_the_checkpoint() {
+    use crate::ttl::{StateTtl, TtlClock};
+
+    const ONE_HOUR: (&str, &str) = ("krishiv.stream.stateTtl", "1h");
+    const TWO_HOURS: (&str, &str) = ("krishiv.stream.stateTtl", "2h");
+    const PROCESSING: (&str, &str) = ("krishiv.stream.stateTtl.clock", "processing");
+    let hours = |hours: i64| StateTtl {
+        duration_us: hours * 3_600_000_000,
+        clock: TtlClock::Event,
+    };
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan_with_ttl(Some(&[ONE_HOUR])), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let first = checks.assign(&started).unwrap().operators[0].ttl;
+    assert_eq!((first.ttl, first.previous), (Some(hours(1)), None));
+
+    let mut open = checks.open(&started).await.unwrap();
+    let snapshots = commit(&mut open, 1).await;
+    let mut m = manifest(1, started.generation, 1, snapshots);
+    for stored in m.operators.values_mut() {
+        stored.ttl = first.ttl;
+    }
+    (m.plan_features).insert(crate::manifest::STATE_TTL_FEATURE.to_owned());
+    append(&log, &m).await;
+    drop(open.close().await);
+
+    let refused: [(Option<&[_]>, _); 2] = [
+        (None, ErrorClass::KrishivUnsupportedFeature),
+        (
+            Some(&[ONE_HOUR, PROCESSING]),
+            ErrorClass::KrishivStateTtlClockChanged,
+        ),
+    ];
+    for (confs, expected) in refused {
+        let checks = starting(&state, plan_with_ttl(confs), &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(class(&r), Some(expected), "{confs:?}");
+    }
+
+    let accepted: [(&[_], _); 2] = [(&[TWO_HOURS], Some(hours(2))), (&[], None)];
+    for (confs, ttl) in accepted {
+        let checks = starting(&state, plan_with_ttl(Some(confs)), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let given = checks.assign(&started).unwrap().operators[0].ttl;
+        assert_eq!((given.ttl, given.previous), (ttl, first.ttl), "{confs:?}");
     }
 }

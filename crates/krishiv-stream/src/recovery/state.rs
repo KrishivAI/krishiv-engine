@@ -39,6 +39,7 @@ use crate::plan_check::{
     definition_changes,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
+use crate::ttl::{QueryTtl, TtlStart};
 
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
@@ -251,6 +252,9 @@ pub struct StatePlan {
     pub fall_back: FallBackFacts,
     /// The query's sources with what they hold now; a restart compares them with the checkpoint's.
     pub sources: Vec<SourceFacts>,
+    /// The state TTL of its operators; `None` for a plan where none applies one, which refuses a checkpoint written
+    /// with one.
+    pub ttl: Option<QueryTtl>,
 }
 
 impl StatePlan {
@@ -459,6 +463,30 @@ impl StateStart {
         Ok((layouts, next))
     }
 
+    /// The state TTL each plan operator starts with. Refused here, before the run writes anything: a TTL the restored
+    /// state cannot go on with.
+    fn ttl_starts(
+        &self,
+        ids: &[Option<StateOperatorId>],
+        manifest: Option<&Manifest>,
+    ) -> Result<Vec<TtlStart>, KrishivError> {
+        let previous: Vec<_> = (ids.iter())
+            .map(|id| {
+                id.and_then(|id| manifest?.operators.get(&id))
+                    .and_then(|stored| stored.ttl)
+            })
+            .collect();
+        match &self.plan.ttl {
+            Some(ttl) => ttl.starts(&previous),
+            None if previous.iter().any(Option::is_some) => Err(KrishivUnsupportedFeature {
+                feature: "a restart without state TTLs from a checkpoint written with one"
+                    .to_owned(),
+            }
+            .into()),
+            None => Ok(vec![TtlStart::default(); previous.len()]),
+        }
+    }
+
     /// Every instance to open: each operator with state over the partitions' key groups, with the
     /// snapshot it restores. An operator that had state must have its snapshots.
     fn openings<'m>(
@@ -550,9 +578,14 @@ impl StateStart {
             next_state_slot,
             partitions,
         } = self.assigned(manifest)?;
+        let restored_ids: Vec<_> = (ids.iter())
+            .map(|(id, restored)| restored.then_some(*id))
+            .collect();
+        let ttls = self.ttl_starts(&restored_ids, manifest)?;
         let mut operators: Vec<AssignedState> = (ids.iter().zip(layouts))
             .zip(&self.plan.operators)
-            .map(|(((id, restored), layout), descriptor)| {
+            .zip(ttls)
+            .map(|((((id, restored), layout), descriptor), ttl)| {
                 let stored = manifest
                     .filter(|_| *restored)
                     .and_then(|m| m.operators.get(id));
@@ -568,6 +601,7 @@ impl StateStart {
                         epoch: m.epoch,
                         snapshots: Vec::new(),
                     }),
+                    ttl,
                 }
             })
             .collect();
@@ -707,6 +741,8 @@ pub struct AssignedState {
     /// Its snapshots in the restored manifest, one per partition, none when it had no state; `None`
     /// when no checkpoint was restored.
     pub restore: Option<RestoreFrom>,
+    /// The state TTL it runs with, and the one its checkpoint was written with.
+    pub ttl: TtlStart,
 }
 
 /// The state of a start for operators that open their own.
@@ -799,6 +835,7 @@ impl StartChecks for StateStart {
         let ids = self.restored_ids(manifest)?;
         // Before any state is opened: the slots may be used up.
         self.layouts(&ids, Some(manifest))?;
+        self.ttl_starts(&ids, Some(manifest))?;
         let ids: Vec<_> = ids
             .into_iter()
             // A new operator restores nothing, so its id does not matter here.
@@ -812,7 +849,9 @@ impl StartChecks for StateStart {
 
     fn check_fresh(&self) -> Result<(), KrishivError> {
         check_plan_names(&self.plan.operators)?;
-        self.layouts(&vec![None; self.plan.operators.len()], None)?;
+        let ids = vec![None; self.plan.operators.len()];
+        self.layouts(&ids, None)?;
+        self.ttl_starts(&ids, None)?;
         self.claim(self.plan.partitions)
     }
 

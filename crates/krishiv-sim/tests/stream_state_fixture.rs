@@ -827,6 +827,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         partitions: PARTITIONS,
         fall_back: FallBackFacts::default(),
         sources: Vec::new(),
+        ttl: None,
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool, None);
     let metadata = CheckpointMetadata {

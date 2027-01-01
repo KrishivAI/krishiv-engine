@@ -36,6 +36,7 @@ use krishiv_stream::recovery::{
 };
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
+use krishiv_stream::ttl::{QueryTtl, TtlQuery};
 use krishiv_stream::{ReadLimit, StreamSink, WriterId};
 use krishiv_types::stream::SinkId;
 use object_store::local::LocalFileSystem;
@@ -78,6 +79,8 @@ pub(super) struct Starting {
     pub(super) sink: SinkFactory,
     pub(super) guarantee: DeliveryGuarantee,
     pub(super) trigger: StreamTrigger,
+    /// Whether the sink gets the whole result of every epoch.
+    pub(super) complete_mode: bool,
     /// The plan's text, for `explain()`.
     pub(super) plan: String,
     pub(super) checkpoint: Checkpoint,
@@ -203,6 +206,7 @@ pub(super) async fn start(
         sink,
         guarantee,
         trigger,
+        complete_mode,
         plan,
         checkpoint,
         rights,
@@ -212,6 +216,13 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    // Also before. No source sends change rows yet, so none is named.
+    let ttl = TtlQuery {
+        has_watermark: !lowered.delays_ms().is_empty(),
+        complete_mode,
+        ..TtlQuery::default()
+    };
+    let ttl = QueryTtl::new(&config, ttl, lowered.ttl_operators())?;
     let started_at_ms = crate::system::now_ms();
     let run_id = new_query_id().to_string();
     let executor = Arc::clone(state.runtime.executor());
@@ -273,6 +284,7 @@ pub(super) async fn start(
             fall_back: FallBackFacts::default(),
             // `run_query` compares the source with the checkpoint's itself.
             sources: Vec::new(),
+            ttl: Some(ttl),
         };
         let budget = instance_budget(&config);
         // One task owns every key group until the driver has a keyed exchange.

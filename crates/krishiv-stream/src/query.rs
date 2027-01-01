@@ -46,6 +46,7 @@ use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::task::Stage;
 use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
+use crate::ttl::add_ttl_feature;
 
 #[cfg(test)]
 mod tests;
@@ -380,6 +381,11 @@ async fn run_generation(
             LocalInput::Edges(_) => aligned_tasks.push(task.ctx.task),
         }
     }
+    let ttls: Vec<_> = assignment.operators.iter().map(|op| op.ttl).collect();
+    let mut plan_features = run.plan_features.clone();
+    let before = BTreeSet::new();
+    let before = restored.map_or(&before, |m| &m.plan_features);
+    add_ttl_feature(&mut plan_features, &ttls, before);
     let mut io = LocalQuery {
         sources: vec![Arc::clone(run.lowered.source())],
         sink: Arc::clone(&run.sink),
@@ -406,7 +412,7 @@ async fn run_generation(
                 .map_or(0, |m| m.next_state_slot)
                 .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
-            plan_features: run.plan_features.clone(),
+            plan_features,
         },
         start,
     }
@@ -496,7 +502,7 @@ pub(crate) fn stored_operators(
                 lineage_version: LINEAGE_VERSION,
                 descriptor: operator.descriptor.clone(),
                 places: operator.layout.states.clone(),
-                ttl: None,
+                ttl: operator.ttl.ttl,
             },
         );
     }

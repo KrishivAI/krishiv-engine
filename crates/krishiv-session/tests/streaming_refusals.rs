@@ -685,3 +685,35 @@ fn a_memory_query_with_a_reserved_view_name_never_starts() {
         }
     });
 }
+
+/// The state TTL of this engine: what it cannot keep is refused before the checkpoint folder is used.
+#[test]
+fn a_state_ttl_the_query_cannot_apply_is_refused() {
+    const TTL: &str = "krishiv.stream.stateTtl";
+    const CLOCK: &str = "krishiv.stream.stateTtl.clock";
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().to_str().unwrap();
+    block_on(async {
+        let session = session().await.unwrap();
+        session.conf().set(TTL, "1h").unwrap();
+        let writer = |frame: DataFrame, mode: &str| {
+            (frame.write_stream().format("noop").output_mode(mode)).option("checkpointLocation", at)
+        };
+        let deduplicated = || rate(&session).drop_duplicates(["value"]);
+        // The default clock is the event clock.
+        assert_eq!(
+            refused(&session, writer(deduplicated(), "append"), "event clock").await,
+            "KRISHIV_STATE_TTL_NEEDS_WATERMARK"
+        );
+        session.conf().set(CLOCK, "processing").unwrap();
+        let grouped = rate(&session).group_by(["value"]).count();
+        assert_eq!(
+            refused(&session, writer(grouped, "update"), "grouped").await,
+            "KRISHIV_UNSUPPORTED_FEATURE"
+        );
+        assert_eq!(std::fs::read_dir(at).unwrap().count(), 0);
+
+        let started = deduplicated().write_stream().format("noop").start().await;
+        started.unwrap().stop().await.unwrap();
+    });
+}

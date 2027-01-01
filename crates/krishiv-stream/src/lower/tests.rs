@@ -428,6 +428,8 @@ fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definitio
         (stage.lineage, stage.detail)
     };
     assert_eq!(hashes(&short), hashes(&long));
+    // Its groups grow for ever, and it applies no state TTL yet.
+    assert_eq!(short.ttl_operators()[0].bound, StateBound::Unbounded);
 }
 
 /// A deduplication is a stage with its own state: a watermark below it is read from its input, and
@@ -483,4 +485,7 @@ fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
     assert_ne!(stages[0].lineage, stages[1].lineage);
     let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
     assert_eq!(states.iter().sum::<usize>(), 3);
+    // From the sink, as the descriptors: the one without a time has nothing but a TTL.
+    let bounds: Vec<_> = (chain.ttl_operators().iter().map(|op| op.bound)).collect();
+    assert_eq!(bounds, [StateBound::Ttl, StateBound::Bounded]);
 }
