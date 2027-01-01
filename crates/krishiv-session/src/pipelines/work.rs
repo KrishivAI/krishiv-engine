@@ -10,22 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use krishiv_common::error::KrishivError;
 
+use super::AtWork;
 use super::run_record::{EndedBy, RunRecord};
 use super::store::PipelineCatalog;
 use super::store::runs::RunEnd;
 use crate::cancel::CancelReason;
 use crate::runtime::EngineRuntime;
-
-/// Whether a run may still write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AtWork {
-    /// This process holds the run, and one of its queries or commits is open.
-    Yes,
-    /// The run ended by itself, after the last of its work stopped.
-    No,
-    /// Another process holds or held the run, or its work was dropped part-way: it may still go on.
-    Unknown,
-}
 
 #[derive(Debug, Default)]
 struct Held {
@@ -123,11 +113,7 @@ impl RunWork {
     }
 
     /// The answer for `run`, in a process called `instance`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "asked once `GetPipelineRun` serves it")
-    )]
-    pub(crate) fn of(&self, run: &RunRecord, instance: &str) -> AtWork {
+    pub(super) fn of(&self, run: &RunRecord, instance: &str) -> AtWork {
         if run.instance != instance {
             return AtWork::Unknown;
         }

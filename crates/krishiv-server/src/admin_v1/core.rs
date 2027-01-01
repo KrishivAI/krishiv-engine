@@ -15,12 +15,13 @@ use super::{
     DrainRequest, GetCapabilitiesRequest, GetConfigRequest, GetDiagnosticBundleRequest,
     GetDrainStatusRequest, GetLoadRequest, GetPipelineRequest, GetPipelineRunRequest,
     GetReadinessRequest, GetResourceGroupConfigRequest, GetVersionRequest, KillSessionRequest,
-    LiftRevocationRequest, ListPipelineRunsRequest, ListPipelinesRequest, ListQueriesRequest,
-    ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest, ListStreamsRequest,
-    PausePipelineRequest, RefreshPipelineRequest, ReloadResourceGroupConfigRequest,
-    ReplaceResourceGroupConfigRequest, ResumePipelineRequest, ResumeServingRequest,
-    RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest, SetLogLevelRequest,
-    StopPipelineRequest, TransferPipelineRequest, ValidateResourceGroupConfigRequest,
+    LiftRevocationRequest, ListPipelineRootsRequest, ListPipelineRunsRequest, ListPipelinesRequest,
+    ListQueriesRequest, ListResourceGroupsRequest, ListRevocationsRequest, ListSessionsRequest,
+    ListStreamsRequest, PausePipelineRequest, RefreshPipelineRequest,
+    ReloadResourceGroupConfigRequest, ReplaceResourceGroupConfigRequest, ResumePipelineRequest,
+    ResumeServingRequest, RevokeCredentialsRequest, RunPipelineRequest, SetConfigDefaultsRequest,
+    SetLogLevelRequest, StopPipelineRequest, TransferPipelineRequest,
+    ValidateResourceGroupConfigRequest,
 };
 
 /// The RPCs that change something: they take a `request_id`, are remembered by the idempotency
@@ -300,6 +301,10 @@ impl Core {
             "GetPipelineRun" => {
                 let r = GetPipelineRunRequest::decode(request).map_err(bad)?;
                 Ok(api.get_pipeline_run(call, r).await?.encode_to_vec())
+            }
+            "ListPipelineRoots" => {
+                let r = ListPipelineRootsRequest::decode(request).map_err(bad)?;
+                Ok(api.list_pipeline_roots(call, r).await?.encode_to_vec())
             }
             "RunPipeline" => {
                 let r = RunPipelineRequest::decode(request).map_err(bad)?;

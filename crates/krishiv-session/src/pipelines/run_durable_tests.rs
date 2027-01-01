@@ -61,6 +61,58 @@ async fn a_restart_keeps_the_runs_and_the_next_run_goes_on_from_them() {
     assert_eq!(status.last_epoch, Some(2));
 }
 
+/// What a control plane asks after a restart: the run by its request, and the checkpoint of each flow.
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn a_restart_keeps_the_writer_the_flows_and_their_checkpoint_roots() {
+    use crate::pipelines::flow_start::FlowStart;
+    use crate::pipelines::{AtWork, EndedBy, RunRef, RunWriter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (old, key) = served(dir.path()).await;
+    let id = old.pipelines().status(&key).await.unwrap().pipeline_id;
+    let writer = RunWriter {
+        token: 3,
+        scope: id.clone(),
+        request_id: "req-1".to_owned(),
+    };
+    let mut wanted = everything(&key);
+    wanted.writer = Some(writer.clone());
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&old, wanted, &recorder);
+    recorder.began().await;
+    let store = &old.state.runtime.catalog_store;
+    let run = store.pipelines(|catalog| catalog.runs_of(&id).last().unwrap().clone());
+    let root = format!("file://{}/c", dir.path().display());
+    let flow = FlowStart::new(&old, &run, "f".to_owned()).unwrap();
+    let flow = flow.begin("query".to_owned(), root.clone()).await.unwrap();
+    flow.ended();
+    recorder.release(8);
+    running.await.unwrap().unwrap();
+
+    let new = build(dir.path()).unwrap();
+    let (pipelines, by_request) = (new.pipelines(), RunRef::Request("req-1".to_owned()));
+    let state = pipelines.run_state(&key, &by_request).await.unwrap();
+    let state = state.expect("the run is kept");
+    assert_eq!(state.run.run_id, run.run_id);
+    assert_eq!(state.writer, Some(writer));
+    // The record proves that the run ended after its work had stopped. This server never held the run, so it says no
+    // more than that (D6).
+    assert_eq!(state.ended_by, Some(EndedBy::Run));
+    assert_eq!(state.at_work, AtWork::Unknown);
+    assert_eq!(state.flows[0].checkpoint_root, root);
+    let roots = pipelines.roots(&key).await.unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        (&roots[0].flow, &roots[0].run_id),
+        (&"f".to_owned(), &run.run_id)
+    );
+    assert_eq!(
+        (&roots[0].checkpoint_root, roots[0].sealed),
+        (&root, Some(false))
+    );
+}
+
 #[tokio::test]
 async fn a_run_whose_server_was_replaced_fails_and_is_closed_by_the_next_one() {
     let dir = tempfile::tempdir().unwrap();
