@@ -45,7 +45,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
-- `write_format.rs` `WriteFormat`: Parquet or Avro for data and position delete files, from the table's properties
+- `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules
@@ -83,7 +83,7 @@ result. `roundtrip_tests.rs`: two `#[ignore]`d steps of `tests/scripts/iceberg_r
 Spark makes `mor2`/`mor3`/`evolved` (position deletes, a DV, a promoted and a renamed column, a spec added), Krishiv
 reads them, appends, runs copy-on-write DELETE/UPDATE and, on `mor2`/`mor3`, merge-on-read DELETE (v2 also UPDATE), on `evolved` a copy-on-write MERGE (`cow_tests`' `Dml`, over `sink_tests`' `Catalog::with_metadata` on
 Spark's metadata), Spark lists Krishiv's delete files and time travels to Krishiv's snapshots and runs merge-on-read DML on top, Krishiv reads the
-result. Pending, not stubbed: MERGE through SQL. Concurrent writers: `race_k` (two Krishiv writers pinned at one base) and `race_s` (Krishiv pinned before Spark's `DELETE`, committing onto it; `Dml::open_at`), `race_tables`/`check_races`. See
+result. Pending: a `MERGE` on Spark's `mor2`/`mor3` files. Concurrent writers: `race_k` (two Krishiv writers pinned at one base) and `race_s` (Krishiv pinned before Spark's `DELETE`, committing onto it; `Dml::open_at`), `race_ms`/`race_mn` (a merge-on-read `MERGE` against an append, a `DELETE` of its file and a compaction, `serializable`/`snapshot`), `race_tables`/`check_races`. See
 `tests/scripts/iceberg_write_conformance.README.md`.
 
 ## Invariants
