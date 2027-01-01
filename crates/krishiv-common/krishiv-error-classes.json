@@ -291,6 +291,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_FLUSS_CLIENT_ERROR" : {
+    "message" : [
+      "The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details."
+    ],
+    "sqlState" : "08000"
+  },
   "KRISHIV_GRANTS_STORE_FAILURE" : {
     "message" : [
       "The grants store cannot be <operation>: <reason>. No grant was changed and access is denied until an administrator restores the store."
@@ -1321,6 +1327,12 @@
   "KRISHIV_STATE_KEY_TOO_LARGE" : {
     "message" : [
       "A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column."
+    ],
+    "sqlState" : "54000"
+  },
+  "KRISHIV_STATE_SLOTS_EXHAUSTED" : {
+    "message" : [
+      "The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location."
     ],
     "sqlState" : "54000"
   },

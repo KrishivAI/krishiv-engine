@@ -1,7 +1,7 @@
 # krishiv-store
 
 **Layer:** L1 (may depend only on crates in L1 or lower; `cargo xtask layering`). Depends on `krishiv-common` and
-`object_store` (plus the workspace's `async-trait`, `bytes`, `futures` and `tokio` with `sync` only; with `cloud` also `reqwest`, `humantime` and `tokio/net` for the egress policy client; ADR 0044). Units S1-S4 of `design/P3-shared-storage-layer.md` are in.
+`object_store` (plus the workspace's `async-trait`, `bytes`, `futures` and `tokio` with `sync` only; with `cloud` also `reqwest`, `humantime`, `serde_json`, `sha2` and `tokio/net` for the egress policy client; ADR 0044). Units S1-S4 of `design/P3-shared-storage-layer.md` are in.
 
 ## Purpose
 The object-store layer the engine, the platform and the Iceberg bridge share: URL parsing, store building from `fs.*`
@@ -12,7 +12,10 @@ users.
 ## Key files
 Paths are relative to this crate.
 - `src/lib.rs` crate docs and re-exports; `src/stores.rs` (tests in `src/stores/tests.rs`) URL parsing (`ObjectScheme`, `ParsedUrl`, `parse_object_url`), the `fs.*` key constants, `StoreRegistry` (store building and caching per `StoreId`, per-read option overrides, `open`/`open_with_options` → `OpenedStore`) and the scheme builders (S3, GCS, Azure, https, `hf://` behind `cloud`)
+- `src/hf.rs` (feature `cloud`) `HfStore`, the `hf://` store (read-only unless made by `StoreRegistry::staged_write`): files are read over HTTP from `resolve`, directories are listed through the Hub tree API (paged by `Link rel="next"`, same origin only) at the commit the revision names; a listed file's `e_tag` is `hf:<commit>:<oid>` and is read from `resolve/<commit>/` without a precondition
+- `src/staged.rs` `StagedStore` (a store whose writes show only at `publish`); `src/hf_write.rs` (feature `cloud`) the staged changes of one `hf://` write job: `preupload`, LFS upload, one `commit` with the start commit as parent; the token goes only to the endpoint's origin, errors never carry a URL
 - `src/stores/azure.rs` the Azure/OneLake builder: the Fabric endpoint from the URL host (`AzureHost` in `stores.rs`: Azure Storage and OneLake hosts only; Azure store ids keep the host as its `dfs` name, so a printed path re-parses), the credential from Hadoop ABFS keys (`fs.azure.account.auth.type`, `oauth.provider.type` Client/Workload/Msi, `oauth2.*`, `sas.fixed.token`, plus Krishiv's `fs.azure.account.oauth2.access.token`) scoped `<key>[.<container>].<host>` as `AbfsConfiguration` does; an explicit credential builds from `MicrosoftAzureBuilder::new()`, never the `AZURE_*` environment; `tests/azure_auth.rs` (loopback Azure + Entra + IMDS stand-in, child process for the ambient environment)
+- `src/stores/hdfs.rs` (feature `hdfs`, ADR 0080) `hdfs://` over `hdfs-native`: refused unless `StoreRegistry::with_local_hdfs` was called (only `krishiv-session`'s `EngineRuntime::query_stores` and `ScopedStores` do, for an embedded runtime) and refused under an enforcing egress policy; Kerberos (`fs.hdfs.kerberos.*`) through the system's library, loaded at run time, checked before the first connection, and with the client's open defaults closed (module doc); writes go to a hidden sibling and are renamed; `tests/hdfs_live.rs` needs a cluster (`KRISHIV_TEST_HDFS_URL`)
 - `src/stores/instance_role.rs` the EC2 instance role of an S3 store with no other credential: a short retry budget until its first answer; no answer or a refusal (an error status object_store does not retry) is `Unauthenticated` naming the settings, a retryable error (5xx, 429, 408) gets the store's own budget (the three cases in the module doc; `tests/s3_no_credentials.rs`)
 - `src/settings.rs` `StoreSettings` (raw `fs.*` text by key, exact then ASCII case-insensitive; implemented for the engine's `Config`, `BTreeMap<String, String>`, `HashMap<String, String>` and `Arc<T>`); `src/id.rs` `StoreId` (redacting `Display`); `src/policy.rs` `StorePolicy` (pacing budgets per scheme); `src/error.rs` the `Result` alias and the two error helpers
 - `src/credentials.rs` (S3) `CredentialScope`, `ScopedCredential`, `CredentialSource`, `RefreshingProvider<C>` over a shared `CredentialCache` (single flight, skew, never serves expired); `src/refreshing.rs` `RefreshingStore` (one forced refresh + one retry on an expired-token answer, and on any 403 of a HEAD, whose answer has no body)
@@ -29,7 +32,7 @@ Paths are relative to this crate.
 - Secrets (ADR 0038): sensitive values are `SecretString` from the moment they are read and exposed only at the
   object_store builder or credential call; `Debug`, errors and store ids never carry a secret or a key id.
 - Store ids are unique per process (the `IoScheduler` is process-wide, one per engine runtime): scoped ids carry a random nonce; other ids built from settings with any `fs.*` key carry `#cfg:<hash>` of all of them (secrets through their keyed fingerprint), so sessions with different settings never share a store or a cache entry (`StoreRegistry::id_of`).
-- Cargo features are additive: `cloud` (object_store `aws`, `azure`, `gcp`), later `remote-signing`.
+- Cargo features are additive: `cloud` (object_store `aws`, `azure`, `gcp`), `hdfs` (turns on `cloud`), later `remote-signing`.
 - `#![forbid(unsafe_code)]`. No `unwrap`/`expect`/`panic` in library code; errors carry a Spark error class + SQLSTATE.
 
 ## ADRs (in `../krishiv-internal/adr/`)

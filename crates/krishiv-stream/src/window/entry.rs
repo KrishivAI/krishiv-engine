@@ -7,13 +7,14 @@
 //! - base, [`KEY_RESULT`], a copy's number in 8 bytes, big-endian: the values sent for that copy (`RowValue v1`), in a
 //!   changelog only.
 //!
-//! A value starts with a zero byte (it has no expiry of its own) and its kind. The bytes are persisted: a change needs a
-//! new state name.
+//! A value starts with a zero byte (it has no expiry of its own), its schema id and its kind. The bytes are persisted: a
+//! change needs a new state name.
 
 use bytes::{BufMut, Bytes, BytesMut};
 use krishiv_exec::Result;
 
 use super::corrupt;
+use crate::state_layout::StatePlace;
 
 /// Follows the partition's prefix.
 pub(super) const TAG_ROW: u8 = 0x01;
@@ -22,7 +23,6 @@ pub(super) const KEY_ROW: u8 = 0x00;
 /// Follows the base in the key of a result.
 const KEY_RESULT: u8 = 0x01;
 
-const NO_EXPIRY: u8 = 0x00;
 const KIND_ROW: u8 = 0x00;
 const KIND_RESULT: u8 = 0x01;
 
@@ -38,9 +38,8 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn encode(&self) -> Bytes {
-        let mut out = BytesMut::with_capacity(18);
-        out.put_u8(NO_EXPIRY);
+    pub(super) fn encode(&self, place: StatePlace) -> Bytes {
+        let mut out = place.start_value(17);
         out.put_u8(KIND_ROW);
         out.put_u32(self.partition);
         out.put_u32(self.order);
@@ -58,21 +57,9 @@ pub(super) enum Stored<'a> {
 }
 
 impl<'a> Stored<'a> {
-    pub(super) fn decode(value: &'a [u8]) -> Result<Self> {
-        match value {
-            [
-                NO_EXPIRY,
-                KIND_ROW,
-                p0,
-                p1,
-                p2,
-                p3,
-                o0,
-                o1,
-                o2,
-                o3,
-                copies @ ..,
-            ] => {
+    pub(super) fn decode(place: StatePlace, value: &'a [u8]) -> Result<Self> {
+        match place.read_value(value)? {
+            [KIND_ROW, p0, p1, p2, p3, o0, o1, o2, o3, copies @ ..] => {
                 let copies = <[u8; 8]>::try_from(copies)
                     .map_err(|_| corrupt("a row entry of a stream window has the wrong length"))?;
                 Ok(Self::Row(Entry {
@@ -81,16 +68,15 @@ impl<'a> Stored<'a> {
                     copies: i64::from_be_bytes(copies),
                 }))
             }
-            [NO_EXPIRY, KIND_RESULT, result @ ..] => Ok(Self::Result(result)),
+            [KIND_RESULT, result @ ..] => Ok(Self::Result(result)),
             _ => Err(corrupt("an entry of a stream window has an unknown form")),
         }
     }
 }
 
 /// The value that holds the encoded values `result`.
-pub(super) fn encode_result(result: &[u8]) -> Bytes {
-    let mut out = BytesMut::with_capacity(2 + result.len());
-    out.put_u8(NO_EXPIRY);
+pub(super) fn encode_result(place: StatePlace, result: &[u8]) -> Bytes {
+    let mut out = place.start_value(1 + result.len());
     out.put_u8(KIND_RESULT);
     out.put_slice(result);
     out.freeze()
@@ -114,8 +100,14 @@ pub(super) fn result_copy(base: &[u8], key: &[u8]) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use krishiv_state::{StateSlot, ValueSchemaId};
+
     use super::*;
 
+    const PLACE: StatePlace = StatePlace {
+        slot: StateSlot(6),
+        value_schema: ValueSchemaId(0),
+    };
     const ENTRY: Entry = Entry {
         partition: 5,
         order: 300,
@@ -124,25 +116,28 @@ mod tests {
 
     #[test]
     fn values_read_back_as_they_were_written() {
-        let row = ENTRY.encode();
-        assert_eq!(Stored::decode(&row).unwrap(), Stored::Row(ENTRY));
+        let row = ENTRY.encode(PLACE);
+        assert_eq!(Stored::decode(PLACE, &row).unwrap(), Stored::Row(ENTRY));
         for result in [&b""[..], b"abc"] {
-            let value = encode_result(result);
-            assert_eq!(Stored::decode(&value).unwrap(), Stored::Result(result));
+            let value = encode_result(PLACE, result);
+            assert_eq!(
+                Stored::decode(PLACE, &value).unwrap(),
+                Stored::Result(result)
+            );
         }
     }
 
     #[test]
     fn damaged_values_are_refused() {
-        let row = ENTRY.encode();
+        let row = ENTRY.encode(PLACE);
         for len in 0..row.len() {
-            assert!(Stored::decode(&row[..len]).is_err(), "{len} bytes");
+            assert!(Stored::decode(PLACE, &row[..len]).is_err(), "{len} bytes");
         }
         let long = [&row[..], &[0]].concat();
-        let error = Stored::decode(&long).unwrap_err();
+        let error = Stored::decode(PLACE, &long).unwrap_err();
         assert!(text(&error).contains("wrong length"));
-        for value in [&[0, 2][..], &[1, 0], &[]] {
-            let error = Stored::decode(value).unwrap_err();
+        for value in [&[0, 0, 0, 2][..], &[0, 0, 0]] {
+            let error = Stored::decode(PLACE, value).unwrap_err();
             assert!(text(&error).contains("unknown form"));
         }
     }

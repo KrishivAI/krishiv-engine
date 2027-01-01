@@ -466,6 +466,7 @@ impl Worker {
                 }
             };
             ended = matches!(frame, Frame::End);
+            // A data source's writer is not given `VariantVal`: a VARIANT column is refused.
             self.send_frame(&frame, false)?;
             reply = self.receive()?;
         }

@@ -1286,7 +1286,7 @@ async fn translate_locals_memo(
             LocalRequest::DataSource(read) => {
                 crate::auth::enforce(&crate::auth::client_code(), entry.session()).await?;
                 let (name, guard) = crate::data_source::load(entry, &read).await?;
-                sources.push(Arc::new(guard));
+                sources.push(guard);
                 Built::Table(vec![name])
             }
             request => Built::Relation(build_local_relation(entry, request).await?),
