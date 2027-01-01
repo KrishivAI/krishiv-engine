@@ -34,6 +34,21 @@ impl RowTable {
             .fold(0, usize::saturating_add)
     }
 
+    /// The bytes that writing rows `ids` takes beside the table: see [`AggTable::copy_bound`].
+    ///
+    /// [`AggTable::copy_bound`]: super::super::table::AggTable::copy_bound
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        ids.chunk_by(|a, b| self.same_part(*a, *b))
+            .map(|run| {
+                let part = run.first().and_then(|&r| self.parts.get(self.refs.part(r)));
+                part.map_or(0, |p| {
+                    let rows = run.iter().map(|&r| self.refs.row(r));
+                    super::super::accumulator::copy_bound(&p.accs, rows)
+                })
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     /// How many of the row references `ids`, from the front, one batch of partial states takes, cut by
     /// [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one when `ids` is not empty.
     pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {

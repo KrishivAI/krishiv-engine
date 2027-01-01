@@ -273,9 +273,8 @@ impl AggTable {
     }
 
     /// [`memory_size`](Self::memory_size), and for a global aggregate what writing its one row takes beside it
-    /// ([`Accumulator::output_bound`]). Grouped output is cut by [`STATE_BATCH_BYTES`] instead.
-    ///
-    /// [`STATE_BATCH_BYTES`]: super::accumulator::STATE_BATCH_BYTES
+    /// ([`Accumulator::output_bound`]). Grouped output is reserved a batch at a time where it is written
+    /// ([`copy_bound`](Self::copy_bound)).
     pub(crate) fn size_with_output(&self) -> usize {
         let output = if self.core.keys() == 0 {
             self.accs
@@ -286,6 +285,16 @@ impl AggTable {
             0
         };
         self.memory_size().saturating_add(output)
+    }
+
+    /// The bytes that writing the output or the partial states of groups `ids` takes beside a grouped table
+    /// ([`Accumulator::output_bound`]); 0 for a global aggregate, which holds them already
+    /// ([`size_with_output`](Self::size_with_output)).
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        if self.core.keys() == 0 {
+            return 0;
+        }
+        super::accumulator::copy_bound(&self.accs, ids.iter().copied())
     }
 
     /// How many of `ids`, from the front, one batch of partial states takes: at least one when `ids` is not empty.
@@ -719,6 +728,14 @@ impl Table {
                 })
                 .fold(0, usize::saturating_add),
             Self::Rows(t) => t.state_bound(ids),
+        }
+    }
+
+    /// The bytes that writing groups `ids` takes beside the table: see [`AggTable::copy_bound`].
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        match self {
+            Self::Keys(t) => t.copy_bound(ids),
+            Self::Rows(t) => t.copy_bound(ids),
         }
     }
 

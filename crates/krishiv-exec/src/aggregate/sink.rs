@@ -63,6 +63,7 @@ mod counting;
 mod disk;
 mod held;
 mod metrics;
+mod output;
 mod parallel;
 mod parts;
 mod runs;
@@ -608,39 +609,6 @@ impl Spiller {
             partition,
         )
     }
-
-    /// Writes `chunks` of an in-memory result to one output file
-    /// (blocking I/O); the writer's scratch may use the pool's
-    /// spill-scratch floor.
-    fn write_chunks(&self, mem: &InMemory, chunks: std::ops::Range<usize>) -> Result<SpillFile> {
-        let schema = Arc::clone(&self.core.output_schema);
-        let scratch = self.consumer.reservation().for_spill_scratch();
-        let mut w = self.scope.writer(schema, scratch)?;
-        for chunk in chunks {
-            self.query.check_cancelled()?;
-            // In slices whose scratch fits a table's spill headroom, as the
-            // table's own spills: a compressed write's scratch is about four
-            // times what it encodes, and the pool may be full.
-            crate::join::write_in_slices(&mut w, &mem.batch(chunk)?, chunking::SPILL_FRAME)?;
-        }
-        self.finish(w)
-    }
-
-    /// Writes the final output of `table` to `out` (blocking I/O).
-    fn write_output(&self, table: &Table, out: &mut SpillWriter) -> Result<()> {
-        let n = u32::try_from(table.len()).map_err(|_| internal("too many groups".to_owned()))?;
-        let ids = table.ids(0..table.len());
-        let size = out_chunk(table.memory_size(), table.len(), self.batch_size);
-        for chunk in chunks(&ids, size, table) {
-            self.query.check_cancelled()?;
-            let b = Batch::new(table.output_batch(chunk)?);
-            out.write(&b).map_err(KrishivError::from)?;
-        }
-        bump(&self.counters.groups, u64::from(n));
-        bump(&self.counters.hash_entries, u64::from(n));
-        bump(&self.counters.hash_buckets, table.buckets() as u64);
-        Ok(())
-    }
 }
 
 /// One spill: a file per hash partition.
@@ -799,12 +767,6 @@ impl InMemory {
     fn ends_piece(&self, chunk: usize) -> bool {
         let piece = self.chunks.get(chunk).map(|(p, _)| *p);
         self.chunks.get(chunk + 1).map(|(p, _)| *p) != piece
-    }
-
-    /// Reads `chunk`, an unread one (its piece is still in its slot).
-    fn batch(&self, chunk: usize) -> Result<Batch> {
-        let (piece, range) = self.piece(chunk, false)?;
-        piece.batch(range)
     }
 
     /// The bytes of the pieces not yet handed to a reader.
@@ -1926,14 +1888,18 @@ impl Source for HashAggregate {
                 match out.claim(std::mem::take(&mut finished), &l.consumer) {
                     // It may wait for another reader: never on a worker.
                     Claim::Chunk(piece, range) if piece.table.takes_turns() => {
+                        let room = piece.room(&range, &l.consumer).await?;
                         let guard = l.query.blocking_started();
                         let made = run_blocking(&*l.executor, move || {
-                            let _guard = guard;
+                            let _held = (guard, room);
                             piece.batch(range)
                         });
                         return made.await.map(Some);
                     }
-                    Claim::Chunk(piece, range) => return piece.batch(range).map(Some),
+                    Claim::Chunk(piece, range) => {
+                        let _room = piece.room(&range, &l.consumer).await?;
+                        return piece.batch(range).map(Some);
+                    }
                     Claim::Done => return Ok(None),
                     Claim::Failed(e) => return Err(e),
                     Claim::File(file, reserved) => {

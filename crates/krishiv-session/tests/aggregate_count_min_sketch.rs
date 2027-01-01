@@ -258,3 +258,20 @@ fn a_counted_sketch_needs_memory_for_its_output_too() -> R {
     assert_eq!(run(&limited("64m")?, &query("1"))?.1, whole);
     Ok(())
 }
+
+/// A grouped aggregate reserves the same second copy where it writes one sketch larger than a batch of states may be
+/// (64 MiB; eps 2e-7 is an 80 MB sketch): a limit that holds the group's counters but not their copy refuses it.
+#[test]
+fn a_large_sketch_of_one_group_needs_memory_for_its_output_too() -> R {
+    let query = "SELECT g, length(count_min_sketch(id, 2e-7d, 0.5d, 1)) \
+                 FROM (SELECT id, id DIV 1000 AS g FROM range(0, 1, 1, 1)) GROUP BY g";
+    let limited = |limit: &str| {
+        Session::builder()
+            .config("krishiv.memory.limit", limit)
+            .build()
+    };
+    let error = run(&limited("128m")?, query).expect_err("the counters fit, their copy does not");
+    assert!(error.contains("UNABLE_TO_ACQUIRE_MEMORY"), "{error}");
+    assert_eq!(run(&limited("600m")?, query)?.1, ["0|80000028"]);
+    Ok(())
+}

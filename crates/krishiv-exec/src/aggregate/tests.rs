@@ -455,6 +455,20 @@ async fn finalize_directly(
     spill_first: bool,
     rows_layout: bool,
 ) -> crate::Result<Vec<String>> {
+    let out = finalize_batches(sp, s, b, drivers, limit, spill_first, rows_layout).await?;
+    Ok(rows(&out))
+}
+
+/// [`finalize_directly`], as the batches read.
+async fn finalize_batches(
+    sp: AggregateSpec,
+    s: &SchemaRef,
+    b: &[Vec<ArrayRef>],
+    drivers: usize,
+    limit: usize,
+    spill_first: bool,
+    rows_layout: bool,
+) -> crate::Result<Vec<Batch>> {
     let agg = HashAggregate::new(sp).unwrap();
     let root = pool(1 << 30);
     let config = ExecConfig {
@@ -497,7 +511,7 @@ async fn finalize_directly(
     while let Some(b) = agg.get_data(&mut sl, &sg).await? {
         out.push(b);
     }
-    Ok(rows(&out))
+    Ok(out)
 }
 
 fn picks_input() -> (SchemaRef, Vec<Vec<ArrayRef>>) {
@@ -554,6 +568,7 @@ mod collect;
 mod disk;
 mod distinct_count;
 mod heavy_group;
+mod large_sketch;
 mod merged_partial;
 mod misc;
 mod mode_turns;

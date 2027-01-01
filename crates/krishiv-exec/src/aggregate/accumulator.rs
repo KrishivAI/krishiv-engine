@@ -1752,6 +1752,20 @@ impl Accumulator {
 /// the 2 GiB a `binary` column's 32-bit offsets hold, and before its unreserved bytes outgrow the merge's headroom.
 pub(crate) const STATE_BATCH_BYTES: usize = 64 << 20;
 
+/// The bytes that writing groups `ids` takes beyond what `accs` hold ([`Accumulator::output_bound`]), summed. A batch
+/// cut by [`state_prefix`] passes [`STATE_BATCH_BYTES`] only as one group larger than that alone.
+pub(crate) fn copy_bound(accs: &[Accumulator], ids: impl Iterator<Item = u32>) -> usize {
+    if !accs.iter().any(|a| matches!(a.kind, Kind::CountMin(_))) {
+        return 0;
+    }
+    ids.map(|g| {
+        accs.iter()
+            .map(|a| a.output_bound(g))
+            .fold(0, usize::saturating_add)
+    })
+    .fold(0, usize::saturating_add)
+}
+
 /// How many of `ids`, from the front, join a batch of partial states that already holds `used` bound bytes
 /// ([`Accumulator::state_bound`] summed over `accs`) and stays within `cap`; at least one when the batch is empty.
 /// Adds the bytes of those taken to `used`. Without an accumulator of large states every id is taken.
