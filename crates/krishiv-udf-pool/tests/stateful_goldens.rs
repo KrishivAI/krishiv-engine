@@ -9,7 +9,6 @@
 #![expect(
     clippy::print_stderr,
     clippy::expect_used,
-    clippy::panic,
     reason = "the skip note when no interpreter is configured; test helpers sit outside #[test] fns"
 )]
 
@@ -169,7 +168,8 @@ impl Replay {
     async fn frame(&self, query: &Value) -> Result<DataFrame, KrishivError> {
         let input = self.input(query).await?;
         let grouped = input.group_by([input.col("k")]);
-        let code = query["eval_type"].as_i64().expect("an eval type") as i32;
+        let code = query["eval_type"].as_i64().expect("an eval type");
+        let code = i32::try_from(code).expect("an eval type");
         let def = PythonUdfDef {
             name: "p".to_owned(),
             eval_type: PythonEvalType::from_code(code).expect("an eval type"),
@@ -223,7 +223,8 @@ impl Replay {
             Ok(frame) => frame,
             Err(e) => return failure(&e),
         };
-        let limit = query["batches"].as_u64().map(|n| n as usize);
+        let limit = query["batches"].as_u64();
+        let limit = limit.map(|n| usize::try_from(n).expect("a count of batches"));
         let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
         let told = Arc::clone(&calls);
         let ran: Result<(), KrishivError> = async {
@@ -283,7 +284,7 @@ fn failure(e: &KrishivError) -> Value {
 fn filled(observed: &Value, results: &[Value]) -> Value {
     match observed {
         Value::Object(map) => match map.get("$run").and_then(Value::as_u64) {
-            Some(at) => results[at as usize].clone(),
+            Some(at) => results[usize::try_from(at).expect("a place")].clone(),
             None => (map.iter())
                 .map(|(k, v)| (k.clone(), filled(v, results)))
                 .collect(),

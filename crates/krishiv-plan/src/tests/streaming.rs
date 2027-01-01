@@ -541,12 +541,13 @@ fn apply_in_pandas_with_state_follows_the_modes_and_the_aggregates() {
 fn an_event_time_timeout_reads_the_watermark_of_its_input() {
     use OutputMode::{Append, Update};
     let timed = || {
-        let PlanNode::StreamScan(mut scan) = rate().node else {
+        let mut input = rate();
+        let PlanNode::StreamScan(scan) = &mut input.node else {
             unreachable!("rate() is a stream scan")
         };
         scan.output[0].data_type = DataType::Timestamp;
         LogicalPlan::new(PlanNode::EventTimeWatermark {
-            input: Arc::new(LogicalPlan::new(PlanNode::StreamScan(scan))),
+            input: Arc::new(input),
             column: Arc::new(c("value")),
             delay_ms: 10_000,
         })

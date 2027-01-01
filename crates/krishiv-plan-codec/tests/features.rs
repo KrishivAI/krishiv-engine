@@ -4407,7 +4407,8 @@ fn a_stateful_python_node_needs_its_feature() {
 /// A stateful Python node without its API, with an unknown mode, or whose sides are not its inputs is corrupt.
 #[test]
 fn a_stateful_python_node_of_uneven_shape_is_corrupt() {
-    let edits: [(fn(&mut pb::PythonStatefulNode), &str); 4] = [
+    type Edit = fn(&mut pb::PythonStatefulNode);
+    let edits: [(Edit, &str); 4] = [
         (
             |p| p.initial_state = None,
             "a stateful Python node whose frame sides are not its inputs",

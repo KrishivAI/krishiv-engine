@@ -118,8 +118,8 @@ fn type_fits(stored: &DataType, new: &DataType) -> bool {
     match (stored, new) {
         (DataType::Struct(old), DataType::Struct(new)) => fields_fit(old, new),
         (DataType::List(old), DataType::List(new))
-        | (DataType::LargeList(old), DataType::LargeList(new)) => field_fits(old, new),
-        (DataType::Map(old, _), DataType::Map(new, _)) => field_fits(old, new),
+        | (DataType::LargeList(old), DataType::LargeList(new))
+        | (DataType::Map(old, _), DataType::Map(new, _)) => field_fits(old, new),
         (old, new) => old == new,
     }
 }

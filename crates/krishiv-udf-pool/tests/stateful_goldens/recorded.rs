@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringViewArray};
 use arrow_schema::SchemaRef;
@@ -74,8 +74,8 @@ impl StreamSourceFactory for Recorded {
         _options: &BTreeMap<String, OptionValue>,
         _deps: &StreamSourceDeps,
     ) -> Result<BuiltStreamSource> {
-        let files = self.0.0.lock().expect("the files");
-        let source = MemorySource::new(id, files.first().expect("an input file").schema());
+        let files = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let source = MemorySource::new(id, files[0].schema());
         for batch in files.iter() {
             source.add(batch.clone())?;
         }

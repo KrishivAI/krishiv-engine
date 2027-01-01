@@ -430,7 +430,7 @@ fn a_stateful_operator_keeps_its_hashes_when_only_the_users_code_changes() {
     let plan = stateful(&[0], kind.clone(), &[DataType::Long]);
     let one = of(&plan);
 
-    let mut code = plan.clone();
+    let mut code = plan;
     code.udf.udf.name = "g".to_owned();
     code.udf.udf.version = 2;
     assert_eq!(one, of(&code), "the code");

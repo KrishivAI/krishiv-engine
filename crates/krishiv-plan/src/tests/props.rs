@@ -473,7 +473,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 41 };
+        let kinds = if depth == 0 { 4 } else { 42 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -763,7 +763,7 @@ impl Gen<'_> {
                     },
                 },
             },
-            39 => PlanNode::StatefulMap(Box::new(self.stateful_map(d))),
+            41 => PlanNode::StatefulMap(Box::new(self.stateful_map(d))),
             _ => PlanNode::WithCte {
                 input: self.input(d),
                 ctes: self.many(1, 2, |g| Cte {

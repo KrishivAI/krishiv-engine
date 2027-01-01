@@ -214,7 +214,7 @@ impl Recarry {
         let data = RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &options)
             .map_err(|e| internal(format!("rows of a stateful Python stage: {e}")))?;
         let (_, weights) = rows.into_parts();
-        Ok(Batch::with_weights(data, weights)?)
+        Batch::with_weights(data, weights)
     }
 }
 
