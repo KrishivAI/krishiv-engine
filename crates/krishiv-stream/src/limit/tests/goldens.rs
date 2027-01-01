@@ -144,7 +144,7 @@ async fn replay(run: &Value, limit: u64, checkpoint_every: u64) {
             let passed = task.task().passed;
             task = Run::new(StreamLimitSpec {
                 schema: text_schema(),
-                restore,
+                restore: RestoreFrom::for_tests(&restore),
                 ..spec(&backend, limit)
             })
             .await;

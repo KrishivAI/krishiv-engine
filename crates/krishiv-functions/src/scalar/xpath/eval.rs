@@ -197,6 +197,7 @@ impl<'a> Eval<'a> {
                 Ok(Val::Num(-self.to_num(&v)))
             }
             Expr::Bin(op, a, b) => self.binary(*op, a, b, cx),
+            Expr::Group(a) => self.eval(a, cx),
             Expr::Union(a, b) => {
                 let (x, y) = (self.eval(a, cx)?, self.eval(b, cx)?);
                 match (x, y) {
@@ -581,9 +582,32 @@ impl<'a> Eval<'a> {
             Func::False => Val::Bool(false),
             Func::Count => Val::Num(self.nodes_arg(args, 0, cx)?.len() as f64),
             Func::Id => {
-                // The documents carry no ID attributes (no DTD types), so no node has an id.
-                self.eval(&args[0], cx)?;
-                Val::Nodes(Vec::new())
+                // IDs are the values of the attributes the document's DTD declares `ID`. A node-set argument
+                // names the IDs in each node's string-value, anything else those in its string.
+                let mut found = Vec::new();
+                let value = self.eval(&args[0], cx)?;
+                // One string at a time: together the string-values of nested nodes can be very large.
+                let mut look_up = |text: &str| -> Res<()> {
+                    for id in text
+                        .split([' ', '\t', '\r', '\n'])
+                        .filter(|id| !id.is_empty())
+                    {
+                        self.spend(1)?;
+                        found.extend(d.element_by_id(id));
+                    }
+                    Ok(())
+                };
+                match value {
+                    Val::Nodes(nodes) => {
+                        for n in nodes {
+                            look_up(&self.sv(n)?)?;
+                        }
+                    }
+                    v => look_up(&self.to_str(&v))?,
+                }
+                found.sort_unstable();
+                found.dedup();
+                Val::Nodes(found)
             }
             Func::LocalName | Func::NamespaceUri | Func::Name => {
                 let nodes = self.nodes_arg(args, 0, cx)?;

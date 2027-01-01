@@ -49,11 +49,12 @@ use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_fil
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationRestore, GenerationStart, OnCorruptCheckpoint,
-    SkippedManifest, VerifyDepth, VerifyOutcome,
+    SkippedManifest, TxnIdCount, VerifyDepth, VerifyOutcome, merge_txn_ids,
 };
 use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
 use crate::log_view::LogView;
 use crate::manifest::Manifest;
+use crate::marked::refused;
 use crate::record::record_path;
 use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 
@@ -92,6 +93,8 @@ pub struct StartConfig {
     pub plan_features: ReaderFeatures,
     /// The plan's sources, matched with the checkpoint's (design D9).
     pub sources: PlanSources,
+    /// The transactional ids this run uses itself, one entry per sink with progress marks.
+    pub txn_ids: Vec<TxnIdCount>,
     /// When the start began, in milliseconds since the Unix epoch.
     pub started_at_ms: i64,
     /// The writer token and what else the start claims of the checkpoint.
@@ -172,6 +175,8 @@ pub struct Started {
     pub sources: Vec<SourceEntry>,
     /// The checkpoint's sources the plan no longer has, for the start's log.
     pub removed_sources: Vec<SourceEntry>,
+    /// The transactional ids any generation up to this one has used, as its file records them.
+    pub txn_ids: Vec<TxnIdCount>,
     /// The epochs to run again and the first new one.
     pub replay: Replay,
     /// The records, cuts and markers the replay was planned on.
@@ -260,6 +265,8 @@ struct Look {
     header: EntryHeader,
     verify: VerifyDepth,
     full_due: bool,
+    /// The transactional ids any generation up to this one has used.
+    txn_ids: Vec<TxnIdCount>,
     failed_starts: FailedStarts,
     formats: FormatVersions,
 }
@@ -380,6 +387,7 @@ async fn attempt<C: StartChecks + Sync>(
             Some(Above::Other { .. }) => continue,
         }
         let record = GenerationStart {
+            txn_ids: look.txn_ids.clone(),
             started_at_ms: config.started_at_ms,
             on_corrupt_checkpoint: config.on_corrupt_checkpoint,
             destructive_hold_back: config.destructive_hold_back,
@@ -433,7 +441,12 @@ async fn look<C: StartChecks + Sync>(
     let header = EntryHeader::start(head, config.claim.token, generation);
     let header = config.claim.named(log, &mut view, header, slot).await?;
 
-    let full_due = match log.newest_generation().await? {
+    let previous = log.newest_generation().await?;
+    let txn_ids = merge_txn_ids(
+        &earlier_txn_ids(log, previous, !config.txn_ids.is_empty()).await?,
+        &config.txn_ids,
+    );
+    let full_due = match previous {
         None => false,
         Some(previous) => full_due_after(log.end(previous).await?.as_ref()),
     };
@@ -493,6 +506,7 @@ async fn look<C: StartChecks + Sync>(
         header,
         verify,
         full_due,
+        txn_ids,
         failed_starts,
         formats,
     })
@@ -570,6 +584,33 @@ async fn usable<C: StartChecks + Sync>(
             state: true,
         })),
     }
+}
+
+/// The counts the newest generation before this one recorded. When its file is damaged, a query
+/// that must fence is refused: an id left out could still commit. Another query only carries the
+/// counts on, from the newest file that reads.
+async fn earlier_txn_ids(
+    log: &CheckpointLog,
+    previous: Option<u32>,
+    fences: bool,
+) -> Result<Vec<TxnIdCount>, KrishivError> {
+    let Some(previous) = previous else {
+        return Ok(Vec::new());
+    };
+    for generation in (0..=previous).rev() {
+        match log.start(generation).await? {
+            Some(Ok(start)) => return Ok(start.txn_ids),
+            Some(Err(error)) if fences => {
+                return Err(refused(format!(
+                    "the file {} cannot be read ({error}), so the transactional ids earlier runs \
+                     used are unknown",
+                    GenerationStart::path(generation)
+                )));
+            }
+            Some(Err(_)) | None => {}
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Step 3a: the newest usable checkpoint of `view`, falling back under `previous`, and the
@@ -814,6 +855,7 @@ async fn restore_point<C: StartChecks + Sync>(
         background,
         sources: matched.sources,
         removed_sources: matched.removed,
+        txn_ids: look.txn_ids,
         replay: choice.replay,
         replay_files: choice.files,
         conf_record: choice.conf,
@@ -973,8 +1015,8 @@ fn check_snapshots(
     for snapshot in manifest.state.values().flatten() {
         let ns = &snapshot.namespace;
         let what = format!(
-            "snapshot `{}` of operator {:?}, key groups {}..{}, in `{file}`",
-            ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+            "the state snapshot of operator {:?}, key groups {}..{}, in `{file}`",
+            ns.operator, snapshot.groups.start, snapshot.groups.end
         );
         if !snapshot.checksum_ok() {
             damaged.get_or_insert(VerifyError::Damaged {
@@ -1036,8 +1078,8 @@ fn clone_depth<C: StartChecks>(checks: &C, manifest: &Manifest) -> (u16, String)
             deepest = (
                 d,
                 format!(
-                    "`{}` of operator {:?}, key groups {}..{}",
-                    ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+                    "operator {:?}, key groups {}..{}",
+                    ns.operator, snapshot.groups.start, snapshot.groups.end
                 ),
             );
         }

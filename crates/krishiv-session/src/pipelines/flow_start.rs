@@ -55,6 +55,12 @@ impl FlowStart {
         })
     }
 
+    /// What a lake table orders the flow's writer token under: the pipeline, so that a full refresh, which starts a new
+    /// query, still shuts out the query before it.
+    pub(crate) fn scope(&self) -> &str {
+        &self.pipeline
+    }
+
     /// The claim the flow's query starts with: the run's token, for the run's request.
     pub(crate) fn claim(&self) -> WriterClaim {
         WriterClaim {

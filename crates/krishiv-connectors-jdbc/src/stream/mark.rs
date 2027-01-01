@@ -85,6 +85,8 @@ pub struct Mark {
     pub writer: Option<String>,
     /// Its fencing token.
     pub token: Option<i64>,
+    /// Whether the transaction that reads the row wrote it, because the sink had none.
+    pub made: bool,
 }
 
 /// Whether the run that a mark names may be followed by the committing run.
@@ -106,6 +108,17 @@ pub enum OnLostMark {
     Commit,
 }
 
+/// What the staged rows of a group say about the mark that they were staged for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedFor {
+    /// The mark that the commit reads.
+    Here,
+    /// Another one, which alone says whether the rows are stored.
+    Elsewhere,
+    /// Nothing: an older format does not hold it.
+    Unsaid,
+}
+
 /// The group that a commit is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
@@ -117,6 +130,8 @@ pub struct Group {
     pub recovered: bool,
     /// Whether any recovered group holds rows.
     pub recovered_has_rows: bool,
+    /// Which mark its rows were staged for.
+    pub staged_for: StagedFor,
 }
 
 /// What a commit does after it has read the mark.
@@ -162,6 +177,9 @@ pub enum Refusal {
         /// The epoch the checkpoint says is committed.
         expected: i64,
     },
+    /// Nothing shows that the rows that wait were staged for this mark.
+    #[error("nothing in the mark table shows that the staged rows were meant for this table")]
+    Unproven,
 }
 
 /// Whether `ours` may write the row that holds `mark`: the rules of a claim, and the first ones
@@ -201,10 +219,18 @@ pub fn epoch_of(mark: &Mark, ours: &Owner) -> Option<i64> {
         .filter(|_| mark.query_id == ours.query_id && mark.target_oid == ours.target_oid)
 }
 
+/// Whether the sink had this row before, for this query and this table. A run makes the row before its
+/// first epoch, so without it the rows that wait were staged for another mark.
+#[must_use]
+pub fn known(mark: &Mark, ours: &Owner) -> bool {
+    !mark.made && mark.query_id == ours.query_id && mark.target_oid == ours.target_oid
+}
+
 /// What the commit of `group` does with the locked row `mark`.
 ///
 /// # Errors
-/// When [`admit`] refuses the row, or it is lost and `on_lost` is [`OnLostMark::Fail`].
+/// When [`admit`] refuses the row, it is lost and `on_lost` is [`OnLostMark::Fail`], or the rows may
+/// belong to another mark and `on_lost` does not settle that.
 pub fn decide(
     mark: &Mark,
     ours: &Owner,
@@ -218,6 +244,18 @@ pub fn decide(
         return Ok(Step::Done);
     }
     let apply = Step::Apply { above: stored };
+    match (group.staged_for, on_lost) {
+        // This mark cannot say that the rows are stored, whatever it holds below the group.
+        (StagedFor::Elsewhere, OnLostMark::Skip) => return Ok(Step::MarkOnly),
+        (StagedFor::Elsewhere, OnLostMark::Fail) => return Err(Refusal::Unproven),
+        // With an epoch known to be committed, the mark is a lost one below.
+        (StagedFor::Unsaid, OnLostMark::Fail | OnLostMark::Skip)
+            if group.committed_through.is_none() && !known(mark, ours) =>
+        {
+            return Err(Refusal::Unproven);
+        }
+        _ => {}
+    }
     let Some(expected) = group
         .committed_through
         .filter(|through| stored < Some(*through))

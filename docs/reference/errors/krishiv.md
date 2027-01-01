@@ -385,6 +385,14 @@ SQLSTATE `54000`.
 The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise "krishiv.flightSql.maxStatementBytes".
 ~~~
 
+## KRISHIV_FLUSS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details.
+~~~
+
 ## KRISHIV_GRANTS_STORE_FAILURE
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -777,7 +785,15 @@ SQLSTATE `22000`.
 SQLSTATE `08000`.
 
 ~~~text
-The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read the topic. Spark raises the Kafka client's Java exception here without an error class.
+The Kafka client could not <operation>: <reason>. Check the kafka.* options (kafka.bootstrap.servers first), that the brokers can be reached, and that the user may read (or, for a sink, write) the topic. Spark raises the Kafka client's Java exception here without an error class.
+~~~
+
+## KRISHIV_KAFKA_TRANSACTION_TIMEOUT
+
+SQLSTATE `08000`.
+
+~~~text
+The Kafka transaction of epoch <epoch> of sink task <task> was open for <elapsed>, longer than its timeout of <timeout>, and the broker refused it, most likely because it had ended the transaction at that timeout. No row of it is visible to a consumer that reads committed records. Set the sink option `kafka.transaction.timeout.ms` above the time between two checkpoints (the broker allows at most <maximum>, its `transaction.max.timeout.ms`), or run the query once with the sink option `krishiv.delivery` set to `at_least_once`.
 ~~~
 
 ## KRISHIV_KINESIS_CLIENT_ERROR
@@ -1572,6 +1588,38 @@ SQLSTATE `55000`. Only operators see its details: a server sends a client the me
 Another run of the query commits to the table <table> as the <sink>: the newest commit was written by <stored>, this run is <writer>. Nothing was committed. Stop one of the two runs; a restored copy that is to go on beside the original needs its own query id and table.
 ~~~
 
+## KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: it has the writer token <token>, and the table has already seen <maxToken>. A newer deployment of the query writes to the table. Stop this run.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.REPLACED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: a newer start of the query (generation <maxGeneration>) has written to the table, and this run is generation <generation>. Stop this run; the newer one continues.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table has the writer token <maxToken>, and this run has none. Set "krishiv.stream.writerToken" to <maxToken> or more only if this deployment is the newest one.
+~~~
+
+## KRISHIV_SINK_WRITER_FENCED.UNREADABLE
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The table <table> refused a commit of the <sink> (writer scope <scope>), and nothing was committed: the table's record of the newest writer, <stored>, is not one this version can read. Run the version that wrote it, or a newer one.
+~~~
+
 ## KRISHIV_SPILL_CAP_EXCEEDED
 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -1756,6 +1804,14 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
+~~~
+
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
 
 SQLSTATE `0A000`.
@@ -1930,6 +1986,14 @@ SQLSTATE `55000`.
 
 ~~~text
 Streaming source <sourceId> of query <queryId> cannot keep its schema in <location>: it holds the schema of source <ownerSourceId> of query <ownerQueryId>. Give each source its own "cloudFiles.schemaLocation"; a query with a new checkpoint needs a new one too.
+~~~
+
+## KRISHIV_STREAM_SINK_CHANGED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+The streaming query refused to start: checkpoint epoch <epoch> holds rows for <staged>, and whether they are committed there is not known. The query now writes to <now>, where they could be lost or stored twice. Start the query once with its old sink, which commits them, and change the sink after that; or use a new checkpoint location.
 ~~~
 
 ## KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE

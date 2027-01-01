@@ -17,10 +17,7 @@ fn sql_path(p: impl AsRef<std::path::Path>) -> String {
 }
 
 /// Cases whose Krishiv result differs from Spark's, with the reason; each must still differ.
-const KNOWN_GAPS: &[(&str, &str)] = &[(
-    "IOD-05-orc",
-    "the engine writes no ORC (KRISHIV_UNSUPPORTED_FEATURE, as df.write.orc); queue-sonnet.md item IOD-05",
-)];
+const KNOWN_GAPS: &[(&str, &str)] = &[];
 
 /// Cases not replayed by the loop: they need a setup, a configuration, or touch the working
 /// directory or an unknown scheme (whose Spark error has no class).

@@ -47,7 +47,7 @@ fn change(rows: &[(i64, i64, i64)]) -> Batch {
     .unwrap()
 }
 
-fn keyed(rows: &[(i64, i64, i64)]) -> MvDelta {
+pub(super) fn keyed(rows: &[(i64, i64, i64)]) -> MvDelta {
     MvDelta::new("cat.db.mv", Some(vec![0]), vec![change(rows)]).unwrap()
 }
 
@@ -90,7 +90,7 @@ impl Env {
     }
 
     /// The table's `(k, v)` rows, sorted.
-    fn kv(&self) -> Vec<(i64, i64)> {
+    pub(super) fn kv(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = live_rows(self, &self.open_latest())
             .iter()
             .flat_map(|b| {

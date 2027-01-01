@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A handle that reads its own writes (S8 design D4). A [`StateHandle`] reads committed epochs
+//! Reads that see the epoch's own writes (S8 design D4). A [`StateHandle`] reads committed epochs
 //! only, and an `EpochOnly` barrier commits nothing, so a wide-key operator that reads a key's rows
 //! after writing them in the same epoch must see its own puts, deletes and range deletes. The
-//! overlay keeps them until `commit_epoch` and merges them over the committed reads (the latest
+//! overlay keeps them until the handle committed them ([`Overlay::committed`]) and merges them over the committed reads (the latest
 //! commit, `EpochId(u64::MAX)`). Every write also goes to the handle at once.
+//! The handle belongs to the task and is passed to each call: every state name of an operator shares
+//! it, so one commit makes all their writes visible together.
 //!
 //! With an [`OverlaySpill`] a flush moves the held writes to sorted runs on local disk once there
 //! are enough of them (`runs`), so an epoch may write more than memory holds. Reads take
@@ -22,14 +24,13 @@ use super::ranges::RangeSet;
 use super::runs::{Entry, OverlaySpill, Runs};
 use crate::backend::{Result, StateHandle};
 use crate::key::KeyRef;
-use crate::snapshot::StateSnapshot;
 
 /// Reads at the latest committed epoch.
 const LATEST: EpochId = EpochId(u64::MAX);
 
-/// A [`StateHandle`] with the epoch's own writes readable.
+/// The epoch's own writes of one state, readable over its [`StateHandle`].
+#[derive(Default)]
 pub struct Overlay {
-    inner: Box<dyn StateHandle>,
     /// Puts (`Some`) and deletes (`None`) since the last commit, the newest per key, that no run
     /// has. Shared only with a spill in progress.
     points: Arc<BTreeMap<Bytes, Option<Bytes>>>,
@@ -56,24 +57,18 @@ impl std::fmt::Debug for Overlay {
 pub type Chunk = (Vec<(Bytes, Bytes)>, Option<Bytes>);
 
 impl Overlay {
-    /// An overlay over `inner`.
+    /// An empty overlay that keeps its writes in memory.
     #[must_use]
-    pub fn new(inner: Box<dyn StateHandle>) -> Self {
-        Self {
-            inner,
-            points: Arc::default(),
-            points_held: 0,
-            ranges: RangeSet::default(),
-            runs: None,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// An overlay over `inner` that spills as `spill` says, if there is one.
+    /// An empty overlay that spills as `spill` says, if there is one.
     #[must_use]
-    pub fn with_spill(inner: Box<dyn StateHandle>, spill: Option<OverlaySpill>) -> Self {
+    pub fn with_spill(spill: Option<OverlaySpill>) -> Self {
         Self {
             runs: spill.map(Runs::new),
-            ..Self::new(inner)
+            ..Self::default()
         }
     }
 
@@ -90,21 +85,15 @@ impl Overlay {
         self.runs.as_ref().map_or(0, Runs::len)
     }
 
-    /// Buffered bytes of the handle ([`StateHandle::buffered_bytes`]).
-    #[must_use]
-    pub fn buffered_bytes(&self) -> usize {
-        self.inner.buffered_bytes()
-    }
-
     /// A put: visible to this overlay's reads now, to the handle's at commit.
-    pub fn put(&mut self, key: Bytes, value: Bytes) {
-        self.inner.put(key.clone(), value.clone());
+    pub fn put(&mut self, handle: &mut dyn StateHandle, key: Bytes, value: Bytes) {
+        handle.put(key.clone(), value.clone());
         self.set_point(key, Some(value));
     }
 
     /// A delete.
-    pub fn delete(&mut self, key: Bytes) {
-        self.inner.delete(key.clone());
+    pub fn delete(&mut self, handle: &mut dyn StateHandle, key: Bytes) {
+        handle.delete(key.clone());
         self.set_point(key, None);
     }
 
@@ -118,11 +107,11 @@ impl Overlay {
     }
 
     /// Deletes every key in `[from, to)`: one range delete on the handle.
-    pub fn delete_range(&mut self, from: &[u8], to: &[u8]) {
+    pub fn delete_range(&mut self, handle: &mut dyn StateHandle, from: &[u8], to: &[u8]) {
         if from >= to {
             return;
         }
-        self.inner.delete_range(KeyRef(from), KeyRef(to));
+        handle.delete_range(KeyRef(from), KeyRef(to));
         let gone: Vec<Bytes> = self
             .points
             .range::<[u8], _>((Bound::Included(from), Bound::Excluded(to)))
@@ -152,8 +141,8 @@ impl Overlay {
     ///
     /// # Errors
     /// The handle's read error.
-    pub async fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        let mut v = self.multi_get(&[key]).await?;
+    pub async fn get(&self, handle: &dyn StateHandle, key: &[u8]) -> Result<Option<Bytes>> {
+        let mut v = self.multi_get(handle, &[key]).await?;
         Ok(v.pop().flatten())
     }
 
@@ -161,7 +150,11 @@ impl Overlay {
     ///
     /// # Errors
     /// The handle's read error.
-    pub async fn multi_get(&self, keys: &[&[u8]]) -> Result<Vec<Option<Bytes>>> {
+    pub async fn multi_get(
+        &self,
+        handle: &dyn StateHandle,
+        keys: &[&[u8]],
+    ) -> Result<Vec<Option<Bytes>>> {
         let mut out: Vec<Option<Option<Bytes>>> =
             keys.iter().map(|k| self.points.get(*k).cloned()).collect();
         if let Some(runs) = self.runs.as_ref().filter(|r| !r.is_empty()) {
@@ -190,7 +183,7 @@ impl Overlay {
             .map(|(k, _)| KeyRef(k))
             .collect();
         if !ask.is_empty() {
-            let mut got = self.inner.multi_get(&ask, LATEST).await?.into_iter();
+            let mut got = handle.multi_get(&ask, LATEST).await?.into_iter();
             for slot in &mut out {
                 if slot.is_none() {
                     *slot = Some(got.next().flatten());
@@ -206,7 +199,13 @@ impl Overlay {
     ///
     /// # Errors
     /// The handle's read error.
-    pub async fn scan(&self, from: &[u8], to: &[u8], budget: usize) -> Result<Chunk> {
+    pub async fn scan(
+        &self,
+        handle: &dyn StateHandle,
+        from: &[u8],
+        to: &[u8],
+        budget: usize,
+    ) -> Result<Chunk> {
         let mut out = Vec::new();
         if from >= to {
             return Ok((out, None));
@@ -219,7 +218,7 @@ impl Overlay {
         let mut spilled = Spilled::new(self.runs.as_ref(), from, to, budget);
         let mut next_spilled = spilled.next().await?;
         let start = self.skip_deleted(from).min(to);
-        let mut committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
+        let mut committed = handle.scan_range(KeyRef(start), KeyRef(to), LATEST);
         let mut next_committed = committed.next().await.transpose()?;
         loop {
             // The smallest key; on equal keys memory wins over the runs, they over committed state.
@@ -251,7 +250,7 @@ impl Overlay {
                 };
                 if let Some(end) = self.ranges.end_of(&k) {
                     let start = end.min(to);
-                    committed = self.inner.scan_range(KeyRef(start), KeyRef(to), LATEST);
+                    committed = handle.scan_range(KeyRef(start), KeyRef(to), LATEST);
                     next_committed = committed.next().await.transpose()?;
                     None
                 } else {
@@ -269,13 +268,12 @@ impl Overlay {
         }
     }
 
-    /// Flushes the handle ([`StateHandle::flush`]), and moves the held writes to a spill run when
-    /// the overlay spills and they reach its run size. Without a spill the overlay keeps them.
+    /// Moves the held writes to a spill run when the overlay spills and they reach its run size.
+    /// Without a spill the overlay keeps them. The handle has them already: its owner flushes it.
     ///
     /// # Errors
-    /// The spill's error (the writes stay in memory, and the call can be repeated), or the
-    /// handle's flush error.
-    pub async fn flush(&mut self) -> Result<()> {
+    /// The spill's error (the writes stay in memory, and the call can be repeated).
+    pub async fn spill(&mut self) -> Result<()> {
         if let Some(runs) = &mut self.runs
             && runs.wants(self.points_held)
         {
@@ -284,22 +282,18 @@ impl Overlay {
             self.points_held = 0;
             runs.compact().await?;
         }
-        self.inner.flush().await
+        Ok(())
     }
 
-    /// Commits the epoch; the overlay empties, since the handle now reads the writes itself.
-    ///
-    /// # Errors
-    /// The handle's commit error (the overlay keeps its entries).
-    pub async fn commit_epoch(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        let snapshot = self.inner.commit_epoch(epoch).await?;
+    /// Empties the overlay: the handle committed the epoch, so it now reads the writes itself.
+    /// Call it only after [`StateHandle::commit_epoch`] succeeded.
+    pub fn committed(&mut self) {
         self.points = Arc::default();
         self.points_held = 0;
         self.ranges.clear();
         if let Some(runs) = &mut self.runs {
             runs.clear();
         }
-        Ok(snapshot)
     }
 }
 

@@ -4,12 +4,32 @@ description: "The streaming sink that upserts into a PostgreSQL table, each comm
 
 # PostgreSQL streaming sink
 
-**Source: no. Sink: not selectable yet. Streaming.** The sink is in the source tree (crate `krishiv-connectors-jdbc`, feature `postgres`), and no
-session, Python wheel, binary or Docker image can start it yet: `writeStream.format("postgresql")` has nothing behind it.
-This page describes what the sink does, so that a table and its rights can be prepared. For batch writes see [JDBC](jdbc.md).
+**Source: no. Sink: yes. Streaming.** It needs a build with the features `jdbc` and `streaming`. The published Python wheels, binaries and Docker
+images do not have `jdbc` yet: there, `writeStream.format("postgresql")` is refused with a message that names the feature.
+For batch writes see [JDBC](jdbc.md).
 
 The sink writes the rows of a streaming query to an existing PostgreSQL table, either inserting every row or, with a key, updating the row that has
 the same key. Spark has no such sink. `writeStream.format("jdbc")` fails, as in Spark.
+
+## Example
+
+```python
+query = (
+    events.select("id", "status", "changed_at")
+    .writeStream.format("postgresql")
+    .option("url", "jdbc:postgresql://db.example.com:5432/app")
+    .option("user", "writer")
+    .option("password", password)
+    .option("dbtable", "public.orders")
+    .option("upsertKey", "id")
+    .option("allowUnprovenKey", "true")  # this query does not prove that `id` is unique
+    .option("checkpointLocation", "s3://bucket/checkpoints/orders")
+    .start()
+)
+```
+
+The Rust `DataFrame::write_stream` takes the same format and options. `checkpointLocation` is required: a restart with the same folder goes on
+where the query stopped.
 
 ## How a commit works
 
@@ -22,7 +42,8 @@ So each commit is in the table exactly once, and readers see all of it or none. 
 
 - The sink needs no prepared transactions and keeps no state in the database session.
 - A large first commit is one long transaction. It holds its row locks, and holds back vacuum, until it ends.
-- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT` and commits nothing more.
+- The mark row also keeps two runs of one query apart: the older run fails with `KRISHIV_SINK_WRITER_CONFLICT`, or with
+  `CONCURRENT_STREAM_LOG_UPDATE` when it meets the newer run in the checkpoint first, and commits nothing more.
 
 ## Options
 
@@ -37,7 +58,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 | `allowUnprovenKey` | `false` | Write even if the query does not prove its rows unique by `upsertKey`. |
 | `deleteColumn` | none | A boolean column of the query. A row where it is true deletes the row with its key. The column itself is not written. Needs `upsertKey`. |
 | `markTable` | `krishiv_sink_marks` in the target's schema | The mark table. |
-| `onLostCommitMark` | `fail` | What to do when the mark row is gone or older than the checkpoint: `fail`, `skip` (leave the commit out) or `commit` (apply it again; needs `upsertKey`). |
+| `onLostCommitMark` | `fail` | What to do when the mark row is gone or older than the checkpoint, or when a restart finds another server, table or mark table (also one dropped and created again under its name): `fail`, `skip` (leave the commit out, also when its rows may be new) or `commit` (apply it again; needs `upsertKey`). |
 | `delivery` | `exactly_once` | The only value that starts. `idempotent` and `at_least_once` are reserved names and are refused. |
 | `batchsize` | `1000` | The most rows in one statement. |
 | `maxRetries` | `5` | How often a commit is tried again after a failure that can pass. |
@@ -56,7 +77,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 
 `upsertKey` needs all of these, checked before the first row:
 
-- **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count. The columns must be
+- **A unique index on exactly these columns** in the target. A partial, deferrable, invalid or expression index does not count.
   Without such an index the start fails with
   `KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE` and the statement that creates one. A deferrable constraint on the same columns is refused even beside a usable index.
 - **A key that holds no NULL, or an index that compares NULLs.** The columns must be `NOT NULL`, or the index `NULLS NOT DISTINCT` (PostgreSQL 15 and later).
@@ -64,6 +85,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 - **A query that is unique by the key**, such as an aggregation grouped by it. In `update` mode the key must be exactly
   such a set, for example all the grouping columns and no others: with a wider key, a changed row would be a new row of the target and the old one would stay. Otherwise: `KRISHIV_STREAM_SINK_KEY_UNPROVEN`. With
   `allowUnprovenKey` the query starts, and when two tasks write the same key in one commit, **which of the two rows stays is not defined**.
+  Streaming queries cannot aggregate yet, and no other query proves a key, so for now every `upsertKey` needs `allowUnprovenKey`.
 
 A column type that could turn two keys into one is refused for a key, for example a `numeric` with a smaller scale than the query's column.
 A `string` key on a `uuid`, `char(n)` or `varchar(n)` column is accepted, although the server takes some different texts for one value there
@@ -97,6 +119,10 @@ default that the query does not write, and a column that the server computes.
 
 ## Rights and the mark table
 
+On a server with an access policy, the caller needs `MODIFY` and `CREATE` on the path `postgresql://host:port/database`. They are asked for before
+the database is dialled, and again while the query runs. On the checkpoint folder the caller needs `SELECT`, `MODIFY` and `CREATE`: rows that are not
+yet committed lie there, and a restart writes them into the table it names. The address must also be allowed by the egress policy.
+
 The user needs `INSERT` on the target; with `upsertKey` also `SELECT` on every written column and `UPDATE` on those outside the key, and with `deleteColumn` also `DELETE`.
 On the mark table the user needs `SELECT`, `INSERT` and `UPDATE`. It must be an ordinary, logged table with only the sink's columns. The sink creates the mark table at its
 first start if it may. If it may not, it fails with `KRISHIV_STREAM_SINK_MARK_TABLE`, and the error holds the `CREATE TABLE` and `GRANT` statements for the
@@ -116,6 +142,9 @@ table's owner to run. One mark table serves any number of queries.
 |---|---|
 | Connection lost, server restarting, too many connections, deadlock, serialization failure, lock timeout | The commit is tried again, up to `maxRetries` times. |
 | No answer to `COMMIT` | The mark row is read, and the commit is applied only if it is not there. |
+| A restart with another `url` server, port or database, another target table, another `markTable` (or one that was dropped and created again) or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
+| The mark table is dropped and created again while the query runs | The query fails at its next commit and writes nothing. |
+| A restart after an upgrade, where the checkpoint holds rows that an older Krishiv staged, and the mark table has no row of this query | The older format does not say which table the rows are for, so the query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it with the sink it had, or with `onLostCommitMark=commit`, which needs `upsertKey`. |
 | Constraint, data, permission, syntax or sign-in error | The query fails. The error names the table and the server's error code, never the values of a row. |
 
 The sink waits at most 90 seconds for a lock, and asks the server to end its transaction after 60 seconds without a statement. It closes its connection

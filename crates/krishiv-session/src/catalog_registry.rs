@@ -58,6 +58,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+#[cfg(feature = "streaming")]
+pub use crate::stream_target::{StreamSink, StreamTarget, StreamWrite};
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
 /// `option.actAsUser` (which gets the principal's key and name, never a user token), the catalog,
@@ -205,6 +207,9 @@ pub struct ScopedStores {
     config: Arc<Config>,
     sched: Arc<krishiv_io::IoScheduler>,
     cwd: String,
+    /// Whether these stores may open `hdfs://` (see [`Self::with_local_hdfs`]).
+    #[cfg(feature = "hdfs")]
+    local_hdfs: bool,
 }
 
 impl fmt::Debug for ScopedStores {
@@ -226,7 +231,18 @@ impl ScopedStores {
             config,
             sched,
             cwd: cwd.into(),
+            #[cfg(feature = "hdfs")]
+            local_hdfs: false,
         }
+    }
+
+    /// Lets these stores open `hdfs://`: only for an embedded runtime, as
+    /// `krishiv_store::StoreRegistry::with_local_hdfs` says (ADR 0080).
+    #[cfg(feature = "hdfs")]
+    #[must_use]
+    pub fn with_local_hdfs(mut self) -> Self {
+        self.local_hdfs = true;
+        self
     }
 
     /// A path locator whose stores under each scope of `sources` sign with that scope's source, registered under
@@ -258,10 +274,15 @@ impl ScopedStores {
         cache_scope: krishiv_io::CacheScope,
         configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
     ) -> Arc<dyn PathLocator> {
-        let registry = configure(
-            krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-                .with_cache_scope(cache_scope),
-        );
+        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
+            .with_cache_scope(cache_scope);
+        #[cfg(feature = "hdfs")]
+        let registry = if self.local_hdfs {
+            registry.with_local_hdfs()
+        } else {
+            registry
+        };
+        let registry = configure(registry);
         Arc::new(krishiv_exec::files::ObjectPaths::new(
             krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
             self.cwd.clone(),
@@ -324,6 +345,20 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// The table as the target of a streaming query, opened for writing as
+    /// [`open_for_write`](Self::open_for_write) does; `None` for a table no streaming query can write.
+    ///
+    /// # Errors
+    /// As [`open_for_write`](Self::open_for_write).
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        let _ = inputs;
+        Box::pin(async { Ok(None) })
     }
 }
 

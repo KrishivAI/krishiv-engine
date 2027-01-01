@@ -468,6 +468,7 @@ pub async fn commit_delta<S: MvSink + ?Sized>(
             return Ok(done);
         }
         if delta.is_empty() {
+            sink.admit_fence(commit, table_id).await?;
             return Ok(SinkCommit::SkippedEmpty);
         }
         let check = sink.check(checked.clone(), commit.mark(), table_id).await?;

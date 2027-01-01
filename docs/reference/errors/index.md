@@ -971,6 +971,7 @@ Krishiv raises.
 | [`KAFKA_DATA_LOSS.START_OFFSET_RESET`](k.md#kafka_data_lossstart_offset_reset) | `22000` |
 | [`KAFKA_DATA_SOURCE_NOT_ENABLED`](k.md#kafka_data_source_not_enabled) | `42K02` |
 | [`KAFKA_MALFORMED_RECORD_TIMESTAMP`](k.md#kafka_malformed_record_timestamp) | `22008` |
+| [`KAFKA_NULL_TOPIC_IN_DATA`](k.md#kafka_null_topic_in_data) | - |
 | [`KLL_INVALID_INPUT_SKETCH_BUFFER`](k.md#kll_invalid_input_sketch_buffer) | `22000` |
 | [`KLL_SKETCH_INVALID_QUANTILE_RANGE`](k.md#kll_sketch_invalid_quantile_range) | `22003` |
 | [`KLL_SKETCH_K_MUST_BE_CONSTANT`](k.md#kll_sketch_k_must_be_constant) | `42K0E` |
@@ -1856,6 +1857,7 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED`](krishiv.md#krishiv_flight_sql_schema_changed) | `55000` |
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`](krishiv.md#krishiv_flight_sql_schema_tables_limit) | `54000` |
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
+| [`KRISHIV_FLUSS_CLIENT_ERROR`](krishiv.md#krishiv_fluss_client_error) | `08000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_alter_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_alter_commit_state_unknown) | `40003` |
@@ -1905,6 +1907,7 @@ Krishiv raises.
 | [`KRISHIV_JVM_FUNCTION_UNSUPPORTED`](krishiv.md#krishiv_jvm_function_unsupported) | `0A000` |
 | [`KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`](krishiv.md#krishiv_kafka_available_now_offsets_lost) | `22000` |
 | [`KRISHIV_KAFKA_CLIENT_ERROR`](krishiv.md#krishiv_kafka_client_error) | `08000` |
+| [`KRISHIV_KAFKA_TRANSACTION_TIMEOUT`](krishiv.md#krishiv_kafka_transaction_timeout) | `08000` |
 | [`KRISHIV_KINESIS_CLIENT_ERROR`](krishiv.md#krishiv_kinesis_client_error) | `08000` |
 | [`KRISHIV_LISTENER_IO_ERROR`](krishiv.md#krishiv_listener_io_error) | `58030` |
 | [`KRISHIV_LOOKUP_FAILED`](krishiv.md#krishiv_lookup_failed) | `58030` |
@@ -2004,6 +2007,10 @@ Krishiv raises.
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
 | [`KRISHIV_SINK_WRITER_CONFLICT`](krishiv.md#krishiv_sink_writer_conflict) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_sink_writer_fencedlower_token) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_sink_writer_fencedreplaced) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_sink_writer_fencedtoken_required) | `55000` |
+| [`KRISHIV_SINK_WRITER_FENCED.UNREADABLE`](krishiv.md#krishiv_sink_writer_fencedunreadable) | `55000` |
 | [`KRISHIV_SPILL_CAP_EXCEEDED`](krishiv.md#krishiv_spill_cap_exceeded) | `53100` |
 | [`KRISHIV_SPILL_FILE_CORRUPT`](krishiv.md#krishiv_spill_file_corrupt) | `XX001` |
 | [`KRISHIV_SPILL_IO_ERROR`](krishiv.md#krishiv_spill_io_error) | `58030` |
@@ -2027,6 +2034,7 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
 | [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
+| [`KRISHIV_STATE_SLOTS_EXHAUSTED`](krishiv.md#krishiv_state_slots_exhausted) | `54000` |
 | [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |
 | [`KRISHIV_STATE_TTL_CLOCK_CHANGED`](krishiv.md#krishiv_state_ttl_clock_changed) | `22023` |
 | [`KRISHIV_STATE_TTL_COMPLETE_MODE`](krishiv.md#krishiv_state_ttl_complete_mode) | `0A000` |
@@ -2049,6 +2057,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_QUERY_NAME_ACTIVE`](krishiv.md#krishiv_stream_query_name_active) | `42710` |
 | [`KRISHIV_STREAM_REAL_TIME_BATCH_DURATION`](krishiv.md#krishiv_stream_real_time_batch_duration) | `22023` |
 | [`KRISHIV_STREAM_SCHEMA_LOCATION_IN_USE`](krishiv.md#krishiv_stream_schema_location_in_use) | `55000` |
+| [`KRISHIV_STREAM_SINK_CHANGED`](krishiv.md#krishiv_stream_sink_changed) | `55000` |
 | [`KRISHIV_STREAM_SINK_KEY_NOT_UNIQUE`](krishiv.md#krishiv_stream_sink_key_not_unique) | `55000` |
 | [`KRISHIV_STREAM_SINK_KEY_UNPROVEN`](krishiv.md#krishiv_stream_sink_key_unproven) | `55000` |
 | [`KRISHIV_STREAM_SINK_MARK_TABLE`](krishiv.md#krishiv_stream_sink_mark_table) | `55000` |

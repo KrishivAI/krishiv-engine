@@ -18,7 +18,7 @@ use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGe
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::hint_path;
-use crate::coordinator::cut::{NoDataRule, OperatorNoData};
+use crate::coordinator::cut::{Assignment, NoDataRule, OperatorNoData};
 use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
@@ -30,7 +30,7 @@ use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
 use crate::log_entry::{EntryBody, EntryHeader, decode_entry, entry_path};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::{decode_marker, marker_path};
 use crate::record::{RecordHeader, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -144,10 +144,9 @@ impl CheckpointWriter for FakeWriter {
         _ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
             engine_version: acks_note(acks.len()),
-            ..sample()
+            ..sample_at(epoch)
         })
     }
 
@@ -675,6 +674,7 @@ fn config(writer: WriterId) -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
         destructive_hold_back: false,
         released: crate::ReleasedThrough::default(),
     }
@@ -1701,6 +1701,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         static_versions: BTreeMap::new(),
         checkpoint: true,
         conf: BTreeMap::new(),
+        replay: None,
     };
     let past = new_loop(&io, &store).resume(Resume {
         records: vec![ahead.clone()],
@@ -1851,6 +1852,7 @@ mod driven;
 mod facts;
 mod fall_back;
 mod groups;
+mod owners;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

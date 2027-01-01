@@ -1889,6 +1889,8 @@ use resolve_column::{resolve_column, unsupported_column_name};
 pub(crate) mod provider;
 pub(crate) use provider::short_provider;
 mod assign;
+#[cfg(feature = "streaming")]
+pub(crate) use assign::names_match;
 use assign::{Source, assign, can_store, overflow_in_table_insert};
 
 mod files;
@@ -1962,6 +1964,7 @@ pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;
 mod pipeline;

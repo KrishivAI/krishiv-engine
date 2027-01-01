@@ -231,6 +231,14 @@ impl MvTable for Script {
 }
 
 impl MvSink for Script {
+    fn admit_fence<'a>(
+        &'a self,
+        _commit: &'a MvCommit,
+        _table_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        async { Ok(()) }.boxed()
+    }
+
     fn append<'a>(
         &'a self,
         _commit: &'a MvCommit,

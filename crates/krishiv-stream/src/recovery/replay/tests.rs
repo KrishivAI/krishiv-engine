@@ -40,6 +40,7 @@ fn files(restored: Option<u64>, epochs: &[(u64, Option<u64>, bool)]) -> ReplayFi
                 checkpoint: true,
                 conf: BTreeMap::new(),
                 profile: ProfileKind::Continuous,
+                replay: None,
             },
         };
         let _new = files.records.insert(epoch, Ok(stored));

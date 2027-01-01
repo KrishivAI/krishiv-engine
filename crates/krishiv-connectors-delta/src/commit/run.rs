@@ -22,7 +22,8 @@ use krishiv_common::error::{
 
 use super::actions;
 use super::committer::{KrishivCommitter, Marked};
-use super::conflict::{Checker, CurrentTxn, PartitionColumn};
+use super::conflict::{Checker, CurrentTxn, PartitionColumn, concurrent_transaction};
+use super::fence::FenceTxn;
 use super::own::{
     End, OnConflict, OwnPut, Path, Puts, Sent, Stamp, TableLog, build, commit_bytes, kernel_refuses,
 };
@@ -146,7 +147,12 @@ pub(crate) async fn commit_known(
     // them, and keeps its own class.
     if matches!(
         error.error_class(),
-        ErrorClass::KrishivDeltaCommitStateUnknown | ErrorClass::KrishivSinkWriterConflict
+        ErrorClass::KrishivDeltaCommitStateUnknown
+            | ErrorClass::KrishivSinkWriterConflict
+            | ErrorClass::KrishivSinkWriterFencedLowerToken
+            | ErrorClass::KrishivSinkWriterFencedReplaced
+            | ErrorClass::KrishivSinkWriterFencedTokenRequired
+            | ErrorClass::KrishivSinkWriterFencedUnreadable
     ) {
         return Err(CommitFailure {
             error,
@@ -383,7 +389,11 @@ fn check_winners(
     // Before the epoch: another run's commit of this group is no deduplicated write.
     let refused = p
         .sink_writer()
-        .and_then(|writer| writer.check_winners(&winners, &p.staged.table).err());
+        .and_then(|writer| writer.check_winners(&winners, &p.staged.table).err())
+        .or_else(|| {
+            p.sink_fence()
+                .and_then(|fence| fence.check_winners(&winners, &p.staged.table).err())
+        });
     if refused.is_none()
         && let Some(w) = winners.iter().find(|w| p.keyed_by(w))
     {
@@ -400,6 +410,15 @@ fn check_winners(
     // After the gap: a refusal would hide that this write's commit may be in the log.
     if let Some(error) = refused {
         return Err(error);
+    }
+    // The files a restore takes away and puts back are the difference to the head it read.
+    if p.staged.actions.restore.is_some()
+        && let Some(w) = winners.first()
+    {
+        return Ok(Round::Conflict(
+            concurrent_transaction(w),
+            next.saturating_sub(1),
+        ));
     }
     if !skip_checks {
         for w in &winners {
@@ -445,10 +464,14 @@ async fn keyed_version(
     }
     let (s, table) = (Arc::clone(snapshot), p.staged.table.clone());
     let writer = p.sink_writer().cloned();
+    let fence = p.sink_fence().cloned();
     let found = engine
         .delta_blocking(move |e| -> Result<Option<u64>, KrishivError> {
             if let Some(writer) = &writer {
                 writer.check_snapshot(e, &s, &table)?;
+            }
+            if let Some(fence) = &fence {
+                fence.check_snapshot(e, &s, &table)?;
             }
             for (app, min) in &keys {
                 let v = s
@@ -472,7 +495,10 @@ impl Prepared {
         if let Some(key) = &self.staged.idempotency_key {
             keys.push((super::idempotency_app_id(key), 1));
         }
-        if let Some(sink) = &self.staged.sink {
+        // A restore's mark is lower than the table's, which would answer for it.
+        if let Some(sink) = &self.staged.sink
+            && self.staged.actions.restore.is_none()
+        {
             keys.push((sink.app_id.clone(), sink.version));
         }
         keys
@@ -480,6 +506,10 @@ impl Prepared {
 
     fn sink_writer(&self) -> Option<&WriterTxn> {
         self.staged.sink.as_ref()?.writer.as_ref()
+    }
+
+    fn sink_fence(&self) -> Option<&FenceTxn> {
+        self.staged.sink.as_ref()?.fence.as_ref()
     }
 
     /// Whether winner `w` already committed this statement's key or sink group.
@@ -559,11 +589,13 @@ fn commit_path(
     check_write(&staged.table, &protocol)?;
     let refuses = kernel_refuses(&protocol.read, protocol.min_writer_version);
     if staged.actions.schema_ops.is_empty() {
-        Ok(if refuses || own_commit {
-            Path::Own
-        } else {
-            Path::Kernel
-        })
+        Ok(
+            if refuses || own_commit || staged.actions.restore.is_some() {
+                Path::Own
+            } else {
+                Path::Kernel
+            },
+        )
     } else if refuses {
         Err(table_operation(&staged.table, "adding or changing columns"))
     } else {
@@ -764,6 +796,9 @@ pub(super) fn transaction(
         if let Some(writer) = &sink.writer {
             txn = txn.with_transaction_id(writer.app_id(), writer.stamp());
         }
+        for (app, version) in sink.fence.iter().flat_map(FenceTxn::txns) {
+            txn = txn.with_transaction_id(app.clone(), *version);
+        }
     }
     for add in &p.staged.adds {
         txn.add_files(Box::new(KrishivEngineData::new(add.clone())));
@@ -939,7 +974,12 @@ fn retries_exceeded(
     let adds: usize = p.staged.adds.iter().map(RecordBatch::num_rows).sum();
     // The adds, the removes (a replaced deletion vector's file among them), the add of each
     // file with a new vector and the commitInfo.
-    let actions = adds + removes + p.staged.dv_descriptors.len() + 1;
+    let again = |r: &super::actions::Restore| {
+        let selected = |b: &super::StagedRemoves| b.selection.iter().filter(|s| **s).count();
+        r.adds.iter().map(selected).sum()
+    };
+    let again: usize = (p.staged.actions.restore.as_ref()).map_or(0, again);
+    let actions = adds + again + removes + p.staged.dv_descriptors.len() + 1;
     DeltaMaxCommitRetriesExceeded {
         num_attempts: attempts.to_string(),
         start_version: start_version.to_string(),
@@ -1102,7 +1142,7 @@ pub(crate) fn replace_lost(
             return Ok(Some(conflict));
         }
     }
-    Ok(Some(super::conflict::concurrent_transaction(first)))
+    Ok(Some(concurrent_transaction(first)))
 }
 
 /// The schema of the commitInfo row of a create: `isolationLevel`, the write id's tag and,

@@ -374,6 +374,7 @@ async fn a_new_run_fences_the_old_one_off() {
     let writers = BTreeSet::from([WriterId([1; 16])]);
     let cleanup = StagedCleanup {
         generation: 1,
+        writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],

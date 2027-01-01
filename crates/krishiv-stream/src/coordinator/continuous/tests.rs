@@ -27,7 +27,7 @@ use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutOutco
 use crate::coordinator::watermark::WatermarkTracker;
 use crate::log_entry::{EntryHeader, LOG_DIR, decode_entry, entry_path, entry_slot};
 use crate::manifest::Manifest;
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 use crate::marker::marker_path;
 use crate::record::{EpochCut, RecordHeader, cut_path, decode_record, record_path};
 use crate::source::{ReadLimit, ReadUnit};
@@ -215,9 +215,8 @@ impl CheckpointWriter for FakeWriter {
             manifests.push((epoch.0, tasks));
         }
         Ok(Manifest {
-            epoch,
             generation: acks.first().map_or(GEN, |a| a.generation),
-            ..sample()
+            ..sample_at(epoch)
         })
     }
 
@@ -556,6 +555,7 @@ fn config() -> LoopConfig {
         close_timeout: Duration::from_secs(10),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
         destructive_hold_back: false,
         released: crate::ReleasedThrough::default(),
     }
