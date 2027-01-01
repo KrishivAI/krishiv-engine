@@ -84,6 +84,7 @@ pub(crate) fn analyze(
                 &registered,
                 &artifacts,
                 &call,
+                None,
                 |worker| worker.analyze(registered.id, &input, MAX_ANALYZE_RESULT),
             )
             .and_then(|answer| analysis(&answer));

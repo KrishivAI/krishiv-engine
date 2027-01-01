@@ -30,11 +30,14 @@ pub struct Finding {
     pub evidence: Vec<(String, u64)>,
     /// What to do about it.
     pub fix: String,
-    /// Driver time tied to the finding, summed over drivers: what the operator spent spilling, waiting for
+    /// Driver time tied to the finding, summed over drivers: what the operator spent freeing memory, waiting for
     /// memory or on its slowest driver beyond the others, or a join's whole work for a finding about its
-    /// inputs. An upper bound on what the fix can save there, not a prediction; zero when the profile does
-    /// not hold the time (spill time before minor 9).
+    /// inputs. Zero when the profile does not hold the time (spill time before minor 9).
     pub time: Duration,
+    /// Whether [`time`](Self::time) is the most the fix can save there (not a prediction). Not for a spill:
+    /// its time is what the operator spent freeing memory when asked ([`TimeSplit::spill`]), which bounds
+    /// the cost of the spill in neither direction.
+    pub time_is_upper_bound: bool,
 }
 
 /// Where an operator's driver time went.
@@ -62,8 +65,16 @@ pub struct TimeSplit {
     pub waiting: Duration,
     /// Waiting for memory.
     pub memory: Duration,
-    /// Writing spilled data.
+    /// Freeing memory when asked for it. Most of it is writing to spill files, but a request can also be
+    /// met without writing, by dropping what is optional. So this bounds the time of writing spilled data
+    /// in neither direction; see [`spill_incomplete`](Self::spill_incomplete) for what it leaves out.
     pub spill: Duration,
+    /// Whether the profile may hold only a part of the time of spilling: data was written to spill files,
+    /// or memory was freed and no time recorded. The work of an operator that wrote without being asked,
+    /// as a sort does when its input ends, is in one of the other parts, and so is all of it in a profile
+    /// from before minor 9. The time of a separate task, which writes finished output, is in no part and
+    /// not in [`total`](Self::total).
+    pub spill_incomplete: bool,
 }
 
 impl TimeSplit {
@@ -73,6 +84,11 @@ impl TimeSplit {
             waiting: m.blocked_on_io,
             memory: m.blocked_on_memory,
             spill: m.spill_time,
+            // Not `spills`: a request that was served may have freed nothing. The oldest profiles have no
+            // counters of written files, only the freed bytes.
+            spill_incomplete: m.spill_files > 0
+                || m.spill_write_bytes > 0
+                || (m.spilled_bytes > 0 && m.spill_time.is_zero()),
         }
     }
 
@@ -82,6 +98,7 @@ impl TimeSplit {
             waiting: self.waiting.saturating_add(o.waiting),
             memory: self.memory.saturating_add(o.memory),
             spill: self.spill.saturating_add(o.spill),
+            spill_incomplete: self.spill_incomplete || o.spill_incomplete,
         }
     }
 
@@ -99,11 +116,16 @@ impl fmt::Display for TimeSplit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "compute {}, waiting for I/O or other drivers {}, waiting for memory {}, spilling {}",
+            "compute {}, waiting for I/O or other drivers {}, waiting for memory {}, freeing memory {}{}",
             ms(self.compute),
             ms(self.waiting),
             ms(self.memory),
-            ms(self.spill)
+            ms(self.spill),
+            if self.spill_incomplete {
+                " recorded"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -186,6 +208,7 @@ fn finding(h: &Hint, metrics: &QueryMetrics) -> Finding {
         evidence,
         fix,
         time: time_of(h, metrics),
+        time_is_upper_bound: h.code != HintCode::Spill,
     }
 }
 
@@ -242,7 +265,12 @@ impl fmt::Display for Diagnosis {
                 writeln!(f, "   Evidence: {}", evidence.join(", "))?;
             }
             if !x.time.is_zero() {
-                writeln!(f, "   Driver time involved: at most {}", ms(x.time))?;
+                let what = if x.time_is_upper_bound {
+                    "involved: at most"
+                } else {
+                    "spent freeing memory when asked:"
+                };
+                writeln!(f, "   Driver time {what} {}", ms(x.time))?;
             }
             writeln!(f, "   Fix: {}", x.fix)?;
         }

@@ -21,6 +21,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
+- `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`, `WriteBranchRequest`: what a query pins of a table and asks a catalog for
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
@@ -34,7 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/char_varchar.rs` `CHAR(n)` / `VARCHAR(n)`
 - `src/analyzer/prefix.rs` the prefix cache: a plan that is the last analysed root plus steps above it starts Resolve from the kept `Rel`
 - `src/analyzer/lineage.rs` column lineage of an analyzed plan
-- `src/analyzer/views.rs` the view side table: `ViewExpansion`, `locate_views`
+- `src/analyzer/views.rs` the view side table: `ViewExpansion`, `locate_views`, `reads_through`
 - `src/analyzer/suggest.rs` the edit-distance ranking of `UNRESOLVED_COLUMN` proposals
 - `src/analyzer/access.rs` `authorize`, `table_ident` / `namespace_parts`
 - `AnalysisContext::definer_texts`: the inlined queries of `SQL SECURITY DEFINER` views authorized for their owner, trusted by node identity only (`analyzer/view_ctes.rs`, `view_ctes.rs`, `src/tests/definer_sources.rs`)
@@ -44,10 +45,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/table_change_json.rs` the JSON form of `TableChange`s for a connector's internal `ALTER TABLE` procedure
 - `src/analyzer/catalog_write.rs` `CatalogWrite`, `TableInfo`, `NamespaceInfo`, `CreateMode`
 - `src/analyzer/catalog_views.rs` `CatalogViews`, the metric views a catalog keeps
+- `src/analyzer/view_catalog.rs` `ViewCatalog`, `ViewDraft`, `StoredView`, `ViewText`: the views a catalog stores itself
 - `src/analyzer/contract.rs` the tests every catalog shares
 - `src/analyzer/input_file.rs` `input_file_name()` / `input_file_block_start()` / `input_file_block_length()`
 - `src/analyzer/metric_view.rs` `PlanNode::MetricViewRead` and Spark's `ResolveMetricView` as `Resolver::aggregate_node`
 - `src/analyzer/time_travel.rs` a read's `TimeTravel` at analysis
+- `src/analyzer/ops.rs` the operators of Resolve; `read_qualifier`, what qualifies a table read's columns
+- `src/analyzer/selected.rs` the tables Bind loaded, by name and selector
 - `src/ivm.rs`, `src/ivm/reason.rs` the refresh-level `RefreshReason`, `RefreshReasons`, `OperatorAnnotation`, `Retention`
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
@@ -83,7 +87,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
   (`Cx::stars`, `StarUse`): in `ORDER BY`, `GROUP BY` keys, `JOIN ... ON`, `HAVING` and `QUALIFY` a star, a call's
   too but `count(*)` (`star::is_count_star`), names the operator (`Sort`, `Aggregate`, `Join`, `UnresolvedHaving`,
   `UnresolvedQualify`) at the star. Goldens: `krishiv-sql/tests/star_in_operators.rs`.
-- Analyzer: Bind (async) loads each table once, pins one version per table and calls `AccessPolicy` per
+- Analyzer: Bind (async) loads each table once per selector, pins one version per table and resolved selector
+  (`PinKey`, ADR 0037 §4) and calls `AccessPolicy` per
   securable before Resolve sees metadata; every denial or policy error fails closed. Resolve is sync and reads
   only `AnalysisContext` (its config is `ResolutionConf`); resolved plans are deterministic and a fixed point.
   Memo keys are addresses: keep every keyed `Arc` alive for the memo's lifetime. Walks over expressions use a

@@ -24,6 +24,7 @@ use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
 use describe_json::describe_json;
 
+mod catalog_views;
 mod describe_json;
 mod show_json;
 
@@ -310,6 +311,16 @@ impl Session {
         self.frame_with_order(columns, booleans, rows, true).await
     }
 
+    /// [`Self::ordered_frame`] that keeps the written order of the rows of a frame with a `key`
+    /// column too: Spark lists a catalog view's properties unsorted.
+    pub(crate) async fn listed_frame(
+        &self,
+        columns: &[CommandColumn],
+        rows: Vec<Vec<Cell>>,
+    ) -> Result<DataFrame, KrishivError> {
+        self.numbered_frame(columns, &[], rows, true).await
+    }
+
     /// [`Self::ordered_frame`], with the rows sorted into their written order
     /// only when `sorted`. Spark's `SHOW COLUMNS` plan is not a sort, so its
     /// golden results compare as a set; a sort node would compare them in order.
@@ -319,6 +330,19 @@ impl Session {
         booleans: &[&str],
         rows: Vec<Vec<Cell>>,
         sorted: bool,
+    ) -> Result<DataFrame, KrishivError> {
+        // Rows with a `key` column come out sorted by it; the others keep
+        // their order through the hidden column.
+        let written = sorted && !columns.iter().any(|c| c.name == "key");
+        self.numbered_frame(columns, booleans, rows, written).await
+    }
+
+    async fn numbered_frame(
+        &self,
+        columns: &[CommandColumn],
+        booleans: &[&str],
+        rows: Vec<Vec<Cell>>,
+        written: bool,
     ) -> Result<DataFrame, KrishivError> {
         let mut all = vec![CommandColumn::new("__krishiv_row_order")];
         all.extend_from_slice(columns);
@@ -331,12 +355,10 @@ impl Session {
             })
             .collect();
         let df = self.string_frame(&all, keyed).await?;
-        // Rows with a `key` column come out sorted by it; the others keep
-        // their order through the hidden column.
-        let df = if columns.iter().any(|c| c.name == "key") || !sorted {
-            df
-        } else {
+        let df = if written {
             df.order_by([col("__krishiv_row_order")])
+        } else {
+            df
         };
         let df = df.select(columns.iter().map(|c| {
             if booleans.contains(&c.name) {
@@ -446,6 +468,9 @@ impl Session {
     ) -> Result<DataFrame, KrishivError> {
         if let Some(kind) = show_json::json_form(&show.kind) {
             return self.show_as_json(show, kind, original).await;
+        }
+        if let Some(done) = self.declared_view_show(&show.kind).await? {
+            return Ok(done);
         }
         let store = &self.state.catalog.store;
         match &show.kind {
@@ -1249,8 +1274,22 @@ impl Session {
                         )
                         .await;
                 }
+                let partitioned = partition.is_some();
+                if let Some(done) = self
+                    .declared_view_describe(
+                        table,
+                        mode.as_ref(),
+                        partitioned,
+                        column,
+                        *as_json,
+                        &env,
+                    )
+                    .await?
+                {
+                    return Ok(done);
+                }
                 let name = self.table_or_session_view(table, &env)?;
-                let privilege = if mode.is_some() || partition.is_some() {
+                let privilege = if mode.is_some() || partitioned {
                     Privilege::Select
                 } else {
                     Privilege::Browse
@@ -1912,58 +1951,4 @@ fn create_statement(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tree_string_prints_nested_types_as_print_schema() {
-        use krishiv_types::{ArrayType, MapType, StructField, StructType};
-        let array = DataType::Array(Arc::new(ArrayType::new(DataType::Integer, true)));
-        let inner = DataType::Struct(StructType::new([StructField::new(
-            "x",
-            DataType::Long,
-            false,
-        )]));
-        let map = DataType::Map(Arc::new(MapType::new(DataType::String, inner, true)));
-        let tree = tree_string(&[
-            ("a", &array, false),
-            ("m", &map, true),
-            ("s", &DataType::String, true),
-        ]);
-        assert_eq!(
-            tree,
-            "root\n \
-             |-- a: array (nullable = false)\n \
-             |    |-- element: integer (containsNull = true)\n \
-             |-- m: map (nullable = true)\n \
-             |    |-- key: string\n \
-             |    |-- value: struct (valueContainsNull = true)\n \
-             |    |    |-- x: long (nullable = false)\n \
-             |-- s: string (nullable = true)\n"
-        );
-        assert_eq!(
-            simple_string(&[
-                ("Table".to_owned(), "t".to_owned()),
-                ("Bare".to_owned(), String::new())
-            ]),
-            "Table: t\nBare"
-        );
-    }
-
-    #[test]
-    fn patterns_follow_spark() {
-        assert!(matches("show_t*", "SHOW_T1"));
-        assert!(matches("a|b*", "bcd"));
-        assert!(!matches("a|b*", "cd"));
-        assert!(matches("*", ""));
-    }
-
-    #[test]
-    fn creation_times_print_like_spark() {
-        assert_eq!(created_time(0), "Thu Jan 01 00:00:00 UTC 1970");
-        assert_eq!(
-            created_time(1_793_330_012_000),
-            "Fri Oct 30 03:13:32 UTC 2026"
-        );
-    }
-}
+mod tests;

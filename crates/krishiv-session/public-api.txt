@@ -201,6 +201,7 @@ impl core::marker::Copy for krishiv_session::auth::CredentialKind
 impl core::marker::StructuralPartialEq for krishiv_session::auth::CredentialKind
 #[non_exhaustive] pub enum krishiv_session::auth::Denial
 pub krishiv_session::auth::Denial::ActorMismatch
+pub krishiv_session::auth::Denial::AppSession
 pub krishiv_session::auth::Denial::AssertionOff
 pub krishiv_session::auth::Denial::AssertionUnavailable
 pub krishiv_session::auth::Denial::BadAssertion
@@ -297,6 +298,7 @@ pub fn krishiv_session::auth::PrincipalFrom::fmt(&self, &mut core::fmt::Formatte
 impl core::marker::Copy for krishiv_session::auth::PrincipalFrom
 impl core::marker::StructuralPartialEq for krishiv_session::auth::PrincipalFrom
 #[non_exhaustive] pub enum krishiv_session::auth::PrincipalPrivilege
+pub krishiv_session::auth::PrincipalPrivilege::CheckStatement
 pub krishiv_session::auth::PrincipalPrivilege::Impersonate
 impl krishiv_session::auth::PrincipalPrivilege
 pub fn krishiv_session::auth::PrincipalPrivilege::as_str(self) -> &'static str
@@ -381,6 +383,24 @@ impl core::hash::Hash for krishiv_session::auth::Role
 pub fn krishiv_session::auth::Role::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for krishiv_session::auth::Role
 impl core::marker::StructuralPartialEq for krishiv_session::auth::Role
+#[non_exhaustive] pub enum krishiv_session::auth::ScopeCheck
+pub krishiv_session::auth::ScopeCheck::Enforce
+pub krishiv_session::auth::ScopeCheck::Log
+pub krishiv_session::auth::ScopeCheck::Off
+impl krishiv_session::auth::ScopeCheck
+pub fn krishiv_session::auth::ScopeCheck::as_str(self) -> &'static str
+pub fn krishiv_session::auth::ScopeCheck::parse(&str) -> core::option::Option<Self>
+impl core::clone::Clone for krishiv_session::auth::ScopeCheck
+pub fn krishiv_session::auth::ScopeCheck::clone(&self) -> krishiv_session::auth::ScopeCheck
+impl core::cmp::Eq for krishiv_session::auth::ScopeCheck
+impl core::cmp::PartialEq for krishiv_session::auth::ScopeCheck
+pub fn krishiv_session::auth::ScopeCheck::eq(&self, &krishiv_session::auth::ScopeCheck) -> bool
+impl core::default::Default for krishiv_session::auth::ScopeCheck
+pub fn krishiv_session::auth::ScopeCheck::default() -> krishiv_session::auth::ScopeCheck
+impl core::fmt::Debug for krishiv_session::auth::ScopeCheck
+pub fn krishiv_session::auth::ScopeCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::auth::ScopeCheck
+impl core::marker::StructuralPartialEq for krishiv_session::auth::ScopeCheck
 #[non_exhaustive] pub enum krishiv_session::auth::SecretRef
 pub krishiv_session::auth::SecretRef::Env(alloc::string::String)
 pub krishiv_session::auth::SecretRef::File(std::path::PathBuf)
@@ -420,11 +440,13 @@ pub fn krishiv_session::auth::Surface::hash<__H: core::hash::Hasher>(&self, &mut
 impl core::marker::Copy for krishiv_session::auth::Surface
 impl core::marker::StructuralPartialEq for krishiv_session::auth::Surface
 #[non_exhaustive] pub struct krishiv_session::auth::ActAs
+pub krishiv_session::auth::ActAs::acting_app: core::option::Option<alloc::string::String>
 pub krishiv_session::auth::ActAs::groups: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::auth::ActAs::tenant: core::option::Option<alloc::string::String>
 pub krishiv_session::auth::ActAs::user: alloc::string::String
 impl krishiv_session::auth::ActAs
 pub fn krishiv_session::auth::ActAs::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::auth::ActAs::with_acting_app(self, core::option::Option<alloc::string::String>) -> Self
 pub fn krishiv_session::auth::ActAs::with_groups(self, alloc::vec::Vec<alloc::string::String>) -> Self
 pub fn krishiv_session::auth::ActAs::with_tenant(self, impl core::convert::Into<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::auth::ActAs
@@ -681,6 +703,7 @@ pub krishiv_session::auth::OidcConfig::max_lifetime: core::time::Duration
 pub krishiv_session::auth::OidcConfig::principal_claim: alloc::string::String
 pub krishiv_session::auth::OidcConfig::role_claim: alloc::string::String
 pub krishiv_session::auth::OidcConfig::roles: krishiv_session::auth::RoleLists
+pub krishiv_session::auth::OidcConfig::scope_check: krishiv_session::auth::ScopeCheck
 impl krishiv_session::auth::OidcConfig
 pub fn krishiv_session::auth::OidcConfig::compute_audience(&self) -> core::option::Option<&str>
 pub fn krishiv_session::auth::OidcConfig::discovery_uri(&self) -> core::option::Option<alloc::string::String>
@@ -804,6 +827,7 @@ pub fn krishiv_session::auth::ServerAuth::impersonation_counts(&self) -> krishiv
 pub fn krishiv_session::auth::ServerAuth::is_enabled(&self) -> bool
 pub fn krishiv_session::auth::ServerAuth::jwks_ready(&self) -> core::option::Option<core::result::Result<(), alloc::string::String>>
 pub fn krishiv_session::auth::ServerAuth::lift(&self, &[krishiv_session::auth::Revoke<'_>]) -> core::result::Result<usize, krishiv_session::auth::RevokeError>
+pub fn krishiv_session::auth::ServerAuth::may_check_statement(&self, &krishiv_session::auth::Authenticated) -> core::result::Result<(), krishiv_session::auth::Denial>
 pub fn krishiv_session::auth::ServerAuth::metrics(&self) -> krishiv_exec::metrics::registry::MetricsSnapshot
 pub fn krishiv_session::auth::ServerAuth::new(&krishiv_session::auth::AuthConfig) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 pub fn krishiv_session::auth::ServerAuth::refuse_impersonation(&self, &krishiv_session::auth::Authenticated, krishiv_session::auth::Surface, core::net::socket_addr::SocketAddr, krishiv_session::auth::Denial) -> krishiv_common::error::KrishivError
@@ -1030,11 +1054,15 @@ pub mod krishiv_session::catalog_registry
 #[non_exhaustive] pub struct krishiv_session::catalog_registry::CatalogCaller
 pub krishiv_session::catalog_registry::CatalogCaller::credential: core::option::Option<krishiv_session::auth::InboundCredential>
 pub krishiv_session::catalog_registry::CatalogCaller::identity: krishiv_session::catalog_registry::IdentityKey
+pub krishiv_session::catalog_registry::CatalogCaller::metadata_only: bool
 pub krishiv_session::catalog_registry::CatalogCaller::method: core::option::Option<krishiv_session::auth::Method>
+pub krishiv_session::catalog_registry::CatalogCaller::profile: krishiv_functions::signature::SparkProfile
 impl krishiv_session::catalog_registry::CatalogCaller
 pub fn krishiv_session::catalog_registry::CatalogCaller::authenticated_with(&self) -> &'static str
 pub fn krishiv_session::catalog_registry::CatalogCaller::new(krishiv_session::catalog_registry::IdentityKey, core::option::Option<krishiv_session::auth::Method>, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 pub fn krishiv_session::catalog_registry::CatalogCaller::server(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::catalog_registry::CatalogCaller::with_metadata_only(self, bool) -> Self
+pub fn krishiv_session::catalog_registry::CatalogCaller::with_profile(self, krishiv_functions::signature::SparkProfile) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::CatalogCaller
 pub fn krishiv_session::catalog_registry::CatalogCaller::clone(&self) -> krishiv_session::catalog_registry::CatalogCaller
 impl core::fmt::Debug for krishiv_session::catalog_registry::CatalogCaller
@@ -1135,56 +1163,89 @@ impl core::fmt::Debug for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
+pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::writes_views(&self) -> bool
 impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerSqlViews for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::alter_view_properties<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &'a [alloc::string::String], core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::create_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::drop_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::list_views<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::view_catalog::StoredView>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::rename_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::replace_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 impl krishiv_session::catalog_registry::CallerViews for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog_views::LoadedMetricView>, krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CallerCatalog: core::fmt::Debug + core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::CallerCatalog::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::CallerCatalog::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
+pub fn krishiv_session::catalog_registry::CallerCatalog::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::CallerCatalog::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::CallerCatalog::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::CallerCatalog::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerCatalog::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerCatalog::writes_views(&self) -> bool
 impl krishiv_session::catalog_registry::CallerCatalog for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_soft_delete(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSoftDelete>
+pub fn krishiv_session::catalog_registry::ServerIdentity::as_sql_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerSqlViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_views(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerViews>
 pub fn krishiv_session::catalog_registry::ServerIdentity::as_write(&self) -> core::option::Option<&dyn krishiv_session::catalog_registry::CallerWrite>
+pub fn krishiv_session::catalog_registry::ServerIdentity::base_table(&self, &krishiv_plan::analyzer::catalog::TableIdent) -> core::option::Option<krishiv_plan::analyzer::catalog::TableIdent>
 pub fn krishiv_session::catalog_registry::ServerIdentity::epoch(&self) -> u64
 pub fn krishiv_session::catalog_registry::ServerIdentity::invalidate(&self, &krishiv_session::catalog_registry::CatalogCaller, &krishiv_plan::analyzer::catalog::TableIdent)
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_namespaces<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>>>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_tables<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_declared_with<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_session::catalog_registry::LoadedDeclared>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::load_procedure<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_session::catalog_registry::ScanInputs, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::sync::Arc<dyn krishiv_plan::procedure::Procedure>>, krishiv_common::error::KrishivError>>
-pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, core::option::Option<krishiv_plan::plan::source::TableVersion>, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_table<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::plan::pin::TableRead, krishiv_plan::analyzer::catalog::NameForm) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::catalog::TableMeta>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::refresh<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::writes_views(&self) -> bool
 pub trait krishiv_session::catalog_registry::CallerSoftDelete: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerSoftDelete::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerSoftDelete::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 impl krishiv_session::catalog_registry::CallerSoftDelete for krishiv_session::catalog_registry::ServerIdentity
 pub fn krishiv_session::catalog_registry::ServerIdentity::list_dropped<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<alloc::vec::Vec<krishiv_plan::analyzer::catalog_soft_delete::DroppedObject>, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::ServerIdentity::undrop<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, krishiv_plan::analyzer::catalog_soft_delete::DroppedKind, &'a [alloc::string::String], core::option::Option<&'a str>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+pub trait krishiv_session::catalog_registry::CallerSqlViews: core::marker::Send + core::marker::Sync
+pub fn krishiv_session::catalog_registry::CallerSqlViews::alter_view_properties<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &'a [alloc::string::String], core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::create_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::drop_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::list_views<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::load_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::view_catalog::StoredView>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::rename_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::CallerSqlViews::replace_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+impl krishiv_session::catalog_registry::CallerSqlViews for krishiv_session::catalog_registry::ServerIdentity
+pub fn krishiv_session::catalog_registry::ServerIdentity::alter_view_properties<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &'a [alloc::string::String], core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::create_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::drop_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::list_views<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a [alloc::string::String]) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<alloc::vec::Vec<alloc::string::String>>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::load_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, krishiv_plan::analyzer::catalog::NameForm, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<core::option::Option<krishiv_plan::analyzer::view_catalog::StoredView>, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::rename_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::catalog::TableIdent) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
+pub fn krishiv_session::catalog_registry::ServerIdentity::replace_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a krishiv_plan::analyzer::view_catalog::ViewDraft, core::option::Option<krishiv_session::catalog_registry::ScanInputs>) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<(), krishiv_common::error::KrishivError>>
 pub trait krishiv_session::catalog_registry::CallerViews: core::marker::Send + core::marker::Sync
 pub fn krishiv_session::catalog_registry::CallerViews::create_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog_views::CreateMetricViewRequest) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<krishiv_plan::analyzer::catalog_views::CreateMetricViewOutcome, krishiv_common::error::KrishivError>>
 pub fn krishiv_session::catalog_registry::CallerViews::drop_metric_view<'a>(&'a self, &'a krishiv_session::catalog_registry::CatalogCaller, &'a krishiv_plan::analyzer::catalog::TableIdent, &'a str) -> krishiv_plan::analyzer::catalog::BoxFuture<'a, core::result::Result<bool, krishiv_common::error::KrishivError>>
@@ -1405,6 +1466,7 @@ impl core::fmt::Debug for krishiv_session::events::QueryEvent
 pub fn krishiv_session::events::QueryEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::QueryEvent
 #[non_exhaustive] pub struct krishiv_session::events::QueryRef
+pub krishiv_session::events::QueryRef::acting_app: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::QueryRef::attempt: core::option::Option<u32>
 pub krishiv_session::events::QueryRef::client_span_id: core::option::Option<alloc::string::String>
@@ -1465,6 +1527,7 @@ impl core::fmt::Debug for krishiv_session::events::SecurableRef
 pub fn krishiv_session::events::SecurableRef::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::events::SecurableRef
 #[non_exhaustive] pub struct krishiv_session::events::UsageRecord
+pub krishiv_session::events::UsageRecord::acting_app: core::option::Option<alloc::string::String>
 pub krishiv_session::events::UsageRecord::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::events::UsageRecord::bytes_by_location: alloc::vec::Vec<krishiv_io::io::location::LocationBytes>
 pub krishiv_session::events::UsageRecord::bytes_scanned: core::option::Option<i64>
@@ -3278,6 +3341,130 @@ pub fn krishiv_session::resource_groups::ResourceGroups::admit<'a>(&'a self, &'a
 pub fn krishiv_session::resource_groups::ResourceGroups::queued_group(&self, &krishiv_session::QueryRequest) -> core::option::Option<alloc::string::String>
 pub fn krishiv_session::resource_groups::ResourceGroups::uses_estimate(&self) -> bool
 pub fn krishiv_session::resource_groups::tag_matches(&str, &str, &str) -> bool
+pub mod krishiv_session::session_grant
+pub enum krishiv_session::session_grant::Ask
+pub krishiv_session::session_grant::Ask::Probe
+pub krishiv_session::session_grant::Ask::Renew
+impl core::clone::Clone for krishiv_session::session_grant::Ask
+pub fn krishiv_session::session_grant::Ask::clone(&self) -> krishiv_session::session_grant::Ask
+impl core::cmp::Eq for krishiv_session::session_grant::Ask
+impl core::cmp::PartialEq for krishiv_session::session_grant::Ask
+pub fn krishiv_session::session_grant::Ask::eq(&self, &krishiv_session::session_grant::Ask) -> bool
+impl core::fmt::Debug for krishiv_session::session_grant::Ask
+pub fn krishiv_session::session_grant::Ask::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::session_grant::Ask
+impl core::marker::StructuralPartialEq for krishiv_session::session_grant::Ask
+pub enum krishiv_session::session_grant::EndReason
+pub krishiv_session::session_grant::EndReason::NotAllowed
+pub krishiv_session::session_grant::EndReason::Unchecked
+pub krishiv_session::session_grant::EndReason::Unknown
+impl krishiv_session::session_grant::EndReason
+pub fn krishiv_session::session_grant::EndReason::as_str(self) -> &'static str
+impl core::clone::Clone for krishiv_session::session_grant::EndReason
+pub fn krishiv_session::session_grant::EndReason::clone(&self) -> krishiv_session::session_grant::EndReason
+impl core::cmp::Eq for krishiv_session::session_grant::EndReason
+impl core::cmp::PartialEq for krishiv_session::session_grant::EndReason
+pub fn krishiv_session::session_grant::EndReason::eq(&self, &krishiv_session::session_grant::EndReason) -> bool
+impl core::fmt::Debug for krishiv_session::session_grant::EndReason
+pub fn krishiv_session::session_grant::EndReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::session_grant::EndReason
+impl core::marker::StructuralPartialEq for krishiv_session::session_grant::EndReason
+pub enum krishiv_session::session_grant::GrantDenial
+pub krishiv_session::session_grant::GrantDenial::NotAllowed
+pub krishiv_session::session_grant::GrantDenial::Unknown
+impl core::clone::Clone for krishiv_session::session_grant::GrantDenial
+pub fn krishiv_session::session_grant::GrantDenial::clone(&self) -> krishiv_session::session_grant::GrantDenial
+impl core::cmp::Eq for krishiv_session::session_grant::GrantDenial
+impl core::cmp::PartialEq for krishiv_session::session_grant::GrantDenial
+pub fn krishiv_session::session_grant::GrantDenial::eq(&self, &krishiv_session::session_grant::GrantDenial) -> bool
+impl core::fmt::Debug for krishiv_session::session_grant::GrantDenial
+pub fn krishiv_session::session_grant::GrantDenial::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::session_grant::GrantDenial
+impl core::marker::StructuralPartialEq for krishiv_session::session_grant::GrantDenial
+pub enum krishiv_session::session_grant::GrantError
+pub krishiv_session::session_grant::GrantError::Away
+pub krishiv_session::session_grant::GrantError::Denied(krishiv_session::session_grant::GrantDenial)
+impl core::clone::Clone for krishiv_session::session_grant::GrantError
+pub fn krishiv_session::session_grant::GrantError::clone(&self) -> krishiv_session::session_grant::GrantError
+impl core::cmp::Eq for krishiv_session::session_grant::GrantError
+impl core::cmp::PartialEq for krishiv_session::session_grant::GrantError
+pub fn krishiv_session::session_grant::GrantError::eq(&self, &krishiv_session::session_grant::GrantError) -> bool
+impl core::fmt::Debug for krishiv_session::session_grant::GrantError
+pub fn krishiv_session::session_grant::GrantError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::session_grant::GrantError
+impl core::marker::StructuralPartialEq for krishiv_session::session_grant::GrantError
+pub enum krishiv_session::session_grant::HeldGrant
+pub krishiv_session::session_grant::HeldGrant::Live(alloc::sync::Arc<krishiv_session::session_grant::SessionGrant>)
+pub krishiv_session::session_grant::HeldGrant::Never
+pub krishiv_session::session_grant::HeldGrant::NotNow
+impl core::clone::Clone for krishiv_session::session_grant::HeldGrant
+pub fn krishiv_session::session_grant::HeldGrant::clone(&self) -> krishiv_session::session_grant::HeldGrant
+impl core::fmt::Debug for krishiv_session::session_grant::HeldGrant
+pub fn krishiv_session::session_grant::HeldGrant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum krishiv_session::session_grant::Next
+pub krishiv_session::session_grant::Next::End(krishiv_session::session_grant::EndReason)
+pub krishiv_session::session_grant::Next::ForgetGrant
+pub krishiv_session::session_grant::Next::GoOn
+impl core::clone::Clone for krishiv_session::session_grant::Next
+pub fn krishiv_session::session_grant::Next::clone(&self) -> krishiv_session::session_grant::Next
+impl core::cmp::Eq for krishiv_session::session_grant::Next
+impl core::cmp::PartialEq for krishiv_session::session_grant::Next
+pub fn krishiv_session::session_grant::Next::eq(&self, &krishiv_session::session_grant::Next) -> bool
+impl core::fmt::Debug for krishiv_session::session_grant::Next
+pub fn krishiv_session::session_grant::Next::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for krishiv_session::session_grant::Next
+impl core::marker::StructuralPartialEq for krishiv_session::session_grant::Next
+pub struct krishiv_session::session_grant::GrantGuard
+impl krishiv_session::session_grant::GrantGuard
+pub fn krishiv_session::session_grant::GrantGuard::new(core::option::Option<alloc::sync::Arc<krishiv_session::session_grant::SessionGrant>>) -> Self
+pub fn krishiv_session::session_grant::GrantGuard::slot(&self) -> alloc::sync::Arc<krishiv_session::session_grant::GrantSlot>
+impl core::fmt::Debug for krishiv_session::session_grant::GrantGuard
+pub fn krishiv_session::session_grant::GrantGuard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for krishiv_session::session_grant::GrantGuard
+pub fn krishiv_session::session_grant::GrantGuard::drop(&mut self)
+pub struct krishiv_session::session_grant::GrantRef<'a>
+pub krishiv_session::session_grant::GrantRef::grant: &'a krishiv_session::session_grant::SessionGrant
+pub krishiv_session::session_grant::GrantRef::principal: &'a krishiv_common::principal::Principal
+pub krishiv_session::session_grant::GrantRef::session: &'a str
+impl<'a> core::clone::Clone for krishiv_session::session_grant::GrantRef<'a>
+pub fn krishiv_session::session_grant::GrantRef<'a>::clone(&self) -> krishiv_session::session_grant::GrantRef<'a>
+impl<'a> core::fmt::Debug for krishiv_session::session_grant::GrantRef<'a>
+pub fn krishiv_session::session_grant::GrantRef<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for krishiv_session::session_grant::GrantRef<'a>
+pub struct krishiv_session::session_grant::GrantSchedule
+impl krishiv_session::session_grant::GrantSchedule
+pub fn krishiv_session::session_grant::GrantSchedule::answered(&mut self, core::result::Result<bool, krishiv_session::session_grant::GrantError>, std::time::Instant, f64) -> krishiv_session::session_grant::Next
+pub fn krishiv_session::session_grant::GrantSchedule::ask(&self) -> krishiv_session::session_grant::Ask
+pub fn krishiv_session::session_grant::GrantSchedule::ask_now(&mut self, std::time::Instant)
+pub fn krishiv_session::session_grant::GrantSchedule::new(bool, bool, std::time::Instant, f64) -> Self
+pub fn krishiv_session::session_grant::GrantSchedule::next(&self) -> std::time::Instant
+impl core::fmt::Debug for krishiv_session::session_grant::GrantSchedule
+pub fn krishiv_session::session_grant::GrantSchedule::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::session_grant::GrantSlot
+impl krishiv_session::session_grant::GrantSlot
+pub fn krishiv_session::session_grant::GrantSlot::current(&self) -> core::option::Option<alloc::sync::Arc<krishiv_session::session_grant::SessionGrant>>
+pub fn krishiv_session::session_grant::GrantSlot::forget(&self)
+pub fn krishiv_session::session_grant::GrantSlot::has_ended(&self) -> bool
+pub fn krishiv_session::session_grant::GrantSlot::refuse(&self)
+pub fn krishiv_session::session_grant::GrantSlot::store(&self, alloc::sync::Arc<krishiv_session::session_grant::SessionGrant>) -> bool
+pub async fn krishiv_session::session_grant::GrantSlot::wait_ended(&self)
+impl core::default::Default for krishiv_session::session_grant::GrantSlot
+pub fn krishiv_session::session_grant::GrantSlot::default() -> krishiv_session::session_grant::GrantSlot
+impl core::fmt::Debug for krishiv_session::session_grant::GrantSlot
+pub fn krishiv_session::session_grant::GrantSlot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct krishiv_session::session_grant::SessionGrant
+impl krishiv_session::session_grant::SessionGrant
+pub fn krishiv_session::session_grant::SessionGrant::expose_secret(&self) -> &str
+pub fn krishiv_session::session_grant::SessionGrant::is_live(&self, std::time::Instant) -> bool
+pub fn krishiv_session::session_grant::SessionGrant::new(krishiv_common::secret::SecretString, u64, std::time::Instant) -> core::option::Option<Self>
+impl core::fmt::Debug for krishiv_session::session_grant::SessionGrant
+pub fn krishiv_session::session_grant::SessionGrant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub const krishiv_session::session_grant::MAX_GRANT_ID: usize
+pub const krishiv_session::session_grant::MAX_GRANT_LIFETIME: core::time::Duration
+pub const krishiv_session::session_grant::MIN_GRANT_ID: usize
+pub trait krishiv_session::session_grant::GrantKeeper: core::marker::Send + core::marker::Sync + core::fmt::Debug
+pub fn krishiv_session::session_grant::GrantKeeper::close<'a>(&'a self, &'a str, core::option::Option<&'a krishiv_session::session_grant::SessionGrant>) -> futures_core::future::BoxFuture<'a, core::result::Result<(), krishiv_session::session_grant::GrantError>>
+pub fn krishiv_session::session_grant::GrantKeeper::renew<'a>(&'a self, krishiv_session::session_grant::GrantRef<'a>) -> futures_core::future::BoxFuture<'a, core::result::Result<krishiv_session::session_grant::SessionGrant, krishiv_session::session_grant::GrantError>>
 pub mod krishiv_session::spark_catalog
 pub struct krishiv_session::spark_catalog::Catalog<'a>
 impl krishiv_session::spark_catalog::Catalog<'_>
@@ -3985,6 +4172,7 @@ impl core::fmt::Debug for krishiv_session::DataFrameWriterV2
 pub fn krishiv_session::DataFrameWriterV2::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::EngineRuntime
 impl krishiv_session::EngineRuntime
+pub fn krishiv_session::EngineRuntime::add_gauge(&self, &str, impl core::ops::function::Fn() -> core::option::Option<u64> + core::marker::Send + core::marker::Sync + 'static) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::EngineRuntime::begin_work(&self) -> krishiv_session::WorkGuard
 pub fn krishiv_session::EngineRuntime::builder() -> krishiv_session::EngineRuntimeBuilder
 pub fn krishiv_session::EngineRuntime::cancel(&self, &krishiv_session::QueryId, krishiv_session::CancelReason) -> bool
@@ -3998,6 +4186,7 @@ pub fn krishiv_session::EngineRuntime::event_queue_depth(&self) -> usize
 pub fn krishiv_session::EngineRuntime::events(&self) -> &alloc::sync::Arc<krishiv_session::events::EventBus>
 pub fn krishiv_session::EngineRuntime::executor(&self) -> &alloc::sync::Arc<dyn krishiv_exec::executor::Executor>
 pub fn krishiv_session::EngineRuntime::expire_session(&self, &str) -> core::option::Option<usize>
+pub fn krishiv_session::EngineRuntime::external_memory(&self, &str) -> alloc::sync::Arc<dyn krishiv_memory::MemoryPool>
 pub fn krishiv_session::EngineRuntime::idle_since_ms(&self) -> core::option::Option<i64>
 pub fn krishiv_session::EngineRuntime::io_totals(&self) -> &krishiv_io::io::IoCounters
 pub fn krishiv_session::EngineRuntime::is_draining(&self) -> bool
@@ -4502,6 +4691,9 @@ pub struct krishiv_session::Session
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::analyze(&self, &str) -> core::result::Result<krishiv_session::Analysis, krishiv_common::error::KrishivError>
 impl krishiv_session::Session
+pub fn krishiv_session::Session::attach_grant(&self, krishiv_session::session_grant::GrantGuard)
+pub fn krishiv_session::Session::held_grant(&self) -> krishiv_session::session_grant::HeldGrant
+impl krishiv_session::Session
 pub async fn krishiv_session::Session::authorize_privilege(&self, &krishiv_plan::analyzer::catalog::Securable, krishiv_common::access_control::Privilege, krishiv_sql::classify::StatementClass) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::count_denials(&self, alloc::sync::Arc<krishiv_session::auth::DeniedCounts>, krishiv_session::auth::Surface) -> bool
 pub fn krishiv_session::Session::refuse_read_only(&self, krishiv_sql::classify::StatementClass) -> krishiv_common::error::KrishivError
@@ -4547,6 +4739,7 @@ pub fn krishiv_session::Session::close(&self) -> usize
 pub fn krishiv_session::Session::id(&self) -> &str
 pub fn krishiv_session::Session::interrupt_all(&self) -> alloc::vec::Vec<krishiv_session::QueryId>
 pub fn krishiv_session::Session::interrupt_tag(&self, &str) -> alloc::vec::Vec<krishiv_session::QueryId>
+pub fn krishiv_session::Session::is_app(&self) -> bool
 pub fn krishiv_session::Session::is_closed(&self) -> bool
 pub fn krishiv_session::Session::is_data_only(&self) -> bool
 pub fn krishiv_session::Session::is_no_paths(&self) -> bool
@@ -4601,6 +4794,8 @@ pub fn krishiv_session::Session::register_python_udf(&self, krishiv_session::Pyt
 pub fn krishiv_session::Session::register_python_udtf(&self, krishiv_session::PythonUdtfDef) -> core::result::Result<krishiv_session::PythonUdtfEntry, krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::set_python_udf_runtime(&self, alloc::sync::Arc<dyn krishiv_exec::python_eval::UdfRuntime>)
 impl krishiv_session::Session
+pub fn krishiv_session::Session::refuse_app(&self, krishiv_sql::classify::StatementClass, &str) -> core::result::Result<(), krishiv_common::error::KrishivError>
+impl krishiv_session::Session
 pub fn krishiv_session::Session::register_batch_source(&self, &str, &str, arrow_schema::schema::SchemaRef, krishiv_session::BatchSource) -> core::result::Result<(), krishiv_common::error::KrishivError>
 pub fn krishiv_session::Session::register_planned_source(&self, &str, &str, arrow_schema::schema::SchemaRef, impl core::convert::Into<krishiv_session::SourceRead>, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl krishiv_session::Session
@@ -4649,6 +4844,7 @@ pub fn krishiv_session::SessionFunctions::resolve_udf(&self, &str, u32) -> core:
 pub fn krishiv_session::SessionFunctions::spark_deterministic(&self, &str) -> core::option::Option<bool>
 pub fn krishiv_session::SessionFunctions::version(&self) -> u64
 pub struct krishiv_session::SessionInfo
+pub krishiv_session::SessionInfo::acting_app: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::actor: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::client_type: core::option::Option<alloc::string::String>
 pub krishiv_session::SessionInfo::close_reason: core::option::Option<alloc::string::String>
