@@ -331,7 +331,7 @@ fn copied_rows_make_the_file_that_written_rows_would_have_made() {
         name: Arc::clone(&a.name),
         footer_crc: a.footer_crc,
         level: a.level,
-        cuts_applied: version.epoch,
+        cuts_applied: Some(version.epoch),
         ..b.clone()
     };
     assert_eq!(*a, named);

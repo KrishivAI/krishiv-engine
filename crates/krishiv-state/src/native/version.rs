@@ -86,7 +86,7 @@ pub(crate) fn hidden(file: &FileEntry, cuts: &[Cut]) -> bool {
 /// [`FileEntry::cuts_applied`] hide.
 fn hides(cut: &Cut, file: &FileEntry) -> bool {
     let age = age(cut);
-    file.at < age && age.epoch > file.cuts_applied && may_overlap(file, cut)
+    file.at < age && file.cuts_applied < Some(age.epoch) && may_overlap(file, cut)
 }
 
 /// How many cuts before a cut are asked whether they replace it. A cut that stays needlessly costs only its space.

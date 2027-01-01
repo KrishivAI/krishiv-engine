@@ -585,6 +585,37 @@ fn cuts_newer_than_the_rows_of_a_job_still_reach_the_files_between() {
 }
 
 #[test]
+fn a_cut_of_epoch_0_reaches_the_rows_spilled_before_it() {
+    let store = Store::new();
+    let first = store.file(at(0, 0), &[("a", Some("1")), ("m", Some("1"))], vec![]);
+    let cuts = vec![cut("m", Some("n"), CutStamp::OfFile { part: 1 })];
+    let second = store.file(at(0, 1), &[("q", Some("2"))], cuts);
+    let other = store.file(at(0, 2), &[("z", Some("3"))], vec![]);
+    let of_epoch_0 = |files| Version {
+        epoch: EpochId(0),
+        ..version(files, vec![])
+    };
+    let files = [&first, &second, &other].map(Arc::clone);
+    let all = of_epoch_0(files.to_vec());
+    let before = store.scan(&all);
+    assert_eq!(before.len(), 3);
+
+    // A merge without the first file keeps the cut for it.
+    let merged = of_epoch_0(store.merge(&all, &[&second, &other]).files);
+    assert_eq!(store.cuts(&merged).len(), 1);
+    assert_eq!(store.scan(&merged), before);
+    // One of the first file alone applies it, and then it goes.
+    let job = job(&merged, vec![Arc::clone(&first)], 0).unwrap();
+    let applied = of_epoch_0(store.run(&merged, job).files);
+    let file = applied.files.iter().find(|f| f.at == at(0, 0)).unwrap();
+    assert_eq!((file.rows, file.cuts_applied), (1, Some(EpochId(0))));
+    let rest: Vec<_> = applied.files.iter().filter(|f| f.cuts > 0).collect();
+    let without = store.merge(&applied, &rest);
+    assert!(store.cuts(&without).is_empty());
+    assert_eq!(store.scan(&without), before);
+}
+
+#[test]
 fn a_join_leaves_out_what_no_file_needs_and_what_a_wider_cut_covers() {
     let store = Store::new();
     let old = store.file(
@@ -649,7 +680,7 @@ fn cut_files_without_use_go_unread() {
     let needing = store.file(at(2, 0), &[("a", Some("1"))], vec![]);
     let newer = store.file(at(4, 0), &[("a", Some("1"))], vec![]);
     let applied = Arc::new(FileEntry {
-        cuts_applied: EpochId(3),
+        cuts_applied: Some(EpochId(3)),
         ..FileEntry::clone(&needing)
     });
     let none = HashSet::new();
@@ -747,7 +778,7 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
         let file = all.files.iter().find(|f| f.at == at(n, 0)).unwrap();
         assert_eq!(
             (file.rows, file.level, file.cuts_applied),
-            (1, level, all.epoch)
+            (1, level, Some(all.epoch))
         );
     }
     // Now nobody needs them.
@@ -766,7 +797,7 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
     let mut all = all;
     for file in &mut all.files {
         *file = Arc::new(FileEntry {
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             ..FileEntry::clone(file)
         });
     }
@@ -907,7 +938,7 @@ fn a_merge_that_gets_no_memory_for_its_cuts_still_applies_them() {
     assert!(
         with_rows
             .iter()
-            .all(|f| f.cuts == 0 && f.cuts_applied == all.epoch)
+            .all(|f| f.cuts == 0 && f.cuts_applied == Some(all.epoch))
     );
     // The older file still needs those of the input.
     let cuts = store.cuts(&merged);

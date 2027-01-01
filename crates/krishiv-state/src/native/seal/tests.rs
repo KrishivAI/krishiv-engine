@@ -413,7 +413,7 @@ fn old_files(shared: &Shared, count: u32, valid: impl Fn(u32) -> Valid) -> Vec<A
             features: 0,
             largest_block: 1 << 15,
             valid: valid(n),
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             cut_bytes: 0,
         })
     };
