@@ -24,7 +24,7 @@ use krishiv_common::error::{
 };
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_stream::stateful::{
-    IteratorId, KeyedStateServer, StatePage, TimeMode, VariableDefinition, VariableId, VariableKind,
+    IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId, VariableKind,
 };
 use krishiv_types::{DataType, StructType};
 use prost::Message;
