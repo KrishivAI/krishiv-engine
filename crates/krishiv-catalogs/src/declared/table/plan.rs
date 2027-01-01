@@ -57,7 +57,7 @@ impl Planner {
         config: &Config,
     ) -> Result<ServerPlan, KrishivError> {
         let snapshot = loaded.metadata.snapshot(spec)?;
-        let own_schema = loaded.metadata.reads_snapshot_schema(spec)?;
+        let own_schema = loaded.metadata.reads_snapshot_schema(&snapshot);
         let max_bytes = config
             .get(&CATALOG_MAX_METADATA_BYTES)
             .and_then(ConfigValue::as_size)
@@ -90,7 +90,7 @@ impl Planner {
         }
         let credentials = self
             .client
-            .plan_credentials(&self.namespace, &self.table, list)?;
+            .plan_credentials(&self.namespace, &self.table, &list)?;
         let cache = Arc::new(VendedCache::with_clock(Arc::clone(table.cache.clock())));
         let instance = Instance::register(&cache);
         let answer = VendedAnswer::at(
@@ -191,7 +191,7 @@ impl Planner {
 impl RestPlanTransport for Planner {
     fn refuse(&self, reason: String) -> KrishivError {
         KrishivCatalogFailure {
-            catalog: crate::iceberg_rest::quoted(self.client.name()),
+            catalog: crate::declared::quoted(self.client.name()),
             relation_name: self.relation.clone(),
             reason,
         }

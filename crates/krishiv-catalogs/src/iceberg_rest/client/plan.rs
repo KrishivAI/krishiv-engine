@@ -163,7 +163,7 @@ impl RestClient {
         &self,
         namespace: &[String],
         table: &str,
-        list: Vec<Value>,
+        list: &[Value],
     ) -> Result<Vec<StorageCredential>, KrishivError> {
         let what = relation(namespace, Some(table));
         let found =

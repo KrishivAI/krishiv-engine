@@ -76,7 +76,7 @@ fn vector(path: &str, offset: i64) -> Value {
     )
 }
 
-fn task(file: Value, deletes: &[u64]) -> Value {
+fn task(file: &Value, deletes: &[u64]) -> Value {
     json!({ "data-file": file, "delete-file-references": deletes })
 }
 
@@ -109,12 +109,12 @@ fn deletes_are_those_the_catalog_names() {
     let (plan, index) = plan(&[
         answer(
             &[position("p"), equality("e")],
-            &[task(data("b"), &[1, 0, 1]), task(data("a"), &[1])],
+            &[task(&data("b"), &[1, 0, 1]), task(&data("a"), &[1])],
         ),
         // Indexes are per answer; the same file again is one file.
         answer(
             &[equality("e")],
-            &[task(data("c"), &[0]), task(data("d"), &[])],
+            &[task(&data("c"), &[0]), task(&data("d"), &[])],
         ),
     ])
     .unwrap();
@@ -140,9 +140,9 @@ fn deletes_are_those_the_catalog_names() {
 
 #[test]
 fn a_file_outside_the_plan_has_unknown_deletes() {
-    let one = answer(&[position("p")], &[task(data("a"), &[0])]);
+    let one = answer(&[position("p")], &[task(&data("a"), &[0])]);
     let (_, index) = plan(&[one]).unwrap();
-    let (other, _) = plan(&[answer(&[], &[task(data("x"), &[])])]).unwrap();
+    let (other, _) = plan(&[answer(&[], &[task(&data("x"), &[])])]).unwrap();
     assert!(index.for_data_file(&other.tasks[0].file).is_err());
 }
 
@@ -150,7 +150,7 @@ fn a_file_outside_the_plan_has_unknown_deletes() {
 fn a_deletion_vector_replaces_position_deletes() {
     let (plan, _) = plan(&[answer(
         &[position("p"), vector("v", 4), vector("v", 44)],
-        &[task(data("a"), &[0, 1]), task(data("b"), &[2])],
+        &[task(&data("a"), &[0, 1]), task(&data("b"), &[2])],
     )])
     .unwrap();
     let deletes = &plan.tasks[0].deletes;
@@ -166,7 +166,7 @@ fn a_deletion_vector_replaces_position_deletes() {
 fn both_forms_of_a_partition_are_read() {
     let spec = |partition| with(data("a"), json!({ "spec-id": 1, "partition": partition }));
     let read = |file| {
-        let (plan, _) = plan(&[answer(&[], &[task(file, &[])])]).unwrap();
+        let (plan, _) = plan(&[answer(&[], &[task(&file, &[])])]).unwrap();
         plan.tasks[0].file.file.partition.clone()
     };
     let array = read(spec(json!([5])));
@@ -183,7 +183,7 @@ fn both_forms_of_a_partition_are_read() {
 
 #[test]
 fn wrong_answers_are_refused() {
-    let one = |file| [answer(&[], &[task(file, &[])])];
+    let one = |file| [answer(&[], &[task(&file, &[])])];
     let a = || data("a");
     refused(
         &one(with(a(), json!({ "spec-id": 9 }))),
@@ -213,10 +213,10 @@ fn wrong_answers_are_refused() {
     let counts = json!({ "value-counts": { "keys": [1, 2], "values": [1] } });
     refused(&one(with(a(), counts)), "2 keys and 1 values");
 
-    let twice = answer(&[], &[task(a(), &[])]);
+    let twice = answer(&[], &[task(&a(), &[])]);
     refused(&[twice.clone(), twice], "in two scan tasks");
     refused(
-        &[answer(&[position("p")], &[task(a(), &[1])])],
+        &[answer(&[position("p")], &[task(&a(), &[1])])],
         "delete file 1",
     );
     refused(&[answer(&[a()], &[])], "in the list of delete files");
@@ -224,7 +224,7 @@ fn wrong_answers_are_refused() {
     refused(&[answer(&[no_columns], &[])], "names no columns");
     let no_offset = with(vector("v", 4), json!({ "content-offset": null }));
     refused(&[answer(&[no_offset], &[])], "no offset");
-    let two = [task(a(), &[0]), task(data("b"), &[0])];
+    let two = [task(&a(), &[0]), task(&data("b"), &[0])];
     refused(
         &[answer(&[vector("v", 4)], &two)],
         "named by two data files",
@@ -232,10 +232,10 @@ fn wrong_answers_are_refused() {
     refused(
         &[answer(
             &[vector("v", 4), vector("v", 44)],
-            &[task(a(), &[0, 1])],
+            &[task(&a(), &[0, 1])],
         )],
         "two deletion vectors",
     );
     let for_b = with(position("p"), json!({ "referenced-data-file": "b" }));
-    refused(&[answer(&[for_b], &[task(a(), &[0])])], "which is for b");
+    refused(&[answer(&[for_b], &[task(&a(), &[0])])], "which is for b");
 }

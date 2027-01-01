@@ -153,6 +153,7 @@ fn a_server_planned_table_loads_only_where_scans_are_planned() {
         client(&server)
             .load_table(&ns, "t")
             .unwrap()
+            .unwrap()
             .planned_by_server()
     );
     let server = catalog(&[load], false, vec![ok(&table)]);
@@ -178,7 +179,7 @@ fn an_entry_that_is_no_credential_is_a_fault() {
     let server = catalog(&[], false, vec![]);
     let c = client(&server);
     let e = c
-        .plan_credentials(&["db".to_owned()], "t", vec![json!({"prefix": 1})])
+        .plan_credentials(&["db".to_owned()], "t", &[json!({"prefix": 1})])
         .unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivCatalogFailure);
 }
