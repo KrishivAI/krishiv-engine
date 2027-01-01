@@ -180,6 +180,24 @@ fn units_decode_only_their_own_version() {
     assert_internal(decode_unit(&short), "not a Kafka read unit");
 }
 
+/// A position may pass an offset that was the newest when it was asked.
+#[test]
+fn a_position_at_or_past_an_offset_has_reached_it() {
+    let options = [("kafka.bootstrap.servers", "h:9092"), ("subscribe", "t")];
+    let options = options.map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+    let source = KafkaSource::try_new(SourceId(7), &options).unwrap();
+    let split = SplitId::new("t-0");
+    let reached = |at, head| source.reached(&split, &encode_offset(at), &encode_offset(head));
+    assert!(reached(5, 5));
+    assert!(reached(6, 5));
+    assert!(!reached(4, 5));
+    let other = SourceOffset {
+        version: 9,
+        ..encode_offset(5)
+    };
+    assert!(!source.reached(&split, &other, &encode_offset(5)));
+}
+
 #[test]
 fn a_barrier_position_is_where_the_read_stopped() {
     let split = SplitId::new("t-0");

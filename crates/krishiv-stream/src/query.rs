@@ -710,6 +710,7 @@ impl Stored {
             b_max: None,
             first_new: Some(replay.first_new),
             starts: replay.start_offsets.clone(),
+            recorded: !(replay.chain.is_empty() && replay.skipped.is_empty()),
             committed: self.committed,
             manifests: restored
                 .map(|m| (m.epoch, m.source_offsets.clone()))

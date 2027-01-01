@@ -507,9 +507,9 @@ fn process_all_available_waits_for_an_idle_tick_that_began_after_it() {
     block_on(wait).unwrap();
 }
 
-/// The epochs of a real-time query overlap: a later one has begun when one without rows is over.
+/// No check of a real-time query is idle: it answers the call by its number.
 #[test]
-fn process_all_available_ends_when_a_check_that_began_after_it_has_caught_up() {
+fn process_all_available_of_a_real_time_query_ends_when_its_own_call_is_answered() {
     let s = session(&[]);
     let (send, recv) = mpsc::channel::<Launch>();
     let q = block_on(launch(
@@ -522,17 +522,21 @@ fn process_all_available_ends_when_a_check_that_began_after_it_has_caught_up() {
     ))
     .unwrap();
     let l = recv.recv().unwrap();
-    l.tick();
-    let mut wait = Box::pin(q.process_all_available());
+    assert_eq!(l.wanted(), 0);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    let mut first = Box::pin(q.process_all_available());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(l.wanted(), 1);
+    let mut second = Box::pin(q.process_all_available());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(l.wanted(), 2);
     l.tick();
-    l.tick();
-    // The check that began before the call, two checks ago.
-    l.caught_up(2);
-    assert!(wait.as_mut().poll(&mut cx).is_pending());
-    l.caught_up(1);
-    block_on(wait).unwrap();
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    l.processed(1);
+    block_on(first).unwrap();
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    l.processed(2);
+    block_on(second).unwrap();
     block_on(q.stop()).unwrap();
 }
 

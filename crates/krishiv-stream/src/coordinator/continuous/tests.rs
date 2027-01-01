@@ -288,6 +288,9 @@ struct FakeIo {
     /// What `splits_lost` was told, and whether it refuses.
     lost: Mutex<Offsets>,
     loss_fails: AtomicBool,
+    /// What `latest_offset` answers, and its calls.
+    latest: Mutex<Offsets>,
+    latest_asked: AtomicUsize,
     /// Every `source_committed` call.
     told: Mutex<Vec<(EpochId, Offsets)>>,
     /// What `source_committed` does from this epoch on.
@@ -327,6 +330,8 @@ impl FakeIo {
             hidden: Mutex::default(),
             lost: Mutex::default(),
             loss_fails: AtomicBool::new(false),
+            latest: Mutex::default(),
+            latest_asked: AtomicUsize::new(0),
             told: Mutex::new(Vec::new()),
             told_ends: Mutex::new(None),
             destructive: AtomicBool::new(false),
@@ -356,6 +361,9 @@ impl FakeIo {
 
 impl CoordinatorIo for FakeIo {
     fn send(&self, task: TaskId, msg: SourceControl) -> BoxFuture<'_, Result<(), KrishivError>> {
+        if matches!(msg, SourceControl::Halt) {
+            note(&self.log, format!("halt to {}", task.partition));
+        }
         if let SourceControl::BarrierRequest {
             epoch,
             kind,
@@ -457,7 +465,9 @@ impl CoordinatorIo for FakeIo {
         _start: &'a Offsets,
         _limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
-        Box::pin(async { Ok(Offsets::new()) })
+        let _n = self.latest_asked.fetch_add(1, Ordering::SeqCst);
+        let latest = self.latest.lock().map(|l| l.clone()).unwrap_or_default();
+        Box::pin(async move { Ok(latest) })
     }
 
     fn splits(&self, _source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {

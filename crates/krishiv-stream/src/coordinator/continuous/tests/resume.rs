@@ -153,3 +153,75 @@ async fn a_replayed_epoch_keeps_what_its_cut_says_of_a_split_without_rows() {
         .collect();
     assert_eq!(open_ended, [split(1)], "the ended split is read no more");
 }
+
+/// The start of a skipped record is a position too: a split that only it names and that is gone is
+/// the source's to decide about, and is not read from there.
+#[tokio::test(start_paused = true)]
+async fn a_split_that_only_a_skipped_record_names_is_told_when_it_is_gone() {
+    for refuses in [true, false] {
+        let log = Log::default();
+        let store = LogStore::new(Arc::clone(&log));
+        let io = hiding(&log, &[1]);
+        io.loss_fails.store(refuses, Ordering::SeqCst);
+        let resume = Resume {
+            starts: [(split(1), off(5))].into(),
+            recorded: true,
+            ..Resume::default()
+        };
+        let mut lp = resumed(&io, &store, resume);
+        let start = lp.start(&Offsets::new(), 9_000).await;
+        if refuses {
+            let error = start.unwrap_err().to_string();
+            assert!(error.contains("a split is gone"), "{error}");
+        } else {
+            assert!(matches!(start, Ok(Some(_))));
+            assert_eq!(*io.lost.lock().unwrap(), [(split(1), off(5))].into());
+            let reads = io.reads.lock().unwrap();
+            assert!(reads.iter().all(|(s, ..)| *s == split(0)), "{reads:?}");
+        }
+    }
+}
+
+/// A query with a record is not at its start, also when the record names no split.
+#[tokio::test(start_paused = true)]
+async fn a_split_found_after_a_record_without_splits_starts_at_its_beginning() {
+    let store = LogStore::new(Log::default());
+    let io = hiding(&Log::default(), &[]);
+    let resume = Resume {
+        recorded: true,
+        ..Resume::default()
+    };
+    let mut lp = resumed(&io, &store, resume);
+    assert!(matches!(
+        lp.start(&Offsets::new(), 9_000).await,
+        Ok(Some(_))
+    ));
+    let asked = io.at_start.lock().unwrap().clone();
+    assert_eq!(asked, [(split(0), false), (split(1), false)].into());
+}
+
+/// A replayed epoch without rows says nothing of what the source holds now.
+#[tokio::test(start_paused = true)]
+async fn a_replayed_epoch_without_rows_does_not_answer_a_waiting_call() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let (mut resume, restored, durable) = first_run(&log, &store, &[]).await;
+    let replayed = durable.next().unwrap();
+    died_after(&store, &mut resume, replayed).await;
+    for cut in &mut resume.cuts {
+        for (split, at) in &mut cut.positions {
+            *at = restored[split].clone();
+        }
+    }
+    let before = lines(&log).len();
+    let io = hiding(&log, &[]);
+    *io.latest.lock().unwrap() = [(split(0), off(9)), (split(1), off(9))].into();
+    let hooks = hooks::Told::new(&log, usize::MAX);
+    hooks.wanted.store(1, Ordering::SeqCst);
+    let mut lp = resumed(&io, &store, resume).with_hooks(&hooks);
+    goes_on(&mut lp, &io, &restored, Duration::from_secs(12)).await;
+    let log = lines(&log).split_off(before);
+    let processed = index_of(&log, "processed 1");
+    let reaches = (log.iter().position(|l| l.starts_with("request 8 "))).unwrap();
+    assert!(reaches < processed, "{log:?}");
+}

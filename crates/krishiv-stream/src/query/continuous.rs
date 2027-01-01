@@ -5,8 +5,9 @@
 //!
 //! An epoch of a real-time trigger is a checkpoint; `krishiv.mode=continuous` also has epochs
 //! without one. Every checkpoint epoch reports its progress when it is over, with the epochs since
-//! the checkpoint before it counted in (S4 §7); the run is never idle. An epoch without rows tells
-//! the environment that the run has caught up ([`DriverEnv::caught_up`]).
+//! the checkpoint before it counted in (S4 §7); the run is never idle. A call that waits for
+//! all available data is answered when what the sources held at the call is committed
+//! ([`DriverEnv::wanted`], [`DriverEnv::processed`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -103,7 +104,6 @@ pub(super) async fn run_epochs(
     let hooks = Hooks {
         env,
         open: Mutex::default(),
-        ticks: Mutex::default(),
     };
     let mut run = ContinuousLoop::new(io, io, config, &cadence, watermarks, EpochId::FIRST)
         .with_hooks(&hooks)
@@ -142,15 +142,6 @@ struct Hooks<'a> {
     env: &'a dyn DriverEnv,
     /// The epochs whose progress is not reported.
     open: Mutex<BTreeMap<EpochId, OpenEpoch>>,
-    ticks: Mutex<Ticks>,
-}
-
-/// The driver's ticks, one per epoch the loop began.
-#[derive(Default)]
-struct Ticks {
-    count: u64,
-    /// The tick of each epoch that is not over, and of the newest one that ended without rows.
-    of: BTreeMap<EpochId, u64>,
 }
 
 /// An epoch that is running, or that ended without a checkpoint and waits for the next one.
@@ -163,10 +154,6 @@ struct OpenEpoch {
 impl Hooks<'_> {
     fn open(&self) -> MutexGuard<'_, BTreeMap<EpochId, OpenEpoch>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn ticks(&self) -> MutexGuard<'_, Ticks> {
-        self.ticks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -185,22 +172,10 @@ impl EpochHooks for Hooks<'_> {
                 rows: None,
             },
         );
-        let mut ticks = self.ticks();
-        ticks.count += 1;
-        let tick = ticks.count;
-        let _new = ticks.of.insert(epoch, tick);
     }
 
     fn ended(&self, epoch: EpochId, mut rows: EpochRows, checkpoint: bool) {
         let ended_ms = self.env.now_ms();
-        {
-            let mut ticks = self.ticks();
-            if rows.rows_in > 0 {
-                let _old = ticks.of.remove(&epoch);
-            } else {
-                ticks.of.retain(|e, _| *e >= epoch);
-            }
-        }
         let mut started_ms = ended_ms;
         {
             let mut open = self.open();
@@ -233,14 +208,12 @@ impl EpochHooks for Hooks<'_> {
         });
     }
 
-    fn caught_up(&self, epoch: EpochId) {
-        let later = {
-            let ticks = self.ticks();
-            (ticks.of.get(&epoch)).map(|tick| ticks.count.saturating_sub(*tick))
-        };
-        if let Some(later) = later {
-            self.env.caught_up(later);
-        }
+    fn wanted(&self) -> u64 {
+        self.env.wanted()
+    }
+
+    fn processed(&self, call: u64) {
+        self.env.processed(call);
     }
 
     fn unfinished(&self, failure: &KrishivError) {

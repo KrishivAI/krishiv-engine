@@ -266,6 +266,10 @@ pub enum SourceControl {
         /// The newest epoch released.
         epoch: EpochId,
     },
+    /// Continuous: no barrier follows, because the run was refused its next epoch. The task reads
+    /// no further row and waits; the barriers sent before this message still go out. An
+    /// epoch-batched input, which reads only what an epoch assigns, ignores it.
+    Halt,
     /// No more epochs: the task sends `End` (only between epochs).
     End,
 }
@@ -430,6 +434,7 @@ impl<C: ControlInput> EpochSourceInput<C> {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
+                SourceControl::Halt => continue,
                 SourceControl::BarrierRequest { epoch, .. } => Err(InternalError {
                     message: format!(
                         "stream source: BarrierRequest {epoch:?} in the epoch-batched profile"
@@ -512,6 +517,7 @@ pub struct ContinuousControl<C> {
     assigned: Vec<(SourceSplit, ReadUnit)>,
     at_units_end: bool,
     ended: bool,
+    halted: bool,
 }
 
 impl<C> std::fmt::Debug for ContinuousControl<C> {
@@ -535,6 +541,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             assigned: Vec::new(),
             at_units_end: false,
             ended: false,
+            halted: false,
         }
     }
 
@@ -557,6 +564,11 @@ impl<C: ControlInput> ContinuousControl<C> {
     /// Whether the last `Barrier` returned waits for the epoch's units to end (R10 replay).
     pub(super) fn at_units_end(&self) -> bool {
         self.at_units_end
+    }
+
+    /// Whether a [`SourceControl::Halt`] was read: no further row may leave the input.
+    pub(super) fn halted(&self) -> bool {
+        self.halted
     }
 
     /// The newest epoch a [`SourceControl::Release`] named (R16 (b)).
@@ -585,6 +597,10 @@ impl<C: ControlInput> ContinuousControl<C> {
                     release(&mut self.released_through, epoch);
                     continue;
                 }
+                SourceControl::Halt => {
+                    self.halted = true;
+                    continue;
+                }
                 SourceControl::End => {
                     self.ended = true;
                     Ok(Some(StreamFrame::End))
@@ -603,7 +619,8 @@ impl<C: ControlInput> ContinuousControl<C> {
                     units,
                     at_units_end,
                 } => {
-                    if self.last_epoch.is_some_and(|last| epoch <= last)
+                    if self.halted
+                        || self.last_epoch.is_some_and(|last| epoch <= last)
                         || self.open_epoch.is_some_and(|open| epoch != open)
                         // A planned replay (ADR 0085) may skip epochs: `next` only has to be later,
                         // and the request after this one has to close it.

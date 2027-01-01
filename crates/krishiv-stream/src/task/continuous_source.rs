@@ -30,6 +30,10 @@
 //!
 //! With a [`WatermarkAssigner`] the input also sends the task's watermark, and its cuts hold the
 //! watermark of each split.
+//!
+//! After a [`SourceControl::Halt`](super::SourceControl::Halt) the input opens and reads nothing and
+//! waits for `End`: no barrier follows, so no cut could hold a further row. A batch handed on before
+//! it is still written.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -286,10 +290,15 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             if let Some(held) = self.take_held() {
                 return Ok(Some(held));
             }
-            self.start_opening();
+            // After a halt only the control input is read. No barrier is held then: while one is,
+            // the control input waits.
+            let halted = self.control.halted();
+            if !halted {
+                self.start_opening();
+            }
             let live: Vec<usize> = (0..self.units.len())
                 .map(|i| (self.first + i) % self.units.len())
-                .filter(|&i| !self.units[i].done)
+                .filter(|&i| !halted && !self.units[i].done)
                 .collect();
             self.first = self.first.wrapping_add(1);
             let turn = {
@@ -347,6 +356,9 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                     }
                     continue;
                 }
+                // The halt was read in this very turn: the row is not handed on, and no cut follows
+                // that could hold its position.
+                Turn::Read(..) if self.control.halted() => continue,
                 Turn::Read(index, event) => (index, event),
             };
             // `index` is one of `live`, so in range.

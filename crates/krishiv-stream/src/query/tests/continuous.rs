@@ -464,7 +464,10 @@ async fn a_source_can_refuse_a_continuous_run() {
         real_time(&query, keep(&seen)),
         continuous(&query, keep(&seen), "50ms"),
     ] {
-        let source = Arc::new(Unbounded(Arc::clone(&query.source)));
+        let source = Arc::new(Wrapped {
+            refuses_continuous: true,
+            ..Wrapped::new(&query.source)
+        });
         run.lowered = lowered(leaf(), source, vec![0]).unwrap();
         let refused = refusal(run).await;
         assert!(refused.contains("over this source"), "{refused}");
