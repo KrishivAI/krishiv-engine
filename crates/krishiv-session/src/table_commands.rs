@@ -1962,8 +1962,11 @@ pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;
 mod pipeline;
+pub(crate) mod push_group;
+pub(crate) mod push_ingest;
 mod row_level;
 pub(crate) use row_level::rewrite_files::RewriteArgs;

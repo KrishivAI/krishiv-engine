@@ -43,7 +43,8 @@ use super::super::commit::{
     Budget, CommitClock, CommitContext, CommitOutcome, CommitTable, commit_validated, refused_error,
 };
 use super::super::data_file::{WrittenDataFile, data_file_as, partition_tuple};
-use super::super::scan::{parse_manifest, read_capped, read_manifest_files, schema_fields};
+use super::super::manifest_read::read_manifest;
+use super::super::scan::{parse_manifest, read_manifest_files, schema_fields};
 use super::super::sink::{Written, random_uuid, snapshot_id};
 use super::super::storage::Registered;
 use super::super::types::{parse_name_mapping, spark_type};
@@ -750,7 +751,7 @@ async fn data_files(
         .try_collect()
         .await?;
     if request.check_duplicates {
-        check_duplicates(target, meta, &files).await?;
+        check_duplicates(target.io, target.max_metadata_bytes, meta, &files).await?;
     }
     Ok(files)
 }
@@ -778,7 +779,8 @@ fn unreadable(format: DataFileFormat, uri: &str, cause: &KrishivError) -> Krishi
 
 /// Refuses files the table's current snapshot holds; the message names the first ten.
 async fn check_duplicates(
-    target: &Target<'_>,
+    io: &FileIO,
+    max_metadata_bytes: u64,
     meta: &TableMetadata,
     files: &[(i32, DataFile)],
 ) -> Result<(), KrishivError> {
@@ -788,22 +790,21 @@ async fn check_duplicates(
     let new: HashSet<&str> = files.iter().map(|(_, f)| f.file_path()).collect();
     let mut held = BTreeSet::new();
     let manifests = read_manifest_files(
-        target.io,
+        io,
         snapshot.manifest_list(),
         meta.format_version() as u8,
-        target.max_metadata_bytes,
+        max_metadata_bytes,
     )
     .await?;
     for manifest in manifests
         .iter()
         .filter(|m| m.content == ManifestContentType::Data)
     {
-        let bytes = read_capped(
-            target.io,
-            "manifest",
-            &manifest.manifest_path,
-            u64::try_from(manifest.manifest_length).ok(),
-            target.max_metadata_bytes,
+        let bytes = read_manifest(
+            io,
+            manifest,
+            "add_files on an Iceberg table with encrypted manifests",
+            max_metadata_bytes,
         )
         .await?;
         for entry in parse_manifest(&bytes, manifest.partition_spec_id)? {
@@ -910,6 +911,16 @@ async fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iceberg_v0::manifest_read::tests::{EncryptedTable, assert_refused};
+
+    #[tokio::test]
+    async fn an_encrypted_manifest_is_refused_by_the_duplicate_check() {
+        let t = EncryptedTable::new().await;
+        let e = check_duplicates(&t.io, u64::MAX, &t.metadata, &[])
+            .await
+            .unwrap_err();
+        assert_refused(&e, "add_files on an Iceberg table with encrypted manifests");
+    }
 
     #[test]
     fn identifiers_split_at_unquoted_dots() {

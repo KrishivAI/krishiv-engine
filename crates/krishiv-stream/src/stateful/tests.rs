@@ -14,7 +14,9 @@ use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::{KeyGroup, MemoryBackend, StateBackend, StateOperatorId, StateSnapshot};
+use krishiv_state::{
+    KeyGroup, MemoryBackend, StateBackend, StateOperatorId, StateSlot, StateSnapshot,
+};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, QueryId, TaskId, WatermarkView};
@@ -33,10 +35,17 @@ use super::{
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
+use crate::state_layout::{OperatorLayout, RestoreFrom};
 
 mod golden;
 
 const LATE_FREE: i64 = i64::MIN;
+
+/// The layout of an operator with one `LONG` key.
+fn layout() -> OperatorLayout {
+    let name = StatefulOperator::state_name(&[DataType::Long]).unwrap();
+    OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 6).unwrap()
+}
 
 fn int(name: &str) -> Field {
     Field::new(name, ArrowType::Int64, true)
@@ -337,6 +346,7 @@ impl Query {
         };
         let operator = StatefulOperator::new(StatefulOperatorSpec {
             operator: StateOperatorId(3),
+            layout: layout(),
             processor: ProcessorSpec {
                 kind: self.kind,
                 key_fields: vec![int("k")].into(),
@@ -349,7 +359,7 @@ impl Query {
             initial_state_key_ordinals: if self.with_initial { vec![0] } else { vec![] },
             event_time: Some(2),
             backend: Arc::clone(&self.backend),
-            restore: restore.to_vec(),
+            restore: RestoreFrom::for_tests(restore),
             restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: self.max_rows,
@@ -491,6 +501,7 @@ fn state_key(group: u32, user: &'static [u8]) -> StateKey {
 
 const LAYOUT: Layout = Layout {
     operator: StateOperatorId(3),
+    slot: StateSlot(6),
 };
 
 #[test]
@@ -1061,7 +1072,7 @@ async fn a_restore_needs_a_snapshot_that_covers_the_task() {
     let mut task = query.task(0..half, &[]).await;
     let (_, snapshots) = task.epoch(0, at_ms(1), &[]).await;
     let operator = StatefulOperator::new(StatefulOperatorSpec {
-        restore: snapshots,
+        restore: RestoreFrom::for_tests(&snapshots),
         ..checks_spec(&query)
     })
     .unwrap();
@@ -1071,6 +1082,7 @@ async fn a_restore_needs_a_snapshot_that_covers_the_task() {
 fn checks_spec(query: &Query) -> StatefulOperatorSpec {
     StatefulOperatorSpec {
         operator: StateOperatorId(3),
+        layout: layout(),
         processor: ProcessorSpec {
             kind: query.kind,
             key_fields: vec![int("k")].into(),
@@ -1083,7 +1095,7 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         initial_state_key_ordinals: vec![],
         event_time: None,
         backend: Arc::clone(&query.backend),
-        restore: vec![],
+        restore: None,
         restored_variables: vec![],
         callers: Arc::new(|| Ok(Box::new(Checks::default()) as Box<dyn ProcessorCaller>)),
         max_rows_per_call: 10,

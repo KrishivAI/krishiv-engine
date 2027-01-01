@@ -9,7 +9,7 @@
 //! its schedules hold only such rows. What it does with other rows is covered by the operator's own tests.
 #![expect(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -27,9 +27,10 @@ use krishiv_exec::testing::standalone_task_context;
 use krishiv_exec::{LocalState, OperatorOutput};
 use krishiv_kernels::hash::routing::key_group_range;
 use krishiv_plan::AttrId;
-use krishiv_state::{KeyRef, MemoryBackend, StateBackend as _, StateSnapshot};
+use krishiv_state::{KeyRef, MemoryBackend, Restore, StateBackend as _, StateSnapshot};
 use krishiv_stream::dedup::StreamDedup;
-use krishiv_stream::dedup::lower::dedup_spec;
+use krishiv_stream::dedup::lower::{dedup_spec, dedup_state_names};
+use krishiv_stream::state_layout::{OperatorLayout, RestoreFrom};
 use krishiv_stream::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp as _, StreamTaskContext};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
@@ -297,7 +298,15 @@ impl Task {
     ) -> Self {
         let schema: SchemaRef = batches(schedule.on, &[]).0.data().schema();
         let backend = Arc::clone(backend);
-        let spec = dedup_spec(&schedule.plan(), schema, backend, restore).unwrap();
+        let layout = layout(schedule);
+        let spec = dedup_spec(
+            &schedule.plan(),
+            schema,
+            backend,
+            layout,
+            RestoreFrom::for_tests(&restore),
+        )
+        .unwrap();
         let op = StreamDedup::new(spec).unwrap();
         let context = StreamTaskContext {
             query: QueryId(1),
@@ -354,8 +363,20 @@ impl Task {
     }
 }
 
-/// The entries in all the namespaces of `snapshots`.
-async fn committed_entries(backend: &MemoryBackend, snapshots: &[Vec<StateSnapshot>]) -> usize {
+/// The places of the states of the schedule's operator.
+fn layout(schedule: &Schedule) -> OperatorLayout {
+    let names = dedup_state_names(&schedule.plan()).unwrap();
+    let names = names.iter().map(String::as_str);
+    OperatorLayout::assign(names, &BTreeMap::new(), &mut 0).unwrap()
+}
+
+/// The entries of all the states in `snapshots`.
+async fn committed_entries(
+    schedule: &Schedule,
+    backend: &MemoryBackend,
+    snapshots: &[Vec<StateSnapshot>],
+) -> usize {
+    let slots = layout(schedule).slots();
     let mut entries = 0;
     for snapshot in snapshots.iter().flatten() {
         let groups = snapshot.groups.clone();
@@ -363,7 +384,8 @@ async fn committed_entries(backend: &MemoryBackend, snapshots: &[Vec<StateSnapsh
             &snapshot.namespace,
             1,
             groups,
-            std::slice::from_ref(snapshot),
+            &slots,
+            Restore::for_tests(std::slice::from_ref(snapshot)),
         );
         let state = state.await.unwrap();
         // Above every key: they start with their key group.
@@ -442,7 +464,7 @@ async fn run_stream(schedule: &Schedule, rng: &mut Rng) -> (Vec<(i64, i64)>, usi
             }
         }
         committed.sort_unstable();
-        let entries = committed_entries(&backend, &snapshots).await;
+        let entries = committed_entries(schedule, &backend, &snapshots).await;
         return (committed, restores, entries);
     }
 }

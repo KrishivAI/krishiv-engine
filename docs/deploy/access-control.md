@@ -37,13 +37,20 @@ confine paths. `catalog` is refused for now.
 
 | A caller with the role | May |
 |---|---|
-| `viewer` | see metadata; read `system.queries`, `system.sessions` and `system.streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
+| `viewer` | see metadata; read `system.queries`, `system.sessions`, `system.streams` and `system.ingest_streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
 | `operator` | also read every table, view, function and path, use secrets and connections, see others' queries and stop them |
 | `admin` | also write, create and drop, change cluster-wide settings, and run client code such as Python UDFs |
 
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+### Views over a table you may not read
+
+A permanent view is an object of its own: anyone who may see metadata sees its name, its column names and its text, also when the text
+names a table of a [declared catalog](../connectors/iceberg-rest-catalog.md) that this user may not read. Its rows stay protected: reading
+the view asks that catalog for the user who runs the query, also with `SQL SECURITY DEFINER`. Keep names and constants that should stay
+private out of view text, or use the `external` provider to decide who sees which view.
 
 ## Row filters and column masks
 

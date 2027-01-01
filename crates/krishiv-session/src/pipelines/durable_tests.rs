@@ -97,6 +97,34 @@ async fn a_restart_keeps_ids_versions_and_request_ids_and_stops_the_older_server
 }
 
 #[tokio::test]
+async fn a_restart_keeps_every_display_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let named = |storage, name: &str, id| {
+        let mut request = request(dir, storage, 0, id);
+        request.display_name = Some(name.to_owned());
+        request
+    };
+    let found = |session: &Session, name: &str| {
+        let store = &session.state.runtime.catalog_store;
+        store.pipelines(|catalog| catalog.id_of_name_or_alias(name).map(str::to_owned))
+    };
+    let old = build(dir).unwrap();
+    let first = deploy(&old, named("p", "a", "1")).await.unwrap();
+    // The same graph: the second name is all that is new.
+    let second = deploy(&old, named("p", "b", "2")).await.unwrap();
+    assert_eq!(second.version, Some(1));
+
+    let new = build(dir).unwrap();
+    assert!(first.pipeline_id.is_some());
+    assert_eq!(found(&new, "a"), first.pipeline_id);
+    assert_eq!(found(&new, "b"), first.pipeline_id);
+    let other = deploy(&new, named("q", "b", "3")).await.unwrap();
+    assert_ne!(other.pipeline_id, first.pipeline_id);
+    assert_eq!(found(&new, "b"), first.pipeline_id);
+}
+
+#[tokio::test]
 async fn a_damaged_catalog_stops_the_start() {
     let dir = tempfile::tempdir().unwrap();
     let old = build(dir.path()).unwrap();

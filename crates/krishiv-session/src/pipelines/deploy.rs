@@ -31,17 +31,18 @@ use super::analysis::{
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
+use super::plan_fields::{Facts, check_checks};
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
 use super::run::{named_member, with_readers};
 use super::storage::{canonical_storage, holds_catalog, is_managed, located};
 use super::store::{
-    DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
+    DeployNames, DeployRefused, DeployWrite, PipelineCatalog, PipelineRow, Retention, StorageClaim,
 };
 use super::{
     DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberKind, MemberSpec, PipelineKey,
-    Surface, marker,
+    RunWriter, Surface, marker,
 };
 use crate::Session;
 use crate::access::GLOBAL_TEMP;
@@ -86,7 +87,11 @@ pub(super) async fn deploy(
                     // The same start, sent twice, made the pipeline meanwhile: its tables and its marker are
                     // no conflict, and the next pass finds it.
                     Err(_) if first_start && known() => {}
-                    Err(refused) => return Err(refused),
+                    // Or it was recorded before a newer deploy, which this old graph does not fit.
+                    Err(refused) => {
+                        let made = sent_twice(&this, &prepared).await;
+                        return made.ok().flatten().ok_or(refused);
+                    }
                 }
             }
             Err(concurrent(&prepared.request, None))
@@ -107,7 +112,8 @@ struct Prepared {
     caller: OwnerIdentity,
     case_sensitive: bool,
     formats: Vec<Option<StoredFormat>>,
-    deploy_id: Option<String>,
+    /// A start may come late: under its request id in the catalog, it cannot deploy its graph over a newer one.
+    names: DeployNames,
     /// The version the client's graph was made from, 0 for none.
     expected_parent: Option<u64>,
 }
@@ -169,6 +175,14 @@ pub(super) fn repeated(
 }
 
 impl Prepared {
+    /// The writer the deploy is made for. A dry run records nothing, so it belongs to no start.
+    fn writer(&self) -> Option<&RunWriter> {
+        self.request
+            .writer
+            .as_ref()
+            .filter(|_| !self.request.dry_run)
+    }
+
     /// Whether the pipeline has nowhere to keep state, and so is only checked.
     fn storage_less(&self) -> bool {
         self.request.surface == Surface::Sdp && self.storage.is_none()
@@ -263,15 +277,19 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
         .iter()
         .map(|name| named_member(members(), name, case_sensitive, graph_invalid).cloned())
         .collect::<Result<_, _>>()?;
-    let prepared = Prepared {
+    let mut prepared = Prepared {
         request,
         storage,
         caller,
         case_sensitive,
         formats,
-        deploy_id,
+        names: DeployNames {
+            deploy_id,
+            request_id: None,
+        },
         expected_parent,
     };
+    prepared.names.request_id = prepared.writer().map(|writer| writer.request_id.clone());
     if prepared.storage_less() && prepared.request.graph.members.iter().any(persisted) {
         return Err(KrishivPipelineStorageRequired {}.into());
     }
@@ -330,6 +348,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
+    check_checks(&name, &member.table_properties)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -377,23 +396,56 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
     Some(Existing { id, row, current })
 }
 
-/// The answer to `prepared` when a deploy with its id was recorded while it ran. The pipeline is
+/// The version an earlier send of this deploy got: by the run its writer's request started, else by its names.
+///
+/// `KRISHIV_PIPELINE_WRITER_INVALID` when that run has another token or left the history.
+/// `KRISHIV_PIPELINE_CONCURRENT_DEPLOY` when a start was deployed but got no run, and a newer graph replaced its own: a run
+/// now would be one of that other graph.
+fn made_before(
+    session: &Session,
+    prepared: &Prepared,
+    id: &str,
+) -> Result<Option<u64>, KrishivError> {
+    let request = &prepared.request;
+    let store = &session.state.runtime.catalog_store;
+    store.pipelines(|catalog| {
+        let deployed = catalog.version_of_deploy(id, &prepared.names);
+        let Some(writer) = prepared.writer() else {
+            return Ok(deployed);
+        };
+        let run = catalog
+            .run_of_request(id, writer)
+            .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))?;
+        if let Some(run) = run {
+            return Ok(Some(run.version));
+        }
+        let current = catalog.row(id).map(|row| row.current_version);
+        if deployed.is_some() && deployed != current {
+            return Err(concurrent(request, current));
+        }
+        Ok(deployed)
+    })
+}
+
+/// The answer to `prepared` when another send of it was recorded while it ran. The pipeline is
 /// looked up again: for a first deploy the winner made it, under an id this attempt never had.
 async fn sent_twice(
     session: &Session,
     prepared: &Prepared,
 ) -> Result<Option<DeployPlan>, KrishivError> {
-    let Some(deploy_id) = &prepared.deploy_id else {
+    if prepared.names == DeployNames::default() {
         return Ok(None);
-    };
+    }
     let store = &session.state.runtime.catalog_store;
     let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
         return Ok(None);
     };
     authorize_pipeline(session, prepared, Some(&winner)).await?;
-    Ok(store
-        .pipelines(|catalog| catalog.version_of_deploy(&winner.id, deploy_id))
-        .map(|version| repeated(store, winner.id, version)))
+    if let Some(writer) = &prepared.request.writer {
+        writer.check_scope(&winner.id, &key_text(&prepared.request))?;
+    }
+    let version = made_before(session, prepared, &winner.id)?;
+    Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
 /// Where a test can hold one deploy while another one runs.
@@ -459,9 +511,8 @@ async fn attempt(
             Some(writer.new_id(taken, &key_text(request))?)
         }
     };
-    if let (Some(deploy_id), Some(found)) = (&prepared.deploy_id, &existing)
-        && let Some(version) =
-            store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
+    if let Some(found) = &existing
+        && let Some(version) = made_before(session, prepared, &found.id)?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -529,7 +580,7 @@ async fn attempt(
             deployed_by: prepared.caller.clone(),
             deployed_at: crate::table_commands::now_ms().saturating_mul(1000),
             graph_fingerprint: graph_fingerprint(&request, &graph, &analysed),
-            deploy_id: prepared.deploy_id.clone(),
+            names: prepared.names.clone(),
             expected_parent_version: prepared.expected_parent,
         },
     );
@@ -561,6 +612,7 @@ async fn attempt(
         current,
         &request,
         &graph,
+        &found,
         hex(new.graph_fingerprint),
         existing.as_ref().map(|e| e.row.current_version),
     );
@@ -586,26 +638,32 @@ async fn attempt(
     pause(Point::BeforeWrite).await;
     if changes.no_op {
         let version = existing.as_ref().map(|e| e.row.current_version);
-        // A new display name of an unchanged pipeline is still registered.
-        if let (PipelineKey::Storage(_), Some(alias), Some(id)) =
-            (&request.key, &request.display_name, &existing_id)
-        {
-            let (id, alias) = (id.clone(), alias.clone());
-            store
-                .commit_pipelines(move |catalog| catalog.offer_alias(&id, alias))
-                .await?;
-        }
-        if let (Some(deploy_id), Some(id), Some(version)) =
-            (&prepared.deploy_id, &existing_id, version)
-        {
-            let (pipeline, deploy_id) = (id.clone(), deploy_id.clone());
+        if let (Some(id), Some(version)) = (&existing_id, version) {
+            let (pipeline, names) = (id.clone(), prepared.names.clone());
+            let writer = prepared.writer().cloned();
+            // A new display name of an unchanged pipeline is still registered.
+            let alias = match request.key {
+                PipelineKey::Storage(_) => request.display_name.clone(),
+                PipelineKey::Name(_) | PipelineKey::Id(_) => None,
+            };
             let recorded = store
                 .commit_pipelines(move |catalog| {
-                    catalog.record_unchanged_deploy(&pipeline, &deploy_id, version)
+                    let current = catalog.row(&pipeline).map(|row| row.current_version);
+                    // A start runs what is current, so its graph must still be that.
+                    let moved = writer.is_some() && current != Some(version);
+                    if moved || catalog.sent_before(&pipeline, &names, writer.as_ref()) {
+                        return Err(current);
+                    }
+                    if let Some(alias) = alias {
+                        catalog.offer_alias(&pipeline, alias);
+                    }
+                    catalog.record_unchanged_deploy(&pipeline, &names, version);
+                    Ok(())
                 })
                 .await?;
-            if recorded != version {
-                return Ok(Some(repeated(store, id.clone(), recorded)));
+            if let Err(current) = recorded {
+                let made = sent_twice(session, prepared).await?;
+                return made.map(Some).ok_or_else(|| concurrent(&request, current));
             }
         }
         return Ok(Some(plan(
@@ -621,6 +679,7 @@ async fn attempt(
     let write = DeployWrite {
         expected: existing.as_ref().map(|e| e.row.current_version),
         deployment: Arc::new(new),
+        writer: prepared.writer().cloned(),
         name: match (&existing, &request.key) {
             (None, PipelineKey::Name(name)) => Some(name.clone()),
             _ => None,
@@ -671,29 +730,44 @@ async fn attempt(
     }
 }
 
-/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
-/// the current deployment has, which read nothing anymore.
+/// What the plan says of each member itself: the requested graph, then the members only the current
+/// deployment has, which read nothing anymore.
 fn shape(
     current: Option<&PipelineDeployment>,
     request: &DeployRequest,
     graph: &Graph,
+    found: &GraphFound,
     fingerprint: String,
     compared_version: Option<u64>,
 ) -> Shape {
-    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+    let mut members: BTreeMap<DatasetName, Facts> = current
         .into_iter()
         .flat_map(|deployment| &deployment.members)
-        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .map(|member| (member.ident.clone(), Facts::recorded(member)))
         .collect();
     for (index, member) in request.graph.members.iter().enumerate() {
-        let reads: BTreeSet<&DatasetName> = graph
-            .definitions
-            .iter()
-            .filter(|definition| definition.member == index)
-            .flat_map(|definition| &definition.reads)
-            .collect();
-        let reads = reads.into_iter().cloned().collect();
-        members.insert(member.name.clone(), (member.kind, reads));
+        let mut reads = BTreeSet::new();
+        let mut connections = BTreeSet::new();
+        let mut user_code = false;
+        for (position, definition) in graph.of_member(index) {
+            reads.extend(definition.reads.iter().cloned());
+            match found.definitions.get(position) {
+                Some(found) => {
+                    user_code |= found.user_code;
+                    connections.extend(found.connections.iter().cloned());
+                }
+                // Every definition was analysed.
+                None => {
+                    user_code = true;
+                    connections.insert(super::plan_fields::UNKNOWN.to_owned());
+                }
+            }
+        }
+        let reads = reads.into_iter().collect();
+        members.insert(
+            member.name.clone(),
+            Facts::requested(member, reads, user_code, connections),
+        );
     }
     Shape {
         members,

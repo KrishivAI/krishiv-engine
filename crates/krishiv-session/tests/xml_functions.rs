@@ -325,17 +325,37 @@ fn from_xml_modes_and_errors() {
         class_of(&s, "select to_xml(named_struct('a', 1), map('mode', 1))"),
         ErrorClass::InvalidOptionsNonStringType
     );
-    assert_eq!(
-        class_of(
-            &s,
-            "select from_xml('<p/>', 'a INT', map('excludeAttribute', 'true'))"
-        ),
-        ErrorClass::KrishivUnsupportedFeature
-    );
     // Names Spark does not know are ignored.
     assert_eq!(
         read(&s, "<p><a>1</a></p>", "a INT", "'unknownOption', 'x'"),
         r#"{"a":1}"#
+    );
+}
+
+// Spark 4.2.0 run: an element of a column the query does not read is no field of
+// the file read, so the wildcard takes it.
+#[test]
+fn the_wildcard_takes_the_elements_of_pruned_columns() {
+    let s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f.xml");
+    std::fs::write(&file, "<r><ROW><a>1</a><b>2</b><c>3</c></ROW></r>").unwrap();
+    run(
+        &s,
+        &format!(
+            "create table w (a string, b string, xs_any array<string>) using xml \
+             options (rowTag 'ROW') location '{}'",
+            file.display()
+        ),
+    );
+    // Each query is run as written: an outer select would prune `a` and `b` too.
+    let rest = "array_join(xs_any, ',')";
+    assert_eq!(run(&s, &format!("select {rest} from w")), ["1,2,3"]);
+    assert_eq!(run(&s, &format!("select a, {rest} from w")), ["1\t2,3"]);
+    assert_eq!(run(&s, &format!("select a, b, {rest} from w")), ["1\t2\t3"]);
+    assert_eq!(
+        run(&s, &format!("select {rest} from w where b = '2'")),
+        ["1,3"]
     );
 }
 
@@ -869,4 +889,43 @@ fn to_xml_writes_void_fields_as_spark_does() {
         ),
         ["<ROW>\n    <a>N</a>\n</ROW>"]
     );
+}
+
+#[test]
+fn from_xml_map_keys_keep_attributes_and_the_last_value() {
+    let s = session();
+    // `excludeAttribute` does not reach a map's attributes, as in Spark's `convertMap`.
+    assert_eq!(
+        read(
+            &s,
+            r#"<r><m a="1"><k>2</k></m></r>"#,
+            "m MAP<STRING,STRING>",
+            "'excludeAttribute', 'true'"
+        ),
+        r#"{"m":{"_a":"1","k":"2"}}"#
+    );
+    assert_eq!(
+        read(
+            &s,
+            "<r><m><p:k>1</p:k><j>0</j><q:k>2</q:k></m></r>",
+            "m MAP<STRING,STRING>",
+            "'ignoreNamespace', 'true'"
+        ),
+        r#"{"m":{"k":"2","j":"0"}}"#
+    );
+}
+
+#[test]
+fn to_xml_refuses_a_reserved_array_element_name_for_inner_arrays() {
+    let s = session();
+    for name in ["_VALUE", "_i"] {
+        let sql = format!(
+            "select to_xml(named_struct('a', array(array(1))), map('arrayElementName', '{name}'))"
+        );
+        assert_eq!(
+            class_of(&s, &sql),
+            ErrorClass::KrishivUnsupportedFeature,
+            "{name}"
+        );
+    }
 }

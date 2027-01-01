@@ -8,7 +8,7 @@
     reason = "integration-test helpers are outside #[test] fns"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -19,6 +19,7 @@ use krishiv_common::error::{KrishivComputeAccessCheckUnavailable, KrishivCompute
 use krishiv_server::admin_v1::{AdminConfig, SessionAdmin, router};
 use krishiv_server::guard::{Caller, Guard, GuardRequest, Refusal};
 use krishiv_session::auth::{Authenticated, Method, Role};
+use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use krishiv_session::pipelines::{
     Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RunRequest,
     RunTrigger, RunWriter, Surface,
@@ -63,12 +64,28 @@ impl Guard for Roles {
     }
 }
 
+/// Deploys a pipeline with the one dataset `dataset` and returns its id.
+async fn deploy(owner: &Session, storage: &str, dataset: &str) -> String {
+    let name = ["spark_catalog", "default", dataset].map(str::to_owned);
+    let mut member = MemberSpec::new(name.to_vec(), MemberKind::MaterializedView);
+    member.source = Some(Definition::Sql("SELECT k FROM src".to_owned()));
+    let mut graph = PipelineGraph::default();
+    graph.members.push(member);
+    let key = PipelineKey::Storage(storage.to_owned());
+    let plan = owner
+        .pipelines()
+        .deploy(DeployRequest::new(key, Surface::Sdp, graph))
+        .await
+        .unwrap();
+    plan.pipeline_id.unwrap()
+}
+
 /// A server over a runtime in which `owner` deployed one pipeline.
 struct Server {
     app: Router,
     id: String,
     owner: Session,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Server {
@@ -94,17 +111,7 @@ impl Server {
         ] {
             owner.sql(sql).await.unwrap().collect().await.unwrap();
         }
-        let name = ["spark_catalog", "default", "totals"].map(str::to_owned);
-        let mut member = MemberSpec::new(name.to_vec(), MemberKind::MaterializedView);
-        member.source = Some(Definition::Sql("SELECT k FROM src".to_owned()));
-        let mut graph = PipelineGraph::default();
-        graph.members.push(member);
-        let key = PipelineKey::Storage(format!("file://{path}/pipeline"));
-        let plan = owner
-            .pipelines()
-            .deploy(DeployRequest::new(key, Surface::Sdp, graph))
-            .await
-            .unwrap();
+        let id = deploy(&owner, &format!("file://{path}/pipeline"), "totals").await;
         let config = AdminConfig {
             loopback: true,
             allowed_hosts: Vec::new(),
@@ -113,9 +120,9 @@ impl Server {
         let admin = configure(SessionAdmin::new(Arc::clone(&runtime)), runtime);
         Self {
             app: router(Arc::new(admin), Arc::new(Roles), config),
-            id: plan.pipeline_id.unwrap(),
+            id,
             owner,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -149,6 +156,15 @@ impl Server {
         self.call(who, "POST", &path, body).await
     }
 
+    /// The pipeline `id` is as `owner` deployed it.
+    async fn is_unchanged(&self, id: &str) {
+        let (status, body) = self.get(OWNER, &format!("/pipelines/{id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pipeline"]["owner"], "owner", "{body}");
+        assert_eq!(body["pipeline"]["state"], "active", "{body}");
+        assert_ne!(body["pipeline"]["awaitingOwner"], true, "{body}");
+    }
+
     /// The run `run_id` once it has ended.
     async fn ended(&self, who: &str, run_id: &str) -> Value {
         let path = format!("/pipelines/{}/runs/{run_id}", self.id);
@@ -167,6 +183,8 @@ impl Server {
 const OWNER: &str = "owner:viewer";
 const ADMIN: &str = "root:admin";
 const OTHER: &str = "other:viewer";
+const HEIR: &str = "heir:viewer";
+const TO_HEIR: &str = r#"{"ownerKind": "user", "ownerName": "heir"}"#;
 
 #[tokio::test]
 async fn the_owner_and_an_admin_see_a_pipeline() {
@@ -206,8 +224,13 @@ async fn a_hidden_pipeline_is_not_found() {
         ("POST", ":pause"),
         ("POST", ":resume"),
         ("POST", ":refresh"),
+        ("POST", ":transfer"),
     ] {
-        let body = if method == "GET" { "" } else { "{}" };
+        let body = match (method, suffix) {
+            ("GET", _) => "",
+            (_, ":transfer") => TO_HEIR,
+            _ => "{}",
+        };
         let mut answers = Vec::new();
         for id in [server.id.as_str(), missing] {
             let path = format!("/pipelines/{id}{suffix}");
@@ -457,4 +480,228 @@ async fn a_caller_the_session_check_refuses_changes_nothing() {
     let (status, body) = server.get(OWNER, &path).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pipeline"]["state"], "active", "{body}");
+}
+
+/// The new owner decides whether the pipeline runs again: until they resume or run it nobody else can, not even
+/// who gave it away or who owned it.
+#[tokio::test]
+async fn a_transferred_pipeline_waits_for_its_new_owner() {
+    let server = Server::new().await;
+    let (status, body) = server.post(ADMIN, "transfer", TO_HEIR).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["pipelineId"], server.id.as_str(), "{body}");
+    assert_eq!(body["pipeline"]["owner"], "heir", "{body}");
+    assert_eq!(body["pipeline"]["awaitingOwner"], true, "{body}");
+    assert_eq!(body["pipeline"]["state"], "stopped", "{body}");
+
+    for verb in ["resume", "run"] {
+        let (status, body) = server.post(ADMIN, verb, "{}").await;
+        assert!(status.is_client_error(), "{verb} {status}: {body}");
+        let refused = body.to_string();
+        assert!(
+            refused.contains("KRISHIV_PIPELINE_AWAITING_OWNER"),
+            "{verb}: {refused}"
+        );
+        // It is no longer the former owner's to see.
+        let (status, body) = server.post(OWNER, verb, "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{verb}: {body}");
+    }
+
+    let (status, body) = server.post(HEIR, "resume", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["state"], "active", "{body}");
+    assert_ne!(body["pipeline"]["awaitingOwner"], true, "{body}");
+}
+
+/// A first `run` by the new owner accepts the pipeline as `resume` does, and the run is theirs: it is recorded as
+/// theirs and has their rights. A viewer may not write the pipeline's storage, so this one ends there.
+#[tokio::test]
+async fn a_run_by_the_new_owner_accepts_the_pipeline() {
+    let server = Server::new().await;
+    let (status, body) = server.post(ADMIN, "transfer", TO_HEIR).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = server.post(HEIR, "run", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = server.ended(HEIR, body["runId"].as_str().unwrap()).await;
+    assert_eq!(run["trigger"], "manual", "{run}");
+    assert_eq!(run["triggeredBy"], "heir", "{run}");
+    assert_eq!(run["runAs"], "heir", "{run}");
+    assert_eq!(run["status"], "failed", "{run}");
+    assert_eq!(
+        run["errorClass"], "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED",
+        "{run}"
+    );
+    let (status, body) = server.get(HEIR, &format!("/pipelines/{}", server.id)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["state"], "active", "{body}");
+    assert_ne!(body["pipeline"]["awaitingOwner"], true, "{body}");
+}
+
+/// The owner sees the pipeline, so they are told which right is missing; nothing changes.
+#[tokio::test]
+async fn an_owner_without_manage_cannot_transfer() {
+    let server = Server::new().await;
+    let (status, body) = server.post(OWNER, "transfer", TO_HEIR).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let refused = body.to_string();
+    assert!(
+        refused.contains("KRISHIV_INSUFFICIENT_PERMISSIONS"),
+        "{refused}"
+    );
+    server.is_unchanged(&server.id).await;
+}
+
+/// The administrator is told that an id is unknown, and a transfer that does not say to whom is refused.
+#[tokio::test]
+async fn a_transfer_names_a_pipeline_and_a_principal() {
+    let server = Server::new().await;
+    let missing = "/pipelines/00000000-0000-0000-0000-000000000000:transfer";
+    let (status, body) = server.call(ADMIN, "POST", missing, TO_HEIR).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let text = body.to_string();
+    assert!(text.contains("KRISHIV_PIPELINE_NOT_FOUND"), "{text}");
+
+    for bad in [
+        "{}",
+        r#"{"ownerName": "heir"}"#,
+        r#"{"ownerKind": "group", "ownerName": "heir"}"#,
+        r#"{"ownerKind": "user"}"#,
+        r#"{"ownerKind": "user", "ownerName": " heir"}"#,
+        r#"{"ownerKind": "user", "ownerName": "he\u0007ir"}"#,
+        // The name a caller without an identity runs under.
+        r#"{"ownerKind": "user", "ownerName": "\u0000anonymous"}"#,
+    ] {
+        let (status, body) = server.post(ADMIN, "transfer", bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    server.is_unchanged(&server.id).await;
+}
+
+/// Two storages with the same last folder give two pipelines of one display name. The id says which one moves.
+#[tokio::test]
+async fn a_transfer_moves_only_the_pipeline_of_its_id() {
+    let server = Server::new().await;
+    let path = server.dir.path().to_str().unwrap();
+    let storage = format!("file://{path}/other/pipeline");
+    let second = deploy(&server.owner, &storage, "other_totals").await;
+    assert_ne!(second, server.id);
+
+    let to_second = format!("/pipelines/{second}:transfer");
+    let (status, body) = server.call(ADMIN, "POST", &to_second, TO_HEIR).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["pipelineId"], second.as_str(), "{body}");
+    server.is_unchanged(&server.id).await;
+
+    // The other way round too, so that neither the first nor the last deployed one is what a name would find.
+    let (status, body) = server.post(ADMIN, "transfer", TO_HEIR).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pipeline"]["pipelineId"], server.id.as_str(), "{body}");
+}
+
+/// A transfer to the owner a pipeline has stops nothing, and a retry with the same `requestId` does not take back
+/// the new owner's `resume`.
+#[tokio::test]
+async fn a_repeated_transfer_changes_nothing() {
+    let server = Server::new().await;
+    let same = r#"{"ownerKind": "user", "ownerName": "owner"}"#;
+    let (status, body) = server.post(ADMIN, "transfer", same).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    server.is_unchanged(&server.id).await;
+
+    let body = r#"{"ownerKind": "user", "ownerName": "heir",
+                   "requestId": "8a4b7a0e-54a5-4a83-9a0e-1f0d6f3f9b11"}"#;
+    let (status, first) = server.post(ADMIN, "transfer", body).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, resumed) = server.post(HEIR, "resume", "{}").await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    let (status, again) = server.post(ADMIN, "transfer", body).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    // The first answer, stopped and waiting. A second transfer would answer with the resumed pipeline.
+    assert_eq!(first["pipeline"]["state"], "stopped", "{first}");
+    assert_eq!(first["pipeline"]["awaitingOwner"], true, "{first}");
+    assert_eq!(again["pipeline"], first["pipeline"]);
+    let (_, now) = server.get(HEIR, &format!("/pipelines/{}", server.id)).await;
+    assert_eq!(now["pipeline"]["state"], "active", "{now}");
+}
+
+/// Keeps the admin operations of the runtime's audit events: who, what, on what and how it ended.
+#[derive(Default)]
+struct Operations(Mutex<Vec<[String; 4]>>);
+
+impl EventSink for Operations {
+    fn name(&self) -> &str {
+        "operations"
+    }
+
+    fn deliver(&self, batch: &[Arc<EngineEvent>]) {
+        for event in batch {
+            if let EngineEvent::Audit(audit) = &**event
+                && let AuditEventKind::AdminOperation {
+                    principal,
+                    operation,
+                    target,
+                    outcome,
+                } = &audit.kind
+            {
+                let target = target.clone().unwrap_or_default();
+                self.0.lock().unwrap().push([
+                    principal.clone(),
+                    operation.clone(),
+                    target,
+                    outcome.clone(),
+                ]);
+            }
+        }
+    }
+}
+
+/// A transfer refused before it reaches the pipeline, for its owner name or by the session check, leaves an audit
+/// event as one that went through does.
+#[tokio::test]
+async fn every_transfer_is_an_audit_event() {
+    let operations = Arc::new(Operations::default());
+    let sink = Arc::clone(&operations) as Arc<dyn EventSink>;
+    let server = Server::with(|admin, runtime| {
+        runtime.events().register(sink);
+        admin
+            .with_sessions(Arc::new(move |who: &Authenticated| {
+                Session::builder()
+                    .runtime(Arc::clone(&runtime))
+                    .principal(who.principal.clone())
+                    .build()
+            }))
+            .with_session_admission(Arc::new(|who, _| {
+                let refusal = (who.principal.name == "other").then(|| {
+                    KrishivComputeRunRequired {
+                        compute_id: "cmp-1".to_owned(),
+                    }
+                    .into()
+                });
+                Box::pin(async move { refusal.map_or(Ok(()), Err) })
+            }))
+    })
+    .await;
+    let nobody = r#"{"ownerKind": "user", "ownerName": "\u0000anonymous"}"#;
+    for (who, body, expected) in [
+        (ADMIN, nobody, StatusCode::BAD_REQUEST),
+        ("other:admin", TO_HEIR, StatusCode::FORBIDDEN),
+        (ADMIN, TO_HEIR, StatusCode::OK),
+    ] {
+        let (status, body) = server.post(who, "transfer", body).await;
+        assert_eq!(status, expected, "{who}: {body}");
+    }
+
+    let seen = || operations.0.lock().unwrap().clone();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while seen().len() < 3 && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let id = server.id.as_str();
+    let moved = format!("{id} to user heir");
+    let expected = [
+        ["root", "TransferPipeline", id, "failed"],
+        ["other", "TransferPipeline", id, "failed"],
+        ["root", "TransferPipeline", moved.as_str(), "allowed"],
+    ];
+    assert_eq!(seen(), expected.map(|event| event.map(str::to_owned)));
 }

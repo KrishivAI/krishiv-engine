@@ -53,6 +53,34 @@ fn some_of_the_parts_are_refused_and_the_missing_ones_named() {
 }
 
 #[test]
+fn a_stored_writer_is_checked_like_a_given_one() {
+    let read = |text: &str| serde_json::from_str::<RunWriter>(text);
+    let writer = parts(Some(2), Some("p"), Some("r")).unwrap().unwrap();
+    let text = serde_json::to_string(&writer).unwrap();
+    assert_eq!(read(&text).unwrap(), writer);
+    for text in [
+        r#"{"token":0,"scope":"p","request_id":"r"}"#,
+        r#"{"token":1,"scope":" ","request_id":"r"}"#,
+        r#"{"token":1,"scope":"p","request_id":""}"#,
+        r#"{"token":1,"scope":"p"}"#,
+    ] {
+        assert!(read(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_writer_emptied_after_it_was_made_is_refused() {
+    let mut writer = parts(Some(2), Some("p"), Some("r")).unwrap().unwrap();
+    writer.check_scope("p", "p").unwrap();
+    writer.request_id.clear();
+    let error = writer.check_scope("p", "p").unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE"
+    );
+}
+
+#[test]
 fn a_session_names_a_writer_in_its_settings() {
     let session = Session::new().unwrap();
     assert_eq!(RunWriter::of_session(&session).unwrap(), None);

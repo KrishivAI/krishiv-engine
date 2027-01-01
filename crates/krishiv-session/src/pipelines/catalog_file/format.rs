@@ -14,7 +14,7 @@ use super::super::DatasetName;
 use super::super::record::{DefFp, OwnerIdentity, Sha256, StoredDecision};
 use super::super::run_record::RunRecord;
 use super::super::store::image::PipelineImage;
-use super::super::store::{CarriedDecision, PipelineRow, PipelineState};
+use super::super::store::{CarriedDecision, DeployNames, PipelineRow, PipelineState};
 
 /// The version of all three documents this build writes.
 const VERSION: u32 = 1;
@@ -99,7 +99,8 @@ struct DefinitionEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnchangedDeploy {
-    deploy_id: String,
+    deploy_id: Option<String>,
+    request_id: Option<String>,
     version: u64,
 }
 
@@ -116,7 +117,7 @@ pub(super) struct PipelineRecord {
     state: PipelineState,
     awaiting_owner: Option<OwnerIdentity>,
     name: Option<String>,
-    alias: Option<String>,
+    aliases: BTreeSet<String>,
     storage: Option<StorageEntry>,
     members: BTreeSet<DatasetName>,
     untag_pending: BTreeSet<DatasetName>,
@@ -129,6 +130,7 @@ pub(super) struct PipelineRecord {
     out_of_step: BTreeSet<DatasetName>,
     removed_at: Vec<VersionEntry>,
     unchanged_deploys: Vec<UnchangedDeploy>,
+    dropped_requests: Vec<String>,
     /// The open runs, and the closed ones that do not fill a file yet.
     pub(super) runs: Vec<NumberedRun>,
     /// The files of the other closed runs.
@@ -169,7 +171,7 @@ impl PipelineRecord {
             state: row.state,
             awaiting_owner: row.awaiting_owner.clone(),
             name: image.name.clone(),
-            alias: image.alias.clone(),
+            aliases: image.aliases.clone(),
             storage: row.storage.as_ref().map(|uri| StorageEntry {
                 uri: uri.clone(),
                 adopted_marker: image.adopted_marker.clone(),
@@ -201,11 +203,13 @@ impl PipelineRecord {
             unchanged_deploys: image
                 .unchanged_deploys
                 .iter()
-                .map(|(deploy_id, version)| UnchangedDeploy {
-                    deploy_id: deploy_id.clone(),
+                .map(|(names, version)| UnchangedDeploy {
+                    deploy_id: names.deploy_id.clone(),
+                    request_id: names.request_id.clone(),
                     version: *version,
                 })
                 .collect(),
+            dropped_requests: image.dropped_requests.iter().cloned().collect(),
             runs,
             run_files,
         }
@@ -239,7 +243,7 @@ impl PipelineRecord {
                 untag_pending: self.untag_pending,
             },
             name: self.name,
-            alias: self.alias,
+            aliases: self.aliases,
             adopted_marker,
             members: self.members,
             deployments: BTreeMap::new(),
@@ -256,8 +260,15 @@ impl PipelineRecord {
             unchanged_deploys: self
                 .unchanged_deploys
                 .into_iter()
-                .map(|entry| (entry.deploy_id, entry.version))
+                .map(|entry| {
+                    let names = DeployNames {
+                        deploy_id: entry.deploy_id,
+                        request_id: entry.request_id,
+                    };
+                    (names, entry.version)
+                })
                 .collect(),
+            dropped_requests: self.dropped_requests.into(),
         }
     }
 }

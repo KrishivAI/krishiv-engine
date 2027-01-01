@@ -42,9 +42,9 @@ impl ReleasedThrough {
     /// Commits `epoch` in `handle`, then releases the handle's snapshots of the departed epochs. A
     /// snapshot that could not be removed does not fail the epoch: the next commit tries it again.
     ///
-    /// Call it once in every epoch, also one without state changes, and report the snapshot it returns
-    /// ([`StateHandle::release`]): an older snapshot reported again would be deleted under the manifest
-    /// that names it.
+    /// Call it once in every epoch, also one without state changes, and report the snapshot it returns:
+    /// that of an idle epoch is the last one stored, which [`StateHandle::release`] keeps as long as a
+    /// checkpoint that is not released can name it.
     ///
     /// # Errors
     /// Those of [`StateHandle::commit_epoch`]; nothing is released then.

@@ -8,13 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use krishiv_types::StructType;
 
 use super::diff::Diff;
+use super::plan_fields::{CHECKS_NOT_EVALUATED, Facts};
 use super::record::{
     ArtifactRef, ClientCode, DefFp, Fp128, Member, MemberOptions, OperatorState, OwnerIdentity,
     PipelineDeployment, StoredFlow, StoredFormat, StoredKind, StoredLocation,
 };
+use super::store::DeployNames;
 use super::{
-    DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberClass, MemberKind, MemberPlan,
-    MemberSpec, PipelineKey,
+    DatasetName, Decision, DeployPlan, DeployRequest, Effect, MemberClass, MemberPlan, MemberSpec,
+    PipelineKey,
 };
 
 /// What the owner's analysis found about one member.
@@ -44,7 +46,7 @@ pub(super) struct Stamp {
     pub(super) deployed_by: OwnerIdentity,
     pub(super) deployed_at: i64,
     pub(super) graph_fingerprint: Fp128,
-    pub(super) deploy_id: Option<String>,
+    pub(super) names: DeployNames,
     pub(super) expected_parent_version: Option<u64>,
 }
 
@@ -99,7 +101,8 @@ pub(super) fn deployment(
         surface: request.surface.into(),
         engine_version: env!("CARGO_PKG_VERSION").to_owned(),
         source_locations: specs.iter().flat_map(locations).collect(),
-        deploy_id: stamp.deploy_id,
+        deploy_id: stamp.names.deploy_id,
+        request_id: stamp.names.request_id,
         expected_parent_version: stamp.expected_parent_version,
     }
 }
@@ -166,7 +169,7 @@ fn locations(spec: &MemberSpec) -> Vec<StoredLocation> {
 /// What a plan says about the graph itself.
 pub(super) struct Shape {
     /// Every member of the requested graph and of the deployment it is compared with.
-    pub(super) members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)>,
+    pub(super) members: BTreeMap<DatasetName, Facts>,
     pub(super) fingerprint: String,
     pub(super) compared_version: Option<u64>,
 }
@@ -199,14 +202,19 @@ pub(super) fn plan(
             if member.class == MemberClass::Removed {
                 lints.push("the table is kept and no longer refreshed".to_owned());
             }
-            let (kind, reads) = shape.members.get(&member.name).cloned().unwrap_or_else(|| {
-                // The shape has every member of both graphs.
-                (MemberKind::MaterializedView, Vec::new())
-            });
+            // The shape has every member of both graphs.
+            let facts = shape
+                .members
+                .get(&member.name)
+                .cloned()
+                .unwrap_or_else(Facts::unknown);
+            if member.class != MemberClass::Removed && !facts.check_actions.is_empty() {
+                lints.push(CHECKS_NOT_EVALUATED.to_owned());
+            }
             MemberPlan {
                 name: member.name.clone(),
-                kind,
-                reads,
+                kind: facts.kind,
+                reads: facts.reads,
                 class: member.class,
                 decision: member.decision.map(Decision::from),
                 // A run with a selection leaves every other dataset as it is.
@@ -222,6 +230,10 @@ pub(super) fn plan(
                 lints,
                 schema: analysed.and_then(|a| a.schema.clone()),
                 downstream: downstream.contains(&member.name),
+                user_code: facts.user_code,
+                auto_cdc: facts.auto_cdc,
+                check_actions: facts.check_actions.into_iter().collect(),
+                connections: facts.connections.into_iter().collect(),
             }
         })
         .collect();

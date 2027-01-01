@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The byte layout of a stateful processor's state (T033 note §4).
 //!
-//! Every key is `[key group, u16 BE][tag, u8]` and then, by tag:
+//! Every key is `[key group, u16 BE][slot, u16 BE][tag, u8]` and then, by tag:
 //!
 //! | Tag | Rest of the key | Value |
 //! |---|---|---|
@@ -18,17 +18,20 @@
 //! tasks may define their variables in another order and a rescale puts their state together; and in front of the
 //! user key, so that all of a variable's entries of a key group are one range. The user key is the
 //! order-preserving key encoding, which is prefix-free for one list of key types.
+//!
+//! No value carries a schema id ([`krishiv_state::ValueSchemaId`]): a variable has the schema its processor declares,
+//! not the state's value schema, and every value starts with a flag or version byte of its own.
 
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
 use krishiv_exec::rows::norm_key::{check_state_key_len, prefix_successor};
-use krishiv_state::key::{decode_ordered_i64, encode_key, ordered_i64};
-use krishiv_state::{KeyGroup, StateOperatorId};
+use krishiv_state::key::{KEY_HEAD_BYTES, decode_ordered_i64, encode_key, ordered_i64};
+use krishiv_state::{KeyGroup, StateOperatorId, StateSlot};
 
 use super::StateKey;
 
-/// The name of the operator's state in its namespace, before the key format suffix.
+/// The name of the operator's state, before the key format suffix.
 pub(super) const STATE_NAME: &str = "stateful-processor";
 
 pub(super) const TAG_VALUE: u8 = 0x01;
@@ -60,15 +63,15 @@ pub(super) fn corrupt(message: impl Into<String>) -> KrishivError {
     KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
 }
 
-/// The key `[group][tag][parts...]`, refused when it is longer than a state key may be.
-fn key(operator: StateOperatorId, group: KeyGroup, tag: u8, parts: &[&[u8]]) -> Result<Bytes> {
+/// The key `[group][slot][tag][parts...]`, refused when it is longer than a state key may be.
+fn key(layout: Layout, group: KeyGroup, tag: u8, parts: &[&[u8]]) -> Result<Bytes> {
     let mut user = Vec::with_capacity(1 + parts.iter().map(|part| part.len()).sum::<usize>());
     user.push(tag);
     for part in parts {
         user.extend_from_slice(part);
     }
-    let key = encode_key(group, &user);
-    check_state_key_len(key.len(), operator.0, STATE_NAME)?;
+    let key = encode_key(group, layout.slot, &user);
+    check_state_key_len(key.len(), layout.operator.0, STATE_NAME)?;
     Ok(key)
 }
 
@@ -89,6 +92,7 @@ fn name_len(name: &str) -> Result<[u8; 2]> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Layout {
     pub(super) operator: StateOperatorId,
+    pub(super) slot: StateSlot,
 }
 
 impl Layout {
@@ -101,7 +105,7 @@ impl Layout {
         suffix: &[u8],
     ) -> Result<Bytes> {
         key(
-            self.operator,
+            self,
             key_of.group,
             tag,
             &[&name_len(name)?, name.as_bytes(), &key_of.user, suffix],
@@ -110,18 +114,13 @@ impl Layout {
 
     /// The prefix of all entries of a variable in `group`.
     pub(super) fn variable_prefix(self, tag: u8, name: &str, group: KeyGroup) -> Result<Bytes> {
-        key(
-            self.operator,
-            group,
-            tag,
-            &[&name_len(name)?, name.as_bytes()],
-        )
+        key(self, group, tag, &[&name_len(name)?, name.as_bytes()])
     }
 
     /// The prefix of a key's timers.
     pub(super) fn timers_of_key(self, key_of: &StateKey, kind: u8) -> Result<Bytes> {
         key(
-            self.operator,
+            self,
             key_of.group,
             TAG_TIMER_BY_KEY,
             &[&key_of.user, &[kind]],
@@ -131,7 +130,7 @@ impl Layout {
     /// The key of a timer in the index by key.
     pub(super) fn timer_by_key(self, key_of: &StateKey, kind: u8, ms: i64) -> Result<Bytes> {
         key(
-            self.operator,
+            self,
             key_of.group,
             TAG_TIMER_BY_KEY,
             &[&key_of.user, &[kind], &ordered_i64(ms)],
@@ -140,19 +139,14 @@ impl Layout {
 
     /// The key of a key's group state.
     pub(super) fn group_state(self, key_of: &StateKey) -> Result<Bytes> {
-        key(
-            self.operator,
-            key_of.group,
-            TAG_GROUP_STATE,
-            &[&key_of.user],
-        )
+        key(self, key_of.group, TAG_GROUP_STATE, &[&key_of.user])
     }
 
     /// The prefix of a time index in `group`.
     pub(super) fn time_prefix(self, index: TimeIndex, group: KeyGroup) -> Result<Bytes> {
         match index {
-            TimeIndex::Timers(kind) => key(self.operator, group, TAG_TIMER_BY_TIME, &[&[kind]]),
-            TimeIndex::Timeouts => key(self.operator, group, TAG_GROUP_TIMEOUT, &[]),
+            TimeIndex::Timers(kind) => key(self, group, TAG_TIMER_BY_TIME, &[&[kind]]),
+            TimeIndex::Timeouts => key(self, group, TAG_GROUP_TIMEOUT, &[]),
         }
     }
 
@@ -171,13 +165,8 @@ impl Layout {
     ) -> Result<Bytes> {
         let ms = ordered_i64(ms);
         match index {
-            TimeIndex::Timers(kind) => key(
-                self.operator,
-                group,
-                TAG_TIMER_BY_TIME,
-                &[&[kind], &ms, user],
-            ),
-            TimeIndex::Timeouts => key(self.operator, group, TAG_GROUP_TIMEOUT, &[&ms, user]),
+            TimeIndex::Timers(kind) => key(self, group, TAG_TIMER_BY_TIME, &[&[kind], &ms, user]),
+            TimeIndex::Timeouts => key(self, group, TAG_GROUP_TIMEOUT, &[&ms, user]),
         }
     }
 }
@@ -194,7 +183,7 @@ pub(super) enum TimeIndex {
 impl TimeIndex {
     /// Splits a key of this index into its time and its user key.
     pub(super) fn split(self, key: &Bytes) -> Result<(i64, Bytes)> {
-        let start = 2 + 1 + usize::from(matches!(self, Self::Timers(_)));
+        let start = KEY_HEAD_BYTES + 1 + usize::from(matches!(self, Self::Timers(_)));
         let ms = fixed::<8>(key, start)?;
         Ok((decode_ordered_i64(ms), key.slice(start + 8..)))
     }

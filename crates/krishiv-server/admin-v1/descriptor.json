@@ -2809,6 +2809,54 @@
         }
       }
     },
+    "TransferPipelineRequest": {
+      "fields": {
+        "owner_kind": {
+          "jsonName": "ownerKind",
+          "label": "singular",
+          "number": 2,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "owner_name": {
+          "jsonName": "ownerName",
+          "label": "singular",
+          "number": 3,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "pipeline_id": {
+          "jsonName": "pipelineId",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        },
+        "request_id": {
+          "jsonName": "requestId",
+          "label": "singular",
+          "number": 4,
+          "oneof": null,
+          "optional": false,
+          "type": "string"
+        }
+      }
+    },
+    "TransferPipelineResponse": {
+      "fields": {
+        "pipeline": {
+          "jsonName": "pipeline",
+          "label": "singular",
+          "number": 1,
+          "oneof": null,
+          "optional": false,
+          "type": "message:Pipeline"
+        }
+      }
+    },
     "ValidateResourceGroupConfigRequest": {
       "fields": {
         "document": {
@@ -3215,6 +3263,17 @@
       "privilege": "authenticated",
       "request": "StopPipelineRequest",
       "response": "StopPipelineResponse",
+      "serverStreaming": false
+    },
+    "TransferPipeline": {
+      "clientStreaming": false,
+      "http": {
+        "method": "POST",
+        "path": "/pipelines/{pipeline_id}:transfer"
+      },
+      "privilege": "authenticated",
+      "request": "TransferPipelineRequest",
+      "response": "TransferPipelineResponse",
       "serverStreaming": false
     },
     "ValidateResourceGroupConfig": {

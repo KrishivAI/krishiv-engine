@@ -140,6 +140,11 @@ service AdminService {
 
   // Lets a paused or stopped pipeline run again. After a transfer only the new owner may.
   rpc ResumePipeline(ResumePipelineRequest) returns (ResumePipelineResponse);
+
+  // Gives a pipeline to another owner. It stops, its runs end, and no run starts until the new owner
+  // resumes or runs it. Needs `Manage` on the cluster; owning the pipeline is not enough. The owner it
+  // already has changes nothing.
+  rpc TransferPipeline(TransferPipelineRequest) returns (TransferPipelineResponse);
 }
 
 message GetDiagnosticBundleRequest {
@@ -870,5 +875,19 @@ message ResumePipelineRequest {
 }
 
 message ResumePipelineResponse {
+  Pipeline pipeline = 1;
+}
+
+message TransferPipelineRequest {
+  string pipeline_id = 1;
+  // `user` or `service`. Required.
+  string owner_kind = 2;
+  // The new owner's name, as the server knows its principals. Required. Whether such a principal
+  // exists is not checked.
+  string owner_name = 3;
+  string request_id = 4;
+}
+
+message TransferPipelineResponse {
   Pipeline pipeline = 1;
 }

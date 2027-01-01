@@ -51,3 +51,5 @@ non-exhaustive, so a new key is not caught by the compiler.
 `crates/krishiv-exec/src/rows/norm_key.rs` in the same PR and re-pin its collated goldens. Collated IVM state keys are
 ICU sort-key bytes and carry `COLLATION_DATA` in their state name, so the bump makes an MV refresh in full
 (`missing_operator_state`) instead of reading keys an older ICU wrote (design 0.4-M1 §3 r8 F3).
+`slatedb` bumps: `cargo nextest run -p krishiv-sim --test stream_state_fixture` has to pass on the fixtures as they are
+(`tests/fixtures/stream-state/`), so that the new version reads the state files of the old one. Do not write them again.

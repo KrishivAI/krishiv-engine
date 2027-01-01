@@ -8,9 +8,9 @@ use std::sync::Arc;
 use super::super::DatasetName;
 use super::super::record::{DefFp, PipelineDeployment, StoredKind};
 use super::super::run_record::RunRecord;
-use super::{PipelineCatalog, PipelineRow, PipelineState};
+use super::{DeployNames, PipelineCatalog, PipelineRow, PipelineState};
 
-/// Everything the catalog knows of one pipeline, except the display names after its first one and which runs were asked to stop: a run does not outlive its
+/// Everything the catalog knows of one pipeline, except which runs were asked to stop: a run does not outlive its
 /// process, so that is over when the catalog is read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PipelineImage {
@@ -18,8 +18,8 @@ pub(crate) struct PipelineImage {
     pub(crate) row: PipelineRow,
     /// The explicit name of a pipeline keyed by one.
     pub(crate) name: Option<String>,
-    /// The display name a storage-keyed pipeline is shown under.
-    pub(crate) alias: Option<String>,
+    /// The display names of a storage-keyed pipeline. Each finds it; the first in order is the one it is shown under.
+    pub(crate) aliases: BTreeSet<String>,
     /// The id in the marker of an adopted location. The location itself is `row.storage`.
     pub(crate) adopted_marker: Option<String>,
     /// The datasets the pipeline owns.
@@ -39,8 +39,10 @@ pub(crate) struct PipelineImage {
     /// The last version that removed each member a deploy took out: a run of an older version that is still open
     /// records no refresh of it.
     pub(crate) removed_at: BTreeMap<DatasetName, u64>,
-    /// The deploy ids of deploys that changed nothing, with the version each returned, oldest first.
-    pub(crate) unchanged_deploys: VecDeque<(String, u64)>,
+    /// The names of deploys that changed nothing, with the version each returned, oldest first.
+    pub(crate) unchanged_deploys: VecDeque<(DeployNames, u64)>,
+    /// The request ids of runs the history dropped, oldest first: such a request never starts a second run.
+    pub(crate) dropped_requests: VecDeque<String>,
 }
 
 /// What two pipelines of one catalog both claim. The text never quotes the claim.
@@ -70,7 +72,7 @@ impl PipelineImage {
                 untag_pending: BTreeSet::new(),
             },
             name: None,
-            alias: None,
+            aliases: BTreeSet::new(),
             adopted_marker,
             members: BTreeSet::new(),
             deployments: BTreeMap::new(),
@@ -81,6 +83,7 @@ impl PipelineImage {
             out_of_step: BTreeSet::new(),
             removed_at: BTreeMap::new(),
             unchanged_deploys: VecDeque::new(),
+            dropped_requests: VecDeque::new(),
         }
     }
 
@@ -167,10 +170,10 @@ impl PipelineCatalog {
         {
             return conflict("name", &other);
         }
-        if let Some(alias) = &image.alias
-            && let Some(other) = self.aliases.insert(alias.clone(), id.clone())
-        {
-            return conflict("display name", &other);
+        for alias in &image.aliases {
+            if let Some(other) = self.aliases.insert(alias.clone(), id.clone()) {
+                return conflict("display name", &other);
+            }
         }
         for member in &image.members {
             if let Some(other) = self.owners.insert(member.clone(), id.clone()) {
