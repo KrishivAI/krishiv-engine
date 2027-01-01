@@ -13,6 +13,7 @@
   "sdk": "Connector SDK (Rust)",
   "cloud-files": "cloudFiles: file notifications",
   "kafka": "Kafka",
+  "fluss": "Apache Fluss",
   "kinesis": "Amazon Kinesis",
   "pulsar": "Apache Pulsar",
   "nats": "NATS JetStream",

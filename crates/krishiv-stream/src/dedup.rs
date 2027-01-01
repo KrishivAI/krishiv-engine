@@ -10,8 +10,10 @@
 //!   watermark delay (later duplicates do not extend it), and an index of the entries by that time.
 //!
 //! Rows are compared before the watermark of their own epoch evicts anything, as Spark does: the barrier evicts.
-//! Writes stay in the [`Overlay`] until a checkpoint barrier commits them, so between checkpoints an evicted entry may
-//! still be in the committed state; `evicted_us` tells it from a live one.
+//! Entries and index are states of the task's one instance, each in its own slot; an entry's value starts with the
+//! no-TTL flag and the schema id, and an index entry has no value. Writes stay in the [`Overlay`] until a checkpoint
+//! barrier commits them, so between checkpoints an evicted entry may still be in the committed state; `evicted_us`
+//! tells it from a live one.
 //!
 //! A task restores from one snapshot that covers all its key groups, so a query can restart with as many tasks or with
 //! a multiple of them, each owning part of one old task's groups. With any other number (fewer tasks, or 3 to 4) a new
@@ -35,20 +37,18 @@ use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
 use krishiv_state::key::{encode_key, encode_window_key};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId, StateSlot};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochId, WatermarkView};
 
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
-use crate::ivm_state::sources;
-use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
+use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN};
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod arrival;
 pub mod lower;
@@ -58,11 +58,11 @@ mod tests;
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
-/// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
-const NO_TTL: u8 = 0x00;
-
 /// Deletes waiting in the state handle before they are written out ahead of the commit.
 const FLUSH_BYTES: usize = 8 << 20;
+
+/// Expired index keys read before their entries are deleted: a scan borrows the handle that the deletes go to.
+const EXPIRED_BYTES: usize = 1 << 20;
 
 /// One column of the key. NULL equals NULL.
 ///
@@ -113,8 +113,10 @@ pub struct StreamDedupSpec {
     pub kind: DedupKind,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The places of the operator's states ([`StreamDedup::state_names`]).
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The streaming deduplication operator.
@@ -124,11 +126,15 @@ pub struct StreamDedup {
     encoder: NormKeyEncoder,
     /// Whether entries are stored under their event time.
     time_keyed: bool,
+    /// Where the entries are.
+    entries: StatePlace,
+    /// Where the expiry index is ([`DedupKind::WithinWatermark`] only).
+    index: Option<StatePlace>,
 }
 
-/// One state namespace of a task: what is committed, and the writes since.
+/// One state of a task: where it is, and the writes since the last commit.
 struct Table {
-    handle: Box<dyn StateHandle>,
+    place: StatePlace,
     overlay: Overlay,
 }
 
@@ -145,6 +151,8 @@ pub struct DedupCounters {
 
 /// One task's state.
 struct DedupTask {
+    /// The entries and their index.
+    handle: Box<dyn StateHandle>,
     groups: Range<u32>,
     released: ReleasedThrough,
     memory: Reservation,
@@ -174,7 +182,7 @@ struct Cursor {
 struct KeyedRow {
     row: u32,
     group: KeyGroup,
-    /// The key in the entries' namespace.
+    /// The key of its entry.
     key: Bytes,
     norm_key: Vec<u8>,
     event_us: Option<i64>,
@@ -200,31 +208,41 @@ fn task_of(local: &mut LocalState) -> Result<&mut DedupTask> {
 }
 
 /// The entry of an index key: the same group and key, without the expiry time.
-fn entry_of(group: KeyGroup, index_key: &[u8]) -> Result<Bytes> {
+fn entry_of(group: KeyGroup, entries: StateSlot, index_key: &[u8]) -> Result<Bytes> {
     let norm_key = index_key
         .get(ROW_PREFIX_LEN..)
         .ok_or_else(|| corrupt(format!("an expiry index key of {} bytes", index_key.len())))?;
-    Ok(encode_key(group, norm_key))
+    Ok(encode_key(group, entries, norm_key))
 }
 
-fn expiry_value(expires_us: i64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
+fn expiry_value(entries: StatePlace, expires_us: i64) -> Bytes {
+    let mut value = entries.start_value(8);
     value.extend_from_slice(&expires_us.to_be_bytes());
-    value.into()
+    value.freeze()
 }
 
-fn expiry_of(value: &[u8]) -> Result<i64> {
-    match value.split_first() {
-        Some((&NO_TTL, expires)) => <[u8; 8]>::try_from(expires).ok().map(i64::from_be_bytes),
-        _ => None,
-    }
-    .ok_or_else(|| {
+fn expiry_of(entries: StatePlace, value: &[u8]) -> Result<i64> {
+    let expires = <[u8; 8]>::try_from(entries.read_value(value)?).map_err(|_| {
         corrupt(format!(
             "a deduplication entry of {} bytes is not an expiry time",
             value.len()
         ))
+    })?;
+    Ok(i64::from_be_bytes(expires))
+}
+
+/// The name of the entries' state; the key format is part of it.
+fn entries_name(encoder: &NormKeyEncoder, kind: DedupKind) -> String {
+    encoder.state_name(match kind {
+        DedupKind::Keys => "dedup_keys",
+        DedupKind::WithinWatermark { .. } => "dedup_expiry",
     })
+}
+
+/// The name of the expiry index's state.
+fn index_name(encoder: &NormKeyEncoder, kind: DedupKind) -> Option<String> {
+    let expires = matches!(kind, DedupKind::WithinWatermark { .. });
+    expires.then(|| encoder.state_name("dedup_expiry_index"))
 }
 
 impl DedupTask {
@@ -238,12 +256,17 @@ impl DedupTask {
     /// Forgets the waiting writes that expired by `evicted_us`.
     fn forget_expired(&mut self) -> Result<()> {
         for &group in &self.held {
-            let (from, to) = expired_buckets(group, self.evicted_us);
+            let entries = &mut self.entries;
             match &mut self.index {
-                None => drop(self.entries.overlay.forget_range(&from, &to)),
+                None => {
+                    let (from, to) = entries.place.expired(group, self.evicted_us);
+                    drop(entries.overlay.forget_range(&from, &to));
+                }
                 Some(index) => {
+                    let (from, to) = index.place.expired(group, self.evicted_us);
                     for key in index.overlay.forget_range(&from, &to) {
-                        self.entries.overlay.forget(&entry_of(group, &key)?);
+                        let entry = entry_of(group, entries.place.slot, &key)?;
+                        entries.overlay.forget(&entry);
                     }
                 }
             }
@@ -253,33 +276,52 @@ impl DedupTask {
 
     /// Deletes the committed entries that expired by `evicted_us`.
     async fn delete_expired(&mut self) -> Result<()> {
+        let entries = self.entries.place;
+        let expiring = self.index.as_ref().map_or(entries, |index| index.place);
         for group in self.groups.clone() {
             let group = KeyGroup::new(group)
                 .ok_or_else(|| internal(format!("key group {group} does not exist")))?;
-            let (from, to) = expired_buckets(group, self.evicted_us);
-            let Some(index) = &mut self.index else {
-                self.entries.handle.delete_range(KeyRef(&from), KeyRef(&to));
+            let (from, to) = expiring.expired(group, self.evicted_us);
+            if self.index.is_none() {
+                self.handle.delete_range(KeyRef(&from), KeyRef(&to));
                 continue;
-            };
-            let mut found = false;
-            {
-                let mut expired = index
-                    .handle
-                    .scan_range(KeyRef(&from), KeyRef(&to), LAST_COMMIT);
-                while let Some(entry) = expired.next().await {
-                    let (key, _) = entry?;
-                    found = true;
-                    self.entries.handle.delete(entry_of(group, &key)?);
-                    if self.entries.handle.buffered_bytes() >= FLUSH_BYTES {
-                        self.entries.handle.flush().await?;
-                    }
+            }
+            let (mut next, mut found) = (from.clone(), false);
+            loop {
+                let keys = self.expired_keys(&next, &to).await?;
+                let Some(last) = keys.last() else { break };
+                found = true;
+                // The smallest key after the last one read.
+                next = [&last[..], &[0]].concat().into();
+                for key in &keys {
+                    self.handle.delete(entry_of(group, entries.slot, key)?);
+                }
+                if self.handle.buffered_bytes() >= FLUSH_BYTES {
+                    self.handle.flush().await?;
                 }
             }
             if found {
-                index.handle.delete_range(KeyRef(&from), KeyRef(&to));
+                self.handle.delete_range(KeyRef(&from), KeyRef(&to));
             }
         }
         Ok(())
+    }
+
+    /// The first committed index keys of the range, up to [`EXPIRED_BYTES`] of them; none at its end.
+    async fn expired_keys(&mut self, from: &[u8], to: &[u8]) -> Result<Vec<Bytes>> {
+        let (mut keys, mut bytes) = (Vec::new(), 0);
+        let mut expired = self
+            .handle
+            .scan_range(KeyRef(from), KeyRef(to), LAST_COMMIT);
+        while let Some(entry) = expired.next().await {
+            let (key, _) = entry?;
+            bytes += key.len();
+            keys.push(key);
+            if bytes >= EXPIRED_BYTES {
+                break;
+            }
+        }
+        Ok(keys)
     }
 }
 
@@ -312,11 +354,30 @@ impl StreamDedup {
             && spec
                 .time
                 .is_some_and(|time| spec.keys.iter().any(|k| k.ordinal == time.ordinal));
+        let encoder = NormKeyEncoder::new(&types)?;
+        let entries = spec.layout.place(&entries_name(&encoder, spec.kind))?;
+        let index = index_name(&encoder, spec.kind)
+            .map(|name| spec.layout.place(&name))
+            .transpose()?;
         Ok(Self {
-            encoder: NormKeyEncoder::new(&types)?,
+            encoder,
             spec,
             time_keyed,
+            entries,
+            index,
         })
+    }
+
+    /// The names of the states of a deduplication on keys of the types `keys`, which its layout must place.
+    ///
+    /// # Errors
+    /// A key type that has no key encoding.
+    pub fn state_names(keys: &[DataType], kind: DedupKind) -> Result<Vec<String>> {
+        let encoder = NormKeyEncoder::new(keys)?;
+        let entries = entries_name(&encoder, kind);
+        Ok(std::iter::once(entries)
+            .chain(index_name(&encoder, kind))
+            .collect())
     }
 
     /// What the task that owns `local` did so far.
@@ -333,43 +394,23 @@ impl StreamDedup {
         self.time_keyed || self.spec.kind != DedupKind::Keys
     }
 
-    /// The name of the entries' namespace; the key format is part of it.
-    fn entries_name(&self) -> String {
-        self.encoder.state_name(match self.spec.kind {
-            DedupKind::Keys => "dedup_keys",
-            DedupKind::WithinWatermark { .. } => "dedup_expiry",
-        })
-    }
-
-    async fn open(&self, ctx: &StreamTaskContext, name: String) -> Result<Table> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: name.into(),
-        };
-        let groups = &ctx.key_groups;
-        let from = sources(&self.spec.restore, &namespace, groups)?;
-        let handle = self
-            .spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
-        Ok(Table {
-            handle,
-            overlay: Overlay::default(),
-        })
-    }
-
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DedupTask> {
-        let entries = self.open(ctx, self.entries_name()).await?;
-        let index = match self.spec.kind {
-            DedupKind::Keys => None,
-            DedupKind::WithinWatermark { .. } => {
-                let name = self.encoder.state_name("dedup_expiry_index");
-                Some(self.open(ctx, name).await?)
-            }
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
+        let table = |place| Table {
+            place,
+            overlay: Overlay::default(),
         };
         Ok(DedupTask {
+            handle,
             groups: ctx.key_groups.clone(),
             released: ctx.released.clone(),
             memory: ctx.exec.consumer().reservation(),
@@ -380,8 +421,8 @@ impl StreamDedup {
             },
             evicted_us: i64::MIN,
             deleted_us: i64::MIN,
-            entries,
-            index,
+            entries: table(self.entries),
+            index: self.index.map(table),
             held: BTreeSet::new(),
             cursor: None,
             counters: DedupCounters::default(),
@@ -403,7 +444,7 @@ impl StreamDedup {
             Some(time) => event_times(batch, time.ordinal, time.window)?,
             None => vec![None; num_rows],
         };
-        let name = self.entries_name();
+        let name = entries_name(&self.encoder, self.spec.kind);
         let mut late = 0;
         let mut rows = Vec::with_capacity(num_rows);
         for (row, ((norm_key, group), event_us)) in
@@ -421,9 +462,11 @@ impl StreamDedup {
             let key = match self.spec.kind {
                 DedupKind::Keys => {
                     let time = event_us.filter(|_| self.time_keyed).unwrap_or(NULL_TIME);
-                    encode_window_key(group, time, &norm_key)
+                    encode_window_key(group, self.entries.slot, time, &norm_key)
                 }
-                DedupKind::WithinWatermark { .. } => encode_key(group, &norm_key),
+                DedupKind::WithinWatermark { .. } => {
+                    encode_key(group, self.entries.slot, &norm_key)
+                }
             };
             // The index key is the longest one.
             check_state_key_len(ROW_PREFIX_LEN + norm_key.len(), self.spec.operator.0, &name)?;
@@ -442,7 +485,7 @@ impl StreamDedup {
     /// Whether the committed value of `row`'s key is an entry that was not evicted.
     fn live(&self, row: &KeyedRow, value: &[u8], evicted_us: i64) -> Result<bool> {
         let until = match self.spec.kind {
-            DedupKind::Keys if value != [NO_TTL] => {
+            DedupKind::Keys if !self.entries.read_value(value)?.is_empty() => {
                 return Err(corrupt(format!(
                     "a deduplication key with a value of {} bytes",
                     value.len()
@@ -452,7 +495,7 @@ impl StreamDedup {
                 .event_us
                 .filter(|_| self.time_keyed)
                 .unwrap_or(NULL_TIME),
-            DedupKind::WithinWatermark { .. } => expiry_of(value)?,
+            DedupKind::WithinWatermark { .. } => expiry_of(self.entries, value)?,
         };
         Ok(until > evicted_us)
     }
@@ -487,7 +530,7 @@ impl StreamDedup {
         wanted.dedup();
         if !wanted.is_empty() {
             let refs: Vec<KeyRef<'_>> = wanted.iter().map(|key| KeyRef(key)).collect();
-            let read = task.entries.handle.multi_get(&refs, LAST_COMMIT);
+            let read = task.handle.multi_get(&refs, LAST_COMMIT);
             let found = read.await?;
             if found.len() != wanted.len() {
                 return Err(internal(format!(
@@ -516,16 +559,22 @@ impl StreamDedup {
 
     /// The writes of a row that passed: its entry, and its place in the expiry index.
     fn writes(&self, row: &KeyedRow) -> (Bytes, Option<Bytes>) {
-        let DedupKind::WithinWatermark { delay_us } = self.spec.kind else {
-            return (Bytes::from_static(&[NO_TTL]), None);
+        let (DedupKind::WithinWatermark { delay_us }, Some(index)) = (self.spec.kind, self.index)
+        else {
+            return (self.entries.start_value(0).freeze(), None);
         };
         // Spark reads the time as a long: a NULL and a window are 0 to it.
         let window = self.spec.time.is_some_and(|time| time.window);
         let first_us = row.event_us.filter(|_| !window).unwrap_or(0);
         let expires_us = first_us.saturating_add(delay_us);
         (
-            expiry_value(expires_us),
-            Some(encode_window_key(row.group, expires_us, &row.norm_key)),
+            expiry_value(self.entries, expires_us),
+            Some(encode_window_key(
+                row.group,
+                index.slot,
+                expires_us,
+                &row.norm_key,
+            )),
         )
     }
 
@@ -618,12 +667,11 @@ impl StreamDedup {
             task.deleted_us = task.evicted_us;
         }
         // After the deletes: a key that came back after its entry expired is stored again.
-        let mut snapshots = Vec::with_capacity(2);
         for table in std::iter::once(&mut task.entries).chain(&mut task.index) {
-            table.overlay.drain_into(table.handle.as_mut());
-            let commit = task.released.commit(table.handle.as_mut(), frame.epoch);
-            snapshots.push(commit.await?);
+            table.overlay.drain_into(task.handle.as_mut());
         }
+        let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
+        let snapshots = vec![commit.await?];
         task.held.clear();
         task.settle_memory();
         Ok(EmitStep::Done(Some(snapshots)))

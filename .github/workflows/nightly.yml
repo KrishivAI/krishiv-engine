@@ -430,7 +430,7 @@ jobs:
           uv venv --python 3.11 "$RUNNER_TEMP/venv"
           # Interop versions are pinned in python/ci-interop-constraints.txt.
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" "maturin>=1.9.4,<2" pytest \
-            pyarrow polars duckdb pandas numpy adbc-driver-flightsql \
+            pyarrow polars duckdb pandas numpy adbc-driver-flightsql plotly \
             --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt"
           # Exports RUSTFLAGS, LLVM_PROFILE_FILE and the instrumented target dir.
           # shellcheck source=/dev/null
@@ -1349,7 +1349,7 @@ jobs:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     uses: $/.github/workflows/math-exact.yml
 
-  # Pull requests run these only when their own build files change (main-push.yml runs them too).
+  # Pull requests run these only when their own build files change (main-push.yml runs them by hand).
   binaries:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard
@@ -1367,7 +1367,7 @@ jobs:
     with:
       unpublished: true
 
-  # Pull requests run these only when js or napi paths change (main-push.yml runs them too).
+  # Pull requests run these only when js or napi paths change (main-push.yml runs them by hand).
   js-packages:
     if: needs.guard.outputs.go == 'true' && github.repository == 'KrishivAI/krishiv-engine'
     needs: guard

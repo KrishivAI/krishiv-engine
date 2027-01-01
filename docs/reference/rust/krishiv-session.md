@@ -12568,6 +12568,10 @@ pub struct MemberPlan {
     pub lints: Vec<String>,
     pub schema: Option<krishiv_types::StructType>,
     pub downstream: bool,
+    pub user_code: bool,
+    pub auto_cdc: bool,
+    pub check_actions: Vec<String>,
+    pub connections: Vec<String>,
 }
 ```
 
@@ -12585,6 +12589,10 @@ pub struct MemberPlan {
 | `lints` | `Vec<String>` | Lint findings. |
 | `schema` | `Option<krishiv_types::StructType>` | The schema of the dataset in the new graph, `None` when it is removed. |
 | `downstream` | `bool` | Whether the run refreshes it only because it reads a selected dataset, directly or not.<br>Always false without a selection. |
+| `user_code` | `bool` | Whether it runs code a user wrote: a Python, native or WebAssembly function, or a Python<br>data source, directly or in a view it reads. For a removed member, whether client code was<br>deployed with it. |
+| `auto_cdc` | `bool` | Whether an AUTO CDC flow writes it. |
+| `check_actions` | `Vec<String>` | The actions of the checks its table properties declare (`krishiv.check.<name>.action`),<br>each once, in lower case. The checks are not evaluated yet, which a lint says. |
+| `connections` | `Vec<String>` | What it uses outside the catalog, each name once: the format of a source read by path or of<br>a sink, in lower case, and the scope of each secret the options of a read refer to. Never<br>the value of a secret. For a removed member, the format of its sink. |
 
 ##### Implementations
 
@@ -15859,10 +15867,34 @@ pub use dataframe::GroupedData;
 pub use dataframe::JoinType;
 ```
 
+### Re-export `MergeIntoWriter`
+
+```rust
+pub use dataframe::MergeIntoWriter;
+```
+
 ### Re-export `StorageLevel`
 
 ```rust
 pub use dataframe::StorageLevel;
+```
+
+### Re-export `WhenMatched`
+
+```rust
+pub use dataframe::WhenMatched;
+```
+
+### Re-export `WhenNotMatched`
+
+```rust
+pub use dataframe::WhenNotMatched;
+```
+
+### Re-export `WhenNotMatchedBySource`
+
+```rust
+pub use dataframe::WhenNotMatchedBySource;
 ```
 
 ### Re-export `Estimate`
@@ -16193,6 +16225,12 @@ pub use partitioned_source::PartitionedSource;
 
 ```rust
 pub use partitioned_source::PlannedPartitions;
+```
+
+### Re-export `ReadStop`
+
+```rust
+pub use partitioned_source::ReadStop;
 ```
 
 ### Re-export `SourceRead`

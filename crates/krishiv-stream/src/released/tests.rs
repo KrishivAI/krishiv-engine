@@ -77,9 +77,8 @@ impl StateHandle for Calls {
             let ns = StateNamespace {
                 query: QueryId(1),
                 operator: StateOperatorId(0),
-                name: Arc::from("agg"),
             };
-            Ok(StateSnapshot::new(ns, 0..1, "memory", 1, b"h"))
+            Ok(StateSnapshot::new(ns, 0..1, epoch, "memory", 1, b"h"))
         })
     }
     fn release(&mut self, through: EpochId) -> BoxFuture<'_, ()> {

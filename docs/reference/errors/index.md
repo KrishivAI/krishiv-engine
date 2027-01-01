@@ -1857,6 +1857,7 @@ Krishiv raises.
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_CHANGED`](krishiv.md#krishiv_flight_sql_schema_changed) | `55000` |
 | [`KRISHIV_FLIGHT_SQL_SCHEMA_TABLES_LIMIT`](krishiv.md#krishiv_flight_sql_schema_tables_limit) | `54000` |
 | [`KRISHIV_FLIGHT_SQL_STATEMENT_TOO_LARGE`](krishiv.md#krishiv_flight_sql_statement_too_large) | `54000` |
+| [`KRISHIV_FLUSS_CLIENT_ERROR`](krishiv.md#krishiv_fluss_client_error) | `08000` |
 | [`KRISHIV_GRANTS_STORE_FAILURE`](krishiv.md#krishiv_grants_store_failure) | `58030` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_FAILED`](krishiv.md#krishiv_iceberg_alter_commit_failed) | `40001` |
 | [`KRISHIV_ICEBERG_ALTER_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_iceberg_alter_commit_state_unknown) | `40003` |
@@ -2022,6 +2023,7 @@ Krishiv raises.
 | [`KRISHIV_STATEMENT_UNSUPPORTED_FORMAT`](krishiv.md#krishiv_statement_unsupported_format) | `0A000` |
 | [`KRISHIV_STATE_INSTANCE_LIMIT`](krishiv.md#krishiv_state_instance_limit) | `54000` |
 | [`KRISHIV_STATE_KEY_TOO_LARGE`](krishiv.md#krishiv_state_key_too_large) | `54000` |
+| [`KRISHIV_STATE_SLOTS_EXHAUSTED`](krishiv.md#krishiv_state_slots_exhausted) | `54000` |
 | [`KRISHIV_STATE_TTL_CHANGELOG_INPUT`](krishiv.md#krishiv_state_ttl_changelog_input) | `0A000` |
 | [`KRISHIV_STATE_TTL_CLOCK_CHANGED`](krishiv.md#krishiv_state_ttl_clock_changed) | `22023` |
 | [`KRISHIV_STATE_TTL_COMPLETE_MODE`](krishiv.md#krishiv_state_ttl_complete_mode) | `0A000` |

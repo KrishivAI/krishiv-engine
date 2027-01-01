@@ -97,6 +97,20 @@ async fn a_filtered_principal_reads_through_the_policy_over_flight_sql() {
     ] {
         run(&mut h, OPS, sql).await.expect(sql);
     }
+    #[cfg(feature = "delta")]
+    {
+        // A subscription cannot apply a row filter or a column mask, so it is refused.
+        let feed = "CREATE TABLE default.feed (a INT, b INT) USING delta \
+                    TBLPROPERTIES (delta.enableChangeDataFeed = true)";
+        run(&mut h, OPS, feed).await.expect(feed);
+        let request = authed(
+            futures::stream::iter([super::subscribe::subscribe_to("default.feed".to_owned())]),
+            OTHER,
+            None,
+        );
+        let e = h.client.do_exchange(request).await.expect_err("filtered");
+        assert!(e.message().contains("UNSUPPORTED_FEATURE"), "{e:?}");
+    }
     let read = "SELECT a, b FROM default.t ORDER BY a";
     // In either order: neither principal is served the other's rows.
     for _ in 0..2 {
