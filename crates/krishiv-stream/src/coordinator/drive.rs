@@ -107,6 +107,11 @@ pub trait DriverEnv: Send + Sync {
     /// comes first.
     fn idle(&self, _started_ms: i64) {}
 
+    /// Everything that was in the sources when a tick began is processed, as [`Self::idle`] says of
+    /// the last tick; here the tick is the one `later` ticks before it. The epochs of a continuous
+    /// run overlap, so an epoch's tick is rarely the last one when the epoch is over.
+    fn caught_up(&self, _later: u64) {}
+
     /// Asked before each epoch; an error ends the query, once the epochs that already ran are
     /// committed. A cancel of the query does not wait for the answer.
     fn before_epoch(&self) -> BoxFuture<'_, Result<(), KrishivError>> {

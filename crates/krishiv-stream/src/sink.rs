@@ -94,6 +94,17 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
 
 /// One task's writer.
 pub trait StreamSinkWriter: Send {
+    /// `epoch` starts, in the continuous profile only: its rows come while the epoch is open, and
+    /// its barrier may be minutes away, so a writer that runs user code per row does it in
+    /// [`Self::write`] from now on. `assigned` is false when the task has no input partition so far.
+    /// The default does nothing: the writer stages until [`Self::prepare`].
+    ///
+    /// # Errors
+    /// The writer's own, such as the user's code.
+    fn begin(&mut self, _epoch: EpochId, _assigned: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// Stages rows, invisible until committed.
     fn write<'a>(&'a mut self, batch: &'a Batch) -> BoxFuture<'a, Result<()>>;
 

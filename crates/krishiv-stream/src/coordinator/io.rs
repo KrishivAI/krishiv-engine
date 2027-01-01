@@ -149,6 +149,21 @@ pub trait CoordinatorIo: Send + Sync {
     /// The source's error.
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>>;
 
+    /// `source` no longer lists these splits, which the query has read up to the given positions:
+    /// [`StreamSource::splits_lost`](crate::StreamSource::splits_lost). `Ok`: the query goes on
+    /// without them. Default: `Ok`.
+    ///
+    /// # Errors
+    /// The source's data-loss error; the query fails with it.
+    fn splits_lost<'a>(
+        &'a self,
+        source: SourceId,
+        splits: &'a Offsets,
+    ) -> BoxFuture<'a, Result<(), KrishivError>> {
+        let _ = (source, splits);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// The read units of `split` in `[from, to)`, deterministic so a replay reads the same units
     /// (R3).
     ///

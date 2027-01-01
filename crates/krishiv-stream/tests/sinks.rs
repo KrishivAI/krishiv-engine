@@ -376,6 +376,63 @@ fn an_error_of_foreach_close_fails_the_epoch() -> TestResult {
     Ok(())
 }
 
+fn taken(events: &Events) -> Vec<String> {
+    events
+        .lock()
+        .map(|mut e| std::mem::take(&mut *e))
+        .unwrap_or_default()
+}
+
+/// The calls are those of the batched epochs, made while the epoch is open.
+#[test]
+fn foreach_gets_the_rows_of_a_continuous_epoch_as_they_come() -> TestResult {
+    let events = Events::default();
+    let mut writer = foreach(&events, true, None).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    assert_eq!(taken(&events), ["open 0 0"]);
+    now(writer.write(&ints(vec![1])?))?;
+    assert_eq!(taken(&events), ["process 1"]);
+    now(writer.write(&ints(vec![2])?))?;
+    now(writer.prepare(EpochId(0)))?;
+    assert_eq!(taken(&events), ["process 2", "close none"]);
+
+    // No partition: nothing is called, until rows of a split found in the epoch come.
+    writer.begin(EpochId(1), false)?;
+    now(writer.write(&ints(vec![])?))?;
+    now(writer.prepare_unassigned(EpochId(1)))?;
+    assert!(taken(&events).is_empty());
+    writer.begin(EpochId(2), false)?;
+    now(writer.write(&ints(vec![3])?))?;
+    now(writer.prepare_unassigned(EpochId(2)))?;
+    assert_eq!(taken(&events), ["open 0 2", "process 3", "close none"]);
+
+    // The task ends inside an epoch.
+    writer.begin(EpochId(3), true)?;
+    drop(writer);
+    assert_eq!(taken(&events), ["open 0 3", "close error"]);
+
+    let mut writer = foreach(&events, false, None).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    now(writer.write(&ints(vec![1])?))?;
+    now(writer.prepare(EpochId(0)))?;
+    assert_eq!(taken(&events), ["open 0 0", "close none"]);
+    Ok(())
+}
+
+#[test]
+fn foreach_closes_once_when_a_row_of_a_continuous_epoch_fails() -> TestResult {
+    let events = Events::default();
+    let mut writer = foreach(&events, true, Some(2)).task_writer(0);
+    writer.begin(EpochId(0), true)?;
+    let error = now(writer.write(&ints(vec![1, 2, 3])?)).err();
+    let error = error.ok_or("the row passed")?;
+    assert_eq!(error.error_class(), ErrorClass::ForeachUserFunctionError);
+    drop(writer);
+    let calls = ["open 0 0", "process 1", "process 2", "close error"];
+    assert_eq!(taken(&events), calls);
+    Ok(())
+}
+
 #[test]
 fn foreach_batch_replays_the_same_batch_id_and_rows() -> TestResult {
     let calls: Calls = Arc::default();

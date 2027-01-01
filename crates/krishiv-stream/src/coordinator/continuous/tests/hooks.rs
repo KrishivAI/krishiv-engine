@@ -53,6 +53,10 @@ impl EpochHooks for Told {
         );
     }
 
+    fn caught_up(&self, epoch: EpochId) {
+        note(&self.log, format!("caught up {}", epoch.0));
+    }
+
     fn unfinished(&self, failure: &KrishivError) {
         note(&self.log, format!("unfinished: {failure}"));
     }
@@ -137,6 +141,39 @@ async fn the_rows_of_an_epoch_are_summed_over_its_tasks() {
     assert_eq!(starting(&lines(&log), "ended"), ["ended 0 in 5 out 2"]);
 }
 
+/// An epoch without rows is told once the rows before it are committed, not when it ends.
+#[tokio::test(start_paused = true)]
+async fn an_empty_epoch_is_caught_up_when_the_rows_before_it_are_committed() {
+    let log = Log::default();
+    let mut io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    io.writer.commit_takes = Duration::from_secs(5);
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    for (epoch, rows_in) in [(0, 2), (1, 0), (2, 0)] {
+        for (task, units) in &start.units {
+            let positions = (units.iter())
+                .map(|(split, unit)| (split.clone(), unit.clone(), off(1)))
+                .collect();
+            let acked = BarrierAck {
+                rows_in,
+                ..ack(EpochId(epoch), *task, positions)
+            };
+            let after = Duration::from_millis(1_500 + 1_000 * epoch);
+            send_after(&io, after, CoordinatorEvent::Ack(acked));
+        }
+    }
+    run_for(&mut lp, Duration::from_secs(13)).await;
+    let log = lines(&log);
+    let caught_up = starting(&log, "caught up");
+    assert_eq!(caught_up, ["caught up 2"], "the newest one only: {log:?}");
+    assert!(index_of(&log, "commit end 0") < index_of(&log, "caught up 2"));
+    assert!(index_of(&log, "caught up 2") < index_of(&log, "commit end 1"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_refusal_before_the_first_epoch_refuses_the_start() {
     let log = Log::default();
@@ -172,6 +209,10 @@ async fn a_later_refusal_commits_the_epochs_before_it() {
     let marker = index_of(&log, &format!("put {}", marker_path(EpochId(1))));
     assert!(index_of(&log, "refused") < marker);
     assert!(starting(&log, "request 2").is_empty(), "{log:?}");
+    // The next epoch is not planned either: no listing and no record.
+    let refused = index_of(&log, "refused");
+    assert!(starting(&log[refused..], "splits").is_empty(), "{log:?}");
+    assert!(store.inner.get(&record_path(EpochId(3))).is_none());
     assert!(starting(&log, "unfinished").is_empty(), "{log:?}");
     assert_eq!(starting(&log, "ended").len(), 2);
 }

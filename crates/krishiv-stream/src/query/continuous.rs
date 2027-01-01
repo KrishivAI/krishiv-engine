@@ -3,7 +3,8 @@
 //! record as the other triggers, with [`ContinuousLoop`] in place of the epoch-batched loop.
 //!
 //! An epoch of a real-time trigger is a checkpoint. Every epoch reports its progress when it is
-//! over (S4 §7); the run is never idle.
+//! over (S4 §7); the run is never idle. An epoch without rows tells the environment that the run
+//! has caught up ([`DriverEnv::caught_up`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -23,6 +24,7 @@ use crate::coordinator::watermark::WatermarkTracker;
 use crate::local::LocalIo;
 use crate::manifest::Manifest;
 use crate::record::EpochCut;
+use crate::recovery::ReplayFiles;
 use crate::recovery::Started;
 use crate::trigger::{ContinuousParity, Profile};
 
@@ -45,17 +47,22 @@ pub(super) fn check_run(run: &QueryRun, profile: Profile) -> Result<(), KrishivE
     if !run.sink.delivery().allowed_in_continuous() {
         return Err(unsupported("a real-time trigger with foreachBatch"));
     }
-    Ok(())
+    run.lowered.source().check_continuous()
 }
 
 /// Refuses a restart that changes between a real-time trigger and another one: the epochs of one
-/// have cut files where the epochs of the other have end offsets in their records.
-pub(super) fn check_profile(stored: &Stored, profile: Profile) -> Result<(), KrishivError> {
+/// have cut files where the epochs of the other have end offsets in their records. `files` holds
+/// every record above the restored checkpoint, also those the replay skips.
+pub(super) fn check_profile(
+    stored: &Stored,
+    files: &ReplayFiles,
+    profile: Profile,
+) -> Result<(), KrishivError> {
     let now = profile.kind() == ProfileKind::Continuous;
-    let changed = stored
-        .records
-        .iter()
-        .any(|(record, _)| (record.profile == ProfileKind::Continuous) != now);
+    let above = files.records.values().filter_map(|r| r.as_ref().ok());
+    let changed = (stored.records.iter().map(|(record, _)| record))
+        .chain(above.map(|stored| &stored.record))
+        .any(|record| (record.profile == ProfileKind::Continuous) != now);
     match (changed, now) {
         (false, _) => Ok(()),
         (true, true) => Err(unsupported(
@@ -123,7 +130,7 @@ pub(super) async fn run_epochs(
     } = epochs;
     let hooks = Hooks {
         env,
-        started: Mutex::default(),
+        begun: Mutex::default(),
     };
     let mut run = ContinuousLoop::new(
         io,
@@ -167,13 +174,23 @@ pub(super) async fn run_epochs(
 /// The loop's epochs as the driver's environment hears of them.
 struct Hooks<'a> {
     env: &'a dyn DriverEnv,
+    begun: Mutex<Begun>,
+}
+
+/// The epochs the loop began.
+#[derive(Default)]
+struct Begun {
     /// When each epoch that is not over started.
-    started: Mutex<BTreeMap<EpochId, i64>>,
+    at_ms: BTreeMap<EpochId, i64>,
+    /// The ticks so far: one per epoch.
+    ticks: u64,
+    /// The tick of each epoch that is not over, and of the newest one that ended without rows.
+    tick: BTreeMap<EpochId, u64>,
 }
 
 impl Hooks<'_> {
-    fn started(&self) -> MutexGuard<'_, BTreeMap<EpochId, i64>> {
-        self.started.lock().unwrap_or_else(PoisonError::into_inner)
+    fn epochs(&self) -> MutexGuard<'_, Begun> {
+        self.begun.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -185,18 +202,40 @@ impl EpochHooks for Hooks<'_> {
     fn begun(&self, epoch: EpochId) {
         self.env.tick();
         let now = self.env.now_ms();
-        let _new = self.started().insert(epoch, now);
+        let mut begun = self.epochs();
+        begun.ticks += 1;
+        let tick = begun.ticks;
+        let _new = begun.at_ms.insert(epoch, now);
+        let _new = begun.tick.insert(epoch, tick);
     }
 
     fn ended(&self, epoch: EpochId, rows: EpochRows) {
         let ended_ms = self.env.now_ms();
-        let started_ms = self.started().remove(&epoch).unwrap_or(ended_ms);
+        let started_ms = {
+            let mut begun = self.epochs();
+            if rows.rows_in > 0 {
+                let _old = begun.tick.remove(&epoch);
+            } else {
+                begun.tick.retain(|e, _| *e >= epoch);
+            }
+            begun.at_ms.remove(&epoch).unwrap_or(ended_ms)
+        };
         self.env.progress(Progress::Epoch {
             epoch,
             started_ms,
             ended_ms,
             rows,
         });
+    }
+
+    fn caught_up(&self, epoch: EpochId) {
+        let later = {
+            let begun = self.epochs();
+            (begun.tick.get(&epoch)).map(|tick| begun.ticks.saturating_sub(*tick))
+        };
+        if let Some(later) = later {
+            self.env.caught_up(later);
+        }
     }
 
     fn unfinished(&self, failure: &KrishivError) {

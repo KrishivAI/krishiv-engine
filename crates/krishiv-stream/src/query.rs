@@ -319,7 +319,7 @@ async fn run_generation(
         ));
     }
     let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
-    continuous::check_profile(&stored, profile)?;
+    continuous::check_profile(&stored, &started.replay_files, profile)?;
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));

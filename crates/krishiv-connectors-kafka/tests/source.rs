@@ -488,6 +488,22 @@ async fn deleted_partitions_are_data_loss() {
     assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
 }
 
+/// A continuous run asks about them when it starts again: it plans no batch that would find them.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_partitions_are_data_loss_at_a_continuous_restart() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 1);
+    let lost = BTreeMap::from([(split("t-1"), offset(4))]);
+    let failing = source(&broker, &[("subscribe", "t")]);
+    let e = failing.splits_lost(&lost).expect_err("data loss");
+    assert_eq!(class(&e), ErrorClass::KafkaDataLossPartitionsDeleted);
+    failing.splits_lost(&BTreeMap::new()).expect("none");
+
+    let lenient = source(&broker, &[("subscribe", "t"), ("failOnDataLoss", "false")]);
+    lenient.splits_lost(&lost).expect("goes on");
+    assert!(lenient.data_lost());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn available_now_reads_in_limited_batches_up_to_its_targets() {
     let broker = FakeBroker::start().await.expect("broker");
