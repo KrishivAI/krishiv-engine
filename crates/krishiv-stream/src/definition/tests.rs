@@ -471,7 +471,7 @@ fn a_tumbling_window_in_a_filter_or_an_event_time_is_in_the_detail() {
     let filtered = |size| {
         let predicate = windows(id(), size, size, 0);
         let above = filter(leaf(), &[0, 1], predicate);
-        rows.above(&above).unwrap()
+        rows.above(&above, None).unwrap()
     };
     let generated = |size| {
         let array = ProjectItemPlan::Expr {
@@ -480,7 +480,10 @@ fn a_tumbling_window_in_a_filter_or_an_event_time_is_in_the_detail() {
         };
         let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
         let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
-        rows.above(&array).unwrap().above(&explode).unwrap()
+        rows.above(&array, None)
+            .unwrap()
+            .above(&explode, None)
+            .unwrap()
     };
     let by_value = |rows: &Definition| {
         let sum = by(vec![1], vec![call(AggregateFunction::Sum, 0)]);
