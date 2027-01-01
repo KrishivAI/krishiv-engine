@@ -325,11 +325,21 @@ pub(super) async fn start(
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
+    let (claim, asked) = (start.claim.clone(), start.claim.clone());
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
+    let io = executor.io_handle().clone();
+    let admitted = async move {
+        io.spawn(async move { asked.check_start(&log).await })
+            .await
+            .map_err(|e| internal(format!("reading a checkpoint's log did not end: {e}")))?
+    };
     let new = NewQuery {
         id: metadata.query_id.to_string(),
         run_id,
         name,
         guarantee,
+        claim,
+        admitted: Box::pin(admitted),
     };
     launch(state, new, move |launch: Launch| {
         launch.set_plan(plan);

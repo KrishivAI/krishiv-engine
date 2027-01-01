@@ -121,6 +121,47 @@ impl WriterClaim {
             && log.above(last_slot, self.token).await?.is_none())
     }
 
+    /// Whether the log as it is now lets this start pass its token and request checks. Writes nothing.
+    ///
+    /// A caller that stops a running query to make room for this start asks first, so that a start
+    /// the log refuses leaves that query running. The start makes the same checks again.
+    ///
+    /// # Errors
+    /// `KRISHIV_STREAM_WRITER_FENCED` when the log refuses the claim, and the store's errors.
+    pub async fn check_start(&self, log: &CheckpointLog) -> Result<(), KrishivError> {
+        let mut view = log.view().await?;
+        self.check_head(&view)?;
+        let mut checked = self.request_in(log, &mut view, false).await;
+        if matches!(checked, Err(Stop::Moved)) {
+            // The running query added an entry in between. It may do so each time, so the log as
+            // one listing of it has it decides: nothing is listed again.
+            let mut whole = LogView::new(log.slots(None).await?, None);
+            while whole.head_entry()?.is_none() && log.read_next(&mut whole).await? {}
+            self.check_head(&whole)?;
+            checked = self.request_in(log, &mut whole, true).await;
+        }
+        match checked {
+            Err(Stop::Refused(e)) => Err(e),
+            // The others are ends about the chosen checkpoint, which this does not look at.
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a start with this claim loses against one with `other`: its token is lower, or the same one of another
+    /// request.
+    #[must_use]
+    pub fn is_behind(&self, other: &Self) -> bool {
+        match (self.token, other.token) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(own), Some(theirs)) if own == theirs => {
+                let ids = self.update_id.as_ref().zip(other.update_id.as_ref());
+                ids.is_some_and(|(own, theirs)| own != theirs)
+            }
+            (Some(own), Some(theirs)) => own < theirs,
+        }
+    }
+
     /// Whether the head allows this start: its token is not below the log's highest, and an
     /// in-run restart follows the run's own newest entry.
     pub(super) fn check_head(&self, view: &LogView) -> Result<(), KrishivError> {
@@ -159,6 +200,16 @@ impl WriterClaim {
         log: &CheckpointLog,
         view: &mut LogView,
     ) -> Result<(), Stop> {
+        self.request_in(log, view, false).await
+    }
+
+    /// [`check_request`](Self::check_request); `whole` when `view` is of the whole log, which is then not listed again.
+    async fn request_in(
+        &self,
+        log: &CheckpointLog,
+        view: &mut LogView,
+        mut whole: bool,
+    ) -> Result<(), Stop> {
         let (Some(token), Some(request)) = (self.token, &self.update_id) else {
             return Ok(());
         };
@@ -177,7 +228,6 @@ impl WriterClaim {
         let mut without_id = false;
         let mut unknown = None;
         let mut fence = None;
-        let mut whole = false;
         let mut seen = 0;
         let mut accepted = Accepted::default();
         loop {

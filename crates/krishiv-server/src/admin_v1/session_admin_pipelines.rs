@@ -29,6 +29,7 @@ use super::{
     StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
 };
 
+/// A count, version or slot. A writer token always fits: `RunWriter` and the reader of the roots refuse a higher one.
 fn signed(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }

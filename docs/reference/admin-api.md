@@ -81,6 +81,10 @@ that you may not see, is the error `KRISHIV_PIPELINE_NOT_FOUND`.
 | `enforced` | `true` when the checkpoint and every sink of that start refuse an older writer |
 | `errorClass` | the class of the error that kept the log from being read |
 
+The caller needs the right to read at `checkpointRoot`, as for any other path: inside `krishiv.io.local.allowedRoots` or
+`krishiv.io.objectStore.allowedPrefixes`, and with the role `operator` or higher. Without it that row has the `errorClass`
+`KRISHIV_INSUFFICIENT_PERMISSIONS`. A store that does not answer in 10 seconds gives `KRISHIV_PIPELINE_CHECKPOINT_TIMEOUT`.
+
 A checkpoint that cannot be read is listed with its `errorClass`, never left out. `sealed` and `maxToken` are then left
 out: treat them as unknown. `newestSlot` is there when only the newest entry could not be read. An empty or deleted
 checkpoint folder has no `newestSlot`, `sealed` is `false`, and there is no error.

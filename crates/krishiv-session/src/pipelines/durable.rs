@@ -22,9 +22,9 @@ use krishiv_io::{IoScheduler, StoreId, StoreRegistry};
 use krishiv_memory::Clock as _;
 use tokio::sync::{mpsc, oneshot};
 
-use super::catalog_file::CatalogFile;
 use super::catalog_file::clean::{self, Listing};
 use super::catalog_file::files::Files;
+use super::catalog_file::{CatalogFile, newest_head};
 use super::run_record::{RunError, RunRecord};
 use super::storage::{catalog_location, located};
 use super::store::PipelineCatalog;
@@ -34,6 +34,9 @@ use crate::store::InMemoryCatalogStore;
 
 /// How long owed changes wait for the store before they are tried again without another change.
 const OWED_RETRY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
+
+/// How often a server looks whether another one took its catalog over. Without a change of its own it would not notice.
+const PLACE_CHECK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 10_000 });
 
 const CLEANING_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -59,6 +62,8 @@ enum Message {
     Owed(Owed),
     /// Asks which files of a listing can go.
     Stale(Listing, oneshot::Sender<Vec<String>>),
+    /// The number of the newest head in the store.
+    Newest(u64),
 }
 
 /// The way to the writer task, which ends when this is dropped and everything sent before is written.
@@ -127,12 +132,26 @@ impl<R> Answer<R> {
 
 /// A catalog this server took over and has not begun to change.
 pub(crate) struct Opened {
-    location: String,
     file: CatalogFile,
     files: Files,
     catalog: PipelineCatalog,
     /// Holds the credentials of the catalog's store, which leaves the scheduler with it.
     stores: Arc<StoreRegistry>,
+}
+
+/// Where the pipeline catalog of `config` is, if it has one. The folder need not exist yet.
+///
+/// # Errors
+/// Those of [`catalog_location`]; `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` for a local folder whose links cannot be
+/// followed.
+pub(crate) fn place(config: &Config) -> Result<Option<CatalogPlace>, KrishivError> {
+    let Some(location) = catalog_location(config)? else {
+        return Ok(None);
+    };
+    let place = CatalogPlace::of(&location).ok_or_else(|| KrishivPipelineCatalogUnavailable {
+        reason: "its folder cannot be resolved".to_owned(),
+    })?;
+    Ok(Some(place))
 }
 
 /// Opens the catalog at `krishiv.pipeline.catalogLocation` for the server `instance` and fails the runs that the
@@ -164,7 +183,6 @@ pub(crate) fn open(
         .into())
     })?;
     Ok(Some(Opened {
-        location,
         file,
         files,
         catalog,
@@ -226,19 +244,6 @@ impl Opened {
         &self.catalog
     }
 
-    /// The place no session may reach.
-    ///
-    /// # Errors
-    /// `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` for a local folder whose links cannot be followed.
-    pub(crate) fn place(&self) -> Result<CatalogPlace, KrishivError> {
-        CatalogPlace::of(&self.location).ok_or_else(|| {
-            KrishivPipelineCatalogUnavailable {
-                reason: "its folder cannot be resolved".to_owned(),
-            }
-            .into()
-        })
-    }
-
     /// The files, whose creates a test can make fail.
     #[cfg(test)]
     pub(crate) fn files(&self) -> Files {
@@ -259,9 +264,13 @@ impl Opened {
         let (messages, waiting) = mpsc::unbounded_channel();
         let io = executor.io_handle();
         let cleaning = clean_daily(self.files.clone(), messages.downgrade());
-        let cleaning = AbortOnDrop(TaskHandle::new(io.spawn(cleaning)));
+        let watching = watch_place(self.files.clone(), messages.downgrade());
+        let chores = [
+            AbortOnDrop(TaskHandle::new(io.spawn(cleaning))),
+            AbortOnDrop(TaskHandle::new(io.spawn(watching))),
+        ];
         // Dropping the handle detaches the task: it ends with the last sender.
-        drop(io.spawn(self.write(waiting, store, cleaning)));
+        drop(io.spawn(self.write(waiting, store, chores)));
         Writer { messages }
     }
 
@@ -269,15 +278,15 @@ impl Opened {
         self,
         mut messages: mpsc::UnboundedReceiver<Message>,
         store: Weak<InMemoryCatalogStore>,
-        cleaning: AbortOnDrop,
+        chores: [AbortOnDrop; 2],
     ) {
         let Self {
             mut file,
             catalog: mut current,
             stores,
             files: _,
-            location: _,
         } = self;
+        let mut chores = Some(chores);
         let mut owed: Vec<Owed> = Vec::new();
         let mut ended = false;
         while !ended {
@@ -289,6 +298,7 @@ impl Opened {
             }
             let mut answers = Vec::new();
             let mut deployed = false;
+            let mut newest = 0;
             let mut message = match first {
                 Waited::Message(message) => Some(message),
                 Waited::Retry | Waited::Ended => None,
@@ -307,10 +317,12 @@ impl Opened {
                     Message::Stale(listing, answer) => {
                         let _ = answer.send(file.stale(listing));
                     }
+                    Message::Newest(number) => newest = newest.max(number),
                 }
                 message = messages.try_recv().ok();
             }
-            if answers.is_empty() && owed.is_empty() {
+            let taken = file.taken_over(newest).await;
+            if answers.is_empty() && owed.is_empty() && !taken {
                 continue;
             }
             // Fails for a server that was replaced also when nothing changed.
@@ -329,6 +341,8 @@ impl Opened {
                     // For good: this server's runs end at their next member, and it takes no pipeline call.
                     current.stop_runs();
                     owed.clear();
+                    // Nothing is left to clean or to look for.
+                    chores = None;
                     if let Some(store) = store.upgrade() {
                         store.lose_pipelines(current.clone(), e.clone());
                     }
@@ -339,7 +353,7 @@ impl Opened {
                 tell(written.clone());
             }
         }
-        drop((cleaning, stores));
+        drop((chores, stores));
     }
 }
 
@@ -373,6 +387,22 @@ struct AbortOnDrop(TaskHandle);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// Tells the writer which head is the newest one, again and again. A failure shows nothing; the next look comes soon.
+async fn watch_place(files: Files, writer: mpsc::WeakUnboundedSender<Message>) {
+    loop {
+        let Ok(sleep) = TokioClock.sleep_until(TokioClock.now() + PLACE_CHECK) else {
+            return;
+        };
+        sleep.await;
+        if let Ok(Some(newest)) = newest_head(&files).await {
+            let Some(writer) = writer.upgrade() else {
+                return;
+            };
+            let _ = writer.send(Message::Newest(newest));
+        }
     }
 }
 

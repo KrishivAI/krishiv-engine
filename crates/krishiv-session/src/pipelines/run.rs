@@ -43,7 +43,7 @@ use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKin
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
 use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
-use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
+use super::store::runs::{LifecycleRefused, RunEnd};
 use super::work::RunWork;
 use super::{
     DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
@@ -483,6 +483,7 @@ fn find(
 ) -> Result<Found, LifecycleRefused> {
     let runtime = &session.state.runtime;
     runtime.catalog_store.pipelines(|catalog| {
+        target.still().check(catalog)?;
         if let Some(writer) = &request.writer
             && let Some(run) =
                 catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?
@@ -496,6 +497,8 @@ fn find(
         }
         let row = catalog.row(&target.id);
         let row = row.ok_or(LifecycleRefused::NotFound)?;
+        // `queue` refuses it too, but only after the selections were read.
+        catalog.check_version(&target.id, request.writer.as_ref())?;
         let deployment = catalog
             .deployment(&target.id, row.current_version)
             .ok_or(LifecycleRefused::NotFound)?;
@@ -524,11 +527,7 @@ async fn queue(
     }
     let refused = |why| lifecycle::refusal(why, &target.shown);
     let selections = selections(session, request, deployment)?;
-    if awaited {
-        // The new owner's first run accepts the transfer.
-        lifecycle::change(session, &request.key, StateChange::Resume).await?;
-    }
-
+    let still = target.still();
     let record = RunRecord {
         run_id: crate::session::job_uuid(),
         pipeline_id: target.id.clone(),
@@ -555,9 +554,24 @@ async fn queue(
     // The hold is made with the change: when the change is not written, or this caller is gone by then, it is dropped.
     store
         .commit_pipelines(move |catalog| {
+            still.check(catalog)?;
             // Since the request was looked up, its run can have come, ended and been forgotten.
-            if let Some(writer) = &record.writer {
-                catalog.run_of_start(&record.pipeline_id, writer, first_sent.as_ref())?;
+            let repeated = match &record.writer {
+                Some(writer) => catalog
+                    .run_of_start(&record.pipeline_id, writer, first_sent.as_ref())?
+                    .is_some(),
+                None => false,
+            };
+            if awaited && !repeated {
+                // The new owner's first run accepts the transfer, in the write that queues it: a run that is refused
+                // accepts nothing.
+                catalog.accept_transfer(
+                    &record.pipeline_id,
+                    &record.triggered_by,
+                    record.writer.as_ref(),
+                    lifecycle::foreign_code,
+                    record.started_at,
+                )?;
             }
             let mut waiters = joined.waiters();
             let pipeline = record.pipeline_id.clone();
@@ -579,6 +593,40 @@ async fn queue(
         .map_err(refused)
 }
 
+/// A request that the catalog took.
+enum Taken {
+    /// The caller waits for its run.
+    Waiting(Waiter),
+    /// It was sent before, and the run it started then has ended.
+    Ended(String),
+}
+
+/// Finds the run of a repeated request, or queues a new one. `detached` is [`Waiter::detached`].
+async fn take(
+    session: &Session,
+    request: &RunRequest,
+    target: &lifecycle::Target,
+    detached: bool,
+) -> Result<Taken, KrishivError> {
+    let runtime = &session.state.runtime;
+    let found = find(session, request, target);
+    let waiter = match found.map_err(|why| lifecycle::refusal(why, &target.shown))? {
+        Found::Repeated(run, true) => Waiter {
+            locks: Arc::clone(&runtime.pipeline_runs),
+            store: Arc::downgrade(&runtime.catalog_store),
+            pipeline: target.id.clone(),
+            run,
+            driving: false,
+            detached,
+        },
+        Found::Repeated(run, false) => return Ok(Taken::Ended(run)),
+        Found::New(deployment, awaited) => {
+            queue(session, request, target, &deployment, awaited, detached).await?
+        }
+    };
+    Ok(Taken::Waiting(waiter))
+}
+
 async fn execute(
     session: &Session,
     request: RunRequest,
@@ -587,34 +635,30 @@ async fn execute(
     refresher: &dyn Refresher,
 ) -> Result<Ran, KrishivError> {
     lifecycle::writable(session)?;
-    let target = lifecycle::resolve(session, &request.key).await?;
-    let store = &session.state.runtime.catalog_store;
-    let locks = &session.state.runtime.pipeline_runs;
-    let refused = |why| lifecycle::refusal(why, &target.shown);
+    let mut target = lifecycle::resolve(session, &request.key).await?;
     if let Some(writer) = &request.writer {
         writer.check_scope(&target.id, &target.shown)?;
     }
     let detached = queued_id.is_some();
-    let queued = match find(session, &request, &target).map_err(refused)? {
-        Found::Repeated(run_id, true) => Waiter {
-            locks: Arc::clone(locks),
-            store: Arc::downgrade(store),
-            pipeline: target.id.clone(),
-            run: run_id,
-            driving: false,
-            detached,
-        },
+    let taken = match take(session, &request, &target, detached).await {
+        Err(error) if target.manages_instead(session, &error).await => {
+            take(session, &request, &target, detached).await?
+        }
+        taken => taken?,
+    };
+    let store = &session.state.runtime.catalog_store;
+    let locks = &session.state.runtime.pipeline_runs;
+    let refused = |why| lifecycle::refusal(why, &target.shown);
+    let queued = match taken {
+        Taken::Waiting(waiter) => waiter,
         // A run that ended needs no wait for the pipeline.
-        Found::Repeated(run_id, false) => {
+        Taken::Ended(run_id) => {
             if let Some(queued_id) = queued_id {
                 let _ = queued_id.send(run_id.clone());
             }
             let run = outcome(session, &target.id, run_id)
                 .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
             return Ok(Ran { run, failed: None });
-        }
-        Found::New(deployment, awaited) => {
-            queue(session, &request, &target, &deployment, awaited, detached).await?
         }
     };
     let run_id = queued.run.clone();
@@ -881,26 +925,56 @@ impl Snapshot {
 /// A member's end that the catalog has not taken yet, with the definition a finished refresh brought it to.
 type Unwritten = (MemberOutcome, Option<DefFp>);
 
-/// Records `ends` in order. They stay when the catalog could not be written.
-async fn record_members(
-    store: &InMemoryCatalogStore,
-    run: &RunRecord,
-    ends: &mut Vec<Unwritten>,
-) -> Result<(), KrishivError> {
-    let (pipeline, run_id, version) = (run.pipeline_id.clone(), run.run_id.clone(), run.version);
-    let members = ends.clone();
-    store
-        .commit_pipelines(move |catalog| {
-            for (end, refreshed) in members {
+/// What the members of a running run came to and the catalog has not taken yet. Their tables are committed, so what is
+/// left when this is dropped is owed to the catalog: the next run must know that the members were refreshed.
+struct Ends<'a> {
+    session: &'a Session,
+    run: &'a RunRecord,
+    unwritten: Vec<Unwritten>,
+}
+
+impl Ends<'_> {
+    /// Records the ends in order. They stay when the catalog could not be written.
+    async fn write(&mut self) -> Result<(), KrishivError> {
+        let record = self.record();
+        let store = &self.session.state.runtime.catalog_store;
+        store.commit_pipelines(record).await?;
+        self.unwritten.clear();
+        Ok(())
+    }
+
+    /// The change that records the ends. Made twice, it changes nothing more.
+    fn record(&self) -> impl Fn(&mut PipelineCatalog) + Send + 'static {
+        let run = self.run;
+        let (pipeline, run_id, version) =
+            (run.pipeline_id.clone(), run.run_id.clone(), run.version);
+        let ends = self.unwritten.clone();
+        move |catalog| {
+            for (end, refreshed) in &ends {
                 if let Some(def) = refreshed {
-                    catalog.mark_refreshed(&pipeline, &end.member, version, def);
+                    catalog.mark_refreshed(&pipeline, &end.member, version, def.clone());
                 }
-                catalog.record_member(&pipeline, &run_id, end);
+                catalog.record_member(&pipeline, &run_id, end.clone());
             }
-        })
-        .await?;
-    ends.clear();
-    Ok(())
+        }
+    }
+}
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        if self.unwritten.is_empty() {
+            return;
+        }
+        let record = self.record();
+        let runtime = &self.session.state.runtime;
+        runtime.pipeline_runs.hand_over(
+            &runtime.catalog_store,
+            &self.run.pipeline_id,
+            &self.run.run_id,
+            move |_, catalog| record(catalog),
+            |_, _| {},
+        );
+    }
 }
 
 enum Driven {
@@ -915,14 +989,17 @@ async fn drive(
     events: &Events,
     refresher: &dyn Refresher,
 ) -> Result<Driven, KrishivError> {
-    let mut unwritten = Vec::new();
-    let driven = refresh_members(session, snapshot, events, refresher, &mut unwritten).await;
-    if unwritten.is_empty() {
+    let mut ends = Ends {
+        session,
+        run: &snapshot.run,
+        unwritten: Vec::new(),
+    };
+    let driven = refresh_members(session, snapshot, events, refresher, &mut ends).await;
+    if ends.unwritten.is_empty() {
         return driven;
     }
-    // The tables are committed. A run that cannot record them fails, and the next one refreshes them again.
-    let store = &session.state.runtime.catalog_store;
-    match record_members(store, &snapshot.run, &mut unwritten).await {
+    // A run that cannot record its members fails. They are recorded once the store is back.
+    match ends.write().await {
         Ok(()) => driven,
         Err(error) => driven.and(Err(error)),
     }
@@ -935,7 +1012,7 @@ async fn refresh_members(
     snapshot: &Snapshot,
     events: &Events,
     refresher: &dyn Refresher,
-    unwritten: &mut Vec<Unwritten>,
+    ends: &mut Ends<'_>,
 ) -> Result<Driven, KrishivError> {
     let state = &session.state;
     let run = &snapshot.run;
@@ -1094,8 +1171,9 @@ async fn refresh_steps(
             kind: Some(kind),
             reasons: reasons.clone(),
         };
-        unwritten.push((done, refreshed.is_ok().then_some(def)));
-        if let Err(error) = record_members(store, run, unwritten).await {
+        ends.unwritten
+            .push((done, refreshed.is_ok().then_some(def)));
+        if let Err(error) = ends.write().await {
             let class = error.error_class();
             let class = class.name();
             tracing::warn!("the end of a pipeline member's refresh is not recorded yet: {class}");

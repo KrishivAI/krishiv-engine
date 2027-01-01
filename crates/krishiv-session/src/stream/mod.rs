@@ -30,6 +30,7 @@ use krishiv_common::error::{
     KrishivStreamWaitOnOwnThread, StreamFailed,
 };
 use krishiv_memory::{Clock, SystemClock};
+use krishiv_stream::recovery::WriterClaim;
 use tokio::sync::watch;
 
 pub use manager::StreamingQueryManager;
@@ -82,6 +83,8 @@ struct Inner {
     name: Option<String>,
     /// The runtime it runs on. Weak: the runtime's owner decides how long it lives.
     runtime: Weak<EngineRuntime>,
+    /// The writer it starts as.
+    claim: WriterClaim,
     /// The starting principal ([`crate::sessions::owner_key`]).
     owner: String,
     conf: Arc<ConfStore>,

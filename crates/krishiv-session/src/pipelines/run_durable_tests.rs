@@ -174,13 +174,62 @@ async fn a_run_that_cannot_record_its_end_fails_and_is_closed_later() {
 
     faults(&session).clear();
     start(&session, everything(&key), &next).await.unwrap();
-    // No record says that the members were refreshed, so they are refreshed as new again.
-    assert_eq!(sorted(&next), [first("p"), first("q")]);
+    // The members were refreshed, which is recorded before anything else is.
+    assert_eq!(sorted(&next), [again("p"), again("q")]);
     let runs = runs(&session, &key).await;
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].status, RunStatus::Succeeded);
     assert_eq!(runs[1].status, RunStatus::Failed);
     assert_eq!(runs[1].error_class.as_deref(), Some(UNAVAILABLE));
+    let ends: Vec<_> = runs[1].members.iter().map(|member| member.status).collect();
+    assert_eq!(ends, [RunStatus::Succeeded; 2]);
+}
+
+/// `q` reads `p`, which was refreshed by a run that could not record it: a run of `q` alone must know that it is behind.
+#[tokio::test]
+async fn a_member_whose_end_was_not_written_still_puts_its_readers_out_of_step() {
+    // The run ends by itself, or its caller goes away during the second member.
+    for dropped in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = build(dir.path()).unwrap();
+        let mut both = request(dir.path(), "p", 0, "a");
+        both.graph.members.push(mv("q", "SELECT k FROM p"));
+        let key = both.key.clone();
+        deploy(&session, both).await;
+        let id = session.pipelines().status(&key).await.unwrap().pipeline_id;
+        let store = &session.state.runtime.catalog_store;
+        let behind = || store.pipelines(|catalog| catalog.out_of_step(&id).len());
+        start(&session, everything(&key), &Arc::new(Recorder::default()))
+            .await
+            .unwrap();
+        assert_eq!(behind(), 0);
+
+        let recorder = Arc::new(Recorder::gated());
+        let running = spawn(&session, everything(&key), &recorder);
+        recorder.began().await;
+        faults(&session).down();
+        recorder.release(1);
+        recorder.began().await;
+        if dropped {
+            running.abort();
+            assert!(running.await.unwrap_err().is_cancelled());
+        } else {
+            recorder.release(1);
+            fails_with(running.await.unwrap(), UNAVAILABLE);
+        }
+        assert_eq!(behind(), 0, "nothing could be written");
+
+        faults(&session).clear();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while behind() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the refresh is recorded");
+        let ends = runs(&session, &key).await[0].members.len();
+        assert_eq!(ends, if dropped { 1 } else { 2 });
+    }
 }
 
 #[tokio::test]

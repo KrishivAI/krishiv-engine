@@ -53,6 +53,18 @@ fn some_of_the_parts_are_refused_and_the_missing_ones_named() {
 }
 
 #[test]
+fn a_token_that_no_signed_number_holds_is_refused() {
+    let highest = i64::MAX.unsigned_abs();
+    let writer = parts(Some(highest), Some("p"), Some("r")).unwrap();
+    assert_eq!(writer.unwrap().token, highest);
+    let error = parts(Some(highest + 1), Some("p"), Some("r")).unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE"
+    );
+}
+
+#[test]
 fn a_stored_writer_is_checked_like_a_given_one() {
     let read = |text: &str| serde_json::from_str::<RunWriter>(text);
     let writer = parts(Some(2), Some("p"), Some("r")).unwrap().unwrap();
@@ -63,6 +75,7 @@ fn a_stored_writer_is_checked_like_a_given_one() {
         r#"{"token":1,"scope":" ","request_id":"r"}"#,
         r#"{"token":1,"scope":"p","request_id":""}"#,
         r#"{"token":1,"scope":"p"}"#,
+        r#"{"token":9223372036854775808,"scope":"p","request_id":"r"}"#,
     ] {
         assert!(read(text).is_err(), "{text}");
     }

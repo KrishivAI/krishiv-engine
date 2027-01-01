@@ -104,6 +104,15 @@ struct UnchangedDeploy {
     version: u64,
 }
 
+/// A file of closed runs, and which of them the catalog still keeps: a file is never written again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct KeptRuns {
+    pub(super) file: FileRef,
+    /// The `seq` of each kept run.
+    pub(super) seqs: BTreeSet<u64>,
+}
+
 /// One pipeline: all of a [`PipelineImage`] but the deployments and the runs that have files of their own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +147,7 @@ pub(super) struct PipelineRecord {
     /// The open runs, and the closed ones that do not fill a file yet.
     pub(super) runs: Vec<NumberedRun>,
     /// The files of the other closed runs.
-    pub(super) run_files: Vec<FileRef>,
+    pub(super) run_files: Vec<KeptRuns>,
 }
 
 fn versions(entries: &BTreeMap<DatasetName, u64>) -> Vec<VersionEntry> {
@@ -164,7 +173,7 @@ impl PipelineRecord {
         image: &PipelineImage,
         deployments: BTreeMap<u64, FileRef>,
         runs: Vec<NumberedRun>,
-        run_files: Vec<FileRef>,
+        run_files: Vec<KeptRuns>,
     ) -> Self {
         let row = &image.row;
         Self {

@@ -844,6 +844,7 @@ impl Pipelines<'_> {
     /// # Errors
     /// As [`Self::stop`].
     pub async fn is_owner(&self, key: &PipelineKey) -> Result<bool, KrishivError> {
+        self.session.runtime().catalog_store.check_pipelines()?;
         Ok(lifecycle::resolve(self.session, key).await?.owned)
     }
 
