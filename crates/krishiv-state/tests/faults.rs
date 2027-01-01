@@ -41,7 +41,7 @@ use krishiv_types::stream::{EpochId, QueryId};
 use object_store::path::Path;
 use tokio::time::{Instant, sleep, timeout};
 
-use self::store::{Faulty, Mode, mix};
+use self::store::{Faulty, Mode, incompressible, mix};
 
 // ---- the stores ----
 
@@ -55,7 +55,12 @@ struct Store {
     in_flight_per_handle: usize,
     /// Whether a full disk ends the epoch with an error that says so, as T8 asks.
     names_a_full_disk: bool,
+    /// Whether it uploads a file with a row of [`LARGE_ROW`] bytes in parts.
+    uploads_in_parts: bool,
 }
+
+/// Over the 10 MiB at which SlateDB's writer changes to an upload in parts.
+const LARGE_ROW: usize = 11 << 20;
 
 /// The one place that names the stores.
 fn stores() -> Vec<Store> {
@@ -68,6 +73,7 @@ fn stores() -> Vec<Store> {
             // A known gap: SlateDB retries every such error without end (`object_store_max_retries` is not set), so
             // the commit waits, says nothing, and goes on when there is space.
             names_a_full_disk: false,
+            uploads_in_parts: true,
         },
         Store {
             name: "native",
@@ -75,6 +81,8 @@ fn stores() -> Vec<Store> {
             // Both handles share the write buffer, and the 32 MiB that merges work in.
             in_flight_per_handle: (MIN_WRITE_BUFFER_BYTES + (32 << 20)) / PARTS.len(),
             names_a_full_disk: true,
+            // Only a merge does, for a row that its memory has no room for; not in this state of the store.
+            uploads_in_parts: false,
         },
     ]
 }
@@ -146,8 +154,17 @@ enum Write {
     Clear(u32),
 }
 
-/// The writes of an epoch, with the key group of each. Every value has at least `bulk` bytes.
-fn writes(epoch: u64, bulk: usize) -> Vec<(u32, Write)> {
+/// How large the values are.
+#[derive(Clone, Copy, Default)]
+struct Bulk {
+    /// The least bytes of each value.
+    each: usize,
+    /// The bytes of one more row in each epoch, which replaces the one two epochs before. 0: no such row.
+    one: usize,
+}
+
+/// The writes of an epoch, with the key group of each.
+fn writes(epoch: u64, bulk: Bulk) -> Vec<(u32, Write)> {
     let group_of = |n: u64| u32::try_from(n % u64::from(GROUPS)).unwrap_or(0);
     let mut all = Vec::new();
     if epoch % 3 == 1 {
@@ -165,17 +182,24 @@ fn writes(epoch: u64, bulk: usize) -> Vec<(u32, Write)> {
             let mut value = format!("e{epoch}-{i}-{r:016x}").repeat(1 + usize::from(i == 0) * 500);
             // Bytes that do not compress.
             let mut filler = r;
-            while value.len() < bulk {
+            while value.len() < bulk.each {
                 filler = mix(filler);
                 value.push_str(&format!("{filler:016x}"));
             }
             (g, Write::Put(key, Bytes::from(value)))
         });
     }
+    if bulk.one > 0 {
+        let id = KEYS + epoch % 2;
+        let g = group_of(id);
+        let key = encode_key(group(g), SLOT, &id.to_be_bytes());
+        // Before the flush in the middle of the epoch, and after a clear.
+        all.insert(1, (g, Write::Put(key, incompressible(epoch, bulk.one))));
+    }
     all
 }
 
-fn apply(rows: &mut Rows, epoch: u64, bulk: usize) {
+fn apply(rows: &mut Rows, epoch: u64, bulk: Bulk) {
     for (_, write) in writes(epoch, bulk) {
         match write {
             Write::Put(k, v) => {
@@ -193,7 +217,7 @@ fn apply(rows: &mut Rows, epoch: u64, bulk: usize) {
 }
 
 /// The rows after the epochs `1..=epoch`.
-fn model(epoch: u64, bulk: usize) -> Rows {
+fn model(epoch: u64, bulk: Bulk) -> Rows {
     let mut rows = Rows::new();
     (1..=epoch).for_each(|e| apply(&mut rows, e, bulk));
     rows
@@ -222,7 +246,7 @@ impl Started {
     }
 
     /// Writes and commits one epoch; the snapshots of its checkpoint.
-    async fn epoch(&mut self, epoch: u64, bulk: usize) -> Result<Vec<StateSnapshot>, KrishivError> {
+    async fn epoch(&mut self, epoch: u64, bulk: Bulk) -> Result<Vec<StateSnapshot>, KrishivError> {
         let mut snapshots = Vec::new();
         for (handle, groups) in self.handles.iter_mut().zip(PARTS) {
             for (i, (g, write)) in writes(epoch, bulk).into_iter().enumerate() {
@@ -254,8 +278,7 @@ struct Query {
     store: Store,
     objects: Faulty,
     generation: u32,
-    /// The least bytes of a value.
-    bulk: usize,
+    bulk: Bulk,
     started: Option<Started>,
     /// The last checkpoint, and the rows it must have.
     epoch: u64,
@@ -271,7 +294,7 @@ impl Query {
             store,
             objects: Faulty::new(seed),
             generation: 0,
-            bulk: 0,
+            bulk: Bulk::default(),
             started: None,
             epoch: 0,
             checkpoint: Vec::new(),
@@ -551,7 +574,7 @@ fn large_epochs_on_a_slow_store_keep_the_waiting_bytes_bounded() {
         paused(async {
             let mut query = Query::new(store, 10);
             // About 20 MiB an epoch, more than the store may hold back.
-            query.bulk = 1 << 20;
+            query.bulk.each = 1 << 20;
             query.objects.set(Mode::Slow {
                 each: Duration::from_millis(200),
                 long_every: 50,
@@ -601,6 +624,34 @@ fn one_failed_request_in_100_never_loses_an_epoch(store: Store) {
 
 fn one_failed_request_in_5_never_loses_an_epoch(store: Store) {
     fails_at_random(store, 200);
+}
+
+/// Every step of an upload in parts fails once, with and without an effect: the begin, a part, the end.
+#[expect(
+    clippy::print_stdout,
+    reason = "how many steps there were belongs in the test's output"
+)]
+fn a_failed_step_of_an_upload_in_parts_never_loses_an_epoch(store: Store) {
+    let run = |mode: Mode| {
+        paused(async {
+            let mut query = Query::new(store, 20);
+            query.bulk.one = LARGE_ROW;
+            query.objects.set(mode);
+            run_paced(&mut query, 3).await;
+            let seen = query.objects.seen();
+            query.finish().await;
+            seen
+        })
+    };
+    let steps = run(Mode::Healthy).upload_steps;
+    println!("{}: {steps} steps of uploads in parts", store.name);
+    assert_eq!(steps > 0, store.uploads_in_parts, "{}: {steps}", store.name);
+    for nth in 1..=steps {
+        for applied in [false, true] {
+            let faults = run(Mode::UploadStep { nth, applied }).faults;
+            assert_eq!(faults, 1, "{}: step {nth} of {steps}", store.name);
+        }
+    }
 }
 
 #[test]
@@ -690,4 +741,5 @@ for_each_store!(
     a_full_store_fails_the_epoch_with_a_clear_error_and_goes_on_once_there_is_space,
     one_failed_request_in_100_never_loses_an_epoch,
     one_failed_request_in_5_never_loses_an_epoch,
+    a_failed_step_of_an_upload_in_parts_never_loses_an_epoch,
 );

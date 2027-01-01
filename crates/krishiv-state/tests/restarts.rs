@@ -54,7 +54,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
-use self::store::{Faulty, Mode, mix};
+use self::store::{Faulty, Mode, incompressible, mix};
 
 // ---- the store ----
 
@@ -261,6 +261,8 @@ struct Query {
     place: Place,
     groups: u32,
     parts: u32,
+    /// The bytes of one more row in each epoch. 0: no such row.
+    large: usize,
     generation: u32,
     /// Oldest first.
     checkpoints: Vec<Checkpoint>,
@@ -301,6 +303,7 @@ impl Query {
             place,
             groups,
             parts,
+            large: 0,
             generation: 0,
             checkpoints: Vec::new(),
             requests: 0,
@@ -364,7 +367,13 @@ impl Query {
             let mut snapshots = Vec::new();
             for part in &mut parts {
                 for g in part.groups.clone() {
-                    for write in writes(part.operator, g, self.groups, epoch, self.generation) {
+                    let mut all = writes(part.operator, g, self.groups, epoch, self.generation);
+                    if self.large > 0 && (part.operator, g) == (0, 1) {
+                        let key = encode_key(group(g), slot(0), b"large");
+                        let seed = u64::from(self.generation) << 32 | epoch;
+                        all.push(Write::Put(key, incompressible(seed, self.large)));
+                    }
+                    for write in all {
                         apply(&mut rows, part.operator, g, &write);
                         match write {
                             Write::Put(k, v) => part.handle.put(k, v),
@@ -713,14 +722,20 @@ fn on_disk(disk: &Arc<disk::Disk>, store: &'static str, seed: u64) -> Query {
 
 /// The most syncs that a start with `epochs` epochs makes, the first one or one that restores.
 #[cfg(target_os = "linux")]
-fn syncs_of(store: &'static str, epochs: u64) -> u64 {
+fn syncs_of(store: &'static str, epochs: u64, large: usize) -> u64 {
     let disk = Arc::new(disk::Disk::new());
     let mut query = on_disk(&disk, store, 1);
+    query.large = large;
     let mut most = 1;
     for _ in 0..2 {
         let before = disk.syncs();
         query.process(epochs, None);
         most = most.max(disk.syncs() - before);
+    }
+    if large > 0 {
+        let steps = query.place.objects.seen().upload_steps;
+        // Our own store uploads in parts only in a merge, for a row that its memory has no room for.
+        assert_eq!(steps > 0, store == "slatedb", "{store}: {steps} steps");
     }
     most
 }
@@ -732,12 +747,13 @@ fn syncs_of(store: &'static str, epochs: u64) -> u64 {
     clippy::print_stdout,
     reason = "how the starts ended belongs in the test's output"
 )]
-fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint(store: &'static str) {
+fn power_losses(store: &'static str, large: usize, seeds: Range<u64>) {
     let (mut cuts, mut lost) = (BTreeMap::<u64, u32>::new(), 0);
-    let syncs = syncs_of(store, 3);
-    for seed in 300..312 {
+    let syncs = syncs_of(store, 3, large);
+    for seed in seeds {
         let disk = Arc::new(disk::Disk::new());
         let mut query = on_disk(&disk, store, seed);
+        query.large = large;
         for i in 0..6 {
             let r = mix((seed << 8) | i);
             query.fall_back(usize::try_from(r % 4).unwrap_or(0).saturating_sub(1));
@@ -775,13 +791,14 @@ fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint(store: &'static str) 
     clippy::print_stdout,
     reason = "how the starts ended belongs in the test's output"
 )]
-fn a_failed_sync_never_loses_a_checkpoint(store: &'static str) {
+fn failed_syncs(store: &'static str, large: usize, tries: u64) {
     let mut ends: BTreeMap<&str, u32> = BTreeMap::new();
-    let syncs = syncs_of(store, 3);
-    // Up to 60 of them, evenly spread.
-    for nth in (1..=syncs).step_by(usize::try_from(syncs.div_ceil(60)).unwrap_or(1)) {
+    let syncs = syncs_of(store, 3, large);
+    // Up to `tries` of them, evenly spread.
+    for nth in (1..=syncs).step_by(usize::try_from(syncs.div_ceil(tries)).unwrap_or(1)) {
         let disk = Arc::new(disk::Disk::new());
         let mut query = on_disk(&disk, store, nth);
+        query.large = large;
         query.process(2, None);
         disk.fail_sync(nth);
         let end = query.start(3, None);
@@ -809,12 +826,36 @@ fn a_failed_sync_never_loses_a_checkpoint(store: &'static str) {
     assert!(ends.values().sum::<u32>() >= 20, "{store}: {ends:?}");
 }
 
+#[cfg(target_os = "linux")]
+fn a_power_loss_at_any_sync_keeps_each_retained_checkpoint(store: &'static str) {
+    power_losses(store, 0, 300..312);
+}
+
+#[cfg(target_os = "linux")]
+fn a_failed_sync_never_loses_a_checkpoint(store: &'static str) {
+    failed_syncs(store, 0, 60);
+}
+
+/// Over the 10 MiB at which SlateDB's writer changes to an upload in parts.
+#[cfg(target_os = "linux")]
+const LARGE_ROW: usize = 11 << 20;
+
+#[cfg(target_os = "linux")]
+fn a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint(store: &'static str) {
+    power_losses(store, LARGE_ROW, 320..326);
+}
+
+#[cfg(target_os = "linux")]
+fn a_failed_sync_with_files_in_parts_never_loses_a_checkpoint(store: &'static str) {
+    failed_syncs(store, LARGE_ROW, 30);
+}
+
 /// The first start makes the directories of the checkpoint location and ends at one of its first syncs. The next start
 /// finds them and has to sync them: how many of its first checkpoints a power loss takes.
 #[cfg(target_os = "linux")]
 fn lost_below_unsynced_directories(store: &'static str, trust: bool) -> u32 {
     let mut lost = 0;
-    for nth in 1..=syncs_of(store, 1).min(12) {
+    for nth in 1..=syncs_of(store, 1, 0).min(12) {
         let disk = Arc::new(disk::Disk::new());
         let mut query = on_disk(&disk, store, nth);
         if trust {
@@ -1022,6 +1063,10 @@ for_each_store!(
     a_power_loss_at_any_sync_keeps_each_retained_checkpoint,
     #[cfg(target_os = "linux")]
     a_failed_sync_never_loses_a_checkpoint,
+    #[cfg(target_os = "linux")]
+    a_power_loss_with_files_in_parts_keeps_each_retained_checkpoint,
+    #[cfg(target_os = "linux")]
+    a_failed_sync_with_files_in_parts_never_loses_a_checkpoint,
     #[cfg(target_os = "linux")]
     directories_of_a_start_that_died_before_their_sync_are_synced_by_the_next,
 );
