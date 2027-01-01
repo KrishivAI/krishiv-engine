@@ -19,7 +19,7 @@ use krishiv_types::stream::EpochId;
 /// What one entry costs beyond its key and value: two `Bytes` and its share of a tree node.
 const ENTRY_OVERHEAD: usize = 96;
 
-/// Uncommitted writes of one namespace: a put (`Some`) or a delete (`None`) by key.
+/// Uncommitted writes of one state: a put (`Some`) or a delete (`None`) by key.
 #[derive(Debug, Default)]
 pub struct Overlay {
     points: BTreeMap<Bytes, Option<Bytes>>,

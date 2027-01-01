@@ -688,13 +688,15 @@ differ where the order of keys does. The bytes show only where a client sees the
 
 Krishiv shreds a `VARIANT` column of an Iceberg table when the table property `write.parquet.shred-variants` is
 true, inferring the schema from the first `write.parquet.variant-inference-buffer-size` rows as Iceberg 1.12 does.
-It differs from Spark with Iceberg 1.12 in layout only (the rows read the same in both engines):
+It differs from Spark with Iceberg 1.12 in these points (only the second changes what is read back):
 
 - the write option `shred-variants` and the session setting `spark.sql.iceberg.shred-variants` are not read, nor
   are the write option and session setting for the inference buffer size;
 - a number narrower than its shredded column (an `int8` in a column inferred as `int64`) is widened into
   `typed_value` and reads back with the column's type; Iceberg keeps it as it is in `value`;
 - time, UUID and nanosecond timestamp fields stay unshredded;
+- the rows inferred from also end after the one that takes them past 64 MiB, so fewer rows than the buffer size may
+  be read;
 - the files carry no bounds for shredded fields.
 
 ## Variant fields read in the scan, and which partitions raise
@@ -1054,8 +1056,8 @@ the server restarts.
 ## ORC files
 
 On 0.3.2, ORC files are not supported: `spark.read.orc(..)`, `format("orc")` and `df.write.orc` fail with
-`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads work (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``).
-ORC writes are refused on main as well (`df.write.orc` and `format("orc").save`).
+`KRISHIV_UNSUPPORTED_FEATURE`. On main (0.4), ORC reads (`spark.read.orc(..)`, `format("orc")` and ``orc.`path` ``) and
+writes (`df.write.orc` and `format("orc").save`) work; [ORC](../io/orc.md) lists the differences from Spark.
 
 ## Window pandas UDFs in an embedded session
 
@@ -1109,6 +1111,9 @@ supported in the embedded session and fails with `NOT_IMPLEMENTED`; Spark runs i
   one does. Running operations never wait on it. Spark has no such cap. A server refuses to start with a cap below one
   operation's worst case (`KRISHIV_INVALID_CONFIG_VALUE`). There is no per-principal share yet, so one principal's
   open operations can hold the whole cap.
+- **One result inside a `foreachBatch` function has a size limit**: a Spark Connect client's function gets
+  `RESOURCE_EXHAUSTED` for a query whose encoded result is over a quarter of `krishiv.connect.maxResponseBytes`
+  (256 MiB by default), and that query stops. Writes from the function's `DataFrame` have no such limit.
 - **Column metadata travels in the `schema` response only**: Spark 4.3 also writes each field's user metadata into
   the Arrow schema of every result batch (`SPARK::metadata::json`); Krishiv's batches carry none.
 - **ReleaseExecute without a release type** fails with `CONNECT_INVALID_PLAN.INVALID_ONE_OF_FIELD_NOT_SET`; Spark throws

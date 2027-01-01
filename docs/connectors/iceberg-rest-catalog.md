@@ -29,6 +29,9 @@ spark = (
 spark.sql("SELECT * FROM lake.sales.orders LIMIT 10").show()
 ```
 
+This example is one person's embedded session: one catalog token, and files read with the session's own storage key. On a server that
+several people use, declare the catalog as in [Let the catalog decide who may read](#let-the-catalog-decide-who-may-read).
+
 | Key (`krishiv.catalog.<name>.`) | Default | Meaning |
 |---|---|---|
 | `type` | required | `iceberg-rest`; `sql` is [Iceberg's SQL catalog on a SQLite file](../guides/lakehouse-tables.md#share-a-sqlite-catalog-with-pyiceberg) (`hive`, `unity`, `glue`, `memory` are recognised; see [Hive](hive-metastore.md), [Unity](unity-catalog.md), [Glue](aws-glue.md)) |
@@ -66,6 +69,50 @@ krishiv.catalog.lake.clientSecret  = env:KRISHIV_CLIENT_SECRET
 
 In Keycloak, turn on "Standard token exchange" for the client `krishiv`, and make sure that the users' tokens name
 `krishiv` in their audience and that the client may ask for the catalog's audience.
+
+## Let the catalog decide who may read
+
+On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user of Spark Connect, Flight SQL and the SQL
+statement API when all four of these are true:
+
+1. Clients log in with OIDC, so every request carries the user's own token.
+2. The catalog has `auth = delegated`. The catalog then sees the user, not the server.
+3. The catalog has `storage = vended`, the default. Files are read with the short-lived credentials the catalog hands out for that table.
+4. The catalog's bucket is **not** in `krishiv.io.objectStore.allowedPrefixes`. Tables are then read by name only.
+
+```text
+krishiv.catalog.lake.type = iceberg-rest
+krishiv.catalog.lake.uri = https://catalog.example.com/catalog
+krishiv.catalog.lake.warehouse = analytics
+krishiv.catalog.lake.auth = delegated
+krishiv.catalog.lake.delegation = forward
+krishiv.catalog.lake.audience = lakekeeper
+krishiv.catalog.lake.storage = vended
+```
+
+A user without the right to a table is then refused, and so is a read of the table's files by path. The catalog chooses the error: when it
+answers 404, as Lakekeeper does for a table the user may not see, the user gets `TABLE_OR_VIEW_NOT_FOUND`, as for a table that does not
+exist. When it answers 403, the user gets `KRISHIV_CATALOG_FAILURE` with that status, which tells them that the catalog refused the request.
+
+A client that logs in with a static service token or a client certificate has no user token to pass on. A delegated catalog then refuses
+with `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
+
+**When the catalog's rights do not hold for each user.** In these setups Krishiv's roles decide, not the catalog's table rights:
+
+| Setup | What decides |
+|---|---|
+| The catalog's bucket is in `allowedPrefixes` and the server has a storage key or an instance role for it | Every `operator` and `admin` may read the files under that prefix by path, whatever the catalog says |
+| `storage = allowed-prefixes` | The same: this mode needs the listed bucket and the server's key. Use it when everyone on the server may read the whole bucket |
+| `auth = token` or `auth = client-credentials` | The catalog sees one client for everybody, so every `operator` and `admin` has that client's rights |
+| No login on the server | There are no users to tell apart. A delegated catalog refuses, but listed paths are open to everyone |
+| An embedded session | The process holds the keys, so its user has the rights of those keys |
+
+**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user, so a user who has just read the table
+can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
+that time.
+
+A permanent view made in Krishiv over such a table is not under the catalog's rights; see
+[Views over a table you may not read](../deploy/access-control.md#views-over-a-table-you-may-not-read).
 
 ## Schemas and tables
 
