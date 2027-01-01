@@ -946,7 +946,15 @@ impl SlateDbHandle {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let deleted = self.delete_some().await;
+        let deleted = async {
+            self.delete_some().await?;
+            // The ranges now start at the next row, whose key can be longer than the range's own start.
+            while !self.pending.fits() {
+                self.delete_some().await?;
+            }
+            Ok(())
+        }
+        .await;
         self.range_deletes = if self.pending.is_empty() {
             self.min_range_deletes
         } else {

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use krishiv_common::error::ErrorClass;
+use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -360,6 +361,39 @@ async fn restored(
     b.open(&ns(), 2, groups, &slots(), from)
         .await
         .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A commit moves a range's start to the next row. When that key is too long for the handle, more rows go at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_that_would_start_at_a_long_key_is_deleted_further() {
+    let b = SlateDbBackend::new(
+        StateStore::for_tests(Arc::new(InMemory::new())),
+        Path::from("q1"),
+        &SlateDbOptions {
+            range_deletes_per_commit: 1,
+            ..SlateDbOptions::default()
+        },
+    );
+    let mut h = b
+        .open(&ns(), 1, 0..16, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let long = "b".repeat(40_000);
+    for name in ["a", &long, "c", "d"] {
+        h.put(key(0, name), Bytes::from_static(b"old"));
+    }
+    h.commit_epoch(EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    h.delete_range(KeyRef(&key(0, "")), KeyRef(&end(0)));
+    let second = h
+        .commit_epoch(EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(second.handle.len() < 1_000, "{}", second.handle.len());
+    assert_eq!(held(&b, &second).await, 2, "`a` and the long key are gone");
+    assert_eq!(count(&*h, EpochId(2)).await, 0);
+    h.close().await;
 }
 
 /// A range of more rows than a commit deletes: every commit deletes some, none is visible, and the last leaves nothing.
@@ -1220,6 +1254,42 @@ async fn the_cache_counts_hits_and_misses() {
     let second = reader.cache().stats();
     assert_eq!(second.block_misses, first.block_misses, "{second:?}");
     assert!(second.block_hits > first.block_hits, "{second:?}");
+    h.close().await;
+}
+
+/// A database closes after its query's claim ended: nothing it reads or writes stays in memory without a reservation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cache_nobody_claims_keeps_no_blocks() {
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(1 << 30),
+        ..MemoryConfig::default()
+    });
+    let cache = StateCache::new(64 << 20, Some(pool));
+    let b = backend().with_cache(Arc::clone(&cache));
+    let mut h = b
+        .open(&ns(), 1, 0..64, &slots(), None)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Whether the second of two equal reads finds every block.
+    let mut kept = async |epoch| {
+        h.put(key(1, "a"), Bytes::from_static(b"v"));
+        h.commit_epoch(EpochId(epoch))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(count(&*h, EpochId(epoch)).await, 1);
+        let first = cache.stats();
+        assert_eq!(count(&*h, EpochId(epoch)).await, 1);
+        let second = cache.stats();
+        assert_ne!(first, second, "the read goes to the files");
+        second.block_misses == first.block_misses
+    };
+    assert!(!kept(1).await, "not claimed yet");
+    let claim = cache.claim().unwrap_or_else(|e| panic!("{e}"));
+    assert!(kept(2).await);
+    drop(claim);
+    assert!(!kept(3).await, "the last claim ended");
+    let _claim = cache.claim().unwrap_or_else(|e| panic!("{e}"));
+    assert!(kept(4).await);
     h.close().await;
 }
 

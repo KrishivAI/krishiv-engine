@@ -25,7 +25,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
 use std::ops::Range;
-use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,8 +55,8 @@ const KEY_BYTES: u64 = 20;
 const LOST: u64 = 1_000_000;
 /// The 0.4 line for 10 GB, in seconds.
 const LINE: f64 = 30.0;
-/// The signal of `abort`.
-const SIGABRT: i32 = 6;
+/// The file in which a child says, right before it aborts, that it did all it had to.
+const ABORTS: &str = "aborts";
 
 type Res<T> = Result<T, String>;
 
@@ -208,7 +207,12 @@ impl Args {
     fn save(&self, epoch: u64, snapshots: &[StateSnapshot]) -> Res<()> {
         let mut s = format!("{epoch}\n");
         for snap in snapshots {
-            let _ = write!(s, "{} {} ", snap.backend, snap.format_version);
+            // An idle instance keeps the snapshot of an older epoch.
+            let _ = write!(
+                s,
+                "{} {} {} ",
+                snap.epoch.0, snap.backend, snap.format_version
+            );
             for b in snap.handle.iter() {
                 let _ = write!(s, "{b:02x}");
             }
@@ -228,8 +232,8 @@ impl Args {
             .map(|(line, i)| {
                 let bad = || format!("snapshot line {i}: {line}");
                 let mut parts = line.split(' ');
-                let (Some(backend), Some(version), Some(hex)) =
-                    (parts.next(), parts.next(), parts.next())
+                let (Some(of), Some(backend), Some(version), Some(hex)) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
                 else {
                     return Err(bad());
                 };
@@ -241,7 +245,7 @@ impl Args {
                 Ok(StateSnapshot::new(
                     Self::namespace(),
                     self.groups(i),
-                    EpochId(epoch),
+                    EpochId(of.parse().map_err(text)?),
                     backend,
                     version,
                     &handle,
@@ -256,6 +260,8 @@ impl Args {
 }
 
 type Handles = Vec<Box<dyn StateHandle>>;
+/// Ids and the values read for them.
+type Read = Vec<(u64, Bytes)>;
 
 /// Opens an instance, empty or from its snapshot, and loads it when it is empty.
 async fn load(args: Args, backend: SlateDbBackend, i: u32) -> Res<Box<dyn StateHandle>> {
@@ -292,14 +298,15 @@ async fn each<T: Send + 'static>(
 }
 
 /// Applies `epoch` to every instance: reads the rows it updates, writes and flushes them. The first `commit`
-/// instances also commit it; their snapshots are returned. The rows and values are those of `writes`.
+/// instances also commit it; their snapshots are returned, and of every instance what it read. The rows and values are
+/// those of `writes`.
 async fn epoch(
     args: &Args,
     handles: Handles,
     epoch: u64,
     writes: u64,
     commit: usize,
-) -> Res<(Handles, Vec<Option<StateSnapshot>>)> {
+) -> Res<(Handles, Vec<(Option<StateSnapshot>, Read)>)> {
     let mut ids = vec![Vec::new(); handles.len()];
     for id in args.updates(writes) {
         ids[args.instance(id)].push(id);
@@ -323,6 +330,8 @@ async fn epoch(
                     epoch - 1
                 ));
             }
+            let read = ids.iter().copied().zip(found.into_iter().flatten());
+            let read = read.collect();
             for (key, id) in keys.into_iter().zip(ids) {
                 handle.put(key, args.value(id, version));
             }
@@ -332,10 +341,22 @@ async fn epoch(
             } else {
                 None
             };
-            Ok((handle, snapshot))
+            Ok((handle, (snapshot, read)))
         })
     })
     .await
+}
+
+/// Compares what an epoch read before it wrote with what the epochs up to `epoch` wrote.
+fn check_read(args: &Args, read: impl Iterator<Item = (u64, Bytes)>, epoch: u64) -> Res<()> {
+    let versions = args.versions(epoch)?;
+    for (id, value) in read {
+        let version = usize::try_from(id).ok().and_then(|id| versions.get(id));
+        if version.is_none_or(|v| args.value(id, *v) != value) {
+            return Err(format!("a wrong row for id {id} at epoch {epoch}"));
+        }
+    }
+    Ok(())
 }
 
 /// Compares every row of every instance at `epoch` with what the epochs up to it wrote.
@@ -406,9 +427,12 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
         });
         let handles = try_join_all(opens).await.map_err(text)?;
         let restore = began.elapsed();
-        let (handles, snapshots) = epoch(args, handles, at + 1, at + 1, usize::MAX).await?;
+        let (handles, done) = epoch(args, handles, at + 1, at + 1, usize::MAX).await?;
         let recover = began.elapsed();
         let checking = Instant::now();
+        let (snapshots, read): (Vec<_>, Vec<_>) = done.into_iter().unzip();
+        // The recovered rows this epoch replaced: `check` no longer sees them.
+        check_read(args, read.into_iter().flatten(), at)?;
         check(args, &handles, at + 1).await?;
         let mut runs = fs::OpenOptions::new()
             .append(true)
@@ -433,10 +457,13 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     for _ in 0..args.epochs {
         tick.tick().await;
-        let (back, snapshots) = epoch(args, handles, done + 1, done + 1, usize::MAX).await?;
+        let (back, one) = epoch(args, handles, done + 1, done + 1, usize::MAX).await?;
         handles = back;
         done += 1;
-        args.save(done, &snapshots.into_iter().flatten().collect::<Vec<_>>())?;
+        args.save(
+            done,
+            &one.into_iter().filter_map(|o| o.0).collect::<Vec<_>>(),
+        )?;
     }
     // The next child is `part + 1`: its row of `runs.csv` names this abort.
     let half = if part.is_multiple_of(2) {
@@ -445,6 +472,7 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
         handles.len() / 2
     };
     let _open = epoch(args, handles, done + 1, LOST + done, half).await?;
+    fs::write(args.out.join(ABORTS), part.to_string()).map_err(text)?;
     std::process::abort()
 }
 
@@ -462,7 +490,9 @@ fn parent(args: &Args) -> Res<()> {
             .args(["--child", &part.to_string()])
             .status()
             .map_err(text)?;
-        if status.signal() != Some(SIGABRT) {
+        // Any other end, an abort before this point too, leaves the number of an older child or none.
+        let aborts = fs::read_to_string(args.out.join(ABORTS)).unwrap_or_default();
+        if status.success() || aborts != part.to_string() {
             return Err(format!("child {part} ended with {status}"));
         }
     }

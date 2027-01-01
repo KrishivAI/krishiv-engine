@@ -67,9 +67,10 @@ pub struct StateCache {
     held: Mutex<Held>,
     blocks: Lookups,
     meta: Lookups,
-    /// Replaced by an empty one when the last claim ends, which frees the blocks together with their reservation.
+    /// `None` while the cache has a pool and no claim: the end of the last claim frees the blocks together with their
+    /// reservation, and a database that still closes after it must not bring blocks back that nothing accounts for.
     #[cfg(feature = "slatedb")]
-    entries: RwLock<Arc<MokaCache>>,
+    entries: RwLock<Option<Arc<MokaCache>>>,
     /// The scope of the next instance's entries. It is kept here and not in a backend, because two instances with
     /// one scope would read each other's blocks.
     #[cfg(feature = "slatedb")]
@@ -106,12 +107,12 @@ impl StateCache {
     pub fn new(bytes: u64, pool: Option<Arc<dyn MemoryPool>>) -> Arc<Self> {
         Arc::new(Self {
             bytes,
+            #[cfg(feature = "slatedb")]
+            entries: RwLock::new(pool.is_none().then(|| empty(bytes))),
             pool,
             held: Mutex::default(),
             blocks: Lookups::default(),
             meta: Lookups::default(),
-            #[cfg(feature = "slatedb")]
-            entries: RwLock::new(empty(bytes)),
             #[cfg(feature = "slatedb")]
             next_scope: AtomicU64::new(1),
         })
@@ -151,6 +152,8 @@ impl StateCache {
                     .reservation();
             memory.try_grow(usize::try_from(self.bytes).unwrap_or(usize::MAX))?;
             held.memory = Some(memory);
+            #[cfg(feature = "slatedb")]
+            self.set_entries(Some(empty(self.bytes)));
         }
         held.users += 1;
         Ok(StateCacheClaim {
@@ -174,12 +177,7 @@ impl Drop for StateCacheClaim {
         if held.users == 0 {
             // The blocks go before their reservation, so the pool never counts less than is in memory.
             #[cfg(feature = "slatedb")]
-            {
-                *cache
-                    .entries
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner) = empty(cache.bytes);
-            }
+            cache.set_entries(cache.pool.is_none().then(|| empty(cache.bytes)));
             held.memory = None;
         }
     }
@@ -212,8 +210,14 @@ mod slate {
             self.next_scope.fetch_add(1, Ordering::Relaxed)
         }
 
-        fn entries(&self) -> Arc<MokaCache> {
-            Arc::clone(&self.entries.read().unwrap_or_else(PoisonError::into_inner))
+        fn entries(&self) -> Option<Arc<MokaCache>> {
+            (self.entries.read())
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+
+        pub(super) fn set_entries(&self, entries: Option<Arc<MokaCache>>) {
+            *self.entries.write().unwrap_or_else(PoisonError::into_inner) = entries;
         }
     }
 
@@ -221,39 +225,55 @@ mod slate {
     #[async_trait]
     impl DbCache for StateCache {
         async fn get_block(&self, key: &CachedKey) -> Result<Option<CachedEntry>, Error> {
-            let found = self.entries().get_block(key).await?;
+            let found = match self.entries() {
+                Some(entries) => entries.get_block(key).await?,
+                None => None,
+            };
             self.blocks.count(found.is_some());
             Ok(found)
         }
 
         async fn get_index(&self, key: &CachedKey) -> Result<Option<CachedEntry>, Error> {
-            let found = self.entries().get_index(key).await?;
+            let found = match self.entries() {
+                Some(entries) => entries.get_index(key).await?,
+                None => None,
+            };
             self.meta.count(found.is_some());
             Ok(found)
         }
 
         async fn get_filter(&self, key: &CachedKey) -> Result<Option<CachedEntry>, Error> {
-            let found = self.entries().get_filter(key).await?;
+            let found = match self.entries() {
+                Some(entries) => entries.get_filter(key).await?,
+                None => None,
+            };
             self.meta.count(found.is_some());
             Ok(found)
         }
 
         async fn get_stats(&self, key: &CachedKey) -> Result<Option<CachedEntry>, Error> {
-            let found = self.entries().get_stats(key).await?;
+            let found = match self.entries() {
+                Some(entries) => entries.get_stats(key).await?,
+                None => None,
+            };
             self.meta.count(found.is_some());
             Ok(found)
         }
 
         async fn insert(&self, key: CachedKey, value: CachedEntry) {
-            self.entries().insert(key, value).await;
+            if let Some(entries) = self.entries() {
+                entries.insert(key, value).await;
+            }
         }
 
         async fn remove(&self, key: &CachedKey) {
-            self.entries().remove(key).await;
+            if let Some(entries) = self.entries() {
+                entries.remove(key).await;
+            }
         }
 
         fn entry_count(&self) -> u64 {
-            self.entries().entry_count()
+            self.entries().map_or(0, |entries| entries.entry_count())
         }
     }
 }

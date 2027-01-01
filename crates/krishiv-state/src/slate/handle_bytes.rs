@@ -22,6 +22,9 @@ use super::pending::Pending;
 
 /// The format version this build writes. It covers these handle bytes and everything the instance holds: the
 /// key layout, the values' encodings and SlateDB's own files.
+///
+/// Version 1 is first released with 0.4; no release before it has a state store. It may change until then, without a
+/// reader for checkpoints of development builds.
 pub const SLATEDB_FORMAT_VERSION: u16 = 1;
 
 /// The oldest format version this build reads. A release reads what the one before it wrote (ADR 0026).
