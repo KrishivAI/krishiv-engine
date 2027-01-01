@@ -19,15 +19,15 @@ impl RowTable {
         ids
     }
 
-    /// The summed bound bytes of the partial states of rows `ids` (0 when no accumulator holds a large state).
-    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+    /// The summed [`Accumulator::build_bound`] of rows `ids` (0 when no accumulator holds a large state).
+    pub(crate) fn build_bound(&self, ids: &[u32]) -> usize {
         ids.iter()
             .map(|&r| {
                 self.parts.get(self.refs.part(r)).map_or(0, |part| {
                     let row = self.refs.row(r);
                     part.accs
                         .iter()
-                        .map(|a| a.state_bound(row))
+                        .map(|a| a.build_bound(row))
                         .fold(0, usize::saturating_add)
                 })
             })
@@ -86,13 +86,13 @@ impl RowTable {
         state_prefix(&part.accs, &ids, &mut 0, batch_cap(&part.accs))
     }
 
-    /// The bytes [`merge_chunk`](Self::merge_chunk) builds for the states of rows `rows` of partition `p`: the
-    /// serialized rows and the column's copy of them. 0 when no accumulator holds a large state.
+    /// The bytes [`merge_chunk`](Self::merge_chunk) builds for the states of rows `rows` of partition `p`
+    /// ([`build_bound`](Self::build_bound)). 0 when no accumulator holds a large state.
     pub(crate) fn chunk_bound(&self, p: usize, rows: Range<usize>) -> usize {
         use super::super::accumulator::holds_large_states;
         match self.parts.get(p) {
             Some(part) if holds_large_states(&part.accs) => {
-                self.state_bound(&self.part_ids(p, rows)).saturating_mul(2)
+                self.build_bound(&self.part_ids(p, rows))
             }
             _ => 0,
         }

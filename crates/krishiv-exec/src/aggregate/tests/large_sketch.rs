@@ -114,8 +114,8 @@ async fn the_output_of_a_large_sketch_is_reserved() {
 }
 
 /// Two drivers' sketches of one group, merged in memory: the states the merge
-/// builds are reserved first. Both tables and the merged one are three
-/// sketches, the two copies of a state make it five.
+/// builds are reserved first. Both tables and the one grown for the merge are
+/// three sketches, the serialized state is the fourth.
 #[tokio::test]
 async fn the_merge_of_large_sketches_is_reserved() {
     let (s, _) = input();
@@ -126,23 +126,28 @@ async fn the_merge_of_large_sketches_is_reserved() {
             finalize_batches(sp, &s, &b, 2, limit, Spill::No, rows_layout)
         };
         refused(run(4 * bytes(width)).await, "merge");
-        let out = run(enough(width)).await.unwrap();
+        // The state is built once: half a sketch more is enough.
+        let out = run(bytes(width) * 9 / 2).await.unwrap();
         assert!(sketch_len(&out) >= bytes(width));
     }
 }
 
-/// The write of the group to disk: refused where the copy does not fit beside
-/// the counters and the write.
+/// The write of the group to disk alone: refused where the copy does not fit
+/// beside the counters and the write, done where it does.
 #[tokio::test]
 async fn the_spill_of_a_large_sketch_is_reserved() {
     let (s, b) = input();
     for (width, rows_layout) in cases() {
-        for limit in [one(width), no_copy(width)] {
+        for limit in [no_copy(width), enough(width)] {
             let (_dir, scope) = spill_dir();
             let mut sp = sketch_spec(&s, width);
             sp.spill = Some(scope);
-            let out = finalize_batches(sp, &s, &b, 1, limit, Spill::First, rows_layout).await;
-            refused(out, &format!("spill under {limit} bytes"));
+            let out = finalize_batches(sp, &s, &b, 1, limit, Spill::Only, rows_layout).await;
+            if limit == no_copy(width) {
+                refused(out, "spill");
+            } else {
+                out.unwrap();
+            }
         }
     }
 }

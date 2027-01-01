@@ -820,6 +820,17 @@ impl Accumulator {
         }
     }
 
+    /// The bytes that building group `g`'s partial state takes at its peak: a count-min sketch is written once, into
+    /// the buffer its column keeps; the other large states are serialized first and then copied into the column.
+    pub(crate) fn build_bound(&self, g: u32) -> usize {
+        let copies = if matches!(self.kind, Kind::CountMin(_)) {
+            1
+        } else {
+            2
+        };
+        self.state_bound(g).saturating_mul(copies)
+    }
+
     /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size) where that can be as large as the
     /// query's memory (a count-min sketch: a second copy of its counters); 0 for the other accumulators.
     pub(crate) fn output_bound(&self, g: u32) -> usize {

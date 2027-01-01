@@ -465,6 +465,8 @@ async fn finalize_directly(
 enum Spill {
     No,
     First,
+    /// Only the spill runs: nothing is finalized or read.
+    Only,
     /// The spill must succeed, and then this much of the query's limit stays
     /// free.
     Leaving(usize),
@@ -515,6 +517,10 @@ async fn finalize_batches(
     match spill {
         Spill::No => {}
         Spill::First => agg.spill_global(&g, 1, &sink_ctx).await.map(|_| ())?,
+        Spill::Only => {
+            let spilled = agg.spill_global(&g, 1, &sink_ctx).await;
+            return spilled.map(|_| Vec::new());
+        }
         Spill::Leaving(free) => {
             let spilled = agg.spill_global(&g, 1, &sink_ctx).await;
             assert!(spilled.is_ok(), "the spill was refused");

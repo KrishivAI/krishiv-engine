@@ -1198,10 +1198,10 @@ impl HashAggregate {
         }
         let ids = src.state_ids(inner.merged..(inner.merged + CHUNK).min(src.len()));
         let end = inner.merged + ids.len();
-        // The states a sketch builds (the serialized rows and the column's copy) are reserved before they are built.
+        // The states a sketch builds are reserved before they are built.
         // What arbitration granted a retry pays for them first; the destination's check below gets the rest.
         let granted: usize = inner.granted.iter().map(Reservation::size).sum();
-        let building_bytes = src.state_bound(&ids).saturating_mul(2);
+        let building_bytes = src.build_bound(&ids);
         let credit = granted.min(building_bytes);
         let mut building = ctx.consumer().reservation();
         if let Err(need) = reserve_to(&mut building, building_bytes - credit) {

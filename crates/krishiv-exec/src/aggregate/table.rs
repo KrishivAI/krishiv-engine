@@ -713,20 +713,20 @@ impl Table {
         }
     }
 
-    /// The summed bound bytes of the partial states of groups `ids` ([`Accumulator::state_bound`]): what
-    /// [`state_batch`](Self::state_batch) builds, about twice over (the rows, then the column's copy).
-    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+    /// The bytes [`state_batch`](Self::state_batch) builds for the partial states of groups `ids`
+    /// ([`Accumulator::build_bound`], summed).
+    pub(crate) fn build_bound(&self, ids: &[u32]) -> usize {
         match self {
             Self::Keys(t) => ids
                 .iter()
                 .map(|&g| {
                     t.accs
                         .iter()
-                        .map(|a| a.state_bound(g))
+                        .map(|a| a.build_bound(g))
                         .fold(0, usize::saturating_add)
                 })
                 .fold(0, usize::saturating_add),
-            Self::Rows(t) => t.state_bound(ids),
+            Self::Rows(t) => t.build_bound(ids),
         }
     }
 
