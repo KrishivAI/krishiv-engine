@@ -105,6 +105,22 @@ def test_sql_members_are_defined_in_code(spark: SparkSession, tmp_path: Path) ->
     assert member.schema.fieldNames() == ["one"]
 
 
+def test_runs_and_status_show_how_each_member_was_refreshed(spark: SparkSession, tmp_path: Path) -> None:
+    pipeline = define(spark, tmp_path).sql("CREATE MATERIALIZED VIEW ones AS SELECT 1 AS one")
+    # The record names the member whether or not its refresh succeeded.
+    ended = pipeline.run()
+    (record,) = spark.pipelines.runs(name="defined")
+    assert (record.run_id, record.status) == (ended.run_id, ended.status)
+    (member,) = record.members
+    assert member.member.split(".")[-1] == "ones"
+    assert member.status == ended.status
+    assert (member.refresh_kind, member.refresh_reasons) == ("initial", [])
+    assert not member.downstream
+    status = spark.pipelines.status(name="defined")
+    assert status.last_run == record
+    assert spark.pipelines.list() == [status]
+
+
 def test_a_function_member_is_refused_without_calling_it(spark: SparkSession, tmp_path: Path) -> None:
     called = []
 

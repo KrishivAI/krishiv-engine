@@ -30,6 +30,8 @@ use super::types;
 const MAX_PAGE_TOKEN_BYTES: usize = 4096;
 /// The most characters of a name taken from an error's details.
 const MAX_SHOWN_NAME: usize = 128;
+/// The `code` of the platform's own `404`. A proxy or a wrong address answers `404` without it.
+const NOT_FOUND: &str = "not_found";
 
 /// Why the platform gave no answer to use.
 #[derive(Debug)]
@@ -311,6 +313,21 @@ impl RestClient {
             },
             other => status(other),
         }
+    }
+
+    /// Whether a `404` is the platform's "there is no such name", by its code only.
+    fn is_not_found(&self, body: &[u8]) -> bool {
+        self.detail(body, "code")
+            .is_some_and(|v| v.as_str() == Some(NOT_FOUND))
+    }
+
+    /// `key` of an error body, beside `error` or in it.
+    fn detail(&self, body: &[u8], key: &str) -> Option<Value> {
+        let body = types::parse_limited(body, self.config.limits.max_depth).ok()?;
+        body.get("error")
+            .and_then(|e| e.get(key))
+            .or_else(|| body.get(key))
+            .cloned()
     }
 
     /// `details.names` of a `400`: the names that differ only in case.
