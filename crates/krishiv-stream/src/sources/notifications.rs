@@ -7,7 +7,7 @@
 //! the log. The directory is still listed when a query starts and every `backfillInterval`, so a
 //! lost message delays a file and does not lose it.
 //!
-//! Messages are untrusted. [`Scope`] accepts a path only inside the input path, compared by whole
+//! Messages are untrusted. `Scope` accepts a path only inside the input path, compared by whole
 //! path segments; size and time come from the store and never from the message.
 //!
 //! The queue itself is the caller's [`NotificationQueue`]: this crate has no cloud client.

@@ -183,7 +183,7 @@ impl SchemaMapper {
     /// with [`FormatOptions::rescued_data`] a Parquet or Avro file's unknown
     /// columns and mismatched values go to the rescued column. The decoders
     /// of JSON, CSV and XML rescue on their own. `typed` is the file schema as
-    /// the format types it for resolution, as for [`Self::typed`].
+    /// the format types it for resolution, as for `Self::typed`.
     ///
     /// # Errors
     /// As [`SchemaMapper::new`], but a type that cannot be read is no error
