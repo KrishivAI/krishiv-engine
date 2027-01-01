@@ -32,6 +32,8 @@ const ROUNDS: usize = 3;
 pub(in crate::mv) struct View<'a> {
     pub(in crate::mv) analysis: &'a Analysis,
     pub(in crate::mv) maintained: &'a Maintained,
+    /// The row counts the joins of `maintained` were ordered by, by source root.
+    pub(in crate::mv) source_rows: &'a BTreeMap<String, u64>,
     pub(in crate::mv) location: &'a str,
     /// The columns of the view's table.
     pub(in crate::mv) schema: SchemaRef,
@@ -175,6 +177,7 @@ impl Session {
                 deployment_version: None,
                 reasons: reasons.as_slice().iter().map(ToString::to_string).collect(),
                 overwrite: true,
+                source_rows: view.source_rows.clone(),
                 source_reads: view.maintained.reads(),
             };
             entry.state.begin_pending(pending, now_us());

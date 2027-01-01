@@ -2479,6 +2479,8 @@ pub krishiv_session::mv::store::PendingRoot::location: alloc::string::String
 pub krishiv_session::mv::store::PendingRoot::overwrite: bool
 pub krishiv_session::mv::store::PendingRoot::query_id: alloc::string::String
 pub krishiv_session::mv::store::PendingRoot::reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::mv::store::PendingRoot::source_reads: alloc::collections::btree::map::BTreeMap<alloc::string::String, krishiv_session::mv::store::SourceMark>
+pub krishiv_session::mv::store::PendingRoot::source_rows: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
 impl core::clone::Clone for krishiv_session::mv::store::PendingRoot
 pub fn krishiv_session::mv::store::PendingRoot::clone(&self) -> krishiv_session::mv::store::PendingRoot
 impl core::cmp::Eq for krishiv_session::mv::store::PendingRoot
@@ -2491,11 +2493,46 @@ impl serde_core::ser::Serialize for krishiv_session::mv::store::PendingRoot
 pub fn krishiv_session::mv::store::PendingRoot::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::PendingRoot
 pub fn krishiv_session::mv::store::PendingRoot::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::PlanError
+pub krishiv_session::mv::store::PlanError::class: alloc::string::String
+pub krishiv_session::mv::store::PlanError::message: alloc::string::String
+impl core::clone::Clone for krishiv_session::mv::store::PlanError
+pub fn krishiv_session::mv::store::PlanError::clone(&self) -> krishiv_session::mv::store::PlanError
+impl core::cmp::Eq for krishiv_session::mv::store::PlanError
+impl core::cmp::PartialEq for krishiv_session::mv::store::PlanError
+pub fn krishiv_session::mv::store::PlanError::eq(&self, &krishiv_session::mv::store::PlanError) -> bool
+impl core::fmt::Debug for krishiv_session::mv::store::PlanError
+pub fn krishiv_session::mv::store::PlanError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::PlanError
+impl serde_core::ser::Serialize for krishiv_session::mv::store::PlanError
+pub fn krishiv_session::mv::store::PlanError::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::PlanError
+pub fn krishiv_session::mv::store::PlanError::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct krishiv_session::mv::store::RefreshCost
+pub krishiv_session::mv::store::RefreshCost::changed_rows: core::option::Option<u64>
+pub krishiv_session::mv::store::RefreshCost::estimate_permille: core::option::Option<u32>
+pub krishiv_session::mv::store::RefreshCost::threshold_permille: core::option::Option<u32>
+impl core::clone::Clone for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::clone(&self) -> krishiv_session::mv::store::RefreshCost
+impl core::cmp::Eq for krishiv_session::mv::store::RefreshCost
+impl core::cmp::PartialEq for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::eq(&self, &krishiv_session::mv::store::RefreshCost) -> bool
+impl core::default::Default for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::default() -> krishiv_session::mv::store::RefreshCost
+impl core::fmt::Debug for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for krishiv_session::mv::store::RefreshCost
+impl serde_core::ser::Serialize for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for krishiv_session::mv::store::RefreshCost
+pub fn krishiv_session::mv::store::RefreshCost::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct krishiv_session::mv::store::RefreshRecord
+pub krishiv_session::mv::store::RefreshRecord::cost: core::option::Option<krishiv_session::mv::store::RefreshCost>
 pub krishiv_session::mv::store::RefreshRecord::data_time_after_us: core::option::Option<i64>
 pub krishiv_session::mv::store::RefreshRecord::data_time_before_us: core::option::Option<i64>
 pub krishiv_session::mv::store::RefreshRecord::duration_us: u64
 pub krishiv_session::mv::store::RefreshRecord::outcome: krishiv_session::mv::store::RefreshOutcome
+pub krishiv_session::mv::store::RefreshRecord::plan_error: core::option::Option<krishiv_session::mv::store::PlanError>
 pub krishiv_session::mv::store::RefreshRecord::reasons: alloc::vec::Vec<alloc::string::String>
 pub krishiv_session::mv::store::RefreshRecord::source_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub krishiv_session::mv::store::RefreshRecord::started_us: i64
@@ -2519,6 +2556,7 @@ pub struct krishiv_session::mv::store::RootRef
 pub krishiv_session::mv::store::RootRef::epoch: u64
 pub krishiv_session::mv::store::RootRef::location: alloc::string::String
 pub krishiv_session::mv::store::RootRef::query_id: alloc::string::String
+pub krishiv_session::mv::store::RootRef::source_rows: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
 impl core::clone::Clone for krishiv_session::mv::store::RootRef
 pub fn krishiv_session::mv::store::RootRef::clone(&self) -> krishiv_session::mv::store::RootRef
 impl core::cmp::Eq for krishiv_session::mv::store::RootRef

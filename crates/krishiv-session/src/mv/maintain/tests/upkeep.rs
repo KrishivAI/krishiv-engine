@@ -9,6 +9,7 @@ use super::*;
 fn auto_does_not_hide_it() {
     let query = "SELECT k, 100 / v AS share FROM s";
     let w = World::new();
+    w.ok(NO_COST_RULE);
     w.create("INCREMENTAL AUTO", query);
     w.ok("INSERT INTO s VALUES (9, 0)");
     w.ok("DELETE FROM s WHERE k = 9");

@@ -42,6 +42,7 @@ fn entry_with_roots() -> MvEntry {
         location: "file:///state/a".to_owned(),
         query_id: "q-a".to_owned(),
         epoch: 4,
+        source_rows: BTreeMap::new(),
     });
     e.state.pending_root = Some(PendingRoot {
         location: "file:///state/b".to_owned(),
@@ -50,6 +51,7 @@ fn entry_with_roots() -> MvEntry {
         deployment_version: Some(6),
         reasons: vec!["definition_changed".to_owned()],
         overwrite: true,
+        source_rows: BTreeMap::new(),
         source_reads: BTreeMap::new(),
     });
     e.state.abandoned_roots = vec![AbandonedRoot {
@@ -109,6 +111,7 @@ fn record(started_us: i64) -> RefreshRecord {
         data_time_before_us: None,
         data_time_after_us: None,
         plan_error: None,
+        cost: None,
     }
 }
 

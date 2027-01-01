@@ -8090,6 +8090,7 @@ pub struct RootRef {
     pub location: String,
     pub query_id: String,
     pub epoch: u64,
+    pub source_rows: std::collections::BTreeMap<String, u64>,
 }
 ```
 
@@ -8100,6 +8101,7 @@ pub struct RootRef {
 | `location` | `String` | Its location. |
 | `query_id` | `String` | The id of the query that writes it, and part of the mark of that query's commits. |
 | `epoch` | `u64` | The last epoch the entry records. |
+| `source_rows` | `std::collections::BTreeMap<String, u64>` | The rows each source held when the order of its joins was chosen, by the root of the source's table. The<br>state fits only a plan with that order. Empty when the joins are as the query has them. |
 
 ##### Implementations
 
@@ -8224,6 +8226,7 @@ pub struct PendingRoot {
     pub deployment_version: Option<u64>,
     pub reasons: Vec<String>,
     pub overwrite: bool,
+    pub source_rows: std::collections::BTreeMap<String, u64>,
     pub source_reads: std::collections::BTreeMap<String, SourceMark>,
 }
 ```
@@ -8238,6 +8241,7 @@ pub struct PendingRoot {
 | `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
 | `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
 | `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |
+| `source_rows` | `std::collections::BTreeMap<String, u64>` | [`RootRef::source_rows`]. |
 | `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | The sources by table root, as the refresh found them. A refresh of other tables may not go on with the<br>root; without a value none may. |
 
 ##### Implementations
@@ -9082,6 +9086,7 @@ pub struct RefreshRecord {
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
     pub plan_error: Option<PlanError>,
+    pub cost: Option<RefreshCost>,
 }
 ```
 
@@ -9098,6 +9103,7 @@ pub struct RefreshRecord {
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
 | `plan_error` | `Option<PlanError>` | Why the plan of an incremental refresh could not be built, of a refresh that recomputed the view for that. |
+| `cost` | `Option<RefreshCost>` | What the cost rule of an `INCREMENTAL AUTO` view found; `None` when it was not asked. |
 
 ##### Implementations
 
@@ -9311,6 +9317,142 @@ where
 - **PartialEq**
   - ```rust
     fn eq(self: &Self, other: &PlanError) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `RefreshCost`
+
+What the cost rule compared before it chose between the changes and a recompute. A field is `None` when the
+sources did not tell enough to know it, and the refresh was then incremental.
+
+```rust
+pub struct RefreshCost {
+    pub changed_rows: Option<u64>,
+    pub estimate_permille: Option<u32>,
+    pub threshold_permille: Option<u32>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `changed_rows` | `Option<u64>` | The rows added to and removed from the sources since the last refresh; an updated row counts in both. |
+| `estimate_permille` | `Option<u32>` | The part of the view that the changes were estimated to reach, in thousandths. |
+| `threshold_permille` | `Option<u32>` | The part from which on the view is recomputed, in thousandths. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> RefreshCost { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> RefreshCost { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &RefreshCost) -> bool { /* ... */ }
     ```
 
 - **Read**

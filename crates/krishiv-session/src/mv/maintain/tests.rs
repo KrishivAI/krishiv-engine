@@ -7,7 +7,7 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
 use crate::mv::refresh::tests::sql;
-use crate::mv::store::{MvEntry, MvState, PendingRoot, RootRef};
+use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;
 
 /// The rows as text, so that the batch layout and nullability of the schema do not count.
@@ -29,15 +29,15 @@ fn texts(batches: &[RecordBatch]) -> Vec<Vec<String>> {
 
 mod upkeep;
 
-struct World {
-    dir: tempfile::TempDir,
+pub(in crate::mv) struct World {
+    pub(in crate::mv) dir: tempfile::TempDir,
     session: Session,
 }
 
 impl World {
     /// Two tables, `s (k, v)` and `d (k, name)`, with a change data feed: a view follows
     /// removed rows through it. Krishiv removes only whole partitions of such a table.
-    fn new() -> Self {
+    pub(in crate::mv) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = crate::EngineRuntime::builder()
             .config(
@@ -59,24 +59,29 @@ impl World {
         w
     }
 
-    fn ok(&self, text: &str) -> Vec<RecordBatch> {
+    pub(in crate::mv) fn ok(&self, text: &str) -> Vec<RecordBatch> {
         sql(&self.session, text).unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
-    fn create(&self, clauses: &str, query: &str) {
+    pub(in crate::mv) fn create(&self, clauses: &str, query: &str) {
         self.ok(&format!("CREATE MATERIALIZED VIEW v {clauses} AS {query}"));
     }
 
     /// Refreshes `v`, compares it with `query`, and returns the reasons in the history: none is incremental.
-    fn refresh(&self, query: &str) -> Vec<String> {
+    pub(in crate::mv) fn refresh(&self, query: &str) -> Vec<String> {
         self.ok("REFRESH MATERIALIZED VIEW v");
         self.assert_holds(query);
-        let store = &self.session.runtime().mvs.store;
-        let name = self.session.mv_name(&["v".to_owned()]);
-        store.history(&name).unwrap().pop().unwrap().reasons
+        self.last().reasons
     }
 
-    fn assert_holds(&self, query: &str) {
+    /// The newest refresh in the history.
+    pub(in crate::mv) fn last(&self) -> RefreshRecord {
+        let store = &self.session.runtime().mvs.store;
+        let name = self.session.mv_name(&["v".to_owned()]);
+        store.history(&name).unwrap().pop().unwrap()
+    }
+
+    pub(in crate::mv) fn assert_holds(&self, query: &str) {
         let sorted = |query: &str| {
             let rows = self.ok(&format!("SELECT * FROM ({query}) ORDER BY ALL"));
             texts(&rows)
@@ -84,13 +89,13 @@ impl World {
         assert_eq!(sorted("SELECT * FROM v"), sorted(query));
     }
 
-    fn state(&self) -> MvState {
+    pub(in crate::mv) fn state(&self) -> MvState {
         let mut state = None;
         self.edit(|entry| state = Some(entry.state.clone()));
         state.unwrap()
     }
 
-    fn edit(&self, edit: impl FnOnce(&mut MvEntry)) {
+    pub(in crate::mv) fn edit(&self, edit: impl FnOnce(&mut MvEntry)) {
         let store = &self.session.runtime().mvs.store;
         let name = self.session.mv_name(&["v".to_owned()]);
         let mut stored = store.get(&name).unwrap().unwrap();
@@ -100,12 +105,15 @@ impl World {
     }
 }
 
-fn root(state: &MvState) -> &RootRef {
+pub(in crate::mv) fn root(state: &MvState) -> &RootRef {
     state.root.as_ref().expect("the refresh saved its state")
 }
 
-const FEED: &str = "TBLPROPERTIES (delta.enableChangeDataFeed = true)";
-const GROUPED: &str = "SELECT k, count(*) AS n, sum(v) AS total FROM s GROUP BY k";
+pub(in crate::mv) const FEED: &str = "TBLPROPERTIES (delta.enableChangeDataFeed = true)";
+pub(in crate::mv) const GROUPED: &str =
+    "SELECT k, count(*) AS n, sum(v) AS total FROM s GROUP BY k";
+/// These tables are so small that a change of a few rows would make a recompute cheaper.
+const NO_COST_RULE: &str = "SET krishiv.ivm.recomputeThreshold.mixedPercent = 100";
 
 #[test]
 fn a_grouped_view_follows_its_source() {
@@ -173,6 +181,7 @@ fn other_shapes_follow_their_sources() {
         "SELECT s.k, d.name, s.v FROM s JOIN d ON s.k = d.k",
     ] {
         let w = World::new();
+        w.ok(NO_COST_RULE);
         w.create("INCREMENTAL AUTO", query);
         w.assert_holds(query);
         for change in [
@@ -193,6 +202,7 @@ fn other_shapes_follow_their_sources() {
 #[test]
 fn rows_removed_without_a_change_data_feed_are_recomputed() {
     let w = World::new();
+    w.ok(NO_COST_RULE);
     let query = "SELECT k, count(*) AS n, sum(v) AS total FROM p GROUP BY k";
     w.ok("CREATE TABLE p (k INT, v INT) USING delta");
     w.ok("INSERT INTO p VALUES (1, 10), (1, 11), (2, 20)");
@@ -270,6 +280,7 @@ fn a_root_without_a_commit_is_taken_over() {
         location: folder.to_str().unwrap().to_owned(),
         query_id,
         epoch: 0,
+        source_rows: std::collections::BTreeMap::new(),
     };
     w.edit(|entry| {
         entry.state.root = None;
@@ -571,6 +582,7 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         deployment_version: None,
         reasons: vec!["initial_refresh".to_owned()],
         overwrite: true,
+        source_rows: root.source_rows.clone(),
         source_reads: state.source_reads.clone(),
     }
 }

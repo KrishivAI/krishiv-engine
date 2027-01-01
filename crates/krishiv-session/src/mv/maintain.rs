@@ -57,19 +57,19 @@ mod view;
 pub(super) use view::View;
 
 /// A source table as this refresh reads it.
-struct Source {
+pub(super) struct Source {
     /// Its name in the entry's source versions.
-    root: String,
+    pub(super) root: String,
     table_id: String,
-    version: i64,
-    changes: Arc<dyn ChangeSource>,
+    pub(super) version: i64,
+    pub(super) changes: Arc<dyn ChangeSource>,
 }
 
 /// A view that this build can keep up to date from its sources' changes.
 pub(super) struct Maintained {
     plan: PhysicalPlan,
     /// One for each change scan of `plan`, left to right.
-    sources: Vec<Source>,
+    pub(super) sources: Vec<Source>,
     /// The output columns that identify a row of the view.
     key: Option<Vec<usize>>,
 }
@@ -162,6 +162,19 @@ pub(super) fn delete_old_roots(location: &str, state: &MvState, now_us: i64) {
     }
 }
 
+/// The root of the table `table_id` at `version` in the sources' versions by root. Two roots at one id and
+/// version are copies of a table, which nothing here tells apart: `None`.
+pub(super) fn root_at<'v>(
+    versions: &'v BTreeMap<String, String>,
+    table_id: &str,
+    version: &str,
+) -> Option<&'v str> {
+    let at = format!("{table_id}@{version}");
+    let mut roots = versions.iter().filter(|(_, v)| **v == at);
+    let (root, _) = roots.next()?;
+    roots.next().is_none().then_some(root.as_str())
+}
+
 /// Why the saved state cannot go on from what it has read, if it cannot: a source is another table now, or was
 /// taken back to an older version.
 pub(super) fn lost_source(state: &MvState, maintained: &Maintained) -> Option<RefreshReason> {
@@ -189,19 +202,17 @@ pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
 }
 
 impl Session {
-    /// The physical plan of `delta`, which the view's incremental refresh runs.
+    /// The physical plan of `delta`, which the view's incremental refresh runs. The files of the view's query
+    /// must be open.
     ///
     /// # Errors
-    /// A source that cannot be opened, and a plan that cannot be built.
-    async fn delta_plan(
+    /// A plan that cannot be built.
+    pub(super) fn delta_plan(
         &self,
         analysis: &Analysis,
         delta: &IncrementalPlan,
     ) -> Result<PhysicalPlan, KrishivError> {
         let env = &analysis.env;
-        (env.catalog)
-            .open_files_unsampled(analysis.analyzed.plan.root())
-            .await?;
         plan_incremental(delta.delta(), &self.incremental_context(env))
     }
 
@@ -210,7 +221,7 @@ impl Session {
     ///
     /// # Errors
     /// Those of [`planning_failed`].
-    pub(super) async fn delta_plan_or_reason(
+    pub(super) fn delta_plan_or_reason(
         &self,
         analysis: &Analysis,
         delta: &IncrementalPlan,
@@ -218,7 +229,7 @@ impl Session {
         reasons: &mut RefreshReasons,
         plan_error: &mut Option<PlanError>,
     ) -> Result<Option<PhysicalPlan>, KrishivError> {
-        let error = match self.delta_plan(analysis, delta).await {
+        let error = match self.delta_plan(analysis, delta) {
             Ok(plan) => return Ok(Some(plan)),
             Err(e) => e,
         };
@@ -259,17 +270,14 @@ impl Session {
             else {
                 return Ok(None);
             };
-            let at = format!("{table_id}@{version}");
-            let mut roots = versions.iter().filter(|(_, v)| **v == at);
-            // Two roots at one id and version are copies of a table, which nothing here tells apart.
-            let (Some((root, _)), None) = (roots.next(), roots.next()) else {
+            let Some(root) = root_at(versions, &table_id, &version) else {
                 return Ok(None);
             };
             let Ok(version) = version.parse() else {
                 return Ok(None);
             };
             sources.push(Source {
-                root: root.clone(),
+                root: root.to_owned(),
                 table_id,
                 version,
                 changes,
@@ -639,4 +647,4 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

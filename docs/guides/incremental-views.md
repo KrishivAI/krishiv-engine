@@ -87,12 +87,12 @@ Krishiv version is refused.
   table, so keep one side small.
 - Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
   the subquery's value changes, every row of the outer query is compared again.
-- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
-  several `DISTINCT` argument sets.
+- `count`, `count_if`, `regr_count`, and `sum`, `try_sum`, `avg` and `try_avg`, also with one or several
+  `DISTINCT` argument sets. A sum of FLOAT or DOUBLE is kept exactly and rounded once, so its last digits can differ
+  from the query's own, which rounds at every row.
 
 Other aggregates stay incremental but recompute the groups a change touches:
 
-- a floating-point `sum` or `try_sum`, and `avg` of any type other than DECIMAL (integers included);
 - `min`, `max`, `min_by`, `max_by`, `mode`, `median` and the percentile functions;
 - the `approx_*` functions and `histogram_numeric`;
 - the `bit_*` and `bool_*` folds, `every`, `some` and `any`;
@@ -180,6 +180,12 @@ When several hold at once, the one listed first is reported first.
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 
 <!-- end generated: reasons -->
+
+An `INCREMENTAL AUTO` view is recomputed for `cost_model_full` when the changed rows would reach a large part of it:
+by default 30 percent of the view, or 80 percent when its largest source did not change. The settings
+`krishiv.ivm.recomputeThreshold.mixedPercent` and `krishiv.ivm.recomputeThreshold.dimensionPercent` move these
+limits; at 100 the changes are always applied. When a source does not record how many rows it changed, the refresh
+applies the changes. `INCREMENTAL ALWAYS` views are never recomputed for their cost.
 
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,

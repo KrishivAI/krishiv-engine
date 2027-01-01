@@ -101,7 +101,7 @@ const SHAPES: &[(&str, &str)] = &[
         "aggregate_having",
         "SELECT a, sum(c) AS s FROM t GROUP BY a HAVING sum(c) > 1",
     ),
-    ("recompute_float", "SELECT i, sum(d) FROM n GROUP BY i"),
+    ("recompute_float", "SELECT i, stddev(d) FROM n GROUP BY i"),
     // Review 2f04f7dc1 F1: a user's `any_value` of a collated key is the stored representative, so the node is a
     // weight count per group whose `v` shows the representative, as the key `k` does.
     (

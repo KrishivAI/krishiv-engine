@@ -116,6 +116,7 @@ impl MvState {
             location: pending.location.clone(),
             query_id: pending.query_id.clone(),
             epoch: finished.epoch,
+            source_rows: pending.source_rows.clone(),
         };
         if let Some(replaced) = self.root.replace(root) {
             self.remember(replaced.query_id, now_us);

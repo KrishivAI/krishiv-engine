@@ -158,6 +158,10 @@ pub struct RootRef {
     pub query_id: String,
     /// The last epoch the entry records.
     pub epoch: u64,
+    /// The rows each source held when the order of its joins was chosen, by the root of the source's table. The
+    /// state fits only a plan with that order. Empty when the joins are as the query has them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_rows: BTreeMap<String, u64>,
 }
 
 /// The checkpoint root of a full refresh, written to the entry before that refresh's first epoch opens so that
@@ -177,6 +181,9 @@ pub struct PendingRoot {
     pub reasons: Vec<String>,
     /// Whether the refresh must overwrite the table, not commit the difference to it.
     pub overwrite: bool,
+    /// [`RootRef::source_rows`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_rows: BTreeMap<String, u64>,
     /// The sources by table root, as the refresh found them. A refresh of other tables may not go on with the
     /// root; without a value none may.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -328,6 +335,24 @@ pub struct RefreshRecord {
     /// Why the plan of an incremental refresh could not be built, of a refresh that recomputed the view for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_error: Option<PlanError>,
+    /// What the cost rule of an `INCREMENTAL AUTO` view found; `None` when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<RefreshCost>,
+}
+
+/// What the cost rule compared before it chose between the changes and a recompute. A field is `None` when the
+/// sources did not tell enough to know it, and the refresh was then incremental.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshCost {
+    /// The rows added to and removed from the sources since the last refresh; an updated row counts in both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_rows: Option<u64>,
+    /// The part of the view that the changes were estimated to reach, in thousandths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_permille: Option<u32>,
+    /// The part from which on the view is recomputed, in thousandths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_permille: Option<u32>,
 }
 
 /// An error that stopped the planning of an incremental refresh, as users may read it.

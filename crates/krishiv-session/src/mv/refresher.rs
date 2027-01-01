@@ -113,8 +113,15 @@ impl MvRefresher {
         let start = Instant::now();
         let mut reasons = RefreshReasons::new(asked(&stored.entry, request.mode));
         let mut plan_error = None;
+        let mut cost = None;
         let refreshed = session
-            .refresh_once(stored, request.mode, &mut reasons, &mut plan_error)
+            .refresh_once(
+                stored,
+                request.mode,
+                &mut reasons,
+                &mut plan_error,
+                &mut cost,
+            )
             .await;
         // Without the reason, the refresh ended with this error: the outcome names it.
         let recomputed = (reasons.as_slice()).contains(&RefreshReason::IncrementalPlanFailed);
@@ -162,6 +169,7 @@ impl MvRefresher {
             data_time_before_us,
             data_time_after_us,
             plan_error,
+            cost,
         };
         let recorded = store.record(mv, &id, record, HISTORY_KEEP);
         // The refresh's own error is the one to report.

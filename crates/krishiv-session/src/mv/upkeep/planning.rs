@@ -31,7 +31,7 @@ pub(in crate::mv) fn planning_failed(
 
 /// Whether `error` says that the plan cannot be built. A cancelled query, a missing permission or source, a
 /// used-up resource and a failed read say nothing about the plan, and a recompute would run into them too.
-fn is_of_the_plan(error: &KrishivError) -> bool {
+pub(in crate::mv) fn is_of_the_plan(error: &KrishivError) -> bool {
     let class = error.error_class().name();
     // These share the SQLSTATE of internal errors.
     let environment = [

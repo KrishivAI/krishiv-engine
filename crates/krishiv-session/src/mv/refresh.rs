@@ -35,7 +35,7 @@ use crate::mv::data_time::{Before, now_us};
 use crate::mv::refresher::{MvRefresher, RefreshMode, RefreshRequest};
 use crate::mv::store::{
     ENTRY_FORMAT_VERSION, MvDefinition, MvEntry, MvFormat, MvName, MvOwner, MvState, MvStorage,
-    PlanError, RefreshTrigger, SourceMark, StoredMv,
+    PlanError, RefreshCost, RefreshTrigger, SourceMark, StoredMv,
 };
 use crate::result_cache::survey;
 use crate::rows_reservation::RowsReservation;
@@ -255,14 +255,17 @@ impl Session {
 
     /// Refreshes the view when there is something to do: recomputes it and overwrites its table, creating the
     /// table the first time. `reasons` gets those of a full refresh once they are known, so a refresh that
-    /// fails after that is recorded with them.
+    /// fails after that is recorded with them, and `cost` what the cost rule found when it was asked.
     pub(super) async fn refresh_once(
         &self,
         stored: StoredMv,
         mode: RefreshMode,
         reasons: &mut RefreshReasons,
         plan_error: &mut Option<PlanError>,
+        cost: &mut Option<RefreshCost>,
     ) -> Result<Refreshed, KrishivError> {
+        #[cfg(not(feature = "streaming-state"))]
+        let _ = cost;
         let StoredMv {
             mut entry,
             mut revision,
@@ -322,15 +325,22 @@ impl Session {
         #[cfg(feature = "streaming-state")]
         if mode_of(&entry.definition) != IncrementalMode::Never
             && let (Some(delta), Some(versions)) = (&delta, &inputs.source_versions)
-            && let Some(plan) = self
-                .delta_plan_or_reason(&analysis, delta, &entry, reasons, plan_error)
-                .await?
-            && let Some(maintained) = Self::maintained(&analysis, delta, plan, versions)?
+            && let Some(prepared) = {
+                let asked = crate::mv::cost::Asked {
+                    analysis: &analysis,
+                    delta,
+                    versions,
+                    entry: &entry,
+                    mode,
+                };
+                Box::pin(self.prepared(&asked, reasons, plan_error, cost)).await?
+            }
         {
             let schema = df.schema().await?;
             let view = crate::mv::maintain::View {
                 analysis: &analysis,
-                maintained: &maintained,
+                maintained: &prepared.maintained,
+                source_rows: &prepared.source_rows,
                 location: &location,
                 schema: nullable_schema(&schema),
                 plan_fp: &inputs.plan_fp,
