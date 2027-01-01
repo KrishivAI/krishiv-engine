@@ -113,6 +113,28 @@ fn the_head_gives_the_next_numbers_and_only_checkpoints_are_candidates() {
     assert_eq!(epochs(&view), [(3, Some(9), true), (1, Some(4), true)]);
 }
 
+/// Entries the listing missed take their place among those read, whatever the order.
+#[test]
+fn an_entry_the_listing_missed_takes_its_place() {
+    let mut log = Log::default();
+    log.start(0);
+    for epoch in 1..=4 {
+        log.checkpoint(epoch);
+    }
+    let mut view = LogView::new(vec![0, 2, 4], None);
+    log.read(&mut view, 1);
+    view.push_unlisted(1, &log.files[1].1);
+    assert!(!view.lists(1), "2 was not read yet");
+    log.read(&mut view, 2);
+    for slot in [1_usize, 3] {
+        view.push_unlisted(slot as u64, &log.files[slot].1);
+        view.push_unlisted(slot as u64, b"again");
+    }
+    let whole = log.view();
+    assert_eq!(epochs(&view), epochs(&whole));
+    assert_eq!((view.next_unread(), view.entries().count()), (None, 5));
+}
+
 #[test]
 fn entries_are_read_newest_first_and_only_on_demand() {
     let mut log = Log::default();

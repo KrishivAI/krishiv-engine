@@ -46,6 +46,7 @@ mod verify;
 mod versions;
 
 use std::collections::VecDeque;
+use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,7 +80,7 @@ use self::compaction_store::CompactionStore;
 pub use self::handle_bytes::{MIN_SLATEDB_FORMAT_VERSION, SLATEDB_FORMAT_VERSION};
 use self::handle_bytes::{SlateHandle, reads_format};
 use crate::backend::{
-    InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
+    Causes, InvalidWrite, Result, StateBackend, StateHandle, StateSlots, SweepReport, internal,
 };
 use crate::key::{KeyRef, in_groups};
 use crate::snapshot::{Restore, StateNamespace, StateSnapshot, check_sources, overlap};
@@ -419,7 +420,7 @@ impl SlateDbBackend {
             }
             depth = depth.max(src.depth.saturating_add(1));
             let src_path =
-                Path::parse(&src.path).map_err(|e| load_err("snapshot instance path", &e))?;
+                Path::parse(&src.path).map_err(|e| failed_err("snapshot instance path", &e))?;
             let mut spec = CloneSourceSpec::with_checkpoint(self.full(&src_path), src.checkpoint);
             // SlateDB refuses a union of ranges that meet, so each of several is cut to its own.
             if part != src.groups || sources.len() > 1 {
@@ -442,28 +443,29 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
+                failed_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
             })?;
         }
         let db = self
             .open_writer(&rel)
             .await
-            .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+            .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
         if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
-                .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+                .map_err(|e| failed_err(&format!("open of {ns:?}"), &e))?;
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
-        let mut handle = SlateDbHandle {
+        let handle = SlateDbHandle {
             db,
             admin,
             rel,
             ns: ns.clone(),
             groups,
             slots: slots.clone(),
+            retire: restored.is_some(),
             snapshots,
             called: entered.into_iter().collect(),
             stored: None,
@@ -481,12 +483,6 @@ impl SlateDbBackend {
             broken: None,
             closed: false,
         };
-        // Written in parts by the first flush: `Unflushed` limits what the memtable holds.
-        if restored.is_some() {
-            for (from, to) in slots.retired_ranges(handle.groups.clone()) {
-                handle.push_range(from, to);
-            }
-        }
         Ok(Box::new(handle))
     }
 }
@@ -561,12 +557,18 @@ fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     crate::backend::load_err(&format!("SlateDB state {what}"), why)
 }
 
+/// [`load_err`] with the errors below `e` in the text.
+fn failed_err(what: &str, e: &(dyn Error + 'static)) -> KrishivError {
+    load_err(what, &Causes(e))
+}
+
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
 fn write_err(what: &str, e: &::slatedb::Error) -> KrishivError {
+    let causes = Causes(e);
     let why = if e.kind() == ErrorKind::Closed(CloseReason::Fenced) {
-        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {e}")
+        format!("SlateDB state {what}: fenced, a newer writer opened this instance: {causes}")
     } else {
-        format!("SlateDB state {what}: {e}")
+        format!("SlateDB state {what}: {causes}")
     };
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: PROVIDER.to_owned(),
@@ -677,10 +679,10 @@ fn deletes_of(
 /// Deletes what `db` holds in `ranges`. The ranges are scanned at the same time: among deletes, order does not matter.
 async fn delete_ranges(
     db: &Db,
-    ranges: &mut Vec<(Bytes, Bytes)>,
+    ranges: impl Iterator<Item = (Bytes, Bytes)>,
     unflushed: &mut Unflushed,
 ) -> Result<(), ::slatedb::Error> {
-    let mut batches = stream::iter(ranges.drain(..))
+    let mut batches = stream::iter(ranges)
         .map(|(from, to)| deletes_of(db, from, to))
         .flatten_unordered(DELETE_SCAN_CONCURRENCY);
     while let Some((batch, n)) = batches.try_next().await? {
@@ -698,7 +700,7 @@ async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), :
     let mut ranges = Vec::new();
     for op in ops {
         if !ranges.is_empty() && !matches!(op, Op::DeleteRange(..)) {
-            delete_ranges(db, &mut ranges, unflushed).await?;
+            delete_ranges(db, ranges.drain(..), unflushed).await?;
         }
         match op {
             Op::Put(k, v) => {
@@ -730,7 +732,7 @@ async fn apply(db: &Db, ops: Vec<Op>, unflushed: &mut Unflushed) -> Result<(), :
             bytes = 0;
         }
     }
-    delete_ranges(db, &mut ranges, unflushed).await?;
+    delete_ranges(db, ranges.into_iter(), unflushed).await?;
     if n > 0 {
         unflushed.write(db, batch, n).await?;
     }
@@ -744,6 +746,9 @@ struct SlateDbHandle {
     ns: StateNamespace,
     groups: Range<u32>,
     slots: StateSlots,
+    /// Whether the first flush still has the rows of the retired slots to delete. There is a range per key
+    /// group and slot, so they are made as they are deleted, never buffered.
+    retire: bool,
     /// The snapshots that reads at the epochs of `called` need, oldest first, each with the epoch that stored it
     /// (the restored one with the checkpoint's).
     snapshots: VecDeque<(EpochId, Arc<DbSnapshot>)>,
@@ -877,7 +882,7 @@ impl SlateDbHandle {
                 async move { snap.get(k).await }
             })
             .buffered(GET_CONCURRENCY)
-            .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
+            .map_err(|e| failed_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
             .await
     }
@@ -886,7 +891,16 @@ impl SlateDbHandle {
         self.usable()?;
         let ops = std::mem::take(&mut self.buffer);
         self.buffered = 0;
-        if let Err(e) = apply(&self.db, ops, &mut self.unflushed).await {
+        let written = async {
+            if self.retire {
+                // `Unflushed` limits what the memtable holds. No live state writes to these slots.
+                let ranges = self.slots.retired_ranges(self.groups.clone());
+                delete_ranges(&self.db, ranges, &mut self.unflushed).await?;
+                self.retire = false;
+            }
+            apply(&self.db, ops, &mut self.unflushed).await
+        };
+        if let Err(e) = written.await {
             let err = write_err(&format!("write of {:?}", self.ns), &e);
             self.broken = Some(e.to_string());
             return Err(err);
@@ -1005,7 +1019,7 @@ impl StateHandle for SlateDbHandle {
             Bytes::copy_from_slice(to.0),
         );
         stream::try_unfold(start, move |state| async move {
-            let read = |e: ::slatedb::Error| load_err(&format!("scan of {ns:?}"), &e);
+            let read = |e: ::slatedb::Error| failed_err(&format!("scan of {ns:?}"), &e);
             let mut it = match state {
                 Scan::Start(snap, from, to) => {
                     let Some(snap) = snap? else { return Ok(None) };

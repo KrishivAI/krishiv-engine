@@ -19,6 +19,10 @@
 
 #[cfg(target_os = "linux")]
 #[path = "faults/disk.rs"]
+#[expect(
+    dead_code,
+    reason = "shared with failed_syncs.rs, which also syncs the files it finds"
+)]
 mod disk;
 #[path = "faults/s3.rs"]
 mod s3;

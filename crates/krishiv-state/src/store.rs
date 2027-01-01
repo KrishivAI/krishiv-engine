@@ -17,7 +17,7 @@ use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 
-use crate::backend::{Result, load_err};
+use crate::backend::{Causes, Result, load_err};
 #[cfg(feature = "slatedb")]
 use crate::confined::{Confined, SyncFile};
 
@@ -45,7 +45,7 @@ impl StateStore {
     /// `CANNOT_LOAD_STATE_STORE` if the directory does not exist or cannot be opened.
     pub fn local(dir: &FsPath) -> Result<Self> {
         let store = LocalFileSystem::new_with_prefix(dir)
-            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &e))?
+            .map_err(|e| load_err(&format!("state directory {}", dir.display()), &Causes(&e)))?
             .with_fsync(true);
         Ok(Self {
             store: Arc::new(store),
@@ -98,6 +98,13 @@ impl StateStore {
                 feature: format!(
                     "streaming state under {}: the {} scheme is read-only",
                     url.display, url.scheme_text
+                ),
+            }
+            .into()),
+            ObjectScheme::Hdfs => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "streaming state under {}: the hdfs scheme cannot hold streaming state",
+                    url.display
                 ),
             }
             .into()),

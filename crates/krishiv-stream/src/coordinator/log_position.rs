@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 /// The checkpoints a sweep reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
-    /// The slot of the run's newest durable checkpoint.
+    /// The slot of the newest durable checkpoint the run was told of.
     pub newest: u64,
     /// The slot of the oldest checkpoint a start may still fall back to. An earlier run may have
     /// removed any entry below it, and this run any that it has moved past.
@@ -62,12 +62,14 @@ impl LogPosition {
         position.begun = position.begun.max(slot);
     }
 
-    /// The checkpoint in `held.newest` is durable. Call it before anything that `held` leaves out
+    /// The checkpoint in `held.newest` is durable. A later one may have been told before it: the
+    /// newest slot never goes back. Call it before anything that `held` leaves out
     /// is deleted: a reader that finds an entry gone asks here whether this run removed it.
     pub fn set(&self, held: Held) {
         let mut position = self.lock();
-        position.held = Some(held);
-        position.begun = position.begun.max(held.newest);
+        let newest = position.held.map_or(0, |h| h.newest).max(held.newest);
+        position.held = Some(Held { newest, ..held });
+        position.begun = position.begun.max(newest);
         for waker in std::mem::take(&mut position.waiting) {
             waker.wake();
         }

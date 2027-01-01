@@ -18,7 +18,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `backend.rs`: `StateBackend` (`open(ns, generation, groups, slots: &StateSlots, from: Option<Restore>)`, the only
   restore path (`Restore` = the checkpoint's epoch and the snapshots it names; `None` for a new query);
   one handle holds every state of an operator over its key groups, told apart by their slots; `slots`
-  names the live ones and the retired ones, whose rows the first commit after the open deletes;
+  names the live ones and the retired ones, whose rows the first commit after the open deletes (a range per key group
+  and slot, made as it is deleted, never buffered);
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
   `seal(epoch, snapshots)`: the one durable step of a checkpoint for all handles, the default returns its input;
@@ -38,7 +39,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   manifest does not list is damage.
 - `memory.rs`: `MemoryBackend` (S1 tests, krishiv-sim): versioned entries per epoch in process memory; handle bytes
   (format 1) = epoch + key-group range; restore drops the range's versions after the snapshot epoch, opening empty
-  forgets the range; a refused write (outside the handle's range or its live slots: internal error; over `MAX_KEY_BYTES`: `KRISHIV_STATE_KEY_TOO_LARGE`)
+  forgets the range; a refused write (outside the handle's range or its live slots: internal error; over `MAX_KEY_BYTES`: `KRISHIV_STATE_KEY_TOO_LARGE`; a range's bounds are not stored and may be longer)
   is sticky: `put`/`delete` cannot fail (S0 §4), so it fails the next `flush` and every later `commit_epoch`. Tests `memory/tests.rs`.
 - `instances.rs` (+ `instances/`): `InstanceBudget` / `InstanceReservation`, the process-wide limit on open instances
   (`krishiv.state.maxInstancesPerWorker`); a query reserves all it needs before it opens one, else

@@ -30,7 +30,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 
 use super::handle_bytes::{SlateHandle, reads_format};
-use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err, versions};
+use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, failed_err, versions};
 use crate::confined::{is_changed, is_outside};
 use crate::snapshot::StateSnapshot;
 use crate::verify::{VerifyDepth, VerifyError};
@@ -226,7 +226,7 @@ impl SlateDbBackend {
             Ok(None) => Err(VerifyError::Missing { file: file() }),
             // Damage, an unknown version or the store: a copy of the object tells. Without a copy it is the store.
             Err(e) => {
-                let failed = || VerifyError::Store(load_err(&file(), &e));
+                let failed = || VerifyError::Store(failed_err(&file(), &e));
                 let path = match self.manifest_path(root, id).await {
                     Ok(Some(path)) => path,
                     // The snapshot names an instance outside the state directory, or a manifest changed.
@@ -368,7 +368,7 @@ fn read_failed(path: &Path, e: object_store::Error) -> VerifyError {
         // A name that leads out of the state directory was read from damaged or foreign bytes.
         // A changed one is not the file that this process wrote.
         e if is_outside(&e) || is_changed(&e) => damaged(path, e.to_string()),
-        e => VerifyError::Store(load_err(&format!("file {path}"), &e)),
+        e => VerifyError::Store(failed_err(&format!("file {path}"), &e)),
     }
 }
 

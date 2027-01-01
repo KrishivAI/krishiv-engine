@@ -47,7 +47,7 @@ use super::replay::{ConfSource, Replay, ReplayFiles, StoredRecord, plan_replay};
 use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
-use crate::checkpoint_level::CHECKPOINT_LEVEL;
+use crate::checkpoint_level::{CHECKPOINT_LEVEL, level_of};
 use crate::checkpoint_log::{Above, CheckpointLog};
 use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
@@ -79,8 +79,10 @@ pub struct StartConfig {
     pub destructive_hold_back: bool,
     /// The highest `StateSnapshot` format version this build writes and reads (D5).
     pub state_format_version: u16,
-    /// The state backends this build has (`StateSnapshot::backend` names, e.g. `memory`,
+    /// The state backends this start reads (`StateSnapshot::backend` names, e.g. `memory`,
     /// `slatedb`); a snapshot of another backend is a hard error, never fallen back from (D5).
+    /// The first is the one it writes, which the generation record names; none for a query
+    /// without state.
     pub state_backends: Vec<String>,
     /// The `H_kg` version the pipeline's stateful operators need: the highest
     /// [`key_group_version`](krishiv_kernels::hash::routing::key_group_version) of their keys; a
@@ -109,6 +111,22 @@ pub trait StartChecks {
     /// # Errors
     /// The refusal, which ends the start.
     fn check_plan(&self, manifest: &Manifest) -> Result<(), KrishivError>;
+
+    /// The format versions and required features inside the state files `manifest` names. Runs for
+    /// each checkpoint a start may restore, the first time before the start writes anything: a
+    /// build that cannot read the state must not stop a run that can.
+    ///
+    /// Damage and missing files are no error here; [`verify`](Self::verify) finds them.
+    ///
+    /// # Errors
+    /// The version error, which ends the start and is never fallen back from, or the store's.
+    fn check_formats(
+        &self,
+        manifest: &Manifest,
+    ) -> impl Future<Output = Result<(), KrishivError>> + Send {
+        let _ = manifest;
+        std::future::ready(Ok(()))
+    }
 
     /// The checks of a start that restores nothing. Runs before `.restore` is written, so a
     /// refusal is recorded as any other.
@@ -380,6 +398,7 @@ async fn attempt<C: StartChecks + Sync>(
             destructive_hold_back: config.destructive_hold_back,
             verify: look.verify,
             state_format_version: config.state_format_version,
+            state_store: config.state_backends.first().cloned(),
             checkpoint_level: CHECKPOINT_LEVEL,
         };
         log.create_start(look.generation, &record).await?;
@@ -453,15 +472,28 @@ async fn look<C: StartChecks + Sync>(
         .into());
     }
 
-    // The generation of the newest manifest that reads: the runs after it saved nothing.
-    let after = loop {
-        let newest = view
-            .candidates()
-            .find_map(|c| c.manifest.ok().map(|m| m.generation));
-        if newest.is_some() || !log.read_next(&mut view).await? {
-            break newest;
+    // The newest manifest that reads: the runs after its generation saved nothing. Below one with a
+    // damaged snapshot the next one is read too, which the start may fall back to: it can lie below
+    // the hint, so the whole log counts then.
+    let mut whole = false;
+    let (newest, written_in) = loop {
+        let (newest, written_in, intact) = newest_manifest(&view, &config.state_backends);
+        let newest = newest.cloned();
+        if intact {
+            break (newest, written_in);
         }
+        if log.read_next(&mut view).await? {
+            continue;
+        }
+        if whole {
+            break (newest, written_in);
+        }
+        if !log.extend(&mut view).await? {
+            return Err(Stop::Moved);
+        }
+        whole = true;
     };
+    let after = newest.as_ref().map(|m| m.generation);
     // One more than the runs after it: the checkpoint's own run says which format it wrote.
     let mut generations = log
         .generations(after.and_then(|g| g.checked_sub(1)))
@@ -470,16 +502,37 @@ async fn look<C: StartChecks + Sync>(
         build: config.state_format_version,
         root: generations
             .iter()
-            .filter_map(|g| g.start.as_ref().ok().map(|s| s.state_format_version))
+            .filter_map(|g| {
+                g.start
+                    .as_ref()
+                    .ok()?
+                    .state_format_in(&config.state_backends)
+            })
+            // That run's record can be lost: the checkpoint itself says what it was written in.
+            .chain(written_in)
             .max(),
         level_build: CHECKPOINT_LEVEL,
+        // A start that died before it wrote its generation record says it in its log entry.
         level_root: generations
             .iter()
             .filter_map(|g| g.start.as_ref().ok().map(|s| s.checkpoint_level))
+            .chain(
+                view.entries()
+                    .filter_map(|(_, entry)| match &entry.ok()?.body {
+                        Ok(EntryBody::Start(start)) => Some(start.checkpoint_level),
+                        _ => None,
+                    }),
+            )
+            .chain(newest.as_ref().map(level_of))
             .max(),
     };
     generations.retain(|g| after.is_none_or(|a| g.generation > a));
-    crate::generation::check_downgrade(&generations, after, config.state_format_version)?;
+    crate::generation::check_downgrade(
+        &generations,
+        after,
+        config.state_format_version,
+        &config.state_backends,
+    )?;
     let failed_starts = FailedStarts::count(&generations, generation);
     failed_starts.check(config.max_failed_starts)?;
     config.claim.check_format(formats)?;
@@ -505,6 +558,31 @@ struct Bad {
     state: bool,
 }
 
+/// The newest manifest that reads among the entries `view` has read, the highest state format of
+/// `backends` in it and in those below it down to the first one whose snapshots all pass their
+/// checksums, and whether there is such a one. A snapshot that fails its checksum says nothing.
+fn newest_manifest<'a>(
+    view: &'a LogView,
+    backends: &[String],
+) -> (Option<&'a Manifest>, Option<u16>, bool) {
+    let (mut newest, mut written_in) = (None, None);
+    for manifest in view.candidates().filter_map(|c| c.manifest.ok()) {
+        newest.get_or_insert(manifest);
+        let mut intact = true;
+        for snapshot in manifest.state.values().flatten() {
+            if !snapshot.checksum_ok() {
+                intact = false;
+            } else if backends.iter().any(|b| **b == *snapshot.backend) {
+                written_in = written_in.max(Some(snapshot.format_version));
+            }
+        }
+        if intact {
+            return (newest, written_in, true);
+        }
+    }
+    (newest, written_in, false)
+}
+
 /// Checks one manifest, and its state files when `verify` is given. A refusal no fall-back can
 /// help with is the outer error.
 async fn usable<C: StartChecks + Sync>(
@@ -528,6 +606,7 @@ async fn usable<C: StartChecks + Sync>(
     };
     if result.is_ok() {
         checks.check_plan(manifest)?;
+        checks.check_formats(manifest).await?;
         if let Some(depth) = verify {
             result = verify_all(checks, manifest, depth).await;
         }
@@ -1052,8 +1131,8 @@ fn check_snapshots(
             // delta P3). The top-level message carries the backend and the build's list.
             return Err(InternalError {
                 message: format!(
-                    "{what} was written by Krishiv {} with state backend `{}`, which this build \
-                     does not have (it has {}): start the query with a build that has it",
+                    "{what} was written by Krishiv {} with state backend `{}`, which this start \
+                     does not use (it uses {}): start the query again, with a build that has it",
                     manifest.engine_version,
                     snapshot.backend,
                     config.state_backends.join(", ")

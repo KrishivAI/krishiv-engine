@@ -11,7 +11,9 @@
 //! a copied or moved directory still opens.
 //!
 //! SlateDB repeats a write for as long as the store fails, so a full disk shows only as a commit that does not
-//! end. The adapter logs a warning that names it ([`WARN_EVERY`]).
+//! end. The adapter logs a warning that names it ([`WARN_EVERY`]). A failed sync on local disk is different: the
+//! store refuses every later write, so waiting is no use, and the commit ends with that error
+//! ([`SyncFile::is_final`]).
 //!
 //! Two more checks stand here because every call passes: manifests must read back as they were written
 //! ([`manifests`]), and on local disk a file is synced before its contents are used ([`synced`]).
@@ -229,12 +231,31 @@ impl Confined {
         Ok(note)
     }
 
+    /// The result of a write to `path`, looked at for a full disk and for an error that stays.
+    fn written<T>(&self, path: &Path, result: Result<T>) -> Result<T> {
+        written(&self.full, self.synced.as_ref(), path, result)
+    }
+
     /// Forgets what is known about a file that is about to be deleted or replaced.
     fn forget(&self, path: &Path, inner: &Path) {
         self.manifests.forget(path);
         if let Some(synced) = &self.synced {
             synced.forget(inner);
         }
+    }
+}
+
+/// See [`Confined::written`].
+fn written<T>(
+    full: &FullDisk,
+    synced: Option<&Synced>,
+    path: &Path,
+    result: Result<T>,
+) -> Result<T> {
+    let result = full.watch(path, result);
+    match synced {
+        Some(synced) => synced.settle(result),
+        None => result,
     }
 }
 
@@ -269,7 +290,7 @@ impl ObjectStore for Confined {
                 synced.wrote(&inner, put);
             }
         }
-        self.full.watch(location, put)
+        self.written(location, put)
     }
 
     async fn put_multipart_opts(
@@ -281,9 +302,10 @@ impl ObjectStore for Confined {
         self.forget(location, &inner);
         let upload = self.inner.put_multipart_opts(&inner, opts).await;
         Ok(Box::new(Upload {
-            inner: self.full.watch(location, upload)?,
+            inner: self.written(location, upload)?,
             location: location.clone(),
             full: self.full.clone(),
+            synced: self.synced.clone(),
         }))
     }
 
@@ -292,7 +314,7 @@ impl ObjectStore for Confined {
         let whole = !options.head && options.range.is_none();
         let got = match &self.synced {
             Some(synced) if Synced::concerns(location) => {
-                synced.get(&*self.inner, &inner, options).await?
+                synced.settle(synced.get(&*self.inner, &inner, options).await)?
             }
             _ => self.inner.get_opts(&inner, options).await?,
         };
@@ -393,7 +415,7 @@ impl ObjectStore for Confined {
         let (inner_from, inner_to) = (self.area.object(from)?, self.area.object(to)?);
         self.forget(to, &inner_to);
         let copied = self.inner.copy_opts(&inner_from, &inner_to, options).await;
-        self.full.watch(to, copied)
+        self.written(to, copied)
     }
 
     async fn rename_opts(&self, from: &Path, to: &Path, options: RenameOptions) -> Result<()> {
@@ -404,16 +426,17 @@ impl ObjectStore for Confined {
             .inner
             .rename_opts(&inner_from, &inner_to, options)
             .await;
-        self.full.watch(to, renamed)
+        self.written(to, renamed)
     }
 }
 
-/// An upload in parts whose failures are looked at for a full disk.
+/// An upload in parts whose failures are looked at as those of [`Confined::written`].
 #[derive(Debug)]
 struct Upload {
     inner: Box<dyn MultipartUpload>,
     location: Path,
     full: FullDisk,
+    synced: Option<Synced>,
 }
 
 #[async_trait]
@@ -421,12 +444,13 @@ impl MultipartUpload for Upload {
     fn put_part(&mut self, data: PutPayload) -> UploadPart {
         let part = self.inner.put_part(data);
         let (location, full) = (self.location.clone(), self.full.clone());
-        async move { full.watch(&location, part.await) }.boxed()
+        let synced = self.synced.clone();
+        async move { written(&full, synced.as_ref(), &location, part.await) }.boxed()
     }
 
     async fn complete(&mut self) -> Result<PutResult> {
         let done = self.inner.complete().await;
-        self.full.watch(&self.location, done)
+        written(&self.full, self.synced.as_ref(), &self.location, done)
     }
 
     async fn abort(&mut self) -> Result<()> {

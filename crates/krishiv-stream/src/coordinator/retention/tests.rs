@@ -136,6 +136,22 @@ fn a_limit_on_its_way_to_the_store_removes_nothing() {
     assert_eq!(r.durable(at(3)), leaving(&[1], &[], Some(1)));
 }
 
+/// Checkpoint 2 closes a commit group whose sink commit takes longer than checkpoint 3, so it is
+/// told after it. The limit in 3 holds only once 4 follows it.
+#[test]
+fn a_checkpoint_told_after_a_later_one_does_not_make_that_ones_limit_hold() {
+    let mut r = Retention::new(1, [], Inherited::FRESH);
+    let stamps: Vec<u64> = (1..=3).map(|n| r.stamp(e(n)).0).collect();
+    assert_eq!(stamps, [1, 2, 3]);
+    assert!(r.durable(at(1)).is_empty());
+    assert!(r.durable(at(3)).is_empty());
+    assert_eq!(r.removable_below(), e(1));
+    assert_eq!(r.durable(at(2)), leaving(&[1], &[], Some(1)));
+    assert_eq!(r.oldest_held_slot(), Some(at(2).slot));
+    assert_eq!(r.stamp(e(4)), e(4));
+    assert_eq!(r.durable(at(4)), leaving(&[2], &[], Some(2)));
+}
+
 /// While the background check runs, the limit stays at the oldest checkpoint it may send the
 /// query back to.
 #[test]

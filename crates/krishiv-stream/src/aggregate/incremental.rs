@@ -710,9 +710,9 @@ impl StreamIncAggregate {
             return Ok(EmitStep::Done(None));
         }
         let handle = task.handle.as_mut();
-        task.agg.stage(handle);
+        task.agg.stage(handle).await?;
         if let Some(keys) = &mut task.keys {
-            keys.stage(handle);
+            keys.stage(handle).await?;
         }
         let snapshot = task.released.commit(handle, frame.epoch).await?;
         task.settle_memory();

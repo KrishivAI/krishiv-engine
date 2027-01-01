@@ -5,7 +5,8 @@
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
 //! Stateless chains over one source only: an ack with state, watermarks or a staged sink transaction
-//! is refused, since this writer would leave them out of the manifest.
+//! is refused, since this writer would leave them out of the manifest. A batch-scoped sink may stage
+//! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,6 +22,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -799,10 +801,16 @@ impl LocalWriter {
 /// `foreachBatch` (R14): a function that fails leaves no manifest, so a restart replays the
 /// epoch's record and calls it again with the same batch id and rows.
 impl BatchSinkHook for LocalWriter {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        mut txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
+            // `check_ack` refuses what another sink staged.
+            txns.retain(|t| t.sink_id == self.sink_id);
             let committed_through = lock(&self.state).committed_through;
-            self.commit_sink(epoch, committed_through, Vec::new())
+            self.commit_sink(epoch, committed_through, txns)
                 .await
                 .map(drop)
         })
@@ -814,13 +822,18 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose. The transactions of `committed`, the batch-scoped
+/// sink, are committed by then ([`BatchSinkHook::call`]).
+fn check_ack(ack: &BarrierAck, committed: Option<&SinkId>) -> Result<(), KrishivError> {
     let lost = if !ack.state.is_empty() {
         "state"
     } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if ack
+        .prepared
+        .iter()
+        .any(|t| t.payload != TxnPayload::None && committed != Some(&t.sink_id))
+    {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -838,8 +851,9 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, committed)?;
         }
         let mut state = lock(&self.state);
         let closed = state
@@ -916,6 +930,15 @@ impl CheckpointWriter for LocalWriter {
         };
         state.open.insert(epoch, open);
         Ok(manifest)
+    }
+
+    /// `manifest` refuses an ack with state, so there is nothing to seal.
+    fn seal(
+        &self,
+        _epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async { Ok(snapshots) })
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {

@@ -742,6 +742,14 @@ impl CheckpointWriter for Io<'_> {
         Ok(m)
     }
 
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.cluster.state.seal(epoch, snapshots))
+    }
+
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
             if self.kill == Kill::BeforeSink(epoch.0) {

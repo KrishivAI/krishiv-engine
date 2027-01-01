@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{ErrorClass, InternalError, KrishivError};
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, EpochRecord, NoDataEpoch, SourceEntry, SourceId, SourceOffset, SourceSplit, SplitId,
     TaskId, WatermarkId,
@@ -151,6 +152,14 @@ impl CheckpointWriter for FakeWriter {
         })
     }
 
+    fn seal(
+        &self,
+        _epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async { Ok(snapshots) })
+    }
+
     fn commit(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         self.commits.fetch_add(1, Ordering::SeqCst);
         if let Some(tx) = self.cancel_on_commit.lock().ok().and_then(|mut c| c.take()) {
@@ -267,7 +276,11 @@ impl FakeHook {
 }
 
 impl BatchSinkHook for FakeHook {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
             self.note(format!("call {}", epoch.0));
             let during = self.during.lock().ok().and_then(|mut d| d.take());

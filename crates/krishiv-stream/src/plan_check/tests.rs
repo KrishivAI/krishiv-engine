@@ -420,6 +420,49 @@ fn states_pair_by_name_within_an_operator() {
     }
 }
 
+/// A state whose key format changed is not one dropped and one added: the query would go on empty.
+#[test]
+fn a_changed_key_format_is_refused_also_without_the_schema_check() {
+    let with = |names: &[&str]| {
+        let mut op = OperatorDescriptor::new(OperatorKind::Dedupe, vec![], vec![]);
+        let schemas = StateSchemas {
+            key: key(true, DataType::String),
+            value: vec![count()],
+            value_encoding_version: 1,
+        };
+        op.states = names
+            .iter()
+            .map(|n| ((*n).to_owned(), schemas.clone()))
+            .collect();
+        vec![op]
+    };
+    let changes = [
+        ("dedup_keys.k1", "dedup_keys.k1.c1"),
+        ("dedup_keys.k1.c1", "dedup_keys.k1"),
+        ("dedup_keys.k1.c1", "dedup_keys.k1.c2"),
+        ("dedup_keys.k1", "dedup_keys.k2"),
+    ];
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for schema_check in [true, false] {
+            for (old, new) in changes {
+                let e = check_operators(&with(&[old]), &with(&[new]), matching, schema_check)
+                    .unwrap_err();
+                assert_eq!(
+                    e.error_class(),
+                    ErrorClass::StateStoreKeySchemaNotCompatible
+                );
+            }
+            // Another state, and one that stays beside a new one.
+            for (old, new) in [
+                (&["a.k1"][..], &["b.k1.c1"][..]),
+                (&["a.k1"], &["a.k1", "a.k1.c1"]),
+            ] {
+                assert!(check_operators(&with(old), &with(new), matching, schema_check).is_ok());
+            }
+        }
+    }
+}
+
 const NOT_MATCH: ErrorClass = ErrorClass::StreamingStatefulOperatorNotMatchInStateMetadata;
 
 /// An aggregate over a string key with one long value: `min(v)`, `max(v)`, ... differ in `detail`

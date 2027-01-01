@@ -434,6 +434,7 @@ fn tracker() -> WatermarkTracker {
 
 struct Io {
     generation: u32,
+    state: QueryState,
     ledger: SinkLedger,
     layouts: Vec<OperatorLayout>,
     next_state_slot: u32,
@@ -685,6 +686,14 @@ impl CheckpointWriter for Io {
         })
     }
 
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
+    }
+
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(self.ledger.commit(epoch))
     }
@@ -872,6 +881,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
     let (acks, inbox) = tokio::sync::mpsc::unbounded_channel();
     let io = Io {
         generation,
+        state,
         ledger,
         layouts,
         next_state_slot,

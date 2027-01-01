@@ -11,6 +11,8 @@ use super::*;
 struct Disk {
     synced: Mutex<Vec<String>>,
     broken: AtomicBool,
+    /// Whether its errors stay.
+    ended: AtomicBool,
     /// Replaced by the next sync, as by another writer.
     replace: Mutex<Option<(Arc<InMemory>, Path)>>,
 }
@@ -24,6 +26,10 @@ impl Disk {
 impl SyncFile for Disk {
     fn sync_file<'a>(&'a self, location: &'a Path) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.sync(location))
+    }
+
+    fn is_final(&self, e: &Error) -> bool {
+        self.ended.load(Ordering::Relaxed) && matches!(e, Error::Generic { .. })
     }
 }
 
@@ -123,6 +129,38 @@ async fn a_read_fails_as_long_as_the_sync_does() {
     let got = store.get_opts(&path, unchanged()).await;
     assert!(matches!(got, Err(Error::NotModified { .. })), "{got:?}");
     assert_eq!(disk.synced(), [at(BOUNDARY)]);
+}
+
+#[tokio::test]
+async fn an_error_that_stays_is_not_worth_another_try() {
+    let (raw, disk, store) = store();
+    put(&*raw, &at(BOUNDARY), "1").await;
+    disk.broken.store(true, Ordering::Relaxed);
+    disk.ended.store(true, Ordering::Relaxed);
+    let got = store.get(&Path::from(BOUNDARY)).await;
+    match got {
+        Err(e @ Error::NotSupported { .. }) => {
+            assert!(e.to_string().contains("the sync failed"), "{e}");
+        }
+        got => panic!("{got:?}"),
+    }
+}
+
+#[test]
+fn a_write_whose_error_stays_ends() {
+    let (_raw, disk, store) = store();
+    let failed = || -> Result<()> {
+        Err(Error::Generic {
+            store: "test",
+            source: "the sync failed".into(),
+        })
+    };
+    let path = Path::from("state/7/compacted/01.sst");
+    let got = store.written(&path, failed());
+    assert!(matches!(got, Err(Error::Generic { .. })), "{got:?}");
+    disk.ended.store(true, Ordering::Relaxed);
+    let got = store.written(&path, failed());
+    assert!(matches!(got, Err(Error::NotSupported { .. })), "{got:?}");
 }
 
 #[tokio::test]

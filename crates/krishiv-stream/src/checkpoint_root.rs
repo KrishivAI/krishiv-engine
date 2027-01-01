@@ -49,6 +49,11 @@ pub trait SyncFound: std::fmt::Debug + Send + Sync {
         files: Vec<Path>,
         dirs: Vec<Path>,
     ) -> BoxFuture<'_, object_store::Result<()>>;
+
+    /// Whether `e`, an error of this store, stays for as long as it is open: trying again is no use.
+    fn is_final(&self, _e: &object_store::Error) -> bool {
+        false
+    }
 }
 
 #[cfg(unix)]
@@ -66,6 +71,17 @@ impl SyncFound for krishiv_io::BeneathStore {
             self.sync_files(files).await?;
             self.sync_dirs(dirs).await
         })
+    }
+
+    fn is_final(&self, e: &object_store::Error) -> bool {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(e) = next {
+            if e.is::<krishiv_io::SyncFailed>() {
+                return true;
+            }
+            next = e.source();
+        }
+        false
     }
 }
 

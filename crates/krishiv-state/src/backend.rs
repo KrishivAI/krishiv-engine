@@ -197,8 +197,7 @@ pub trait StateHandle: Send + Sync {
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
     /// Commits the epoch's writes. What the snapshot names is durable once [`StateBackend::seal`] has returned it, not
-    /// always before. `epoch` is
-    /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
+    /// always before. `epoch` is above every epoch this was called for before, and above the epoch of the restored checkpoint.
     ///
     /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
     /// and returns the last snapshot again. The first commit after the open always stores one: the state
@@ -224,6 +223,29 @@ pub trait StateHandle: Send + Sync {
 pub(crate) fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     KrishivError::from(krishiv_common::error::CannotLoadStateStoreUncategorized {})
         .with_cause(internal(format!("{what}: {why}")))
+}
+
+/// An error followed by the errors that caused it. `SlateDB` shows only the first of them, and that one often says
+/// no more than "object store error"; the file and the reason stand further down.
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub(crate) struct Causes<'a>(pub(crate) &'a (dyn std::error::Error + 'static));
+
+#[cfg(any(feature = "slatedb", feature = "native"))]
+impl fmt::Display for Causes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = self.0.to_string();
+        let mut cause = self.0.source();
+        while let Some(e) = cause {
+            let next = e.to_string();
+            // Many errors already end with their cause.
+            if !text.contains(&next) {
+                text.push_str(": ");
+                text.push_str(&next);
+            }
+            cause = e.source();
+        }
+        f.write_str(&text)
+    }
 }
 
 /// `INTERNAL_ERROR`, for a broken engine invariant.
@@ -254,7 +276,19 @@ impl InvalidWrite {
                 key_bytes: key.len(),
                 namespace: format!("{ns:?}"),
             })
-        } else if !in_groups(key, groups) {
+        } else {
+            Self::check_place(key, groups, slots, ns)
+        }
+    }
+
+    /// Why `key` does not lie in one of `groups` and one of the live `slots`, if it does not.
+    fn check_place(
+        key: &[u8],
+        groups: &Range<u32>,
+        slots: &StateSlots,
+        ns: &StateNamespace,
+    ) -> Option<Self> {
+        if !in_groups(key, groups) {
             Some(Self::Misplaced(format!(
                 "state write of a key outside key groups {groups:?} of {ns:?}"
             )))
@@ -270,7 +304,8 @@ impl InvalidWrite {
     }
 
     /// Why the handle cannot delete `[from, to)`, if it cannot: the range must stay in one live
-    /// slot of one of its key groups. An empty range is fine.
+    /// slot of one of its key groups. An empty range is fine. A bound is never stored, so it may be longer than
+    /// a key: the range that ends after the longest key ends one byte past [`MAX_KEY_BYTES`].
     pub(crate) fn check_range(
         from: &[u8],
         to: &[u8],
@@ -281,9 +316,9 @@ impl InvalidWrite {
         if from >= to {
             return None;
         }
-        let why = match Self::check(from, groups, slots, ns) {
+        let why = match Self::check_place(from, groups, slots, ns) {
             Some(Self::Misplaced(why)) => why,
-            Some(too_large) => return Some(too_large),
+            Some(other) => return Some(other),
             None => {
                 let end = key_group_of(from).zip(slot_of(from));
                 if end.is_some_and(|(g, s)| to <= &slot_end(g, s)[..]) {

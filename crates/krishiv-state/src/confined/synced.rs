@@ -26,7 +26,18 @@ pub trait SyncFile: fmt::Debug + Send + Sync {
     /// # Errors
     /// `NotFound` if there is no such file; any other error means that a power loss may take it back.
     fn sync_file<'a>(&'a self, location: &'a Path) -> BoxFuture<'a, Result<()>>;
+
+    /// Whether `e`, an error of the store or of [`Self::sync_file`], stays for as long as the store is open, as
+    /// after a failed sync. The state store then reports it instead of trying again.
+    fn is_final(&self, _e: &Error) -> bool {
+        false
+    }
 }
+
+/// A failure that the store repeats for every later write. SlateDB does not try `NotSupported` again.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Final(#[source] Error);
 
 /// How often a read starts again because the file was replaced meanwhile.
 const TRIES: usize = 16;
@@ -50,6 +61,19 @@ impl Synced {
             disk,
             known: Arc::default(),
         }
+    }
+
+    /// `result`, with an error that will not go away in a form that SlateDB does not try again.
+    pub(super) fn settle<T>(&self, result: Result<T>) -> Result<T> {
+        result.map_err(|e| {
+            if self.disk.is_final(&e) {
+                Error::NotSupported {
+                    source: Box::new(Final(e)),
+                }
+            } else {
+                e
+            }
+        })
     }
 
     /// Whether a read of `path` must be durable: every file but an SST.

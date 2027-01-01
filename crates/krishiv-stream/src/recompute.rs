@@ -722,8 +722,8 @@ impl StreamRecomputeGroups {
             return Ok(EmitStep::Done(None));
         }
         let handle = task.handle.as_mut();
-        task.rows.stage(handle);
-        task.out.stage(handle);
+        task.rows.stage(handle).await?;
+        task.out.stage(handle).await?;
         let snapshot = task.released.commit(handle, frame.epoch).await?;
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))

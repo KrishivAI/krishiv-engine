@@ -33,6 +33,7 @@ async-trait.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["executor"] }
 krishiv-connector-sdk = { path = "../krishiv-connector-sdk" }
+krishiv-io = { path = "../krishiv-io", features = ["test-sync"] }
 krishiv-kernels = { path = "../krishiv-kernels" }
 krishiv-optimizer = { path = "../krishiv-optimizer" }
 krishiv-plan = { path = "../krishiv-plan", features = ["testing"] }

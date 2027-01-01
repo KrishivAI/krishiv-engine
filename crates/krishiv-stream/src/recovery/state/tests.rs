@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::rows::norm_key::state_name;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_state::{KeyGroup, KeyRef, StateSlot};
 use krishiv_types::stream::EpochId;
@@ -300,7 +301,7 @@ fn starting(
 
 #[test]
 fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
-    let state = QueryState::choose(None, true, &Config::default()).unwrap();
+    let state = QueryState::choose(None, true, &Config::default(), None).unwrap();
     assert_eq!(state.names(), ["memory"]);
     assert!(state.backend().is_some());
 }
@@ -309,7 +310,7 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 fn a_stateless_query_has_no_backend_whatever_its_location() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
-        let state = QueryState::choose(location, false, &Config::default()).unwrap();
+        let state = QueryState::choose(location, false, &Config::default(), None).unwrap();
         assert!(state.names().is_empty());
         assert!(state.backend().is_none());
     }
@@ -320,17 +321,75 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
     let dir = CheckpointLocation::Directory(std::env::temp_dir());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
     assert!(message.contains("`slatedb` feature"), "{message}");
+}
+
+fn recorded(store: &str) -> RecordedStore {
+    RecordedStore {
+        store: store.into(),
+        checkpoint: "log/7.json".to_owned(),
+    }
+}
+
+fn store_config(store: &str) -> Config {
+    let mut config = Config::default();
+    config.set("krishiv.state.store", store).unwrap();
+    config
+}
+
+#[test]
+fn the_checkpoint_decides_the_store_and_before_the_first_one_the_setting() {
+    let unset = Config::default();
+    assert_eq!(store_for(&unset, None).unwrap(), "slatedb");
+    assert_eq!(store_for(&store_config("native"), None).unwrap(), "native");
+    let found = recorded("native");
+    assert_eq!(store_for(&unset, Some(&found)).unwrap(), "native");
+    let same = store_config("native");
+    assert_eq!(store_for(&same, Some(&found)).unwrap(), "native");
+}
+
+/// Refused before the location is opened: it does not exist.
+#[test]
+fn another_store_than_the_checkpoints_is_refused_by_name() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    for (given, found) in [("native", "slatedb"), ("slatedb", "native")] {
+        let r = QueryState::choose(
+            Some(&dir),
+            true,
+            &store_config(given),
+            Some(&recorded(found)),
+        );
+        assert_eq!(class(&r), Some(ErrorClass::KrishivStateStoreMismatch));
+        let message = message(r);
+        for part in [given, found, "log/7.json", "new checkpoint location"] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_store_this_build_lacks_is_refused_and_never_replaced() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let r = QueryState::choose(Some(&dir), true, &store_config("native"), None);
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("`native`"), "{text}");
+
+    let found = recorded("store_of_a_newer_build");
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), Some(&found));
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("log/7.json"), "{text}");
 }
 
 #[cfg(feature = "slatedb")]
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None);
     assert!(r.is_err());
 }
 
@@ -353,7 +412,7 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
 
 #[tokio::test]
 async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
-    let state = QueryState::choose(None, false, &Config::default()).unwrap();
+    let state = QueryState::choose(None, false, &Config::default(), None).unwrap();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
@@ -601,6 +660,37 @@ fn a_state_added_to_a_stored_operator_gets_a_new_slot_in_its_snapshots() {
     );
 }
 
+/// The key of a deduplication becomes collated, or stops being it: the start is refused before a state is
+/// opened, also with the schema check off; it does not go on with every key forgotten.
+#[test]
+fn a_state_under_another_key_format_is_refused() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(4), pool(MIB));
+    let named = |collated: bool, schema_check: bool| {
+        let mut plan = plan(4);
+        plan.schema_check = schema_check;
+        let states = &mut plan.operators[0].states;
+        let schemas = states.remove(OperatorDescriptor::DEFAULT_STATE).unwrap();
+        states.insert(state_name("dedup_keys", collated), schemas);
+        plan
+    };
+    for (was, is) in [(false, true), (true, false)] {
+        let mut m = manifest(3, 0, 4, made_up(4));
+        let stored = m.operators.get_mut(&StateOperatorId(0)).unwrap();
+        stored.descriptor = named(was, true).operators.remove(0);
+        stored.places = [(state_name("dedup_keys", was), place(0))].into();
+        for schema_check in [true, false] {
+            let same = starting(&state, named(was, schema_check), &budget, &pool);
+            same.check_plan(&m).unwrap();
+            let changed = starting(&state, named(is, schema_check), &budget, &pool);
+            assert_eq!(
+                class(&changed.check_plan(&m)),
+                Some(ErrorClass::StateStoreKeySchemaNotCompatible)
+            );
+        }
+    }
+}
+
 /// A query that has used every slot starts again, but takes no further state; nothing is opened.
 #[test]
 fn a_state_past_the_last_slot_is_refused_by_the_checks() {
@@ -791,7 +881,8 @@ mod durable {
             dir: Path::from("srv/q"),
             sync: Arc::clone(&syncs) as _,
         };
-        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let choose =
+            || QueryState::choose(Some(&location), true, &Config::default(), None).unwrap();
         let state = choose();
         assert_eq!(state.names(), ["slatedb"]);
         let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
@@ -850,7 +941,8 @@ mod durable {
             dir: krishiv_io::local_object_path(&names).unwrap(),
             sync: store,
         };
-        let choose = || QueryState::choose(Some(&location), true, &Config::default()).unwrap();
+        let choose =
+            || QueryState::choose(Some(&location), true, &Config::default(), None).unwrap();
         let state = choose();
         let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
         let log = log().await;
@@ -971,6 +1063,46 @@ mod durable {
         }
         drop(checks);
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Files of a newer build: the start is refused before it writes, so the run that can read them goes on. A
+    /// damaged file is not a newer one.
+    #[tokio::test]
+    async fn state_files_of_a_newer_build_refuse_the_start_before_it_writes() {
+        let (store, state) = durable();
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
+        let log = log().await;
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        let snapshots = commit(&mut open, 1).await;
+        let m = manifest(1, started.generation, 4, snapshots);
+        append(&log, &m).await;
+        drop(open.close().await);
+        let slots = log.slots(None).await.unwrap();
+
+        let files: Vec<_> = store.list(None).try_collect().await.unwrap();
+        let file = (files.into_iter().map(|f| f.location))
+            .find(|f| f.extension() == Some("sst"))
+            .unwrap();
+        let whole = store.get(&file).await.unwrap().bytes().await.unwrap();
+        let end = whole.len() - 2;
+        let newer = [&whole[..end], &3_u16.to_be_bytes()].concat();
+        store.put(&file, newer.into()).await.unwrap();
+
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log, &config(&state), &checks).await;
+        assert_eq!(
+            class(&r),
+            Some(ErrorClass::CannotLoadStateStoreUnexpectedVersion)
+        );
+        assert_eq!(log.slots(None).await.unwrap(), slots);
+
+        store
+            .put(&file, whole.slice(..end / 2).into())
+            .await
+            .unwrap();
+        assert!(checks.check_formats(&m).await.is_ok());
     }
 
     /// The claim is taken, then a later check of the start refuses it.

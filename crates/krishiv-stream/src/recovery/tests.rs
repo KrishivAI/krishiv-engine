@@ -19,6 +19,7 @@ fn start() -> GenerationStart {
         destructive_hold_back: false,
         verify: VerifyDepth::Structure,
         state_format_version: 1,
+        state_store: Some("slatedb".to_owned()),
         checkpoint_level: CHECKPOINT_LEVEL,
     }
 }

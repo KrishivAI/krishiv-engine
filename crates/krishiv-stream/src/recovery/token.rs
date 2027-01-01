@@ -53,7 +53,7 @@ pub struct WriterClaim {
 pub struct FormatVersions {
     /// What this build writes.
     pub build: u16,
-    /// What the checkpoint's runs wrote; none for a new checkpoint.
+    /// What the checkpoint's runs wrote with the same state store; none for a new checkpoint.
     pub root: Option<u16>,
     /// The [checkpoint level](crate::checkpoint_level) this build writes.
     pub level_build: u16,
