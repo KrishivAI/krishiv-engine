@@ -19,9 +19,11 @@ struct State {
     /// Status and error code for the next requests, before any other answer.
     failures: VecDeque<(u16, String)>,
     requests: Vec<String>,
+    /// The path of the queue's messages.
+    path: String,
 }
 
-/// The service, with one queue `events` of the account `acct`.
+/// The service, with one queue of the account `acct`.
 pub(crate) struct Fake {
     state: Arc<Mutex<State>>,
     port: u16,
@@ -31,7 +33,10 @@ impl Fake {
     pub(crate) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let state = Arc::new(Mutex::new(State::default()));
+        let state = Arc::new(Mutex::new(State {
+            path: format!("/acct/events-{port}/messages"),
+            ..State::default()
+        }));
         let shared = Arc::clone(&state);
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
@@ -47,6 +52,11 @@ impl Fake {
 
     pub(crate) fn endpoint(&self) -> String {
         format!("http://127.0.0.1:{}/acct", self.port)
+    }
+
+    /// The queue's name, its own as queues are told apart without their endpoint.
+    pub(crate) fn queue(&self) -> String {
+        format!("events-{}", self.port)
     }
 
     pub(crate) fn send(&self, text: &str) {
@@ -112,7 +122,7 @@ fn answer(state: &mut State, head: String) -> (u16, String) {
     let result = if let Some((status, code)) = state.failures.pop_front() {
         (status, error(&code))
     } else if method == "GET" {
-        assert_eq!(url.path(), "/acct/events/messages");
+        assert_eq!(url.path(), state.path);
         let max: usize = parameter("numofmessages").parse().unwrap();
         assert!((1..=32).contains(&max), "{max}");
         let mut list = String::new();
@@ -141,7 +151,8 @@ fn answer(state: &mut State, head: String) -> (u16, String) {
         (200, xml)
     } else {
         assert_eq!(method, "DELETE");
-        let id = url.path().strip_prefix("/acct/events/messages/").unwrap();
+        let id = url.path().strip_prefix(&state.path).unwrap();
+        let id = id.strip_prefix('/').unwrap();
         assert_eq!(parameter("popreceipt"), format!("AgAA+/ {id}=="));
         if state.kept.contains(id) {
             (400, error("PopReceiptMismatch"))

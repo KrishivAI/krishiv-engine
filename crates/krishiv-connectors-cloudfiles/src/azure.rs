@@ -102,7 +102,9 @@ impl AzureQueue {
                 tracing::warn!(target: "krishiv::cloudfiles", detail = e.log_detail().as_str(), "no Azure queue client");
                 e.during("be opened")
             })?;
-        let claim = Claim::new("cloudFiles.queueName", format!("azure {messages}"))?;
+        // Without the endpoint: it is another way to the same queue.
+        let identity = format!("azure {} {name}", container.queue_host());
+        let claim = Claim::new("cloudFiles.queueName", identity)?;
         Ok(Self {
             client,
             container,
@@ -314,7 +316,7 @@ mod tests {
         let fake = Fake::start().await;
         fake.send(&event("data/a&b.json"));
         fake.send("not an event");
-        let queue = queue_at(&fake, named("events", None), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 1);
         let notices = queue.receive(10).await.unwrap();
         let bodies: Vec<_> = notices.iter().map(|n| n.body.clone()).collect();
         let file = NotifiedFile {
@@ -344,11 +346,11 @@ mod tests {
         for i in 0..80 {
             fake.send(&event(&format!("data/{i}.json")));
         }
-        let queue = queue_at(&fake, named("events", None), 3);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 3);
         assert_eq!(queue.receive(70).await.unwrap().len(), 70);
         assert_eq!(fake.requests().len(), 3);
         drop(queue);
-        let queue = queue_at(&fake, named("events", None), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 1);
         assert_eq!(queue.receive(1000).await.unwrap().len(), 10);
     }
 
@@ -359,7 +361,7 @@ mod tests {
             fake.send(&event(&format!("data/{i}.json")));
         }
         fake.keep("id-1");
-        let queue = queue_at(&fake, named("events", None), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 1);
         let mut receipts = receipts(&queue.receive(3).await.unwrap());
         assert_eq!(queue.acknowledge(&receipts).await.unwrap(), 1);
         assert_eq!(fake.left(), 1);
@@ -377,7 +379,7 @@ mod tests {
         for i in 0..10 {
             fake.send(&event(&format!("data/{i}.json")));
         }
-        let queue = queue_at(&fake, named("events", None), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 1);
         let receipts = receipts(&queue.receive(10).await.unwrap());
         let many: Vec<String> = receipts.iter().cycle().take(200).cloned().collect();
         fake.refuse(&[(503, "ServerBusy"); 200]);
@@ -393,7 +395,7 @@ mod tests {
         let fake = Fake::start().await;
         fake.send(&event("data/a.json"));
         fake.refuse(&[(503, "ServerBusy")]);
-        let queue = queue_at(&fake, named("events", None), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), None), 1);
         assert_eq!(queue.receive(1).await.unwrap().len(), 1);
 
         fake.refuse(&[(404, "QueueNotFound")]);
@@ -407,23 +409,34 @@ mod tests {
     async fn a_connection_string_is_used_instead_of_the_other_credentials() {
         let fake = Fake::start().await;
         let text = "AccountName=acct;AccountKey=a2V5;EndpointSuffix=core.windows.net";
-        let queue = queue_at(&fake, named("events", Some(text)), 1);
+        let queue = queue_at(&fake, named(&fake.queue(), Some(text)), 1);
         assert!(queue.receive(1).await.unwrap().is_empty());
         let head = fake.requests().remove(0).to_ascii_lowercase();
         assert!(head.contains("authorization: sharedkey acct:"), "{head}");
     }
 
-    /// A container's files can be read through either host of the account, and both have the same queues.
+    /// A container's files can be read through either host of the account, and both have the same queues,
+    /// as has the server's endpoint for the account.
     #[test]
     fn a_queue_has_one_reader_at_a_time() {
-        let open = |path: &str, name: &str| {
-            let settings = AzureSettings::default();
+        let open_through = |endpoint: Option<&str>, path: &str, name: &str| {
+            let settings = AzureSettings {
+                endpoint: endpoint.map(str::to_owned),
+                ..AzureSettings::default()
+            };
             let options = options(named(name, None), 1);
             AzureQueue::new(&options, path, &settings, &connector(), token())
         };
+        let open = |path: &str, name: &str| open_through(None, path, name);
         let first = open(PATH, "one-reader").unwrap();
-        for path in [PATH, "wasbs://other@ACCT.blob.core.windows.net/x"] {
-            let error = open(path, "one-reader").unwrap_err().to_string();
+        for (endpoint, path) in [
+            (None, PATH),
+            (None, "wasbs://other@ACCT.blob.core.windows.net/x"),
+            (Some("https://queues.internal.example/"), PATH),
+        ] {
+            let error = open_through(endpoint, path, "one-reader")
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("another stream"), "{error}");
             assert!(!error.contains("one-reader"), "{error}");
         }

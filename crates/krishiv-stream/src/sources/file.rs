@@ -517,13 +517,14 @@ impl FileSource {
 
     /// The source with new files named by the messages of `queue`. It needs the durable log of
     /// [`Self::with_log`]: a message is acknowledged once its files are in it. A query may start
-    /// with or without this whatever its earlier runs did.
+    /// with or without this whatever its earlier runs did. The source owns the queue, as two
+    /// sources would take each other's messages.
     ///
     /// # Errors
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` for an input path that is not in a cloud bucket.
     pub fn with_notifications(
         mut self,
-        queue: Arc<dyn NotificationQueue>,
+        queue: Box<dyn NotificationQueue>,
         options: &NotificationOptions,
     ) -> Result<Self> {
         let base = self.options.path_glob.as_ref().map(PathGlob::base);

@@ -225,6 +225,20 @@ impl NotificationQueue for Queue {
     }
 }
 
+/// The queue as a source owns it; the service behind it outlives the source.
+#[derive(Debug)]
+struct Connection(Arc<Queue>);
+
+impl NotificationQueue for Connection {
+    fn receive(&self, max: usize) -> BoxFuture<'_, ExecResult<Vec<Notice>>> {
+        self.0.receive(max)
+    }
+
+    fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, ExecResult<usize>> {
+        self.0.acknowledge(receipts)
+    }
+}
+
 /// One query's bucket, queue and checkpoint, which outlive its source.
 #[derive(Default)]
 struct Query {
@@ -265,7 +279,8 @@ impl Query {
         let Some(notifications) = options.notifications else {
             return failure("the options have no notifications");
         };
-        source.with_notifications(Arc::clone(&self.queue) as _, &notifications)
+        let queue = Box::new(Connection(Arc::clone(&self.queue)));
+        source.with_notifications(queue, &notifications)
     }
 
     /// Starts the query after batch `position` of its log, or at its beginning with -1.

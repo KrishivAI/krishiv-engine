@@ -374,20 +374,36 @@ mod tests {
         assert_eq!(ids, [(true, false), (false, true)]);
     }
 
-    /// The same queue by another spelling is the same queue, and a stream that ended leaves it free.
+    /// The same queue by another spelling or through another endpoint is the same queue, and a stream that ended leaves
+    /// it free.
     #[test]
     fn a_queue_has_one_reader_at_a_time() {
-        let open = |url: &str| {
-            let settings = SqsSettings::default();
+        const VPC: &str = "https://vpce-1.sqs.us-east-2.vpce.amazonaws.com";
+        let open_through = |endpoint: Option<&str>, url: &str| {
+            let settings = SqsSettings {
+                endpoint: endpoint.map(str::to_owned),
+                region: Some("us-east-2".to_owned()),
+                ..SqsSettings::default()
+            };
             let credentials = Arc::new(keys("AKID"));
             SqsQueue::new(&options(url, 1), &settings, &connector(), credentials)
         };
+        let open = |url: &str| open_through(None, url);
         let first = open("https://sqs.us-east-2.amazonaws.com/1/one-reader").unwrap();
-        for same in [
-            "https://sqs.us-east-2.amazonaws.com/1/one-reader",
-            "https://SQS.us-east-2.amazonaws.com:443/1/./one-reader",
+        let on_vpc = format!("{VPC}/1/one-reader");
+        for (endpoint, same) in [
+            (None, "https://sqs.us-east-2.amazonaws.com/1/one-reader"),
+            (
+                None,
+                "https://SQS.us-east-2.amazonaws.com:443/1/./one-reader",
+            ),
+            (
+                Some(VPC),
+                "https://sqs.us-east-2.amazonaws.com/1/one-reader",
+            ),
+            (Some(VPC), on_vpc.as_str()),
         ] {
-            let error = open(same).unwrap_err().to_string();
+            let error = open_through(endpoint, same).unwrap_err().to_string();
             assert!(error.contains("another stream"), "{error}");
             assert!(!error.contains("one-reader"), "{error}");
         }

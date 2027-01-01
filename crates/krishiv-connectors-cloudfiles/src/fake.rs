@@ -80,8 +80,9 @@ impl Fake {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    /// Its queue's name is its own, as queues are told apart without their endpoint.
     pub(crate) fn queue_url(&self) -> String {
-        format!("{}/000000000000/files", self.endpoint())
+        format!("{}/000000000000/files-{}", self.endpoint(), self.port)
     }
 
     pub(crate) fn send(&self, body: &str) {

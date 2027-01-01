@@ -90,9 +90,10 @@ impl Address {
         })
     }
 
-    /// The queue's name among all queues, the same for each URL that leads to it.
+    /// The queue's name among all queues, the same for each URL and each endpoint that leads to it. Queues of two services
+    /// with one region, account and name count as one.
     pub(crate) fn identity(&self) -> String {
-        format!("sqs {} {} {}", self.endpoint, self.region, self.path)
+        format!("sqs {} {}", self.region, self.path)
     }
 
     /// The `Host` header.

@@ -17,7 +17,7 @@
 //! await.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures::future::try_join_all;
 
@@ -65,7 +65,7 @@ pub(super) struct Listing {
 /// The state of the notification mode.
 #[derive(Debug)]
 pub(super) struct Notified {
-    queue: Arc<dyn NotificationQueue>,
+    queue: Box<dyn NotificationQueue>,
     scope: Scope,
     backfill_ms: i64,
     parallelism: usize,
@@ -193,7 +193,7 @@ fn standing(source: &FileSource, log: &Log, file: &FileEntry) -> Standing {
 
 impl Notified {
     pub(super) fn new(
-        queue: Arc<dyn NotificationQueue>,
+        queue: Box<dyn NotificationQueue>,
         scope: Scope,
         options: &NotificationOptions,
     ) -> Self {

@@ -58,7 +58,7 @@ A new SNS subscription must be confirmed by you: Krishiv never opens a URL that 
   this stream alone, send it only the events listed above, filter them to the prefix of the input path and the suffix of its pattern,
   and give it a dead-letter queue or a short enough retention.
 - **One stream for each queue.** Two streams on one queue take each other's messages: each file is then found by only one of them, and
-  by the other after its `backfillInterval`. Within one process a second stream on the same queue is refused. Krishiv cannot see readers
+  by the other after its `backfillInterval`. Within one process a second stream on the same queue is refused, whichever endpoint it goes through. Krishiv cannot see readers
   in other processes, on other servers or outside Krishiv, or that a Pub/Sub subscription named with the project's number is the one
   named with its id: there it is up to you. When several streams need the same events, send the events to a queue for each.
 - **Endpoints.** Requests go only to the queue service of the cloud or to an endpoint in the server's configuration, and redirects are not

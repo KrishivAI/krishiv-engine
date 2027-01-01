@@ -24,7 +24,8 @@ only Pub/Sub client in the repo.
 - Requests go to an SQS host, to the queue host of the input path's storage account, or to the endpoint of the server's configuration, never to another host of a queue URL. The
   endpoint is not a stream option. Redirects are not followed.
 - A queue has one reader in the process: `Claim`, taken by the constructor and released when the queue is dropped, so a query that
-  starts again must have dropped its old source. Readers in other processes are not seen.
+  starts again must have dropped its old source. The file source owns its queue (`Box`), so two sources cannot share one. The claim
+  names the queue (region, account, name), never the endpoint the requests go through. Readers in other processes are not seen.
 - No value of an option, queue URL, receipt, message, credential or text from the service in an error; the service's code only.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.
