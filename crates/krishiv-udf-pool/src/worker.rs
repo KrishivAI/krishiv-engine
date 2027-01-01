@@ -82,6 +82,8 @@ pub(crate) struct Worker {
     _artifacts: Option<Arc<crate::artifacts::Prepared>>,
     /// Its bytes while it waits for a call.
     pub(crate) idle_memory: Option<IdleBytes>,
+    /// What a query had reserved for it when its pool refused the rest: given back once the worker is reaped.
+    pub(crate) refused_memory: Option<Reservation>,
     /// The query that pays for the server's copies of what goes to and from the worker, while it is leased.
     pub(crate) charge: Option<Arc<ConsumerHandle>>,
     /// The copy of the frame the worker reads, until its next message.
@@ -183,6 +185,7 @@ impl Worker {
             greeted: false,
             _artifacts: artifacts,
             idle_memory: None,
+            refused_memory: None,
             charge: None,
             frame_memory: None,
         };

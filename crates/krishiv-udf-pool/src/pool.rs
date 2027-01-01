@@ -772,10 +772,13 @@ impl Pool {
         memory: Option<&Arc<dyn MemoryPool>>,
     ) -> Result<Arc<Meter>, KrishivError> {
         let (pid, pidfd) = (worker.raw_pid(), worker.pidfd());
-        let meter = self
-            .inner
-            .memory
-            .lease(pid, pidfd, memory, &mut worker.idle_memory)?;
+        let meter = self.inner.memory.lease(
+            pid,
+            pidfd,
+            memory,
+            &mut worker.idle_memory,
+            &mut worker.refused_memory,
+        )?;
         worker.charge = meter.charge().cloned();
         Ok(meter)
     }

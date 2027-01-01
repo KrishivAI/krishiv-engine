@@ -13,7 +13,8 @@ Paths are relative to this crate.
 - `src/memory.rs` worker memory accounting. `Meter`: the reservation `python-worker` in the leasing query's pool, which
   follows `RssAnon + VmSwap` of the worker (and of its descendants when forks are allowed, at most 256 processes); one
   thread per pool reads every leased worker each 100 ms, and `settle` reads once more when the call ends. A refused
-  growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. `Memory::attach` (from
+  growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. What was reserved for a worker killed for
+  memory is given back after it is reaped (kept in its `Meter`, or in `Worker::refused_memory` after a refused lease). `Memory::attach` (from
   `Pool::attach_memory`) names the process pool that idle workers are charged to, as the spillable consumer
   `python-idle`: a spill request stops the workers idle longest. The thread never blocks on memory (a waiting growth is
   a future it polls). Not charged: data source calls, `foreach` and `foreachBatch` functions and a UDTF's `analyze`, which pass no query pool

@@ -154,8 +154,9 @@ enum Holding {
     Growing(Growth),
     /// The call's thread waits for the growth itself.
     Settling,
-    /// The pool refused, and the worker was killed.
-    Refused(KrishivError),
+    /// The pool refused, and the worker was killed. What was reserved stays so: a killed worker holds its memory
+    /// until it is reaped, and the meter is dropped after that.
+    Refused(KrishivError, Reservation),
 }
 
 /// The account of one leased worker.
@@ -167,6 +168,9 @@ pub(crate) struct Meter {
     /// The last reading.
     resident: AtomicUsize,
     holding: Mutex<Holding>,
+    /// What had moved to the idle account when the process had no room for the rest ([`Memory::idle`]): kept, like
+    /// the query's part in `holding`, until the killed worker is reaped.
+    moved: Mutex<Option<Reservation>>,
     /// The lease ended: the thread, which may still know this meter, leaves the worker alone. Written under
     /// the lock of `holding`.
     ended: AtomicBool,
@@ -191,10 +195,11 @@ impl Meter {
         }
     }
 
-    /// Kills the worker for `e`. Called with the lock held, so a call that sees its worker die finds the reason.
-    fn refuse(&self, e: &MemoryError) -> Holding {
+    /// Kills the worker for `e` and keeps `held`, its reservation. Called with the lock held, so a call that sees its
+    /// worker die finds the reason.
+    fn refuse(&self, held: Reservation, e: &MemoryError) -> Holding {
         kill_via(&self.pidfd);
-        Holding::Refused(refusal(self.resident.load(Ordering::Relaxed), e))
+        Holding::Refused(refusal(self.resident.load(Ordering::Relaxed), e), held)
     }
 
     /// One reading by the pool's thread; never waits.
@@ -215,7 +220,7 @@ impl Meter {
             next = match growth.as_mut().poll(&mut Context::from_waker(waker)) {
                 Poll::Pending => Holding::Growing(growth),
                 Poll::Ready((held, Ok(()))) => Holding::Covered(held),
-                Poll::Ready((_, Err(e))) => self.refuse(&e),
+                Poll::Ready((held, Err(e))) => self.refuse(held, &e),
             };
         }
         *holding = next;
@@ -228,8 +233,8 @@ impl Meter {
             let mut holding = lock(&self.holding);
             match std::mem::replace(&mut *holding, Holding::Settling) {
                 Holding::Growing(growth) => Some(growth),
-                Holding::Refused(e) => {
-                    *holding = Holding::Refused(e.clone());
+                Holding::Refused(e, held) => {
+                    *holding = Holding::Refused(e.clone(), held);
                     return Err(e);
                 }
                 other => {
@@ -257,8 +262,8 @@ impl Meter {
                 },
                 // The pool's thread began to grow it since: wait for that.
                 Holding::Growing(growth) => growth,
-                Holding::Refused(e) => {
-                    *holding = Holding::Refused(e.clone());
+                Holding::Refused(e, held) => {
+                    *holding = Holding::Refused(e.clone(), held);
                     return Err(e);
                 }
                 other => {
@@ -279,7 +284,7 @@ impl Meter {
                 Ok(())
             }
             Err(e) => {
-                *holding = self.refuse(&e);
+                *holding = self.refuse(held, &e);
                 Err(refusal(self.resident.load(Ordering::Relaxed), &e))
             }
         }
@@ -288,7 +293,7 @@ impl Meter {
     /// Why the worker was killed, when memory was the reason.
     pub(crate) fn refused(&self) -> Option<KrishivError> {
         match &*lock(&self.holding) {
-            Holding::Refused(e) => Some(e.clone()),
+            Holding::Refused(e, _) => Some(e.clone()),
             _ => None,
         }
     }
@@ -425,15 +430,17 @@ impl Memory {
         });
     }
 
-    /// Opens the account of worker `pid`, leased to a call of the query with memory `pool`, with the bytes it
-    /// already holds, which were charged to `idle` if it was an idle one ([`take_over`]). Waits while the query's
-    /// operators make room; a worker they make no room for is killed, and the rest of `idle` left to the caller.
+    /// Opens the account of worker `pid`, leased to a call of the query with memory `pool`, with the bytes it already
+    /// holds, which were charged to `idle` if it was an idle one ([`take_over`]). Waits while the query's operators
+    /// make room; a worker they make no room for is killed. The rest of `idle` and, in `part`, what the query had
+    /// reserved are then left to the caller, who keeps both until it has reaped the worker.
     pub(crate) fn lease(
         &self,
         pid: i32,
         pidfd: Arc<OwnedFd>,
         pool: Option<&Arc<dyn MemoryPool>>,
         idle: &mut Option<IdleBytes>,
+        part: &mut Option<Reservation>,
     ) -> Result<Arc<Meter>, KrishivError> {
         let resident = resident_bytes(pid, self.descendants).unwrap_or(0);
         let charge =
@@ -446,8 +453,8 @@ impl Memory {
             Some(charge) => {
                 let mut held = charge.reservation();
                 if let Err(e) = take_over(&mut held, resident, idle) {
-                    // Before `held` gives its bytes back.
                     kill_via(&pidfd);
+                    *part = Some(held);
                     return Err(refusal(resident, &e));
                 }
                 Holding::Covered(held)
@@ -460,6 +467,7 @@ impl Memory {
             charge,
             resident: AtomicUsize::new(resident),
             holding: Mutex::new(holding),
+            moved: Mutex::new(None),
             ended: AtomicBool::new(false),
         });
         let mut meters = lock(&self.meters);
@@ -481,15 +489,16 @@ impl Memory {
     }
 
     /// The account of the worker of `meter` as an idle one; `None` when the process has no room for it: the worker is
-    /// then killed. The bytes move from the query step by step, so the worker is charged in full at every moment, and
-    /// the process needs room for one [`STEP`], not for the worker twice. Never waits.
+    /// then killed, and `meter` keeps its bytes until the caller has reaped it and drops `meter`. The bytes move from
+    /// the query step by step, so the worker is charged in full at every moment, and the process needs room for one
+    /// [`STEP`], not for the worker twice. Never waits.
     pub(crate) fn idle(&self, meter: &Meter) -> Option<IdleBytes> {
         let bytes = meter.resident.load(Ordering::Relaxed);
         let mut holding = lock(&meter.holding);
         let reservation = match (self.idle.get(), &mut *holding) {
             (None, _) => None,
             // Its query is still making room for what the worker holds.
-            (Some(_), Holding::Growing(_) | Holding::Settling | Holding::Refused(_)) => {
+            (Some(_), Holding::Growing(_) | Holding::Settling | Holding::Refused(..)) => {
                 kill_via(&meter.pidfd);
                 return None;
             }
@@ -498,8 +507,8 @@ impl Memory {
                 while reservation.size() < bytes {
                     let step = STEP.min(bytes - reservation.size());
                     if reservation.try_grow(step).is_err() {
-                        // Before `reservation` gives its bytes back.
                         kill_via(&meter.pidfd);
+                        *lock(&meter.moved) = Some(reservation);
                         return None;
                     }
                     if let Holding::Covered(held) = holding {
