@@ -16,7 +16,7 @@ import json
 import random
 import sys
 
-from py4j.protocol import Py4JJavaError
+from py4j.protocol import Py4JJavaError  # ty: ignore[unresolved-import]  # comes with pyspark
 from pyspark.errors import PySparkException
 
 from gen_auto_cdc_scd1_goldens import CATALOG, Runner, case, error, rows, session
