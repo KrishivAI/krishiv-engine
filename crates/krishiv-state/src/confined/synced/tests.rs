@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use async_trait::async_trait;
+use futures::stream::{self, BoxStream, StreamExt as _};
 use object_store::memory::InMemory;
+use object_store::{
+    CopyOptions, ListResult, MultipartUpload, ObjectMeta, PutMultipartOptions, PutOptions,
+    PutPayload,
+};
 
 use super::super::Confined;
 use super::*;
@@ -179,4 +185,118 @@ async fn a_missing_file_is_not_synced() {
     let got = store.get(&Path::from(BOUNDARY)).await;
     assert!(matches!(got, Err(Error::NotFound { .. })), "{got:?}");
     assert_eq!(disk.synced(), [""; 0]);
+}
+
+/// A store where no call may go, as one with a link in place of a directory.
+#[derive(Debug)]
+struct Closed;
+
+impl fmt::Display for Closed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Closed")
+    }
+}
+
+fn closed<T>() -> Result<T> {
+    Err(Error::Generic {
+        store: "test",
+        source: "a link is on the path".into(),
+    })
+}
+
+fn closed_stream<T: Send + 'static>() -> BoxStream<'static, Result<T>> {
+    stream::iter([closed()]).boxed()
+}
+
+#[async_trait]
+impl ObjectStore for Closed {
+    async fn put_opts(&self, _: &Path, _: PutPayload, _: PutOptions) -> Result<PutResult> {
+        closed()
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        _: &Path,
+        _: PutMultipartOptions,
+    ) -> Result<Box<dyn MultipartUpload>> {
+        closed()
+    }
+
+    async fn get_opts(&self, _: &Path, _: GetOptions) -> Result<GetResult> {
+        closed()
+    }
+
+    fn delete_stream(
+        &self,
+        _: BoxStream<'static, Result<Path>>,
+    ) -> BoxStream<'static, Result<Path>> {
+        closed_stream()
+    }
+
+    fn list(&self, _: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        closed_stream()
+    }
+
+    async fn list_with_delimiter(&self, _: Option<&Path>) -> Result<ListResult> {
+        closed()
+    }
+
+    async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
+        closed()
+    }
+}
+
+/// SlateDB begins an open with a listing of the manifests, and repeats any call whose error may pass.
+#[tokio::test]
+async fn no_call_repeats_an_error_that_stays() {
+    for stays in [true, false] {
+        let disk = Arc::new(Disk::default());
+        disk.ended.store(stays, Ordering::Relaxed);
+        let store = Confined::new(Arc::new(Closed), Path::from("cp"), Path::from("state"))
+            .with_synced_reads(disk as Arc<dyn SyncFile>);
+        let dir = Path::from("state/7/manifest");
+        let (file, sst) = (dir.clone().join("1"), Path::from("state/7/01.sst"));
+        let doomed = stream::iter([Ok(file.clone())]).boxed();
+        let calls = [
+            (
+                "list",
+                store.list(Some(&dir)).next().await.map(|r| r.map(drop)),
+            ),
+            (
+                "list from",
+                store
+                    .list_with_offset(Some(&dir), &file)
+                    .next()
+                    .await
+                    .map(|r| r.map(drop)),
+            ),
+            (
+                "list one level",
+                Some(store.list_with_delimiter(Some(&dir)).await.map(drop)),
+            ),
+            ("get", Some(store.get(&file).await.map(drop))),
+            ("get an SST", Some(store.get(&sst).await.map(drop))),
+            (
+                "get ranges",
+                Some(store.get_ranges(&sst, &[0..1, 2..3]).await.map(drop)),
+            ),
+            (
+                "delete",
+                store
+                    .delete_stream(doomed)
+                    .next()
+                    .await
+                    .map(|r| r.map(drop)),
+            ),
+            ("put", Some(store.put(&file, "1".into()).await.map(drop))),
+            ("copy", Some(store.copy(&file, &sst).await.map(drop))),
+        ];
+        for (call, got) in calls {
+            match got {
+                Some(Err(Error::NotSupported { .. })) if stays => {}
+                Some(Err(Error::Generic { .. })) if !stays => {}
+                got => panic!("{call}, stays {stays}: {got:?}"),
+            }
+        }
+    }
 }

@@ -79,8 +79,8 @@ pub(crate) const fn first_level() -> u16 {
 }
 
 /// The level of the build that wrote `manifest`, for when its run's generation record is lost: since
-/// level 2 every manifest records its release limit. It does not tell level 3 from level 2, so such a
-/// run's files are synced once more.
+/// level 2 every manifest records its release limit. It does not tell level 3 from level 2, so it
+/// never says that the files of such a run were synced.
 pub(crate) const fn level_of(manifest: &Manifest) -> u16 {
     if manifest.kept_from.is_some() {
         2

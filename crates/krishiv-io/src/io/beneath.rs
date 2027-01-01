@@ -427,9 +427,12 @@ where
 /// The most bytes of a file name on the usual file systems.
 const NAME_MAX: usize = 255;
 
-/// How many numbers a staging file tries; only a name that leaves room for a digit or two needs more
-/// than one.
-const STAGING_TRIES: u32 = 1_000;
+/// The most digits of a staging file's number, a `u64`.
+const STAGING_DIGITS: usize = 20;
+
+/// How many numbers a staging file tries. They are random 64-bit numbers, so a second one is already
+/// rare.
+const STAGING_TRIES: u32 = 8;
 
 /// Creates the staging file `.<name>#<number>` next to the final name, exclusively
 /// and without following a link at that name. The leading dot hides an
@@ -441,17 +444,17 @@ const STAGING_TRIES: u32 = 1_000;
 /// again, and if a sweep removed it meanwhile, that step fails instead of publishing the unfinished
 /// file of another write.
 ///
-/// A long name leaves room for fewer digits, so that it stays as long as a name may be.
+/// Of a long name the end is left out, never a digit: a short number would come back.
 fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno> {
-    let room = NAME_MAX.saturating_sub(name.len() + ".#".len()).max(1);
-    let numbers = u32::try_from(room)
-        .ok()
-        .and_then(|digits| 10_u64.checked_pow(digits));
+    if name.len() > NAME_MAX {
+        return Err(Errno::NAMETOOLONG);
+    }
+    let room = NAME_MAX - ".#".len() - STAGING_DIGITS;
+    let (shown, _) = name.split_at(name.floor_char_boundary(room));
     for _ in 0..STAGING_TRIES {
         // A fresh `RandomState` has random keys.
         let number = std::hash::BuildHasher::hash_one(&RandomState::new(), name);
-        let number = numbers.map_or(number, |n| number % n);
-        let staging = format!(".{name}#{number}");
+        let staging = format!(".{shown}#{number}");
         match openat(
             parent,
             staging.as_str(),
@@ -467,7 +470,8 @@ fn create_staging(parent: &OwnedFd, name: &str) -> Result<(File, String), Errno>
             Err(e) => return Err(e),
         }
     }
-    Err(Errno::EXIST)
+    // Not `EXIST`, which would say that the final name is taken.
+    Err(Errno::BUSY)
 }
 
 fn modified(st: &Stat) -> DateTime<Utc> {
