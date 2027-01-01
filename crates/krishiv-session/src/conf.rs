@@ -494,7 +494,7 @@ impl ConfStore {
 
 /// The zone Java's `TimeZone.getDefault` gives on this host, which is the
 /// default of `spark.sql.session.timeZone`.
-pub(crate) fn local_zone() -> String {
+pub fn local_zone() -> String {
     let tz = zone_env(cfg!(windows), std::env::var("TZ").ok());
     let link = std::fs::read_link("/etc/localtime").ok();
     let file = std::fs::read_to_string("/etc/timezone").ok();

@@ -111,6 +111,11 @@ pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
 mod partitioned_source;
+/// The host's zone, for table formats that read a time as their Java library does.
+#[doc(hidden)]
+pub mod host {
+    pub use crate::conf::local_zone as time_zone;
+}
 /// How the server compares a folder of its own with the paths that queries may reach.
 #[doc(hidden)]
 pub mod places {

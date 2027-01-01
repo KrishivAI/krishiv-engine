@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
+use jiff::tz::{Offset, TimeZone};
 use krishiv_common::error::{KrishivError, MultipleTimeTravelSpec};
+use krishiv_kernels::datetime::{TimeZoneRules as _, ZoneRef, resolve_zone};
 use paimon::spec::{CoreOptions, MergeEngine, Predicate, Snapshot};
 use paimon::table::{DataSplit, IncrementalPlan, IncrementalScanMode, IncrementalSplit, Table};
 
@@ -157,7 +158,14 @@ pub(crate) fn millis(text: &str) -> Option<i64> {
         return None;
     }
     let local: DateTime = text.parse().ok()?;
-    let zoned = TimeZone::system().to_ambiguous_timestamp(local);
+    // The host names the zone; its rules are the bundled database's (ADR 0028).
+    let zone = match resolve_zone(&krishiv_session::host::time_zone()).ok()? {
+        ZoneRef::Named(region) => TimeZone::clone(&region),
+        ZoneRef::Fixed(fixed) => {
+            TimeZone::fixed(Offset::from_seconds(fixed.offset_at_utc(0)).ok()?)
+        }
+    };
+    let zoned = zone.to_ambiguous_timestamp(local);
     Some(zoned.compatible().ok()?.as_millisecond())
 }
 
