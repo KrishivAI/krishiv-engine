@@ -471,7 +471,8 @@ fn invalid(name: &str, value: &OptionValue, reason: &str) -> KrishivError {
     wrong(name, value.as_plain().unwrap_or("<secret>"), reason)
 }
 
-fn wrong(name: &str, value: &str, reason: &str) -> KrishivError {
+/// The refusal of `value` for the option `name`.
+pub(crate) fn wrong(name: &str, value: &str, reason: &str) -> KrishivError {
     KrishivInvalidFormatOptionValue {
         value: format!("'{value}'"),
         option: format!("\"{name}\""),

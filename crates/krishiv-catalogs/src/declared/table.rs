@@ -151,6 +151,14 @@ struct Loaded {
 
 mod create;
 mod ddl;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "I3: the session starts the dynamic sink with it next"
+    )
+)]
+pub(super) mod sink_tables;
 
 /// A `loadTable` cache key: the identity, the namespace and the table as asked.
 type Key = (IdentityKey, Vec<String>, String);

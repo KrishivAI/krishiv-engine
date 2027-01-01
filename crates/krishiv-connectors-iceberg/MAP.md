@@ -124,7 +124,7 @@ partition key from the default spec (`partition_value`; an all-`void` spec does 
 one open Parquet file per key (at most `max_open_files`, default 100, oldest-opened closed first), rollover at a
 multiple of 1,000 rows once `write.target-file-size-bytes` is reached (Java's `RollingFileWriter`), Parquet settings
 from `write.parquet.{compression-codec,row-group-size-bytes,page-size-bytes}` (gzip when unset, Java's fallback; the level is not applied;
-Parquet or Avro by `write.format.default` (`write_format.rs` `WriteFormat`: Avro codec and level from `write.avro.*`; position deletes by `write.delete.format.default`, else the data format, each `write.delete.avro.*` key over its data key; an Avro entry has the row count alone, so an Avro position delete file is not file-scoped; `data_file` tells the format from the name's suffix; `rewrite_deletes.rs` always writes Parquet), ORC refused, `uuid`/`fixed` columns refused; a `variant` column is written unshredded, as Java does without `shred-variants`,
+Parquet, Avro or ORC by `write.format.default` (`write_format.rs` `WriteFormat`: Avro codec and level from `write.avro.*`; ORC codec, strategy and stripe size from `write.orc.*`, else `orc.*`; position deletes by `write.delete.format.default`, else the data format, each `write.delete.{avro,orc}.*` key over its data key; an Avro entry has the row count alone, so an Avro position delete file is not file-scoped; `data_file` tells the format from the name's suffix; `rewrite_deletes.rs` always writes Parquet), `uuid`/`fixed` columns refused; a `variant` column is written unshredded, as Java does without `shred-variants`,
 or under `write.parquet.shred-variants` shredded by Iceberg's inference (`krishiv-kernels` `shred_iceberg.rs`),
 with value and null counts from its `metadata` leaf), Java's file names and partition
 directories, a `WrittenDataFile` per file (`file_metrics`, no `split_offsets`); open uploads and the encoders' memory
@@ -257,8 +257,16 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   progress events. `restore` must run before the first commit and needs the intents of earlier runs: without them a
   commit that the owner rolled back looks like one that never landed, and a replay writes its rows again. `options.rs`: `DynamicOptions`, the sink's options with their
   defaults and checks, read before the query starts; an unknown `dynamic…` option is refused. `retry.rs`: `Retries` (when a deferred table is tried
-  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop) and the progress
-  metrics of the deferred tables. `payload.rs`: `PayloadReader`, for rows that bring
+  again), `Retrier` (the timer's tick, the drain of `availableNow`, the last try of a graceful stop).
+  `coordinator.rs`: `Coordinator`, the committer over one run with the calls of S0 §6.3 (`open` first and once,
+  `background`, `settle`, `metrics` from `progress.rs`). Its work runs on the I/O runtime and ends when its future is
+  dropped; that is safe at any await, as the intents and deferred records are written first. `sink.rs`: `DynamicSink`, the
+  `StreamSink` made of all this. `new` makes no request; it checks the option columns against the query's result and
+  refuses a process without a spill directory. All writers of a process share one `Combiner` and one `CatalogGate`, and
+  their catalog calls run on the I/O runtime (`OnIo`), never on the compute worker that polls the writer. `CatalogGate::pause`
+  is not called yet: the catalog errors carry no `Retry-After`. `sink/crash_tests.rs`: each kill point of the design's
+  recovery chapter over 20 tables, by `Killed`, `Held` and `Late` answers of `table/tests.rs`'s `Catalog`; after the next
+  start every row is in its table once. `payload.rs`: `PayloadReader`, for rows that bring
   their own schema (JSON or VARIANT payload column): limits on the schema text, rows grouped by schema, each bad row
   returned with its reason. `dead_letter.rs`: the fixed columns of the dead letter table and its rows.
   `shares.rs`: one table's commit in another task (`dynamicCommitters` above 1): `share_of`, `Request`, `Reply`, `run`.
@@ -274,6 +282,13 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   its reason, the others go on.
   `spread.rs`: `Spread` and `Salter`, the salt that deals the rows of a large table over several tasks.
   `Salter::append` adds it as the last column, which the exchange hashes with the table name and `Task` never reads.
+  `exchange.rs`: `plan`, the stream exchange on (table name, salt), and `Salted`, the output of a source task that adds the
+  salt before the exchange. The salts change only at `EpochStart`, to the `Spread` last put in `Spreads`. `Spreads` is
+  shared inside one process; producers in other processes keep salt 0 until the coordinator can send it to them.
+  `catalog.rs`: `SinkCatalog`, the catalog that `create.rs` and `resolve.rs` ask, over the public trait `SinkTables` of
+  `src/sink_tables.rs` (not the `SinkTables` of `dynamic/tables.rs`). `krishiv-catalogs` implements the trait, so no
+  `iceberg` type is in it: a new table travels as the JSON body of `createTable`. `open` must never answer from a cache.
+  A create that may have arrived is `CreateOutcome::Unknown`, never an error, and is looked up instead of sent again.
   `create.rs`: `TableChanger`, the `Changer` over a `Catalog`. It opens the name first and takes the one missing step:
   namespaces below the sink's own from the top, the table, or a schema commit. An existing table or a lost creation
   answer means the table is opened and fitted; a lost answer to a schema commit is settled by a load, never sent again.
@@ -281,7 +296,21 @@ checked by `iceberg_v0/type_golden_tests.rs`; column defaults are a documented r
   outside the sink's namespace, and neither `dynamicMaxTables` nor `dynamicMaxColumnsPerTable` refuses it.
   `progress.rs`: `metrics`, the deferred tables as a progress event's sink metrics; no event carries them yet.
   `partition_by.rs`: `parse`, the text of `dynamicPartitionBy` as partition transforms.
-  `task.rs`: `Task`, one task in one epoch: takes each batch through router, payload reader, `Resolver`, `convert` and
+  `prepared.rs`: the payload of a task's prepared transaction, a JSON list of `Section`s with a format version: up to
+  64 KiB in the manifest, else in `sinks/<sink id>/txns/`, written once. `volumes` sums it per table for `Spread::after`.
+  `folders.rs`: `Folders`, the place of the sink's data files (`<data path>/krishiv-stream/<query id>/<sink id>/g<generation>-<writer id>/e<first epoch of the
+  task>/`, then the partition's folder; the writer id keeps the files of a copied checkpoint root apart, and `orphans` in
+  `clean.rs` gives files of a writer unknown to this root as `foreign`, never to delete) also in a table with object-storage paths, because recovery lists that prefix. `enter` writes the `Touched`
+  record and must return before the first file is opened in a table. The writer gets a changed copy of the metadata; the original is what is committed.
+  `committer.rs`: `Committer`, the committing half that a `StreamSink` holds for one sink id. `commit` takes over the deferred
+  files and intents of earlier runs before its first group. `first_start` writes floor 0 and is only for a query without a
+  retained manifest of this sink: a floor written later would take a landed commit for a lost one. `OwnTable` opens its
+  table by name when its commit needs it and refuses another uuid. `recover` deletes only files of writers of this root, and
+  removes a `touched/` record only when all its folders are clean; `abort` is for transactions that never commit.
+  `sink_writer.rs`: `SinkWriter`, the engine's `StreamSinkWriter`: one `Task` per checkpoint, opened by its first rows.
+  `start_epoch` must be called before the rows of an epoch, and the engine has no call for it yet. An epoch number starts
+  only once per writer, since file names contain it. After a failed call every further one is refused.
+  `task.rs`: `Task`, one task from one checkpoint to the next: takes each batch through router, payload reader, `Resolver`, `convert` and
   `TaskWriter`. A section is one table uuid at one schema and one spec, so a table that changes in the epoch gets a
   second one. Refused rows go to the dead-letter table, or fail the query without one. The copies made of the batch at
   hand are not charged to the pool. Not wired to a query yet.

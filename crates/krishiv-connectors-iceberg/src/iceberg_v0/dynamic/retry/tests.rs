@@ -365,14 +365,3 @@ async fn a_stop_tries_each_table_once_and_names_the_rest() {
     assert!(left[0].error.contains("busy"));
     assert_eq!((remote["b"].loads(), clock.now_ms()), (1, 0));
 }
-
-#[test]
-fn progress_names_the_oldest_table() {
-    let none = metrics(&[]);
-    assert_eq!(none, BTreeMap::from([("deferredTables", "0".to_owned())]));
-    let two = metrics(&[waits("a", 7), waits("b", 9)]);
-    assert_eq!(two["deferredTables"], "2");
-    assert_eq!(two["oldestDeferredTable"], "db.a");
-    assert_eq!(two["oldestDeferredSinceMs"], "7");
-    assert_eq!(two["oldestDeferredError"], "busy");
-}

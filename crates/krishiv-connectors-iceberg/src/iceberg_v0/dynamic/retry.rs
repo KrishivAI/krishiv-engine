@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The retry timer of a dynamic sink: when a deferred table is tried again without a new group,
-//! the last tries before the query ends, and what a progress event says about the tables that wait.
+//! and the last tries before the query ends.
 //!
 //! A group's commit takes a table's deferred sections along anyway. The timer is for the time
 //! between groups and for tables that get no more rows.
@@ -112,7 +112,8 @@ impl Retries {
     }
 }
 
-fn now(clock: &dyn CommitClock) -> u64 {
+/// The clock's time.
+pub(crate) fn now(clock: &dyn CommitClock) -> u64 {
     u64::try_from(clock.now_ms()).unwrap_or(0)
 }
 
@@ -191,18 +192,6 @@ where
         }
         (left, report)
     }
-}
-
-/// What every progress event of the sink says about the deferred tables. `waiting` has the one that
-/// waits longest first.
-pub(crate) fn metrics(waiting: &[Waiting]) -> BTreeMap<&'static str, String> {
-    let mut metrics = BTreeMap::from([("deferredTables", waiting.len().to_string())]);
-    if let Some(oldest) = waiting.first() {
-        metrics.insert("oldestDeferredTable", oldest.table.clone());
-        metrics.insert("oldestDeferredSinceMs", oldest.since_ms.to_string());
-        metrics.insert("oldestDeferredError", oldest.error.clone());
-    }
-    metrics
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use super::defer::{self, DeferError, Deferred, Skipped};
 use super::intent::{self, IntentError, IntentId, TableIntent};
 
 /// Requests in flight for one call.
-const PARALLEL: usize = 64;
+pub(crate) const PARALLEL: usize = 64;
 
 /// How many numbers a record tries when its name is taken.
 const NUMBERS: u64 = 16;
@@ -401,6 +401,22 @@ impl Records {
         self.create_or_keep(&name, record, covers).await
     }
 
+    /// Stores a prepared transaction that is too large for the manifest. `name` is its path below
+    /// `txns/`, whose files only the coordinator deletes.
+    pub(crate) async fn write_txn(&self, name: &str, bytes: Vec<u8>) -> Result<()> {
+        let name = format!("txns/{name}");
+        if self.create(&name, bytes).await? {
+            Ok(())
+        } else {
+            Err(RecordsError::Taken(self.at(&name).display))
+        }
+    }
+
+    /// Reads a file of `txns/`; `None` when it is gone.
+    pub(crate) async fn read_txn(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.read(&format!("txns/{name}")).await
+    }
+
     /// Stores the folders that a task is about to write to for the first time. It opens no file
     /// in them before this returned. `id.n` is the first number to try.
     pub(crate) async fn write_touched(&self, id: TouchedId, record: &Touched) -> Result<TouchedId> {
@@ -465,4 +481,4 @@ pub(crate) async fn missing_files<'a>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

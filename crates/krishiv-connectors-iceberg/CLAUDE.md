@@ -48,7 +48,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`; `Validation::fence` the writer token of a sink commit, checked at every attempt
-- `write_format.rs` `WriteFormat`: Parquet or Avro for data and position delete files, from the table's properties
+- `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules

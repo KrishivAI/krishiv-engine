@@ -161,6 +161,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `spark.wap.branch` gives), and `table.rs` opens it with `open_branch`. Tests `declared/time_travel_tests.rs`, and `declared/branch_write_tests.rs` for writes to a branch
   (I3: row-level statements, `INSERT`, the `branch` option, `spark.wap.branch` of writes and of reads (`TableRead::SessionBranch`), the refusals, privileges asked of the base table).
   `declared/overwrite_tests.rs`: every partial and dynamic overwrite against Spark's answers (`overwrite-spark-*.json`), six partition layouts.
+- `src/declared/table/sink_tables.rs` (feature `session`) `RestSinkTables`, the connector's `SinkTables` over a declared REST
+  catalog for the caller that started the query; refused unless `option.write = true`. `open` asks the catalog every
+  time and never reads the metadata cache; a missing table is asked for as a view only when the catalog advertises
+  `loadView`. `iceberg_rest/client_sink.rs` sends the creations, again only once after a 401: a lost answer, a 5xx and a
+  200 that does not validate are `CreateOutcome::Unknown`; a request that was never sent is an error. Nothing in the
+  session builds it yet. Tests: `sink_tables/tests.rs` (loopback HTTP).
 - `src/declared/sql.rs` (features `session` + `sqlite`; IF-2a PR 1) `IcebergSqlFactory`, the `sql` factory (`CatalogType::Sqlite`, also
   spelled `sqlite`, Spark's `type = jdbc`): `uri` `sqlite:///path` or `jdbc:sqlite:path` (`iceberg_sql::sqlite_path`), in server mode
   absolute and under `allowedRoots`; `option.catalogName` (default the declared name); no `auth`, no vended storage. The file opens

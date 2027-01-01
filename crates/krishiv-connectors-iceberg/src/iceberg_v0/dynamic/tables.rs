@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use krishiv_common::error::{KrishivError, KrishivStreamDynamicTableFailed};
@@ -168,10 +168,16 @@ pub(crate) struct Waiting {
     pub(crate) error: String,
 }
 
+/// The clock of a [`SinkTables`]: the caller's, or one that a long-lived owner holds with it.
+enum Clock<'a> {
+    Borrowed(&'a dyn CommitClock),
+    Shared(Arc<dyn CommitClock>),
+}
+
 /// The tables of one sink.
 pub(crate) struct SinkTables<'a, T: Table, D> {
     store: D,
-    clock: &'a dyn CommitClock,
+    clock: Clock<'a>,
     /// The option `dynamicMaxDeferAge`.
     max_age: Duration,
     locks: TableLocks<Behind<T>>,
@@ -191,6 +197,15 @@ where
 {
     /// No table is behind yet.
     pub(crate) fn new(store: D, clock: &'a dyn CommitClock, max_age: Duration) -> Self {
+        Self::with_clock(store, Clock::Borrowed(clock), max_age)
+    }
+
+    /// As [`SinkTables::new`], for an owner that holds the clock too.
+    pub(crate) fn shared(store: D, clock: Arc<dyn CommitClock>, max_age: Duration) -> Self {
+        Self::with_clock(store, Clock::Shared(clock), max_age)
+    }
+
+    fn with_clock(store: D, clock: Clock<'a>, max_age: Duration) -> Self {
         Self {
             store,
             clock,
@@ -332,7 +347,11 @@ where
     }
 
     fn now_ms(&self) -> u64 {
-        u64::try_from(self.clock.now_ms()).unwrap_or(0)
+        let now_ms = match &self.clock {
+            Clock::Borrowed(clock) => clock.now_ms(),
+            Clock::Shared(clock) => clock.now_ms(),
+        };
+        u64::try_from(now_ms).unwrap_or(0)
     }
 
     /// Forgets the deferred `groups` and deletes their records. A record that stays is harmless:
