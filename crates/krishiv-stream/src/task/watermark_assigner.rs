@@ -15,25 +15,34 @@
 //!
 //! **Idle.** Off unless [`with_idle_after`](WatermarkAssigner::with_idle_after) is set: an idle
 //! split then holds the watermark back, and no row becomes late because its source was slow. The
-//! time counts from the first read that found nothing. A reader that waits inside its read, or
-//! that is not read because the task waits for credit, never becomes idle.
+//! time counts from the first read that found nothing to the last one; a batch without rows is
+//! such a read. A split with several units is idle when each of them found nothing for that time.
+//! A reader that waits inside its read, or that is not read because the task waits for credit,
+//! says nothing meanwhile, so its split does not become idle.
 //!
 //! **Restart.** Each split's value is in the ack ([`SourceCut::split_watermarks`]), and
 //! [`split_watermarks_of`] collects them for the manifest. A start seeds each split from there,
-//! whichever task reads it now. A split the manifest does not name starts without a value.
+//! whichever task reads it now. A split the manifest does not name starts without a value. Two
+//! values come from no split that is read again, so a start needs them too:
+//! - The forwarded value can be above every split's (a split assigned late is behind it). The
+//!   manifest has the query's watermark, and
+//!   [`with_floor`](WatermarkAssigner::with_floor) starts there.
+//! - A split that ended can have the highest value, which the task sends once the others are idle
+//!   or ended. Its value stays in the acks and in the manifest, and
+//!   [`with_seeds`](WatermarkAssigner::with_seeds) takes it from there.
 //!
 //! **Limits.** The event-time column has to be a column of the source's own batches. Hints of a
 //! source ([`SplitEvent::Watermark`](crate::SplitEvent::Watermark)) are not used.
 //!
 //! [`SourceCut::split_watermarks`]: super::SourceCut::split_watermarks
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{InputState, WatermarkFrame};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{SourceSplit, WatermarkId};
+use krishiv_types::stream::{SourceId, SourceSplit, SplitId, WatermarkId};
 
 use crate::ack::BarrierAck;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction};
@@ -48,8 +57,12 @@ pub struct WatermarkAssigner {
     /// The values of a checkpoint, each used when its split is assigned.
     seeds: BTreeMap<SourceSplit, (i64, InputState)>,
     splits: BTreeMap<SourceSplit, (i64, InputState)>,
-    /// The highest value of the splits that ended.
+    /// The value of each split that ended in this task, for its acks.
+    ended: BTreeMap<SourceSplit, i64>,
+    /// The highest value of the splits that ended, those before the start included.
     ended_us: i64,
+    /// The forwarded value is never lower, from the first epoch on.
+    floor_us: i64,
     /// The timestamp of the open epoch, which the future-row limit counts from.
     epoch_time_us: i64,
     forwarded: (i64, InputState),
@@ -75,7 +88,9 @@ impl WatermarkAssigner {
             idle_after: None,
             seeds: BTreeMap::new(),
             splits: BTreeMap::new(),
+            ended: BTreeMap::new(),
             ended_us: i64::MIN,
+            floor_us: i64::MIN,
             epoch_time_us: 0,
             forwarded: start,
             emitted: start,
@@ -85,9 +100,37 @@ impl WatermarkAssigner {
     /// The same assigner, whose splits start at the values of a checkpoint
     /// ([`Manifest::split_watermarks`](crate::Manifest::split_watermarks)). Splits of other tasks
     /// may be in `seeds`; they are not used. An idle split stays idle until it has rows.
+    ///
+    /// `ended` are the checkpoint's ended splits
+    /// ([`Manifest::ended_splits`](crate::Manifest::ended_splits)). No task reads them again; the
+    /// highest value of those of `source`, which this task reads, counts as that of a split that
+    /// ended here.
     #[must_use]
-    pub fn with_seeds(mut self, seeds: BTreeMap<SourceSplit, (i64, InputState)>) -> Self {
+    pub fn with_seeds(
+        mut self,
+        source: SourceId,
+        mut seeds: BTreeMap<SourceSplit, (i64, InputState)>,
+        ended: &BTreeMap<SourceId, Vec<SplitId>>,
+    ) -> Self {
+        for split in ended.get(&source).into_iter().flatten() {
+            let split = SourceSplit {
+                source,
+                split: split.clone(),
+            };
+            if let Some((value, _)) = seeds.remove(&split) {
+                self.ended_us = self.ended_us.max(value);
+            }
+        }
         self.seeds = seeds;
+        self
+    }
+
+    /// The same assigner, which never sends less than `watermark_us`: the value of its watermark
+    /// in a checkpoint ([`Manifest::watermarks`](crate::Manifest::watermarks)). With several tasks
+    /// that is the lowest of theirs, and no row behind it was kept before the stop either.
+    #[must_use]
+    pub fn with_floor(mut self, watermark_us: i64) -> Self {
+        self.floor_us = watermark_us;
         self
     }
 
@@ -108,6 +151,7 @@ impl WatermarkAssigner {
         self.epoch_time_us = epoch_time_us;
         for split in assigned {
             if !self.splits.contains_key(split) {
+                self.ended.remove(split);
                 let start = self
                     .seeds
                     .remove(split)
@@ -118,7 +162,7 @@ impl WatermarkAssigner {
         self.merge();
     }
 
-    /// Counts the event times of `batch`, read from `split`.
+    /// Counts the event times of `batch`, rows read from `split`.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` when the event-time column is not one of `batch`, or `split` was never
@@ -140,11 +184,11 @@ impl WatermarkAssigner {
         Ok(())
     }
 
-    /// Nothing was there to read from `split` at `now`, nor at any read since `since`.
-    pub(super) fn found_nothing(&mut self, split: &SourceSplit, since: Instant, now: Instant) {
+    /// Nothing was there to read from `split` at any read from `since` to `until`.
+    pub(super) fn found_nothing(&mut self, split: &SourceSplit, since: Instant, until: Instant) {
         let idle = self
             .idle_after
-            .is_some_and(|after| now.saturating_duration_since(since) >= after);
+            .is_some_and(|after| until.saturating_duration_since(since) >= after);
         if idle && let Some((_, state)) = self.splits.get_mut(split) {
             *state = InputState::Idle;
             self.merge();
@@ -154,6 +198,7 @@ impl WatermarkAssigner {
     /// `split` has no more rows, ever.
     pub(super) fn end_split(&mut self, split: &SourceSplit) {
         if let Some((value, _)) = self.splits.remove(split) {
+            self.ended.insert(split.clone(), value);
             self.ended_us = self.ended_us.max(value);
             self.merge();
         }
@@ -176,12 +221,18 @@ impl WatermarkAssigner {
         (self.guard.watermark, self.forwarded.0, self.forwarded.1)
     }
 
-    /// The value of each split that has not ended, for the task's ack.
+    /// The value of each split the task reads, then of each that ended here (as `Idle`), for the
+    /// task's ack.
     pub(super) fn split_watermarks(&self) -> Vec<(SourceSplit, i64, InputState)> {
-        self.splits
+        let read = self
+            .splits
             .iter()
-            .map(|(split, &(value, state))| (split.clone(), value, state))
-            .collect()
+            .map(|(split, &(value, state))| (split.clone(), value, state));
+        let ended = self
+            .ended
+            .iter()
+            .map(|(split, &value)| (split.clone(), value, InputState::Idle));
+        read.chain(ended).collect()
     }
 
     fn merge(&mut self) {
@@ -200,23 +251,29 @@ impl WatermarkAssigner {
                 (values.fold(self.ended_us, i64::max), InputState::Idle)
             }
         };
-        self.forwarded = (self.forwarded.0.max(value), state);
+        self.forwarded = (self.forwarded.0.max(self.floor_us).max(value), state);
     }
 }
 
 /// The value of each split in the acks of one epoch, for its manifest
 /// ([`Manifest::split_watermarks`](crate::Manifest::split_watermarks)).
 ///
+/// `previous` is the same map of the epoch before, or of the checkpoint the query started from,
+/// and `ended` every split that ended so far, this epoch's included. Their values stay: after a
+/// restart no task reads such a split, so no ack has it.
+///
 /// # Errors
 /// `INTERNAL_ERROR` when two acks hold the same split: one of the tasks no longer reads it, and
 /// its value is old.
 pub fn split_watermarks_of<'a>(
+    previous: &BTreeMap<SourceSplit, (i64, InputState)>,
+    ended: &BTreeSet<SourceSplit>,
     acks: impl IntoIterator<Item = &'a BarrierAck>,
 ) -> Result<BTreeMap<SourceSplit, (i64, InputState)>, KrishivError> {
-    let mut values = BTreeMap::new();
+    let mut acked = BTreeMap::new();
     for ack in acks {
         for (split, value, state) in &ack.split_watermarks {
-            if values.insert(split.clone(), (*value, *state)).is_some() {
+            if acked.insert(split.clone(), (*value, *state)).is_some() {
                 return Err(internal(format!(
                     "two tasks acked {split:?} in epoch {}",
                     ack.epoch.0
@@ -224,7 +281,12 @@ pub fn split_watermarks_of<'a>(
             }
         }
     }
-    Ok(values)
+    for (split, value) in previous {
+        if ended.contains(split) && !acked.contains_key(split) {
+            acked.insert(split.clone(), *value);
+        }
+    }
+    Ok(acked)
 }
 
 fn internal(what: String) -> KrishivError {

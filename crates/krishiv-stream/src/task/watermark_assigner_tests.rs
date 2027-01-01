@@ -2,7 +2,7 @@
 //! Tests of the watermark assigner: the merge over the splits of a task, the frames a continuous
 //! source task sends, and a start from a checkpoint whose splits were at different watermarks.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -170,10 +170,17 @@ fn a_split_that_ended_no_longer_counts() {
     assert_eq!(w.take_frame(), frame(4 * S, Active));
     w.end_split(&split("b"));
     assert_eq!(w.take_frame(), frame(19 * S, Active));
-    assert_eq!(w.split_watermarks(), [(split("a"), 19 * S, Active)]);
+    // Its value stays in the acks: the manifest needs it at a restart.
+    assert_eq!(
+        w.split_watermarks(),
+        [(split("a"), 19 * S, Active), (split("b"), 4 * S, Idle)]
+    );
     w.end_split(&split("a"));
     assert_eq!(w.take_frame(), frame(19 * S, Idle));
-    assert!(w.split_watermarks().is_empty());
+    assert_eq!(
+        w.split_watermarks(),
+        [(split("a"), 19 * S, Idle), (split("b"), 4 * S, Idle)]
+    );
     // A slow split that ends last does not hide the value of a fast one.
     let mut w = reading(&["a", "b"]);
     see(&mut w, "a", 20);
@@ -218,7 +225,7 @@ fn seeds_are_used_by_the_task_that_reads_the_split() {
         (split("c"), (2 * S, Paused)),
         (split("other"), (S, Active)),
     ]);
-    let mut w = assigner(None).with_seeds(seeds);
+    let mut w = assigner(None).with_seeds(split("a").source, seeds, &BTreeMap::new());
     assign(&mut w, &["a", "b"]);
     assert_eq!(w.take_frame(), frame(19 * S, Active), "`b` stays idle");
     assign(&mut w, &["c"]);
@@ -228,7 +235,33 @@ fn seeds_are_used_by_the_task_that_reads_the_split() {
     // A seed is used once: a split that ended and is read again starts without a value.
     w.end_split(&split("a"));
     assign(&mut w, &["a"]);
-    assert!(w.split_watermarks().contains(&(split("a"), NONE, Active)));
+    let values = w.split_watermarks();
+    assert!(values.contains(&(split("a"), NONE, Active)));
+    assert_eq!(values.len(), 3, "each split once: {values:?}");
+}
+
+/// The ended splits of another source have nothing to do with this task's rows.
+#[test]
+fn only_the_ended_splits_of_the_source_count_at_a_start() {
+    let source = split("a").source;
+    let other = SourceSplit {
+        source: SourceId(source.0 + 1),
+        split: split("a").split,
+    };
+    let seeds = BTreeMap::from([
+        (split("a"), (19 * S, Idle)),
+        (split("b"), (4 * S, Active)),
+        (other.clone(), (90 * S, Idle)),
+    ]);
+    let ended = BTreeMap::from([
+        (source, vec![split("a").split]),
+        (other.source, vec![other.split]),
+    ]);
+    let mut w = assigner(None).with_seeds(source, seeds, &ended);
+    assign(&mut w, &["b"]);
+    assert_eq!(w.take_frame(), frame(4 * S, Active));
+    w.end_split(&split("b"));
+    assert_eq!(w.take_frame(), frame(19 * S, Idle));
 }
 
 #[test]
@@ -248,6 +281,8 @@ enum Step {
     Row(&'static str, i64),
     /// The split has nothing for this many reads.
     Quiet(&'static str, u32),
+    /// The split gives this many batches without rows, a millisecond apart.
+    Empty(&'static str, u32),
     /// The split ends.
     SplitEnd(&'static str),
     /// The open epoch ends; the next one also reads these splits.
@@ -257,13 +292,15 @@ enum Step {
 
 type Steps = Arc<Mutex<VecDeque<Step>>>;
 
+/// The unit `name`: the only one of the split `name`, or the second one of `b` for `b#1`.
 fn unit(name: &str) -> (SourceSplit, ReadUnit) {
-    let split = split(name);
+    let (of, index) = name.split_once('#').unwrap_or((name, "0"));
+    let split = split(of);
     let unit = ReadUnit {
         split: split.split.clone(),
-        index: 0,
+        index: index.parse().unwrap(),
         version: 1,
-        descriptor: Arc::from(&b""[..]),
+        descriptor: Arc::from(name.as_bytes()),
     };
     (split, unit)
 }
@@ -311,6 +348,13 @@ struct StepReader {
 impl SplitReader for StepReader {
     fn next(&mut self) -> BoxFuture<'_, krishiv_exec::Result<SplitEvent>> {
         Box::pin(async move {
+            let empty = matches!(
+                self.steps.lock().unwrap().front(),
+                Some(Step::Empty(name, _)) if *name == self.name
+            );
+            if empty {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             let event = {
                 let mut steps = self.steps.lock().unwrap();
                 match steps.front_mut() {
@@ -325,6 +369,13 @@ impl SplitReader for StepReader {
                             steps.pop_front();
                         }
                         Some(SplitEvent::Idle)
+                    }
+                    Some(Step::Empty(name, batches)) if *name == self.name => {
+                        *batches -= 1;
+                        if *batches == 0 {
+                            steps.pop_front();
+                        }
+                        Some(SplitEvent::Data(rows(&[])))
                     }
                     Some(Step::SplitEnd(name)) if *name == self.name => {
                         steps.pop_front();
@@ -386,7 +437,7 @@ impl StreamSource for StepSource {
     fn reader(&self, unit: ReadUnit) -> BoxFuture<'_, krishiv_exec::Result<Box<dyn SplitReader>>> {
         let reader: Box<dyn SplitReader> = Box::new(StepReader {
             steps: Arc::clone(&self.0),
-            name: unit.split.0.to_string(),
+            name: String::from_utf8(unit.descriptor.to_vec()).unwrap(),
         });
         Box::pin(async move { Ok(reader) })
     }
@@ -506,7 +557,11 @@ async fn a_task_sends_its_watermark_between_the_rows_and_the_barrier() {
     assert_eq!(acks[1].ended_splits, [split("b")]);
     assert_eq!(
         acks[1].split_watermarks,
-        [(split("a"), 29 * S, Active), (split("c"), 25 * S, Active)]
+        [
+            (split("a"), 29 * S, Active),
+            (split("c"), 25 * S, Active),
+            (split("b"), 4 * S, Idle)
+        ]
     );
 }
 
@@ -565,6 +620,69 @@ async fn a_quiet_split_stops_counting_after_the_timeout() {
     );
 }
 
+/// A split of two units is idle when both found nothing for the whole time. One that waits inside
+/// its read may be about to give rows.
+#[tokio::test(start_paused = true)]
+async fn a_split_is_idle_only_while_each_of_its_units_finds_nothing() {
+    use Step::{Barrier, Quiet, Row, Stop};
+    let end = [Row("b", 5), Barrier(&[]), Stop];
+    let task = |middle: Vec<Step>| {
+        let steps = [&[Row("a", 10)], &middle[..], &end[..]].concat();
+        let timeout = assigner(None).with_idle_after(Duration::from_millis(20));
+        async move { run(0, 1, &["a", "b", "b#1"], timeout, &steps).await.0 }
+    };
+    // `b` looks once, then waits inside its read while `b#1` finds nothing for 60 ms.
+    let waiting = task(vec![Quiet("b", 1), Quiet("b#1", 60)]).await;
+    assert_eq!(
+        waiting[..5],
+        [
+            "start 1",
+            "row 10",
+            "row 5",
+            "watermark 4 Active",
+            "barrier 1"
+        ]
+    );
+    // Both look in turn.
+    let turns = (0..60).flat_map(|_| [Quiet("b", 1), Quiet("b#1", 1)]);
+    let both = task(turns.collect()).await;
+    assert_eq!(
+        both[..5],
+        [
+            "start 1",
+            "row 10",
+            "watermark 9 Active",
+            "row 5",
+            "barrier 1"
+        ]
+    );
+}
+
+/// Batches without rows do not keep a split from becoming idle (the operator chain drops them, so no frame shows them).
+#[tokio::test(start_paused = true)]
+async fn a_split_with_only_empty_batches_becomes_idle() {
+    use Step::{Barrier, Empty, Row, Stop};
+    let steps = [
+        Row("a", 10),
+        Empty("b", 40),
+        Row("b", 5),
+        Barrier(&[]),
+        Stop,
+    ];
+    let timeout = assigner(None).with_idle_after(Duration::from_millis(20));
+    let (frames, _) = run(0, 1, &["a", "b"], timeout, &steps).await;
+    assert_eq!(
+        frames[..5],
+        [
+            "start 1",
+            "row 10",
+            "watermark 9 Active",
+            "row 5",
+            "barrier 1"
+        ]
+    );
+}
+
 /// Folds the acks of an epoch as the coordinator does.
 fn fold(tracker: &mut WatermarkTracker, acks: &[&BarrierAck]) -> i64 {
     let acks: Vec<_> = acks
@@ -593,7 +711,8 @@ async fn a_restart_takes_each_split_up_at_its_own_watermark() {
     let stopped = [&before[..], &[Stop]].concat();
     let (_, first) = run(0, 1, &["a", "b"], assigner(None), &stopped).await;
     assert_eq!(first[0].split_watermarks, acks[0].split_watermarks);
-    let seeds = split_watermarks_of([&first[0]]).unwrap();
+    let (none, ended) = (BTreeMap::new(), BTreeSet::new());
+    let seeds = split_watermarks_of(&none, &ended, [&first[0]]).unwrap();
     assert_eq!(
         seeds,
         BTreeMap::from([
@@ -603,7 +722,11 @@ async fn a_restart_takes_each_split_up_at_its_own_watermark() {
     );
 
     // One task reads both splits again. It repeats the value it stopped at, then sends the same.
-    let seeded = || assigner(None).with_seeds(seeds.clone());
+    let seeded = || {
+        assigner(None)
+            .with_seeds(split("a").source, seeds.clone(), &BTreeMap::new())
+            .with_floor(at_checkpoint.global_ms() * 1_000)
+    };
     let (again, second) = run(0, 2, &["a", "b"], seeded(), &after).await;
     let start = frames.iter().position(|f| f == "start 2").unwrap();
     assert_eq!(again[..2], ["start 2", "watermark 4 Active"]);
@@ -617,14 +740,94 @@ async fn a_restart_takes_each_split_up_at_its_own_watermark() {
     let (_, a) = run(0, 2, &["a"], seeded(), &[Row("a", 8), Barrier(&[]), Stop]).await;
     let only_b = [Row("b", 7), Row("b", 30), Barrier(&[]), Stop];
     let (_, b) = run(1, 2, &["b"], seeded(), &only_b).await;
-    let mut moved = at_checkpoint;
+    let mut moved = at_checkpoint.clone();
     assert_eq!(fold(&mut moved, &[&a[0], &b[0]]), 19_000);
-    let together = split_watermarks_of([&a[0], &b[0]]).unwrap();
-    assert_eq!(together, split_watermarks_of([&acks[1]]).unwrap());
+    let together = split_watermarks_of(&seeds, &ended, [&a[0], &b[0]]).unwrap();
+    assert_eq!(
+        together,
+        split_watermarks_of(&seeds, &ended, [&acks[1]]).unwrap()
+    );
 
     // Two acks with one split: one of them is old.
-    let err = split_watermarks_of([&a[0], &second[0]])
+    let err = split_watermarks_of(&seeds, &ended, [&a[0], &second[0]])
         .unwrap_err()
         .to_string();
     assert!(err.contains("two tasks acked"), "{err}");
+}
+
+/// `b` is assigned when the task is at 19 s, and is behind it at the checkpoint. Its value is the
+/// lowest of the splits, but not what the task had sent.
+#[tokio::test(start_paused = true)]
+async fn a_restart_does_not_go_below_the_watermark_that_was_sent() {
+    use Step::{Barrier, Row, Stop};
+    let steps = [
+        Row("a", 20),
+        Barrier(&["b"]),
+        Row("b", 5),
+        Barrier(&[]),
+        Stop,
+    ];
+    let (_, acks) = run(0, 1, &["a"], assigner(None), &steps).await;
+    assert_eq!(acks[1].watermarks, [(ID, 19 * S, Active)]);
+    let mut tracker = WatermarkTracker::continuous([ID]);
+    assert_eq!(fold(&mut tracker, &[&acks[0]]), 19_000);
+    assert_eq!(fold(&mut tracker, &[&acks[1]]), 19_000);
+    let (none, ended) = (BTreeMap::new(), BTreeSet::new());
+    let seeds = split_watermarks_of(&none, &ended, [&acks[1]]).unwrap();
+    assert_eq!(seeds[&split("b")], (4 * S, Active));
+
+    let start = assigner(None)
+        .with_seeds(split("a").source, seeds, &BTreeMap::new())
+        .with_floor(tracker.global_ms() * 1_000);
+    let after = [Row("b", 6), Row("b", 40), Barrier(&[]), Stop];
+    let (frames, acks) = run(0, 3, &["a", "b"], start, &after).await;
+    assert_eq!(
+        frames[..5],
+        [
+            "start 3",
+            "watermark 19 Active",
+            "row 6",
+            "row 40",
+            "barrier 3"
+        ]
+    );
+    assert_eq!(acks[0].watermarks, [(ID, 19 * S, Active)]);
+}
+
+/// `a` ended at 19 s before the stop and no task reads it again. When `b` ends too, the task sends
+/// 19 s, as it would have without the stop; the value outlives a second restart.
+#[tokio::test(start_paused = true)]
+async fn a_restart_keeps_the_value_of_a_split_that_ended() {
+    use Step::{Barrier, Row, SplitEnd, Stop};
+    let source = split("a").source;
+    let steps = [Row("a", 20), Row("b", 5), SplitEnd("a"), Barrier(&[]), Stop];
+    let (_, acks) = run(0, 1, &["a", "b"], assigner(None), &steps).await;
+    assert_eq!(acks[0].ended_splits, [split("a")]);
+    let ended = BTreeSet::from([split("a")]);
+    let in_manifest = BTreeMap::from([(source, vec![split("a").split])]);
+    let first = split_watermarks_of(&BTreeMap::new(), &ended, [&acks[0]]).unwrap();
+    let expected = BTreeMap::from([(split("a"), (19 * S, Idle)), (split("b"), (4 * S, Active))]);
+    assert_eq!(first, expected);
+
+    let start = |seeds| {
+        assigner(None)
+            .with_seeds(source, seeds, &in_manifest)
+            .with_floor(4 * S)
+    };
+    let (_, acks) = run(0, 2, &["b"], start(first.clone()), &[Barrier(&[]), Stop]).await;
+    assert_eq!(acks[0].split_watermarks, [(split("b"), 4 * S, Active)]);
+    let second = split_watermarks_of(&first, &ended, [&acks[0]]).unwrap();
+    assert_eq!(second, expected);
+
+    let steps = [SplitEnd("b"), Barrier(&[]), Stop];
+    let (frames, _) = run(0, 3, &["b"], start(second), &steps).await;
+    assert_eq!(
+        frames[..4],
+        [
+            "start 3",
+            "watermark 4 Active",
+            "watermark 19 Idle",
+            "barrier 3"
+        ]
+    );
 }

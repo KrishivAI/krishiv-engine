@@ -62,8 +62,8 @@ struct OpenUnit {
     split_ended: bool,
     /// The backoff after an `Idle`, kept so a dropped read keeps its deadline.
     idle: Option<BoxFuture<'static, ()>>,
-    /// The first `Idle` since the unit's last rows.
-    idle_since: Option<Instant>,
+    /// The first and the last read that found nothing since the unit's last rows.
+    idle_reads: Option<(Instant, Instant)>,
     watermark_hint_us: Option<i64>,
 }
 
@@ -241,26 +241,30 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
     }
 
     /// Tells the assigner that the unit `index` had nothing to read. Its split may be idle only
-    /// when none of the split's units has rows or waits for its reader.
+    /// when none of the split's units has rows or waits for its reader, and only for the time that
+    /// every one of them found nothing: a unit that waits inside its read may be about to give
+    /// rows, so the time ends at its last read.
     fn found_nothing(&mut self, index: usize) {
         let now = self.clock.now();
         let Some(open) = self.units.get_mut(index) else {
             return;
         };
-        open.idle_since.get_or_insert(now);
+        open.idle_reads.get_or_insert((now, now)).1 = now;
         let split = &self.units[index].split;
         let opening = self.opening.iter().map(|(split, _, _)| split);
         let waiting = self.to_open.iter().map(|(split, _)| split);
         if opening.chain(waiting).any(|s| s == split) {
             return;
         }
-        let since = self
-            .units
-            .iter()
-            .filter(|u| !u.done && u.split == *split)
-            .try_fold(None, |latest, u| Some(latest.max(Some(u.idle_since?))));
-        if let (Some(watermark), Some(Some(since))) = (&mut self.watermark, since) {
-            watermark.found_nothing(split, since, now);
+        let mut all = (None, now);
+        for unit in self.units.iter().filter(|u| !u.done && u.split == *split) {
+            let Some((first, last)) = unit.idle_reads else {
+                return;
+            };
+            all = (all.0.max(Some(first)), all.1.min(last));
+        }
+        if let (Some(watermark), (Some(since), until)) = (&mut self.watermark, all) {
+            watermark.found_nothing(split, since, until);
         }
     }
 
@@ -341,7 +345,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                             done: false,
                             split_ended: false,
                             idle: None,
-                            idle_since: None,
+                            idle_reads: None,
                             watermark_hint_us: None,
                         });
                     }
@@ -353,7 +357,12 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             let open = &mut self.units[index];
             match event? {
                 SplitEvent::Data(batch) => {
-                    open.idle_since = None;
+                    if batch.num_rows() == 0 {
+                        // Sent on, but no sign that the split has rows again.
+                        self.found_nothing(index);
+                        return Ok(Some(StreamFrame::Data(batch)));
+                    }
+                    open.idle_reads = None;
                     if let Some(watermark) = &mut self.watermark {
                         watermark.observe(&open.split, &batch)?;
                     }
