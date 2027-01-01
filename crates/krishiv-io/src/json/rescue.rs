@@ -7,7 +7,7 @@
 //! a nested object; an array or a map with anything to rescue in it is
 //! rescued whole, as a part of one has no name to go by.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use krishiv_common::error::KrishivError;
 
@@ -23,6 +23,9 @@ pub(super) struct Rescue {
     /// The data columns by name. `None` is a member that is known but holds no
     /// data column: its value is not rescued.
     columns: HashMap<String, Option<Shape>>,
+    /// The columns of which the scan reads only some members: that those
+    /// convert says nothing of the others.
+    pruned: HashSet<String>,
     settings: RescuedData,
 }
 
@@ -38,15 +41,19 @@ impl Rescue {
         }
         // A member of the rescued column's own name has no place in the row.
         columns.remove(settings.column());
+        let pruned = (req.projection.iter().filter(|p| p.0.len() > 1))
+            .map(|p| p.root().to_owned())
+            .collect();
         Self {
             columns,
+            pruned,
             settings: settings.clone(),
         }
     }
 
     /// The rescued data of the record with the members `fields`: `None` when
     /// every value has its place. `converted` tells of a member's position
-    /// whether its value is already known to convert, or `None` when the
+    /// whether what the scan reads of its value is known to convert, or `None` when the
     /// member is not to be looked at.
     pub(super) fn record(
         &self,
@@ -60,7 +67,7 @@ impl Rescue {
             let Some(ok) = converted(n) else { continue };
             let text = match self.columns.get(name) {
                 Some(None) => None,
-                Some(Some(shape)) => value(conv, shape, v, ok, raw)?,
+                Some(Some(shape)) => value(conv, shape, v, ok && !self.pruned.contains(name), raw)?,
                 None => whole(conv, v),
             };
             match text {

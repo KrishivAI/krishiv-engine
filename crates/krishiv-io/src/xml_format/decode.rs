@@ -20,11 +20,11 @@ use crate::error::{FormatError, FormatResult, internal};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan};
 use crate::io::ByteRange;
 use crate::options::FormatOptions;
-use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest};
+use crate::request::{FieldMapping, ROW_INDEX_COLUMN, ScanRequest, prune_array};
 use crate::rescued::RescuedData;
 use crate::text::reader::WholeReader;
 use crate::text::{BATCH_ROWS, TextMetadata};
-use crate::xml::{XmlReader, check_read_type};
+use crate::xml::{Unrescued, XmlReader, check_read_type};
 
 pub(crate) struct XmlDecoder {
     source: WholeReader,
@@ -48,36 +48,37 @@ pub(crate) struct XmlDecoder {
 }
 
 /// Prepares `fields`, the columns the query reads, for rescued data: when its
-/// column is read, the other table columns are read too, so that the rescued
-/// text does not depend on the projection. Returns the names that are neither
-/// read from a record nor unknown.
+/// column is read, the other table columns are read too, and whole structs in
+/// place of the members the query asks for, so that the rescued text does not
+/// depend on the projection.
 fn add_unread(
     fields: &mut Vec<Arc<Field>>,
     req: &ScanRequest,
     rescued: &RescuedData,
     corrupt: &str,
-) -> Vec<String> {
+) -> Unrescued {
     let mut known = req.partition_columns.clone();
     known.push(corrupt.to_owned());
+    let mut unreadable = Vec::new();
     if !fields.iter().any(|f| f.name() == rescued.column()) {
-        return known;
+        return Unrescued { known, unreadable };
     }
     for f in req.table_schema.fields() {
         let name = f.name();
-        if name == rescued.column()
-            || name == ROW_INDEX_COLUMN
-            || known.contains(name)
-            || fields.iter().any(|read| read.name() == name)
-        {
+        if name == rescued.column() || name == ROW_INDEX_COLUMN || known.contains(name) {
             continue;
         }
-        if check_read_type(f.data_type()).is_ok() {
-            fields.push(Arc::clone(f));
-        } else {
-            known.push(name.clone());
+        let readable = check_read_type(f.data_type()).is_ok();
+        match fields.iter_mut().find(|read| read.name() == name) {
+            Some(read) if readable => *read = Arc::clone(f),
+            // Some members can be read and were asked for, others cannot.
+            Some(read) if read.data_type() != f.data_type() => unreadable.push(name.clone()),
+            Some(_) => {}
+            None if readable => fields.push(Arc::clone(f)),
+            None => known.push(name.clone()),
         }
     }
-    known
+    Unrescued { known, unreadable }
 }
 
 impl XmlDecoder {
@@ -124,14 +125,14 @@ impl XmlDecoder {
         let fields = Fields::from(fields);
         let mut reader = XmlReader::new("from_xml", fields, &opts.read_pairs(), &env(o)?)
             .map_err(FormatError::Other)?;
-        if let Some((settings, known)) = rescue {
+        if let Some((settings, unrescued)) = rescue {
             let exact = matches!(
                 req.mapping,
                 FieldMapping::ByName {
                     case_sensitive: true
                 }
             );
-            reader = reader.with_rescued(settings, exact, known);
+            reader = reader.with_rescued(settings, exact, unrescued);
         }
         reader.check_types().map_err(FormatError::Other)?;
         let charset = crate::text::file_charset(o, "XML").map_err(FormatError::Other)?;
@@ -242,7 +243,8 @@ impl XmlDecoder {
                 copies += text.len() * set;
                 arrays.push(whole_text(col, text));
             } else {
-                arrays.push(Arc::clone(col));
+                // A struct read whole for its rescued data is cut to the members asked for.
+                arrays.push(prune_array(col, f.data_type()).map_err(FormatError::Other)?);
             }
         }
         self.batch_bytes = bytes + copies;

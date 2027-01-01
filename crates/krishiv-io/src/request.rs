@@ -1051,7 +1051,7 @@ impl Projector {
 }
 
 /// `array` with its nested struct fields pruned to `want`'s.
-fn prune_array(array: &ArrayRef, want: &DataType) -> Result<ArrayRef> {
+pub(crate) fn prune_array(array: &ArrayRef, want: &DataType) -> Result<ArrayRef> {
     if array.data_type() == want {
         return Ok(Arc::clone(array));
     }

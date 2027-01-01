@@ -254,3 +254,44 @@ fn a_file_path_is_the_last_member_and_only_beside_rescued_data() {
         ]
     );
 }
+
+#[test]
+fn a_member_that_is_not_read_is_still_checked() {
+    let long = |n: &str| Field::new(n, DataType::Int64, true);
+    let st = DataType::Struct(Fields::from(vec![long("a"), long("b")]));
+    let item = Arc::new(Field::new("element", st.clone(), true));
+    let schema = Schema::new(vec![
+        Field::new("s", st, true),
+        Field::new("l", DataType::List(item), true),
+        Field::new(COL, DataType::Utf8View, true),
+    ]);
+    let mut req = ScanRequest::all(Arc::new(schema));
+    let o = options(&json!({})).with_rescued_data(Some(RescuedData::new(COL)));
+    let data = concat!(
+        r#"{"s":{"a":1,"b":"x"},"l":[{"a":1,"b":"y"}]}"#,
+        "\n",
+        r#"{"s":{"a":1,"b":2},"l":[{"a":1,"b":2}]}"#,
+    );
+    let projections = [
+        vec![ColumnPath::new(COL)],
+        vec![ColumnPath::nested(["s", "a"]), ColumnPath::new(COL)],
+        vec![
+            ColumnPath::nested(["l", "a"]),
+            ColumnPath::nested(["s", "a"]),
+            ColumnPath::new(COL),
+        ],
+    ];
+    for projection in projections {
+        req.projection = projection;
+        let batches = read(data.as_bytes(), &o, &req).expect("read");
+        let only: Vec<_> = (batches.iter())
+            .map(|b| b.project(&[b.num_columns() - 1]).expect("the last column"))
+            .collect();
+        assert_eq!(
+            rows_of(&only),
+            [[some(r#"{"s":{"b":"x"},"l":[{"a":1,"b":"y"}]}"#)], [None]],
+            "{:?}",
+            req.projection
+        );
+    }
+}

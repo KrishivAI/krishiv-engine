@@ -8,6 +8,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arrow_array::RecordBatch;
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::config::Config;
@@ -56,6 +59,14 @@ fn typed(name: &str, dt: DataType) -> ScanRequest {
 }
 
 fn read(data: &str, o: &FormatOptions, req: &ScanRequest) -> Result<Rows, FormatError> {
+    Ok(rows_of(&batches(data, o, req)?))
+}
+
+fn batches(
+    data: &str,
+    o: &FormatOptions,
+    req: &ScanRequest,
+) -> Result<Vec<RecordBatch>, FormatError> {
     let bytes = Bytes::copy_from_slice(data.as_bytes());
     let size = bytes.len() as u64;
     let m: Arc<dyn FileMetadata> = Arc::new(TextMetadata { size, codec: None });
@@ -65,7 +76,7 @@ fn read(data: &str, o: &FormatOptions, req: &ScanRequest) -> Result<Rows, Format
     let mut batches = Vec::new();
     loop {
         match d.step()? {
-            Step::Done => return Ok(rows_of(&batches)),
+            Step::Done => return Ok(batches),
             Step::Batch(b) => batches.push(b),
             Step::NeedData(ranges) => {
                 let data = ranges
@@ -310,5 +321,62 @@ fn the_file_path_is_the_last_member() {
     assert_eq!(
         read(data, &on_path(false), &req).expect("read"),
         rows(&[&["1", r#"{"b":"2"}"#], &["2", "-"]])
+    );
+}
+
+/// `s.a` and the rescued data of a table with `s struct<a: bigint, b: b>`.
+fn member(data: &str, b: DataType) -> Rows {
+    let s = DataType::Struct(Fields::from(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("b", b, true),
+    ]));
+    let mut req = typed("s", s);
+    req.projection = vec![ColumnPath::nested(["s", "a"]), ColumnPath::new(COL)];
+    let mut rows = Vec::new();
+    for b in batches(data, &on(&[]), &req).expect("read") {
+        assert_eq!(b.schema(), req.output_schema().expect("schema"));
+        let a = b.column(0).as_struct().column(0);
+        let rescued = b.project(&[1]).expect("the rescued column");
+        for (a, mut r) in a
+            .as_primitive::<Int64Type>()
+            .iter()
+            .zip(rows_of(&[rescued]))
+        {
+            r.insert(0, a.map(|a| a.to_string()));
+            rows.push(r);
+        }
+    }
+    rows
+}
+
+#[test]
+fn a_member_that_is_not_read_is_known_and_still_checked() {
+    let data = "<R><r><s><a>1</a><b>2</b></s></r><r><s><a>1</a><b>x</b><c>3</c></s></r></R>";
+    assert_eq!(
+        member(data, DataType::Int64),
+        rows(&[&["1", "-"], &["1", r#"{"s":{"b":"x","c":"3"}}"#]])
+    );
+}
+
+/// As when none of the column is read.
+#[test]
+fn a_column_with_a_member_the_reader_lacks_rescues_nothing() {
+    let list = |t| DataType::List(Arc::new(Field::new("item", t, true)));
+    assert_eq!(
+        member(
+            "<r><s><a>1</a><b>2</b></s><u>3</u></r>",
+            list(list(DataType::Int64))
+        ),
+        rows(&[&["1", r#"{"u":"3"}"#]])
+    );
+}
+
+#[test]
+fn excluded_attributes_are_neither_read_nor_rescued() {
+    let data = r#"<r id="7" k="v"><n x="1">2</n><u y="2">3</u><w z="3"><d>4</d></w></r>"#;
+    let o = on(&[("excludeAttribute", "true")]);
+    assert_eq!(
+        read(data, &o, &all("_id bigint, n bigint")).expect("read"),
+        rows(&[&["-", "2", r#"{"u":"3","w":{"d":"4"}}"#]])
     );
 }

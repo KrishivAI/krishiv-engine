@@ -1451,6 +1451,7 @@ impl Writing<'_> {
 mod infer;
 mod rescue;
 pub use infer::{InferAcc, infer_rows_ddl, schema_of_xml_ddl};
+pub(crate) use rescue::Unrescued;
 
 // ---------------------------------------------------------------------------
 // The calls the SQL functions (and the data source) make.
@@ -1543,14 +1544,19 @@ impl XmlReader {
     }
 
     /// Rescues what the fields have no place for (`rescue.rs`). `exact`: names match by case;
-    /// `known`: names that are neither read nor rescued.
+    /// `unrescued`: the columns with nothing to rescue.
     pub(crate) fn with_rescued(
         mut self,
         settings: crate::rescued::RescuedData,
         exact: bool,
-        known: Vec<String>,
+        unrescued: Unrescued,
     ) -> Self {
-        self.rescue = Some(rescue::Rescue::new(settings, exact, known, &self.fields));
+        self.rescue = Some(rescue::Rescue::new(
+            settings,
+            exact,
+            unrescued,
+            &self.fields,
+        ));
         self
     }
 

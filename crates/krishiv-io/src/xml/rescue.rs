@@ -10,15 +10,21 @@ use super::*;
 use crate::json::push_json_string;
 use crate::rescued::{RescuedData, RescuedObject};
 
+/// The columns with nothing to rescue, by name.
+pub(crate) struct Unrescued {
+    /// Never unknown and never read from the record: the partition columns,
+    /// the corrupt-record column and columns of a type the reader lacks.
+    pub(crate) known: Vec<String>,
+    /// Read in part, as the reader lacks the type of another part.
+    pub(crate) unreadable: Vec<String>,
+}
+
 /// How a reader rescues data.
 pub(super) struct Rescue {
     settings: RescuedData,
     /// Whether names match by case.
     exact: bool,
-    /// Columns that are never unknown and never read from the record: the
-    /// partition columns, the corrupt-record column and columns of a type the
-    /// reader lacks.
-    known: Vec<String>,
+    unrescued: Unrescued,
     /// Where the rescued data goes, when it is read.
     slot: Option<usize>,
 }
@@ -105,14 +111,14 @@ impl Rescue {
     pub(super) fn new(
         settings: RescuedData,
         exact: bool,
-        known: Vec<String>,
+        unrescued: Unrescued,
         fields: &Fields,
     ) -> Self {
         let slot = fields.iter().position(|f| f.name() == settings.column());
         Self {
             settings,
             exact,
-            known,
+            unrescued,
             slot,
         }
     }
@@ -125,8 +131,11 @@ impl Rescue {
         fields: &Fields,
         root: &Elem,
     ) -> Result<V, KrishivError> {
-        let names = Names::new(fields, self.exact, self.slot, &self.known);
-        let (mut values, lost) = self.row(reading, doc, fields, &names, root)?;
+        let names = Names::new(fields, self.exact, self.slot, &self.unrescued.known);
+        let (mut values, mut lost) = self.row(reading, doc, fields, &names, root)?;
+        for name in &self.unrescued.unreadable {
+            lost.remove(name);
+        }
         if let Some(slot) = self.slot.and_then(|i| values.get_mut(i)) {
             *slot = lost
                 .finish_record(self.settings.path())
@@ -150,9 +159,7 @@ impl Rescue {
         let mut object = RescuedObject::default();
 
         let tag_text = (!e.text.trim().is_empty()).then_some((o.value_tag.clone(), &e.text));
-        let texts = e
-            .attrs
-            .iter()
+        let texts = (reading.attributes(e).iter())
             .map(|(k, v)| (attribute(o, k), v))
             .chain(tag_text);
         for (name, raw) in texts {
@@ -281,7 +288,7 @@ impl Rescue {
         // A scalar has no place for the attributes of its element; a map has.
         let mut attributes = RescuedObject::default();
         if is_scalar(field) {
-            for (k, v) in &e.attrs {
+            for (k, v) in reading.attributes(e) {
                 if let Some(text) = text(reading.o, v) {
                     attributes.add(&attribute(reading.o, k), text);
                 }
@@ -341,12 +348,13 @@ fn group(o: &Opts, elements: &[&Elem]) -> Option<String> {
 /// An element with everything in it: its text, or an object of its
 /// attributes, text and children.
 fn whole(o: &Opts, e: &Elem) -> Option<String> {
-    if e.attrs.is_empty() && e.children.is_empty() {
+    let attrs: &[_] = if o.exclude_attribute { &[] } else { &e.attrs };
+    if attrs.is_empty() && e.children.is_empty() {
         return text(o, &e.text);
     }
     let null = || "null".to_owned();
     let mut object = RescuedObject::default();
-    for (k, v) in &e.attrs {
+    for (k, v) in attrs {
         object.add(&attribute(o, k), text(o, v).unwrap_or_else(null));
     }
     if !e.text.trim().is_empty() {

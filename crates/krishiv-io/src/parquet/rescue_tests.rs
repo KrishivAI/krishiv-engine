@@ -335,10 +335,9 @@ fn a_list_and_a_map_are_rescued_whole() {
     );
 }
 
-#[test]
-fn an_unknown_variant_is_rescued_as_its_json() {
-    let env = Env::new();
-    let (metadata, value) = VariantBuilder::from_json(r#"{"a":[1,"x"]}"#).unwrap();
+/// A Variant column of one row.
+fn variant(json: &str) -> ArrayRef {
+    let (metadata, value) = VariantBuilder::from_json(json).unwrap();
     let DataType::Struct(fields) = krishiv_types::DataType::Variant.to_arrow() else {
         panic!("a variant is a struct");
     };
@@ -353,12 +352,46 @@ fn an_unknown_variant_is_rescued_as_its_json() {
             a
         })
         .collect();
-    let v: ArrayRef = Arc::new(StructArray::new(fields, columns, None));
-    let file = put(&env, vec![("v", v)]);
+    Arc::new(StructArray::new(fields, columns, None))
+}
+
+#[test]
+fn an_unknown_variant_is_rescued_as_its_json() {
+    let env = Env::new();
+    let file = put(&env, vec![("v", variant(r#"{"a":[1,"x"]}"#))]);
     assert_eq!(
         rescued(&env, &file, vec![int("a")]),
         [r#"{"v":{"a":[1,"x"]}}"#]
     );
+}
+
+/// Also when the file marks the group as a Variant, which a plain read of
+/// another type refuses.
+#[test]
+fn a_variant_read_as_another_type_is_rescued() {
+    let env = Env::new();
+    let batch =
+        RecordBatch::try_from_iter_with_nullable([("v", variant(r#"{"a":1}"#), true)]).unwrap();
+    // Written by this format, which marks the group.
+    let options = env.options(&[]);
+    let mut encoder = super::ParquetFormat::encoder_with(&batch.schema(), &options, |p| p).unwrap();
+    encoder.write(&batch).unwrap();
+    let mut file = Vec::new();
+    while let Some(bytes) = encoder.take_bytes() {
+        file.extend_from_slice(&bytes);
+    }
+    file.extend_from_slice(&encoder.finish().unwrap().tail);
+    let file = env.put("f.parquet", file);
+    let bytes = Field::new("value", DataType::BinaryView, true);
+    let other = Field::new("metadata", DataType::BinaryView, true);
+    let st = Field::new("v", DataType::Struct(vec![bytes, other].into()), true);
+    for field in [utf8("v"), int("v")] {
+        let plain = ScanRequest::all(Arc::new(Schema::new(vec![field.clone()])));
+        assert!(env.scan(&file, &plain, &env.options(&[])).is_err());
+        let req = ScanRequest::all(table(vec![field]));
+        assert_eq!(got(&env, &file, &req), [["-", r#"{"v":{"a":1}}"#]]);
+    }
+    assert_eq!(rescued(&env, &file, vec![st]), [r#"{"v":{"a":1}}"#]);
 }
 
 #[test]
