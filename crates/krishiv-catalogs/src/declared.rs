@@ -514,6 +514,8 @@ mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
 #[cfg(test)]
+mod pipeline_incremental_tests;
+#[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
 mod read_tests;

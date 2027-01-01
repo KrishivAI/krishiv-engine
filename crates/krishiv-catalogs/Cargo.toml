@@ -128,6 +128,8 @@ krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 futures = { workspace = true, features = ["alloc", "executor"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 tempfile.workspace = true
+# The incremental refresh of a pipeline's views over declared tables.
+krishiv-session = { path = "../krishiv-session", version = "=0.3.0", features = ["delta", "streaming-state"] }
 # The declared-table read tests serve a table the connector's test helper writes.
 krishiv-connectors-iceberg = { path = "../krishiv-connectors-iceberg", version = "=0.3.0", features = ["testing"] }
 arrow-array = { workspace = true }

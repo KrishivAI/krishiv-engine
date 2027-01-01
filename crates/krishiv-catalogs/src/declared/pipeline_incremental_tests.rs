@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A pipeline's materialized views on Iceberg, refreshed from the changes of their Iceberg sources: after every run
+//! each view holds what its query gives, and the run says whether it read changes or computed the view again, and why.
+
+use std::sync::{Arc, Mutex};
+
+use futures::executor::block_on;
+use krishiv_common::error::KrishivError;
+use krishiv_session::Session;
+use krishiv_session::pipelines::{
+    Definition, DeployRequest, MemberKind, MemberSpec, PipelineGraph, PipelineKey, RefreshKind,
+    RunRequest, RunTrigger, Surface,
+};
+use tempfile::TempDir;
+
+use super::pipeline_tests::{optional_table, session_with, sql};
+use super::read_tests::{pairs, rows};
+use super::write_tests::{Fault, Lake, catalog_of};
+use crate::iceberg_rest::test_server::Server;
+
+/// The query of the view `lake.db.t`.
+const QUERY: &str = "SELECT id, upper(name) AS name FROM lake.db.src WHERE id <> 2";
+
+/// A catalog with the source `src` and the tables `t` and `u` of two views, and a session over it.
+struct World {
+    session: Session,
+    server: Server,
+    src: Arc<Mutex<Lake>>,
+    t: Arc<Mutex<Lake>>,
+    warehouse: TempDir,
+    _tables: [TempDir; 3],
+}
+
+/// How one view was refreshed, and why.
+type Refresh = (RefreshKind, Vec<String>);
+
+impl World {
+    /// The pipeline of `views`, each a table name and a query, deployed.
+    fn new(views: &[(&str, &str)]) -> Self {
+        let tables = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let [src, t, u] = [0, 1, 2].map(|i| {
+            let mut table = optional_table(tables[i].path());
+            table.metadata["table-uuid"] = format!("00000000-0000-4000-8000-00000000000{i}").into();
+            // A commit whose outcome stays unknown is given up at once.
+            for wait in ["min-wait-ms", "max-wait-ms"] {
+                table.metadata["properties"][format!("commit.status-check.{wait}")] = "1".into();
+            }
+            table
+        });
+        let (server, lakes) = catalog_of(&[("src", &src), ("t", &t), ("u", &u)]);
+        let warehouse = tempfile::tempdir().unwrap();
+        // The tables are so small that the cost rule would compute every change again.
+        let always = [
+            ("krishiv.ivm.recomputeThreshold.mixedPercent", "100000"),
+            ("krishiv.ivm.recomputeThreshold.dimensionPercent", "100000"),
+        ];
+        let session = session_with(&server, warehouse.path(), "true", &always);
+        let world = Self {
+            session,
+            server,
+            src: Arc::clone(&lakes[0]),
+            t: Arc::clone(&lakes[1]),
+            warehouse,
+            _tables: tables,
+        };
+        world.deploy(views);
+        world
+    }
+
+    /// The pipeline is known by its storage folder, where the state of its views lives.
+    fn key(&self) -> PipelineKey {
+        let folder = self.warehouse.path().join("pipeline");
+        PipelineKey::Storage(format!("file://{}", folder.display()))
+    }
+
+    fn deploy(&self, views: &[(&str, &str)]) {
+        let mut graph = PipelineGraph::default();
+        for (table, query) in views {
+            let mut member = MemberSpec::new(name(table), MemberKind::MaterializedView);
+            member.source = Some(Definition::Sql((*query).to_owned()));
+            graph.members.push(member);
+        }
+        let request = DeployRequest::new(self.key(), Surface::Api, graph);
+        block_on(self.session.pipelines().deploy(request)).unwrap();
+    }
+
+    fn sql(&self, text: &str) {
+        sql(&self.session, text);
+    }
+
+    /// Runs the pipeline and returns how the view of `table` was refreshed.
+    fn run(&self, table: &str) -> Refresh {
+        self.try_run(table, false).unwrap()
+    }
+
+    fn try_run(&self, table: &str, full: bool) -> Result<Refresh, KrishivError> {
+        let mut request = RunRequest::new(self.key(), RunTrigger::Manual);
+        request.full_refresh_all = full;
+        let member = name(table);
+        let mut last = None;
+        block_on(self.session.pipelines().run(request, &mut |event| {
+            if let (Some(of), Some(kind)) = (event.member, event.refresh_kind)
+                && of == member
+            {
+                last = Some((kind, event.refresh_reasons));
+            }
+        }))?;
+        Ok(last.expect("the run refreshed the view"))
+    }
+
+    /// The rows of `table` are those of `query` now.
+    fn check(&self, table: &str, query: &str) {
+        let held = rows(
+            &self.session,
+            &format!("SELECT id, name FROM lake.db.{table}"),
+        );
+        assert_eq!(held, rows(&self.session, query), "lake.db.{table}");
+    }
+
+    fn held(&self) -> Vec<(i64, String)> {
+        rows(&self.session, "SELECT id, name FROM lake.db.t")
+    }
+}
+
+fn name(table: &str) -> Vec<String> {
+    ["lake", "db", table].map(str::to_owned).to_vec()
+}
+
+fn incremental() -> Refresh {
+    (RefreshKind::Incremental, Vec::new())
+}
+
+fn full(reason: &str) -> Refresh {
+    (RefreshKind::Full, vec![reason.to_owned()])
+}
+
+fn head(lake: &Mutex<Lake>) -> i64 {
+    lake.lock().unwrap().metadata["current-snapshot-id"]
+        .as_i64()
+        .unwrap()
+}
+
+#[test]
+fn a_view_follows_every_change_of_its_source_and_equals_its_query() {
+    let w = World::new(&[("t", QUERY)]);
+    assert_eq!(w.run("t").0, RefreshKind::Initial);
+    w.check("t", QUERY);
+    for change in [
+        "INSERT INTO lake.db.src VALUES (4, 'd'), (5, 'e')",
+        "UPDATE lake.db.src SET name = 'x' WHERE id = 1",
+        "DELETE FROM lake.db.src WHERE id = 4",
+        // A row the view does not have.
+        "DELETE FROM lake.db.src WHERE id = 2",
+    ] {
+        w.sql(change);
+        assert_eq!(w.run("t"), incremental(), "{change}");
+        w.check("t", QUERY);
+    }
+    assert_eq!(w.held(), pairs(&[(1, "X"), (3, "C"), (5, "E")]));
+}
+
+#[test]
+fn an_aggregate_keeps_its_state_between_runs() {
+    let query =
+        "SELECT id % 2 AS id, CAST(count(*) AS STRING) AS name FROM lake.db.src GROUP BY id % 2";
+    let w = World::new(&[("t", query)]);
+    w.run("t");
+    assert_eq!(w.held(), pairs(&[(0, "1"), (1, "2")]));
+    w.sql("INSERT INTO lake.db.src VALUES (5, 'e')");
+    assert_eq!(w.run("t"), incremental());
+    assert_eq!(w.held(), pairs(&[(0, "1"), (1, "3")]));
+    w.sql("DELETE FROM lake.db.src WHERE id = 2");
+    assert_eq!(w.run("t"), incremental());
+    assert_eq!(w.held(), pairs(&[(1, "3")]));
+}
+
+#[test]
+fn a_run_without_a_change_commits_nothing() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    let before = head(&w.t);
+    let nothing = vec!["no_source_change".to_owned()];
+    assert_eq!(w.run("t"), (RefreshKind::Incremental, nothing));
+    assert_eq!(head(&w.t), before);
+}
+
+/// Snapshot ids are random: a newer one is as often smaller as it is larger. The runs go on until both the source
+/// and the view's table had a newer snapshot with a smaller id.
+#[test]
+fn a_newer_snapshot_with_a_smaller_id_is_the_newer_one() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    let (mut source_fell, mut view_fell) = (false, false);
+    for id in 10..74 {
+        let (source, view) = (head(&w.src), head(&w.t));
+        w.sql(&format!("INSERT INTO lake.db.src VALUES ({id}, 'n')"));
+        assert_eq!(w.run("t"), incremental(), "row {id}");
+        source_fell |= head(&w.src) < source;
+        view_fell |= head(&w.t) < view;
+        if source_fell && view_fell {
+            break;
+        }
+    }
+    assert!(source_fell && view_fell, "64 ids in a row were larger");
+    // One more, on the state the smaller ids left.
+    w.sql("DELETE FROM lake.db.src WHERE id = 1");
+    assert_eq!(w.run("t"), incremental());
+    w.check("t", QUERY);
+}
+
+#[test]
+fn a_source_rolled_back_behind_what_was_read_is_read_again() {
+    let w = World::new(&[("t", QUERY)]);
+    let first = head(&w.src);
+    w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+    w.run("t");
+    w.sql(&format!(
+        "CALL lake.system.rollback_to_snapshot('db.src', {first})"
+    ));
+    assert_eq!(w.run("t"), full("expired_source_snapshot"));
+    assert_eq!(w.held(), pairs(&[(1, "A"), (3, "C")]));
+    // The new state is good for the next changes.
+    w.sql("INSERT INTO lake.db.src VALUES (6, 'f')");
+    assert_eq!(w.run("t"), incremental());
+    w.check("t", QUERY);
+}
+
+#[test]
+fn a_source_whose_read_snapshot_expired_is_read_again() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+    w.sql("DELETE FROM lake.db.src WHERE id = 1");
+    w.sql(
+        "CALL lake.system.expire_snapshots(table => 'db.src', \
+         older_than => TIMESTAMP '9999-01-01 00:00:00', retain_last => 1)",
+    );
+    assert_eq!(w.run("t"), full("expired_source_snapshot"));
+    assert_eq!(w.held(), pairs(&[(3, "C"), (4, "D")]));
+}
+
+#[test]
+fn a_source_dropped_and_made_again_is_read_again() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    w.sql("DELETE FROM lake.db.src WHERE id = 1");
+    w.src.lock().unwrap().metadata["table-uuid"] = "00000000-0000-4000-8000-0000000000ff".into();
+    assert_eq!(w.run("t"), full("expired_source_snapshot"));
+    assert_eq!(w.held(), pairs(&[(3, "C")]));
+}
+
+#[test]
+fn a_second_view_reads_what_the_first_committed_in_the_same_run() {
+    let second = "SELECT id, concat(name, '!') AS name FROM lake.db.t WHERE id > 1";
+    let w = World::new(&[("t", QUERY), ("u", second)]);
+    w.run("u");
+    w.check("u", second);
+    for change in [
+        "INSERT INTO lake.db.src VALUES (4, 'd')",
+        "UPDATE lake.db.src SET name = 'x' WHERE id = 3",
+    ] {
+        w.sql(change);
+        assert_eq!(w.run("u"), incremental(), "{change}");
+        w.check("t", QUERY);
+        w.check("u", second);
+    }
+    let held = rows(&w.session, "SELECT id, name FROM lake.db.u");
+    assert_eq!(held, pairs(&[(3, "X!"), (4, "D!")]));
+}
+
+/// The table has the commit, the refresher does not know: as after a crash between the two.
+#[test]
+fn a_commit_the_refresher_never_learned_of_is_not_made_twice() {
+    for first in [true, false] {
+        let w = World::new(&[("t", QUERY)]);
+        if !first {
+            w.run("t");
+            w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+        }
+        w.t.lock().unwrap().then(&[Fault::UnknownAfterApply]);
+        w.try_run("t", false).unwrap_err();
+        w.t.lock().unwrap().unreadable = false;
+        w.check("t", QUERY);
+
+        // The commit is found; only what came after it is read.
+        w.sql("INSERT INTO lake.db.src VALUES (5, 'e')");
+        let (kind, reasons) = w.run("t");
+        w.check("t", QUERY);
+        if !first {
+            assert_eq!((kind, reasons), incremental());
+        }
+        w.sql("DELETE FROM lake.db.src WHERE id = 5");
+        assert_eq!(w.run("t"), incremental());
+        w.check("t", QUERY);
+    }
+}
+
+#[test]
+fn a_full_refresh_between_two_runs_leaves_state_the_next_goes_on_from() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+    assert_eq!(
+        w.try_run("t", true).unwrap(),
+        full("full_refresh_requested")
+    );
+    w.check("t", QUERY);
+    w.sql("UPDATE lake.db.src SET name = 'x' WHERE id = 4");
+    assert_eq!(w.run("t"), incremental());
+    w.check("t", QUERY);
+}
+
+/// Somebody else wrote into the view's table: its rows are no longer those of the saved state.
+#[test]
+fn a_view_whose_table_was_changed_is_computed_again() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    w.sql("DELETE FROM lake.db.t WHERE id = 1");
+    w.sql("INSERT INTO lake.db.src VALUES (4, 'd')");
+    let (kind, reasons) = w.run("t");
+    assert_eq!(kind, RefreshKind::Full, "{reasons:?}");
+    assert!(!reasons.is_empty());
+    w.check("t", QUERY);
+}
+
+/// A pipeline's view is refreshed by its pipeline only, under its run lock.
+#[test]
+fn the_statement_for_a_view_of_the_session_does_not_know_a_pipelines_view() {
+    let w = World::new(&[("t", QUERY)]);
+    w.run("t");
+    let commits = || {
+        let seen = w.server.seen();
+        seen.iter().filter(|r| r.method == "POST").count()
+    };
+    let before = (head(&w.t), commits());
+    let asked = "REFRESH MATERIALIZED VIEW lake.db.t";
+    block_on(async { w.session.sql(asked).await?.collect().await }).unwrap_err();
+    assert_eq!((head(&w.t), commits()), before);
+}

@@ -39,6 +39,9 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Applied; the connection closes, and from then on the table cannot be loaded ([`Lake::unreadable`]), so the
+    /// writer never learns what became of its commit.
+    UnknownAfterApply,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
 }
@@ -56,6 +59,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// Every load is answered with a 500.
+    pub(super) unreadable: bool,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -82,6 +87,19 @@ impl Lake {
     pub(super) fn race_from(&mut self, before: Version) {
         self.rival = Some(self.version());
         (self.metadata, self.location) = before;
+    }
+
+    /// What the catalog does with the next commits.
+    pub(super) fn then(&mut self, faults: &[Fault]) {
+        self.script.extend(faults);
+    }
+
+    fn load(&self) -> Reply {
+        if self.unreadable {
+            let error = r#"{"error": {"message": "down", "type": "ServerError", "code": 500}}"#;
+            return Reply::Json(500, error.to_owned());
+        }
+        Reply::Json(200, self.load_body())
     }
 
     fn load_body(&self) -> String {
@@ -124,6 +142,10 @@ impl Lake {
                     Fault::Answer => Reply::Json(200, self.load_body()),
                     // `RefusedWithClass` returned above.
                     Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
+                    Fault::UnknownAfterApply => {
+                        self.unreadable = true;
+                        Reply::Raw(Vec::new())
+                    }
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),
@@ -133,7 +155,11 @@ impl Lake {
 
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
-    serve_lake(Lake {
+    serve_lake(lake_of(table, script))
+}
+
+fn lake_of(table: &WrittenTable, script: &[Fault]) -> Lake {
+    Lake {
         metadata: table.metadata.clone(),
         location: table.metadata_location.clone(),
         root: table.location.clone(),
@@ -141,7 +167,17 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
-    })
+        unreadable: false,
+    }
+}
+
+/// A REST catalog with each of `tables` as `db.<name>`, and the state of each, in their order.
+pub(super) fn catalog_of(tables: &[(&str, &WrittenTable)]) -> (Server, Vec<Arc<Mutex<Lake>>>) {
+    let lakes = tables.iter().map(|(name, table)| {
+        let path = format!("/v1/namespaces/db/tables/{name}");
+        (path, lake_of(table, &[]))
+    });
+    serve_lakes(lakes.collect())
 }
 
 /// A second catalog that starts from the state of `lake` and commits on its own, over the same
@@ -156,22 +192,38 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        unreadable: false,
     })
 }
 
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
-    let lake = Arc::new(Mutex::new(lake));
-    let state = Arc::clone(&lake);
-    let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
-        (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
-        ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
-        ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
-        _ => Reply::Json(
-            404,
-            r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
-        ),
+    let (server, mut lakes) = serve_lakes(vec![(TABLE.to_owned(), lake)]);
+    (server, lakes.remove(0))
+}
+
+/// A server with each lake at its path.
+fn serve_lakes(lakes: Vec<(String, Lake)>) -> (Server, Vec<Arc<Mutex<Lake>>>) {
+    let lakes: Vec<_> = lakes
+        .into_iter()
+        .map(|(at, lake)| (at, Arc::new(Mutex::new(lake))))
+        .collect();
+    let states = lakes.iter().map(|(_, lake)| Arc::clone(lake)).collect();
+    let server = serve(move |r: &Seen| {
+        if path(r) == "/v1/config" {
+            return Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into());
+        }
+        let lake = lakes.iter().find(|(at, _)| at == path(r));
+        match (r.method.as_str(), lake) {
+            ("GET", Some((_, lake))) => lake.lock().unwrap().load(),
+            ("POST", Some((_, lake))) => lake.lock().unwrap().commit(r.body.as_bytes()),
+            _ => Reply::Json(
+                404,
+                r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
+                    .into(),
+            ),
+        }
     });
-    (server, lake)
+    (server, states)
 }
 
 /// The declared catalog `lake` on `server` (`option.write` when given), its loads never cached.

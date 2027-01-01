@@ -78,6 +78,18 @@ A run's record says what each dataset's refresh was, in `refresh_kind` (`initial
 `refresh_reasons`. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
 `full_recompute_only`.
 
+A run refreshes a materialized view from what changed in its sources since the last run, when its query allows it, and
+computes it again otherwise. [Incremental views](incremental-views.md) lists the queries and the reasons. The sources may
+be Iceberg or Delta tables. Some cases to know:
+
+- The saved state lives in the folder `_krishiv_state` under the pipeline's `storage`. A pipeline without a storage
+  folder computes its views again in every run.
+- A source that was rolled back or made again, or whose last read snapshot expired, is read in full once, with the
+  reason `expired_source_snapshot`. Keep the snapshots of a source at least as long as the time between two runs.
+- A view that reads another view of the same pipeline reads what this run wrote. A view of another pipeline is read
+  at its newest version.
+- A change of an Iceberg source's columns alone makes no snapshot, so the next run that finds changed rows sees it.
+
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces
 its rows**. A view, or a table of another pipeline, is refused with `KRISHIV_PIPELINE_TARGET_EXISTS` or
