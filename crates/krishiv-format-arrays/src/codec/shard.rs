@@ -190,6 +190,17 @@ impl Sharding {
         })
     }
 
+    /// The fill value that an array of this shard needs when `missing` of its
+    /// chunks are not stored. A value of any length is left out when no element
+    /// takes it: a copy for each of many small shards is more than they decode
+    /// to, and no limit counts it.
+    fn fill(&self, missing: usize) -> &[u8] {
+        if missing == 0 && self.inner.element().size().is_none() {
+            return &[];
+        }
+        self.inner.fill()
+    }
+
     /// The elements of the whole shard `bytes` of `shape`.
     pub(super) fn decode(
         &self,
@@ -218,7 +229,9 @@ impl Sharding {
             .map(|n| usize::try_from(*n).ok())
             .collect::<Option<_>>()
             .ok_or_else(bad)?;
-        let (element, fill) = (self.inner.element(), self.inner.fill());
+        let element = self.inner.element();
+        let missing = index.chunks.iter().filter(|c| c.is_none()).count();
+        let fill = self.fill(missing);
         let array = || ArrayBuilder::new(shape.to_vec(), element.size(), fill.to_vec());
         if index.chunks.is_empty() {
             return array()?.finish();
@@ -228,7 +241,6 @@ impl Sharding {
         // up to, with the fill values of the missing chunks first.
         let mut left = payload;
         if element.size().is_none() {
-            let missing = index.chunks.iter().filter(|c| c.is_none()).count();
             left = element_count(&part_shape)
                 .and_then(|n| n.checked_mul(missing)?.checked_mul(fill.len()))
                 .and_then(|filled| left.checked_sub(filled))
@@ -521,6 +533,47 @@ mod tests {
         };
         assert_eq!(c.decode(&shard, &[8], limit).unwrap(), want);
         assert_eq!(c.missing(&[8], limit).unwrap(), want);
+    }
+
+    /// Only an array with a missing chunk takes a copy of the fill value, whose
+    /// bytes then count toward the limit.
+    #[test]
+    fn whole_shards_do_not_copy_the_fill_value() {
+        let index = json!([{"name": "bytes", "configuration": {"endian": "little"}}]);
+        let codecs = json!([{"name": "sharding_indexed", "configuration": {
+            "chunk_shape": [2],
+            "codecs": [{"name": "sharding_indexed", "configuration": {
+                "chunk_shape": [1],
+                "codecs": ["vlen-utf8"],
+                "index_codecs": index,
+            }}],
+            "index_codecs": index,
+        }}]);
+        let fill = vec![b'z'; 1 << 20];
+        let c = CodecChain::from_v3(&codecs, &ElementType::String, &fill, &[6]).unwrap();
+        let outer = c.sharding().unwrap();
+        for sharding in [outer, outer.codecs().sharding().unwrap()] {
+            assert!(sharding.fill(0).is_empty());
+            assert_eq!(sharding.fill(1), fill);
+        }
+        // An element of a fixed size always has its fill value.
+        assert_eq!(chain("end").sharding().unwrap().fill(0), [9]);
+
+        // Three shards, each twice the same chunk of one empty string.
+        let mut shard = [1_u32.to_le_bytes(), [0; 4]].concat();
+        for n in [0_u64, 8, 0, 8] {
+            shard.extend(n.to_le_bytes());
+        }
+        let len = shard.len() as u64;
+        for n in [0, len, 0, len, 0, len] {
+            shard.extend(n.to_le_bytes());
+        }
+        let want = Elements::Variable {
+            offsets: vec![0; 7],
+            bytes: Vec::new(),
+        };
+        let limit = size_of::<[usize; 6]>();
+        assert_eq!(c.decode(&shard, &[6], limit).unwrap(), want);
     }
 
     #[test]

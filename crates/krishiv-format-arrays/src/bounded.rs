@@ -76,7 +76,12 @@ pub(crate) fn snappy_len(mut src: &[u8], most: usize) -> Option<usize> {
             Some(n | byte(src)?.checked_shl(8 * u32::try_from(i).ok()?)?)
         })
     };
-    let total = varint(&mut src).filter(|n| *n <= most)?;
+    // The decoder takes a 32-bit length in at most five bytes, no other.
+    let stored = src.len();
+    let total = varint(&mut src).filter(|n| *n <= most && u32::try_from(*n).is_ok())?;
+    if stored - src.len() > 5 {
+        return None;
+    }
     let mut at = 0_usize;
     while !src.is_empty() {
         let tag = byte(&mut src)?;
@@ -242,6 +247,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A length with more bytes than it needs is measured only when the
+    /// decoder takes it too.
+    #[test]
+    fn snappy_lengths_are_those_the_decoder_takes() {
+        let body = [2 << 2, b'a', b'b', b'c'];
+        for padding in 0..8 {
+            let mut block = vec![0x83];
+            block.extend(vec![0x80; padding]);
+            block.push(0);
+            block.extend(body);
+            let mut out = [0; 3];
+            let decoded = snap::raw::Decoder::new().decompress(&block, &mut out).ok();
+            assert_eq!(snappy_len(&block, 3), decoded, "{padding}");
+            assert_eq!(decoded.is_some(), padding <= 3, "{padding}");
+        }
+        // 2^32, in five bytes.
+        let long = [0x80, 0x80, 0x80, 0x80, 0x10];
+        assert_eq!(snappy_len(&long, usize::MAX), None);
     }
 
     #[test]
