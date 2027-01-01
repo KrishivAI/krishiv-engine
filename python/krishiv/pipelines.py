@@ -34,7 +34,7 @@ import threading
 import traceback
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -665,14 +665,14 @@ class MemberRun:
     member: str
     status: str
     refresh_id: str | None
-    #: What the refresh was: ``initial``, ``incremental`` or ``full``; ``None`` when the run's record does not say.
-    refresh_kind: str | None
-    #: Why, when it was not a first or an ordinary refresh, for example ``full_refresh_requested``.
-    refresh_reasons: list[str]
     error_class: str | None
     #: Not one of the datasets asked for: the run updated it because it reads one of them, or because an
     #: earlier run left it behind.
     downstream: bool
+    #: What the refresh was: ``initial``, ``incremental`` or ``full``; ``None`` when the run's record does not say.
+    refresh_kind: str | None = None
+    #: Why, when it was not a first or an ordinary refresh, for example ``full_refresh_requested``.
+    refresh_reasons: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

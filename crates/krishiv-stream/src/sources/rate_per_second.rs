@@ -27,8 +27,10 @@ use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 const FORMAT: &str = "rate";
 const SPLIT: &str = "0";
-/// Not `rate-micro-batch`'s 1: the two offsets have the same size, so only this tells them apart.
+/// Not `rate-micro-batch`'s 3: the two offsets have the same size, so only this tells them apart.
 const OFFSET_VERSION: u16 = 2;
+/// The version both rate sources wrote first. Still read, so their checkpoints resume.
+const FIRST_OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// The most `numPartitions` accepted, as `rate-micro-batch`.
 const MAX_PARTITIONS: u32 = 10_000;
@@ -404,14 +406,14 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
-        if offset.version == 1 {
+        if offset.version == 3 {
             return Err(KrishivUnsupportedFeature {
                 feature: "a restart from a checkpoint of another source type (`rate-micro-batch`)"
                     .into(),
             }
             .into());
         }
-        if offset.version != OFFSET_VERSION {
+        if ![FIRST_OFFSET_VERSION, OFFSET_VERSION].contains(&offset.version) {
             return Err(internal("a rate offset of an unknown version"));
         }
         let bytes: &[u8] = &offset.bytes;
@@ -502,4 +504,18 @@ fn internal(message: &str) -> KrishivError {
         message: message.to_owned(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_offset_of_the_first_version_resumes_and_the_other_source_is_refused() {
+        let at = |version| Position::decode(&SourceOffset::new(version, &[0; 16]));
+        assert!(at(FIRST_OFFSET_VERSION).is_ok());
+        assert!(at(2).is_ok());
+        let refused = at(3).map(|_| ()).unwrap_err().to_string();
+        assert!(refused.contains("another source type"), "{refused}");
+    }
 }
