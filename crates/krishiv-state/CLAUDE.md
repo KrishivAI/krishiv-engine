@@ -155,6 +155,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`
   (one epoch over its budget, merges of many runs, failed spills; `KRISHIV_WIDE_KEY_MB=2048` for the full size).
+- `tests/read_order.rs`: a `multi_get` finds every row in any order of its keys, over every backend.
 - `tests/slots.rs`: equal keys in two slots stay apart in reads, scans and range deletes, over both backends.
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
   narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
@@ -163,8 +164,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
 - `benches/state_soak.rs` (P4-E05-01 step B; support in `benches/support/`, tested by `tests/soak_support.rs`):
   hours-long open-loop q5/q8 soak of a backend, run by hand (`-- --out DIR`; no `--out` prints the flags). The clock
   starts when every instance is open; `epochs.csv` has the phase times of each epoch's slowest instance.
-- `benches/state_recovery.rs`: kills and reopens the SlateDB backend at a large state (`-- --out DIR --gb GB`), times
-  process start to the first commit and compares every row. Backend only, so a lower bound of a query's recovery.
+- `benches/state_recovery.rs`: kills and reopens a backend at a large state (`-- --out DIR --gb GB --backend slatedb|native`),
+  times process start to the first commit and compares every row; `--read-secs` also times `multi_get` at a fixed rate. Backend only, so a lower bound of a query's recovery.
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0019, 0015, 0026

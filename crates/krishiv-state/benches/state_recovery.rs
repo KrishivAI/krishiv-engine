@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Recovery time of the SlateDB state backend at a large state, over `StateHandle` only: no source, sink, checkpoint
-//! manifest or stream runtime is in it, so its times are a lower bound of a query's recovery.
+//! Recovery time of a state backend at a large state, and its slowest reads, over `StateHandle` only: no source, sink,
+//! checkpoint manifest or stream runtime is in it, so its times are a lower bound of a query's recovery.
 //!
 //! `cargo bench -p krishiv-state --bench state_recovery -- --out DIR [--gb GB] [--instances N] [--runs R]
-//! [--epochs E] [--rate UPDATES] [--value-bytes B] [--model SCALE] [--seed N]`. Without `--out` it prints this and stops.
+//! [--epochs E] [--rate UPDATES] [--value-bytes B] [--model SCALE] [--seed N] [--backend slatedb|native] [--cache-mb MB]
+//! [--read-secs S] [--read-rate CALLS_PER_S] [--first N]`. Without `--out` it prints this and stops. `native` needs that feature.
 //!
 //! A child process loads the state (no latency model), commits `E` epochs of `UPDATES` updates, one a second, and aborts
-//! inside the next epoch. Then `R` times: a new child opens every instance from its last snapshot, commits one epoch,
+//! inside the next epoch. Then `R` times: a new child verifies every snapshot as a start of a query does, opens every
+//! instance from it, commits one epoch,
 //! compares every row with what the committed epochs wrote, commits `E` more epochs and aborts again. Odd aborts happen
 //! after the open epoch's flush, even ones when half of the instances have also committed it.
+//!
+//! With `--read-secs`, each of these children then sends `multi_get`s of 64 random rows, `--read-rate` a second for that
+//! long, and as long before it without counting. A call's time starts when it is due, so waiting counts. Rate 0 keeps
+//! 32 calls under way instead, which shows how many a second the store can do.
+//! `--first N` goes on in the `DIR` of an older run with child `N`, up to `R`, so that two stores can take turns:
+//! `--runs 0` only loads, then `--first 1 --runs 1`, and so on. The sizes and the seed have to be the same.
 //! `DIR` gets `data/` (the object store), `snapshots`, `runs.csv` and `summary.md`.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
@@ -35,13 +43,13 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use krishiv_state::key::{encode_window_key, slot_end, slot_start};
 use krishiv_state::{
     KeyGroup, KeyRef, Restore, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore, VerifyDepth,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
-use support::mix;
 use support::store::{Latency, SoakStore};
+use support::{Hist, mix};
 
 const GROUPS: u32 = 4_096;
 const SLOT: StateSlot = StateSlot(0);
@@ -55,6 +63,9 @@ const KEY_BYTES: u64 = 20;
 const LOST: u64 = 1_000_000;
 /// The 0.4 line for 10 GB, in seconds.
 const LINE: f64 = 30.0;
+/// Rows of one timed `multi_get`, and the calls under way when no rate is given.
+const READ_BATCH: usize = 64;
+const READERS: usize = 32;
 /// The file in which a child says, right before it aborts, that it did all it had to.
 const ABORTS: &str = "aborts";
 
@@ -83,8 +94,23 @@ struct Args {
     value_bytes: usize,
     model: f64,
     seed: u64,
+    native: bool,
+    /// The block cache's size; the backend's default when absent.
+    cache_mb: Option<u64>,
+    read_secs: u64,
+    read_rate: u64,
+    /// The first child to run; 0, the load, needs an empty directory.
+    first: u32,
     /// A child's part: 0 loads, `n` is the `n`th recovery. The parent has none.
     child: Option<u32>,
+}
+
+fn backend_is_native(name: &str) -> Option<bool> {
+    match name {
+        "slatedb" => Some(false),
+        "native" => cfg!(feature = "native").then_some(true),
+        _ => None,
+    }
 }
 
 fn args() -> Option<Args> {
@@ -98,6 +124,11 @@ fn args() -> Option<Args> {
         value_bytes: 8,
         model: 1.0,
         seed: 1,
+        native: false,
+        cache_mb: None,
+        read_secs: 0,
+        read_rate: 0,
+        first: 0,
         child: None,
     };
     let mut it = std::env::args().skip(1);
@@ -117,6 +148,11 @@ fn args() -> Option<Args> {
             "--value-bytes" => a.value_bytes = value.parse().ok()?,
             "--model" => a.model = value.parse().ok()?,
             "--seed" => a.seed = value.parse().ok()?,
+            "--backend" => a.native = backend_is_native(&value)?,
+            "--cache-mb" => a.cache_mb = Some(value.parse().ok()?),
+            "--read-secs" => a.read_secs = value.parse().ok()?,
+            "--read-rate" => a.read_rate = value.parse().ok()?,
+            "--first" => a.first = value.parse().ok()?,
             "--child" => a.child = Some(value.parse().ok()?),
             _ => return None,
         }
@@ -126,6 +162,7 @@ fn args() -> Option<Args> {
         && a.epochs >= 1
         && a.gb > 0.0
         && a.value_bytes >= 8
+        && a.first <= a.runs
         && !a.out.as_os_str().is_empty();
     ok.then_some(a)
 }
@@ -191,16 +228,21 @@ impl Args {
         }
     }
 
-    fn backend(&self, model: f64) -> Res<SlateDbBackend> {
+    fn backend(&self, model: f64) -> Res<Arc<dyn StateBackend>> {
         let local = LocalFileSystem::new_with_prefix(self.out.join("data"))
             .map_err(text)?
             .with_fsync(true);
         let store = SoakStore::new(Arc::new(local), Latency::new(model));
-        Ok(SlateDbBackend::new(
-            StateStore::for_tests(Arc::new(store)),
-            Path::from("recovery"),
-            &SlateDbOptions::default(),
-        ))
+        let store = StateStore::for_tests(Arc::new(store));
+        let root = Path::from("recovery");
+        if self.native {
+            return native(store, root, self.cache_mb);
+        }
+        let mut options = SlateDbOptions::default();
+        if let Some(mb) = self.cache_mb {
+            options.block_cache_bytes = mb << 20;
+        }
+        Ok(Arc::new(SlateDbBackend::new(store, root, &options)))
     }
 
     /// Writes the snapshots of `epoch`, one line an instance, in place of the older ones.
@@ -259,12 +301,33 @@ impl Args {
     }
 }
 
+#[cfg(feature = "native")]
+fn native(store: StateStore, root: Path, cache_mb: Option<u64>) -> Res<Arc<dyn StateBackend>> {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_state::native::plain::PlainFiles;
+    use krishiv_state::native::{NativeBackend, NativeOptions};
+    let mut options = NativeOptions::default();
+    if let Some(mb) = cache_mb {
+        options.cache_bytes = usize::try_from(mb << 20).map_err(text)?;
+    }
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let files = Arc::new(PlainFiles::new(store, root));
+    Ok(Arc::new(
+        NativeBackend::new(files, pool, options).map_err(text)?,
+    ))
+}
+
+#[cfg(not(feature = "native"))]
+fn native(_: StateStore, _: Path, _: Option<u64>) -> Res<Arc<dyn StateBackend>> {
+    Err("built without the feature `native`".to_owned())
+}
+
 type Handles = Vec<Box<dyn StateHandle>>;
 /// Ids and the values read for them.
 type Read = Vec<(u64, Bytes)>;
 
 /// Opens an instance, empty or from its snapshot, and loads it when it is empty.
-async fn load(args: Args, backend: SlateDbBackend, i: u32) -> Res<Box<dyn StateHandle>> {
+async fn load(args: Args, backend: Arc<dyn StateBackend>, i: u32) -> Res<Box<dyn StateHandle>> {
     let mut handle = backend
         .open(&Args::namespace(), 1, args.groups(i), &slots(), None)
         .await
@@ -316,7 +379,8 @@ async fn epoch(
         let args = args.clone();
         let mut ids = ids[i].clone();
         Box::pin(async move {
-            ids.sort_unstable();
+            // `multi_get` takes its keys sorted.
+            ids.sort_by_cached_key(|id| args.key(*id));
             ids.dedup();
             let keys: Vec<Bytes> = ids.iter().map(|id| args.key(*id)).collect();
             let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
@@ -345,6 +409,16 @@ async fn epoch(
         })
     })
     .await
+}
+
+/// Seals `epoch` with the snapshots of all instances, and returns those a checkpoint would name.
+async fn seal(
+    backend: &dyn StateBackend,
+    epoch: u64,
+    snapshots: impl IntoIterator<Item = Option<StateSnapshot>>,
+) -> Res<Vec<StateSnapshot>> {
+    let snapshots = snapshots.into_iter().flatten().collect();
+    backend.seal(EpochId(epoch), snapshots).await.map_err(text)
 }
 
 /// Compares what an epoch read before it wrote with what the epochs up to `epoch` wrote.
@@ -400,24 +474,115 @@ async fn check(args: &Args, handles: &Handles, epoch: u64) -> Res<()> {
     }
 }
 
+/// One timed `multi_get`: the rows of one instance that are next after a random one, each compared.
+async fn read_one(args: &Args, handles: &Handles, versions: &[u32], n: u64, at: u64) -> Res<()> {
+    let first = mix(mix(args.seed ^ 0x5EAD) ^ n) % args.rows();
+    let of = args.instance(first);
+    let instances = u64::from(args.instances);
+    let of_instance = (args.rows() - of as u64).div_ceil(instances);
+    let mut rows: Vec<(Bytes, u64)> = (0..READ_BATCH as u64)
+        .map(|j| {
+            let id = of as u64 + mix(mix(first) ^ j) % of_instance * instances;
+            (args.key(id), id)
+        })
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let keys: Vec<KeyRef<'_>> = rows.iter().map(|(k, _)| KeyRef(k)).collect();
+    let found = (handles[of].multi_get(&keys, EpochId(at)).await).map_err(text)?;
+    for ((_, id), value) in rows.iter().zip(found) {
+        let version = usize::try_from(*id).ok().and_then(|id| versions.get(id));
+        if version.is_none_or(|v| Some(args.value(*id, *v)) != value) {
+            return Err(format!("a read gave a wrong row for id {id} at epoch {at}"));
+        }
+    }
+    Ok(())
+}
+
+/// Times reads of the committed rows, and adds a line to `reads.csv`. The first half of the time is not counted.
+async fn reads(args: &Args, handles: Handles, at: u64) -> Res<Handles> {
+    let shared = Arc::new((args.clone(), handles, args.versions(at)?));
+    let next = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let start = tokio::time::Instant::now();
+    let counted = start + Duration::from_secs(args.read_secs);
+    let end = counted + Duration::from_secs(args.read_secs);
+    let times = Arc::new(std::sync::Mutex::new((Hist::default(), 0_u64)));
+    let owned = (Arc::clone(&shared), Arc::clone(&times));
+    let one = move |n: u64, due: tokio::time::Instant| {
+        let (shared, times) = owned.clone();
+        async move {
+            let (args, handles, versions) = &*shared;
+            read_one(args, handles, versions, n, at).await?;
+            if due >= counted {
+                let us = u64::try_from(due.elapsed().as_micros()).unwrap_or(u64::MAX);
+                let mut times = times.lock().map_err(text)?;
+                times.0.record(us, 1);
+                times.1 += 1;
+            }
+            Res::Ok(())
+        }
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    if args.read_rate == 0 {
+        for _ in 0..READERS {
+            let (one, next) = (one.clone(), Arc::clone(&next));
+            tasks.spawn(async move {
+                while tokio::time::Instant::now() < end {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    one(n, tokio::time::Instant::now()).await?;
+                }
+                Res::Ok(())
+            });
+        }
+    } else {
+        for n in 0..args.read_rate * args.read_secs * 2 {
+            let due = start + Duration::from_micros(n * 1_000_000 / args.read_rate);
+            tokio::time::sleep_until(due).await;
+            tasks.spawn(one(n, due));
+        }
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.map_err(text)??;
+    }
+    let (times, calls) = std::mem::take(&mut *times.lock().map_err(text)?);
+    let line = format!(
+        "{},{},{},{:.3},{:.3},{:.3}\n",
+        args.read_rate,
+        calls,
+        calls / args.read_secs,
+        times.quantile_ms(0.5),
+        times.quantile_ms(0.99),
+        times.max_ms()
+    );
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(args.out.join("reads.csv"))
+        .map_err(text)?;
+    file.write_all(line.as_bytes()).map_err(text)?;
+    drop(one);
+    Arc::try_unwrap(shared)
+        .map(|(_, handles, _)| handles)
+        .map_err(|_| "a read still holds the handles".to_owned())
+}
+
 /// One child: loads or recovers, goes on for some epochs and aborts inside the one after.
 async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
+    let backend = args.backend(if part == 0 { 0.0 } else { args.model })?;
     let (mut handles, mut done) = if part == 0 {
-        let backend = args.backend(0.0)?;
         let loads = (0..args.instances).map(|i| {
-            let one = load(args.clone(), backend.clone(), i);
+            let one = load(args.clone(), Arc::clone(&backend), i);
             async move { tokio::spawn(one).await.map_err(text)? }
         });
         let mut handles: Handles = stream::iter(loads).buffered(AT_ONCE).try_collect().await?;
         let mut snapshots = Vec::new();
         for handle in &mut handles {
-            snapshots.push(handle.commit_epoch(EpochId(1)).await.map_err(text)?);
+            snapshots.push(Some(handle.commit_epoch(EpochId(1)).await.map_err(text)?));
         }
+        let snapshots = seal(backend.as_ref(), 1, snapshots).await?;
         args.save(1, &snapshots)?;
         println!("loaded {} rows in {:?}", args.rows(), began.elapsed());
         (handles, 1)
     } else {
-        let backend = args.backend(args.model)?;
         let (at, snapshots) = args.saved()?;
         let ns = Args::namespace();
         let slots = slots();
@@ -425,12 +590,18 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
             let from = Restore::for_tests(std::slice::from_ref(snap));
             backend.open(&ns, part + 1, snap.groups.clone(), &slots, from)
         });
+        // One after the other, as `krishiv_stream`'s start checks them.
+        for snapshot in &snapshots {
+            (backend.verify(snapshot, VerifyDepth::Structure).await)
+                .map_err(|e| format!("verify: {e:?}"))?;
+        }
         let handles = try_join_all(opens).await.map_err(text)?;
         let restore = began.elapsed();
         let (handles, done) = epoch(args, handles, at + 1, at + 1, usize::MAX).await?;
+        let (snapshots, read): (Vec<_>, Vec<_>) = done.into_iter().unzip();
+        let snapshots = seal(backend.as_ref(), at + 1, snapshots).await?;
         let recover = began.elapsed();
         let checking = Instant::now();
-        let (snapshots, read): (Vec<_>, Vec<_>) = done.into_iter().unzip();
         // The recovered rows this epoch replaced: `check` no longer sees them.
         check_read(args, read.into_iter().flatten(), at)?;
         check(args, &handles, at + 1).await?;
@@ -451,7 +622,12 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
             checking.elapsed().as_secs_f64()
         )
         .map_err(text)?;
-        args.save(at + 1, &snapshots.into_iter().flatten().collect::<Vec<_>>())?;
+        args.save(at + 1, &snapshots)?;
+        let handles = if args.read_secs > 0 {
+            reads(args, handles, at + 1).await?
+        } else {
+            handles
+        };
         (handles, at + 1)
     };
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -460,10 +636,8 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
         let (back, one) = epoch(args, handles, done + 1, done + 1, usize::MAX).await?;
         handles = back;
         done += 1;
-        args.save(
-            done,
-            &one.into_iter().filter_map(|o| o.0).collect::<Vec<_>>(),
-        )?;
+        let snapshots = one.into_iter().map(|o| o.0);
+        args.save(done, &seal(backend.as_ref(), done, snapshots).await?)?;
     }
     // The next child is `part + 1`: its row of `runs.csv` names this abort.
     let half = if part.is_multiple_of(2) {
@@ -478,13 +652,23 @@ async fn child(args: &Args, part: u32, began: Instant) -> Res<()> {
 
 fn parent(args: &Args) -> Res<()> {
     fs::create_dir_all(args.out.join("data")).map_err(text)?;
-    if args.out.join("snapshots").exists() {
-        return Err(format!("{} holds an older run", args.out.display()));
-    }
     let runs = args.out.join("runs.csv");
-    fs::write(&runs, "run,kill,epoch,restore_s,recover_s,check_s\n").map_err(text)?;
+    let reads = args.out.join("reads.csv");
+    if args.first == 0 {
+        if args.out.join("snapshots").exists() {
+            return Err(format!("{} holds an older run", args.out.display()));
+        }
+        fs::write(&runs, "run,kill,epoch,restore_s,recover_s,check_s\n").map_err(text)?;
+        let head = "rate,calls,calls_per_s,p50_ms,p99_ms,max_ms\n";
+        fs::write(&reads, head).map_err(text)?;
+    } else {
+        let last = fs::read_to_string(args.out.join(ABORTS)).map_err(text)?;
+        if last != (args.first - 1).to_string() {
+            return Err(format!("the last child was {last}, not {}", args.first - 1));
+        }
+    }
     let exe = std::env::current_exe().map_err(text)?;
-    for part in 0..=args.runs {
+    for part in args.first..=args.runs {
         let status = std::process::Command::new(&exe)
             .args(std::env::args().skip(1))
             .args(["--child", &part.to_string()])
@@ -503,8 +687,11 @@ fn parent(args: &Args) -> Res<()> {
         .filter_map(|l| l.split(',').nth(4)?.parse().ok())
         .fold(0.0_f64, f64::max);
     let mut s = format!(
-        "# State recovery (backend only)\n\n{} GB of keys and values, {} rows, {} instances, latency model x{}, \
+        "# State recovery (backend only)\n\nBackend {}, block cache {} MB. {} GB of keys and values, {} rows, {} instances, latency model x{}, \
          {} updates an epoch, {} epochs between restarts.\n\n{}\n",
+        if args.native { "native" } else { "slatedb" },
+        args.cache_mb
+            .map_or("default".to_owned(), |mb| mb.to_string()),
         args.gb,
         args.rows(),
         args.instances,
@@ -526,6 +713,14 @@ fn parent(args: &Args) -> Res<()> {
             "under"
         }
     );
+    if args.read_secs > 0 {
+        let rows = fs::read_to_string(&reads).map_err(text)?;
+        let _ = write!(
+            s,
+            "\nReads: one `multi_get` of {READ_BATCH} random rows a call, each row compared; times from when a call was \
+             due (rate 0: {READERS} under way at all times).\n\n{rows}"
+        );
+    }
     fs::write(args.out.join("summary.md"), &s).map_err(text)?;
     println!("{s}");
     Ok(())
@@ -536,7 +731,8 @@ fn main() {
     let Some(args) = args() else {
         println!(
             "state_recovery --out DIR [--gb GB] [--instances N] [--runs R] [--epochs E] [--rate UPDATES] \
-             [--value-bytes B] [--model SCALE] [--seed N]"
+             [--value-bytes B] [--model SCALE] [--seed N] [--backend slatedb|native] [--cache-mb MB] [--read-secs S] \
+             [--read-rate CALLS_PER_S] [--first N]"
         );
         return;
     };

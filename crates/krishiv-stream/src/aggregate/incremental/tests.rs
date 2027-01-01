@@ -793,3 +793,40 @@ proptest! {
         });
     }
 }
+
+/// Names are read in their own order, but a state key begins with its key group: a new group behind the stored ones may
+/// not hide those that are asked for after it.
+#[cfg(all(feature = "native", feature = "test-store"))]
+#[tokio::test]
+async fn new_groups_do_not_hide_stored_ones_in_our_own_store() {
+    use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
+    use krishiv_state::StateStore;
+    use krishiv_state::native::plain::PlainFiles;
+    use krishiv_state::native::{NativeBackend, NativeOptions};
+    /// Few stored names and many new ones, so that some new key lies behind every stored one.
+    const NAMES: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let store = StateStore::for_tests(Arc::new(object_store::memory::InMemory::new()));
+    let pool: Arc<dyn MemoryPool> = TreePool::new(&MemoryConfig::default());
+    let files = Arc::new(PlainFiles::new(store, object_store::path::Path::from("q")));
+    let native = NativeBackend::new(files, pool, NativeOptions::default()).expect("a backend");
+    let native: Arc<dyn StateBackend> = Arc::new(native);
+    let memory = Arc::new(MemoryBackend::default());
+
+    let all: Vec<Change> = (0..NAMES.len())
+        .map(|i| (NAMES.get(i..=i), Some(1), 1))
+        .collect();
+    let old: Vec<Change> = all.iter().copied().step_by(6).collect();
+    let mut sinks = Vec::new();
+    for backend in [Arc::clone(&memory) as Arc<dyn StateBackend>, native] {
+        let mut run = Run::new(StreamIncAggregateSpec {
+            backend: Arc::clone(&backend),
+            ..spec(&memory, true, vec![sum(), count()])
+        })
+        .await;
+        let snapshots = run.checkpoint(&[&old]).await;
+        backend.seal(EpochId(1), snapshots).await.expect("a seal");
+        run.checkpoint(&[&all]).await;
+        sinks.push(run.sink);
+    }
+    assert_eq!(sinks[1], sinks[0], "our own store against memory");
+}
