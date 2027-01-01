@@ -413,15 +413,15 @@ impl Session {
             // Opened and looked up at the version the catalog has now: Iceberg's REST and SQL
             // catalogs give a table's snapshot as its version.
             let loaded = self.load_declared_target(&declared.parts, &env).await?;
-            let (name, version) = (loaded.meta.ident.parts(), loaded.meta.version);
-            env.catalog.open_write_target(&name, version).await?;
+            let key = crate::catalog_registry::DeclaredKey::of(&loaded.meta);
+            env.catalog.open_write_target(&key).await?;
             let provider = env
                 .catalog
-                .declared_provider(&name, version)
+                .declared_provider(&key)
                 .filter(|p| p.capabilities().ingest_marks)
                 .ok_or_else(|| unsupported(quoted))?;
             return Ok(Found {
-                name,
+                name: loaded.meta.ident.parts(),
                 mark: provider.ingest_mark(stream).await?,
                 columns: loaded.meta.columns.clone(),
             });
