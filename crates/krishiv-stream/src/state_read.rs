@@ -80,12 +80,17 @@ enum Found {
 }
 
 /// Reads the state files of the checkpoint at `root` in `store`, for [`StateRead::open`]. It never writes to the store.
+/// The blocks it caches count in `pool`.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` in a build without the `slatedb` feature, which cannot read durable state.
 #[cfg(feature = "slatedb")]
-pub fn durable_source(store: Arc<dyn ObjectStore>, root: Path) -> Result<Arc<dyn SnapshotSource>> {
-    Ok(krishiv_state::snapshot_source(store, root))
+pub fn durable_source(
+    store: Arc<dyn ObjectStore>,
+    root: Path,
+    pool: Arc<dyn MemoryPool>,
+) -> Result<Arc<dyn SnapshotSource>> {
+    Ok(krishiv_state::snapshot_source(store, root, pool))
 }
 
 /// As with the `slatedb` feature, which this build lacks.
@@ -93,7 +98,11 @@ pub fn durable_source(store: Arc<dyn ObjectStore>, root: Path) -> Result<Arc<dyn
 /// # Errors
 /// Always `KRISHIV_UNSUPPORTED_FEATURE`.
 #[cfg(not(feature = "slatedb"))]
-pub fn durable_source(_: Arc<dyn ObjectStore>, _: Path) -> Result<Arc<dyn SnapshotSource>> {
+pub fn durable_source(
+    _: Arc<dyn ObjectStore>,
+    _: Path,
+    _: Arc<dyn MemoryPool>,
+) -> Result<Arc<dyn SnapshotSource>> {
     Err(unsupported(
         "reading the state of a streaming query in a build without the `slatedb` feature, which keeps state durable"
             .to_owned(),

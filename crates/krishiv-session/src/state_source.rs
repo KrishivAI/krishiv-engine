@@ -99,7 +99,11 @@ impl StateReads {
         )?;
         let at = self.paths.locate_with_options(path, options)?;
         let store = self.stores.object_store(&at.store)?;
-        let source = durable_source(Arc::clone(&store), at.path.clone())?;
+        let source = durable_source(
+            Arc::clone(&store),
+            at.path.clone(),
+            Arc::clone(&self.memory),
+        )?;
         // Dropping this future stops the task.
         let mut task = AbortOnDrop(self.runtime.spawn(async move {
             StateRead::plan(CheckpointRoot::new(store, at.path), &at.display, given).await

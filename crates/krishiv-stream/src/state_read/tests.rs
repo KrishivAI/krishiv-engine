@@ -742,7 +742,7 @@ async fn the_options_are_checked_against_the_operator() {
 }
 
 /// The durable backend, over the store that holds the log too.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_read_of_a_durable_checkpoint_changes_no_file() {
     use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};

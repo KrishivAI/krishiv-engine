@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reading a snapshot without opening it ([`SnapshotSource`]), over both backends, and what it leaves alone in a store.
 
-#![cfg(feature = "test-store")]
+#![cfg(all(feature = "slatedb", feature = "test-store"))]
 #![expect(
     clippy::panic,
     reason = "integration-test helpers are outside #[test] fns"
