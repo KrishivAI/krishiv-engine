@@ -14,7 +14,7 @@ use arrow_array::{Array, RecordBatch};
 use arrow_schema::{DataType, TimeUnit};
 use krishiv_common::error::KrishivError;
 use krishiv_common::principal::{Principal, PrincipalKind};
-use krishiv_session::{CancelReason, EngineRuntime, QueryId, Session};
+use krishiv_session::{CancelReason, EngineRuntime, QueryId, QueryOptions, Session};
 use serde_json::{Number, Value};
 
 use krishiv_session::auth::{Authenticated, Role};
@@ -435,7 +435,7 @@ async fn execute(
     let df = editor
         .sql_with_boxed(
             &sql,
-            krishiv_session::QueryOptions::new()
+            QueryOptions::new()
                 .tags([tag.as_str()])
                 .inbound_trace(trace.traceparent.as_deref(), trace.baggage.as_deref()),
         )
@@ -711,22 +711,14 @@ const QUERIES_WITH_CLIENT: &str = "SELECT q.*, s.client_type FROM system.queries
 
 /// The statement that reads `table` in the caller's session, for a table whose rows are their owners'.
 ///
-/// A page repeats it every few seconds and it is recorded under the caller, so its comment marks it as the
-/// console's own: the query lists leave it out ([`is_caller_read`]).
+/// A page repeats it every few seconds, so it runs unlisted: recorded, it would push the caller's own
+/// queries out of their history.
 fn caller_read(table: SystemTable) -> Option<&'static str> {
     match table {
-        SystemTable::MaterializedViews => Some(READ_VIEWS),
-        SystemTable::MvRefreshes => Some(READ_REFRESHES),
+        SystemTable::MaterializedViews => Some("SELECT * FROM system.materialized_views"),
+        SystemTable::MvRefreshes => Some("SELECT * FROM system.mv_refreshes"),
         _ => None,
     }
-}
-
-const READ_VIEWS: &str = "SELECT * FROM system.materialized_views /* console page */";
-const READ_REFRESHES: &str = "SELECT * FROM system.mv_refreshes /* console page */";
-
-/// Whether `sql` is, to the letter, a statement of [`caller_read`]. Whoever else writes it hides only that read.
-fn is_caller_read(sql: &str) -> bool {
-    [READ_VIEWS, READ_REFRESHES].contains(&sql)
 }
 
 impl UiSource for SessionSource {
@@ -751,11 +743,7 @@ impl UiSource for SessionSource {
                 // The runtime mints a session's id, so `system.sessions` holds one row per id and the join
                 // answers each query once. Two sessions may run a query under one operation id (the client
                 // chooses it, per session): both are listed.
-                rows.retain(|r| {
-                    let is = |column: &str| r.get(column).and_then(Value::as_str);
-                    is("principal") != Some(UI_PRINCIPAL)
-                        && !is("query_text").is_some_and(is_caller_read)
-                });
+                rows.retain(|r| r.get("principal").and_then(Value::as_str) != Some(UI_PRINCIPAL));
             }
             // The console's own session is not a client's, nor is one the server only builds sessions from. The
             // session the editor runs in is listed (what it runs shows on it) and marked: `close_session` refuses
@@ -822,7 +810,12 @@ impl UiSource for SessionSource {
                 }
                 None => self.session.clone(),
             };
-            let batches = collect(&session, sql).await.map_err(ui_error)?;
+            let options = QueryOptions::new().unlisted_system_read();
+            let df = session
+                .sql_with_boxed(sql, options)
+                .await
+                .map_err(ui_error)?;
+            let batches = df.collect_boxed().await.map_err(ui_error)?;
             Ok(batches_to_rows(&batches))
         })
     }
@@ -1261,7 +1254,7 @@ fn newest_per_query<'a>(
 
 /// Whether `profile` is of a query a console ran for a page, in its own session or the caller's.
 fn of_console(profile: &krishiv_session::StoredProfile) -> bool {
-    profile.principal == UI_PRINCIPAL || profile.sql.as_deref().is_some_and(is_caller_read)
+    profile.principal == UI_PRINCIPAL
 }
 
 impl UiSource for ProfilesSource {

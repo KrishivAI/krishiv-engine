@@ -300,7 +300,7 @@ async fn the_resource_groups_are_listed_with_their_limits_and_none_without_a_gro
 }
 
 /// The views are read in the caller's own session, so `system.materialized_views` decides by the caller's rights;
-/// the page's repeated read is not listed among the caller's queries.
+/// the page's repeated read is not recorded, so it takes none of the caller's history.
 #[tokio::test]
 async fn materialized_views_are_read_as_the_caller_and_the_read_is_not_listed() {
     let rt = EngineRuntime::builder().build().unwrap();
@@ -339,7 +339,10 @@ async fn materialized_views_are_read_as_the_caller_and_the_read_is_not_listed() 
                WHERE principal = 'ann' AND query_text LIKE 'SELECT * FROM system.m%'";
     let batches = reader.sql(sql).await.unwrap().collect().await.unwrap();
     let recorded = krishiv_server::session_source::batches_to_rows(&batches);
-    assert_eq!(recorded[0]["n"], 2, "both reads ran as ann: {recorded:?}");
+    assert_eq!(
+        recorded[0]["n"], 0,
+        "the page reads are not recorded: {recorded:?}"
+    );
     let listed = source.rows(SystemTable::Queries).await.unwrap();
     let of_ann: Vec<&Value> = listed
         .iter()

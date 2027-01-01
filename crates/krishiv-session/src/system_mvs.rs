@@ -269,10 +269,12 @@ mod data {
                     last_refresh_kind: last.map(|_| FULL.to_owned()),
                     last_refresh_reason: reason.cloned(),
                     last_refresh_reason_text: reason.map(|id| reason_text(id)),
+                    // An entry written before `source_tables` has the versions only.
                     sources: entry
                         .state
-                        .source_versions
+                        .source_tables
                         .iter()
+                        .chain(&entry.state.source_versions)
                         .map(|(source, at)| tables.name(source, at))
                         .collect::<BTreeSet<_>>()
                         .into_iter()

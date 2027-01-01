@@ -191,6 +191,16 @@ async fn a_source_that_is_a_view_the_caller_sees_has_that_views_name() {
     assert_eq!(sources_of(&admin, "top").await, base_name);
     assert_eq!(sources_of(&admin, "theirs").await, base_name);
 
+    // Versions that cannot say whether the view changed are not kept, its lineage is.
+    let mut clocked = over(&f.session, &of_base);
+    clocked.query = format!("SELECT a, current_timestamp() AS seen FROM {of_base}");
+    let at = f.dir.path().join("clocked");
+    f.session
+        .create_materialized_view(&["clocked".to_owned()], clocked, &at)
+        .await
+        .unwrap();
+    assert_eq!(sources_of(&f.session, "clocked").await, base_name);
+
     // A table that is no view keeps its store and root, and so does a view the caller does not see.
     let plain = sources_of(&f.session, "base").await;
     assert!(plain.trim_end_matches('/').ends_with("/source"), "{plain}");
