@@ -112,11 +112,9 @@ impl Session {
     #[cfg(feature = "streaming-state")]
     async fn derived_key(&self, entry: &MvEntry) -> Result<Option<Vec<usize>>, KrishivError> {
         let view = quoted(&entry.name);
-        let (_, analysis) = self
-            .view_query(&entry.definition.query, Some(&view))
-            .await?;
+        let (_, analysis) = self.mv_query(&entry.definition.query, Some(&view)).await?;
         let plan = self.plan_reasons(&analysis, &[])?;
-        Ok(plan.delta.and_then(|delta| delta.output_key()))
+        Ok(plan.delta.and_then(|delta| delta.written().output_key()))
     }
 
     /// The key is part of the plan of a refresh from changes, which this build has not.

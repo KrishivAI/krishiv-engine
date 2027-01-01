@@ -53,7 +53,6 @@ fn add_batch(rows: &mut Rows, batch: &Batch) {
         *rows.entry(key).or_default() += match batch.weights() {
             Weights::Column(w) => w.value(r),
             Weights::Const(w) => *w,
-            _ => 1,
         };
     }
     rows.retain(|_, w| *w != 0);
