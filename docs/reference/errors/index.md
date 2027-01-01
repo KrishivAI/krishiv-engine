@@ -1992,6 +1992,7 @@ Krishiv raises.
 | [`KRISHIV_PYTHON_UDF_RESULT_MISMATCH`](krishiv.md#krishiv_python_udf_result_mismatch) | `39000` |
 | [`KRISHIV_PYTHON_WORKER_EXITED`](krishiv.md#krishiv_python_worker_exited) | `38000` |
 | [`KRISHIV_PYTHON_WORKER_LIMIT`](krishiv.md#krishiv_python_worker_limit) | `54000` |
+| [`KRISHIV_PYTHON_WORKER_MEMORY`](krishiv.md#krishiv_python_worker_memory) | `53200` |
 | [`KRISHIV_PYTHON_WORKER_MODULE_MISSING`](krishiv.md#krishiv_python_worker_module_missing) | `0A000` |
 | [`KRISHIV_PYTHON_WORKER_UNAVAILABLE`](krishiv.md#krishiv_python_worker_unavailable) | `0A000` |
 | [`KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`](krishiv.md#krishiv_query_aborted_out_of_memory) | `53200` |
@@ -2026,6 +2027,8 @@ Krishiv raises.
 | [`KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_sqlserver_cdc_schema_changed) | `55000` |
 | [`KRISHIV_SQLSERVER_CDC_TABLE_STOPPED`](krishiv.md#krishiv_sqlserver_cdc_table_stopped) | `55000` |
 | [`KRISHIV_STATEMENT_ACCESS_DENIED`](krishiv.md#krishiv_statement_access_denied) | `42501` |
+| [`KRISHIV_STATEMENT_CHECK_LIMIT`](krishiv.md#krishiv_statement_check_limit) | `53400` |
+| [`KRISHIV_STATEMENT_CHECK_TIMEOUT`](krishiv.md#krishiv_statement_check_timeout) | `HY008` |
 | [`KRISHIV_STATEMENT_EXPIRED`](krishiv.md#krishiv_statement_expired) | `24000` |
 | [`KRISHIV_STATEMENT_INVALID_REQUEST`](krishiv.md#krishiv_statement_invalid_request) | `22023` |
 | [`KRISHIV_STATEMENT_KEY_ALREADY_RUN`](krishiv.md#krishiv_statement_key_already_run) | `24000` |

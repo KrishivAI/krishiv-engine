@@ -29,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod app;
 mod audit_records;
 mod guarded_write;
 mod intersection;
@@ -42,6 +43,7 @@ mod write_target;
 pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use app::{app_policy, refuse_app_in};
 use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
@@ -182,7 +184,7 @@ impl Session {
     /// (the name as written), and `Manage` on the cluster for `ADMIN` ([`required_targets`]). With
     /// `skip_unplaced`, a target that cannot be placed (an `IDENTIFIER(:marker)` name of text not yet
     /// bound) is left out instead of failing.
-    fn add_targets(
+    pub(crate) fn add_targets(
         &self,
         securables: &mut Vec<SecurableUse>,
         statement: &Statement,
@@ -358,6 +360,7 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.app_statement(statement, class)?;
         match self.state.mode {
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
@@ -372,7 +375,7 @@ impl Session {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
-            SessionMode::Full => {}
+            SessionMode::Full | SessionMode::Check => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -1875,7 +1878,7 @@ pub(crate) fn refuse_secret_options<'a>(
 /// parser's own tokens, so string literals are skipped and comments between the name and `(` are trivia, as in the
 /// parser; anything else that looks like a call counts (the check fails closed: a double-quoted `"secret"` counts
 /// whether or not `spark.sql.ansi.doubleQuotedIdentifiers` makes it a name).
-fn calls_secret(t: &str) -> bool {
+pub(crate) fn calls_secret(t: &str) -> bool {
     use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
     let tokens: Vec<_> = tokenize(t)
         .into_iter()
