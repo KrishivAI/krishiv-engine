@@ -9,7 +9,7 @@
   },
   "methods": {
    "pyspark": 287,
-   "python": 280,
+   "python": 281,
    "rust": 222,
    "js": 139
   }
