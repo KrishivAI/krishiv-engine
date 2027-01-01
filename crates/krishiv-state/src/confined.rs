@@ -207,13 +207,6 @@ impl Confined {
 
     /// Length and checksum of the manifest at `path`: as this process wrote it, or else as it is read now. From
     /// then on it has to stay like that.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the snapshot handle takes it with its next format change"
-        )
-    )]
     pub(crate) async fn manifest(&self, path: &Path) -> Result<Note> {
         if let Some(note) = self.manifests.get(path) {
             return Ok(note);

@@ -28,7 +28,7 @@ mod tests;
 /// One instance that a clone was made from.
 pub(super) struct Source<'a> {
     /// Its full path, as the clone's builder was given it.
-    pub(super) path: &'a Path,
+    pub(super) path: Path,
     /// The keys that the clone takes from it; `None` if it was not cut.
     pub(super) part: Option<(Bound<Bytes>, Bound<Bytes>)>,
     /// The manifest that its checkpoint names.

@@ -1708,6 +1708,14 @@ SQLSTATE `54000`.
 A streaming state key of <keyBytes> bytes in <namespace> is longer than the limit of <maxBytes> bytes. The key holds the grouping, join or deduplication columns of a stateful operator: use shorter key values, or group by a hash of the long column.
 ~~~
 
+## KRISHIV_STATE_SLOTS_EXHAUSTED
+
+SQLSTATE `54000`.
+
+~~~text
+The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
+~~~
+
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
 
 SQLSTATE `0A000`.

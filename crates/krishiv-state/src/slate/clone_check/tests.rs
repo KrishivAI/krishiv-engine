@@ -13,15 +13,21 @@ use super::super::handle_bytes::SlateHandle;
 use super::super::tests::small_and_busy;
 use super::super::{SlateDbBackend, SlateDbOptions, StateStore, key_range};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::encode_key;
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot, overlap};
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{StateSlot, encode_key};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot, overlap};
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 fn ns() -> StateNamespace {
     StateNamespace {
         query: QueryId(1),
         operator: StateOperatorId(3),
-        name: Arc::from("agg"),
     }
 }
 
@@ -40,7 +46,7 @@ async fn commit(h: &mut dyn StateHandle, groups: Range<u32>, epoch: u64) -> Stat
     for g in groups {
         let group = KeyGroup::new(g).unwrap_or_else(|| unreachable!());
         for i in 0..32 {
-            let key = encode_key(group, format!("k{i:02}").as_bytes());
+            let key = encode_key(group, S, format!("k{i:02}").as_bytes());
             h.put(key, Bytes::from(vec![b'v'; 200]));
         }
     }
@@ -59,7 +65,13 @@ async fn written(
     epochs: Range<u64>,
 ) -> (Box<dyn StateHandle>, StateSnapshot) {
     let mut h = b
-        .open(&ns(), generation, groups.clone(), from)
+        .open(
+            &ns(),
+            generation,
+            groups.clone(),
+            &slots(),
+            Restore::for_tests(from),
+        )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let last = epochs.end - 1;
@@ -133,7 +145,7 @@ fn check(clone: &VersionedManifest, sources: &[Owned]) -> Result<(), String> {
     let sources: Vec<_> = sources
         .iter()
         .map(|s| Source {
-            path: &s.path,
+            path: s.path.clone(),
             part: s.part.clone(),
             kept: &s.kept,
         })

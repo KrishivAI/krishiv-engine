@@ -4,8 +4,9 @@
 //!
 //! - The snapshot's own form comes first. A good checksum with another backend or a newer format is a
 //!   [`VerifyError::Store`] (never fall back from it); any other failure is damage of the snapshot.
-//! - The instance's latest manifest names the snapshot's checkpoint, and the checkpoint its manifest version. That
-//!   version lists the files, those of the instances it was cloned from included.
+//! - The instance's latest manifest names the snapshot's checkpoint, and the checkpoint the manifest that it keeps:
+//!   the one the snapshot names. Its bytes have the length and checksum in the snapshot. It lists the files, those of
+//!   the instances it was cloned from included.
 //! - `Structure` checks that each file exists and that its footer and index pass their checksums and match the
 //!   manifest. `Full` reads each file once, whole, and checks every block against that copy.
 //!
@@ -15,6 +16,7 @@
 //!
 //! `SlateDB` refuses a file of a version it does not know as it refuses damage. So every file it refuses is copied and
 //! asked for its version ([`versions`]) before it is called damaged: a start never falls back from an unknown version.
+//! Only the kept manifest needs no such care: with another checksum than the snapshot's it is damaged, its version too.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,9 +31,9 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 
-use super::handle_bytes::{SLATEDB_FORMAT_VERSION, SlateHandle};
-use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err, versions};
-use crate::confined::{is_changed, is_outside};
+use super::handle_bytes::{SlateHandle, reads_format};
+use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err, manifest_file, versions};
+use crate::confined::{Note, is_changed, is_outside};
 use crate::snapshot::StateSnapshot;
 use crate::verify::{VerifyDepth, VerifyError};
 
@@ -148,18 +150,7 @@ impl SlateDbBackend {
     /// The files the snapshot's checkpoint pins, each once.
     async fn snapshot_files(&self, handle: &SlateHandle) -> Result<Vec<SnapshotFile>, VerifyError> {
         let root = self.full(&Path::from(handle.path.as_str()));
-        let latest = self.read_manifest(&root, None).await?;
-        let Some(id) = latest
-            .checkpoints()
-            .iter()
-            .find(|c| c.id == handle.checkpoint)
-            .map(|c| c.manifest_id)
-        else {
-            return Err(VerifyError::Missing {
-                file: format!("checkpoint {} of {root}", handle.checkpoint),
-            });
-        };
-        let manifest = self.read_manifest(&root, Some(id)).await?;
+        let manifest = self.kept_manifest(&root, handle).await?;
         let paths = PathResolver::new(root, &manifest);
         let mut seen: HashSet<SsTableId> = HashSet::new();
         Ok(manifest
@@ -170,6 +161,52 @@ impl SlateDbBackend {
                 sst: view.sst.clone(),
             })
             .collect())
+    }
+
+    /// The manifest that the checkpoint of `handle` keeps, from the instance at `root`: the one that was committed,
+    /// byte for byte, and still pinned by the checkpoint.
+    pub(super) async fn kept_manifest(
+        &self,
+        root: &Path,
+        handle: &SlateHandle,
+    ) -> Result<VersionedManifest, VerifyError> {
+        let latest = self.read_manifest(root, None).await?;
+        let checkpoint = || format!("checkpoint {} of {root}", handle.checkpoint);
+        let Some(pinned) = latest
+            .checkpoints()
+            .iter()
+            .find(|c| c.id == handle.checkpoint)
+        else {
+            return Err(VerifyError::Missing { file: checkpoint() });
+        };
+        if pinned.manifest_id != handle.manifest {
+            return Err(VerifyError::Damaged {
+                file: checkpoint(),
+                cause: format!(
+                    "it keeps manifest {}, but the snapshot names {}",
+                    pinned.manifest_id, handle.manifest
+                ),
+            });
+        }
+        let path = manifest_file(root, handle.manifest);
+        let (copy, bytes) = self.copy_of(&path).await?;
+        let found = Note::of(&bytes);
+        if found != handle.note {
+            return Err(damaged(
+                &path,
+                format!(
+                    "it has {} bytes and checksum {:08x}, but the snapshot names {} and {:08x}",
+                    found.len, found.crc, handle.note.len, handle.note.crc
+                ),
+            ));
+        }
+        versions::check_manifest(&bytes).map_err(|e| unknown(&path, e))?;
+        let admin = Admin::builder(root.clone(), copy).build();
+        match admin.read_manifest(Some(handle.manifest)).await {
+            Ok(Some(manifest)) => Ok(manifest),
+            Ok(None) => Err(damaged(&path, "it is not found in its copy".to_owned())),
+            Err(e) => Err(damaged(&path, e.to_string())),
+        }
     }
 
     /// The version of `file` by its last two bytes; the outer error is of the read.
@@ -328,7 +365,7 @@ async fn check_sst(
 /// The handle of a snapshot this build can read.
 fn readable(s: &StateSnapshot) -> Result<SlateHandle, VerifyError> {
     check_snapshot(&s.namespace, s).map_err(|e| {
-        let foreign = &*s.backend != SLATEDB_BACKEND || s.format_version > SLATEDB_FORMAT_VERSION;
+        let foreign = &*s.backend != SLATEDB_BACKEND || !reads_format(s.format_version);
         if s.checksum_ok() && foreign {
             VerifyError::Store(e)
         } else {

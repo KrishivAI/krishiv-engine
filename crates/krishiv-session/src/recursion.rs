@@ -239,8 +239,5 @@ pub(crate) fn push_limits(analyzed: &AnalyzedPlan) -> Result<AnalyzedPlan, Krish
         ),
         _ => n,
     });
-    Ok(AnalyzedPlan {
-        plan: Plan::try_new(plan)?,
-        ..analyzed.clone()
-    })
+    Ok(analyzed.clone().with_plan(Plan::try_new(plan)?))
 }

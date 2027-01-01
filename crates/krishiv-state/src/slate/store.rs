@@ -112,7 +112,7 @@ impl StateStore {
     }
 
     /// The store, limited to what lies below `dir`.
-    pub(super) fn confined(self, dir: Path) -> Arc<dyn ObjectStore> {
+    pub(super) fn confined(self, dir: Path) -> Arc<Confined> {
         let confined = Confined::new(self.store, self.prefix, dir);
         Arc::new(match self.sync {
             Some(sync) => confined.with_synced_reads(sync),

@@ -31,7 +31,7 @@ pub(crate) struct Note {
 }
 
 impl Note {
-    pub(super) fn of(bytes: &[u8]) -> Self {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         Self {
             len: bytes.len() as u64,
             crc: crc32c(bytes),

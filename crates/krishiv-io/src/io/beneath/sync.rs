@@ -148,7 +148,7 @@ impl Syncs {
     fn sync_once(&self, file: &File) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let inode = file.metadata()?.ino();
-        let mut probe = self.probe.lock().unwrap();
+        let mut probe = self.probe.lock().unwrap_or_else(PoisonError::into_inner);
         if probe.fail == Some(inode) {
             probe.fail = None;
             return Err(std::io::Error::other("injected"));
