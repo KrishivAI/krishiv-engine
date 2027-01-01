@@ -662,15 +662,15 @@ async fn a_start_sent_again_after_its_request_is_forgotten_is_refused() {
 
     let class = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED";
     refused(&f, first(), class).await;
-    let last_run = |runs: Vec<PipelineRun>| runs[0].run_id.clone();
     let key = PipelineKey::Storage(f.storage("a"));
-    let before = last_run(f.session.pipelines().runs(&key, 10).await.unwrap());
+    let runs = f.session.pipelines().runs(&key, 10).await.unwrap();
+    assert_eq!(runs.len(), 1);
 
     // A start first sent now is no repeat, whatever was forgotten before.
     let new = FirstSent::default();
     let start = || by_writer_of(&f, "a", GRAPH_1, (1, CHOSEN, "q3")).sent_again(&new);
     let (_, run) = started(&f, start()).await;
-    assert_ne!(run.run_id, before);
+    assert_ne!(run.run_id, runs[0].run_id);
     assert_eq!(started(&f, start()).await.1.run_id, run.run_id);
 }
 

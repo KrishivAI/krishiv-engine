@@ -1337,7 +1337,7 @@ The run was not started, because of the writer it names: it is named only in par
 SQLSTATE `42501`.
 
 ~~~text
-The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline, which the run history no longer has. Use a new request id for a new start.
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start.
 ~~~
 
 ## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE
@@ -1345,7 +1345,7 @@ The run was not started, because of the writer it names: the request id <request
 SQLSTATE `42501`.
 
 ~~~text
-The run was not started, because of the writer it names: the request id <requestId> already started a run of this pipeline with another writer token. Use a new request id for a new start.
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start.
 ~~~
 
 ## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH
