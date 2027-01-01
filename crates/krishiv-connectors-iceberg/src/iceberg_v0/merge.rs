@@ -66,7 +66,7 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 
 use super::filter::widen_partition;
 use super::manifest_avro;
-use super::scan::read_capped;
+use super::manifest_read::read_manifest;
 use super::storage::from_iceberg;
 
 /// Java's `TableProperties.MANIFEST_TARGET_SIZE_BYTES`.
@@ -442,18 +442,10 @@ pub(crate) async fn read_copies(
     version: FormatVersion,
     max_metadata_bytes: u64,
 ) -> Result<Vec<CopiedEntry>, KrishivError> {
-    if m.key_metadata.is_some() {
-        return Err(KrishivUnsupportedFeature {
-            feature: "merging encrypted Iceberg manifests".to_owned(),
-        }
-        .into());
-    }
-    let declared = u64::try_from(m.manifest_length).ok().filter(|n| *n > 0);
-    let bytes = read_capped(
+    let bytes = read_manifest(
         io,
-        "manifest",
-        &m.manifest_path,
-        declared,
+        m,
+        "merging encrypted Iceberg manifests",
         max_metadata_bytes,
     )
     .await?;

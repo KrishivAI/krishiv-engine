@@ -3,6 +3,9 @@
 //! never a new expectation.
 
 use super::*;
+use crate::state_layout::StatePlace;
+
+const SLOT: StateSlot = StateSlot(772);
 
 fn group(g: u32) -> KeyGroup {
     KeyGroup::new(g).expect("a key group")
@@ -11,6 +14,7 @@ fn group(g: u32) -> KeyGroup {
 fn row(event_us: i64, epoch: u64, counter: u32) -> RowKey<'static> {
     RowKey {
         group: group(258),
+        slot: SLOT,
         bucket_end_us: 1_000,
         join_key: b"k",
         event_us,
@@ -22,7 +26,7 @@ fn row(event_us: i64, epoch: u64, counter: u32) -> RowKey<'static> {
 #[test]
 fn row_key_bytes() {
     let key = row(-1, 3, 4).encode();
-    let mut want = vec![1, 2, 0x80, 0, 0, 0, 0, 0, 0x03, 0xe8, b'k'];
+    let mut want = vec![1, 2, 3, 4, 0x80, 0, 0, 0, 0, 0, 0x03, 0xe8, b'k'];
     want.extend([0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
     want.extend([0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4]);
     assert_eq!(key, want);
@@ -35,8 +39,14 @@ fn row_key_bytes() {
 
 #[test]
 fn meta_bytes() {
-    assert_eq!(JoinMeta::key(group(258), JoinSide::Left), vec![1, 2, 0]);
-    assert_eq!(JoinMeta::key(group(258), JoinSide::Right), vec![1, 2, 1]);
+    assert_eq!(
+        JoinMeta::key(group(258), SLOT, JoinSide::Left),
+        vec![1, 2, 3, 4, 0]
+    );
+    assert_eq!(
+        JoinMeta::key(group(258), SLOT, JoinSide::Right),
+        vec![1, 2, 3, 4, 1]
+    );
     let meta = JoinMeta {
         buckets: Buckets::Width(1_000),
         evicted_us: -2,
@@ -80,7 +90,7 @@ fn a_bucket_ends_at_or_after_its_times() {
 
 #[test]
 fn a_probe_scan_holds_the_rows_of_its_times_and_their_markers() {
-    let (from, to) = probe_scan(group(258), 1_000, b"k", 5, 9);
+    let (from, to) = probe_scan(group(258), SLOT, 1_000, b"k", 5, 9);
     let inside = |key: &Bytes| *key >= from && *key < to;
     for event in [5, 9] {
         let key = row(event, u64::MAX, u32::MAX).encode();
@@ -93,7 +103,11 @@ fn a_probe_scan_holds_the_rows_of_its_times_and_their_markers() {
 
 #[test]
 fn expired_buckets_stop_before_the_boundary_and_null_times() {
-    let (from, to) = expired_buckets(group(258), 1_000);
+    let place = StatePlace {
+        slot: SLOT,
+        value_schema: krishiv_state::ValueSchemaId::default(),
+    };
+    let (from, to) = place.expired(group(258), 1_000);
     let key = row(990, 1, 1);
     let inside = |key: RowKey<'_>| {
         let key = marker_key(&key.encode());
@@ -104,7 +118,7 @@ fn expired_buckets_stop_before_the_boundary_and_null_times() {
         bucket_end_us: 1_001,
         ..key
     }));
-    let (_, all) = expired_buckets(group(258), i64::MAX);
+    let (_, all) = place.expired(group(258), i64::MAX);
     let null = RowKey {
         bucket_end_us: NULL_TIME,
         event_us: NULL_TIME,

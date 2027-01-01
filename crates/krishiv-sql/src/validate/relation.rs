@@ -17,7 +17,8 @@ use crate::ast::{
     TableArgument, TableArgumentPartitioning, TableArgumentSource,
 };
 
-/// `NearestByJoin.MaxNumResults`.
+/// `NearestByJoin.MaxNumResults`. `krishiv_plan::NearestBy::parse` has the same check for the DataFrame API; it is
+/// repeated here because the parser also builds without `krishiv-plan` (`krishiv-sql-wasm`).
 const MAX_NUM_RESULTS: i64 = 100_000;
 
 impl Checker<'_> {

@@ -100,6 +100,20 @@ pub fn state_name(base: &str, collated: bool) -> String {
     }
 }
 
+/// The `base` of a [`state_name`], of any `KEY_FORMAT` and `COLLATION_DATA`; a name without them is its own base.
+/// Two names with one base are the same state under keys that cannot read each other.
+#[must_use]
+pub fn state_base(name: &str) -> &str {
+    let strip = |name: &'_ str, tag: char| -> Option<usize> {
+        let (base, version) = name.rsplit_once('.')?;
+        let digits = version.strip_prefix(tag)?;
+        let number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        number.then_some(base.len())
+    };
+    let keyed = strip(name, 'c').map_or(name, |end| &name[..end]);
+    strip(keyed, 'k').map_or(name, |end| &name[..end])
+}
+
 const NULL: u8 = 0x00;
 const VALID: u8 = 0x01;
 const ELEMENT: u8 = 0x01;

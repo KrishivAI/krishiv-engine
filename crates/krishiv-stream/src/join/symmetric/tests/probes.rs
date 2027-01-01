@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
-use krishiv_state::{SweepReport, VerifyDepth, VerifyError};
+use krishiv_state::StateSnapshot;
+use krishiv_state::{Restore, StateNamespace, StateSlots, SweepReport, VerifyDepth, VerifyError};
 
 use super::*;
 
@@ -34,10 +35,11 @@ impl StateBackend for Watched {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: &'a [StateSnapshot],
+        slots: &'a StateSlots,
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         Box::pin(async move {
-            let inner = self.inner.open(ns, generation, groups, from).await?;
+            let inner = self.inner.open(ns, generation, groups, slots, from).await?;
             let scans = Arc::clone(&self.scans);
             Ok(Box::new(WatchedHandle { inner, scans }) as Box<dyn StateHandle>)
         })
