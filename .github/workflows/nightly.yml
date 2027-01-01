@@ -624,6 +624,9 @@ jobs:
         env:
           ICEBERG_REST_IMAGE: apache/iceberg-rest-fixture@sha256:df2e9dd421928b7aab01557678ce8e2bb73064d0e253baebd72adad3439ffc2e # 1.10.0
         run: tests/scripts/iceberg_rest_fixture.sh
+      # Scans planned by the server: no release tag of the fixture has the endpoints yet, so the script pins a newer build.
+      - name: Iceberg scans planned by the REST fixture
+        run: tests/scripts/iceberg_rest_plan.sh
 
   # Unity Catalog client acceptance (UC-2) against a throw-away open-source UC server: the script names and removes
   # only its own container, and pins the image by digest.
