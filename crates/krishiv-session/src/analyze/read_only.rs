@@ -88,11 +88,12 @@ mod tests {
     #[test]
     fn a_write_that_calls_a_model_is_refused_by_its_class() {
         let s = crate::Session::new().unwrap();
-        let sql = "CREATE TABLE t AS SELECT ai_complete('hello', 'm') AS a";
+        futures::executor::block_on(s.sql("CREATE TABLE t (a STRING) USING parquet")).unwrap();
+        let sql = "INSERT INTO t SELECT ai_complete('hello', 'm')";
         let analysis = futures::executor::block_on(s.analyze(sql)).unwrap();
         assert!(analysis.calls_a_model);
         let e = analysis.check_read_only().unwrap_err().to_string();
-        assert!(!e.contains("calls a model"), "{e}");
+        assert!(e.contains("WRITE") && !e.contains("calls a model"), "{e}");
     }
 
     /// Refuses `Monitor` and `Usage` (others' `system.*` rows, sending code the server runs), and
