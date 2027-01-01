@@ -1,0 +1,25 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+TopN 100, [count(1)#67 ASC NULLS FIRST]
++- Project [count(1)#4611686018427387961 AS count(1)#67]
+   +- HashAggregate keys=[], functions=[count(1)]
+      +- Exchange SinglePartition
+         +- PartialHashAggregate keys=[], functions=[count(1)]
+            +- Project [hd_demo_sk#23]
+               +- HashJoin Inner, [hd_demo_sk#23] = [ss_hdemo_sk#5], RuntimeFilter #3: hd_demo_sk#23 -> spark_catalog.default.household_demographics.hd_demo_sk
+                  :- Project [hd_demo_sk#23]
+                  :  +- Scan spark_catalog.default.household_demographics [hd_demo_sk#23, hd_dep_count#26], PushedFilters: [((hd_dep_count#26 == 7) and isnotnull(hd_demo_sk#23))]
+                  +- BroadcastExchange
+                     +- Project [ss_hdemo_sk#5]
+                        +- HashJoin Inner, [t_time_sk#28] = [ss_sold_time_sk#1], RuntimeFilter #2: t_time_sk#28 -> spark_catalog.default.time_dim.t_time_sk
+                           :- Project [t_time_sk#28]
+                           :  +- Scan spark_catalog.default.time_dim [t_time_sk#28, t_hour#31, t_minute#32], PushedFilters: [(((t_hour#31 == 20) and (t_minute#32 >= 30)) and isnotnull(t_time_sk#28))]
+                           +- BroadcastExchange
+                              +- Project [ss_sold_time_sk#1, ss_hdemo_sk#5]
+                                 +- HashJoin Inner, [ss_store_sk#7] = [s_store_sk#38], RuntimeFilter #1: ss_store_sk#7 -> spark_catalog.default.store_sales.ss_store_sk (bloom)
+                                    :- Scan spark_catalog.default.store_sales [ss_sold_time_sk#1, ss_hdemo_sk#5, ss_store_sk#7], PushedFilters: [((isnotnull(ss_hdemo_sk#5) and isnotnull(ss_sold_time_sk#1)) and isnotnull(ss_store_sk#7))]
+                                    +- BroadcastExchange
+                                       +- Project [s_store_sk#38]
+                                          +- Scan spark_catalog.default.store [s_store_sk#38, s_store_name#43], PushedFilters: [((s_store_name#43 == 'ese') and isnotnull(s_store_sk#38))]

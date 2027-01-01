@@ -2,11 +2,11 @@
 //! State TTL (S14): the expiry stamp of a state value, the expiry index over it, the read filter
 //! and the sweep, over any [`StateHandle`].
 //!
-//! Keys of an operator that can have a TTL carry a tag after the key group, TTL on or off:
+//! Keys of a state that can have a TTL carry a tag after the key group and the slot, TTL on or off:
 //!
-//! - element: `(group, 0x00, user key)` -> header and payload;
-//! - expiry index: `(group, 0x01, index_at_us, user key)` -> empty;
-//! - group note: `(group, 0x02)` -> the swept bound, or the clock of a TTL that was turned off.
+//! - element: `(group, slot, 0x00, user key)` -> header, schema id and payload;
+//! - expiry index: `(group, slot, 0x01, index_at_us, user key)` -> empty;
+//! - group note: `(group, slot, 0x02)` -> the swept bound, or the clock of a TTL that was turned off.
 //!
 //! The value header is a flag byte: `0x00` (no stamp), `0x01` and the expiry, or `0x03`, the expiry
 //! and the index position when the two differ. Everything here is decided by the `now` the caller
@@ -22,11 +22,15 @@ use futures::stream::StreamExt as _;
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, InternalError, KrishivError, KrishivStateTtlClockChanged,
 };
-use krishiv_state::key::{encode_key, ordered_i64};
-use krishiv_state::{KeyGroup, KeyRef, StateHandle};
+use krishiv_state::key::{KEY_HEAD_BYTES, encode_key, ordered_i64};
+use krishiv_state::{
+    KeyGroup, KeyRef, SCHEMA_ID_BYTES, StateHandle, StateSlot, put_schema_id, take_schema_id,
+};
 use krishiv_types::stream::{EpochContext, EpochId};
 
 pub use check::TtlQuery;
+
+use crate::state_layout::StatePlace;
 
 const ELEMENT: u8 = 0;
 const INDEX: u8 = 1;
@@ -39,11 +43,11 @@ const STAMPED_MOVED: u8 = 3;
 const NOTE_SWEPT: u8 = 1;
 const NOTE_OFF: u8 = 2;
 
-/// Bytes of an index key before the user key: key group, tag, position.
-const INDEX_PREFIX: usize = 11;
+/// Bytes of an index key before the user key: key group, slot, tag, position.
+const INDEX_PREFIX: usize = KEY_HEAD_BYTES + 9;
 
-/// Bytes of an element key before the user key: key group, tag.
-const ELEMENT_PREFIX: usize = 3;
+/// Bytes of an element key before the user key: key group, slot, tag.
+const ELEMENT_PREFIX: usize = KEY_HEAD_BYTES + 1;
 
 /// No sweep has run (or none is known of) in a key group.
 const NEVER: i64 = i64::MIN;
@@ -137,11 +141,12 @@ pub struct StoredValue {
 }
 
 impl StoredValue {
-    /// Reads the bytes of an element entry.
+    /// Reads the bytes of an element entry of the state at `place`.
     ///
     /// # Errors
-    /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` when the header is not one this build writes.
-    pub fn decode(bytes: &Bytes) -> Result<Self, KrishivError> {
+    /// `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` when the header is not one this build writes, or the
+    /// schema id is not the state's.
+    pub fn decode(place: StatePlace, bytes: &Bytes) -> Result<Self, KrishivError> {
         let stamp = match bytes.first() {
             Some(&UNSTAMPED) => None,
             Some(&STAMPED) => {
@@ -162,9 +167,13 @@ impl StoredValue {
             Some(&STAMPED_MOVED) => 17,
             _ => 1,
         };
+        take_schema_id(
+            bytes.get(header..).unwrap_or_default(),
+            &[place.value_schema],
+        )?;
         Ok(Self {
             stamp,
-            payload: bytes.slice(header..),
+            payload: bytes.slice(header + SCHEMA_ID_BYTES..),
         })
     }
 }
@@ -181,6 +190,7 @@ impl StoredValue {
 /// still read as expired, but stay in the store until the next start.
 #[derive(Debug)]
 pub struct TtlState {
+    place: StatePlace,
     ttl: Option<StateTtl>,
     groups: Range<u32>,
     /// Per key group, the time through which its index is swept. The stored value may be older (an
@@ -192,7 +202,7 @@ pub struct TtlState {
 }
 
 impl TtlState {
-    /// The TTL state of an operator whose handle owns `groups`, with the TTL of this start and the
+    /// The TTL of the state at `place` in the operator's `handle`, which owns `groups`, with the TTL of this start and the
     /// one the checkpoint was written with (`previous`; `None` for a new query or no TTL). `at` is
     /// the last committed epoch.
     ///
@@ -205,6 +215,7 @@ impl TtlState {
     /// what the handle's reads return.
     pub async fn open(
         handle: &mut dyn StateHandle,
+        place: StatePlace,
         groups: Range<u32>,
         ttl: Option<StateTtl>,
         previous: Option<StateTtl>,
@@ -219,14 +230,19 @@ impl TtlState {
             }
             .into());
         }
+        let slot = place.slot;
         let mut state = Self {
+            place,
             ttl,
             swept: vec![NEVER; groups.len()],
             groups,
             reindexed_at: None,
         };
         let owned = state.key_groups()?;
-        let keys: Vec<Bytes> = owned.iter().map(|&g| encode_key(g, &[NOTE])).collect();
+        let keys: Vec<Bytes> = owned
+            .iter()
+            .map(|&g| encode_key(g, slot, &[NOTE]))
+            .collect();
         let refs: Vec<KeyRef<'_>> = keys.iter().map(|k| KeyRef(k)).collect();
         let notes = handle.multi_get(&refs, at).await?;
         for (i, (&group, note)) in owned.iter().zip(&notes).enumerate() {
@@ -235,16 +251,16 @@ impl TtlState {
                 Some([NOTE_SWEPT, bound @ ..]) => {
                     let bound = <[u8; 8]>::try_from(bound)
                         .map_err(|_| corrupt("a TTL note has a wrong length"))?;
-                    if let Some(slot) = state.swept.get_mut(i) {
-                        *slot = i64::from_be_bytes(bound);
+                    if let Some(swept) = state.swept.get_mut(i) {
+                        *swept = i64::from_be_bytes(bound);
                     }
                 }
                 Some(&[NOTE_OFF, tag]) => {
                     let clock = TtlClock::from_tag(tag)
                         .ok_or_else(|| corrupt("a TTL note names an unknown clock"))?;
                     if let Some(new) = ttl {
-                        reindex(handle, group, new.clock == clock, at).await?;
-                        handle.delete(encode_key(group, &[NOTE]));
+                        reindex(handle, place, group, new.clock == clock, at).await?;
+                        handle.delete(encode_key(group, slot, &[NOTE]));
                         state.reindexed_at = Some(at);
                     }
                 }
@@ -252,11 +268,11 @@ impl TtlState {
             }
             if let (None, Some(old)) = (ttl, previous) {
                 handle.delete_range(
-                    KeyRef(&encode_key(group, &[INDEX])),
-                    KeyRef(&encode_key(group, &[NOTE])),
+                    KeyRef(&encode_key(group, slot, &[INDEX])),
+                    KeyRef(&encode_key(group, slot, &[NOTE])),
                 );
                 handle.put(
-                    encode_key(group, &[NOTE]),
+                    encode_key(group, slot, &[NOTE]),
                     Bytes::copy_from_slice(&[NOTE_OFF, old.clock.tag()]),
                 );
             }
@@ -272,12 +288,8 @@ impl TtlState {
 
     /// The state key of `user` in `group`.
     #[must_use]
-    pub fn key(group: KeyGroup, user: &[u8]) -> Bytes {
-        let mut key = BytesMut::with_capacity(ELEMENT_PREFIX + user.len());
-        key.put_u16(group.get());
-        key.put_u8(ELEMENT);
-        key.put_slice(user);
-        key.freeze()
+    pub fn key(&self, group: KeyGroup, user: &[u8]) -> Bytes {
+        element_key(group, self.place.slot, user)
     }
 
     /// The payload of `stored`, unless it has expired at `now_us`.
@@ -311,9 +323,13 @@ impl TtlState {
         base_us: i64,
         now_us: i64,
     ) -> Result<bool, KrishivError> {
-        let slot = self.slot(group)?;
+        let index = self.group_index(group)?;
+        let slot = self.place.slot;
         let Some(ttl) = self.ttl else {
-            handle.put(Self::key(group, user), encode_value(None, payload));
+            handle.put(
+                self.key(group, user),
+                encode_value(self.place, None, payload),
+            );
             return Ok(true);
         };
         let mut expires_at_us = ttl.expires_at(base_us);
@@ -331,7 +347,7 @@ impl TtlState {
         }
         // The sweep never looks at or below its bound again, so an entry that expires there (its
         // clock stepped back) is indexed just above it.
-        let swept = self.swept.get(slot).copied().unwrap_or(NEVER);
+        let swept = self.swept.get(index).copied().unwrap_or(NEVER);
         let stamp = Stamp {
             expires_at_us,
             index_at_us: expires_at_us.max(swept.saturating_add(1)),
@@ -339,11 +355,17 @@ impl TtlState {
         let old_at = old.and_then(|o| o.stamp).map(|s| s.index_at_us);
         if old_at != Some(stamp.index_at_us) {
             if let Some(at) = old_at {
-                handle.delete(index_key(group, at, user));
+                handle.delete(index_key(group, slot, at, user));
             }
-            handle.put(index_key(group, stamp.index_at_us, user), Bytes::new());
+            handle.put(
+                index_key(group, slot, stamp.index_at_us, user),
+                Bytes::new(),
+            );
         }
-        handle.put(Self::key(group, user), encode_value(Some(stamp), payload));
+        handle.put(
+            self.key(group, user),
+            encode_value(self.place, Some(stamp), payload),
+        );
         Ok(true)
     }
 
@@ -355,11 +377,11 @@ impl TtlState {
         user: &[u8],
         old: Option<&StoredValue>,
     ) {
-        handle.delete(Self::key(group, user));
+        handle.delete(self.key(group, user));
         if self.ttl.is_some()
             && let Some(stamp) = old.and_then(|o| o.stamp)
         {
-            handle.delete(index_key(group, stamp.index_at_us, user));
+            handle.delete(index_key(group, self.place.slot, stamp.index_at_us, user));
         }
     }
 
@@ -380,6 +402,7 @@ impl TtlState {
         if self.ttl.is_none() || self.reindexed_at == Some(at) {
             return Ok(0);
         }
+        let slot = self.place.slot;
         let mut removed = 0;
         for (i, group) in self.key_groups()?.into_iter().enumerate() {
             let Some(swept) = self.swept.get_mut(i) else {
@@ -388,18 +411,18 @@ impl TtlState {
             if now_us <= *swept {
                 continue;
             }
-            let from = index_key(group, swept.saturating_add(1), &[]);
+            let from = index_key(group, slot, swept.saturating_add(1), &[]);
             let to = match now_us.checked_add(1) {
-                Some(end) => index_key(group, end, &[]),
-                None => encode_key(group, &[NOTE]),
+                Some(end) => index_key(group, slot, end, &[]),
+                None => encode_key(group, slot, &[NOTE]),
             };
-            let in_group = sweep_group(handle, group, from, &to, at).await?;
+            let in_group = sweep_group(handle, slot, group, from, &to, at).await?;
             *swept = now_us;
             if in_group > 0 {
                 let mut note = BytesMut::with_capacity(9);
                 note.put_u8(NOTE_SWEPT);
                 note.put_i64(now_us);
-                handle.put(encode_key(group, &[NOTE]), note.freeze());
+                handle.put(encode_key(group, slot, &[NOTE]), note.freeze());
                 removed += in_group;
             }
         }
@@ -413,7 +436,7 @@ impl TtlState {
             .collect()
     }
 
-    fn slot(&self, group: KeyGroup) -> Result<usize, KrishivError> {
+    fn group_index(&self, group: KeyGroup) -> Result<usize, KrishivError> {
         let g = u32::from(group.get());
         if self.groups.contains(&g) {
             Ok((g - self.groups.start) as usize)
@@ -429,6 +452,7 @@ impl TtlState {
 /// Deletes the entries of the index keys in `[from, to)` of `group`, and the index keys.
 async fn sweep_group(
     handle: &mut dyn StateHandle,
+    slot: StateSlot,
     group: KeyGroup,
     mut from: Bytes,
     to: &Bytes,
@@ -445,7 +469,7 @@ async fn sweep_group(
             let user = key
                 .get(INDEX_PREFIX..)
                 .ok_or_else(|| corrupt("a TTL index key is too short"))?;
-            handle.delete(TtlState::key(group, user));
+            handle.delete(element_key(group, slot, user));
             handle.delete(key);
             removed += 1;
         }
@@ -460,12 +484,14 @@ async fn sweep_group(
 /// the keys back (`keep`, same clock) or takes the stamps off (the other clock).
 async fn reindex(
     handle: &mut dyn StateHandle,
+    place: StatePlace,
     group: KeyGroup,
     keep: bool,
     at: EpochId,
 ) -> Result<(), KrishivError> {
-    let mut from = encode_key(group, &[ELEMENT]);
-    let to = encode_key(group, &[INDEX]);
+    let slot = place.slot;
+    let mut from = encode_key(group, slot, &[ELEMENT]);
+    let to = encode_key(group, slot, &[INDEX]);
     loop {
         let chunk = read_chunk(handle, &from, &to, at).await?;
         let full = chunk.len() == CHUNK;
@@ -473,15 +499,18 @@ async fn reindex(
             from = after(last);
         }
         for (key, value) in chunk {
-            let stored = StoredValue::decode(&value)?;
+            let stored = StoredValue::decode(place, &value)?;
             let Some(stamp) = stored.stamp else {
                 continue;
             };
             if keep {
                 let user = key.get(ELEMENT_PREFIX..).unwrap_or_default();
-                handle.put(index_key(group, stamp.index_at_us, user), Bytes::new());
+                handle.put(
+                    index_key(group, slot, stamp.index_at_us, user),
+                    Bytes::new(),
+                );
             } else {
-                handle.put(key, encode_value(None, &stored.payload));
+                handle.put(key, encode_value(place, None, &stored.payload));
             }
         }
         if !full {
@@ -515,17 +544,27 @@ fn after(key: &[u8]) -> Bytes {
     next.freeze()
 }
 
-fn index_key(group: KeyGroup, at_us: i64, user: &[u8]) -> Bytes {
+fn element_key(group: KeyGroup, slot: StateSlot, user: &[u8]) -> Bytes {
+    let mut key = BytesMut::with_capacity(ELEMENT_PREFIX + user.len());
+    key.put_u16(group.get());
+    key.put_u16(slot.0);
+    key.put_u8(ELEMENT);
+    key.put_slice(user);
+    key.freeze()
+}
+
+fn index_key(group: KeyGroup, slot: StateSlot, at_us: i64, user: &[u8]) -> Bytes {
     let mut key = BytesMut::with_capacity(INDEX_PREFIX + user.len());
     key.put_u16(group.get());
+    key.put_u16(slot.0);
     key.put_u8(INDEX);
     key.put_slice(&ordered_i64(at_us));
     key.put_slice(user);
     key.freeze()
 }
 
-fn encode_value(stamp: Option<Stamp>, payload: &[u8]) -> Bytes {
-    let mut value = BytesMut::with_capacity(17 + payload.len());
+fn encode_value(place: StatePlace, stamp: Option<Stamp>, payload: &[u8]) -> Bytes {
+    let mut value = BytesMut::with_capacity(17 + SCHEMA_ID_BYTES + payload.len());
     match stamp {
         None => value.put_u8(UNSTAMPED),
         Some(s) if s.expires_at_us == s.index_at_us => {
@@ -538,6 +577,7 @@ fn encode_value(stamp: Option<Stamp>, payload: &[u8]) -> Bytes {
             value.put_i64(s.index_at_us);
         }
     }
+    put_schema_id(place.value_schema, &mut value);
     value.put_slice(payload);
     value.freeze()
 }

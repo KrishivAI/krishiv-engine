@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64};
 
-use krishiv_common::config::{Config, ConfigValue, SESSION_MEMORY_LIMIT};
+use krishiv_common::config::{Config, ConfigValue, QUERY_MAX_SCAN_BYTES, SESSION_MEMORY_LIMIT};
 use krishiv_common::error::KrishivError;
 use krishiv_exec::planner::DefaultPlanner;
 use krishiv_memory::{MemoryPool, RelationStore};
@@ -138,6 +138,7 @@ impl Session {
             // Per session, as Spark's `spark.udf.register`: a new session does
             // not see another's Python UDFs.
             python_udfs: crate::python_udfs::PythonUdfLibrary::new(),
+            wasm_udfs: crate::wasm_udfs::WasmUdfLibrary::default(),
             python_runtime: None,
             sql_functions: SqlFunctions::default(),
             relations: RelationStore::new(),
@@ -207,14 +208,18 @@ impl Session {
         });
         let udfs = seed.udfs;
         let python_udfs = Arc::new(seed.python_udfs);
+        let wasm_udfs = Arc::new(seed.wasm_udfs);
         let base_functions = parts.functions;
         let functions = match base_functions.clone() {
             Some(f) => Arc::new(
                 SessionFunctions::with_registry(f, Arc::clone(&udfs))
-                    .with_python(Arc::clone(&python_udfs)),
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
             None => Arc::new(
-                SessionFunctions::new(Arc::clone(&udfs)).with_python(Arc::clone(&python_udfs)),
+                SessionFunctions::new(Arc::clone(&udfs))
+                    .with_python(Arc::clone(&python_udfs))
+                    .with_wasm(Arc::clone(&wasm_udfs)),
             ) as Arc<dyn FunctionRegistry>,
         };
         let session = Self::of_state(Arc::new(SessionState {
@@ -229,11 +234,13 @@ impl Session {
             mode: parts.mode,
             data_only: parts.data_only,
             managed: parts.managed,
+            hides_history: parts.hides_history,
             grants: parts.grants,
             functions,
             base_functions,
             udfs,
             python_udfs,
+            wasm_udfs,
             python_runtime: Mutex::new(seed.python_runtime),
             persisted_functions: Mutex::new(None),
             connectors: Arc::new(seed.connectors),
@@ -321,6 +328,7 @@ impl Session {
             mode: state.mode,
             data_only: state.data_only,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -359,6 +367,7 @@ impl Session {
             mode: self.read_only_mode(),
             data_only: state.data_only,
             managed: None,
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -437,7 +446,8 @@ impl Session {
     }
 
     /// Whether this session only reads (ON-E1): built by [`Self::new_read_only_session_as_with_profile`]
-    /// or [`Self::new_read_only_session_with_profile`], or derived from such a session by
+    /// or [`Self::new_read_only_session_with_profile`], copied by [`Self::clone_read_only`], or derived
+    /// from such a session by
     /// [`Self::clone_session`], [`Self::new_session`] or [`Self::new_session_as`] (each keeps it).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
@@ -473,6 +483,7 @@ impl Session {
             mode: self.no_paths_mode(),
             data_only: state.data_only,
             managed: Some(managed),
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -571,6 +582,7 @@ impl Session {
             mode: state.mode,
             data_only: true,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -655,6 +667,8 @@ impl Session {
             mode,
             data_only,
             managed,
+            // `policy` is the caller's own, not this session's.
+            hides_history: false,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -683,6 +697,8 @@ impl Session {
             // Every caller passes a policy over this session's, which holds the data-only wrapper.
             data_only: state.data_only,
             managed: state.managed.clone(),
+            // A restriction of this session stays: a deploy of a read-only copy reads no history.
+            hides_history: state.hides_history,
         };
         let config = runtime.current_config();
         let mut session = inherit_denials(self, Self::on_store(runtime, store, config, parts));
@@ -726,9 +742,94 @@ impl Session {
     /// # Errors
     /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
     pub fn clone_session(&self) -> Result<Self, KrishivError> {
+        self.copied(false)
+    }
+
+    /// A copy of this session that only reads (the data assistant's session): [`Self::clone_session`]
+    /// in the mode of [`Self::new_read_only_session_with_profile`]. It sees this session's temporary
+    /// tables and views, SQL functions, variables, settings and current namespace as they are now, for
+    /// the same principal under the same policy. It runs only statements that read, and `USE`. Nothing
+    /// it runs changes this session.
+    ///
+    /// No statement reads a path. That includes a copied view whose text names one; a view made by
+    /// `CREATE TEMPORARY VIEW .. USING .. OPTIONS (path ..)` reads the files it was registered with.
+    ///
+    /// `${name}` in a statement stays as written (`spark.sql.variable.substitute` is false in the copy
+    /// alone): whoever writes the statements could otherwise read this process's environment with
+    /// `${env:NAME}`. This is a setting of the copy, not of the read-only mode: a session made from the
+    /// copy with [`Self::new_session`] starts from the default settings and substitutes again.
+    ///
+    /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
+    /// Python runtime, so a query, or a copied view, that calls one fails. Code the embedder gave the
+    /// engine stays and runs in the copy: functions in the function registry, and temporary tables made
+    /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
+    /// session's [`Observation`](crate::Observation).
+    ///
+    /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
+    /// the statements this session ran. A caller that wants the copy's reader to have one passes that
+    /// text itself. This too is the copy's alone: a session made from the copy with a policy of its own
+    /// ([`Self::new_session_as`]) reads the history if that policy allows it.
+    /// `input_file_name()` over a registered view does give the full path of the file.
+    ///
+    /// Nor does the user token of the session's latest request ([`Self::set_inbound_credential`]): a
+    /// `delegated` catalog refuses the copy until its caller sets one, as for [`Self::clone_session`].
+    ///
+    /// The copy of a session that runs built-ins only also runs built-ins only.
+    ///
+    /// The caller must not run other statements on this session during the copy: like
+    /// [`Self::clone_session`] it is not atomic, and a statement that runs at the same time may be in
+    /// the copy only in part.
+    ///
+    /// ```
+    /// use futures::executor::block_on;
+    /// let s = krishiv_session::Session::new()?;
+    /// block_on(s.sql("CREATE TEMPORARY VIEW v AS SELECT 1 AS x"))?;
+    /// let c = s.clone_read_only()?;
+    /// block_on(block_on(c.sql("SELECT x FROM v"))?.collect())?;
+    /// assert!(block_on(c.sql("DROP VIEW v")).is_err());
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
+    pub fn clone_read_only(&self) -> Result<Self, KrishivError> {
+        self.copied(true)
+    }
+
+    /// Lowers this session's `krishiv.query.maxScanBytes` to `bytes`, and returns the limit that now
+    /// holds: the session's own where that is lower. It never raises a limit or removes one, so a
+    /// session that refuses to change settings, such as [`Self::clone_read_only`]'s, takes it too.
+    /// `0` counts as 1 byte: here it does not mean "no limit". Queries that already run keep theirs.
+    ///
+    /// ```
+    /// let s = krishiv_session::Session::new()?.clone_read_only()?;
+    /// assert_eq!(s.lower_scan_limit(2000)?, 2000);
+    /// assert_eq!(s.lower_scan_limit(3000)?, 2000);
+    /// # Ok::<(), krishiv_common::error::KrishivError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// `INVALID_HANDLE.SESSION_CLOSED` when this session is closed.
+    pub fn lower_scan_limit(&self, bytes: u64) -> Result<u64, KrishivError> {
+        self.check_open()?;
+        let mut limit = bytes.max(1);
+        self.state.conf.update(|c| {
+            if let Some(ConfigValue::Size(own)) = c.get(&QUERY_MAX_SCAN_BYTES)
+                && *own > 0
+            {
+                limit = limit.min(*own);
+            }
+            c.set(QUERY_MAX_SCAN_BYTES.key, &format!("{limit}b"))
+                .map(drop)
+        })?;
+        Ok(limit)
+    }
+
+    /// The copy of [`Self::clone_session`], or with `read_only` of [`Self::clone_read_only`].
+    fn copied(&self, read_only: bool) -> Result<Self, KrishivError> {
         self.check_open()?;
         let state = &self.state;
-        let parts = SessionParts {
+        let mut parts = SessionParts {
             profile: state.profile,
             principal: Arc::clone(&state.principal),
             policy: Arc::clone(&state.policy),
@@ -738,22 +839,53 @@ impl Session {
             mode: state.mode,
             data_only: state.data_only,
             managed: state.managed.clone(),
+            hides_history: state.hides_history,
         };
-        let python_runtime = state
-            .python_runtime
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        // A copy of such a copy keeps its policy: wrapping it again adds nothing. Another session that
+        // only reads (the MCP server's) shows its own history, so it is wrapped too.
+        if read_only && !(state.mode.reads_only() && state.hides_history) {
+            parts.policy = Arc::new(crate::ReadOnlyPolicy::for_copy(parts.policy));
+            parts.hides_history = true;
+            parts.mode = self.read_only_mode();
+            parts.managed = None;
+        }
+        let python_runtime = if read_only {
+            None
+        } else {
+            state
+                .python_runtime
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
         let sql_functions = state.sql_functions.copy();
         let catalog = state.catalog.copy();
+        let conf = state.conf.copy_onto(&state.runtime.current_config());
+        if read_only {
+            conf.update(|c| c.set("spark.sql.variable.substitute", "false").map(drop))?;
+        }
         let seed = Seed {
-            conf: state.conf.copy_onto(&state.runtime.current_config()),
+            conf,
             catalog,
             variables: state.variables.copy(),
             // Shared, not copied: the SDK's library has no copy (a public
             // surface), and Connect clients cannot register Rust UDFs.
-            udfs: Arc::clone(&state.udfs),
-            python_udfs: state.python_udfs.copy(),
+            udfs: if read_only {
+                Arc::new(UdfLibrary::new())
+            } else {
+                Arc::clone(&state.udfs)
+            },
+            python_udfs: if read_only {
+                crate::python_udfs::PythonUdfLibrary::new()
+            } else {
+                state.python_udfs.copy()
+            },
+            // WebAssembly and JavaScript functions are user code too.
+            wasm_udfs: if read_only {
+                crate::wasm_udfs::WasmUdfLibrary::default()
+            } else {
+                state.wasm_udfs.copy()
+            },
             python_runtime,
             sql_functions,
             // Shared: the copied memory tables hold their leases in this
@@ -1374,6 +1506,7 @@ struct Seed {
     variables: SessionVariables,
     udfs: Arc<UdfLibrary>,
     python_udfs: crate::python_udfs::PythonUdfLibrary,
+    wasm_udfs: crate::wasm_udfs::WasmUdfLibrary,
     python_runtime: Option<Arc<dyn krishiv_exec::python_eval::UdfRuntime>>,
     sql_functions: SqlFunctions,
     relations: Arc<RelationStore>,

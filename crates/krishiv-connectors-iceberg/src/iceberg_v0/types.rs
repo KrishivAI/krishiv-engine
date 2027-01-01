@@ -134,12 +134,28 @@ pub(crate) fn scan_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, Kr
 
 /// [`arrow_schema`] as the data files hold it: `uuid` and `fixed` values, which Spark reads as
 /// strings and binaries, are fixed-size binaries, `uuid` with its Arrow extension name (the Parquet
-/// `UUID` annotation).
+/// `UUID` annotation). A column's comment goes along, for the formats that keep it.
 ///
 /// # Errors
 /// As [`spark_field`]; `KRISHIV_UNSUPPORTED_FEATURE` for a `fixed` too long for Arrow.
 pub(crate) fn file_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, KrishivError> {
-    arrow_schema_with(schema, |of, field| match of.field_type.as_ref() {
+    arrow_schema_with(schema, |of, field| {
+        let mut field = as_stored(of, field)?;
+        if let Some(doc) = &of.doc {
+            let mut metadata = std::mem::take(field.metadata_mut());
+            metadata.insert(krishiv_io::COLUMN_DOC_KEY.to_owned(), doc.clone());
+            field.set_metadata(metadata);
+        }
+        Ok(field)
+    })
+}
+
+/// `field` with the type the data files hold for `of`.
+fn as_stored(
+    of: &NestedField,
+    field: arrow_schema::Field,
+) -> Result<arrow_schema::Field, KrishivError> {
+    match of.field_type.as_ref() {
         Type::Primitive(PrimitiveType::Uuid) => {
             let mut metadata = field.metadata().clone();
             metadata.insert(
@@ -168,7 +184,7 @@ pub(crate) fn file_schema(schema: &Schema) -> Result<arrow_schema::SchemaRef, Kr
             _ => field,
         }),
         _ => Ok(field),
-    })
+    }
 }
 
 /// What [`with_ids`] makes of the Arrow form of each Iceberg field, which has its id.
@@ -320,6 +336,18 @@ pub(crate) fn mv_schema(
         .with_fields(s.fields().iter().cloned())
         .build()
         .map_err(|e| unsupported(format!("the MV's schema as an Iceberg schema: {e}")))
+}
+
+/// The schema of a new table with these columns, in their order, with field ids from 1.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a type that [`mv_schema`] refuses.
+pub(crate) fn new_schema(columns: &StructType) -> Result<Schema, KrishivError> {
+    let s = mv_struct(columns.fields(), None, &mut FreshIds { next: 0 })?;
+    Schema::builder()
+        .with_fields(s.fields().iter().cloned())
+        .build()
+        .map_err(|e| unsupported(format!("the new table's schema as an Iceberg schema: {e}")))
 }
 
 /// §2.5's schema equality (r10 F1): the same column names, case-sensitive, in the same order,

@@ -102,13 +102,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, Snapshot, TableMetadata};
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::KrishivError;
 use krishiv_exec::mv_table::{SINK_WRITER, SinkLineage, SinkMark, StoredWriter};
 use krishiv_io::PushdownExpr;
 
 use super::filter::{PartitionKey, partition_key};
+use super::manifest_read::read_manifest;
 use super::scan::{
-    parse_manifest, partition_specs, read_capped, read_manifest_list, schema_fields, snapshot_refs,
+    parse_manifest, partition_specs, read_manifest_list, schema_fields, snapshot_refs,
 };
 use crate::plan::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus, LiveEntry,
@@ -529,6 +530,45 @@ pub(crate) fn walk(
             ),
         }),
     }
+}
+
+/// Whether the table still shows every snapshot committed to a branch since the attempt based on
+/// `base`: the walk from `head` along the parents meets `base` or, after a rollback, one of its
+/// ancestors. `false` when it ends before that (an expired parent, or a parent id cut by the
+/// expiry): a commit of the attempt may be among the snapshots no longer listed. `parent_of` is
+/// as in [`walk`].
+pub(crate) fn history_complete(
+    head: Option<i64>,
+    base: Option<i64>,
+    parent_of: impl Fn(i64) -> Option<Option<i64>>,
+) -> bool {
+    let mut line = HashSet::new();
+    let mut next = base;
+    while let Some(id) = next {
+        if !line.insert(id) {
+            break;
+        }
+        next = parent_of(id).flatten();
+    }
+    let Some(mut at) = head else {
+        // No such branch: nothing of it is walked, so only a base still listed shows that the
+        // snapshots after it were not expired.
+        return base.is_none_or(|b| parent_of(b).is_some());
+    };
+    let mut seen = HashSet::new();
+    while !line.contains(&at) {
+        if !seen.insert(at) {
+            return false;
+        }
+        match parent_of(at) {
+            // Not listed: expired.
+            None => return false,
+            // The branch's first snapshot: complete when the attempt started from no snapshot.
+            Some(None) => return base.is_none(),
+            Some(Some(parent)) => at = parent,
+        }
+    }
+    true
 }
 
 /// The manifests one intervening snapshot added, with their `ADDED` and
@@ -1063,14 +1103,7 @@ pub(super) async fn read_changes(
     existing: bool,
     max_bytes: u64,
 ) -> Result<Vec<LiveEntry>, KrishivError> {
-    if manifest.encrypted {
-        return Err(KrishivUnsupportedFeature {
-            feature: "encrypted Iceberg manifests".to_owned(),
-        }
-        .into());
-    }
-    let declared = u64::try_from(manifest.length).ok().filter(|n| *n > 0);
-    let bytes = read_capped(io, "manifest", &manifest.path, declared, max_bytes).await?;
+    let bytes = read_manifest(io, manifest, "encrypted Iceberg manifests", max_bytes).await?;
     let mut entries = inherit_changes(manifest, parse_manifest(&bytes, manifest.spec_id)?)?;
     entries.retain(|e| existing || data_entry(e).status != EntryStatus::Existing);
     Ok(entries)

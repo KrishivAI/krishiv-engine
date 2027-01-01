@@ -695,13 +695,21 @@ fn one_row(table: &DeltaTable) -> RecordBatch {
     RecordBatch::try_new(schema, columns).unwrap()
 }
 
+/// Whether the writer 3 to 6 table `name` of `write-features` uses no feature of its version.
+fn uses_no_feature(name: &str) -> bool {
+    name.starts_with("legacy-") || name == "check-constraints"
+}
+
 #[test]
 fn delta_write_allowed_features() {
     let features = expected("write-features/FEATURES.json");
     let mut written = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
+        // The generator marks every writer 3 to 6 table refused; a `legacy-*` one uses none of its
+        // version's features, so it is written, on Krishiv's own commit path. So is
+        // `check-constraints`, a writer 3 table without a constraint (`check-on-1-2` has one).
         // `clustering` is written since D3: the fixture records that the oracle refused it.
-        if t["refused"].as_bool().unwrap() && name != "clustering" {
+        if t["refused"].as_bool().unwrap() && !uses_no_feature(name) && name != "clustering" {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -722,8 +730,13 @@ fn delta_write_refusals() {
     let mut refused = Vec::new();
     for (name, t) in features["tables"].as_object().unwrap() {
         // `column-defaults` is written since D5 (DF-7): the session fills the defaults first.
-        // `clustering` is written since D3.
-        if !t["refused"].as_bool().unwrap() || name == "column-defaults" || name == "clustering" {
+        // `clustering` is written since D3. A table that uses none of its version's features is
+        // written too (`delta_write_allowed_features`).
+        if !t["refused"].as_bool().unwrap()
+            || name == "column-defaults"
+            || name == "clustering"
+            || uses_no_feature(name)
+        {
             continue;
         }
         let env = Env::fixture(&format!("write-features/{name}"));
@@ -733,10 +746,10 @@ fn delta_write_refusals() {
             .write(&table, WriteMode::Append, vec![one_row(&table)], &[])
             .unwrap_err();
         let writer = t["protocol"]["minWriterVersion"].as_i64().unwrap();
-        let want = if writer == 7 {
-            ErrorClass::DeltaUnsupportedFeaturesForWrite
-        } else {
-            ErrorClass::DeltaInvalidProtocolVersion
+        // A writer 3 to 6 table is refused only for a feature it uses, by the feature's name.
+        let want = match writer {
+            3..=7 => ErrorClass::DeltaUnsupportedFeaturesForWrite,
+            _ => ErrorClass::DeltaInvalidProtocolVersion,
         };
         assert_eq!(e.error_class(), want, "{name}: {e}");
         assert_eq!(
@@ -746,7 +759,15 @@ fn delta_write_refusals() {
         );
         refused.push(name.clone());
     }
-    assert!(refused.len() >= 10, "{refused:?}");
+    refused.sort();
+    let want = [
+        "check-on-1-2",
+        "generated-columns",
+        "iceberg-compat-v2",
+        "identity-columns",
+        "row-tracking",
+    ];
+    assert_eq!(refused, want);
 }
 
 /// An empty-string partition value is stored as null, as delta-spark does: a dynamic overwrite
@@ -1192,6 +1213,7 @@ fn column_mapping_writes_physical_names_and_field_ids() {
     assert_eq!(ids(&env.read(&env.open().unwrap())), vec![1, 2]);
 }
 
+mod checkpoint;
 mod dml;
 mod dvs;
 mod layout;
@@ -1201,4 +1223,6 @@ mod optimize;
 mod options;
 mod readback;
 mod replace;
+mod settle;
 mod streaming;
+mod void;
