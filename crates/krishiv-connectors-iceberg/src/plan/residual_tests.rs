@@ -47,11 +47,11 @@ fn name(v: &str) -> PushdownExpr {
 }
 
 fn leaf(op: &str, term: &str, value: Value) -> Value {
-    json!({ "type": op, "term": term, "value": value })
+    Value::from_iter([("type", json!(op)), ("term", json!(term)), ("value", value)])
 }
 
 fn node(op: &str, left: Value, right: Value) -> Value {
-    json!({ "type": op, "left": left, "right": right })
+    Value::from_iter([("type", json!(op)), ("left", left), ("right", right)])
 }
 
 /// A file whose rows all have `id` 1, by its partition.
@@ -67,8 +67,9 @@ fn read(sent: &PushdownExpr, file: &Value, residual: Value) -> Result<usize, Str
     let table = table();
     let names = SnapshotNames::unchanged(&table.fields);
     let sent = rest_filter([sent], &table.fields, &names).expect("a filter to send");
-    let tasks = json!({ "file-scan-tasks": [{ "data-file": file, "residual-filter": residual }] });
-    let tasks: ScanTasks = serde_json::from_value(tasks).unwrap();
+    let mut tasks = json!({ "file-scan-tasks": [{ "data-file": file }] });
+    tasks["file-scan-tasks"][0]["residual-filter"] = residual;
+    let tasks: ScanTasks = serde_json::from_value(tasks).map_err(|e| e.to_string())?;
     let mut builder = PlanBuilder::new(&table, Some(sent));
     builder.add(Vec::new(), tasks.file_scan_tasks.unwrap())?;
     Ok(builder.finish().0.tasks.len())

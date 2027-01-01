@@ -151,27 +151,27 @@ fn parse(v: &Value) -> Option<Left> {
             };
             Some(tree.map_or(Left::Const(!decides), Left::Filter))
         }
-        "is-null" | "not-null" | "is-nan" | "not-nan" => compare(op, v, Vec::new()),
+        "is-null" | "not-null" | "is-nan" | "not-nan" => compare(&op, v, Vec::new()),
         "lt" | "lt-eq" | "gt" | "gt-eq" | "eq" | "not-eq" | "starts-with" | "not-starts-with" => {
             let value = literal(v.get("value")?);
-            compare(op, v, vec![value])
+            compare(&op, v, vec![value])
         }
         "in" => {
             let values: Vec<_> = v.get("values")?.as_array()?.iter().map(literal).collect();
-            compare(op, v, values)
+            compare(&op, v, values)
         }
         _ => None,
     }
 }
 
-fn compare(op: String, v: &Value, values: Vec<Value>) -> Option<Left> {
+fn compare(op: &str, v: &Value, values: Vec<Value>) -> Option<Left> {
     let term = v.get("term")?;
     let term = match term.as_str() {
         Some(name) => name,
         None if term.get("type")?.as_str()? == "reference" => term.get("term")?.as_str()?,
         None => return None,
     };
-    let op = single(&op, &values).to_owned();
+    let op = single(op, &values).to_owned();
     Some(Left::Filter(Tree::Leaf(Compare {
         op,
         term: term.to_owned(),
