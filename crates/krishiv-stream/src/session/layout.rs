@@ -4,11 +4,13 @@
 //! | namespace | key | value |
 //! |---|---|---|
 //! | `session` | key group (u16 BE), `norm v1` of the other grouping keys, start (`ordered_i64`) | no TTL (`0x00`), format version (`0x01`), end (i64 BE), the aggregate's state row (`encode_row`) |
-//! | `session_expiry_index` | key group (u16 BE), end (`ordered_i64`), `norm v1`, start (`ordered_i64`) | `0x00` |
+//! | `session_expiry_index` | key group (u16 BE), end (`ordered_i64`), `norm v1`, start (`ordered_i64`) | no TTL (`0x00`), size class (u8) |
 //!
 //! The keys of one group sort by start, so one scan of the prefix reads its sessions in order. `norm v1` keys are
 //! prefix-free: no key of another group is inside that scan. The end is in front of the state row, so two sessions
 //! can be compared without decoding it. The index sorts by end: what a watermark closes is one range a key group.
+//! The size class `c` says that the session's value has at most `2^c` bytes, and more than half of that: a barrier
+//! reserves the memory for a session before it reads it. An entry is written again when the class changes.
 
 use std::sync::Arc;
 
@@ -117,9 +119,27 @@ pub(super) fn closed_prefix(group: KeyGroup, end: i64) -> Bytes {
     encode_key(group, &ordered_i64(end))
 }
 
-/// The value of an index entry.
-pub(super) fn index_value() -> Bytes {
-    Bytes::from_static(&[NO_TTL])
+/// The largest size class, a TiB: far above any value, so that a damaged entry is not taken for a huge session.
+const MAX_CLASS: u8 = 40;
+
+/// The smallest `c` such that a value of `len` bytes has at most `2^c`.
+pub(super) fn size_class(len: usize) -> u8 {
+    let bits = usize::BITS - len.saturating_sub(1).leading_zeros();
+    u8::try_from(bits).unwrap_or(u8::MAX)
+}
+
+/// The value of the index entry of a session whose value has `len` bytes.
+pub(super) fn index_value(len: usize) -> Bytes {
+    Bytes::copy_from_slice(&[NO_TTL, size_class(len)])
+}
+
+/// The most bytes that the value of an index entry's session has.
+pub(super) fn indexed_size(value: &[u8]) -> Result<usize> {
+    match value {
+        [NO_TTL, class @ ..=MAX_CLASS] => 1_usize.checked_shl(u32::from(*class)),
+        _ => None,
+    }
+    .ok_or_else(|| corrupt("a session index entry has an unknown value"))
 }
 
 /// The key of the session an index key names, and the session's end.

@@ -3,8 +3,8 @@
 //!
 //! A row arrives with its own window, `[t, t + gap)`, in the session column of the grouping keys. A row without a
 //! window, or with an empty one (a NULL time, a NULL gap, a gap of zero or less), belongs to no session and is dropped
-//! without being counted. In append mode a row is late when its **own** window ends at or before the late-event
-//! watermark, also when a session it would have joined is still open: Spark filters before it reads the state.
+//! without being counted. A row is late when its **own** window ends at or before the late-event watermark, in both
+//! modes, also when a session it would have joined is still in the state: Spark filters before it reads the state.
 //!
 //! The rows of a batch are aggregated by key and window, then merged with the sessions of the key that they overlap or
 //! touch, in the order of the starts. The merged session replaces its parts. A batch is taken in slices of whole keys when
@@ -12,9 +12,8 @@
 //! way, or the order `collect_list` sees, does not depend on the budget. The batches of an epoch are merged one by one.
 //!
 //! A batch emits nothing. The barrier does: in append mode the sessions that end at or before the eviction watermark,
-//! which leave the state, in complete mode every session. Complete mode drops no late row and evicts nothing, so its
-//! state grows with the number of sessions, and a key's older sessions are read, though not held, with each batch of
-//! the key.
+//! which leave the state, in complete mode every session. Complete mode evicts nothing, so its state
+//! grows with the number of sessions, and a key's older sessions are read, though not held, with each batch of the key.
 //!
 //! The state is described in `layout.rs`. Both modes write the same entries, so a query may change its mode at a
 //! restart; it may change its gap too, as in Spark, because a session keeps the end it was stored with. The sessions that
@@ -61,7 +60,8 @@ mod merge;
 pub(crate) use layout::session_state_names;
 use layout::{
     Bounds, INDEX_KEY_EXTRA, Stored, closed_prefix, index_key, index_value, indexed_session,
-    is_window, read_bounds, session_key, state_row, value_header, window_column,
+    indexed_size, is_window, read_bounds, session_key, size_class, state_row, value_header,
+    window_column,
 };
 use merge::{Part, Session, joined, sessions, touches};
 
@@ -73,12 +73,6 @@ const OUTPUT_ROWS: usize = 8_192;
 
 /// The state bytes after which one step of a barrier stops.
 const STEP_BYTES: usize = 1 << 20;
-
-/// The most closing sessions one state read of a barrier looks up.
-const CLOSING_ROWS: usize = 1_024;
-
-/// How much larger each such read may be than the one before. The first reads one session: its size is not known yet.
-const CLOSING_GROWTH: usize = 8;
 
 /// What a prefetched session costs beyond its key and value.
 const STORED_BYTES: usize = 128;
@@ -186,10 +180,8 @@ struct Emission {
     spans: VecDeque<(Bytes, Bytes)>,
     /// Whether committed entries can be in them.
     committed: bool,
-    /// How many closing sessions the next read may look up.
-    fetch: usize,
-    /// The bytes of the largest closing session so far.
-    largest: usize,
+    /// The most closing sessions the next step reads: fewer after one that the pool refused.
+    most: usize,
 }
 
 impl Emission {
@@ -197,8 +189,7 @@ impl Emission {
         Self {
             spans,
             committed,
-            fetch: 1,
-            largest: 1,
+            most: OUTPUT_ROWS,
         }
     }
 }
@@ -384,11 +375,8 @@ impl SessionAggregate {
     fn sort_out(&self, rows: &RecordBatch, watermark: WatermarkView) -> Result<Sorted> {
         let ordinal = self.spec.aggregate.group_by[self.spec.session];
         let bounds = read_bounds(rows.column(ordinal))?;
-        let late_us = match self.spec.output {
-            SessionOutput::Append => watermark.for_late_events_us,
-            // Spark's aggregate has no late-row filter in complete mode.
-            SessionOutput::Complete => i64::MIN,
-        };
+        // In both modes: Spark filters where it restores the sessions, before the mode matters.
+        let late_us = watermark.for_late_events_us;
         let valid = |row: usize| {
             let bounds: Option<Bounds> = bounds.get(row).copied().flatten();
             bounds.filter(|bounds| bounds.end > bounds.start)
@@ -590,6 +578,9 @@ impl SessionAggregate {
         let mut writes = Writes::default();
         for (row, (prefix, session)) in merged.iter().enumerate() {
             let bounds = session.bounds;
+            let mut value = value_header(bounds.end);
+            encode_row(states.columns(), row, &mut value)
+                .map_err(|e| internal(format!("a session's state row has no encoding: {e}")))?;
             let mut indexed = false;
             for part in &session.parts {
                 let Part::Stored(stored) = part else { continue };
@@ -597,21 +588,17 @@ impl SessionAggregate {
                     writes.sessions.push((stored.key.clone(), None));
                 }
                 if stored.bounds == bounds {
-                    indexed = true;
+                    indexed = size_class(stored.value.len()) == size_class(value.len());
                 } else {
                     writes.index.push((index_key(prefix, stored.bounds), None));
                 }
             }
-            let mut value = value_header(bounds.end);
-            encode_row(states.columns(), row, &mut value)
-                .map_err(|e| internal(format!("a session's state row has no encoding: {e}")))?;
+            if !indexed {
+                let entry = (index_key(prefix, bounds), Some(index_value(value.len())));
+                writes.index.push(entry);
+            }
             let key = session_key(prefix, bounds.start);
             writes.sessions.push((key, Some(value.into())));
-            if !indexed {
-                writes
-                    .index
-                    .push((index_key(prefix, bounds), Some(index_value())));
-            }
             writes
                 .touched
                 .extend(key_group_of(prefix).map(|group| u32::from(group.get())));
@@ -850,11 +837,15 @@ impl SessionAggregate {
     /// Emits the next sessions the watermark closed, and deletes them.
     async fn close(&self, task: &mut Task) -> Result<EmitStep> {
         let wave = read_wave(&mut task.index, task.emission.as_ref()).await?;
-        let mut closed = read_closed(task, &wave).await?;
-        if closed.is_empty() {
+        if wave.entries.is_empty() {
             task.advance(wave, 0);
             return Ok(EmitStep::Continue);
         }
+        let Some(mut closed) = read_closed(task, &wave).await? else {
+            return Ok(EmitStep::NeedMemory {
+                bytes: task.scratch.refused,
+            });
+        };
         let (batch, index) = loop {
             let entries: Vec<(&Bytes, &Bytes)> =
                 closed.iter().map(|(key, value)| (key, value)).collect();
@@ -884,7 +875,7 @@ impl SessionAggregate {
             task.scratch.release();
             closed.truncate(closed.len() / 2);
             if let Some(emission) = &mut task.emission {
-                emission.fetch = closed.len();
+                emission.most = closed.len();
             }
         };
         for (key, _) in &closed {
@@ -894,6 +885,9 @@ impl SessionAggregate {
             task.index.overlay.delete(key);
         }
         task.settle_memory();
+        if let Some(emission) = &mut task.emission {
+            emission.most = (emission.most * 2).min(OUTPUT_ROWS);
+        }
         task.advance(wave, closed.len());
         Ok(EmitStep::Batch(batch))
     }
@@ -1013,8 +1007,16 @@ impl Scan {
     }
 }
 
-/// Runs `scans` side by side. Once what they found passes `budget`, only the first ones that are done go on, so that no
-/// more than one key passes it by more than a slice a scan; `least` keeps the first scan in any case.
+/// A closing session as the index names it.
+struct Closing {
+    key: Bytes,
+    end: i64,
+    /// The most bytes its value has.
+    size: usize,
+}
+
+/// Runs `scans` side by side. Once what they found passes `budget`, only the first ones that are done and fit in it
+/// together are kept; `least` keeps the first scan in any case, so a result over `budget` is that of one key.
 async fn load(
     table: &mut Table,
     mut scans: Vec<Scan>,
@@ -1036,8 +1038,14 @@ async fn load(
             scan.from = chunk.next;
         }
         if scans.iter().map(|scan| scan.bytes).sum::<usize>() > budget {
-            let done = scans.iter().take_while(|scan| scan.from.is_none()).count();
-            scans.truncate(done.max(usize::from(least)));
+            let mut held = 0;
+            let fit = (scans.iter())
+                .take_while(|scan| {
+                    held += scan.bytes;
+                    scan.from.is_none() && held <= budget
+                })
+                .count();
+            scans.truncate(fit.max(usize::from(least)));
         }
     }
     Ok(scans)
@@ -1094,44 +1102,37 @@ async fn read_wave(table: &mut Table, emission: Option<&Emission>) -> Result<Wav
     Ok(wave)
 }
 
-/// The first closing sessions that the index entries of `wave` name, about [`STEP_BYTES`] of them, at least one when there
-/// is one. The reads grow with what is known of the sessions' size, and stop where the pool does.
-async fn read_closed(task: &mut Task, wave: &Wave) -> Result<Vec<(Bytes, Bytes)>> {
-    let mut closed: Vec<(Bytes, Bytes)> = Vec::new();
+/// The first closing sessions that the index entries of `wave` name, about [`STEP_BYTES`] of them and at least one. The
+/// index knows how large they can be, so their memory is held before they are read; `None` when it was refused for one.
+async fn read_closed(task: &mut Task, wave: &Wave) -> Result<Option<Vec<(Bytes, Bytes)>>> {
+    let most = (task.emission.as_ref()).map_or(OUTPUT_ROWS, |emission| emission.most);
+    let mut wanted: Vec<Closing> = Vec::new();
     let mut bytes = 0;
-    let most = wave.entries.len().min(OUTPUT_ROWS);
-    while closed.len() < most && bytes < STEP_BYTES {
-        let emission = (task.emission.as_mut())
-            .ok_or_else(|| internal("a session aggregate emits outside a barrier"))?;
-        let fetch = ((STEP_BYTES - bytes) / emission.largest).clamp(1, emission.fetch);
-        let wanted = (wave
-            .entries
-            .iter()
-            .take(most)
-            .skip(closed.len())
-            .take(fetch))
-        .map(|(_, key, _)| indexed_session(key))
-        .collect::<Result<Vec<_>>>()?;
-        let read = values(&mut task.sessions, wanted).await?;
-        for (key, value) in read {
-            let size = key.len() + value.len();
-            emission.largest = emission.largest.max(size);
-            bytes += size;
-            closed.push((key, value));
-        }
-        emission.fetch = (emission.fetch * CLOSING_GROWTH).min(CLOSING_ROWS);
-        if !task.scratch.hold(bytes) {
+    for (_, key, value) in wave.entries.iter().take(most.max(1)) {
+        let (key, end) = indexed_session(key)?;
+        let size = indexed_size(value)?;
+        let more = size.saturating_add(key.len());
+        if !wanted.is_empty() && more > STEP_BYTES.saturating_sub(bytes) {
             break;
         }
+        bytes = more.saturating_add(bytes);
+        wanted.push(Closing { key, end, size });
     }
-    Ok(closed)
+    while !task.scratch.hold(bytes) {
+        if wanted.len() <= 1 {
+            return Ok(None);
+        }
+        wanted.truncate(wanted.len() / 2);
+        bytes = wanted.iter().map(|one| one.size + one.key.len()).sum();
+    }
+    values(&mut task.sessions, wanted).await.map(Some)
 }
 
-/// The values of the sessions `wanted`, each a key and the end the index has for it, in their order.
+/// The keys and values of the sessions `wanted`, in their order.
 ///
 /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
-async fn values(table: &mut Table, wanted: Vec<(Bytes, i64)>) -> Result<Vec<(Bytes, Bytes)>> {
-    let committed: BTreeSet<&Bytes> = (wanted.iter().map(|(key, _)| key))
+async fn values(table: &mut Table, wanted: Vec<Closing>) -> Result<Vec<(Bytes, Bytes)>> {
+    let committed: BTreeSet<&Bytes> = (wanted.iter().map(|one| &one.key))
         .filter(|key| table.overlay.get(key).is_none())
         .collect();
     let refs: Vec<KeyRef<'_>> = committed.iter().map(|key| KeyRef(key)).collect();
@@ -1150,16 +1151,16 @@ async fn values(table: &mut Table, wanted: Vec<(Bytes, i64)>) -> Result<Vec<(Byt
     let committed: BTreeMap<&Bytes, Option<Bytes>> = committed.into_iter().zip(read).collect();
     wanted
         .iter()
-        .map(|(key, end)| {
+        .map(|Closing { key, end, size }| {
             let value = match table.overlay.get(key) {
                 Some(value) => value,
                 None => committed.get(key).and_then(Option::as_ref),
             };
             let value = value.ok_or_else(|| corrupt("the session index names no session"))?;
             let stored = Stored::read(key.clone(), value.clone())?;
-            if stored.bounds.end != *end {
+            if stored.bounds.end != *end || stored.value.len() > *size {
                 return Err(corrupt(
-                    "the session index has another end than its session",
+                    "the session index has another end or size than its session",
                 ));
             }
             Ok((stored.key, stored.value))

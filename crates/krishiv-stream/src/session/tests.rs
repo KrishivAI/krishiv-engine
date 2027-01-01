@@ -346,7 +346,10 @@ impl Run {
         let expected: BTreeMap<Bytes, Bytes> = (sessions.iter())
             .map(|session| {
                 let prefix = &session.key[..session.key.len() - 8];
-                (index_key(prefix, session.bounds), index_value())
+                (
+                    index_key(prefix, session.bounds),
+                    index_value(session.value.len()),
+                )
             })
             .collect();
         assert_eq!(index, expected, "the index");
@@ -525,16 +528,18 @@ async fn a_row_is_late_by_its_own_window_beside_an_open_session() {
 }
 
 #[tokio::test]
-async fn complete_mode_drops_no_late_row_and_keeps_every_session() {
+async fn complete_mode_drops_late_rows_and_keeps_every_session() {
     let mut run = Run::new(spec(&backend(), Complete)).await;
     let first = [row("a", 1, 5, 1)];
     run.epoch((NEVER, 0), &first, BarrierKind::Checkpoint).await;
-    let found = run
-        .epoch((90, 100), &[row("a", 2, 5, 2)], BarrierKind::Checkpoint)
-        .await;
-    assert_eq!(found, [session("a", 1, 7, 2, 3)]);
-    assert!(run.late().is_empty());
-    assert_eq!(run.bounds().await, [(1, 7)]);
+    // The first row is late, also beside a session that complete mode keeps; the second ends behind the watermark.
+    let input = [row("a", 2, 5, 2), row("a", 88, 5, 4)];
+    let found = run.epoch((90, 100), &input, BarrierKind::Checkpoint).await;
+    let expected = [session("a", 1, 6, 1, 1), session("a", 88, 93, 1, 4)];
+    assert_eq!(found, normal(expected.to_vec()));
+    let late = run.late();
+    assert_eq!((late.len(), late[0].rows), (1, 1));
+    assert_eq!(run.bounds().await, [(1, 6), (88, 93)]);
 }
 
 #[tokio::test]
@@ -627,8 +632,7 @@ async fn a_session_that_grows_between_checkpoints_leaves_no_old_entry() {
     assert_eq!(closed, [session("a", 4, 34, 3, 7)]);
 }
 
-/// No Spark run shows this change for a session window; the plain aggregate's shows update to complete. The state has
-/// no trace of the mode, so both ways go on from it.
+/// The state has no trace of the mode, so both ways go on from it. `goldens.rs` replays Spark's run of the first.
 #[tokio::test]
 async fn a_query_restarts_with_the_other_output_mode() {
     for (first, second) in [(Append, Complete), (Complete, Append)] {
@@ -737,9 +741,18 @@ async fn a_slice_never_parts_the_rows_of_a_key() {
     let mut input = vec![("a", 1)];
     input.extend(others.iter().map(|key| (key.as_str(), 7)));
     input.push(("a", -1));
+    let mut spec = spec_of(&backend(), vec![sum], Complete);
+    spec.aggregate.input = Arc::clone(&schema);
+    // An overflow is an error and does not wrap back.
+    spec.aggregate.ansi = true;
+    // The control: as two batches the same rows overflow.
+    let mut run = Run::new(spec.clone()).await;
+    run.begin(NEVER, NEVER).await;
+    let first = run.try_push(longs(&[("a", i64::MAX)]), 1).await;
+    first.expect("the first batch");
+    assert!(run.try_push(longs(&[("a", 1)]), 1).await.is_err());
     for budget in [1, 1 << 20] {
-        let mut spec = spec_of(&backend(), vec![sum.clone()], Complete);
-        spec.aggregate.input = Arc::clone(&schema);
+        let spec = spec.clone();
         let mut run = Run::new(spec).await;
         run.begin(NEVER, NEVER).await;
         let first = run.try_push(longs(&[("a", i64::MAX)]), budget).await;
@@ -1063,7 +1076,147 @@ async fn the_stored_bytes_are_format_version_1() {
     let (found, value) = index.first_key_value().expect("an index entry");
     assert_eq!(index.len(), 1);
     assert_eq!(found[..], [&group[..], &end, &norm, &start].concat());
-    assert_eq!(value[..], [0]);
+    // No TTL, the size class of the session's value.
+    assert_eq!(value[..], [0, size_class(10 + state.len())]);
+}
+
+#[test]
+fn a_size_class_is_the_next_power_of_two() {
+    for (len, class) in [
+        (0, 0),
+        (1, 0),
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 3),
+        (1 << 20, 20),
+    ] {
+        assert_eq!(size_class(len), class, "{len}");
+        assert!(indexed_size(&index_value(len)).expect("a size") >= len);
+    }
+    assert_eq!(size_class((1 << 20) + 1), 21);
+}
+
+#[tokio::test]
+async fn a_damaged_index_value_is_an_error_and_reserves_nothing() {
+    // Empty, cut short, too long, with a TTL, classes no session has, and one too small for the session.
+    let damaged: [&'static [u8]; 7] =
+        [&[], &[0], &[0, 5, 0], &[9, 5], &[0, 41], &[0, 255], &[0, 3]];
+    for value in damaged {
+        let mut run = Run::new(spec(&backend(), Append)).await;
+        run.begin(NEVER, 6).await;
+        run.push(&[row("a", 1, 5, 5)]).await;
+        let key = run.sessions().await.remove(0).key;
+        let key = index_key(&key[..key.len() - 8], seconds(1, 6));
+        let table = &mut run.task().index;
+        table.overlay.put(key, Bytes::from_static(value));
+        let frame = BarrierFrame {
+            epoch: EpochId(1),
+            kind: BarrierKind::EpochOnly,
+        };
+        let closed = run.emit(EmitTrigger::Barrier(frame)).await;
+        assert!(closed.is_err(), "{value:?}");
+        assert_eq!(run.task().scratch.memory.size(), 0, "{value:?}");
+    }
+}
+
+/// `collect_list(v) AS l`.
+fn lists(output: SessionOutput) -> SessionAggregateSpec {
+    let int = arrow_schema::DataType::Int32;
+    let list = AggregateExpr::new(AggregateFunction::CollectList, 2, int, "l");
+    spec_of(&backend(), vec![list], output)
+}
+
+#[tokio::test]
+async fn a_session_that_grows_in_place_gets_a_new_size_in_the_index() {
+    let mut run = Run::new(lists(Append)).await;
+    let class = |session: &Stored| size_class(session.value.len());
+    run.epoch((NEVER, 0), &[row("a", 1, 5, 7)], BarrierKind::Checkpoint)
+        .await;
+    // `sessions` compares each index entry with the size of its session.
+    let small = class(&run.sessions().await[0]);
+    let more = vec![row("a", 1, 5, 7); 1_000];
+    run.epoch((0, 0), &more, BarrierKind::Checkpoint).await;
+    let sessions = run.sessions().await;
+    assert_eq!((sessions.len(), sessions[0].bounds), (1, seconds(1, 6)));
+    assert!(class(&sessions[0]) > small);
+    let closed = run.epoch((0, 6), &[], BarrierKind::Checkpoint).await;
+    assert_eq!(closed[0]["l"].as_array().map(Vec::len), Some(1_001));
+}
+
+/// All the scans of a wave end with their first read, and together they found more than the budget.
+#[tokio::test]
+async fn a_prefetch_keeps_only_the_keys_that_fit_its_budget() {
+    let keys: Vec<String> = (0..SCANS).map(|n| format!("k{n}")).collect();
+    let many: Vec<Row<'_>> = (keys.iter())
+        .flat_map(|key| (0..1_000).map(move |v| row(key, 1, 5, v)))
+        .collect();
+    let mut run = Run::new(lists(Append)).await;
+    run.epoch((NEVER, 0), &many, BarrierKind::Checkpoint).await;
+    let one = STORED_BYTES + run.sessions().await[0].value.len();
+    let budget = 4 * one;
+    run.begin(0, 0).await;
+    let input: Vec<Row<'_>> = keys.iter().map(|key| row(key, 2, 5, 1)).collect();
+    let batch = Batch::new(rows(&input));
+    let step = run.op.prefetch(0, &batch, budget, &mut run.local).await;
+    assert_eq!(step.expect("a prefetch"), PrefetchStep::More);
+    let cursor = run.task().cursor.as_ref().expect("a slice");
+    let held: usize = (cursor.open.values().flatten())
+        .map(|stored| STORED_BYTES + stored.key.len() + stored.value.len())
+        .sum();
+    assert!(held <= budget, "{held} of {budget}");
+    assert!((2..=4).contains(&cursor.open.len()));
+    run.push_within(&input, budget).await;
+    run.barrier(BarrierKind::Checkpoint).await;
+    assert_eq!(run.bounds().await, vec![(1, 7); SCANS]);
+}
+
+/// Small sessions, then large ones: what a step reads was held before, by the sizes in the index.
+#[tokio::test]
+async fn a_barrier_holds_the_memory_of_the_sessions_it_reads() {
+    const LARGE: usize = 65_000;
+    for (small, limit) in [
+        (600, None),
+        (600, Some(200 << 10)),
+        (0, None),
+        (0, Some(200 << 10)),
+        (0, Some(32 << 10)),
+    ] {
+        let at = format!("{small} small, {limit:?}");
+        let mut run = Run::with(spec(&backend(), Append), limit, 0..KEY_GROUPS).await;
+        run.begin(NEVER, 10_000).await;
+        let op = &run.op;
+        let task = task_of(&mut run.local).expect("the task");
+        for n in 0..small + 200 {
+            let start = i64::try_from(n).expect("a time") * 10;
+            let bounds = seconds(start, start + 5);
+            let mut value = value_header(bounds.end);
+            value.resize(if n < small { 30 } else { LARGE }, 0);
+            let index = (index_key(&[0, 0, 7], bounds), index_value(value.len()));
+            task.index.overlay.put(index.0, index.1);
+            let key = session_key(&[0, 0, 7], bounds.start);
+            task.sessions.overlay.put(key, value.into());
+        }
+        task.emission = Some(op.emission(task).expect("an emission"));
+        let wave = read_wave(&mut task.index, task.emission.as_ref()).await;
+        let wave = wave.expect("index entries");
+        let closed = read_closed(task, &wave).await.expect("an answer");
+        let held = task.scratch.memory.size();
+        let Some(closed) = closed else {
+            // Not even one fits.
+            assert!(limit.is_some_and(|limit| limit < LARGE), "{at}");
+            assert!(task.scratch.refused >= LARGE, "{at}");
+            assert_eq!(held, 0, "{at}");
+            continue;
+        };
+        let read: usize = closed.iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(!closed.is_empty() && read <= held, "{at}: {read}, {held}");
+        assert!(held <= limit.unwrap_or(STEP_BYTES), "{at}: {held}");
+        assert!(closed.len() < small + 200, "{at}");
+        if limit.is_none() {
+            assert!(closed.len() > small, "{at}: {}", closed.len());
+        }
+    }
 }
 
 #[tokio::test]
@@ -1226,7 +1379,7 @@ fn check_against_the_reference(
                     let (Some(t), Some(gap @ 1..)) = (t, gap) else {
                         continue;
                     };
-                    if output == Append && t + gap <= late_at {
+                    if t + gap <= late_at {
                         late += 1;
                     } else {
                         add_to_reference(&mut open, k, t, gap, v);
