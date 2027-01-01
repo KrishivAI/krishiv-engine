@@ -424,6 +424,7 @@ fn session_stage(
     let (key, value) = state_columns(&keyed)?;
     let mut others = key_types.clone();
     others.remove(session);
+    let watermark = node.watermark;
     let [sessions, index] = session_state_names(&NormKeyEncoder::new(&others)?);
     let index_schemas = StateSchemas {
         key: key.clone(),
@@ -447,6 +448,7 @@ fn session_stage(
                 key_types: key_types.clone(),
                 session,
                 output,
+                watermark,
                 backend: state.backend,
                 restore: state.restore,
             })?;

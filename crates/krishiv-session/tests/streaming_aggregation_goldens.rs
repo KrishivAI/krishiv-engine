@@ -161,6 +161,7 @@ fn query(name: &str) -> (Option<&'static str>, String) {
             None,
             windowed("window(ts, '10 seconds', '5 seconds')", "", BOTH),
         ),
+        "session_complete_before_1970" => (None, windowed(five, "k,", BOTH)),
         _ if name.starts_with("session_") => (Some("1 second"), windowed(five, "k,", BOTH)),
         _ if name.starts_with("sliding_10s_5s") => (
             wm,
@@ -354,7 +355,7 @@ fn a_running_query_emits_what_spark_emitted() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(ran, 34);
+    assert_eq!(ran, 36);
 }
 
 /// A new query over the same checkpoint for every step: the groups, the sessions and the watermark come back from it.
