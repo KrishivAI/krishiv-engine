@@ -63,5 +63,7 @@ pub static STATE_BLOCK_CACHE_BYTES: ConfigEntry = startup(
     ValueType::Size,
     ConfigValue::Size(256 * MIB),
     "Bytes of memory one worker uses to cache blocks of state store files read back from the \
-     object store, shared by all its state store instances.",
+     object store, shared by all its state store instances. It is reserved from the engine's \
+     memory while a query with durable state runs, and is at most a quarter of \
+     `krishiv.memory.limit`.",
 );

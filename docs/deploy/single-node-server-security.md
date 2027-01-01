@@ -114,6 +114,11 @@ Rules that apply:
 
 These settings are read at start-up.
 
+**Do not list a bucket whose tables a catalog guards.** Inside a listed prefix only the role decides: `operator` and `admin` may read
+every file there, also the files of a table that the catalog would refuse them. If a declared catalog holds the table rights, leave its
+bucket out of `allowedPrefixes` and let the catalog hand out credentials. See
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read).
+
 ## Credentials and store options
 
 In server mode, the server's own ambient cloud credentials (for example an instance role) reach only the prefixes
