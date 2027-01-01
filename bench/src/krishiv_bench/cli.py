@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -20,6 +21,15 @@ ABBA_DATASET = {
     "dsb": "dsb@v1",
     "asof": "asof",
 }
+
+
+def _shares_spark(engine: str) -> contextlib.AbstractContextManager:
+    """The bench lock for a command that measures the shared Spark container, which ``krishiv-connect-bench`` kills."""
+    if engine != "spark-connect":
+        return contextlib.nullcontext()
+    from .abba import bench_lock
+
+    return bench_lock()
 
 
 def _add_memcap_args(p: argparse.ArgumentParser) -> None:
@@ -506,22 +516,23 @@ def main(argv=None) -> None:
     if a.cmd == "minimize":
         from .minimize import run_minimize
 
-        run_minimize(
-            a.suite,
-            a.query,
-            a.sf,
-            a.dataset,
-            a.reference,
-            a.runner,
-            a.seed_rows,
-            a.max_runs,
-            a.full_data,
-            a.out,
-            pin=not a.no_pin,
-            max_seconds=a.max_seconds,
-            run_timeout=a.run_timeout,
-            spark_remote=a.spark_remote,
-        )
+        with _shares_spark(a.reference):
+            run_minimize(
+                a.suite,
+                a.query,
+                a.sf,
+                a.dataset,
+                a.reference,
+                a.runner,
+                a.seed_rows,
+                a.max_runs,
+                a.full_data,
+                a.out,
+                pin=not a.no_pin,
+                max_seconds=a.max_seconds,
+                run_timeout=a.run_timeout,
+                spark_remote=a.spark_remote,
+            )
         return
     if a.cmd == "micro":
         _run_micro(ap, a)
@@ -716,9 +727,9 @@ def main(argv=None) -> None:
                 "container": a.spark_container or None,
                 "container_data_root": a.spark_data_root or None,
             }
-        bad = nested_tpch.check(
-            a.engine, a.sf, a.queries.split(",") if a.queries else None, flat_dataset=a.flat_dataset, engine_kwargs=kw
-        )
+        queries = a.queries.split(",") if a.queries else None
+        with _shares_spark(a.engine):
+            bad = nested_tpch.check(a.engine, a.sf, queries, flat_dataset=a.flat_dataset, engine_kwargs=kw)
         if bad:
             sys.exit("nested answers differ from the flat TPC-H answers:\n" + "\n".join(bad))
         print("every nested answer equals the flat TPC-H answer")
@@ -754,37 +765,39 @@ def main(argv=None) -> None:
                 kw["threads"] = a.duckdb_threads
         if is_h2o:
             root, _, gb = h2o_target(ap, a)
-            f, failed = h2o.run_h2o(
+            with _shares_spark(a.engine):
+                f, failed = h2o.run_h2o(
+                    a.engine,
+                    a.suite,
+                    root,
+                    gb,
+                    iterations,
+                    warmup,
+                    a.queries.split(",") if a.queries else None,
+                    kw,
+                    a.timeout or None,
+                    a.cold,
+                )
+            print(f"result: {f}")
+            if failed:
+                sys.exit(f"{failed} question(s) failed the answer-checksum comparison or errored: see {f}")
+            return
+        with _shares_spark(a.engine):
+            f = run_suite(
                 a.engine,
                 a.suite,
-                root,
-                gb,
+                a.sf,
                 iterations,
                 warmup,
                 a.queries.split(",") if a.queries else None,
                 kw,
                 a.timeout or None,
+                a.dataset,
                 a.cold,
+                min_mem_avail=a.min_mem_avail or None,
+                mem_retries=a.mem_retries,
+                timed_run=a.timed_run,
             )
-            print(f"result: {f}")
-            if failed:
-                sys.exit(f"{failed} question(s) failed the answer-checksum comparison or errored: see {f}")
-            return
-        f = run_suite(
-            a.engine,
-            a.suite,
-            a.sf,
-            iterations,
-            warmup,
-            a.queries.split(",") if a.queries else None,
-            kw,
-            a.timeout or None,
-            a.dataset,
-            a.cold,
-            min_mem_avail=a.min_mem_avail or None,
-            mem_retries=a.mem_retries,
-            timed_run=a.timed_run,
-        )
         print(f"result: {f}")
     elif a.suite == "micro":
         print(f"report: {micro.write_report(a.files or None)}")
