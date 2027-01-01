@@ -25,7 +25,19 @@ the snapshot's own checksum covers, also records the kept manifest's **number, l
   one is an error and is not copied into the next. If the newest manifest of an open instance has a lower number than
   the last one written here, that is an error too.
 - `verify`, with either depth, reads the kept manifest by the number **in the handle**, checks length and checksum,
-  and requires that the checkpoint's entry in the newest manifest has the same number. Anything else is damage.
+  and requires that the checkpoint's entry in the newest manifest has the same number. The start needs to know **why**
+  a check failed, so the three results of `verify` stay apart:
+  - *damaged:* the file was read and differs in length or checksum or cannot be decoded, or the entry names another
+    number;
+  - *missing:* the kept manifest, the newest one or the checkpoint's entry is not there. The start lists the query's
+    checkpoints again before it believes that, because another process may have released this one;
+  - *store:* the request failed after its retries, or the version is unknown (section 4). The start ends with this
+    error and never falls back on it.
+- **The pins are checked too.** SlateDB makes each new pin from the one before it: a clone of a clone needs, in every
+  ancestor whose files are in the kept manifest's list, the pin that this manifest names. So `verify`, with either
+  depth, looks for each of them in the ancestor's newest manifest. One that is not there, or an ancestor without any
+  manifest, is *missing*. The start then falls back where that is allowed, or ends with an error that names the
+  instance and the pin, before it writes anything. We do not write the pin again: the entry would have to be made up.
 - `open` does the same for every source before the clone, and checks the clone afterwards (section 2).
 
 The three fields are part of **version 1** of SlateDB's handle, which no release has written yet. So every snapshot that
@@ -85,11 +97,16 @@ taken during the sweep needs nothing that step 1 did not already show.
 - **A needed instance is never deleted,** whatever its own manifests show, and also if it has none.
 - SlateDB's collector may run in a needed instance only if each pin that the needing manifests expect is there, by its
   id, and the manifest that the pin keeps names all the needed SSTs. The collector trusts these entries. If one is
-  missing, the sweep touches nothing in this instance and reports it as damaged. The rows stay readable, because a
-  clone reads the files directly.
+  missing, the sweep touches nothing in this instance and reports it as damaged. An instance that is already open reads
+  the files directly and goes on. A restart from a checkpoint that needs the missing pin is refused (section 1); what
+  the sweep saves here is the running query and its files, not that restart.
 - An instance that nothing needs goes the way it goes today: it stays while it shows a pin, because the clone may
   belong to an instance that is itself not swept yet, and otherwise it is deleted. So a damaged ancestor is
-  removed as well once the last checkpoint that needs it is gone. If a child's newest manifest was lost, one of its
+  removed as well once the last checkpoint that needs it is gone. **But first its newest manifest is compared with the
+  needed set:** `delete_db` and SlateDB's collector remove pins in other instances, by the ids in this manifest. Ids are
+  never used twice, and a pin in the set belongs to a needed instance. So if the manifest lists one of them, it is not
+  this instance's own manifest. Then neither of the two runs, and the sweep reports the instance as damaged and leaves
+  it. If a child's newest manifest was lost, one of its
   pins can stay behind in an ancestor. That costs space and no rows; the report counts such instances as pinned.
 
 **A newer process** may clone while an old one sweeps. Its sources are snapshots of retained checkpoints, so what the
@@ -97,7 +114,10 @@ clone needs is in the set. That an old process does not work with an old list of
 limit and the sweep rule (`own-store.md` 5.2, 5.4), not of this set.
 
 **Cost.** One small read for each kept manifest that this process has not written or read before. The result is kept in
-memory as long as the snapshot is retained: only paths and SST ids of ancestors. A sweep without an old instance reads
+memory as long as the snapshot is retained: only paths, SST ids and pins of ancestors. A manifest never changes after it
+is written, so what was once read with the right checksum stays the right answer, also if the file is lost or damaged
+later. The sweep needs to know what is needed, not whether the file is still good; the latter is the task of `verify`.
+"Cannot be read" above therefore means: this process has never had its content. A sweep without an old instance reads
 nothing. If a child lets go of its last checkpoint between these reads and the look at the pins, one sweep can report
 an ancestor as damaged that is not; the next sweep reads again.
 
@@ -128,8 +148,11 @@ They come on top of the list that both stores must pass (`own-store.md`, section
 | The checkpoint entry names another kept manifest, at the restart and before the clone; a kept manifest whose bytes changed but still decode | named error, or an older checkpoint where falling back is allowed |
 | Rescale 200 → 64 → 333 → 200 with SSTs that lie outside a part, at its border, and over several parts; a run whose neighbouring files share their border key | every open passes the check of section 2, rows equal |
 | A clone whose manifest was changed before the check: an SST left out, one added from another instance, a range too wide, two level-0 files exchanged, a pin removed | the open fails before a row is read |
-| **An ancestor loses its newest manifest, which held the pin; then its last two; then all.** After each: ten sweeps with the shortest ages, then a restart | no file that a retained checkpoint needs is gone, the instance is reported, rows equal |
+| **An ancestor loses its newest manifest, which held the pin; then its last two; then all.** After each: ten sweeps with the shortest ages, while the query runs on, then a restart | no file that a retained checkpoint needs is gone, the instance is reported, the running query's rows equal; the restart falls back to a checkpoint that does not need the pin, or ends with an error that names instance and pin, and has written nothing |
+| The newest manifest of an unneeded instance is replaced by that of a retained sibling | no pin of the sibling is removed, the instance is reported and left, the sibling's checkpoint restores with equal rows |
+| A read of a manifest fails at the start until the retries end; a checkpoint is released by another process during `verify` | the store's error and no fall-back; the list is read again |
 | The same, then the checkpoints that need it are released | the instance is deleted |
-| A kept manifest of a retained snapshot is missing or changed | the sweep deletes nothing and says why |
+| A kept manifest of a retained snapshot is missing or changed before this process has read it | the sweep deletes nothing and says why |
+| The same, after this process has read or written it | the sweep deletes only what the set does not need; every file of that snapshot is still there, and `verify` reports the manifest |
 | A checkpoint is taken, and an ancestor detached by compaction, at every step of a sweep | no needed file deleted |
 | An unknown version in a manifest and in an SST, under a snapshot version that this build knows | named version error, nothing written, no fall-back |
