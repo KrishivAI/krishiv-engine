@@ -5,6 +5,8 @@
 //! form the rest of the planner uses ([`super::bounds::encode`]). [`json_value`]
 //! writes the constants of the filter a catalog is sent.
 
+use std::cmp::Ordering;
+
 use krishiv_io::ScalarValue;
 use serde_json::Value;
 
@@ -61,11 +63,7 @@ pub(crate) fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
         T::Boolean => ScalarValue::Boolean(v.as_bool()?),
         T::Int => ScalarValue::Int32(i32::try_from(v.as_i64()?).ok()?),
         T::Long => ScalarValue::Int64(v.as_i64()?),
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the text is the shortest one of a float, so narrowing gives that float"
-        )]
-        T::Float => ScalarValue::Float32(float(v)? as f32),
+        T::Float => ScalarValue::Float32(narrow(float(v)?)?),
         T::Double => ScalarValue::Float64(float(v)?),
         T::Decimal { precision, scale } => ScalarValue::Decimal128 {
             unscaled: decimal(v.as_str()?, *precision, *scale)?,
@@ -103,6 +101,34 @@ fn float(v: &Value) -> Option<f64> {
         },
         _ => v.as_f64(),
     }
+}
+
+/// The `float` of a number that was read as the `double` `x`. `None` when `x` lies exactly halfway
+/// between two floats, or is finite and past the largest: the number written was perhaps not `x`
+/// itself, and a reader that rounds it once (Java, for an integer) may then take the other float.
+/// Everywhere else rounding once or twice gives the same float. The exact value or the shortest
+/// text of a float never lies there.
+fn narrow(x: f64) -> Option<f32> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rounding to the nearest float is what is wanted; the ties are refused below"
+    )]
+    let near = x as f32;
+    if x.is_nan() || x.is_infinite() {
+        return Some(near);
+    }
+    if near.is_infinite() {
+        return None;
+    }
+    let wide = f64::from(near);
+    let other = match x.partial_cmp(&wide)? {
+        Ordering::Equal => return Some(near),
+        Ordering::Greater => near.next_up(),
+        Ordering::Less => near.next_down(),
+    };
+    // `near` is never the farther one, so equal distances are the tie. They are exact there, and
+    // elsewhere a rounding does not make them equal. Past the largest float `other` is infinite.
+    ((x - wide).abs() < (f64::from(other) - x).abs()).then_some(near)
 }
 
 /// The bytes of a text of hex digit pairs (either case).
@@ -379,6 +405,54 @@ mod tests {
             ),
         ] {
             assert_eq!(read(&value, &ty), Some(expected), "{value} as {ty:?}");
+        }
+    }
+
+    /// A number halfway between two floats may have been rounded to there from either side.
+    #[test]
+    fn a_number_halfway_between_two_floats_is_no_float() {
+        let float = |v: &Value| scalar(v, &IcebergType::Float);
+        // Java reads the integer as 18014400656965632; through a double it is the tie below.
+        for tie in [
+            json!(18_014_399_583_223_809_i64),
+            json!(18_014_399_583_223_808_i64),
+            json!(-18_014_399_583_223_809_i64),
+            json!(16_777_217),
+            json!(1.000_000_059_604_644_8),
+            // Half the smallest float, and halfway past the largest.
+            json!(2.0_f64.powi(-150)),
+            json!(f64::from(f32::MAX) + 2.0_f64.powi(103)),
+            json!(1e39),
+        ] {
+            assert_eq!(float(&tie), None, "{tie}");
+            assert_eq!(bound(&tie, &IcebergType::Float), None, "{tie}");
+        }
+        for (v, want) in [
+            (json!(0.1), 0.1_f32),
+            (json!(f64::from(0.1_f32)), 0.1),
+            (json!(16_777_216), 16_777_216.0),
+            (
+                json!(18_014_399_583_223_807_i64 - 1_000),
+                18_014_398_509_481_984.0,
+            ),
+            (json!(18_014_400_656_965_632_i64), 18_014_400_656_965_632.0),
+            (json!(1.000_000_059_604_644_6), 1.0),
+            (json!(1.000_000_059_604_645), 1.0_f32.next_up()),
+            (json!(f64::from(f32::MAX)), f32::MAX),
+            (json!(3.402_823_5e38), f32::MAX),
+            (json!(1e-45), f32::from_bits(1)),
+            (json!(-0.0), -0.0),
+        ] {
+            let Some(ScalarValue::Float32(got)) = float(&v) else {
+                panic!("{v} is a float");
+            };
+            assert_eq!(got.to_bits(), want.to_bits(), "{v}");
+        }
+        for (text, want) in [
+            ("Infinity", f32::INFINITY),
+            ("-Infinity", f32::NEG_INFINITY),
+        ] {
+            assert_eq!(float(&json!(text)), Some(ScalarValue::Float32(want)));
         }
     }
 

@@ -358,6 +358,14 @@ fn a_literal_is_read_as_the_type_it_names() {
     let tenth = eq("ratio", ScalarValue::Float64(0.1));
     let tenth_of_float = eq("ratio", ScalarValue::Float64(f64::from(0.1_f32)));
     let share = eq("share", ScalarValue::Float32(0.1));
+    // The two floats around an integer that a catalog rounds to the upper one, and a double first
+    // to halfway between them.
+    let between = json!(18_014_399_583_223_809_i64);
+    let (low, high) = (18_014_398_509_481_984.0_f32, 18_014_400_656_965_632.0_f32);
+    let wide = |v: f32| eq("ratio", ScalarValue::Float64(f64::from(v)));
+    let (low_ratio, high_ratio) = (wide(low), wide(high));
+    let low_share = eq("share", ScalarValue::Float32(low));
+    let high_share = eq("share", ScalarValue::Float32(high));
     let price = eq("price", price);
     let day = eq("day", ScalarValue::Date32(19_723));
     let one = id(CmpOp::Eq, 1);
@@ -368,6 +376,17 @@ fn a_literal_is_read_as_the_type_it_names() {
         (&tenth_of_float, "ratio", "double", json!(0.1), false),
         (&share, "share", "float", json!(0.1), true),
         (&share, "share", "double", json!(0.1), false),
+        (&low_ratio, "ratio", "float", between.clone(), false),
+        (&high_ratio, "ratio", "float", between.clone(), false),
+        (
+            &high_ratio,
+            "ratio",
+            "float",
+            json!(18_014_400_656_965_632_i64),
+            true,
+        ),
+        (&low_share, "share", "float", between.clone(), false),
+        (&high_share, "share", "float", between.clone(), false),
         (&one, "id", "long", json!(1), true),
         (&one, "id", "long", json!(4_294_967_297_i64), false),
         (&one, "id", "double", json!(1), false),
@@ -387,6 +406,10 @@ fn a_literal_is_read_as_the_type_it_names() {
                 refused(sent, &file, residual, NOT_SENT);
             }
         }
+    }
+    // Without a type it is read in the column's.
+    for sent in [&low_share, &high_share] {
+        refused(sent, &file, leaf("eq", "share", between.clone()), NOT_SENT);
     }
 }
 
