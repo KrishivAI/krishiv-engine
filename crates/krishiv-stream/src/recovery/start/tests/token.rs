@@ -288,6 +288,24 @@ async fn an_equal_token_starts_only_the_request_that_brought_it() {
 }
 
 #[tokio::test]
+async fn a_claim_is_checked_without_a_write() {
+    let (_, log) = ran(&[1]).await;
+    let check = async |config: StartConfig| config.claim.check_start(&log).await;
+    check(config()).await.unwrap();
+    start(&log, &requested(5, "a"), &Fake::default())
+        .await
+        .unwrap();
+    let before = head_of(&log).await;
+    refused_as(check(requested(5, "b")).await, IN_USE);
+    refused_as(check(requested(4, "a")).await, "LOWER_TOKEN");
+    refused_as(check(config()).await, "TOKEN_REQUIRED");
+    for allowed in [requested(5, "a"), requested(6, "b"), with_token(5)] {
+        check(allowed).await.unwrap();
+    }
+    assert_eq!(head_of(&log).await, before);
+}
+
+#[tokio::test]
 async fn a_token_brought_without_a_request_id_keeps_the_later_start() {
     let (_, log) = ran(&[1]).await;
     let ok = Fake::default();
