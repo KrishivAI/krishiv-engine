@@ -559,28 +559,37 @@ fn a_row_filter_does_not_tell_a_denied_table_from_a_metadata_table() {
         } else {
             format!(" VERSION AS OF {version}")
         };
-        let sql = format!("SELECT * FROM {table}{clause}");
-        let sql_error = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+        // Another denied table before or after it: the statement is refused at the same table in both lakes.
+        let texts = [
+            format!("SELECT * FROM {table}{clause}"),
+            format!("SELECT * FROM {table}{clause} CROSS JOIN lake.db.other"),
+            format!("SELECT * FROM lake.db.other CROSS JOIN {table}{clause}"),
+        ];
+        let sql_errors = texts.map(|sql| {
+            let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivInsufficientPermissions,
+                "{profile:?} {denied:?} {filtered:?} {by_column} {sql}: {e}"
+            );
+            e.to_string()
+        });
         // The DataFrame reader has no statement check before the analysis.
         let mut reader = s.read();
         if !version.is_empty() {
             reader = reader.option("snapshot-id", &version);
         }
         let read_error = block_on(reader.table(&table).collect()).unwrap_err();
-        assert_eq!(
-            sql_error.error_class(),
-            ErrorClass::KrishivInsufficientPermissions,
-            "{profile:?} {denied:?} {filtered:?} {by_column} {sql}: {sql_error}"
-        );
-        (sql_error.to_string(), read_error.to_string())
+        (sql_errors, read_error.to_string())
     };
     let (t, files): (&[&str], &[&str]) = (&["db", "t"], &["db", "t", "files"]);
     const NAMES: &[&str] = &["db", "t", "files", "*"];
+    const OTHER: &[&str] = &["db", "other"];
     let policies: [(Tables, Tables); 3] = [
         // The names below `t.files` allowed, denied, and filtered as `t` is.
-        (&[&["db", "t", "files"]], &[&["db", "t"]]),
-        (&[&["db", "t", "files"], NAMES], &[&["db", "t"]]),
-        (&[&["db", "t", "files"]], &[&["db", "t"], NAMES]),
+        (&[&["db", "t", "files"], OTHER], &[&["db", "t"]]),
+        (&[&["db", "t", "files"], OTHER, NAMES], &[&["db", "t"]]),
+        (&[&["db", "t", "files"], OTHER], &[&["db", "t"], NAMES]),
     ];
     assert!(
         policies
@@ -606,6 +615,45 @@ fn a_row_filter_does_not_tell_a_denied_table_from_a_metadata_table() {
                         "{profile:?} {denied:?} {filtered:?} {by_column} {name}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// The schema of a metadata table needs no more than `Browse` on its table: a row filter on the rows does not refuse
+/// it, as a denied `Select` does not. The rows stay refused.
+#[test]
+fn a_row_filter_does_not_refuse_the_schema_of_a_metadata_table() {
+    let none = lake(&[]);
+    for profile in [SparkProfile::V4_0, SparkProfile::V4_3] {
+        for by_column in [false, true] {
+            let setup = CatalogSetup::new(DeclMode::Embedded)
+                .factory(Arc::new(IcebergRestFactory))
+                .setting("krishiv.catalog.lake.type", "iceberg-rest")
+                .setting("krishiv.catalog.lake.uri", none.server.base.as_str())
+                .setting("krishiv.catalog.lake.storage", "allowed-prefixes");
+            let s = Session::builder()
+                .profile(profile)
+                .runtime(EngineRuntime::builder().catalogs(setup).build().unwrap())
+                .access_policy(Arc::new(Decided {
+                    denied: &[],
+                    filtered: &[&["db", "t"]],
+                    by_column,
+                }))
+                .build()
+                .unwrap();
+            for name in ["t.files", "t.files.branch_b"] {
+                let frame = s.read().table(&format!("lake.db.{name}"));
+                let schema = block_on(frame.schema_for_metadata());
+                let schema =
+                    schema.unwrap_or_else(|e| panic!("{profile:?} {by_column} {name}: {e}"));
+                assert!(schema.field_with_name("file_path").is_ok(), "{schema:?}");
+                let e = block_on(frame.collect()).unwrap_err();
+                assert_eq!(
+                    e.error_class(),
+                    ErrorClass::KrishivInsufficientPermissions,
+                    "{profile:?} {by_column} {name}: {e}"
+                );
             }
         }
     }

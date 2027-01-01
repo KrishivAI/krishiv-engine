@@ -83,28 +83,20 @@ fn only_derived(ident: &TableIdent, base: &TableIdent) -> bool {
     base.namespace.len() + 1 < ident.namespace.len()
 }
 
-/// Whether the metadata tables of `base` may be read: [`reads_table`], and the whole table without a row filter or a
-/// column mask, which Resolve and a policy that decides columns refuse only later, in the words of `base`.
+/// Whether the metadata tables of `base` may be read: [`reads_table`], and for their rows the whole table without a
+/// row filter or a column mask, which Resolve and a policy that decides columns refuse only later, in the words of
+/// `base`. Their schema alone (a metadata analysis) needs no more than the table's.
 async fn reads_derived(ctx: &AnalysisContext, b: &Bindings, base: &TableIdent) -> bool {
     if !reads_table(ctx, b, base).await {
         return false;
     }
-    if b.under_definer {
+    if b.under_definer || ctx.mode.read_privilege() != Privilege::Select {
         return true;
     }
-    let select = ctx.mode.read_privilege() == Privilege::Select;
     for ident in [base.clone(), fold(base, ctx.conf.case_sensitive)] {
         let table = Securable::Table(securable_ident(&ident));
-        let whole = crate::analyzer::access::authorize_quietly(
-            &*ctx.policy,
-            &ctx.principal,
-            &table,
-            Privilege::Select,
-        );
-        // A filter or a mask is `KRISHIV_UNSUPPORTED_FEATURE` there. A metadata analysis needs no `Select`.
-        if let Err(e) = whole.await
-            && (select || e.error_class() == ErrorClass::KrishivUnsupportedFeature)
-        {
+        let (policy, principal) = (&*ctx.policy, &ctx.principal);
+        if !crate::analyzer::allowed(policy, principal, &table, Privilege::Select).await {
             return false;
         }
     }

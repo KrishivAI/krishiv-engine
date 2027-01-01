@@ -828,7 +828,9 @@ impl Session {
                 } else {
                     wanted
                 };
-                if is_table && base_reads::reads_base(env, principal, &securable, privilege).await {
+                if is_table
+                    && base_reads::reads_base(env, principal, &ident, &securable, privilege).await
+                {
                     checked.push(securable);
                     continue;
                 }
