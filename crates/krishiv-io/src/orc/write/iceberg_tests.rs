@@ -20,7 +20,7 @@ use krishiv_common::error::ErrorClass;
 
 use super::*;
 use crate::TableFileKind;
-use crate::iceberg_test_files::{Env, golden, uuid_fixed_as_written};
+use crate::iceberg_file_tests::{Env, golden, uuid_fixed_as_written};
 use crate::orc::proto::r#type::Kind as TypeKind;
 use crate::orc::proto::wire::Decode;
 use crate::orc::proto::{CompressionKind, Footer, PostScript};
