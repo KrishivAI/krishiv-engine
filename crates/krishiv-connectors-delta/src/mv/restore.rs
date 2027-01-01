@@ -169,6 +169,7 @@ impl DeltaMvTable {
                 user_metadata: None,
                 actions,
                 sink: Some(txn.clone()),
+                ingest_marks: krishiv_exec::planner::IngestMarks::default(),
             };
             #[cfg(test)]
             super::test_hooks::before_commit(self.engine.table_root());
