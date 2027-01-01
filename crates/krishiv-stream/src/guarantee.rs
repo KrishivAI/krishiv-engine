@@ -4,8 +4,9 @@
 //!
 //! A guarantee is not a point on one scale: `at_most_once` (rows can be lost, never doubled) and
 //! `at_least_once` (the reverse) are not ordered, so [`Guarantee`] has no `Ord`. A query's value
-//! comes from two facts: whether any source may lose rows ([`source_may_lose`]) and what the
-//! sink writes twice ([`SinkDuplicates`], from [`Delivery`]).
+//! comes from two facts: whether any source may lose rows ([`source_may_lose`]) and what reaches the
+//! sink's output twice ([`SinkDuplicates`], from [`Delivery`]). A source that can give a row again
+//! ([`StreamSource::may_duplicate`]) raises that to [`SinkDuplicates::Any`] for every sink.
 //!
 //! | may lose | exactly-once sink | idempotent sink | at-least-once sink |
 //! |---|---|---|---|
@@ -88,6 +89,11 @@ pub enum Cause {
         /// The source's position.
         index: usize,
     },
+    /// The source at `index` may give a row again.
+    Redelivery {
+        /// The source's position.
+        index: usize,
+    },
     /// The sink writes duplicates.
     Sink,
 }
@@ -132,8 +138,11 @@ impl Facts {
 pub struct Effective {
     /// The facts.
     pub facts: Facts,
-    /// Every source that may lose rows, then the sink when it writes duplicates.
+    /// Every source that may lose rows, every source that may repeat them, then the sink when it
+    /// writes duplicates.
     pub limiting: Vec<Cause>,
+    /// What the sink itself writes twice; `facts.sink` also has the sources' part.
+    pub own_sink: SinkDuplicates,
 }
 
 impl Effective {
@@ -144,24 +153,56 @@ impl Effective {
     }
 }
 
-/// The facts of a query whose sources report `may_lose` (one entry per source, see
-/// [`source_may_lose`]) and whose sink declares `sink`.
-pub fn effective(may_lose: impl IntoIterator<Item = bool>, sink: Delivery) -> Effective {
-    let mut limiting: Vec<Cause> = may_lose
-        .into_iter()
-        .enumerate()
-        .filter(|(_, lose)| *lose)
-        .map(|(index, _)| Cause::Source { index })
-        .collect();
-    let duplicates = SinkDuplicates::from(sink);
-    let facts = Facts {
-        may_lose: !limiting.is_empty(),
-        sink: duplicates,
+/// What a source may do to a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct SourceFacts {
+    /// See [`source_may_lose`].
+    pub may_lose: bool,
+    /// See [`StreamSource::may_duplicate`].
+    pub may_duplicate: bool,
+}
+
+impl SourceFacts {
+    /// The facts of `source` as built with its options.
+    #[must_use]
+    pub fn of(source: &dyn StreamSource) -> Self {
+        Self {
+            may_lose: source_may_lose(source),
+            may_duplicate: source.may_duplicate(),
+        }
+    }
+}
+
+/// The facts of a query with these sources (one entry per source) and a sink that declares `sink`.
+pub fn effective(sources: impl IntoIterator<Item = SourceFacts>, sink: Delivery) -> Effective {
+    let sources: Vec<SourceFacts> = sources.into_iter().collect();
+    let indexes = |wanted: fn(&SourceFacts) -> bool| {
+        let found = sources.iter().enumerate().filter(move |(_, s)| wanted(s));
+        found.map(|(index, _)| index)
     };
-    if duplicates != SinkDuplicates::None {
+    let mut limiting: Vec<Cause> = indexes(|s| s.may_lose)
+        .map(|index| Cause::Source { index })
+        .collect();
+    let may_lose = !limiting.is_empty();
+    let before = limiting.len();
+    limiting.extend(indexes(|s| s.may_duplicate).map(|index| Cause::Redelivery { index }));
+    let own_sink = SinkDuplicates::from(sink);
+    // A row that comes again is written again, and an old value can land after a newer one, so an
+    // upsert does not hide it either.
+    let sink = if limiting.len() > before {
+        SinkDuplicates::Any
+    } else {
+        own_sink
+    };
+    if own_sink != SinkDuplicates::None {
         limiting.push(Cause::Sink);
     }
-    Effective { facts, limiting }
+    let facts = Facts { may_lose, sink };
+    Effective {
+        facts,
+        limiting,
+        own_sink,
+    }
 }
 
 /// A requested guarantee the source/sink combination cannot meet; as a [`KrishivError`] it is
@@ -208,7 +249,13 @@ pub fn resolve(requested: Option<Guarantee>, effective: &Effective) -> Result<Gu
         .copied()
         .filter(|c| match c {
             Cause::Source { .. } => loss_excluded,
-            Cause::Sink => duplicates_excluded,
+            Cause::Redelivery { .. } => duplicates_excluded,
+            // Named only when the sink's own duplicates are ones the request excludes.
+            Cause::Sink => {
+                duplicates_excluded
+                    && (requested != Guarantee::Idempotent
+                        || effective.own_sink > SinkDuplicates::Converging)
+            }
         })
         .collect();
     Err(Unmet {
@@ -261,6 +308,7 @@ impl Cause {
     fn describe(self) -> String {
         match self {
             Self::Source { index } => format!("source {index} may lose rows"),
+            Self::Redelivery { index } => format!("source {index} may give a row again"),
             Self::Sink => "the sink writes duplicates".to_owned(),
         }
     }
@@ -346,6 +394,14 @@ mod tests {
         (Delivery::AtLeastOnceRow, SinkDuplicates::Any),
     ];
 
+    fn sources(may_lose: impl IntoIterator<Item = bool>) -> Vec<SourceFacts> {
+        let facts = |may_lose| SourceFacts {
+            may_lose,
+            may_duplicate: false,
+        };
+        may_lose.into_iter().map(facts).collect()
+    }
+
     fn facts(may_lose: bool, sink: SinkDuplicates) -> Facts {
         Facts { may_lose, sink }
     }
@@ -360,18 +416,18 @@ mod tests {
             (true, _) => NONE,
         };
         for (sink, _) in SINKS {
-            for sources in [
+            for lost in [
                 vec![false],
                 vec![true],
                 vec![false, false],
                 vec![false, true],
                 vec![true, true],
             ] {
-                let lose = sources.iter().any(|l| *l);
+                let lose = lost.iter().any(|l| *l);
                 assert_eq!(
-                    effective(sources.clone(), sink).guarantee(),
+                    effective(sources(lost.clone()), sink).guarantee(),
                     expected(lose, sink),
-                    "{sources:?} {sink:?}"
+                    "{lost:?} {sink:?}"
                 );
             }
         }
@@ -379,8 +435,14 @@ mod tests {
 
     #[test]
     fn a_query_without_sources_gets_the_sinks_value() {
-        assert_eq!(effective([], Delivery::ExactlyOnce).guarantee(), EO);
-        assert_eq!(effective([], Delivery::Idempotent).guarantee(), IDEM);
+        assert_eq!(
+            effective(sources([]), Delivery::ExactlyOnce).guarantee(),
+            EO
+        );
+        assert_eq!(
+            effective(sources([]), Delivery::Idempotent).guarantee(),
+            IDEM
+        );
     }
 
     #[test]
@@ -415,26 +477,29 @@ mod tests {
 
     #[test]
     fn no_request_takes_the_effective_value() {
-        let e = effective([false], Delivery::AtLeastOnceRow);
+        let e = effective(sources([false]), Delivery::AtLeastOnceRow);
         assert_eq!(resolve(None, &e), Ok(AT_LEAST));
     }
 
     #[test]
     fn a_met_request_is_granted_as_the_effective_value() {
-        let e = effective([false], Delivery::ExactlyOnce);
+        let e = effective(sources([false]), Delivery::ExactlyOnce);
         assert_eq!(resolve(Some(AT_LEAST), &e), Ok(EO));
         assert_eq!(resolve(Some(IDEM), &e), Ok(EO));
-        let lossy = effective([true], Delivery::ExactlyOnce);
+        let lossy = effective(sources([true]), Delivery::ExactlyOnce);
         assert_eq!(resolve(Some(AT_MOST), &lossy), Ok(AT_MOST));
         assert_eq!(
-            resolve(Some(NONE), &effective([true], Delivery::AtLeastOnceRow)),
+            resolve(
+                Some(NONE),
+                &effective(sources([true]), Delivery::AtLeastOnceRow)
+            ),
             Ok(NONE)
         );
     }
 
     #[test]
     fn a_lossy_source_with_an_idempotent_sink_is_none_and_refuses_at_most_once() {
-        let e = effective([true], Delivery::Idempotent);
+        let e = effective(sources([true]), Delivery::Idempotent);
         assert_eq!(e.guarantee(), NONE);
         assert_eq!(
             resolve(Some(AT_MOST), &e),
@@ -448,7 +513,7 @@ mod tests {
 
     #[test]
     fn a_stronger_request_than_the_sink_gives_names_the_sink() {
-        let e = effective([false], Delivery::AtLeastOnceRow);
+        let e = effective(sources([false]), Delivery::AtLeastOnceRow);
         assert_eq!(
             resolve(Some(EO), &e),
             Err(Unmet {
@@ -458,7 +523,10 @@ mod tests {
             })
         );
         assert_eq!(
-            resolve(Some(IDEM), &effective([false], Delivery::AtLeastOnceBatch)),
+            resolve(
+                Some(IDEM),
+                &effective(sources([false]), Delivery::AtLeastOnceBatch)
+            ),
             Err(Unmet {
                 requested: IDEM,
                 effective: AT_LEAST,
@@ -469,7 +537,7 @@ mod tests {
 
     #[test]
     fn the_refusal_names_every_limiting_source_and_the_sink() {
-        let e = effective([true, false, true], Delivery::AtLeastOnceRow);
+        let e = effective(sources([true, false, true]), Delivery::AtLeastOnceRow);
         assert_eq!(
             resolve(Some(EO), &e),
             Err(Unmet {
@@ -644,5 +712,36 @@ mod tests {
             m.contains("`krishiv.stream.delivery` set to `at_most_once`"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn a_source_that_repeats_rows_lowers_every_sink() {
+        let repeats = SourceFacts {
+            may_lose: false,
+            may_duplicate: true,
+        };
+        for (sink, _) in SINKS {
+            assert_eq!(effective([repeats], sink).guarantee(), AT_LEAST, "{sink:?}");
+        }
+        let lossy = SourceFacts {
+            may_lose: true,
+            may_duplicate: true,
+        };
+        assert_eq!(effective([lossy], Delivery::ExactlyOnce).guarantee(), NONE);
+        // The sink is named only for duplicates that are its own.
+        let upsert = effective([repeats], Delivery::Idempotent);
+        assert_eq!(
+            resolve(Some(IDEM), &upsert),
+            Err(Unmet {
+                requested: IDEM,
+                effective: AT_LEAST,
+                causes: vec![Cause::Redelivery { index: 0 }]
+            })
+        );
+        assert_eq!(
+            resolve(Some(EO), &upsert).unwrap_err().causes,
+            vec![Cause::Redelivery { index: 0 }, Cause::Sink]
+        );
+        assert_eq!(resolve(Some(AT_LEAST), &upsert), Ok(AT_LEAST));
     }
 }

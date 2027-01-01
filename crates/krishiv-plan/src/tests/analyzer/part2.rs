@@ -1328,3 +1328,33 @@ fn a_shared_operand_of_a_deciding_and_is_walked_once() {
     let plan = LogicalPlan::table(["t"]).project(vec![call.alias("x")]);
     assert_eq!(class(&run(plan, &ctx())), "OK");
 }
+
+/// The rewrite of several `DISTINCT` sets checks a constant argument over shared operands in one
+/// visit per node, not one per path.
+#[test]
+fn a_shared_constant_argument_beside_distinct_sets_is_walked_once() {
+    let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| {
+        Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
+            name: name.to_owned(),
+            qualifier: Vec::new(),
+            args,
+            arg_names: Vec::new(),
+            distinct,
+            filter: None,
+            within_group: Vec::new(),
+        }))
+    };
+    let shared = (0..40).fold(Arc::new(Expr::from(Literal::Boolean(true))), |e, _| {
+        Arc::new(call("and", vec![Arc::clone(&e), e], false))
+    });
+    let plan = LogicalPlan::table(["t"]).aggregate(
+        vec![],
+        vec![
+            call("count", vec![Arc::new(c("a"))], true).alias("x"),
+            call("count", vec![Arc::new(c("b"))], true).alias("y"),
+            call("max_by", vec![Arc::new(c("a")), shared], false).alias("z"),
+        ],
+    );
+    assert_eq!(class(&run(plan, &ctx())), "OK");
+}
