@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The HTTP client of `platformd`'s internal routes: `POST` of a JSON body with the compute's member token as
 //! `Authorization: Bearer`, one attempt within a deadline. The session-open check and the gateway token
-//! exchange share it.
+//! exchange share it, and so do the renewal and the close of a session grant.
 //!
 //! - `https://` trusts only the CA file's roots when one is set, else the system's. No proxy, no redirect: the
 //!   token goes only to the address the server was started with.
@@ -144,13 +144,31 @@ impl PlatformClient {
             .map(|s| (s.modified, s.len))
     }
 
-    /// Posts `body` within `limit`, which cannot be longer than the client's own deadline. Returns the status,
+    /// The route the client was made for.
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// [`Self::post_to`] the route the client was made for.
+    ///
+    /// # Errors
+    /// See [`Self::post_to`].
+    pub(crate) async fn post(
+        &self,
+        body: String,
+        limit: Duration,
+    ) -> Result<(StatusCode, Vec<u8>), String> {
+        self.post_to(&self.url, body, limit).await
+    }
+
+    /// Posts `body` to `url`, a route of the same host, within `limit`, which cannot be longer than the client's own deadline. Returns the status,
     /// and the answer's body when the status is 200 (another status's body is not read).
     ///
     /// # Errors
     /// Why the platform did not answer. The text holds no token.
-    pub(crate) async fn post(
+    pub(crate) async fn post_to(
         &self,
+        url: &str,
         body: String,
         limit: Duration,
     ) -> Result<(StatusCode, Vec<u8>), String> {
@@ -163,7 +181,7 @@ impl PlatformClient {
         }
         let mut response = self
             .client()
-            .post(&self.url)
+            .post(url)
             .timeout(limit.min(self.timeout))
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_TYPE, "application/json")

@@ -278,7 +278,7 @@ impl Session {
 
 impl Analysis {
     /// The analysis of a statement from its parts.
-    fn of_parts(parts: crate::access::StatementParts) -> Result<Self, KrishivError> {
+    pub(crate) fn of_parts(parts: crate::access::StatementParts) -> Result<Self, KrishivError> {
         let calls_a_model = parts
             .analyzed
             .iter()

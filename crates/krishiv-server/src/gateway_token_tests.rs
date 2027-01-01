@@ -94,6 +94,7 @@ impl Platform {
             token_file: self.dir.path().join("token"),
             ca_file: None,
             compute_id: "cmp-1".to_owned(),
+            grants: false,
         }
     }
 

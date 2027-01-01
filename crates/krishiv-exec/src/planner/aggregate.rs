@@ -321,7 +321,8 @@ impl Planner<'_> {
     /// The input column of `plan`'s one grouping key when the aggregate may
     /// run sorted (design `P3-sortagg-morsel-runs.md` §1): no distinct call,
     /// an `Int8..Int64` key that is a plain column of a scan reached through
-    /// filters and column-only projections, `krishiv.exec.agg.sortedRuns` on
+    /// filters and column-only projections, no `count_min_sketch` (its copies
+    /// are reserved on the hash path only), `krishiv.exec.agg.sortedRuns` on
     /// and `krishiv.deterministicOrder` off.
     fn sorted_runs_candidate(&self, input: &Planned, plan: &AggregatePlan) -> Option<usize> {
         use krishiv_common::config::{ConfigValue, DETERMINISTIC_ORDER, EXEC_AGG_SORTED_RUNS};
@@ -332,7 +333,9 @@ impl Planner<'_> {
         let [key] = plan.group_by[..] else {
             return None;
         };
-        if plan.distinct.iter().any(|d| *d) {
+        if plan.distinct.iter().any(|d| *d)
+            || crate::aggregate::copies_large_groups(&plan.aggregates)
+        {
             return None;
         }
         let integer = matches!(
