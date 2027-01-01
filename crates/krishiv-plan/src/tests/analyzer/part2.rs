@@ -107,6 +107,21 @@ fn variable_versions_change_the_fingerprint() {
     assert_ne!(key, digest(&changed));
 }
 
+/// `spark.wap.branch` changes what a read returns, so a plan is not reused after it changed.
+#[test]
+fn the_wap_branch_changes_the_fingerprint() {
+    use crate::analyzer::fingerprint;
+    use std::collections::BTreeMap;
+    let digest = |branch: Option<&str>| {
+        let mut c = ctx();
+        c.wap_branch = branch.map(Into::into);
+        fingerprint(&c, BTreeMap::new()).digest()
+    };
+    assert_ne!(digest(None), digest(Some("a")));
+    assert_ne!(digest(None), digest(Some("")));
+    assert_ne!(digest(Some("a")), digest(Some("b")));
+}
+
 /// A subexpression shared through `Arc` inside a lateral alias item and a
 /// sort key over a dropped column is bound and walked once.
 #[test]
@@ -279,7 +294,10 @@ fn one_snapshot_per_table_per_query() {
         )
         .project(vec![c("x.a"), c("y.a")]);
     let a = run(plan, &ctx).unwrap();
-    assert_eq!(a.pins.values().map(|v| v.0).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        a.pins.values().map(|v| v.version.0).collect::<Vec<_>>(),
+        [1]
+    );
     assert_eq!(a.plan.root().to_string().matches("@ version 1").count(), 2);
 }
 
@@ -1275,5 +1293,35 @@ fn a_shared_operand_of_a_deciding_and_is_walked_once() {
         ],
     );
     let plan = LogicalPlan::table(["t"]).project(vec![call.alias("x")]);
+    assert_eq!(class(&run(plan, &ctx())), "OK");
+}
+
+/// The rewrite of several `DISTINCT` sets checks a constant argument over shared operands in one
+/// visit per node, not one per path.
+#[test]
+fn a_shared_constant_argument_beside_distinct_sets_is_walked_once() {
+    let call = |name: &str, args: Vec<Arc<Expr>>, distinct: bool| {
+        Expr::new(ExprNode::Function(crate::FunctionCall {
+            sql_operator: None,
+            name: name.to_owned(),
+            qualifier: Vec::new(),
+            args,
+            arg_names: Vec::new(),
+            distinct,
+            filter: None,
+            within_group: Vec::new(),
+        }))
+    };
+    let shared = (0..40).fold(Arc::new(Expr::from(Literal::Boolean(true))), |e, _| {
+        Arc::new(call("and", vec![Arc::clone(&e), e], false))
+    });
+    let plan = LogicalPlan::table(["t"]).aggregate(
+        vec![],
+        vec![
+            call("count", vec![Arc::new(c("a"))], true).alias("x"),
+            call("count", vec![Arc::new(c("b"))], true).alias("y"),
+            call("max_by", vec![Arc::new(c("a")), shared], false).alias("z"),
+        ],
+    );
     assert_eq!(class(&run(plan, &ctx())), "OK");
 }
