@@ -160,7 +160,7 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Prepared, KrishivError> {
 pub(super) async fn checked_analysis(
     session: &Session,
     df: &DataFrame,
-) -> Result<Analysis, KrishivError> {
+) -> Result<Arc<Analysis>, KrishivError> {
     let analysis = df.action_analysis().await?;
     session
         .authorize_shown_definer_reads(&analysis.analyzed)
