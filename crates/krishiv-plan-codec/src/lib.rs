@@ -104,7 +104,7 @@ pub mod task;
 mod write_base;
 
 pub use decode::{PlanFeatures, decode, decode_with, features_of, from_message};
-pub use encode::{encode, to_message};
+pub use encode::{encode, identity, to_message};
 pub use error::{CodecError, Result};
 pub use features::{
     Feature, FeatureKind, MIN_READER_VERSION, POST_MIGRATION_READER_VERSION, ReaderFeatures,

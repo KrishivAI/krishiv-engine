@@ -26,6 +26,7 @@
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
 mod server_identity;
+mod soft_delete;
 mod sql_views;
 mod views;
 
@@ -60,6 +61,8 @@ use crate::catalog_decl::{
     CATALOG_PREFIX, CatalogAuth, CatalogDecl, CatalogDeclarations, CatalogStorage, CatalogType,
     DeclMode, Delegation,
 };
+#[cfg(feature = "streaming")]
+pub use crate::stream_target::{StreamSink, StreamTarget, StreamWrite};
 
 #[cfg(feature = "streaming")]
 pub use crate::stream_table_source::{StreamRead, StreamScanRunner};
@@ -362,6 +365,20 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open(inputs)
+    }
+
+    /// The table as the target of a streaming query, opened for writing as
+    /// [`open_for_write`](Self::open_for_write) does; `None` for a table no streaming query can write.
+    ///
+    /// # Errors
+    /// As [`open_for_write`](Self::open_for_write).
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        let _ = inputs;
+        Box::pin(async { Ok(None) })
     }
 
     /// The table as the source of a streaming query, read with `inputs`: the source loads the
@@ -1309,60 +1326,6 @@ impl CatalogWrite for DeclaredCatalog {
         _to: &'a TableIdent,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move { Err(self.refuse("ALTER TABLE .. RENAME")) })
-    }
-}
-
-/// The refusal of a declared catalog that keeps no dropped objects.
-fn no_soft_delete(catalog: &str, statement: String) -> KrishivError {
-    krishiv_common::error::KrishivCatalogSoftDeleteUnsupported {
-        statement,
-        catalog: catalog.to_owned(),
-    }
-    .into()
-}
-
-impl CatalogSoftDelete for DeclaredCatalog {
-    fn list_dropped<'a>(
-        &'a self,
-        kind: DroppedKind,
-        scope: &'a [String],
-    ) -> BoxFuture<'a, Result<Vec<DroppedObject>, KrishivError>> {
-        Box::pin(async move {
-            let catalog = self.0.catalog()?;
-            match catalog.as_soft_delete() {
-                Some(sd) => sd.list_dropped(&self.1, kind, scope).await,
-                None => Err(no_soft_delete(
-                    &self.0.decl.name,
-                    format!("SHOW {}S DROPPED", kind_word(kind)),
-                )),
-            }
-        })
-    }
-
-    fn undrop<'a>(
-        &'a self,
-        kind: DroppedKind,
-        name: &'a [String],
-        id: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<(), KrishivError>> {
-        Box::pin(async move {
-            let catalog = self.0.catalog()?;
-            match catalog.as_soft_delete() {
-                Some(sd) => sd.undrop(&self.1, kind, name, id).await,
-                None => Err(no_soft_delete(
-                    &self.0.decl.name,
-                    format!("UNDROP {}", kind_word(kind)),
-                )),
-            }
-        })
-    }
-}
-
-fn kind_word(kind: DroppedKind) -> &'static str {
-    match kind {
-        DroppedKind::Table => "TABLE",
-        DroppedKind::Schema => "SCHEMA",
-        DroppedKind::Catalog => "CATALOG",
     }
 }
 

@@ -121,6 +121,14 @@ Kafka record timestamps must be in milliseconds since epoch per the Kafka protoc
 Ensure the Kafka producer sets the ProducerRecord timestamp in milliseconds.
 ~~~
 
+## KAFKA_NULL_TOPIC_IN_DATA
+
+No SQLSTATE.
+
+~~~text
+The Kafka message data sent to the producer contains a null topic. Use the `topic` option for setting a default topic.
+~~~
+
 ## KLL_INVALID_INPUT_SKETCH_BUFFER
 
 SQLSTATE `22000`.

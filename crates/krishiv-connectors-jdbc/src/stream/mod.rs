@@ -3,6 +3,7 @@
 //! applied in one transaction that also moves the sink's mark row.
 
 pub mod checks;
+pub mod destination;
 pub mod group;
 pub mod mark;
 pub mod options;

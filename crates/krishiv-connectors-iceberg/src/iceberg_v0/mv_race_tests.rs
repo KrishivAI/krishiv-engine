@@ -294,7 +294,7 @@ fn q_with_y() -> (SchemaRef, RecordBatch) {
 }
 
 /// Another writer's metadata-only commit (`mv_overwrite_tests`' helper).
-fn foreign_change(
+pub(super) fn foreign_change(
     catalog: &Catalog,
     change: impl FnOnce(TableMetadataBuilder) -> TableMetadataBuilder,
 ) -> (TableMetadata, String) {

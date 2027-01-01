@@ -14,7 +14,7 @@ use krishiv_exec::files::PathLocator;
 use krishiv_session::catalog_registry::{CatalogCaller, ScanInputs, StreamRead};
 use krishiv_session::stream_sources::BuiltStreamSource;
 
-use super::{Loaded, RestCatalog, RestTable, signed_paths, unsupported, vended_paths};
+use super::{Loaded, RestCatalog, RestTable, no_signer, signed_paths, unsupported, vended_paths};
 use crate::declared::rest_caller;
 use crate::declared::vended::VendedOp;
 
@@ -23,6 +23,8 @@ use crate::declared::vended::VendedOp;
 pub(super) struct StreamReload {
     pub(super) catalog: RestCatalog,
     pub(super) caller: CatalogCaller,
+    /// Whether the query loaded the table at its current state, not a branch, a tag or a snapshot.
+    pub(super) current: bool,
 }
 
 /// One table of `StreamReload`, by its names in the catalog.
@@ -43,16 +45,17 @@ const KEPT: usize = 2;
 /// `table` as the source `read` asks for.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a branch; a malformed option; the failures of reaching the
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a branch, a tag or a version; a malformed option; the failures of reaching the
 /// table's storage and of reading its current snapshot.
 pub(super) async fn open(
     table: Arc<RestTable>,
     inputs: ScanInputs,
     read: StreamRead,
 ) -> Result<BuiltStreamSource, KrishivError> {
-    if table.branch.is_some() {
+    // Each later load reads the table's current state, so the first one must be that too.
+    if !table.stream.current {
         return Err(unsupported(format!(
-            "reading a stream of a branch of the table {}",
+            "reading a stream of a branch, a tag or a version of the table {}",
             table.relation
         )));
     }
@@ -151,26 +154,16 @@ impl Reloaded {
     /// else the session's own.
     async fn paths(&self, loaded: &Loaded) -> Result<Arc<dyn PathLocator>, KrishivError> {
         let StreamReload { catalog, caller } = &self.from;
-        let signer = catalog.signer(caller, loaded, &self.relation);
-        let refuse = || {
-            unsupported(format!(
-                "Iceberg REST remote signing for the table {}",
-                self.relation
-            ))
-        };
+        let signer = catalog.signer(caller, &self.namespace, &self.name, loaded);
         if loaded.signing && signer.is_none() {
-            return Err(refuse());
+            return Err(no_signer(&self.relation));
         }
         let access =
             catalog.vended_access(caller, &self.namespace, &self.name, loaded, VendedOp::Read);
         match &access {
-            Some(read) if loaded.signing => signed_paths(
-                read,
-                signer.ok_or_else(refuse)?,
-                loaded,
-                &self.inputs,
-                &self.relation,
-            ),
+            Some(read) if loaded.signing => {
+                signed_paths(read, signer, loaded, &self.inputs, &self.relation)
+            }
             Some(read) => vended_paths(read, loaded, &self.inputs, &self.relation).await,
             None => Ok(Arc::clone(&self.inputs.paths)),
         }

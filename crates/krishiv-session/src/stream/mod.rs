@@ -13,6 +13,7 @@ mod rights;
 mod run;
 mod start;
 mod table_source;
+mod table_target;
 #[cfg(test)]
 mod tests;
 

@@ -358,6 +358,21 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.authorize_statement_targets(statement, class, env)
+            .await
+            .map(drop)
+    }
+
+    /// [`Self::authorize_statement`], with what the policy was asked about and allowed.
+    ///
+    /// # Errors
+    /// As [`Self::authorize_statement`].
+    pub(crate) async fn authorize_statement_targets(
+        &self,
+        statement: &Statement,
+        class: StatementClass,
+        env: &QueryEnv,
+    ) -> Result<Vec<(Securable, Privilege)>, KrishivError> {
         match self.state.mode {
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
@@ -553,13 +568,13 @@ impl Session {
 
     /// The checks of [`Self::authorize_statement`]; each denial is logged under `class`, or not at all
     /// when `class` is `None` (a quiet trial, asked through `authorize_quietly`, so the policy is not
-    /// told of it either).
+    /// told of it either). Returns what was asked and allowed, each once.
     async fn check_targets(
         &self,
         statement: &Statement,
         env: &QueryEnv,
         class: Option<StatementClass>,
-    ) -> Result<(), KrishivError> {
+    ) -> Result<Vec<(Securable, Privilege)>, KrishivError> {
         let denied = |e: KrishivError| {
             if let Some(class) = class {
                 log_denial(&self.state, class, &e);
@@ -649,7 +664,7 @@ impl Session {
                 checked.push((securable, target.privilege));
             }
         }
-        Ok(())
+        Ok(checked)
     }
 
     /// The table a write of `securable` changes: for a name that selects a branch of a declared

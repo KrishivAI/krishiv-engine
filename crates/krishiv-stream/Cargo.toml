@@ -19,8 +19,8 @@ workspace = true
 default = []
 # Durable state for checkpointed stateful queries (ADR 0019).
 slatedb = ["krishiv-state/slatedb"]
-# Tests over an in-memory durable store; never in a shipped build.
-test-store = ["slatedb", "krishiv-state/test-store"]
+# Tests over an in-memory store, for whichever durable backend is on; never in a shipped build.
+test-store = ["krishiv-state/test-store"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -57,7 +57,8 @@ object_store.workspace = true
 # The checkpoint files' JSON form (S0 §5.2).
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
-# The hash of a file source's options in its log entries (S0 §5.1).
+# The fingerprint of a plan whose recorded epochs are replayed exactly once, and the hash of a file
+# source's options in its log entries (S0 §5.1).
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

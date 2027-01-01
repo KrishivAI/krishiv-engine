@@ -145,9 +145,10 @@ fn damaged_transactions_are_refused() {
     longer.push(0);
     assert!(Staged::decode(FORMAT, &longer).is_err());
     assert!(matches!(
-        Staged::decode(2, &bytes),
-        Err(StageError::Version(2))
+        Staged::decode(FORMAT + 1, &bytes),
+        Err(StageError::Version(3))
     ));
+    Staged::decode(OLDEST, &bytes).unwrap();
 }
 
 #[tokio::test]

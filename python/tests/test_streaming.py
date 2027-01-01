@@ -8,6 +8,7 @@ where a test says that the engine cannot run something yet (``KRISHIV_UNSUPPORTE
 from __future__ import annotations
 
 import gc
+import os
 import subprocess
 import sys
 import threading
@@ -547,3 +548,41 @@ def test_an_observation_by_name_keeps_the_frame_a_stream_and_cannot_run_yet(tick
     with pytest.raises(errors.PySparkException) as e:
         observed.writeStream.format("noop").start()
     assert condition(e) == "KRISHIV_UNSUPPORTED_FEATURE"
+
+
+#: A PostgreSQL server that is thrown away afterwards, and the `psql` that reaches it.
+#: The extension must be built with the feature `jdbc`.
+POSTGRES_URL = os.environ.get("KRISHIV_TEST_POSTGRES_URL", "")
+PSQL = os.environ.get("KRISHIV_TEST_PSQL", "")
+
+
+def psql(sql: str) -> str:
+    command = [*PSQL.split(), "-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-c", sql]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+
+@pytest.mark.skipif(not (POSTGRES_URL and PSQL), reason="needs KRISHIV_TEST_POSTGRES_URL and KRISHIV_TEST_PSQL")
+def test_postgresql_sink_goes_on_after_a_stop(ticks: DataFrame, tmp_path: Path) -> None:
+    psql("CREATE TABLE py_ticks (value bigint)")
+
+    def written() -> list[int]:
+        return sorted(int(line) for line in psql("SELECT value FROM py_ticks").split())
+
+    for at_least in (20, 60):
+        query = (
+            ticks.select("value")
+            .writeStream.format("postgresql")
+            .option("url", POSTGRES_URL)
+            .option("dbtable", "py_ticks")
+            .option("checkpointLocation", str(tmp_path / "checkpoint"))
+            .start()
+        )
+        for _ in range(WAIT * 20):
+            if len(written()) >= at_least:
+                break
+            time.sleep(0.05)
+        query.stop()
+        assert query.exception() is None
+        values = written()
+        assert len(values) >= at_least
+        assert values == list(range(len(values)))
