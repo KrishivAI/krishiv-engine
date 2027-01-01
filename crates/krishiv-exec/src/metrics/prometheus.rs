@@ -263,6 +263,7 @@ mod tests {
             || Some(4),
         )?;
         for name in [
+            "krishiv.iceberg.signer.calls",
             "krishiv.delta.log_pool.wait_ms",
             "krishiv.delta.snapshot_cache.hits",
             "krishiv.delta.snapshot_cache.misses",
