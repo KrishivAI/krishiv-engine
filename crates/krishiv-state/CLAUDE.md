@@ -153,6 +153,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `tests/wide.rs` (model proptest over both backends, hysteresis, the v1 fixture `tests/fixtures/wide-header-v1.hex`
   with `KRISHIV_BLESS=1` to rewrite it, pinned key bytes, bounded memory) and `tests/wide/spill.rs`
   (one epoch over its budget, merges of many runs, failed spills; `KRISHIV_WIDE_KEY_MB=2048` for the full size).
+- `tests/read_order.rs`: a `multi_get` finds every row in any order of its keys, over every backend.
 - `tests/slots.rs`: equal keys in two slots stay apart in reads, scans and range deletes, over both backends.
 - `tests/conformance.rs`: the suite every backend passes (Memory and SlateDb): committed-only reads, restore and
   narrower restore, rescale (up, down, repeated, from an older epoch, empty; misfit snapshots refused), relocation (SlateDb), eviction with pre-1970 windows, failed epoch, bad snapshots, and a
