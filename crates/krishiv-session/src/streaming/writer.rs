@@ -308,11 +308,35 @@ impl DataStreamWriter {
         self.check(None, Some(flow)).await
     }
 
+    /// Checks that the query into the table `target` can start, and starts nothing.
+    ///
+    /// # Errors
+    /// Those of [`Self::start_flow`] before the query runs.
+    pub(crate) async fn can_start_flow(mut self, target: Target) -> Result<(), KrishivError> {
+        self.function = Some(target);
+        let (df, request) = self.request(None, None).await?;
+        let session = df.session.clone();
+        session
+            .on_executor(crate::stream::can_start(df, request))
+            .await
+    }
+
     async fn check(
-        mut self,
+        self,
         path: Option<&str>,
         flow: Option<FlowStart>,
     ) -> Result<StreamingQuery, KrishivError> {
+        let (df, request) = self.request(path, flow).await?;
+        let session = df.session.clone();
+        session.on_executor(crate::stream::start(df, request)).await
+    }
+
+    /// Spark's checks of the writer's settings, and the request they make.
+    async fn request(
+        mut self,
+        path: Option<&str>,
+        flow: Option<FlowStart>,
+    ) -> Result<(DataFrame, Request), KrishivError> {
         let df = self.df.clone();
         let session = df.session.clone();
         // A streaming query writes: its checkpoint, and mostly its sink.
@@ -463,8 +487,7 @@ impl DataStreamWriter {
             checkpoint,
             flow,
         };
-        let df = self.df;
-        session.on_executor(crate::stream::start(df, request)).await
+        Ok((self.df, request))
     }
 }
 

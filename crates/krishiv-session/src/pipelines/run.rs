@@ -192,6 +192,11 @@ pub(super) trait Refresher: Send + Sync {
         (planned, None)
     }
 
+    /// Checks a member before the run changes any: an error here ends the run with every dataset as it was.
+    fn check<'a>(&'a self, _job: RefreshJob<'a>) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
 
     /// Starts the flows of a streaming table or a sink for a continuous run.
@@ -952,6 +957,40 @@ async fn refresh_members(
                 "a continuous run of a pipeline with materialized views",
             ));
         }
+    }
+    for step in &steps {
+        let Some(member) = snapshot.deployment.members.get(step.index) else {
+            continue;
+        };
+        let (kind, forced) = refresher.effective(member, step.kind);
+        let job = RefreshJob {
+            session: &owner,
+            run,
+            member,
+            deployment: &snapshot.deployment,
+            kind,
+            storage: snapshot.storage.as_deref(),
+        };
+        let Err(error) = refresher.check(job).await else {
+            continue;
+        };
+        let store = &state.runtime.catalog_store;
+        if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
+            return Ok(Driven::Stopped);
+        }
+        // The run's record names the member that stopped it.
+        let mut reasons = step.reasons.clone();
+        reasons.extend(forced.map(str::to_owned));
+        let failed = MemberOutcome {
+            member: member.ident.clone(),
+            status: RunStatus::Failed,
+            refresh_id: None,
+            error: Some(run_error(&error)),
+            kind: Some(kind),
+            reasons,
+        };
+        unwritten.push((failed, None));
+        return Err(error);
     }
     let mut streams = Vec::new();
     let went = refresh_steps(

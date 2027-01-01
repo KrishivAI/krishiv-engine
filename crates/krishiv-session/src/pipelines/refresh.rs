@@ -56,6 +56,11 @@ impl Refresher for FullRefresher {
         }
     }
 
+    #[cfg(feature = "streaming")]
+    fn check<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<(), KrishivError>> {
+        Box::pin(async move { super::flows::check(&job).await })
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>> {
         Box::pin(async move {
             if job.member.kind != StoredKind::MaterializedView {

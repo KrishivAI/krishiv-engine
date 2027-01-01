@@ -203,6 +203,39 @@ fn a_triggered_run_reads_to_the_end_and_the_next_one_goes_on_from_there() {
 }
 
 #[test]
+fn a_sinks_own_checkpoint_location_has_no_effect() {
+    let (own, first, second) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let server = Server::new();
+    let run = |key: &str, checkpoint: &tempfile::TempDir| {
+        let mut flow = server.flow("f", checkpoint);
+        if let Target::Sink { options, .. } = &mut flow.target {
+            options.insert(key.to_owned(), own.path().display().to_string());
+        }
+        server.triggered(vec![flow]).unwrap();
+        server.recorded()
+    };
+    let before = run("checkpointLocation", &first);
+    // As a full refresh does: a new folder, so a new query that reads from the start.
+    let after = run("CHECKPOINTLOCATION", &second);
+    assert_ne!(after.query_id, before.query_id);
+    assert_eq!(after.start_slot, Some(0));
+    for (run, folder) in [(&before, &first), (&after, &second)] {
+        let name = folder.path().file_name().unwrap().to_str().unwrap();
+        assert!(
+            run.checkpoint_root.contains(name),
+            "{}",
+            run.checkpoint_root
+        );
+        assert!(folder.path().read_dir().unwrap().next().is_some());
+    }
+    assert!(own.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
 fn a_triggered_run_ends_when_it_may_not_go_on() {
     let location = tempfile::tempdir().unwrap();
     let server = Server::new();
@@ -312,7 +345,7 @@ fn a_run_that_ends_during_the_wait_before_a_start_does_not_wait_for_it() {
 }
 
 #[test]
-fn a_flow_that_a_newer_run_took_over_does_not_start_again() {
+fn a_flow_that_a_newer_run_took_over_does_not_run_again() {
     let location = tempfile::tempdir().unwrap();
     let old = Server::with_writer(Some(1));
     let mut one = old.running(&location);
@@ -326,7 +359,9 @@ fn a_flow_that_a_newer_run_took_over_does_not_start_again() {
     old.fake.add(2);
     let error = old.keep(&mut one, up_to(5)).unwrap_err();
     says(&error, "KRISHIV_STREAM_WRITER_FENCED");
-    assert_eq!(old.fake.builds(), builds);
+    // It found its epoch's record taken, which does not say by whom. The one start it then tries is refused.
+    assert_eq!(old.fake.builds(), builds + 1);
+    assert_eq!(old.active(), 0);
 }
 
 #[test]
@@ -401,7 +436,7 @@ fn changes_of_a() -> Arc<Type1> {
     use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
 
     let spec = AutoCdcSpec {
-        source: "changes".to_owned(),
+        source: "STREAM changes".to_owned(),
         keys: vec!["k".to_owned()],
         sequence_by: CdcExpr::Sql("v".to_owned()),
         delete_when: Some(CdcExpr::Sql("v >= 100".to_owned())),

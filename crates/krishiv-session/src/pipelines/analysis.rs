@@ -619,6 +619,8 @@ async fn check_flow(
         return Ok(());
     };
     let df = prepare_definition(deploy, members, graph, definition, Form::Stream).await?;
+    // With the sequence and the delete condition of an Auto CDC flow: a replay has to give them again.
+    let df = output_frame(definition, df).await?;
     let env = deploy.query_env();
     let analysis = df
         .analyzed_in_with_text(env, Some(&definition.text))
@@ -640,8 +642,16 @@ fn or_nullable(field: &StructField, nullable: bool) -> StructField {
     .with_metadata(field.metadata().clone())
 }
 
+/// The AUTO CDC flows of `member`.
+pub(super) fn cdc_flows(member: &MemberSpec) -> impl Iterator<Item = &AutoCdcSpec> {
+    member_definitions(member).filter_map(|(definition, _)| match definition {
+        Definition::AutoCdc(spec) => Some(&**spec),
+        _ => None,
+    })
+}
+
 fn is_cdc(member: &MemberSpec) -> bool {
-    member_definitions(member).any(|(d, _)| matches!(d, Definition::AutoCdc(_)))
+    cdc_flows(member).next().is_some()
 }
 
 /// The schema of `member`: the declared one, which every flow must fit, else the columns of its

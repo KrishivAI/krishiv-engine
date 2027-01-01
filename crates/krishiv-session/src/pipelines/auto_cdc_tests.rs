@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use arrow_schema::DataType as ArrowType;
 use serde::Deserialize;
 
 use super::*;
@@ -31,8 +32,9 @@ struct Case {
 
 #[derive(Deserialize)]
 struct Step {
-    target: Vec<String>,
-    auxiliary: Vec<String>,
+    /// Absent where Spark refused the first batch before it made the tables.
+    target: Option<Vec<String>>,
+    auxiliary: Option<Vec<String>>,
     error: Option<Refused>,
 }
 
@@ -51,7 +53,7 @@ impl Case {
             (None, None) => None,
         };
         AutoCdcSpec {
-            source: "changes".to_owned(),
+            source: "STREAM changes".to_owned(),
             keys: self.keys.clone(),
             sequence_by: CdcExpr::Sql(self.sequence_by.clone()),
             delete_when: self.delete_when.clone().map(CdcExpr::Sql),
@@ -115,7 +117,8 @@ impl Tables {
         let mut rows: Vec<String> = found
             .iter()
             .flat_map(|batch| {
-                let texts = batch.column(0).as_string::<i32>().iter();
+                let texts = arrow_cast::cast(batch.column(0), &ArrowType::Utf8).unwrap();
+                let texts = texts.as_string::<i32>().iter();
                 texts.map(|t| t.unwrap().to_owned()).collect::<Vec<_>>()
             })
             .collect();
@@ -179,6 +182,7 @@ async fn each_batch_gives_the_tables_of_spark() {
         assert_eq!(case.batches.len(), case.steps.len(), "{}", case.name);
         for (n, (batch, step)) in case.batches.iter().zip(&case.steps).enumerate() {
             let at = format!("{}, batch {n}", case.name);
+            let before = tables.state().await;
             let applied = tables.apply(n as u64, batch).await;
             match (&step.error, applied) {
                 (None, applied) => applied.unwrap_or_else(|e| panic!("{at}: {e}")),
@@ -193,8 +197,14 @@ async fn each_batch_gives_the_tables_of_spark() {
                 }
             }
             let (target, auxiliary) = tables.state().await;
-            assert_eq!(target, sorted(&step.target), "{at}: target");
-            assert_eq!(auxiliary, sorted(&step.auxiliary), "{at}: auxiliary");
+            let or_before = |recorded: &Option<Vec<String>>, before| match recorded {
+                Some(rows) => sorted(rows),
+                None => before,
+            };
+            assert!(step.error.is_some() || step.target.is_some(), "{at}");
+            assert_eq!(target, or_before(&step.target, before.0), "{at}: target");
+            let expected = or_before(&step.auxiliary, before.1);
+            assert_eq!(auxiliary, expected, "{at}: auxiliary");
         }
     }
 }
@@ -222,7 +232,7 @@ const AUXILIARY: &str = "struct<id:int,__spark_autocdc_metadata:\
 
 fn plain_spec() -> AutoCdcSpec {
     AutoCdcSpec {
-        source: "changes".to_owned(),
+        source: "STREAM changes".to_owned(),
         keys: vec!["id".to_owned()],
         sequence_by: CdcExpr::Sql("seq".to_owned()),
         delete_when: Some(CdcExpr::Sql("op = 'D'".to_owned())),
@@ -236,6 +246,45 @@ fn plain_spec() -> AutoCdcSpec {
 fn query(rows: &[String]) -> String {
     let rows = rows.join(", ");
     format!("SELECT * FROM VALUES {rows} AS t(id, v, seq, op)")
+}
+
+/// A batch that cannot be applied is refused before either table changes.
+#[tokio::test]
+async fn a_null_key_a_null_sequence_and_a_sequence_without_an_order_are_refused() {
+    let tables = Tables::new(plain_spec(), TARGET, AUXILIARY).await;
+    tables
+        .apply(0, &query(&["(1, 'a', 1, 'U')".to_owned()]))
+        .await
+        .unwrap();
+    let before = tables.state().await;
+    let fails = async |tables: &Tables, query: &str, class: &str| {
+        let error = tables.apply(1, query).await.unwrap_err();
+        assert_eq!(error.error_class().name(), class, "{error}");
+    };
+    let good = "(3, 'c', 3, 'U')".to_owned();
+    fails(
+        &tables,
+        &query(&[good.clone(), "(CAST(NULL AS INT), 'b', 2, 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NULL_KEY",
+    )
+    .await;
+    fails(
+        &tables,
+        &query(&[good, "(2, 'b', CAST(NULL AS INT), 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NULL_SEQUENCE",
+    )
+    .await;
+    assert_eq!(tables.state().await, before);
+
+    let mut unordered = plain_spec();
+    unordered.sequence_by = CdcExpr::Sql("map(1, 2)".to_owned());
+    let tables = Tables::new(unordered, TARGET, AUXILIARY).await;
+    fails(
+        &tables,
+        &query(&["(1, 'a', 1, 'U')".to_owned()]),
+        "AUTOCDC_MICROBATCH_VALIDATION.NON_ORDERABLE_SEQUENCE",
+    )
+    .await;
 }
 
 /// A stop between the two merges leaves the tombstones without the target's deletes. The batch is applied again.

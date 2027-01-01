@@ -92,7 +92,6 @@ async fn a_once_flow_is_a_batch_query() {
 async fn a_flow_that_is_not_stateless_is_refused_at_the_deploy() {
     let f = Fixture::new().await;
     for sql in [
-        "SELECT DISTINCT k FROM STREAM src",
         "SELECT a.k FROM STREAM src a JOIN src b ON a.k = b.k",
         "SELECT k FROM STREAM src UNION ALL SELECT k FROM STREAM src",
         "SELECT k FROM STREAM src WHERE k IN (SELECT k FROM src)",
@@ -104,6 +103,7 @@ async fn a_flow_that_is_not_stateless_is_refused_at_the_deploy() {
     }
     // Spark refuses these itself, in append mode or for any stream.
     for sql in [
+        "SELECT DISTINCT k FROM STREAM src",
         "SELECT k, count(*) AS n FROM STREAM src GROUP BY k",
         "SELECT k FROM STREAM src ORDER BY k",
     ] {

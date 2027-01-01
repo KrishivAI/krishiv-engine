@@ -523,6 +523,8 @@ mod metastore_test_tables;
 mod metric_views_tests;
 #[cfg(test)]
 mod overwrite_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod pipeline_flow_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]

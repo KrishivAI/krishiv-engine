@@ -81,7 +81,7 @@ async fn members_over_catalog_tables_report_nothing() {
     let graph = vec![
         mv("m", "SELECT k, upper(v) AS v FROM src"),
         view("v", "SELECT k FROM src"),
-        table("t", "SELECT * FROM src"),
+        table("t", "SELECT * FROM STREAM src"),
     ];
     let plan = deploy(&f.session, f.request("p", graph)).await;
     assert_eq!(plan.members.len(), 3);
@@ -142,7 +142,7 @@ async fn a_read_by_path_is_reported_also_through_views() {
 #[tokio::test]
 async fn a_sink_reports_its_format() {
     let f = Fixture::new().await;
-    let graph = vec![sink("out", "Kafka", "SELECT * FROM src")];
+    let graph = vec![sink("out", "Kafka", "SELECT * FROM STREAM src")];
     let mut request = f.request("p", graph);
     request.dry_run = true;
     let plan = deploy(&f.session, request).await;

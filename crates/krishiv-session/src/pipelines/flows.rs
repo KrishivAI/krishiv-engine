@@ -13,6 +13,10 @@
 //! A run that finds a flow without a query id was preceded by one that died between 1 and 3 and does all three again, so
 //! the table never keeps rows that no checkpoint knows of. For a sink a full refresh is only the new folder.
 //!
+//! Before the first member of a run is touched, [`check`] asks for every streaming table of the run whether its flows
+//! can start and whether the auxiliary table of an AUTO CDC flow is its own: a flow that is refused only after step 2
+//! would leave an empty table.
+//!
 //! Each flow has a session of its own, so the settings and temporary views of one are not the next's. Dropping it stops
 //! the flow's query.
 
@@ -39,10 +43,16 @@ use super::storage::{is_managed, located};
 use super::work::over;
 use super::{DeployRequest, unsupported};
 use crate::stream::{StreamingQuery, is_fenced};
-use crate::{DataFrame, Session};
+use crate::{DataFrame, DataStreamWriter, Session};
 
 /// The folder below a pipeline's storage that holds its flows' checkpoints.
 const FOLDER: &str = "_krishiv_flows";
+
+/// The writer's option that names the checkpoint folder.
+const CHECKPOINT: &str = "checkpointLocation";
+
+/// The trigger of the flows of a continuous run: batch after batch.
+const CONTINUOUS: StreamTrigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
 
 /// The format of the streaming tables' catalogs, which an AUTO CDC flow's auxiliary table has too.
 const TABLE_FORMAT: &str = "iceberg";
@@ -80,6 +90,17 @@ enum Target {
     },
 }
 
+impl Target {
+    /// The table as a streaming query's target; `None` for a sink.
+    fn table(&self) -> Option<crate::stream::Target> {
+        match self {
+            Self::Table(table) => Some(crate::stream::Target::Table(table.clone())),
+            Self::AutoCdc(type1) => Some(crate::stream::Target::AutoCdc(Arc::clone(type1))),
+            Self::Sink { .. } => None,
+        }
+    }
+}
+
 /// One flow, ready to start.
 struct Flow {
     name: String,
@@ -98,27 +119,40 @@ impl Flow {
         trigger: StreamTrigger,
     ) -> Result<StreamingQuery, KrishivError> {
         let start = FlowStart::new(&self.df.session, run, self.name.clone())?;
+        let writer = self.writer(trigger);
+        match self.target.table() {
+            Some(target) => writer.start_flow(Some(target), start).await,
+            None => writer.start_flow(None, start).await,
+        }
+    }
+
+    /// Checks that a flow into a table can start, and starts nothing. A sink is not asked.
+    async fn can_start(&self, trigger: StreamTrigger) -> Result<(), KrishivError> {
+        match self.target.table() {
+            Some(target) => self.writer(trigger).can_start_flow(target).await,
+            None => Ok(()),
+        }
+    }
+
+    fn writer(&self, trigger: StreamTrigger) -> DataStreamWriter {
         let writer = self
             .df
             .write_stream()
             .query_name(&self.query_name)
-            .trigger(trigger)
-            .option("checkpointLocation", &self.checkpoint);
-        match &self.target {
-            Target::Table(table) => {
-                let target = crate::stream::Target::Table(table.clone());
-                writer.start_flow(Some(target), start).await
-            }
-            Target::AutoCdc(type1) => {
-                let target = crate::stream::Target::AutoCdc(Arc::clone(type1));
-                writer.start_flow(Some(target), start).await
-            }
+            .trigger(trigger);
+        let writer = match &self.target {
             Target::Sink { format, options } => {
-                let options = options.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-                let writer = writer.format(format).options(options);
-                writer.start_flow(None, start).await
+                // Spark lets a sink's own `checkpointLocation` replace the pipeline's. Here a run goes on from the
+                // folder it recorded and a full refresh takes a new one, so the option has no effect.
+                let options = options
+                    .iter()
+                    .filter(|(key, _)| !key.eq_ignore_ascii_case(CHECKPOINT))
+                    .map(|(key, value)| (key.as_str(), value.as_str()));
+                writer.format(format).options(options)
             }
-        }
+            Target::Table(_) | Target::AutoCdc(_) => writer,
+        };
+        writer.option(CHECKPOINT, &self.checkpoint)
     }
 }
 
@@ -143,11 +177,32 @@ pub(super) async fn refresh(job: &RefreshJob<'_>) -> Result<String, KrishivError
     Ok(crate::session::job_uuid())
 }
 
+/// Checks that the flows of a streaming table can start and that no other dataset holds its auxiliary table. Changes
+/// nothing. A sink has nothing to lose and is checked when it starts.
+pub(super) async fn check(job: &RefreshJob<'_>) -> Result<(), KrishivError> {
+    if job.member.kind != StoredKind::StreamingTable {
+        return Ok(());
+    }
+    let trigger = if job.run.continuous {
+        CONTINUOUS
+    } else {
+        StreamTrigger::AvailableNow
+    };
+    for flow in &defined(job).await?.flows {
+        if let Target::AutoCdc(type1) = &flow.target {
+            type1
+                .check_owner(&flow.df.session, Some(&job.run.pipeline_id))
+                .await?;
+        }
+        flow.can_start(trigger).await?;
+    }
+    Ok(())
+}
+
 /// Starts the flows of a member, which go on until they are stopped.
 pub(super) async fn start(job: &RefreshJob<'_>) -> Result<Box<dyn Streams>, KrishivError> {
     let flows = prepare(job).await?;
-    let trigger = StreamTrigger::ProcessingTime { interval_ms: 0 };
-    let running = start_all(flows, job.run, trigger).await?;
+    let running = start_all(flows, job.run, CONTINUOUS).await?;
     Ok(Box::new(MemberFlows {
         running,
         restarts: RESTARTS,
@@ -314,24 +369,28 @@ async fn pause(session: &Session, run: &RunRecord, time: Duration) -> Result<boo
     }
 }
 
-/// The flows of the job's member, with the checkpoints they start at. The table of flows that start from nothing is
-/// empty when this returns.
-async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
+/// The flows of a member as its definition has them.
+struct Defined {
+    flows: Vec<Flow>,
+    /// The folder of the pipeline's checkpoints.
+    root: String,
+}
+
+/// The flows of the job's member without checkpoints, once the member is one that runs and the owner may write it.
+async fn defined(job: &RefreshJob<'_>) -> Result<Defined, KrishivError> {
     let &RefreshJob {
         session: owner,
-        run,
         member,
         deployment,
-        kind,
         storage,
+        ..
     } = job;
     let Some(storage) = storage else {
         return Err(unsupported(
             "running the streaming tables and sinks of a pipeline without a storage location",
         ));
     };
-    let is_table = member.kind == StoredKind::StreamingTable;
-    if is_table {
+    if member.kind == StoredKind::StreamingTable {
         check_table(member)?;
         may_modify(owner, member).await?;
     }
@@ -352,8 +411,22 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
     let graph = analysis::lower_graph(owner, &request, sensitive).await?;
-    let mut flows = frames(owner, &policy, &request, &graph, member).await?;
+    let flows = frames(owner, &policy, &request, &graph, member).await?;
+    Ok(Defined { flows, root })
+}
 
+/// The flows of the job's member, with the checkpoints they start at. The table of flows that start from nothing is
+/// empty when this returns.
+async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
+    let Defined { mut flows, root } = defined(job).await?;
+    let &RefreshJob {
+        session: owner,
+        run,
+        member,
+        kind,
+        ..
+    } = job;
+    let is_table = member.kind == StoredKind::StreamingTable;
     let pipeline = &run.pipeline_id;
     let store = &owner.state.runtime.catalog_store;
     let known: Vec<Option<FlowRun>> = store.pipelines(|catalog| {
@@ -390,6 +463,11 @@ async fn prepare(job: &RefreshJob<'_>) -> Result<Vec<Flow>, KrishivError> {
                 owner.state.principal.as_ref().clone(),
                 Arc::clone(&owner.state.policy),
             );
+            for flow in &flows {
+                if let Target::AutoCdc(type1) = &flow.target {
+                    type1.check_owner(&session, Some(&run.pipeline_id)).await?;
+                }
+            }
             empty(&session, run, member).await?;
             for flow in &flows {
                 if let Target::AutoCdc(type1) = &flow.target {

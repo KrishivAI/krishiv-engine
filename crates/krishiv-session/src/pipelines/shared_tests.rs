@@ -913,4 +913,8 @@ async fn the_json_of_a_plan_and_a_status_keeps_its_field_names() {
         "status",
     ];
     assert_eq!(keys(&run["members"][0]), fields);
+    // A streaming table of the session catalog cannot run, and the run names it.
+    let first = run["members"][0]["member"].to_string();
+    assert!(first.contains("shared_events"), "{first}");
+    assert_eq!(run["members"][0]["status"], "failed");
 }

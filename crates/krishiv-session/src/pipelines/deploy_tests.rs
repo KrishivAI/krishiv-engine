@@ -1384,7 +1384,7 @@ fn applied(name: &str, key: &str, sequence: &str) -> MemberSpec {
     use crate::pipeline_graph::{AutoCdcSpec, CdcExpr, ScdType};
 
     let spec = AutoCdcSpec {
-        source: "src".to_owned(),
+        source: "STREAM src".to_owned(),
         keys: vec![key.to_owned()],
         sequence_by: CdcExpr::Sql(sequence.to_owned()),
         delete_when: Some(CdcExpr::Sql("v = 'gone'".to_owned())),
@@ -1444,6 +1444,24 @@ async fn an_auto_cdc_flow_deploys_a_table_with_its_metadata_column() {
     assert_eq!(customers.class, MemberClass::Removed);
     assert_eq!(customers.auto_cdc_flow.as_ref().unwrap().keys, ["k"]);
     assert_eq!(member(&removed, "other").auto_cdc_flow, None);
+}
+
+/// A replay after a failure must give the same sequence and the same deletes.
+#[cfg(feature = "streaming")]
+#[tokio::test]
+async fn an_auto_cdc_flow_with_a_nondeterministic_expression_is_refused() {
+    use crate::pipeline_graph::CdcExpr;
+
+    let f = Fixture::new().await;
+    let mut deletes = applied("customers", "k", "k");
+    if let Definition::AutoCdc(spec) = &mut deletes.flows[0].source {
+        spec.delete_when = Some(CdcExpr::Sql("rand() > 0.5".to_owned()));
+    }
+    for member in [applied("customers", "k", "k + rand()"), deletes] {
+        let request = f.request("p", vec![member]);
+        let text = refused(&f.session, request, "KRISHIV_UNSUPPORTED_FEATURE").await;
+        assert!(text.contains("nondeterministic"), "{text}");
+    }
 }
 
 #[cfg(feature = "streaming")]
