@@ -39,7 +39,9 @@
 //!   `split_offsets` (as Krishiv's data files). A table that asks for Avro
 //!   ([`WriteFormat::of_deletes`]) gets Avro files, whose header says
 //!   `delete-type: position` and whose entry has no bounds, as Java's: such a
-//!   file is not file-scoped and applies by its partition.
+//!   file is not file-scoped and applies by its partition. One that asks for
+//!   ORC gets ORC files, with `delete-type` in their footer and the bounds a
+//!   Parquet one has.
 //!
 //! Both are encoded in memory before they are written (a DV is a few bytes
 //! per run of positions, a position delete file a few bytes per position);
