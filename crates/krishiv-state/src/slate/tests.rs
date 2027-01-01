@@ -481,16 +481,17 @@ async fn an_old_writer_compacting_after_a_clone_does_not_change_the_clones_reads
     );
 }
 
-/// An object store whose writes wait while `held` is set. It counts its reads, and each takes `latency`.
+/// An object store whose writes wait while `held` is set. It notes what is read, and each read takes `latency`.
 #[derive(Debug)]
 struct HoldStore {
     inner: InMemory,
     held: tokio::sync::watch::Sender<bool>,
     latency: std::time::Duration,
-    reads: AtomicUsize,
     reading: AtomicUsize,
     /// The most reads there were at once.
     most: AtomicUsize,
+    /// What was read, in order.
+    paths: std::sync::Mutex<Vec<Path>>,
 }
 
 impl fmt::Display for HoldStore {
@@ -505,10 +506,23 @@ impl HoldStore {
             inner: InMemory::new(),
             held: tokio::sync::watch::channel(false).0,
             latency,
-            reads: AtomicUsize::new(0),
             reading: AtomicUsize::new(0),
             most: AtomicUsize::new(0),
+            paths: std::sync::Mutex::default(),
         }
+    }
+
+    /// What was read since the last call.
+    fn take_paths(&self) -> Vec<Path> {
+        std::mem::take(&mut *self.paths.lock().unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// The data files read since the last call: the blocks a scan did not find in the cache. Manifests do not
+    /// count: SlateDB polls the manifest once in the background right after an open, whatever the poll interval.
+    fn take_data_paths(&self) -> Vec<Path> {
+        let mut paths = self.take_paths();
+        paths.retain(|p| p.parts().any(|part| part.as_ref() == "compacted"));
+        paths
     }
 
     async fn wait(&self) {
@@ -543,7 +557,10 @@ impl ObjectStore for HoldStore {
         location: &Path,
         options: object_store::GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.paths
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .push(location.clone());
         let reading = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(reading, Ordering::SeqCst);
         if !self.latency.is_zero() {
@@ -997,7 +1014,8 @@ async fn grouped_delete_ranges_keep_their_place_among_puts() {
     assert_eq!(keys, vec![key(3, "new")]);
 }
 
-/// No compactor and no poll of the manifest, so that only the test's own reads reach the store.
+/// No compactor, and no poll of the manifest after the one SlateDB starts with, so only the test's own reads reach the
+/// data files.
 fn no_background_reads(s: &mut Settings) {
     s.compactor_options = None;
     s.manifest_poll_interval = std::time::Duration::from_secs(3_600);
@@ -1047,14 +1065,18 @@ async fn count(h: &dyn StateHandle, at: EpochId) -> usize {
 async fn a_repeated_scan_reads_the_block_cache() {
     let store = Arc::new(HoldStore::new(std::time::Duration::ZERO));
     let h = cold(&store).await;
-    let mut reads = Vec::new();
-    for _ in 0..2 {
-        let before = store.reads.load(Ordering::SeqCst);
-        assert_eq!(count(&*h, EpochId(1)).await, 320);
-        reads.push(store.reads.load(Ordering::SeqCst) - before);
-    }
-    assert!(reads[0] > 0, "the first scan finds an empty cache");
-    assert_eq!(reads[1], 0, "the second scan finds every block");
+    store.take_paths();
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert!(
+        !store.take_data_paths().is_empty(),
+        "the first scan finds an empty cache"
+    );
+    assert_eq!(count(&*h, EpochId(1)).await, 320);
+    assert_eq!(
+        store.take_data_paths(),
+        Vec::<Path>::new(),
+        "the second scan finds every block"
+    );
     h.close().await;
 }
 
