@@ -1070,7 +1070,13 @@ fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
         .find(|p| p.extension().is_some_and(|e| e == "parquet"))
         .unwrap();
     let base = w.dir.path().join("ext");
-    for name in ["p", "p#1", "p?1"] {
+    // Windows allows no `?` in a name.
+    let names: &[&str] = if cfg!(windows) {
+        &["p", "p#1"]
+    } else {
+        &["p", "p#1", "p?1"]
+    };
+    for name in names {
         std::fs::create_dir_all(base.join(name)).unwrap();
         std::fs::copy(&part, base.join(name).join("rows.parquet")).unwrap();
     }
@@ -1081,8 +1087,9 @@ fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
         &format!("GRANT SELECT ON PATH '{}' TO user:ana", at("p")),
     );
     assert_eq!(ok(&ana, &read("p")), 1);
-    for name in ["p#1", "p?1"] {
-        assert_eq!(ok(&root, &read(name)), 1, "{name} is readable by its name");
+    // The pattern reads every neighbour.
+    for (name, rows) in [("p#1", 1), ("p?1", names.len() - 1)] {
+        assert_eq!(ok(&root, &read(name)), rows, "{name}");
         denied(&ana, &read(name));
     }
 }

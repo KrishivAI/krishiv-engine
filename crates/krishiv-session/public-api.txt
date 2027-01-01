@@ -2514,6 +2514,7 @@ pub krishiv_session::mv::store::PendingRoot::location: alloc::string::String
 pub krishiv_session::mv::store::PendingRoot::overwrite: bool
 pub krishiv_session::mv::store::PendingRoot::query_id: alloc::string::String
 pub krishiv_session::mv::store::PendingRoot::reasons: alloc::vec::Vec<alloc::string::String>
+pub krishiv_session::mv::store::PendingRoot::source_reads: alloc::collections::btree::map::BTreeMap<alloc::string::String, krishiv_session::mv::store::SourceMark>
 impl core::clone::Clone for krishiv_session::mv::store::PendingRoot
 pub fn krishiv_session::mv::store::PendingRoot::clone(&self) -> krishiv_session::mv::store::PendingRoot
 impl core::cmp::Eq for krishiv_session::mv::store::PendingRoot
