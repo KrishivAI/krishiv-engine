@@ -132,6 +132,16 @@ async fn start_store(
     host: Option<Arc<dyn UdfHost>>,
     store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
 ) -> Running {
+    start_policy(python, host, store, None).await
+}
+
+/// [`start_store`], with every session under `policy` instead of its caller's role when given.
+async fn start_policy(
+    python: Option<&Path>,
+    host: Option<Arc<dyn UdfHost>>,
+    store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
+    policy: Option<Arc<Revocable>>,
+) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let v = secret(dir.path(), "v", VIEWER);
     let o = secret(dir.path(), "o", OPERATOR);
@@ -164,6 +174,10 @@ async fn start_store(
             .map(OsString::from)
             .to_vec(),
     };
+    // A test that changes the policy counts what its worker ran: no pause may replace the worker.
+    if policy.is_some() {
+        config.idle_timeout = std::time::Duration::from_secs(3600);
+    }
     let pool = Pool::new(config).expect("pool");
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory = role_sessions(
@@ -172,6 +186,18 @@ async fn start_store(
         Arc::clone(&denials),
     )
     .expect("factory");
+    let factory = match policy {
+        None => factory,
+        Some(policy) => Box::new(
+            move |_: &krishiv_session::auth::Authenticated,
+                  _: krishiv_session::Transport,
+                  _: Option<krishiv_plan::analyzer::SparkProfile>| {
+                Session::builder()
+                    .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+                    .build()
+            },
+        ),
+    };
     let mut manager = SessionManager::new(factory, SessionLimits::default())
         .with_udf_host(host.unwrap_or_else(|| Arc::new(pool.clone())));
     if let Some(store) = store {
