@@ -679,8 +679,8 @@ pub(crate) async fn run(
     }
     if let Some(sweep) = aside {
         gate.sleep().await;
-        let _swept =
-            (tokio::time::timeout(HANGS, sweep).await).expect("the sweep that slept hangs");
+        let slept = tokio::time::timeout(HANGS, sweep).await;
+        let _swept = slept.unwrap_or_else(|_| panic!("the sweep that slept hangs"));
     }
     let last = io.worker.lock().await.last;
     let found_damage =
