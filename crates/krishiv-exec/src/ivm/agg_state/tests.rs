@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::{
     AGG_STATE_V1, AGG_STATE_V2, AGG_STATE_V3, AggState, AggStateError, GroupState, IvmAggSpec,
-    emit_array,
+    double, emit_array,
 };
 use crate::aggregate::{AggregateExpr, AggregateFunction as F, plain};
 
@@ -471,6 +471,30 @@ fn an_integral_mean_is_exact_and_guarded_from_2_53() {
     }
 }
 
+/// Spark converts each value to `double` before it adds it: 2^53 + 1 counts as 2^53.
+#[test]
+fn an_integral_mean_adds_its_values_as_doubles() {
+    const E: i64 = 1 << 53;
+    let s = spec(F::Avg, DataType::Int64, true);
+    let mean = |g: &GroupState| g.calls()[0].emit(&s).unwrap().map(bits);
+    for values in [[E + 1, -E], [-E, E + 1]] {
+        let column: ArrayRef = Arc::new(Int64Array::from(values.to_vec()));
+        let mut g = GroupState::new(&integers(1));
+        for row in 0..2 {
+            g.apply(&[s.value_at(&column, row).unwrap()], 1).unwrap();
+        }
+        assert_eq!(mean(&g), Some(0.0), "{values:?}");
+        let first = s.value_at(&column, 0).unwrap();
+        g.apply(&[first], -1).unwrap();
+        let rest = if values[0] < 0 { E } else { -E };
+        assert_eq!(mean(&g), Some(double(rest.into())), "{values:?}");
+    }
+    // The sum of integers stays exact.
+    let column: ArrayRef = Arc::new(Int64Array::from(vec![E + 1]));
+    let sum = spec(F::Sum, DataType::Int64, true);
+    assert_eq!(sum.value_at(&column, 0).unwrap(), Some((E + 1).into()));
+}
+
 #[test]
 fn an_integral_mean_takes_rows_out() {
     let s = spec(F::Avg, DataType::Int32, true);
@@ -510,9 +534,12 @@ fn value_at_reads_each_argument_family() {
     );
     assert_eq!(d.value_at(&decs, 0).unwrap(), Some(123));
     assert!(d.value_at(&ints, 0).is_err(), "a column of another type");
-    let c = spec(F::Count, DataType::Utf8, true);
-    assert_eq!(c.value_at(&ints, 0).unwrap(), Some(0));
-    assert!(!c.keeps_sum());
+    for f in [F::Count, F::RegrCount] {
+        let c = spec(f, DataType::Float64, true);
+        assert_eq!(c.value_at(&ints, 0).unwrap(), Some(0));
+        assert_eq!(c.value_at(&ints, 1).unwrap(), None);
+        assert!(!c.keeps_sum());
+    }
 }
 
 /// The bits of `x`, as a floating-point call takes them.

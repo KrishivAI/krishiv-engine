@@ -19,8 +19,9 @@
 //! Spark's `Average.evaluate` (decimal `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI when the mean does not fit,
 //! intervals `HALF_UP`). A decimal sum past its type is the one-partition answer (`local[1]`): Spark gives
 //! `NUMERIC_VALUE_OUT_OF_RANGE` instead when every input partition's partial fits and only the merge
-//! overflows (fixture `ivm-sum-order.json`, section `partitioned`). AVG over an integral input is the exact sum
-//! rounded once to `double` and divided by the count. SUM and AVG over a floating-point input keep the exact sum
+//! overflows (fixture `ivm-sum-order.json`, section `partitioned`). AVG over an integral input converts each
+//! value to `double`, as Spark does before it adds them, and is the exact sum of those rounded once to `double` and
+//! divided by the count. SUM and AVG over a floating-point input keep the exact sum
 //! of the values ([`ExactSum`]), so a retraction takes out exactly what its insertion added; the sum is rounded
 //! once, where Spark rounds at every addition, so the last bits can differ from Spark's (ADR 0017).
 //!
@@ -213,7 +214,7 @@ pub struct IvmAggSpec {
 }
 
 impl IvmAggSpec {
-    /// The spec of `expr` (`count`, `sum`, `try_sum`, `avg`, `try_avg` over a raw input) under
+    /// The spec of `expr` (`count`, `regr_count`, `sum`, `try_sum`, `avg`, `try_avg` over a raw input) under
     /// `spark.sql.ansi.enabled = ansi`.
     ///
     /// # Errors
@@ -222,7 +223,8 @@ impl IvmAggSpec {
     pub fn new(expr: &AggregateExpr, ansi: bool) -> Result<Self> {
         use AggregateFunction as F;
         let op = match &expr.function {
-            F::Count => Op::Count,
+            // `regr_count(y, x)` counts the rows with both arguments, as `count(y, x)` does.
+            F::Count | F::RegrCount => Op::Count,
             F::Sum => Op::Sum,
             F::TrySum => Op::TrySum,
             F::Avg => Op::Avg,
@@ -293,8 +295,9 @@ impl IvmAggSpec {
     }
 
     /// The argument value of row `row` of `column` as [`AggState::apply`] takes it: the integer, the unscaled
-    /// decimal, the months, the microseconds or the bits of the `double` (`f64::to_bits`); `None` for NULL. COUNT reads only whether it is NULL (a
-    /// multi-argument `count(a, b)` passes `Some(0)` when every argument is non-NULL).
+    /// decimal, the months, the microseconds or the bits of the `double` (`f64::to_bits`); `None` for NULL. The mean of
+    /// integers takes the integer nearest to it that a `double` holds, which is what Spark adds. COUNT reads only
+    /// whether it is NULL (a multi-argument `count(a, b)` passes `Some(0)` when every argument is non-NULL).
     ///
     /// # Errors
     /// An internal error for a column of another type than the spec's argument.
@@ -313,8 +316,11 @@ impl IvmAggSpec {
             (Family::Integral | Family::IntegralMean, DataType::Int32) => {
                 column.as_primitive::<Int32Type>().value(row).into()
             }
-            (Family::Integral | Family::IntegralMean, DataType::Int64) => {
+            (Family::Integral, DataType::Int64) => {
                 column.as_primitive::<Int64Type>().value(row).into()
+            }
+            (Family::IntegralMean, DataType::Int64) => {
+                in_double(column.as_primitive::<Int64Type>().value(row))
             }
             (Family::Decimal { .. }, DataType::Decimal64(..)) => {
                 column.as_primitive::<Decimal64Type>().value(row).into()
@@ -991,6 +997,15 @@ impl Reader<'_> {
 )]
 fn double(v: i128) -> f64 {
     v as f64
+}
+
+/// The value of `v` after its conversion to `double`, which is an integer too.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a double of at most 2^63 in size, without a fraction"
+)]
+fn in_double(v: i64) -> i128 {
+    double(v.into()) as i128
 }
 
 /// A column of [`AggState::emit`] values of `spec`'s result type.

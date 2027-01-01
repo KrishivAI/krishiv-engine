@@ -113,11 +113,18 @@ impl Session {
         {
             *reasons = RefreshReasons::new([lost]);
         }
-        // A saved root has a checkpoint. A run without it would start over, and the view would keep its old rows.
+        // A saved root has a checkpoint of the newest epoch the view's table took. A run without it would use the
+        // numbers of old epochs again, and the view would keep its old rows.
+        let mut gone = false;
         if reasons.is_empty()
             && let Some(root) = &entry.state.root
-            && self.checkpoint_is_gone(&root.location).await?
         {
+            let table = self.view_sink(&view.analysis.env.catalog.delta, view.location)?;
+            let applied = newest(&table, &root.query_id).await?;
+            let epoch = applied.map_or(root.epoch, |commit| commit.epoch.max(root.epoch));
+            gone = self.checkpoint_is_gone(&root.location, epoch).await?;
+        }
+        if gone && let Some(root) = &entry.state.root {
             tracing::warn!(target: "krishiv::mv", view = %name, folder = %root.location,
                 "the saved state of a materialized view is gone");
             *reasons = RefreshReasons::new([RefreshReason::MissingOperatorState]);

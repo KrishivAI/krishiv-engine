@@ -665,6 +665,7 @@ impl Session {
             }
             #[cfg(feature = "delta")]
             RefreshKind::MaterializedView { name, full, .. } => {
+                self.check_view_statement("REFRESH MATERIALIZED VIEW")?;
                 // Only a view Krishiv recorded is refreshed; every other name stays refused.
                 let refreshed = match ddl_table_parts(name) {
                     Some(parts) => self.refresh_materialized_view(&parts, *full).await?,
@@ -676,6 +677,7 @@ impl Session {
             }
             #[cfg(not(feature = "delta"))]
             RefreshKind::MaterializedView { .. } => {
+                self.check_view_statement("REFRESH MATERIALIZED VIEW")?;
                 return Err(unsupported("REFRESH MATERIALIZED VIEW"));
             }
             RefreshKind::Path { .. } => {

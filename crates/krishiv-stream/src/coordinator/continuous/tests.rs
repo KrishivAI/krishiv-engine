@@ -242,7 +242,11 @@ impl CheckpointWriter for FakeWriter {
 struct NoHook;
 
 impl BatchSinkHook for NoHook {
-    fn call(&self, _epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        _epoch: EpochId,
+        _txns: Vec<crate::sink::PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async { Ok(()) })
     }
 

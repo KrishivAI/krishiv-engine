@@ -3,9 +3,11 @@
 //!
 //! A run is queued in the catalog, waits for the pipeline's run lock, fixes the version it
 //! runs, checks the owner's access to the pipeline's storage and its marker, then refreshes the
-//! members in dependency order as the pipeline's owner. It stops at the first member that fails,
-//! or before the next member once `stop` recorded a cancel. Members already refreshed keep their
-//! data; only a run whose members all succeeded records an epoch.
+//! members in dependency order as the pipeline's owner. A member that fails fails the run, and the
+//! members that read it, directly or not, are left out of it; those that do not are still refreshed,
+//! so one broken member does not hold back the rest. The run stops before the next member once
+//! `stop` recorded a cancel. Members already refreshed keep their data; only a run whose members all
+//! succeeded records an epoch.
 //!
 //! One [`EngineRuntime`](crate::EngineRuntime) holds one [`RunLocks`], shared by its sessions: a pipeline has at most one run at work and one waiting, and
 //! a request that finds a waiting run joins it. A run ends with its last caller: dropping the
@@ -112,6 +114,23 @@ struct Step {
     def: DefFp,
 }
 
+/// What a run does: its members in dependency order, and the graph they come from.
+struct RunPlan {
+    steps: Vec<Step>,
+    graph: Graph,
+    case_sensitive: bool,
+}
+
+impl RunPlan {
+    /// The members that read `failed`, directly or not, and `failed` itself.
+    fn held_back(&self, deployment: &PipelineDeployment, failed: &DatasetName) -> BTreeSet<usize> {
+        let members: Vec<_> = deployment.members.iter().map(|m| &m.ident).collect();
+        with_readers(&self.graph, &members, self.case_sensitive, |member| {
+            member == failed
+        })
+    }
+}
+
 /// One member's refresh.
 pub(super) struct RefreshJob<'a> {
     /// A session of the pipeline's owner.
@@ -128,6 +147,16 @@ pub(super) struct RefreshJob<'a> {
 
 /// What refreshes a member and commits the result. Returns the refresh id.
 pub(super) trait Refresher: Send + Sync {
+    /// The kind of refresh this refresher does for `member` when the run planned `planned`,
+    /// and why if that is another kind. Records and events carry this one.
+    fn effective(
+        &self,
+        _member: &Member,
+        planned: RefreshKind,
+    ) -> (RefreshKind, Option<&'static str>) {
+        (planned, None)
+    }
+
     fn refresh<'a>(&'a self, job: RefreshJob<'a>) -> BoxFuture<'a, Result<String, KrishivError>>;
 }
 
@@ -640,17 +669,22 @@ async fn drive(
         Arc::clone(&state.policy),
     );
     claim_storage(&owner, snapshot).await?;
-    let steps = plan(&owner, snapshot, events).await?;
-    for Step {
-        index,
-        kind,
-        reasons,
-        def,
-    } in steps
-    {
-        let Some(member) = snapshot.deployment.members.get(index) else {
+    let plan = plan(&owner, snapshot, events).await?;
+    let mut failure = None;
+    let mut held_back = BTreeSet::new();
+    for step in &plan.steps {
+        let Some(member) = snapshot.deployment.members.get(step.index) else {
             continue;
         };
+        if held_back.contains(&step.index) {
+            let name = quoted(&member.ident);
+            let message = format!("{name} is not refreshed: a dataset it reads failed in this run");
+            events.send(Some(&member.ident), message).await;
+            continue;
+        }
+        let (kind, forced) = refresher.effective(member, step.kind);
+        let mut reasons = step.reasons.clone();
+        reasons.extend(forced.map(str::to_owned));
         let store = &state.runtime.catalog_store;
         let name = quoted(&member.ident);
         let how = match kind {
@@ -661,7 +695,8 @@ async fn drive(
         // Wait for a slow caller first: a `stop` recorded during the wait keeps the member from starting.
         let slot = events.reserve().await;
         if !store.pipelines(|catalog| catalog.run_may_continue(run)) {
-            return Ok(Driven::Stopped);
+            // A failure before the stop is still how the run ended.
+            return failure.map_or(Ok(Driven::Stopped), Err);
         }
         let why = if reasons.is_empty() {
             String::new()
@@ -698,7 +733,7 @@ async fn drive(
         store.change_pipelines(|catalog| {
             catalog.record_member(&run.pipeline_id, &run.run_id, done);
             if refreshed.is_ok() {
-                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version, def);
+                catalog.mark_refreshed(&run.pipeline_id, &member.ident, run.version, step.def);
             }
         });
         let ending = if refreshed.is_ok() {
@@ -712,9 +747,13 @@ async fn drive(
             &reasons,
             format!("{how} of {name} {ending}"),
         );
-        refreshed?;
+        if let Err(error) = refreshed {
+            held_back.extend(plan.held_back(&snapshot.deployment, &member.ident));
+            // The first failure is the run's; each member's own is in its record.
+            failure.get_or_insert(error);
+        }
     }
-    Ok(Driven::Finished)
+    failure.map_or(Ok(Driven::Finished), Err)
 }
 
 /// Checks that the owner may write the pipeline's storage and that the storage is the pipeline's:
@@ -775,7 +814,7 @@ async fn plan(
     owner: &Session,
     snapshot: &Snapshot,
     events: &Events,
-) -> Result<Vec<Step>, KrishivError> {
+) -> Result<RunPlan, KrishivError> {
     let deployment = &snapshot.deployment;
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
@@ -836,7 +875,11 @@ async fn plan(
         }
     }
     if undecided.is_empty() {
-        return Ok(steps);
+        return Ok(RunPlan {
+            steps,
+            graph,
+            case_sensitive: sensitive,
+        });
     }
     Err(KrishivPipelineDefinitionChanged {
         members: undecided.join(", "),

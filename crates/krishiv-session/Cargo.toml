@@ -54,7 +54,7 @@ saphyr-parser.workspace = true
 tracing.workspace = true
 # A oneshot channel back from tasks on the session's executor; `rt` to
 # enter the I/O runtime from the thread that reads file footers.
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 # OTLP export (`otlp.rs`, feature `telemetry-otlp`).
 http = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true, features = ["trace"] }
@@ -115,6 +115,8 @@ wat.workspace = true
 # Cloud object stores (S3, GCS, Azure) via `krishiv-io/cloud`. Opt-in so the
 # default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-exec/cloud", "krishiv-io/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080).
+hdfs = ["cloud", "krishiv-io/hdfs"]
 # ICU collations (ADR 0043): UNICODE, en, sv, ... with _CI/_AI.
 collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", "krishiv-kernels/collations-icu"]
 # Server TLS for the listeners (`auth::ServerTls`: rustls on aws-lc-rs, reloadable certificate,

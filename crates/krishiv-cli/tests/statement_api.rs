@@ -29,6 +29,14 @@ impl Drop for Running {
     }
 }
 
+/// A spill directory only its owner can write, whatever the umask: the server refuses any other.
+fn spill_dir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder.tempdir().expect("tempdir")
+}
+
 fn start(spill: &Path, conf: &[&str]) -> Running {
     let mut child = Command::new(env!("CARGO_BIN_EXE_krishiv"))
         .env_remove("KRISHIV_LOG")
@@ -128,7 +136,7 @@ fn stop(server: &mut Running) {
 #[cfg(unix)]
 #[test]
 fn a_statement_runs_over_http1_and_its_kept_result_goes_at_stop() {
-    let spill = tempfile::tempdir().expect("tempdir");
+    let spill = spill_dir();
     let mut server = start(spill.path(), &[]);
     assert!(server.statements, "the statement API line was not printed");
     let answer = post(
@@ -148,7 +156,7 @@ fn a_statement_runs_over_http1_and_its_kept_result_goes_at_stop() {
 
 #[test]
 fn a_disabled_statement_api_is_not_served() {
-    let spill = tempfile::tempdir().expect("tempdir");
+    let spill = spill_dir();
     let server = start(spill.path(), &["krishiv.statement.enabled=false"]);
     assert!(!server.statements);
     let answer = post(
@@ -162,13 +170,35 @@ fn a_disabled_statement_api_is_not_served() {
     assert!(!results_dir(spill.path(), &server).exists());
 }
 
+/// The setting is the operator's: the server passes it to the sessions it opens.
+#[test]
+fn a_server_can_refuse_the_view_statements_of_its_sessions() {
+    let refresh = r#"{"statement": "REFRESH MATERIALIZED VIEW missing"}"#;
+    for (conf, class) in [
+        // The statement runs, and there is no such view.
+        (&[][..], "KRISHIV_UNSUPPORTED_FEATURE"),
+        (
+            &["krishiv.ivm.sessionStatements.enabled=false"][..],
+            "KRISHIV_MV_SESSION_STATEMENTS_DISABLED",
+        ),
+    ] {
+        let spill = spill_dir();
+        let server = start(spill.path(), conf);
+        let answer = post(&server, "/api/sql/v1/statements", refresh);
+        assert!(
+            answer.contains(&format!(r#""error_class":"{class}""#)),
+            "{answer}"
+        );
+    }
+}
+
 /// HQ-E3 on the served routes: a preflight from an origin in the file is answered without a token,
 /// one from any other origin gets no `Access-Control-*` header. SIGHUP reads the file again, and a
 /// bad file leaves the last good list.
 #[cfg(unix)]
 #[test]
 fn a_listed_origin_may_call_the_statement_routes() {
-    let spill = tempfile::tempdir().expect("tempdir");
+    let spill = spill_dir();
     let origins = spill.path().join("origins");
     std::fs::write(&origins, "https://console.example.com\n").expect("write origins");
     let conf = format!("krishiv.statement.allowedOriginsFile={}", origins.display());

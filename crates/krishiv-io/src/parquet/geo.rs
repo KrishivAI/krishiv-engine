@@ -67,7 +67,7 @@ impl Spatial {
 }
 
 /// The spatial columns of a file, by top-level name.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Geos {
     pub(crate) roots: HashMap<String, Spatial>,
 }

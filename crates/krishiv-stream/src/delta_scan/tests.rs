@@ -21,6 +21,8 @@ pub(crate) struct MemoryChanges {
     /// The data type of the batches read, when it is not the schema's.
     reads: DataType,
     asked: Mutex<Vec<(Option<i64>, i64)>>,
+    /// The bytes of every unit of a snapshot.
+    unit_bytes: Option<u64>,
 }
 
 impl MemoryChanges {
@@ -30,6 +32,15 @@ impl MemoryChanges {
             exact: false,
             reads: DataType::Int64,
             asked: Mutex::default(),
+            unit_bytes: None,
+        }
+    }
+
+    /// Tells the size of its units: 10 bytes each.
+    pub(crate) fn sized(versions: &[&[(i64, i64)]]) -> Self {
+        Self {
+            unit_bytes: Some(10),
+            ..Self::new(versions)
         }
     }
 }
@@ -61,6 +72,11 @@ impl ChangeSource for MemoryChanges {
             })
             .collect();
         ready(Ok(units)).boxed()
+    }
+
+    fn snapshot_bytes(&self, to: TableVersion) -> BoxFuture<'_, Result<Option<Vec<u64>>>> {
+        let sizes = (self.unit_bytes).map(|bytes| (0..=to.0).map(|_| bytes).collect());
+        ready(Ok(sizes)).boxed()
     }
 
     fn reader(&self, unit: ChangeUnit) -> BoxFuture<'_, Result<Box<dyn ChangeReader>>> {
@@ -114,6 +130,10 @@ pub(crate) fn plan(from: Option<i64>, to: Option<i64>) -> StreamDeltaScanPlan {
 }
 
 const ID: SourceId = SourceId(4);
+
+fn at(version: i64) -> SourceOffset {
+    Position::At(TableVersion(version)).offset()
+}
 
 fn three_versions() -> Arc<MemoryChanges> {
     Arc::new(MemoryChanges::new(&[
@@ -187,8 +207,10 @@ async fn a_replayed_range_is_read_again_whatever_the_plan_covers() {
     // A restarted query has a new plan, and the offsets and units of the epoch it repeats.
     let restarted = scan(Some(2), 2, &source);
     let split = SplitId::new(SPLIT);
-    let to = offset_of(Some(TableVersion(2)));
-    let again = restarted.read_units(split, offset_of(None), Some(to)).await;
+    let to = at(2);
+    let again = restarted
+        .read_units(split, Position::Start.offset(), Some(to))
+        .await;
     assert_eq!(again.unwrap(), units);
     assert_eq!(rows(&restarted, &units).await, rows(&first, &units).await);
 }
@@ -204,10 +226,10 @@ async fn the_position_moves_when_the_unit_ends() {
     );
     let mut reader = scan.reader(units[0].clone()).await.unwrap();
     assert!(matches!(reader.next().await, Ok(SplitEvent::Data(_))));
-    assert_eq!(reader.position(), offset_of(Some(TableVersion(0))));
+    assert_eq!(reader.position(), at(0));
     for _ in 0..2 {
         assert!(matches!(reader.next().await, Ok(SplitEvent::End)));
-        assert_eq!(reader.position(), offset_of(Some(TableVersion(2))));
+        assert_eq!(reader.position(), at(2));
     }
 }
 
@@ -254,17 +276,16 @@ async fn offsets_and_units_of_another_form_are_errors() {
     let scan = scan(None, 2, &source);
     let split = SplitId::new(SPLIT);
     for offset in [
-        SourceOffset::new(OFFSET_VERSION + 1, &[]),
+        SourceOffset::new(PART_VERSION + 1, &[]),
+        SourceOffset::new(PART_VERSION, &[0; 23]),
+        // All units of a snapshot are the version, not a part of it.
+        SourceOffset::new(PART_VERSION, &[1; 24]),
         SourceOffset::new(OFFSET_VERSION, &[1, 2]),
     ] {
         assert!(scan.read_units(split.clone(), offset, None).await.is_err());
     }
     let backwards = scan
-        .read_units(
-            split,
-            offset_of(Some(TableVersion(0))),
-            Some(offset_of(None)),
-        )
+        .read_units(split, at(0), Some(Position::Start.offset()))
         .await;
     assert!(backwards.is_err());
 
@@ -279,5 +300,87 @@ async fn offsets_and_units_of_another_form_are_errors() {
     };
     for unit in [newer, short] {
         assert!(scan.reader(unit).await.is_err());
+    }
+}
+
+/// The ends of the epochs of `scan` under `limit`, and the rows of each.
+async fn epochs(scan: &StreamDeltaScan, limit: &ReadLimit) -> Vec<(SourceOffset, Vec<(i64, i64)>)> {
+    let split = SplitId::new(SPLIT);
+    let mut from = scan.initial_offset(split.clone(), true).await.unwrap();
+    let mut epochs = Vec::new();
+    loop {
+        let start = BTreeMap::from([(split.clone(), from.clone())]);
+        let mut latest = scan.latest_offset(&start, limit).await.unwrap();
+        let to = latest.remove(&split).unwrap();
+        if to == from {
+            return epochs;
+        }
+        let units = scan.read_units(split.clone(), from, Some(to.clone()));
+        let units = units.await.unwrap();
+        epochs.push((to.clone(), rows(scan, &units).await));
+        from = to;
+    }
+}
+
+fn part(version: i64, done: usize, of: usize) -> SourceOffset {
+    let version = TableVersion(version);
+    Position::Part(Part { version, done, of }).offset()
+}
+
+#[tokio::test]
+async fn a_byte_limit_cuts_the_snapshot_between_its_units() {
+    let source = Arc::new(MemoryChanges::sized(&[&[(1, 1)], &[(2, 1)], &[(3, 1)]]));
+    let scan = scan(None, 2, &source);
+    let (one, two, three) = (vec![(1, 1)], vec![(2, 1)], vec![(3, 1)]);
+    let by_one = [
+        (part(2, 1, 3), one.clone()),
+        (part(2, 2, 3), two.clone()),
+        (at(2), three.clone()),
+    ];
+    // A limit below the size of a unit still reads one.
+    for bytes in [0, 1, 10, 19] {
+        assert_eq!(epochs(&scan, &ReadLimit::MaxBytes(bytes)).await, by_one);
+    }
+    let by_two = [
+        (part(2, 2, 3), [one.clone(), two.clone()].concat()),
+        (at(2), three.clone()),
+    ];
+    let composite = ReadLimit::Composite(vec![ReadLimit::MaxBytes(99), ReadLimit::MaxBytes(20)]);
+    assert_eq!(epochs(&scan, &composite).await, by_two);
+    let whole = [(at(2), [one, two, three].concat())];
+    for limit in [ReadLimit::MaxBytes(30), ReadLimit::All] {
+        assert_eq!(epochs(&scan, &limit).await, whole);
+    }
+}
+
+#[tokio::test]
+async fn only_a_snapshot_of_known_sizes_is_cut() {
+    let limit = ReadLimit::MaxBytes(1);
+    let unsized_table = three_versions();
+    assert_eq!(
+        epochs(&scan(None, 2, &unsized_table), &limit).await.len(),
+        1
+    );
+    let sized = Arc::new(MemoryChanges::sized(&[&[(1, 1)], &[(2, 1)], &[(3, 1)]]));
+    assert_eq!(
+        epochs(&scan(Some(0), 2, &sized), &limit).await,
+        [(at(2), vec![(2, 1), (3, 1)])]
+    );
+}
+
+#[tokio::test]
+async fn parts_that_do_not_fit_are_errors() {
+    let source = Arc::new(MemoryChanges::sized(&[&[(1, 1)], &[(2, 1)], &[(3, 1)]]));
+    let scan = scan(None, 2, &source);
+    for (from, to) in [
+        // Of another version, of a table with other files, backwards, and after the snapshot.
+        (part(1, 1, 2), at(2)),
+        (part(2, 1, 4), at(2)),
+        (part(2, 2, 3), part(2, 1, 3)),
+        (at(2), part(2, 1, 3)),
+        (part(2, 1, 3), Position::Start.offset()),
+    ] {
+        let units = scan.read_units(SplitId::new(SPLIT), from.clone(), Some(to.clone()));
+        assert!(units.await.is_err(), "{from:?} to {to:?}");
     }
 }

@@ -264,11 +264,6 @@ fn build(root: &Arc<LogicalPlan>) -> Result<Result<IvmPlan, NonIncrementalOp>, K
                     stack.push(Frame::Exit(p, Exit::Unary(op)));
                     stack.push(Frame::Enter(input));
                 }
-                PlanNode::GroupMap { input, .. } => {
-                    let op = IvmOp::RecomputeGroups(RecomputeCause::GroupedMap);
-                    stack.push(Frame::Exit(p, Exit::Unary(op)));
-                    stack.push(Frame::Enter(input));
-                }
                 PlanNode::Distinct { input } => {
                     stack.push(Frame::Exit(p, Exit::Unary(IvmOp::IncDistinct)));
                     stack.push(Frame::Enter(input));

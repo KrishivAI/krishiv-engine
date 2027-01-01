@@ -32,7 +32,10 @@ mod direct_keys;
 mod distinct_count;
 mod ivm_drift_check;
 mod ivm_late_retraction;
+mod ivm_min_refresh_interval;
 mod ivm_recompute_threshold;
+mod ivm_session_statements;
+mod ivm_snapshot_bytes;
 mod join_cost;
 mod legacy;
 mod partition_types;
@@ -58,9 +61,12 @@ pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
 pub use ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL;
 pub use ivm_late_retraction::IVM_LATE_RETRACTION;
+pub use ivm_min_refresh_interval::IVM_MIN_REFRESH_INTERVAL;
 pub use ivm_recompute_threshold::{
     IVM_RECOMPUTE_THRESHOLD_DIMENSION, IVM_RECOMPUTE_THRESHOLD_MIXED,
 };
+pub use ivm_session_statements::IVM_SESSION_STATEMENTS_ENABLED;
+pub use ivm_snapshot_bytes::IVM_SNAPSHOT_BYTES_PER_EPOCH;
 pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;

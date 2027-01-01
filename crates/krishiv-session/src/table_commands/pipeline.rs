@@ -3,9 +3,10 @@
 //! and refuses to run them directly (`UNSUPPORTED_FEATURE.CREATE_*_QUERY_EXECUTION`, and for `LOAD DATA` on
 //! a datasource table `_LEGACY_ERROR_TEMP_1261`), after resolving the table it names.
 
+use krishiv_common::config::{ConfigValue, IVM_SESSION_STATEMENTS_ENABLED};
 use krishiv_common::error::{
-    LegacyErrorTemp1261, LegacyErrorTemp2233, NotSupportedCommandWithoutHiveSupport,
-    UnsupportedFeatureCreateFlowQueryExecution,
+    KrishivMvSessionStatementsDisabled, LegacyErrorTemp1261, LegacyErrorTemp2233,
+    NotSupportedCommandWithoutHiveSupport, UnsupportedFeatureCreateFlowQueryExecution,
     UnsupportedFeatureCreatePipelineDatasetQueryExecution,
 };
 use krishiv_sql::ast::{
@@ -16,6 +17,28 @@ use krishiv_sql::ast::{
 use super::*;
 
 impl Session {
+    /// Refuses `statement` when the operator lets only pipelines make and refresh views. The value is the
+    /// runtime's, which no session can change. Pipelines do not come through here.
+    ///
+    /// # Errors
+    /// `KRISHIV_MV_SESSION_STATEMENTS_DISABLED`.
+    pub(crate) fn check_view_statement(&self, statement: &str) -> Result<(), KrishivError> {
+        let allowed = self
+            .state
+            .runtime
+            .current_config()
+            .get(&IVM_SESSION_STATEMENTS_ENABLED)
+            .and_then(ConfigValue::as_bool)
+            .unwrap_or(true);
+        if allowed {
+            return Ok(());
+        }
+        Err(KrishivMvSessionStatementsDisabled {
+            statement: statement.to_owned(),
+        }
+        .into())
+    }
+
     /// A pipeline dataset is created by a pipeline, never by a direct statement.
     ///
     /// Spark raises `INTERNAL_ERROR` for `CREATE STREAMING TABLE st` without a query; here it is this
@@ -29,6 +52,7 @@ impl Session {
         env: &crate::session::QueryEnv,
         redacted: &krishiv_common::redact::RedactedSql,
     ) -> Result<DataFrame, KrishivError> {
+        self.check_view_statement(&format!("CREATE {}", c.kind.name()))?;
         self.check_incremental_always(c, env, redacted).await?;
         Err(UnsupportedFeatureCreatePipelineDatasetQueryExecution {
             pipeline_dataset_type: c.kind.name().to_owned(),

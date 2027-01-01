@@ -257,18 +257,6 @@ impl<'a> Walk<'a> {
                 });
                 plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
             }
-            // A deterministic function over groups is called again with the rows of each touched group.
-            // Any other one keeps the full refresh of `node_op`: it could give an unchanged group new rows.
-            PlanNode::GroupMap { keys, udf, .. } if udf.deterministic => {
-                self.route(keys.iter().map(AsRef::as_ref));
-                self.annotations.push(AnnotatedNode {
-                    node: id,
-                    annotation: OperatorAnnotation::RecomputeTouchedGroups(
-                        RecomputeCause::GroupedMap,
-                    ),
-                });
-                plan.for_each_child(&mut |c| pass_through(c, Vec::new()));
-            }
             PlanNode::PartialAggregate {
                 keys, aggregates, ..
             } => {
@@ -826,8 +814,8 @@ fn aggregate_rule(f: &ResolvedFunction) -> Rule {
                         Rule::Recompute(RecomputeCause::FloatAggregate)
                     }
                 }
-                // The mean of integers or decimals is their exact sum divided by the count. Spark sums
-                // integers in double (`Average.sumDataType`), so past 2^53 its value depends on the
+                // The mean of integers or decimals is their exact sum divided by the count. Spark adds
+                // integers as doubles (`Average.sumDataType`), so past 2^53 its value depends on the
                 // input order (Spark 4.2.0: avg(bigint) over [2^53, 1, 1] and [1, 1, 2^53] differ in
                 // the last digit): there the range guard counts the group.
                 "avg" | "mean" | "try_avg" => {

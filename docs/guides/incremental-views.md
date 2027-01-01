@@ -45,11 +45,46 @@ REFRESH MATERIALIZED VIEW daily_sales;
   (`delta.enableChangeDataFeed`). Without it such a change recomputes the view, or fails with `INCREMENTAL ALWAYS`.
 - The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
   column mask.
+- The same holds at each refresh: if a temporary view has taken the name of a table the query reads, the refresh fails.
 - Rows are not checked to be unique on the `PRIMARY KEY`.
+- A materialized view cannot be renamed. `DROP TABLE` on it, or `DROP SCHEMA .. CASCADE` on its schema, also deletes
+  its definition and refresh history.
 - Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
 
-`CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
+`CREATE OR REPLACE`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
 `TBLPROPERTIES` are refused for now.
+
+## Refreshing on a schedule
+
+`krishiv server` refreshes a view with `REFRESH EVERY` by itself:
+
+<!-- no-run: needs a Delta table named sales and a server -->
+```sql
+CREATE MATERIALIZED VIEW hourly_sales
+  REFRESH EVERY '1 hour'
+  AS SELECT day, sum(amount) AS total FROM sales GROUP BY day;
+```
+
+- The next refresh starts one interval after the start of the last one, also when that one failed or was a
+  `REFRESH MATERIALIZED VIEW`. Refreshes missed while the server was down, or while one ran longer than the interval,
+  are made up by a single one.
+- The interval is at least `krishiv.ivm.minRefreshInterval`, one minute by default. Months are calendar months in UTC.
+- A scheduled refresh runs as the owner of the view, with the owner's privileges at that moment. When it fails, the
+  view keeps its rows, and it is tried again one interval later. Other views are not held up.
+- At most four scheduled refreshes run at once.
+- Of the servers that share one `krishiv.materializedViews.catalog` file, one at a time runs the schedule. When it
+  stops, another goes on at once; when it crashes, about half a minute later.
+- After a restart, tables of `spark_catalog` are unknown until they are created again. A view that reads one by name
+  fails to refresh until then; one that reads by path or from an external catalog goes on.
+
+The clause is refused where nothing would refresh the view:
+
+- on a server with authentication, unless `krishiv.access.provider` is `external`: with role-based access the role
+  comes with the owner's token, and a scheduled refresh has no token;
+- on a server with `krishiv.ivm.sessionStatements.enabled=false`;
+- in Krishiv as a library, unless the program calls `Session::start_view_schedule`.
+
+There, use `REFRESH MANUAL` and run `REFRESH MATERIALIZED VIEW` from your own scheduler.
 
 ## Keeping views across restarts
 
@@ -66,6 +101,17 @@ The file keeps what `REFRESH MATERIALIZED VIEW` needs. The table name of a view,
 
 This needs a `krishiv` binary built with the `catalog-sql` and `delta` features. A file written by a newer
 Krishiv version is refused.
+
+## Leaving views to pipelines
+
+The operator of a server can refuse `CREATE MATERIALIZED VIEW`, `REFRESH MATERIALIZED VIEW` and
+`CREATE STREAMING TABLE` in every session, whatever client it comes from:
+
+```bash
+krishiv server --conf krishiv.ivm.sessionStatements.enabled=false
+```
+
+A session cannot change this. [Pipelines](pipelines.md), queries over existing views and `DROP` keep working.
 
 ## The INCREMENTAL clause
 
@@ -98,8 +144,6 @@ Other aggregates stay incremental but recompute the groups a change touches:
   without `WITHIN GROUP`.
 
 A window function recomputes the partitions a change touches. Without `PARTITION BY` that is every row of its input.
-A deterministic Python function over groups (`applyInPandas`, `applyInArrow`) is called again for the groups a change
-touches, with all their rows; a cogrouped one refreshes in full.
 A `NEAREST BY` join is ranked by such a window; the join it reads must itself be one that refreshes incrementally.
 
 `ORDER BY` with a literal `LIMIT` or `OFFSET` keeps the sorted rows and updates the ones in range. Rows that tie on the
@@ -141,7 +185,7 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `asof_join` | an as-of join that is nearest or within a tolerance, or compares two types | accept a full refresh |
 | `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
 | `recursive_cte` | a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins | accept a full refresh |
-| `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow or cogroup | accept a full refresh |
+| `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
 | `unroutable_key_type` | a group, join or DISTINCT key that is or contains a calendar interval, variant, geometry or geography, or of an unresolved type | key on a column of another type, or on a value taken out of it |
 | `sample` | TABLESAMPLE | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |
@@ -184,6 +228,10 @@ by default 30 percent of the view, or 80 percent when its largest source did not
 `krishiv.ivm.recomputeThreshold.mixedPercent` and `krishiv.ivm.recomputeThreshold.dimensionPercent` move these
 limits; at 100 the changes are always applied. When a source does not record how many rows it changed, the refresh
 applies the changes. `INCREMENTAL ALWAYS` views are never recomputed for their cost.
+
+The first refresh of an incremental view reads its sources in steps of `krishiv.ivm.snapshotBytesPerEpoch` bytes of data
+files each (1 GiB by default; 0 reads them in one step). The view's table is written once, after the last step, so
+readers never see a part of the view. When a refresh is interrupted, the next one goes on after the last finished step.
 
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,

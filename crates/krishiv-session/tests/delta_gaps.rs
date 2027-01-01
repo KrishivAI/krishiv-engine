@@ -783,12 +783,13 @@ fn delta_kernel_gaps_are_refused_by_name() {
             class: "KRISHIV_UNSUPPORTED_FEATURE",
         },
         Gap {
-            // Legacy writer 3-6: the kernel infers and refuses `checkConstraints`.
-            what: "a legacy (1, 3) table",
-            table: "write-features/legacy-1-3",
+            // Legacy writer 3-6 is refused only for a feature the table uses; one that uses none
+            // is written (`delta_write_allowed_features` in krishiv-connectors-delta).
+            what: "a legacy (1, 3) table with a CHECK constraint",
+            table: "write-features/check-on-1-2",
             sql: "SELECT * FROM <t>",
             options: &[],
-            class: "DELTA_INVALID_PROTOCOL_VERSION",
+            class: "DELTA_UNSUPPORTED_FEATURES_FOR_WRITE",
         },
         Gap {
             what: "row tracking",
@@ -836,7 +837,7 @@ fn delta_kernel_gaps_are_refused_by_name() {
             }
             w.save(&path).await
         })
-        .unwrap_err();
+        .expect_err(gap.what);
         assert_eq!(e.error_class().name(), gap.class, "{}: {e}", gap.what);
         assert_eq!((versions(&dir), data_files(&dir)), before, "{}", gap.what);
     }

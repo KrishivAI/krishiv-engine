@@ -1362,7 +1362,22 @@ impl Sink for BuildSink {
                 )?,
             ));
         }
+        // Offered before they are reserved: this driver answers a spill request
+        // only after this step, with the chunks stored, and another driver's
+        // round in between must not find memory that nobody offers.
+        let incoming: usize = chunks
+            .iter()
+            .map(|(_, c)| c.data().get_array_memory_size())
+            .sum();
+        if s.spill.is_some() {
+            l.signal.set_spillable_bytes(
+                self.spillable(&l.parts, &l.runtime)
+                    .saturating_add(incoming),
+            );
+        }
         if let Err(bytes) = reserve_chunks(&mut l.parts, &chunks) {
+            l.signal
+                .set_spillable_bytes(self.spillable(&l.parts, &l.runtime));
             return Ok(SinkStatus::NeedMemory { bytes });
         }
         // Only once the batch is stored: a `NeedMemory` retry sinks the same

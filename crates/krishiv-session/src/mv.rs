@@ -3,13 +3,15 @@
 
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
-mod choose;
+pub(crate) mod choose;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod cost;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]
 mod data_time;
+#[cfg(feature = "delta")]
+mod lease;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod maintain;
 #[cfg(feature = "delta")]
@@ -24,7 +26,17 @@ mod plan_reasons;
 mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
+#[cfg(feature = "delta")]
+mod schedule;
 pub mod store;
+
+/// The folder in a view's directory that holds its saved state. Always known: the grants close it to readers of the view,
+/// also in a build that writes none. Its name starts with `_`, so neither a reader nor `VACUUM` of the table takes the
+/// files for the table's.
+pub(crate) const STATE_DIR: &str = "_krishiv_state";
+
+#[cfg(feature = "delta")]
+pub use schedule::{OwnerSessions, ViewSchedule};
 
 #[cfg(feature = "delta")]
 use std::collections::HashMap;
@@ -40,6 +52,10 @@ use store::{MemoryMvStore, MvName, MvStore};
 pub(crate) struct Mvs {
     pub(crate) store: Arc<dyn MvStore>,
     locks: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
+    /// Whether a schedule refreshes the views that have an interval.
+    scheduled: std::sync::atomic::AtomicBool,
+    /// Held while a view's table and its record come or go together.
+    names: Mutex<()>,
 }
 
 #[cfg(feature = "delta")]
@@ -48,6 +64,8 @@ impl Mvs {
         Self {
             store,
             locks: Mutex::default(),
+            scheduled: std::sync::atomic::AtomicBool::new(false),
+            names: Mutex::default(),
         }
     }
 }
@@ -65,6 +83,52 @@ impl Mvs {
     fn lock_of(&self, name: &MvName) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(name.clone()).or_default())
+    }
+}
+
+impl crate::session::Session {
+    /// Runs `change`, which adds or drops tables of the session catalog and the records of the views they hold, with
+    /// no other such change in between.
+    pub(crate) fn with_view_names<R>(&self, change: impl FnOnce() -> R) -> R {
+        #[cfg(feature = "delta")]
+        let runtime = self.runtime();
+        #[cfg(feature = "delta")]
+        let _names = (runtime.mvs.names.lock()).unwrap_or_else(PoisonError::into_inner);
+        change()
+    }
+
+    /// The names of the materialized views whose rows `table`, an entry of the session catalog, holds.
+    ///
+    /// # Errors
+    /// The store of the views cannot be read.
+    pub(crate) fn views_of(
+        &self,
+        table: &crate::store::CatalogTable,
+    ) -> Result<Vec<Vec<String>>, krishiv_common::error::KrishivError> {
+        #[cfg(feature = "delta")]
+        let views = create::views_in(&*self.runtime().mvs.store, table)?;
+        #[cfg(not(feature = "delta"))]
+        let views = {
+            let _ = table;
+            Vec::new()
+        };
+        Ok(views)
+    }
+
+    /// Removes the records of the views whose table `table` was, so a later table of the name is not taken for one.
+    ///
+    /// # Errors
+    /// The store of the views cannot be read or written.
+    pub(crate) fn forget_views_of(
+        &self,
+        table: &crate::store::CatalogTable,
+    ) -> Result<(), krishiv_common::error::KrishivError> {
+        for name in self.views_of(table)? {
+            if let Some(store) = self.runtime().mv_store() {
+                store.remove(&name)?;
+            }
+        }
+        Ok(())
     }
 }
 

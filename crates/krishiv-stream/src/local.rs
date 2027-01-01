@@ -6,7 +6,8 @@
 //!
 //! A task reads one source, of which a query may have several, or the rows other tasks send it over
 //! a hash exchange. The state a task acks goes into the manifest; an ack with watermarks or a staged
-//! sink transaction is refused, since this writer would leave them out.
+//! sink transaction is refused, since this writer would leave them out. A batch-scoped sink may stage
+//! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -287,7 +288,9 @@ impl LocalQuery {
 }
 
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
-/// `Closed`, after the task and its sink writer are dropped.
+/// `Closed`, after the task and its sink writer are dropped. `TaskLost` goes out before the drop, which
+/// closes the task's side of its exchanges: a peer then fails because this task is gone, and the
+/// coordinator, which keeps the first failure, must have the cause by then.
 fn run_task(
     mut task: StreamTask<TaskInput, BarrierStep, TaskOutput>,
     query: Arc<QueryContext>,
@@ -296,7 +299,6 @@ fn run_task(
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        drop(task);
         let error = match ended {
             Ok(Ok(_times)) => None,
             Ok(Err(error)) => Some(error),
@@ -314,6 +316,7 @@ fn run_task(
                 error,
             });
         }
+        drop(task);
         let _ = events.unbounded_send(CoordinatorEvent::Closed {
             task: id,
             generation,
@@ -819,10 +822,16 @@ impl LocalWriter {
 /// `foreachBatch` (R14): a function that fails leaves no manifest, so a restart replays the
 /// epoch's record and calls it again with the same batch id and rows.
 impl BatchSinkHook for LocalWriter {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        mut txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
+            // `check_ack` refuses what another sink staged.
+            txns.retain(|t| t.sink_id == self.sink_id);
             let committed_through = lock(&self.state).committed_through;
-            self.commit_sink(epoch, committed_through, Vec::new())
+            self.commit_sink(epoch, committed_through, txns)
                 .await
                 .map(drop)
         })
@@ -834,11 +843,16 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
+/// Refuses what a manifest made here would lose. The transactions of `committed`, the batch-scoped
+/// sink, are committed by then ([`BatchSinkHook::call`]).
+fn check_ack(ack: &BarrierAck, committed: Option<&SinkId>) -> Result<(), KrishivError> {
     let lost = if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if ack
+        .prepared
+        .iter()
+        .any(|t| t.payload != TxnPayload::None && committed != Some(&t.sink_id))
+    {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -857,8 +871,9 @@ impl CheckpointWriter for LocalWriter {
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
         let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, committed)?;
             for snapshot in &ack.state {
                 let operator = snapshot.namespace.operator;
                 if !self.facts.operators.contains_key(&operator) {

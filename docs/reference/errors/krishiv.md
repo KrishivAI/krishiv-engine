@@ -57,6 +57,30 @@ SQLSTATE `53400`.
 Cannot add the artifact <name>: <limitName> allows at most <limit> bytes. Release the session's artifacts (ReleaseSession, or spark.stop() in the client) or raise "<limitName>".
 ~~~
 
+## KRISHIV_ASSISTANT_FAILED
+
+SQLSTATE `58000`.
+
+~~~text
+The assistant could not run the question: <reason>.
+~~~
+
+## KRISHIV_ASSISTANT_SESSION_STORE
+
+SQLSTATE `58030`.
+
+~~~text
+The assistant cannot keep its sessions in <path>: <reason>. Name a directory that only you can write to, or keep the sessions in memory.
+~~~
+
+## KRISHIV_ASSISTANT_TABLE_NOT_ALLOWED
+
+SQLSTATE `42501`.
+
+~~~text
+This assistant cannot read <object>. It reads metric views and the tables it was given; list_tables shows them. If they cannot answer the question, say so.
+~~~
+
 ## KRISHIV_AUTH_IMPERSONATION_DENIED
 
 SQLSTATE `42501`.
@@ -359,6 +383,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The Arrow Flight SQL statement is <bytes> bytes long, over the limit of <limit> bytes. Shorten it, or raise "krishiv.flightSql.maxStatementBytes".
+~~~
+
+## KRISHIV_FLUSS_CLIENT_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The Fluss client could not <operation>: <reason>. Check the options of the table and that the servers can be reached; the log has the details.
 ~~~
 
 ## KRISHIV_GRANTS_STORE_FAILURE
@@ -914,6 +946,22 @@ SQLSTATE `0A000`.
 
 ~~~text
 The materialized view <mvName> is declared INCREMENTAL ALWAYS, but its definition cannot be refreshed incrementally: <reason>. Change the definition, or declare INCREMENTAL AUTO or INCREMENTAL NEVER.
+~~~
+
+## KRISHIV_MV_REFRESH_INTERVAL_TOO_SHORT
+
+SQLSTATE `22023`.
+
+~~~text
+The materialized view cannot be refreshed every <interval>: the shortest interval on this server is <minimum> ("krishiv.ivm.minRefreshInterval").
+~~~
+
+## KRISHIV_MV_SESSION_STATEMENTS_DISABLED
+
+SQLSTATE `0A000`.
+
+~~~text
+<statement> is not allowed in a session on this server. Define the dataset in a pipeline, or ask the operator to allow the statement with "krishiv.ivm.sessionStatements.enabled".
 ~~~
 
 ## KRISHIV_MV_TABLE_HISTORY_EXPIRED

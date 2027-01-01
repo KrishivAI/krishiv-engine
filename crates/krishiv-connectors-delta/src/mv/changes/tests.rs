@@ -399,6 +399,48 @@ fn a_missing_record_count_is_unknown() {
     assert_eq!(counts(&env, 2, 3), None);
 }
 
+/// Two deletion vectors of one file can delete different rows, and the log has only how many: a change from one to
+/// the other is unknown. A first vector, the last one taken away, and one a DELETE grew are counted.
+#[test]
+fn a_changed_deletion_vector_is_counted_only_when_the_log_tells_its_rows() {
+    let env = compacted();
+    let file = added(&env, 1);
+    let with = |action: Value, rows: u64| {
+        let mut action = action;
+        if rows > 0 {
+            for body in action.as_object_mut().unwrap().values_mut() {
+                body["deletionVector"] = json!({
+                    "storageType": "i", "pathOrInlineDv": "x", "sizeInBytes": 1, "cardinality": rows,
+                });
+            }
+        }
+        action
+    };
+    for (operation, before, after, want) in [
+        ("RESTORE", 1, 1, None),
+        ("RESTORE", 1, 2, None),
+        ("RESTORE", 0, 1, Some((0, 1))),
+        ("RESTORE", 2, 0, Some((2, 0))),
+        ("DELETE", 1, 2, Some((0, 1))),
+    ] {
+        let mut add = file.clone();
+        add["dataChange"] = json!(true);
+        let commit = [
+            json!({"commitInfo": {"operation": operation, "operationParameters": {}}}),
+            with(removed(&file, true), before),
+            with(json!({ "add": add }), after),
+        ];
+        write_commit(&env, 3, &commit);
+        let changes = changes(&env, &["id"]);
+        let commit = env.block_on(changes.commit(3)).unwrap();
+        assert_eq!(
+            super::counts::rows_changed(&commit),
+            want,
+            "{operation} {before} {after}"
+        );
+    }
+}
+
 /// Without operation metrics, a command that rewrote files does not say how many of their rows changed.
 #[test]
 fn a_rewrite_without_metrics_is_unknown() {
@@ -411,4 +453,81 @@ fn a_rewrite_without_metrics_is_unknown() {
     ];
     write_commit(&env, 3, &commit);
     assert_eq!(counts(&env, 2, 3), None);
+}
+
+/// A first refresh cuts the snapshot by them, so they must be those of the units, one for one.
+#[test]
+fn the_sizes_of_a_snapshot_are_those_of_its_units() {
+    let env = compacted();
+    let changes = changes(&env, &[]);
+    let to = changes.table.version();
+    let sizes = env.block_on(changes.snapshot_bytes(version(to))).unwrap();
+    let size = |unit: &Unit| {
+        let Unit::File { path, .. } = unit else {
+            panic!("a snapshot is read from files");
+        };
+        let mut files = changes.table.units().iter();
+        files.find(|file| file.path == *path).unwrap().size
+    };
+    let of_units: Vec<u64> = units(&env, &changes, None, to).iter().map(size).collect();
+    assert!(!of_units.is_empty() && of_units.iter().all(|size| *size > 0));
+    assert_eq!(sizes, Some(of_units));
+}
+
+/// The table with column mapping, whose log goes to version 6, and a commit 7 that gives `a2` and `b`, both strings,
+/// each other's column of the files, as two renames and one more do.
+fn names_swapped() -> (Env, Value) {
+    let env = Env::fixture("column-mapping-name");
+    let actions = actions(&env, 5);
+    let before = actions.into_iter().find(|a| a.get("metaData").is_some());
+    let before = before.unwrap();
+    let text = before["metaData"]["schemaString"].as_str().unwrap();
+    let mut schema: Value = serde_json::from_str(text).unwrap();
+    let fields = schema["fields"].as_array_mut().unwrap();
+    let at = |name: &str| fields.iter().position(|f| f["name"] == name).unwrap();
+    let (a, b) = (at("a2"), at("b"));
+    fields[a]["name"] = json!("b");
+    fields[b]["name"] = json!("a2");
+    fields.swap(a, b);
+    let mut after = before.clone();
+    after["metaData"]["schemaString"] = json!(schema.to_string());
+    write_commit(&env, 7, &[after]);
+    (env, before)
+}
+
+/// Every row shows other values, and no commit lists one.
+#[test]
+fn a_read_column_that_moves_in_the_files_is_refused() {
+    let (env, before) = names_swapped();
+    let refused = |columns: &[&str], from, to| {
+        let result = try_read(&env, &changes(&env, columns), Some(from), to);
+        result
+            .err()
+            .map(|e| e.error_class().name() == "DELTA_MISSING_CHANGE_DATA")
+    };
+    assert_ne!(scanned(&env, &["a2"], 6), scanned(&env, &["a2"], 7));
+    assert_eq!(refused(&["id", "a2"], 6, 7), Some(true));
+    assert_eq!(refused(&["b"], 5, 7), Some(true));
+    // The columns that stay where they are, and the version after the commit.
+    assert_eq!(refused(&["id", "s", "p"], 5, 7), None);
+    assert_eq!(refused(&["a2"], 7, 7), None);
+    // Files of the commits in between are read by the names of their own commits.
+    write_commit(&env, 8, &[before]);
+    assert_eq!(scanned(&env, &["a2"], 6), scanned(&env, &["a2"], 8));
+    assert_eq!(refused(&["a2"], 6, 8), Some(true));
+    assert_eq!(refused(&["id"], 6, 8), None);
+}
+
+/// A dropped column's name given to a new column is another column; a rename of one that is not read is nothing.
+#[test]
+fn a_metadata_commit_is_judged_by_the_read_columns() {
+    let env = Env::fixture("column-mapping-name");
+    let fails = |column, from| {
+        let result = try_read(&env, &changes(&env, &[column]), Some(from), 6);
+        result.err().map(|e| e.error_class().name().to_owned())
+    };
+    assert_eq!(fails("b", 3).as_deref(), Some("DELTA_MISSING_CHANGE_DATA"));
+    assert_eq!(fails("b", 5), None);
+    assert_eq!(fails("id", 1), None);
+    assert_eq!(fails("a2", 2), None);
 }

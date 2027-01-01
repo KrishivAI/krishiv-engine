@@ -71,6 +71,29 @@ fn the_threshold_is_a_setting() {
     assert_eq!(w.last().cost.unwrap().threshold_permille, Some(100));
 }
 
+/// A refresh in which the largest table did not change has a limit of its own.
+#[test]
+fn changes_of_the_smaller_tables_have_their_own_threshold() {
+    let query = "SELECT s.v, d.name FROM s JOIN d ON s.k = d.k";
+    let w = World::new();
+    w.ok("INSERT INTO s VALUES (1, 13), (1, 14), (2, 23), (2, 24), (2, 25)");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO d VALUES (3, 'three')");
+    assert_eq!(w.refresh(query), [""; 0]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(800));
+
+    w.ok("SET krishiv.ivm.recomputeThreshold.dimensionPercent = 5");
+    w.ok("INSERT INTO d VALUES (4, 'four')");
+    assert_eq!(w.refresh(query), ["cost_model_full"]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(50));
+
+    // The largest table changed too: the other limit holds.
+    w.ok("INSERT INTO d VALUES (5, 'five')");
+    w.ok("INSERT INTO s VALUES (1, 15)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    assert_eq!(w.last().cost.unwrap().threshold_permille, Some(300));
+}
+
 /// A commit without file statistics does not say how many rows it added: the refresh stays incremental.
 #[test]
 fn an_unknown_number_of_changed_rows_is_no_reason_to_recompute() {
@@ -127,6 +150,66 @@ fn the_join_order_stays_with_the_state() {
     assert_eq!(rows(&root(&w.state()).source_rows), [3, 4, 6]);
     w.ok("INSERT INTO s VALUES (1, 12)");
     assert_eq!(w.refresh(CHAIN), [""; 0]);
+}
+
+/// The cheapest order joins the two small tables first, on an inequality no refresh can maintain: the view keeps the
+/// written order instead of being recomputed. The view reads no other column of `d` and `e`: a wider one makes
+/// `s` with `e` the cheapest first join, which a refresh can run.
+#[test]
+fn an_order_no_refresh_can_run_leaves_the_written_one() {
+    let query = "SELECT s.v FROM s JOIN d ON s.k = d.k \
+                 JOIN e ON s.v = e.zone AND d.k < e.zone";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    w.ok(&format!(
+        "CREATE TABLE e (name STRING, zone INT) USING delta {FEED}"
+    ));
+    w.ok("INSERT INTO e VALUES ('one', 10)");
+    w.ok("INSERT INTO s SELECT CAST(id % 2 + 1 AS INT), CAST(id % 20 AS INT) FROM range(200)");
+    w.create("INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    w.ok("INSERT INTO s VALUES (2, 10)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("INSERT INTO d VALUES (3, 'three')");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// As written, each join reads a grouped table on its whole key, so the rows stay unique on `id`. The cheapest order
+/// joins the two small tables first, on an inequality: `id` is no longer proven unique, and the view keeps the
+/// written order instead of failing.
+#[test]
+fn an_order_that_loses_the_primary_key_leaves_the_written_one() {
+    let query = "SELECT a.id, b.y FROM (SELECT id, max(x) AS x FROM a GROUP BY id) a \
+                 JOIN (SELECT b, max(y) AS y FROM b GROUP BY b) b ON a.x = b.b \
+                 JOIN (SELECT c FROM c GROUP BY c) c ON b.y = c.c AND a.id < c.c";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    for table in ["a (id INT, x INT)", "b (b INT, y INT)", "c (c INT)"] {
+        w.ok(&format!("CREATE TABLE {table} USING delta {FEED}"));
+    }
+    w.ok("INSERT INTO a VALUES (1, 1), (2, 2)");
+    w.ok("INSERT INTO b SELECT CAST(id AS INT), CAST(id % 20 + 5 AS INT) FROM range(2000)");
+    w.ok("INSERT INTO c VALUES (6)");
+    w.create("PRIMARY KEY (id) INCREMENTAL AUTO", query);
+    w.assert_holds(query);
+    w.ok("INSERT INTO a VALUES (3, 21), (4, 3)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    w.ok("INSERT INTO c VALUES (8)");
+    assert_eq!(w.refresh(query), [""; 0]);
+}
+
+/// `regr_count` counts the rows with both arguments, also beside a sum of doubles.
+#[test]
+fn a_count_of_pairs_follows_its_source() {
+    let query = "SELECT k IS NULL AS no_key, count(*) AS n, regr_count(v, k) AS pairs FROM s GROUP BY k IS NULL";
+    let w = World::new();
+    w.ok("SET krishiv.ivm.recomputeThreshold.mixedPercent = 100");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("INSERT INTO s VALUES (1, NULL), (2, NULL), (1, 12), (NULL, 5)");
+    assert_eq!(w.refresh(query), [""; 0]);
+    // A whole partition, and only a part of the group's rows.
+    w.ok("DELETE FROM s WHERE k = 1");
+    assert_eq!(w.refresh(query), [""; 0]);
 }
 
 /// State from before the counts were kept was made by the joins as written.

@@ -74,6 +74,9 @@ for member in plan.members:
 
 `change` says how the definition differs from the deployed one (`added`, `unchanged`, `definition_changed`, ...).
 `effect` says what a run does to the stored data: `none`, `initial`, `full` or `keep`.
+A run's record says what each dataset's refresh was, in `refresh_kind` (`initial`, `incremental` or `full`), and why in
+`refresh_reasons`. A refresh that recomputed a dataset the run planned as incremental is `full`, with the reason
+`full_recompute_only`.
 
 If a table with a dataset's name already exists and no pipeline has written it, the pipeline adopts it, as Spark does.
 You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says so in `lints`: **the first run replaces
@@ -136,6 +139,13 @@ await session.pipelines.pause({ name: "sales" });
 
 `session.pipelines.define` takes the SQL as text instead of files. `run` resolves when the run has ended, also when it failed (check `status`); an aborted
 `signal` cancels it.
+
+## When a dataset fails
+
+A dataset whose refresh fails fails the run. The datasets that read it, directly or through others, are left as they
+were; the rest of the run goes on, so one broken dataset does not hold back those that do not depend on it. The run
+history names the error of each failed dataset. After the cause is fixed, the next run brings the ones left out up to
+date.
 
 ## From the command line
 

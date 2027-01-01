@@ -37,7 +37,7 @@ impl DeltaChanges {
 }
 
 /// The rows `commit` added and removed, an updated row in both.
-fn rows_changed(commit: &WinningCommit) -> Option<(u64, u64)> {
+pub(super) fn rows_changed(commit: &WinningCommit) -> Option<(u64, u64)> {
     if !commit.data_change {
         return Some((0, 0));
     }
@@ -73,8 +73,13 @@ fn rows_changed(commit: &WinningCommit) -> Option<(u64, u64)> {
     let mut removed = 0_u64;
     for (path, rows) in &adds {
         match removes.get(path) {
-            // The same file with another deletion vector.
+            // The same file with another deletion vector. The log gives only their sizes: which rows both delete is
+            // known when one deletes none, and a DELETE only adds to the vector.
             Some(FileRows { deleted, .. }) => {
+                let grows = operation == "DELETE" && *deleted <= rows.deleted;
+                if *deleted != 0 && rows.deleted != 0 && !grows {
+                    return None;
+                }
                 removed = removed.saturating_add(rows.deleted.saturating_sub(*deleted));
                 added = added.saturating_add(deleted.saturating_sub(rows.deleted));
             }

@@ -14,6 +14,10 @@
 //! change, read from the feed. The file is found through the table at the last version when no later commit of
 //! the range names it, and through the table at its own commit otherwise.
 //!
+//! A commit that gives a read column another place in the files (its column was renamed or dropped, and the name given
+//! to another) changes what every row shows and lists no row. The read fails with `DELTA_MISSING_CHANGE_DATA`, also
+//! when a later commit undoes it: the files in between are read by the names of their own commits.
+//!
 //! How many rows a range changed is told from the log alone ([`ChangeSource::change_counts`], `counts.rs`).
 //!
 //! Whether a range can be applied at all (another table, a changed schema, a missing commit) is the
@@ -21,7 +25,7 @@
 
 mod counts;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
@@ -37,12 +41,13 @@ use krishiv_types::batch::Batch;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::cdf::{ChangeBatches, ChangeFeed, ChangeRange};
+use crate::cdf::{ChangeBatches, ChangeFeed, ChangeRange, missing};
+use crate::commit::column_mapping::walk;
 use crate::commit::winner::{WinningCommit, read_one};
 use crate::engine::DeltaEngine;
 use crate::engine::relabel::relabel;
 use crate::table::scan::UnitReader;
-use crate::table::{DeltaScanSource, DeltaTable, hadoop_path};
+use crate::table::{DeltaScanSource, DeltaTable, ScanUnit, hadoop_path};
 
 /// The version of [`Unit`]'s form.
 const UNIT_VERSION: u16 = 1;
@@ -124,14 +129,36 @@ impl DeltaChanges {
         })
     }
 
+    /// Where the table at `version` stores the read columns: the names in its files by the names of the schema.
+    async fn stored_columns(
+        &self,
+        version: u64,
+    ) -> Result<BTreeMap<Vec<String>, String>, KrishivError> {
+        let table = self.table_at(version).await?;
+        let schema = table.inner().snapshot.schema();
+        let fields = walk(&schema).into_iter().filter(|f| {
+            let read = self.projection.iter().map(|c| c.0.as_slice());
+            // A struct above or below a read field counts, too.
+            read.into_iter()
+                .any(|c| c.iter().zip(&f.path).all(|(a, b)| a == b))
+        });
+        Ok(fields
+            .map(|f| {
+                let stored = f.physical_name().unwrap_or(&f.field.name).to_owned();
+                (f.path, stored)
+            })
+            .collect())
+    }
+
     async fn plan(&self, from: Option<u64>, to: u64) -> Result<Vec<Unit>, KrishivError> {
         let Some(from) = from else {
             let table = self.table_at(to).await?;
-            let mut paths: Vec<_> = table.units().iter().map(|u| u.path.clone()).collect();
-            paths.sort_unstable();
-            return Ok(paths
+            return Ok(snapshot_files(&table)
                 .into_iter()
-                .map(|path| Unit::File { version: to, path })
+                .map(|file| Unit::File {
+                    version: to,
+                    path: file.path.clone(),
+                })
                 .collect());
         };
         if from > to {
@@ -142,8 +169,18 @@ impl DeltaChanges {
         let mut units = Vec::new();
         // The last commit of the range that names each file.
         let mut named = HashMap::new();
+        let mut columns = None;
         for version in from + 1..=to {
             let commit = self.commit(version).await?;
+            if commit.metadata_changed {
+                let before = match &columns {
+                    Some(before) => before,
+                    None => columns.insert(self.stored_columns(from).await?),
+                };
+                if *before != self.stored_columns(version).await? {
+                    return Err(missing(from + 1, to, version));
+                }
+            }
             for file in commit.adds.iter().chain(&commit.removes) {
                 named.insert(file.path.clone(), version);
             }
@@ -233,6 +270,17 @@ impl ChangeSource for DeltaChanges {
         })
     }
 
+    fn snapshot_bytes(
+        &self,
+        to: TableVersion,
+    ) -> BoxFuture<'_, krishiv_exec::Result<Option<Vec<u64>>>> {
+        Box::pin(async move {
+            let table = self.table_at(unsigned(to)?).await?;
+            let files = snapshot_files(&table);
+            Ok(Some(files.into_iter().map(|file| file.size).collect()))
+        })
+    }
+
     fn change_counts(
         &self,
         from: TableVersion,
@@ -253,6 +301,13 @@ impl ChangeSource for DeltaChanges {
             Ok(reader)
         })
     }
+}
+
+/// The files of `table` in the order its snapshot is read, which a refresh that goes on in another process counts on.
+fn snapshot_files(table: &DeltaTable) -> Vec<&ScanUnit> {
+    let mut files: Vec<_> = table.units().iter().collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
 /// Adds the units of `commit` to those of the commits before it. A file's version is its commit's.
