@@ -20,6 +20,7 @@ use krishiv_exec::physical::{
     StreamSessionPlan, StreamSourcePlan, StreamWatermarkPlan, WorkerContext,
     stream_aggregate_rules, stream_operators_over,
 };
+use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
@@ -172,7 +173,8 @@ impl fmt::Debug for TaskRun {
 ///
 /// # Errors
 /// Those of `bind`; `UNSUPPORTED_FEATURE` for any other node, naming it, for an aggregate in
-/// append mode without a watermark on a grouping key, for a session window in update mode, and for an expression a stream cannot evaluate (see [`stream_operators_over`]);
+/// append mode without a watermark on a grouping key, for a session window in update mode, and for an
+/// expression a stream cannot evaluate (see [`stream_operators_over`]);
 /// `INTERNAL_ERROR` when a bound column is not in the source's schema.
 pub fn lower(
     plan: &PhysicalPlan,

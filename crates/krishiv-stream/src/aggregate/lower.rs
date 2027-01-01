@@ -26,9 +26,9 @@ pub struct StreamAggregateEval {
     pub udafs: Option<UdafEnv>,
 }
 
-/// The types of the grouping columns of `plan` over `input`.
-fn key_types(plan: &StreamAggregatePlan, input: &Schema) -> Result<Vec<DataType>> {
-    plan.aggregate
+/// The types of the grouping columns of `aggregate` over `input`.
+fn key_types(aggregate: &AggregatePlan, input: &Schema) -> Result<Vec<DataType>> {
+    aggregate
         .group_by
         .iter()
         .map(|&ordinal| {
@@ -47,7 +47,7 @@ fn key_types(plan: &StreamAggregatePlan, input: &Schema) -> Result<Vec<DataType>
 /// # Errors
 /// As [`aggregate_spec`] and [`aggregate_time`]; the errors of [`StreamAggregate::state_name`].
 pub fn aggregate_state_name(plan: &StreamAggregatePlan, input: &Schema) -> Result<String> {
-    StreamAggregate::state_name(&key_types(plan, input)?, aggregate_time(plan)?)
+    StreamAggregate::state_name(&key_types(&plan.aggregate, input)?, aggregate_time(plan)?)
 }
 
 /// The spec of the aggregate `plan` over rows of the schema `input`.
@@ -110,7 +110,7 @@ pub fn aggregate_parts(
     if !matches!(aggregate.output, AggregateOutput::Final) {
         return Err(internal("a stream aggregate returns final values"));
     }
-    let key_types = key_types(plan, &input)?;
+    let key_types = key_types(aggregate, &input)?;
     Ok((
         AggregateSpec {
             input,
