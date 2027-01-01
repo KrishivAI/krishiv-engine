@@ -17,11 +17,11 @@ use krishiv_common::error::{ErrorClass, KrishivError, KrishivUnsupportedFeature}
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
-use krishiv_plan::SourceId;
 use krishiv_plan::analyzer::{
-    AccessPolicy, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
+    AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
     authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
 };
+use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
 use krishiv_sql::{
     ExplainKind, ParserOptions, StatementClass, Target, TargetObject, parse_multipart_identifier,
@@ -39,6 +39,8 @@ mod path_prefix;
 mod quiet_policy;
 mod read_only;
 mod statement_context;
+mod write_target;
+pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
 pub(crate) use app::{app_policy, refuse_app_in};
@@ -577,6 +579,10 @@ impl Session {
             // A session's own view is no catalog object: only the others are writes.
             let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
+                let securable = self
+                    .branch_write_securable(securable, target.privilege, env)
+                    .await
+                    .map_err(denied)?;
                 if !self.names_session_view(statement, &securable, target.privilege, env) {
                     reject_system_write(&securable, target.privilege).map_err(denied)?;
                     if class.is_some() && i == last && !own_view {
@@ -647,6 +653,55 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The table a write of `securable` changes: for a name that selects a branch of a declared
+    /// table (`t.branch_b`) the table itself, so the privilege is asked on `t`; `securable`
+    /// otherwise. `t.branch_b` may also be a table of the namespace `t`, which only the catalog
+    /// knows: it is asked when the principal may write one of the two, never before.
+    ///
+    /// # Errors
+    /// The catalog's failure, for a principal that may write the base table.
+    async fn branch_write_securable(
+        &self,
+        securable: Securable,
+        privilege: Privilege,
+        env: &QueryEnv,
+    ) -> Result<Securable, KrishivError> {
+        let Securable::Table(ident) = &securable else {
+            return Ok(securable);
+        };
+        if privilege != Privilege::Modify {
+            return Ok(securable);
+        }
+        let Some(catalog) = env.catalog.declared_catalog(&ident.catalog) else {
+            return Ok(securable);
+        };
+        let Some(base) = catalog.base_table(ident).map(Securable::Table) else {
+            return Ok(securable);
+        };
+        let may = async |on: &Securable| {
+            authorize_quietly(&*self.state.policy, &self.state.principal, on, privilege)
+                .await
+                .is_ok()
+        };
+        let may_base = may(&base).await;
+        if !may_base && !may(&securable).await {
+            return Ok(securable);
+        }
+        let form = NameForm {
+            case_sensitive: env.analysis.conf.case_sensitive,
+            qualified: true,
+            temporary_only: false,
+        };
+        match catalog.load_table(ident, TableRead::Current, form).await {
+            // The answer names the table the catalog found: the base has a shorter namespace.
+            Ok(Some(meta)) if meta.ident.namespace.len() < ident.namespace.len() => Ok(base),
+            Ok(_) => Ok(securable),
+            Err(e) if may_base => Err(e),
+            // Refused on the table itself, so the failure tells nothing about it.
+            Err(_) => Ok(base),
+        }
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`
@@ -728,15 +783,9 @@ impl Session {
                     securables.push(Securable::Table(lower));
                 }
             }
-            if let Some((namespace, name)) = &read.view {
-                // A stored view belongs to the session catalog, whatever catalog is current.
-                let parts = [
-                    crate::catalog::CATALOG.to_owned(),
-                    namespace.clone(),
-                    name.clone(),
-                ];
+            if let Some(parts) = &read.view {
                 let view =
-                    table_ident(catalogs, &parts).ok_or_else(|| unplaceable("an empty name"))?;
+                    table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
                 securables.push(Securable::View(view.clone()));
                 views.push(view);
             }

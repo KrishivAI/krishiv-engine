@@ -21,7 +21,7 @@ use krishiv_io::{
 };
 use krishiv_testkit::file_format::FormatFixture;
 use vortex_edition::EditionSessionExt;
-use vortex_edition::declarations::core::CORE_2026_08_3;
+use vortex_edition::declarations::core::CORE_2026_08_2;
 use vortex_file::{WriteOptionsSessionExt, WriteStrategyBuilder};
 use vortex_io::runtime::BlockingRuntime;
 use vortex_io::runtime::current::CurrentThreadRuntime;
@@ -172,7 +172,6 @@ fn write(rows: &RecordBatch, unit_rows: Option<usize>) -> FormatResult<Vec<u8>> 
         .with::<LayoutSession>()
         .with::<RuntimeSession>()
         .with_handle(rt.handle());
-    vortex_temporal::initialize(&session);
     vortex_file::register_default_encodings(&session);
     for declaration in vortex_edition::EDITION_DECLARATIONS {
         session
@@ -180,9 +179,13 @@ fn write(rows: &RecordBatch, unit_rows: Option<usize>) -> FormatResult<Vec<u8>> 
             .map_err(|e| failed(&e))?;
     }
     session
-        .enable_edition(CORE_2026_08_3)
+        .enable_edition(CORE_2026_08_2)
         .map_err(|e| failed(&e))?;
-    let array = vortex_arrow::convert::from_arrow_batch(rows, false).map_err(|e| failed(&e))?;
+    let array = vortex_arrow::convert::from_arrow_batch(
+        &krishiv_arrow_bridge::record_batch_60_to_59(rows).map_err(|e| failed(&e))?,
+        false,
+    )
+    .map_err(|e| failed(&e))?;
     let mut strategy = WriteStrategyBuilder::from_session(&session);
     if let Some(n) = unit_rows {
         // Without the byte target a block keeps exactly its rows.

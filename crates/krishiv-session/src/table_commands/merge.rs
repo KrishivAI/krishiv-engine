@@ -1238,13 +1238,9 @@ impl Session {
             .into());
         }
         // The target's columns and defaults as its log has them now (a path target has no entry).
+        let declared = self.declared_write_parts(&m.target, &env)?;
         let target_columns = self
-            .target_columns(
-                &name,
-                &quoted,
-                self.declared_write_parts(&m.target, &env)?,
-                &env,
-            )
+            .target_columns(&name, &quoted, declared.clone(), &env)
             .await?;
         let slice = |span: krishiv_sql::ast::Span| {
             original
@@ -1252,10 +1248,15 @@ impl Session {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let target_alias = m
-            .target_alias
-            .as_ref()
-            .map_or_else(|| name.name.clone(), |a| a.value.clone());
+        // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+        let written = declared.filter(|_| m.target_alias.is_none());
+        let target_alias = m.target_alias.as_ref().map_or_else(
+            || {
+                let last = written.as_ref().and_then(|w| w.last());
+                last.unwrap_or(&name.name).clone()
+            },
+            |a| a.value.clone(),
+        );
         let (source, source_alias) = match &m.source {
             MergeSource::Table {
                 name,
@@ -1297,6 +1298,13 @@ impl Session {
         // stays, so it is a nested field or, naming no target column, an unresolved name.
         let explicit_alias = m.target_alias.is_some();
         let target_key = |parts: &[&str]| -> (String, Vec<String>) {
+            if let Some(written) = &written {
+                let rest = super::declared_writes::unqualified(parts, written);
+                return (
+                    rest.join("."),
+                    rest.iter().map(|p| (*p).to_owned()).collect(),
+                );
+            }
             let qualifiers: Vec<Vec<&str>> = if explicit_alias {
                 vec![vec![target_alias.as_str()]]
             } else {

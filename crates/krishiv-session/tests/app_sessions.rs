@@ -170,6 +170,8 @@ fn a_write_that_changes_the_schema_is_refused() {
             is_refusal(block_on(w().insert_into("t")), &what);
             let w = f.app.table("t").write_to_table("t").option(key, value);
             is_refusal(block_on(w.append()), &what);
+            let w = f.app.table("t").write_to_table("t").option(key, value);
+            is_refusal(block_on(w.overwrite("true")), &format!("{what}, overwrite"));
         }
     }
     let w = f.app.table("t").write().option("mergeSchema", "False");
