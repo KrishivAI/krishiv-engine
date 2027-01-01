@@ -1045,7 +1045,20 @@ async fn run(args: Args) -> Res<()> {
     if let Some(hour) = hours.values_mut().next_back() {
         (hour.objects, hour.bytes) = live(&local).await;
     }
-    let report = summary(&args, &hours, compared, error.as_deref());
+    let mut report = summary(&args, &hours, compared, error.as_deref());
+    if matches!(args.backend, Backend::Native) {
+        let _ = write!(
+            report,
+            "\n## Range reads of data files\n\nOne memory pool for both queries, limit {:?} bytes, at most {} reserved, {:?}. \
+             The reads of merges count too, mostly as `again`.\n",
+            pool.effective_limit(),
+            pool.peak_reserved(),
+            pool.stats(),
+        );
+        for (query, counters) in QUERIES.into_iter().zip(&counters) {
+            let _ = write!(report, "\n{query}:\n\n{}", counters.reads.table());
+        }
+    }
     fs::write(args.out.join("summary.md"), &report).map_err(text)?;
     println!("{report}");
     error.map_or(Ok(()), Err)

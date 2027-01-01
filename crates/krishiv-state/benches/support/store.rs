@@ -9,14 +9,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures::stream::{self, BoxStream, StreamExt};
 use object_store::path::Path;
 use object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
-    PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart,
+    CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta,
+    ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result, UploadPart,
 };
 
 use super::mix;
+use super::reads::{Out, Reads};
 
 /// Request kinds, in the order of [`Counts::requests`].
 pub(crate) const KINDS: [&str; 7] = ["put", "get", "range_get", "head", "list", "delete", "copy"];
@@ -48,6 +50,18 @@ pub(crate) fn class_of(path: &str) -> usize {
         .take(3)
         .position(|c| path.split('/').any(|p| p == *c))
         .unwrap_or(3)
+}
+
+/// The data files that the native store's manifest at `path` names, as paths of this store, with their levels. None
+/// for any other object.
+fn manifest_files(path: &str, bytes: &Bytes) -> Vec<(String, u8)> {
+    let Some(at) = path.find("state/shared/") else {
+        return Vec::new();
+    };
+    let (root, name) = path.split_at(at);
+    (krishiv_state::native::manifest_levels(name, bytes).into_iter())
+        .map(|(file, level)| (format!("{root}{file}"), level))
+        .collect()
 }
 
 /// A snapshot of the counters.
@@ -101,6 +115,8 @@ impl Counts {
 pub(crate) struct Counters {
     counts: Mutex<Counts>,
     sizes: Mutex<HashMap<String, u64>>,
+    /// The range reads of data files.
+    pub(crate) reads: Arc<Reads>,
 }
 
 impl Counters {
@@ -123,7 +139,24 @@ impl Counters {
             .insert(path.to_owned(), bytes);
     }
 
+    /// The read of `range` of the data file `path`, out until the result is dropped. `None` for any other object.
+    fn read(&self, path: &str, range: Option<&GetRange>) -> Option<Out> {
+        if class_of(path) != 1 {
+            return None;
+        }
+        let size = *(self.sizes.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path)?;
+        let at = match range? {
+            GetRange::Bounded(r) => r.start.min(size)..r.end.min(size),
+            GetRange::Offset(from) => (*from).min(size)..size,
+            GetRange::Suffix(n) => size.saturating_sub(*n)..size,
+        };
+        (at.start < at.end).then(|| self.reads.start(path, at))
+    }
+
     fn deleted(&self, path: &str) {
+        self.reads.deleted(path);
         let size = self
             .sizes
             .lock()
@@ -265,11 +298,19 @@ impl ObjectStore for SoakStore {
         opts: PutOptions,
     ) -> Result<PutResult> {
         let n = payload.content_length() as u64;
+        let named = if class_of(location.as_ref()) == 2 {
+            manifest_files(location.as_ref(), &Bytes::from(payload.clone()))
+        } else {
+            Vec::new()
+        };
         self.request(PUT).await;
         let done = self.inner.put_opts(location, payload, opts).await?;
         let path = location.as_ref();
         self.counters.add(|c| c.put_bytes[class_of(path)] += n);
         self.counters.wrote(path, n);
+        for (file, level) in named {
+            self.counters.reads.named(file, level);
+        }
         Ok(done)
     }
 
@@ -296,8 +337,14 @@ impl ObjectStore for SoakStore {
         } else {
             GET
         };
+        let out = self
+            .counters
+            .read(location.as_ref(), options.range.as_ref());
         self.request(kind).await;
         let found = self.inner.get_opts(location, options).await?;
+        if let Some(out) = out {
+            out.done();
+        }
         if kind != HEAD {
             let n = found.range.end - found.range.start;
             self.counters.add(|c| c.get_bytes += n);

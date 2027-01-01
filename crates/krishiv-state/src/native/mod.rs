@@ -38,4 +38,6 @@ pub(crate) mod verify;
 mod version;
 
 pub use handle::{NATIVE_BACKEND, NATIVE_FORMAT_VERSION};
+#[cfg(feature = "test-store")]
+pub use manifest::manifest_levels;
 pub use open::{MIN_WRITE_BUFFER_BYTES, NativeBackend, NativeOptions};

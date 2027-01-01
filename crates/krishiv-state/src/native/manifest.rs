@@ -94,6 +94,21 @@ impl StoreDir {
     }
 }
 
+/// The data files that the manifest `name` names, each with the level of the merge that wrote it (0 for a commit or a
+/// spill). Empty if `bytes` is no manifest. For the soak, which counts reads by it.
+#[cfg(feature = "test-store")]
+#[must_use]
+pub fn manifest_levels(name: &str, bytes: &Bytes) -> Vec<(Arc<str>, u8)> {
+    Manifest::decode(&Arc::from(name), bytes).map_or_else(
+        |_| Vec::new(),
+        |m| {
+            (m.files.iter())
+                .map(|f| (Arc::clone(&f.name), f.level))
+                .collect()
+        },
+    )
+}
+
 /// What one manifest says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
