@@ -35,6 +35,7 @@ use krishiv_connectors_jdbc::table::{
 };
 use krishiv_connectors_jdbc::url::SslMode;
 use krishiv_exec::planner::TableProvider;
+use krishiv_kernels::datetime::{TimeZoneRules, ZoneRef, resolve_zone};
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, SparkProfile, TableColumn, TableIdent, TableKind, TableMeta,
@@ -529,9 +530,10 @@ impl DeclaredTable for PostgresTable {
                 .unwrap_or("UTC")
                 .trim()
                 .to_owned();
+            let rules = resolve_zone(&zone)?;
             let platform = Platform {
                 runtime: runtime(Some(&inputs))?,
-                zone: zone.clone(),
+                zone: database_zone(&rules, &zone),
                 ..self.platform.clone()
             };
             let options = Options::table(&platform.schema, &platform.table);
@@ -541,7 +543,7 @@ impl DeclaredTable for PostgresTable {
                 options,
                 &self.columns,
                 Partitions::whole(),
-                Arc::new(krishiv_kernels::datetime::resolve_zone(&zone)?),
+                Arc::new(rules),
                 line(inputs.profile),
             ));
             Ok(table)
@@ -633,6 +635,25 @@ impl PostgresDeclared {
 }
 
 /// The analyzer's columns of what the server described.
+/// The `TimeZone` that makes PostgreSQL read values as the engine reads `rules`, the zone
+/// `written` names. A fixed offset is spelled in POSIX form, where the sign is the opposite of
+/// Spark's: PostgreSQL reads `GMT+02:00` as two hours behind UTC.
+fn database_zone(rules: &ZoneRef, written: &str) -> String {
+    match rules {
+        ZoneRef::Fixed(fixed) => match fixed.offset_at_utc(0) {
+            0 => "UTC".to_owned(),
+            east => {
+                let sign = if east > 0 { '-' } else { '+' };
+                let abs = east.unsigned_abs();
+                let (hours, minutes, seconds) = (abs / 3600, abs / 60 % 60, abs % 60);
+                format!("<UTC>{sign}{hours:02}:{minutes:02}:{seconds:02}")
+            }
+        },
+        // A short id (`PST`) goes by the region it names.
+        ZoneRef::Named(region) => region.iana_name().unwrap_or(written).to_owned(),
+    }
+}
+
 fn columns(table: &PostgresTable) -> Result<Vec<TableColumn>, KrishivError> {
     let options = Options::table(&table.platform.schema, &table.platform.table);
     // Without `preferTimestampNTZ` the types are the same for every Spark version.
@@ -820,5 +841,24 @@ impl<T> std::future::Future for Stopping<T> {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         std::pin::Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_database_reads_the_sessions_zone_as_the_engine_does() {
+        for (written, expected) in [
+            ("UTC", "UTC"),
+            ("GMT+02:00", "<UTC>-02:00:00"),
+            ("-05:30", "<UTC>+05:30:00"),
+            ("Europe/Berlin", "Europe/Berlin"),
+            ("PST", "America/Los_Angeles"),
+        ] {
+            let rules = resolve_zone(written).expect(written);
+            assert_eq!(database_zone(&rules, written), expected, "{written}");
+        }
     }
 }
