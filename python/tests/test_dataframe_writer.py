@@ -187,7 +187,8 @@ def test_orc_shortcut_passes_its_arguments_on(df: DataFrame, tmp_path: Any) -> N
     assert len(files) == 3
     assert all(name.endswith(".snappy.orc") for name in files)
     assert {name for name in os.listdir(path) if name.startswith("id=")} == {"id=1", "id=2", "id=3"}
-    df.write.orc(path, mode="append")
+    df.write.orc(path, mode="append", partitionBy="id")
+    assert sorted(r["id"] for r in df.sparkSession.read.orc(path).collect()) == [1, 1, 2, 2, 3, 3]
     with pytest.raises(errors.AnalysisException) as bad:
         df.write.orc(path)
     assert bad.value.getCondition() == "PATH_ALREADY_EXISTS"
