@@ -30,6 +30,7 @@ mysql-cdc = [
     "dep:object_store",
     "dep:serde",
     "dep:serde_json",
+    "dep:sha2",
     "dep:thiserror",
     "dep:tokio",
 ]
@@ -68,6 +69,7 @@ sqlserver-cdc = [
     "dep:object_store",
     "dep:serde",
     "dep:serde_json",
+    "dep:sha2",
     "dep:thiserror",
     "dep:tiberius",
     "dep:tokio",
