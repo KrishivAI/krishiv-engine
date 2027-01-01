@@ -16,6 +16,7 @@
 //! - A struct keeps the members that fit and rescues the others as a nested
 //!   object. A list or map with anything to rescue in it is rescued whole,
 //!   because a part of it could not be placed again.
+//! - A timestamp keeps its digits below the millisecond, which a JSON write cuts off.
 //! - A NULL is not rescued. Names are the file's names.
 
 use std::sync::Arc;
@@ -175,7 +176,7 @@ impl Rescue {
             check(field, lost, file)?;
         }
         Ok(Self {
-            datetimes: Datetimes::new(o, Purpose::Format)?,
+            datetimes: Datetimes::new(o, Purpose::Format)?.with_every_digit()?,
             columns,
             path: rescued.path().map(str::to_owned),
             file: file.to_owned(),

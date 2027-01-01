@@ -59,7 +59,7 @@ Paths are relative to this crate.
   object of what the table schema could not hold (unknown columns, type mismatches, names that differ in case), with the
   file's path as `_file_path` unless `with_file_path(false)`; NULL when nothing was rescued. `RescuedObject` builds it
   (a repeated name: the last wins). JSON, CSV and XML (`json/rescue.rs`, `csv/rescue.rs`, `xml/rescue.rs`) keep the raw
-  text; Parquet and Avro (`schema_map/rescue.rs`) write the value as JSON after comparing the file's schema with the
+  text; Parquet and Avro (`schema_map/rescue.rs`) write the value as JSON (a timestamp with all its digits) after comparing the file's schema with the
   table's, and read the extra columns too; there only a type change that keeps the value is read (Parquet's physical
   reads, a decimal as its digits, are off), and a mismatched column is NULL, never its initial default. ORC, text,
   Excel and binaryFile are refused. The option decides, not whether the column is read; `count()` stays bare. A

@@ -21,6 +21,18 @@ const TIMESTAMP_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXXXX]";
 /// `spark.sql.files.supportSecondOffsetFormat` off).
 const TIMESTAMP_PATTERN_MINUTES: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS][XXX]";
 const NTZ_PATTERN: &str = "yyyy-MM-dd'T'HH:mm:ss[.SSS]";
+/// The patterns of [`Datetimes::with_every_digit`] for a value with microseconds and for one with
+/// nanoseconds: of a `TIMESTAMP`, then of a `TIMESTAMP_NTZ`.
+const FINER_PATTERNS: [[&str; 2]; 2] = [
+    [
+        "yyyy-MM-dd'T'HH:mm:ss.SSSSSS[XXXXX]",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+    ],
+    [
+        "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSSS[XXXXX]",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSSS",
+    ],
+];
 /// The `FastDateFormat` patterns of dates and timestamps under LEGACY (read
 /// and write defaults alike).
 const LEGACY_DATE: &str = "yyyy-MM-dd";
@@ -84,6 +96,8 @@ pub(crate) struct Datetimes {
     /// 4.3.0 run: JSON `"123"` reads `1970-05-04`, `"-5"` `1969-12-27`, CSV
     /// `123` NULL.
     epoch_days: bool,
+    /// The compiled [`FINER_PATTERNS`], after [`Datetimes::with_every_digit`].
+    finer: Option<[[DateTimePattern; 2]; 2]>,
 }
 
 /// The legacy formatters `timeParserPolicy=EXCEPTION` checks a text the new
@@ -271,7 +285,35 @@ impl Datetimes {
             time_micros_only: !o.bool(crate::text::TIME_NANOS_CONF).unwrap_or(true),
             exception,
             epoch_days,
+            finer: None,
         })
+    }
+
+    /// Writes a timestamp with digits below the millisecond with six or nine fraction digits,
+    /// where Spark's default patterns cut them off: for text that is the only copy of a value.
+    ///
+    /// # Errors
+    /// None in practice: the patterns are constants.
+    pub(crate) fn with_every_digit(mut self) -> Result<Self, KrishivError> {
+        let compile = |p: &str| DateTimePattern::new(p, Purpose::Format);
+        let [[micros, micros_ntz], [nanos, nanos_ntz]] = FINER_PATTERNS;
+        self.finer = Some([
+            [compile(micros)?, compile(micros_ntz)?],
+            [compile(nanos)?, compile(nanos_ntz)?],
+        ]);
+        Ok(self)
+    }
+
+    /// The pattern of [`Datetimes::with_every_digit`] for a value of `micros` and `rest`
+    /// nanoseconds, for a `TIMESTAMP_NTZ` if `ntz`; `None` when the usual one shows all of it.
+    fn finer(&self, micros: i64, rest: u16, ntz: bool) -> Option<&DateTimePattern> {
+        let [of_micros, of_nanos] = self.finer.as_ref()?;
+        let [instant, local] = match rest {
+            0 if micros.checked_rem_euclid(1_000) == Some(0) => return None,
+            0 => of_micros,
+            _ => of_nanos,
+        };
+        Some(if ntz { local } else { instant })
     }
 
     /// `parsed` unless it is `None` and the EXCEPTION policy's legacy
@@ -472,7 +514,7 @@ impl Datetimes {
     /// # Errors
     /// A value the pattern cannot show.
     pub(crate) fn format_timestamp(&self, micros: i64) -> Result<String, KrishivError> {
-        match &self.timestamp {
+        match self.finer(micros, 0, false).or(self.timestamp.as_ref()) {
             Some(p) => p.format_timestamp(micros, self.zone()?),
             None => Err(crate::error::internal("a timestamp pattern for writing")),
         }
@@ -483,7 +525,7 @@ impl Datetimes {
     /// # Errors
     /// A value the pattern cannot show.
     pub(crate) fn format_ntz(&self, local: i64) -> Result<String, KrishivError> {
-        match &self.ntz {
+        match self.finer(local, 0, true).or(self.ntz.as_ref()) {
             Some(p) => p.format_local(local),
             None => Err(crate::error::internal("a timestamp pattern for writing")),
         }
@@ -552,7 +594,7 @@ impl Datetimes {
         precision: u8,
     ) -> Result<String, KrishivError> {
         let (micros, rest) = split_timestamp_nanos(nanos, precision);
-        match &self.timestamp {
+        match (self.finer(micros, rest, false)).or(self.timestamp.as_ref()) {
             Some(p) => p.format_timestamp_nanos(micros, rest, self.zone()?),
             None => Err(crate::error::internal("a timestamp pattern for writing")),
         }
@@ -569,7 +611,7 @@ impl Datetimes {
         precision: u8,
     ) -> Result<String, KrishivError> {
         let (micros, rest) = split_timestamp_nanos(nanos, precision);
-        match &self.ntz {
+        match self.finer(micros, rest, true).or(self.ntz.as_ref()) {
             Some(p) => p.format_local_nanos(micros, rest),
             None => Err(crate::error::internal("a timestamp pattern for writing")),
         }

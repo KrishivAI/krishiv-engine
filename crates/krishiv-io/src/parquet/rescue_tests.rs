@@ -13,8 +13,10 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use arrow_array::{
     Array, ArrayRef, BinaryViewArray, Date32Array, Decimal128Array, Int32Array, Int64Array,
-    RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
+    ListArray, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
+    TimestampNanosecondArray,
 };
+use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use krishiv_common::error::ErrorClass;
 use krishiv_types::variant::VariantBuilder;
@@ -146,7 +148,17 @@ fn a_value_stored_as_a_number_is_rescued_and_not_read_as_that_number() {
         Arc::new(a.with_precision_and_scale(p, s).unwrap())
     };
     let day = || -> ArrayRef { Arc::new(Date32Array::from(vec![300])) };
-    let micros: ArrayRef = Arc::new(TimestampMicrosecondArray::from(vec![1_000_000]));
+    // Without digits below the millisecond, as a JSON write; with them, all of them.
+    let micros = |v| -> ArrayRef { Arc::new(TimestampMicrosecondArray::from(vec![v])) };
+    let instant =
+        |v| -> ArrayRef { Arc::new(TimestampMicrosecondArray::from(vec![v]).with_timezone("UTC")) };
+    let nanos: ArrayRef = Arc::new(TimestampNanosecondArray::from(vec![1_000_000_123]));
+    let list: ArrayRef = Arc::new(ListArray::new(
+        Arc::new(Field::new("element", micros(0).data_type().clone(), true)),
+        OffsetBuffer::from_lengths([1]),
+        micros(1_000_123),
+        None,
+    ));
     let cases = [
         (
             decimal(5, 0, 300),
@@ -161,7 +173,24 @@ fn a_value_stored_as_a_number_is_rescued_and_not_read_as_that_number() {
             vec![D::Int8, D::Int32, D::Int64, D::Float64],
             "\"1970-10-28\"",
         ),
-        (micros, vec![D::Int64], "\"1970-01-01T00:00:01.000\""),
+        (
+            micros(1_000_000),
+            vec![D::Int64],
+            "\"1970-01-01T00:00:01.000\"",
+        ),
+        (
+            micros(1_000_123),
+            vec![D::Int64],
+            "\"1970-01-01T00:00:01.000123\"",
+        ),
+        (micros(-1), vec![D::Int64], "\"1969-12-31T23:59:59.999999\""),
+        (
+            instant(1_000_123),
+            vec![D::Int64],
+            "\"1970-01-01T00:00:01.000123Z\"",
+        ),
+        (nanos, vec![D::Int64], "\"1970-01-01T00:00:01.000000123\""),
+        (list, vec![D::Int64], "[\"1970-01-01T00:00:01.000123\"]"),
         (ints(&[Some(300)]), vec![D::Date32], "300"),
     ];
     for (column, types, text) in cases {
