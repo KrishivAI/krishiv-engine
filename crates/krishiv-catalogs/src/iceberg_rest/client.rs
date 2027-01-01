@@ -30,7 +30,7 @@
 //!
 //! Calls block the caller (the `Catalog` trait is synchronous); see the `transport` module.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -691,6 +691,29 @@ impl RestClient {
                 url.query_pairs_mut().append_pair("parent", &value);
             }
             self.pages(caller, &url, types::namespaces_page, deadline)
+        };
+        run().map_err(self.fail(&what))
+    }
+
+    /// The properties of `namespace` for `caller`. `Ok(None)` when it does not exist.
+    ///
+    /// # Errors
+    /// As [`list_tables_as`](Self::list_tables_as).
+    pub fn load_namespace_as(
+        &self,
+        caller: &RestCaller,
+        namespace: &[String],
+    ) -> Result<Option<BTreeMap<String, String>>, KrishivError> {
+        let deadline = self.deadline();
+        let server = self.server(caller, deadline)?;
+        let what = relation(namespace, None);
+        let run = || -> Result<Option<BTreeMap<String, String>>, RestError> {
+            check_namespace(namespace, None)?;
+            let ns = namespace_path(namespace, &server.separator);
+            let url = self.url(&server, &["namespaces", &ns])?;
+            self.get(caller, &url, &[], deadline, NO_SUCH_NAMESPACE)?
+                .map(types::namespace_properties)
+                .transpose()
         };
         run().map_err(self.fail(&what))
     }

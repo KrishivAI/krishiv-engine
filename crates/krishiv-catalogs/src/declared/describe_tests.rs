@@ -81,3 +81,36 @@ fn a_declared_table_is_described_and_shown() {
         );
     }
 }
+
+#[test]
+fn a_declared_namespace_is_described() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = session_with(
+        DeclMode::Embedded,
+        &[
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ],
+        &[],
+    );
+    let row = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let mut expected = vec![
+        row("Catalog Name", "lake"),
+        row("Namespace Name", "db"),
+        row("Comment", "c"),
+        row("Location", "file:/w/db"),
+        row("Owner", "me"),
+    ];
+    assert_eq!(cells(&s, "DESCRIBE NAMESPACE lake.db"), expected);
+    expected.push(row(
+        "Properties",
+        "((api.token,*********(redacted)), (n,1))",
+    ));
+    assert_eq!(cells(&s, "DESCRIBE NAMESPACE EXTENDED lake.db"), expected);
+    let e = block_on(async { s.sql("DESCRIBE NAMESPACE lake.gone").await?.collect().await })
+        .unwrap_err();
+    assert_eq!(e.error_class().name(), "SCHEMA_NOT_FOUND", "{e}");
+}

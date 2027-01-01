@@ -1418,6 +1418,9 @@ impl Session {
                 self.ordered_frame(cols::DESCRIBE_TABLE, &[], rows).await
             }
             DescribeKind::Namespace { extended, name, .. } => {
+                if let Some(df) = self.declared_describe_namespace(name, *extended).await? {
+                    return Ok(df);
+                }
                 let ns = self.database_name(name, &env)?;
                 // One the principal may not list reads as missing (review r2 R4), named as
                 // written.

@@ -63,6 +63,7 @@ use krishiv_connectors_iceberg::{
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::TableVersion;
+use krishiv_plan::analyzer::NamespaceInfo;
 use krishiv_plan::analyzer::{
     BoxFuture, FileMetadata, NameForm, StoredView, TableColumn, TableIdent, TableKind, TableMeta,
     ViewDraft,
@@ -70,8 +71,9 @@ use krishiv_plan::analyzer::{
 use krishiv_plan::procedure::Procedure;
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogStorage};
 use krishiv_session::catalog_registry::{
-    CallerCatalog, CallerViewCatalog, CallerViews, CallerWrite, CatalogCaller, DeclaredTable,
-    IdentityKey, LoadedDeclared, PartitionField, PartitionTransform, ScanInputs, TableDescription,
+    CallerCatalog, CallerDescribe, CallerViewCatalog, CallerViews, CallerWrite, CatalogCaller,
+    DeclaredTable, IdentityKey, LoadedDeclared, PartitionField, PartitionTransform, ScanInputs,
+    TableDescription,
 };
 
 use super::rest_views::{self, RestViewWrite};
@@ -650,6 +652,29 @@ fn unused_store_endpoint(allowed: &BTreeSet<String>, t: &LoadedTable) -> Option<
     named_store_endpoint(t)
 }
 
+impl CallerDescribe for RestCatalog {
+    fn load_namespace<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        namespace: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<NamespaceInfo>, KrishivError>> {
+        let who = rest_caller(caller);
+        let namespace = namespace.to_vec();
+        Box::pin(async move {
+            let loaded = self
+                .blocking(move |c| c.load_namespace_as(&who, &namespace))
+                .await?;
+            Ok(loaded.map(|mut properties| {
+                let mut info = NamespaceInfo::default();
+                info.comment = properties.remove("comment");
+                info.location = properties.remove("location");
+                info.properties = properties;
+                info
+            }))
+        })
+    }
+}
+
 impl CallerCatalog for RestCatalog {
     fn as_write(&self) -> Option<&dyn CallerWrite> {
         self.writes.then_some(self)
@@ -667,8 +692,8 @@ impl CallerCatalog for RestCatalog {
         self.writes
     }
 
-    fn describes_tables(&self) -> bool {
-        true
+    fn as_describe(&self) -> Option<&dyn CallerDescribe> {
+        Some(self)
     }
 
     fn as_views(&self) -> Option<&dyn CallerViews> {

@@ -166,6 +166,17 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
         ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
+        ("GET", "/v1/namespaces/db") => Reply::Json(
+            200,
+            r#"{"namespace": ["db"], "properties": {"owner": "me", "comment": "c",
+                "location": "file:/w/db", "n": "1", "api.token": "x"}}"#
+                .into(),
+        ),
+        ("GET", "/v1/namespaces/gone") => Reply::Json(
+            404,
+            r#"{"error": {"message": "no", "type": "NoSuchNamespaceException", "code": 404}}"#
+                .into(),
+        ),
         _ => Reply::Json(
             404,
             r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),

@@ -68,6 +68,12 @@ fn string_map(v: Option<Value>, what: &str) -> Result<BTreeMap<String, String>, 
         .collect()
 }
 
+/// The `properties` of a `GET /namespaces/{namespace}` answer.
+pub(super) fn namespace_properties(v: Value) -> Result<BTreeMap<String, String>, RestError> {
+    let mut m = object(v, "a namespace")?;
+    string_map(m.remove("properties"), "a namespace's properties")
+}
+
 fn secret_map(v: Option<Value>, what: &str) -> Result<BTreeMap<String, SecretString>, RestError> {
     Ok(string_map(v, what)?
         .into_iter()

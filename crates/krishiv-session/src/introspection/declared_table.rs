@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `DESCRIBE` and `SHOW` of a declared catalog's table, as Spark prints a table of Iceberg's
-//! catalog (`tests/fixtures/iceberg-1.12.0/rest-ddl.json`). A catalog whose tables give no
-//! [`TableDescription`] keeps the refusal of the statement.
+//! `DESCRIBE` and `SHOW` of a declared catalog's table, and `DESCRIBE NAMESPACE` of its
+//! namespaces, as Spark prints those of Iceberg's catalog
+//! (`tests/fixtures/iceberg-1.12.0/rest-ddl.json`). A catalog that describes nothing keeps the
+//! refusal of the statement.
 
 use krishiv_common::error::{KrishivError, UnresolvedColumnWithoutSuggestion};
 use krishiv_common::names::{NameRule, quote_if_needed, quote_parts};
@@ -11,7 +12,9 @@ use krishiv_sql::ast::{ColumnName, DdlName, DescribeMode, ShowKind};
 use krishiv_types::DataType;
 
 use super::{Cell, cols, keep, redact, s, sql_literal, tree_string, type_sql, unsupported};
-use crate::catalog_registry::{PartitionField, PartitionTransform, TableDescription};
+use crate::catalog_registry::{
+    PartitionField, PartitionTransform, TableDescription, schema_not_found,
+};
 use crate::dataframe::DataFrame;
 use crate::session::{QueryEnv, Session};
 
@@ -338,13 +341,80 @@ impl Session {
         };
         let Some(loaded) = catalog.load_declared(&caller, ident, None, form).await? else {
             // A catalog that describes no table keeps the refusal for a missing one too.
-            return Ok((!catalog.describes_tables()).then_some(None));
+            return Ok(catalog.as_describe().is_none().then_some(None));
         };
         let info = loaded.table.as_ref().and_then(|t| t.description());
         Ok(Some(info.map(|info| Described {
             meta: loaded.meta,
             info,
         })))
+    }
+
+    /// `DESCRIBE NAMESPACE [EXTENDED]` of a declared catalog's namespace; `None` when the name is
+    /// not one, or the catalog describes nothing: the statement goes on as before.
+    ///
+    /// # Errors
+    /// `SCHEMA_NOT_FOUND`, also for a namespace the principal may not list; the catalog's failure.
+    pub(super) async fn declared_describe_namespace(
+        &self,
+        name: &DdlName,
+        extended: bool,
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some((_, canonical, namespace)) = self.declared_namespace_target(name)? else {
+            return Ok(None);
+        };
+        let Some(built) = self.declared_catalogs().built(&canonical) else {
+            return Ok(None);
+        };
+        let (catalog, caller) = built?;
+        let Some(describe) = catalog.as_describe() else {
+            return Ok(None);
+        };
+        if !self.declared_namespace_listed(&canonical, &namespace).await {
+            return Err(schema_not_found(&canonical, &namespace));
+        }
+        let Some(mut info) = describe.load_namespace(&caller, &namespace).await? else {
+            return Err(schema_not_found(&canonical, &namespace));
+        };
+        let rule = self.state.profile.name_rule();
+        let shown = namespace
+            .iter()
+            .map(|p| quote_if_needed(p, rule))
+            .collect::<Vec<_>>()
+            .join(".");
+        // Spark's reserved namespace properties, in its order; the rest are `Properties`.
+        let mut rows = vec![
+            vec![s("Catalog Name"), s(&canonical)],
+            vec![s("Namespace Name"), s(shown)],
+        ];
+        let reserved = [
+            ("Comment", info.comment.take()),
+            ("Collation", info.properties.remove("collation")),
+            ("Location", info.location.take()),
+            ("Owner", info.properties.remove("owner")),
+        ];
+        rows.extend(
+            reserved
+                .into_iter()
+                .filter_map(|(label, value)| Some(vec![s(label), s(value?)])),
+        );
+        if extended {
+            let properties = info
+                .properties
+                .iter()
+                .map(|(k, v)| format!("({k},{})", redact(k, v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let shown = if properties.is_empty() {
+                String::new()
+            } else {
+                format!("({properties})")
+            };
+            rows.push(vec![s("Properties"), s(shown)]);
+        }
+        self.ordered_frame(cols::DESCRIBE_NAMESPACE, &[], rows)
+            .await
+            .map(Some)
     }
 
     /// The declared table `name` names. `None` when the name is not a declared catalog's, or the

@@ -83,7 +83,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps` (`catalog_registry/deps.rs`), `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/catalog_registry/server_identity.rs` `ServerIdentity`.
-- `src/catalog_registry/description.rs` `TableDescription`, what a declared table tells DESCRIBE and SHOW
+- `src/catalog_registry/description.rs` `TableDescription` and `CallerDescribe`, what a declared catalog tells DESCRIBE and SHOW
 - `src/catalog_registry/views.rs` `CallerViews`, the view half of a declared catalog
 - `src/table_commands/declared_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query; a Hive metastore's (`StoredView::metastore`) by column name, under equal settings only

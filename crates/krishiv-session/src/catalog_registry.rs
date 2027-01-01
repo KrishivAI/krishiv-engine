@@ -59,7 +59,7 @@ mod description;
 mod server_identity;
 
 pub use deps::CatalogDeps;
-pub use description::{PartitionField, PartitionTransform, TableDescription};
+pub use description::{CallerDescribe, PartitionField, PartitionTransform, TableDescription};
 pub use server_identity::ServerIdentity;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
@@ -517,10 +517,10 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
         self.as_write().is_some()
     }
 
-    /// Whether the catalog's tables give a [`TableDescription`], so that `DESCRIBE` and `SHOW` of a
-    /// missing one are `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is no.
-    fn describes_tables(&self) -> bool {
-        false
+    /// What `DESCRIBE` reads, when the catalog's tables give a [`TableDescription`]; a missing table
+    /// is then `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is none.
+    fn as_describe(&self) -> Option<&dyn CallerDescribe> {
+        None
     }
 
     /// The metric views, when the catalog keeps them. The default keeps none.
@@ -1909,7 +1909,11 @@ impl crate::Session {
     /// provider, it owns or holds a grant on something under it at any depth (a nested
     /// namespace, a table, a column; `GrantsPolicy::namespace_listable`). Decided from the grant
     /// state alone: no catalog call, so one namespace the catalog refuses cannot fail a listing.
-    async fn declared_namespace_listed(&self, catalog: &str, namespace: &[String]) -> bool {
+    pub(crate) async fn declared_namespace_listed(
+        &self,
+        catalog: &str,
+        namespace: &[String],
+    ) -> bool {
         let securable = declared_namespace(catalog, namespace);
         if let Some(listed) = self
             .state
