@@ -213,6 +213,9 @@ pub struct SessionEntry {
     /// The session's Python UDFs (P3-T014): their runtime exists from the first passed `Usage` check on
     /// `System("udf")`; its workers stop when the session is closed.
     python: Arc<SessionPython>,
+    /// The streaming queries this session started (P4 S20).
+    #[cfg(feature = "streaming")]
+    streams: crate::execute::streaming::Queries,
     /// The DataFrames the session holds for the client (`checkpoint_command`, Spark's
     /// `SessionHolder.dataFrameCache`): id to frame, ended by
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
@@ -523,6 +526,12 @@ impl SessionEntry {
     /// The statement gate, exclusively (`CloneSession` around its copy).
     pub(crate) async fn exclusive(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.gate.write().await
+    }
+
+    /// The streaming queries this session started.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn streams(&self) -> &crate::execute::streaming::Queries {
+        &self.streams
     }
 
     /// The session's Python UDFs.
@@ -837,6 +846,8 @@ impl SessionManager {
             client_session_id: client_session_id.to_owned(),
             operations: Arc::default(),
             python,
+            #[cfg(feature = "streaming")]
+            streams: Default::default(),
             cached_frames: Mutex::default(),
             source_loads: Mutex::default(),
             pipelines: Mutex::default(),

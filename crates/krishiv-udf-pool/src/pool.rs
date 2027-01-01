@@ -875,6 +875,9 @@ impl Pool {
             ("HOME".into(), dir.as_os_str().to_owned()),
             ("TMPDIR".into(), dir.as_os_str().to_owned()),
             ("LC_ALL".into(), "C.UTF-8".into()),
+            // One task runs on a worker at a time (Spark: `spark.task.cpus`). A numeric library
+            // that starts a thread per CPU core at import would not fit in the address-space limit.
+            ("OMP_NUM_THREADS".into(), "1".into()),
         ];
         // One thread per numeric library: each starts one per core on import, and their stacks and buffers
         // do not fit `memory_limit` on a many-core host. The pool already runs workers in parallel.
