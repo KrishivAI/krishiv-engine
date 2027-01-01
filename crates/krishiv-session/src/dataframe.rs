@@ -671,15 +671,7 @@ impl DataFrame {
     /// frame's first action.
     fn pair(&self, other: &Self, node: PlanNode) -> Self {
         let mut out = self.derive(node);
-        if out.invalid.is_none() {
-            out.invalid.clone_from(&other.invalid);
-        }
-        // A handle both frames hold (a join of a frame with one derived from it) is kept once.
-        for k in &other.keep {
-            if !out.keep.iter().any(|have| Arc::ptr_eq(have, k)) {
-                out.keep.push(Arc::clone(k));
-            }
-        }
+        out.hold(other);
         out
     }
 

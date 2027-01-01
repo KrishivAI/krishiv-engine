@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::stream::BoxStream;
 use object_store::ObjectStore;
@@ -79,6 +79,20 @@ impl Run {
                 self.retained.pop_front();
                 h.release(EpochId(self.epoch - RETENTION as u64)).await;
             }
+        }
+        // The bounds below are those of finished releases.
+        let through = self.epoch.saturating_sub(RETENTION as u64);
+        let Some(last) = self.retained.back() else {
+            return;
+        };
+        let is_due = |name: &String| {
+            name.strip_prefix('e')
+                .and_then(|e| e.parse::<u64>().ok())
+                .is_some_and(|e| e <= through)
+        };
+        while named_checkpoints(&self.b, last).await.iter().any(is_due) {
+            h.release(EpochId(through)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -155,6 +169,17 @@ async fn retention_stays_bounded_over_a_long_run_with_restarts() {
 struct RefuseManifests {
     inner: InMemory,
     refuse: AtomicBool,
+    refused: AtomicUsize,
+}
+
+impl RefuseManifests {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: InMemory::new(),
+            refuse: AtomicBool::new(false),
+            refused: AtomicUsize::new(0),
+        })
+    }
 }
 
 impl fmt::Display for RefuseManifests {
@@ -172,6 +197,7 @@ impl ObjectStore for RefuseManifests {
         opts: object_store::PutOptions,
     ) -> object_store::Result<object_store::PutResult> {
         if self.refuse.load(Ordering::SeqCst) && location.as_ref().contains("/manifest/") {
+            self.refused.fetch_add(1, Ordering::SeqCst);
             // An error SlateDB does not retry.
             return Err(object_store::Error::NotImplemented {
                 operation: "put".to_owned(),
@@ -230,10 +256,7 @@ impl ObjectStore for RefuseManifests {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_release_is_made_up_for_at_the_next_epoch() {
-    let store = Arc::new(RefuseManifests {
-        inner: InMemory::new(),
-        refuse: AtomicBool::new(false),
-    });
+    let store = RefuseManifests::new();
     let b = SlateDbBackend::new(
         StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
         Path::from("q1"),
@@ -245,6 +268,9 @@ async fn a_failed_release_is_made_up_for_at_the_next_epoch() {
     }
     store.refuse.store(true, Ordering::SeqCst);
     h.release(EpochId(1)).await;
+    while store.refused.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     store.refuse.store(false, Ordering::SeqCst);
     let last = commit(&mut h, 4, "a").await;
     assert_eq!(
@@ -252,6 +278,48 @@ async fn a_failed_release_is_made_up_for_at_the_next_epoch() {
         ["e1", "e2", "e3", "e4"],
         "the delete failed"
     );
-    h.release(EpochId(2)).await;
-    assert_eq!(named_checkpoints(&b, &last).await, ["e3", "e4"]);
+    release_until(&b, &mut h, &last, 2, &["e3", "e4"]).await;
+}
+
+/// The files of the epoch reach L0, but the one manifest write that names them and the checkpoint does not happen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_without_its_manifest_breaks_the_handle_and_leaves_the_last_epoch() {
+    let store = RefuseManifests::new();
+    let backend = || {
+        SlateDbBackend::new(
+            StateStore::for_tests(Arc::clone(&store) as Arc<dyn ObjectStore>),
+            Path::from("q1"),
+            &SlateDbOptions::default(),
+        )
+    };
+    let b = backend();
+    let mut h = open(&b, 1, None).await;
+    let first = commit(&mut h, 1, "a").await;
+    store.refuse.store(true, Ordering::SeqCst);
+    h.put(key("b"), Bytes::from_static(b"b"));
+    assert!(h.commit_epoch(EpochId(2)).await.is_err());
+    store.refuse.store(false, Ordering::SeqCst);
+    assert!(
+        h.commit_epoch(EpochId(3)).await.is_err(),
+        "a handle whose commit failed stays broken"
+    );
+    drop(h);
+    assert_eq!(named_checkpoints(&b, &first).await, ["e1"]);
+
+    let fresh = backend();
+    let mut h = open(&fresh, 2, Some(&first)).await;
+    let (a, b_key) = (key("a"), key("b"));
+    let keys = [KeyRef(&a), KeyRef(&b_key)];
+    let got = h
+        .multi_get(&keys, EpochId(1))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got, [Some(Bytes::from_static(b"a")), None]);
+    // The epoch runs again on the restored handle.
+    commit(&mut h, 2, "b").await;
+    let got = h
+        .multi_get(&keys, EpochId(2))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(got.iter().flatten().count(), 2);
 }
