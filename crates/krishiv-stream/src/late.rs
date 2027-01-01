@@ -25,6 +25,8 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::WatermarkView;
 
+pub(crate) mod memory;
+
 /// The event-time column a stateful operator filters late rows on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventTimeColumn {

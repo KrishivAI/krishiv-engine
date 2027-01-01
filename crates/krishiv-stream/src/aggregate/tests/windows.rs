@@ -2,6 +2,7 @@
 //! Grouping by an event time or a window over one: Spark 4.2.0's tumbling and sliding runs batch by batch, and a
 //! reference over random epochs, restarts and watermarks.
 
+use arrow_array::builder::{Int64Builder, ListBuilder};
 use arrow_array::{StructArray, TimestampMicrosecondArray};
 use arrow_schema::{Fields, TimeUnit};
 
@@ -327,7 +328,7 @@ async fn the_late_rows_of_a_batch_in_slices_are_split_once_and_paid_for() {
         let step = (run.op.prefetch(0, &batch, 1, &mut run.local).await).expect("a slice");
         let task = run.task();
         let (rows, late) = task.split.as_ref().expect("late rows");
-        let parts = batch_bytes(rows) + late.batch.as_ref().map_or(0, batch_bytes);
+        let parts = new_bytes([rows, late.batch.as_ref().expect("the late rows")], &batch);
         let found = task.cursor.as_ref().expect("a slice").bytes;
         assert_eq!(task.pinned.size(), parts + found);
         // The same columns in every slice, not a new split.
@@ -424,7 +425,7 @@ async fn late_rows_are_split_off_only_once_there_is_memory_for_it() {
         .map(|i| (Some(i % 2 * 10 + 1), format!("k{i}")))
         .collect();
     let batch = Batch::new(by_time_rows(&input));
-    let bytes = copied_bytes(&batch);
+    let bytes = split_bytes(&batch);
     assert!(bytes > 8_000);
     let spec = by_time(&Arc::new(MemoryBackend::new()), Append);
     let limit = 1 << 20;
@@ -460,6 +461,90 @@ async fn late_rows_are_split_off_only_once_there_is_memory_for_it() {
     assert_eq!(run.task().pinned.size(), 0);
     assert_eq!(late_groups(&mut run, 2).await, (500, 500));
     assert_eq!(run.entries().await, 500);
+}
+
+/// Rows `t, k, v` and a column of lists the aggregate does not read, every second row late at 5 seconds.
+fn with_lists(rows: usize, each: usize) -> RecordBatch {
+    let input: Vec<_> = (0..rows)
+        .map(|i| (Some(i as i64 % 2 * 10 + 1), format!("k{i}")))
+        .collect();
+    let batch = by_time_rows(&input);
+    let mut lists = ListBuilder::new(Int64Builder::new());
+    for _ in 0..rows {
+        (0..each).for_each(|i| lists.values().append_value(i as i64));
+        lists.append(true);
+    }
+    let lists: ArrayRef = Arc::new(lists.finish());
+    let mut fields = batch.schema().fields().to_vec();
+    fields.push(Arc::new(Field::new("l", lists.data_type().clone(), true)));
+    let mut columns = batch.columns().to_vec();
+    columns.push(lists);
+    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).expect("a batch")
+}
+
+fn over_lists(batch: &RecordBatch) -> StreamAggregateSpec {
+    let count = vec![AggregateExpr::count_star("c")];
+    let backend = Arc::new(MemoryBackend::new());
+    StreamAggregateSpec {
+        time: Some(TIMESTAMP),
+        ..spec_of(&backend, batch.schema(), &[0, 1], count, Append)
+    }
+}
+
+/// Arrow's buffers grow beyond what was asked for: the rest is paid before the state is read, or the copies go and the
+/// whole is asked for.
+#[tokio::test]
+async fn what_the_copies_took_is_paid_before_the_state_is_read() {
+    let batch = with_lists(1_000, 9);
+    let mut run = Run::with(over_lists(&batch), Some(1 << 20), 0..KEY_GROUPS).await;
+    let batch = Batch::new(batch);
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    let asked = split_bytes(&batch);
+    // All but the bytes asked for and a few more is taken.
+    let task = run.task();
+    task.pinned.try_grow(asked).expect("the bytes asked for");
+    let mut step = 1 << 20;
+    while step >= 1_024 {
+        if task.scratch.memory.try_grow(step).is_err() {
+            step /= 2;
+        }
+    }
+    task.pinned.shrink(asked);
+    let step = (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("an answer");
+    assert_eq!(step, PrefetchStep::More);
+    let task = run.task();
+    assert!(task.split.is_none() && task.cursor.is_none());
+    let took = task.unsplit_bytes;
+    assert!(took > asked + 1_024, "{took} of {asked}");
+    let missing = took - task.pinned.size();
+    assert!(matches!(
+        run.op.fold(&batch, run.local.downcast_mut().expect("the task")),
+        Ok(OperatorOutput::NeedMemory { bytes }) if bytes == missing
+    ));
+
+    run.task().scratch.release();
+    let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    (run.op.prefetch(0, &batch, 1 << 20, &mut run.local).await).expect("a slice");
+    assert_eq!(run.task().split_bytes, took);
+    let output = (run.op.process(0, &batch, &mut run.local)).expect("an answer");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    assert_eq!(run.task().pinned.size(), 0);
+    assert_eq!(late_groups(&mut run, 2).await, (500, 500));
+}
+
+/// A slice of a batch whose lists hold more than the task may have is split within the task's memory.
+#[tokio::test]
+async fn a_slice_is_split_with_the_memory_of_its_own_lists() {
+    let limit = 1 << 20;
+    let whole = with_lists(20_000, 20);
+    assert!(whole.get_array_memory_size() > 2 * limit);
+    let mut run = Run::with(over_lists(&whole), Some(limit), 0..KEY_GROUPS).await;
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    let output = run.try_push(whole.slice(10_000, 100)).await;
+    let output = output.expect("a processed batch");
+    assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+    assert_eq!(late_groups(&mut run, 2).await, (50, 50));
 }
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,

@@ -51,6 +51,7 @@ use crate::context::StreamTaskContext;
 use crate::ivm_state::sources;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN, expired_buckets};
 use crate::join::overlay::{Overlay, Span};
+use crate::late::memory::{new_bytes, split_bytes};
 use crate::late::{EventTimeColumn, LateSplit, late_split_within};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -147,7 +148,7 @@ struct Task {
     /// The batch being read without its late rows, and those; `None` when nothing in it was late. Made with its first
     /// slice and kept until its last one is processed.
     split: Option<(Batch, LateRows)>,
-    /// The bytes of `split`.
+    /// The bytes of `split`, without those it shares with the batch it came from.
     split_bytes: usize,
     /// The bytes the pool refused for a `split` not made yet, else 0: `process` asks for them and takes no row, and the
     /// next prefetch makes it.
@@ -337,8 +338,9 @@ impl StreamAggregate {
         (self.spec.time).filter(|_| self.spec.output != StreamAggregateOutput::Complete)
     }
 
-    /// Sets `task.split` for `batch`, whose first slice is next. Both parts are copies, so their memory is taken first;
-    /// `false` when the pool refuses it, with the bytes in `task.unsplit_bytes`.
+    /// Sets `task.split` for `batch`, whose first slice is next. Both parts are copies, so their memory is taken first,
+    /// and what they took beyond that before anything else happens; `false` when the pool refuses either, with the
+    /// bytes in `task.unsplit_bytes` and no copy left.
     fn split_late(&self, batch: &Batch, task: &mut Task) -> Result<bool> {
         (task.split, task.split_bytes, task.unsplit_bytes) = (None, 0, 0);
         let Some(time) = self.evicts() else {
@@ -352,7 +354,7 @@ impl StreamAggregate {
         } else {
             EventTimeColumn::Timestamp(*column)
         };
-        let bytes = copied_bytes(batch);
+        let bytes = split_bytes(batch);
         let missing = bytes.saturating_sub(task.pinned.size());
         let split = late_split_within(batch, view, column, || {
             task.pinned.try_grow(missing).is_ok()
@@ -362,7 +364,15 @@ impl StreamAggregate {
             return Ok(false);
         };
         if let Some(late) = late {
-            task.split_bytes = batch_bytes(&kept) + batch_bytes(&late);
+            let bytes = new_bytes([&kept, &late], batch);
+            let held = task.pinned.size();
+            if (task.pinned.try_grow(bytes.saturating_sub(held))).is_err() {
+                // The next try asks for less than it then holds.
+                task.unsplit_bytes = bytes;
+                return Ok(false);
+            }
+            task.pinned.shrink(held.saturating_sub(bytes));
+            task.split_bytes = bytes;
             let rows = LateRows {
                 operator: self.spec.operator.0,
                 rows: late.num_rows() as u64,
@@ -1022,21 +1032,6 @@ async fn read(
         )));
     }
     Ok(keys.into_iter().zip(values).collect())
-}
-
-/// The memory the columns of `batch` hold.
-fn batch_bytes(batch: &Batch) -> usize {
-    batch.data().get_array_memory_size()
-}
-
-/// The memory a copy of the rows of `batch` takes, which may be a slice of larger buffers.
-fn copied_bytes(batch: &Batch) -> usize {
-    (batch.data().columns().iter())
-        .map(|column| {
-            (column.to_data().get_slice_memory_size())
-                .unwrap_or_else(|_| column.get_array_memory_size())
-        })
-        .sum()
 }
 
 fn task_of(local: &mut LocalState) -> Result<&mut Task> {
