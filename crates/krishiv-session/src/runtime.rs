@@ -123,8 +123,12 @@ pub struct EngineRuntime {
     pub(crate) sessions: Arc<crate::sessions::SessionRegistry>,
     /// The streaming queries (`system.streams`).
     pub(crate) streams: Arc<crate::streams::StreamRegistry>,
+    /// The push ingest calls (`system.ingest_streams`).
+    pub(crate) ingest_streams: Arc<crate::ingest_streams::IngestStreams>,
     /// The session actions running now, cancellable before their query exists.
     pub(crate) actions: Arc<crate::action::Actions>,
+    /// The push ingest streams by table, which share commits.
+    pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
@@ -693,10 +697,12 @@ impl EngineRuntime {
             streams: Arc::new(crate::streams::StreamRegistry::with_clock(Arc::clone(
                 &work,
             ))),
+            ingest_streams: Arc::default(),
             admission,
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            pushes: Arc::default(),
             io,
             egress,
             catalogs,
@@ -1149,6 +1155,7 @@ impl EngineRuntime {
             registry: Arc::clone(&self.sessions),
             running: Box::new(move || runtime.running_counts()),
             streams: Arc::clone(&self.streams),
+            ingest_streams: Arc::clone(&self.ingest_streams),
         })
     }
 

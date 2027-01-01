@@ -37,7 +37,7 @@ confine paths. `catalog` is refused for now.
 
 | A caller with the role | May |
 |---|---|
-| `viewer` | see metadata; read `system.queries`, `system.sessions` and `system.streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
+| `viewer` | see metadata; read `system.queries`, `system.sessions`, `system.streams` and `system.ingest_streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
 | `operator` | also read every table, view, function and path, use connections and the [secret scopes](../guides/secret-scopes.md) opened to it (`minRole`), see others' queries and stop them |
 | `admin` | also write, create and drop, use every secret scope, change cluster-wide settings, and run client code such as Python UDFs |
 
