@@ -31,7 +31,7 @@ pub struct JoinState {
     pub backend: Arc<dyn StateBackend>,
     /// The places of the join's states ([`join_state_names`]).
     pub layout: OperatorLayout,
-    /// The snapshots to start from; none for a first start.
+    /// The checkpoint to start from; `None` for new state.
     pub restore: Option<RestoreFrom>,
     /// Where a join that stores its rows key first puts an epoch's writes when memory runs out.
     pub spill: Option<SpillScope>,

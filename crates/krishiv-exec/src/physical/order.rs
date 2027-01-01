@@ -107,7 +107,6 @@ impl PhysNode {
             | Self::StreamStaticJoin(_)
             | Self::StreamDedup(_)
             | Self::StreamLimit(_)
-            | Self::StreamWatermark(_)
             | Self::StreamTopN(_)
             | Self::StreamWindow(_)
             | Self::StreamSource(_)
