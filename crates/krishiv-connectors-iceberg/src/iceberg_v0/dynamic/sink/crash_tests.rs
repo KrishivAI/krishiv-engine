@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::Int64Type;
@@ -104,21 +104,25 @@ fn writer(generation: u32) -> WriterId {
     WriterId([u8::try_from(generation).unwrap(); 16])
 }
 
-/// The rows of `number` that `task` writes: one for each table.
-fn rows(number: u64, task: u32) -> Batch {
-    let names = (0..TABLES).map(|at| Some(format!("t{at:02}")));
+/// The rows of `number` that `task` writes: one for each of `tables` tables.
+fn rows(number: u64, task: u32, tables: usize) -> Batch {
+    let names = (0..tables).map(|at| Some(format!("t{at:02}")));
     let id = i64::try_from(number).unwrap() * 10 + i64::from(task);
     let columns: Vec<ArrayRef> = vec![
         Arc::new(names.collect::<StringArray>()),
-        Arc::new(Int64Array::from(vec![id; TABLES])),
-        Arc::new(Int32Array::from(vec![7; TABLES])),
-        Arc::new(StringArray::from(vec!["n"; TABLES])),
+        Arc::new(Int64Array::from(vec![id; tables])),
+        Arc::new(Int32Array::from(vec![7; tables])),
+        Arc::new(StringArray::from(vec!["n"; tables])),
     ];
     Batch::new(RecordBatch::try_new(schema(ArrowType::Utf8), columns).unwrap())
 }
 
 impl Lake {
     fn new() -> Self {
+        Self::with(TABLES)
+    }
+
+    fn with(tables: usize) -> Self {
         let env = env();
         let table = |at| {
             let name = format!("t{at:02}");
@@ -133,7 +137,7 @@ impl Lake {
         Self {
             names: Arc::new(Names {
                 reg: Arc::clone(&env.reg),
-                tables: (0..TABLES).map(table).collect(),
+                tables: (0..tables).map(table).collect(),
             }),
             closed: Arc::new(ClosedBelow(AtomicU64::new(0))),
             storage: env.reg.registered().unwrap(),
@@ -287,6 +291,7 @@ impl Process<'_> {
             .enable_all()
             .build()
             .unwrap();
+        let tables = self.lake.names.tables.len();
         let staged = (0..TASKS).map(|task| {
             let mut ctx = TASK.clone();
             ctx.task.partition = task;
@@ -295,7 +300,7 @@ impl Process<'_> {
             let mut writer = self.sink.task_writer(&ctx).unwrap();
             writer.start_epoch(epoch(number)).unwrap();
             compute.block_on(async {
-                writer.write(&rows(number, task)).await.unwrap();
+                writer.write(&rows(number, task, tables)).await.unwrap();
                 writer.prepare(EpochId(number)).await.unwrap()
             })
         });
@@ -626,7 +631,7 @@ fn a_group_whose_marks_are_gone_is_refused_and_not_written_again() {
 /// Five groups, each killed up to three times after a random time. Meanwhile tables conflict, do
 /// not answer, cannot be reached, are compacted, and get late requests. The last step of a killed process
 /// may still run when the next one starts.
-fn random_kills(seed: u64) {
+fn random_kills(seed: u64, tables: usize) {
     // xorshift64*
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut random = |below: u64| {
@@ -635,7 +640,9 @@ fn random_kills(seed: u64) {
         state ^= state >> 27;
         (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % below
     };
-    let lake = Lake::new();
+    let lake = Lake::with(tables);
+    // Up to 60 ms for 20 tables: some kills come after the commit.
+    let longest = 3 * u64::try_from(tables).unwrap();
     let mut generation = 1;
     let mut process = lake.start(generation);
     for group in 1..=5 {
@@ -654,7 +661,7 @@ fn random_kills(seed: u64) {
                     _ => {}
                 }
             }
-            let after = Duration::from_millis(random(60));
+            let after = Duration::from_millis(random(longest));
             lake.run(async {
                 let commit = process.sink.commit(key(group, kill > 0), txns.clone());
                 let ended = select(commit, Box::pin(tokio::time::sleep(after))).await;
@@ -697,6 +704,58 @@ fn random_kills(seed: u64) {
 #[test]
 fn kills_at_random_times_lose_and_repeat_no_row() {
     for seed in 1..=10 {
-        random_kills(seed);
+        random_kills(seed, TABLES);
+    }
+}
+
+/// The load of the design's part 2. Run in a release build, one at a time:
+/// `cargo nextest run --release -p krishiv-connectors-iceberg -j 1 --run-ignored only -E 'test(load_)'`
+#[test]
+#[ignore = "load test: a release build and a quiet machine"]
+fn load_a_burst_of_700_tables_is_committed_within_30_seconds() {
+    let lake = Lake::with(700);
+    let process = lake.start(1);
+    let txns = process.prepare(1);
+    let started = Instant::now();
+    process.commit(1, false, &txns).unwrap();
+    let took = started.elapsed();
+    lake.check(&[1]);
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
+/// A recovered group that every second table has already. The trigger of the design is two minutes:
+/// a recovery that takes longer never catches up.
+#[test]
+#[ignore = "load test: a release build and a quiet machine"]
+fn load_2500_recovered_tables_are_decided_within_a_trigger() {
+    let lake = Lake::with(2_500);
+    let first = lake.start(1);
+    let txns = first.prepare(1);
+    for (_, catalog) in lake.catalogs().filter(|(at, _)| at % 2 == 1) {
+        catalog.down.store(true, Ordering::SeqCst);
+    }
+    first.commit(1, false, &txns).unwrap();
+    drop(first);
+    for (_, catalog) in lake.catalogs() {
+        catalog.down.store(false, Ordering::SeqCst);
+    }
+    let next = lake.start(2);
+    let started = Instant::now();
+    next.commit(1, true, &txns).unwrap();
+    let took = started.elapsed();
+    lake.check(&[1]);
+    assert!(took < Duration::from_mins(2), "{took:?}");
+}
+
+/// `KRISHIV_SOAK_SECS` sets how long; an hour when it is not set.
+#[test]
+#[ignore = "load test: runs for an hour"]
+fn load_kills_at_random_times_over_2500_tables() {
+    let seconds = std::env::var("KRISHIV_SOAK_SECS").map_or(3_600, |s| s.parse().unwrap());
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut seed = 1_000;
+    while Instant::now() < end {
+        random_kills(seed, 2_500);
+        seed += 1;
     }
 }

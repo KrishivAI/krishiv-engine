@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Streaming queries whose rows name their Iceberg table (`format("iceberg")` with `dynamicTableColumn`), over
 //! the loopback REST catalog of `write_tests`: every row once in the table it names, also after a restart; a
-//! table that is not there; the refusals of a start.
+//! table that is not there; an older writer token; the refusals of a start.
 
 #![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
@@ -127,6 +127,34 @@ fn a_row_for_a_missing_table_ends_the_query() {
     )
     .unwrap();
     assert_ended_by(&query, "missing");
+}
+
+/// As for one table: the second deployment has its own checkpoint, and the table knows the token.
+#[test]
+fn a_deployment_with_an_older_token_is_refused_by_the_tables_it_names() {
+    let lake = tempfile::tempdir().unwrap();
+    let (newer, older) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let table = write_table(lake.path()).unwrap();
+    let (server, _state) = catalog(&table, &[]);
+    let deployed = |token: &str| {
+        let s = session(&server, true);
+        s.conf().set("krishiv.stream.writerScope", "pipe").unwrap();
+        s.conf().set("krishiv.stream.writerToken", token).unwrap();
+        s
+    };
+    let s = deployed("5");
+    let query = start(&routed(&s, "'t'"), newer.path(), "append", &EXISTING).unwrap();
+    added(&s, Some(&query), "t", 3);
+    block_on(query.stop()).unwrap();
+    let written = added(&s, None, "t", 3);
+
+    let s = deployed("4");
+    let query = start(&routed(&s, "'t'"), older.path(), "append", &EXISTING).unwrap();
+    assert_ended_by(
+        &query,
+        "it has the writer token 4, and the table has already seen 5",
+    );
+    assert_eq!(added(&s, None, "t", 3), written);
 }
 
 /// What a case changes: the options added to or replacing those of `EXISTING`, the mode, the class.
