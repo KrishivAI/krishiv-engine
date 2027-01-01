@@ -131,17 +131,62 @@ fn a_secret_reference_passes_the_check_only_in_a_client_option() {
 }
 
 #[test]
-fn an_enforced_egress_policy_refuses_the_source() {
+fn an_enforced_egress_policy_gives_the_source_an_address_rule() {
     for mode in [DeclMode::Embedded, DeclMode::Server] {
+        assert!(address_rule(&deps(mode, "allow")).is_none());
+        let deps = deps(mode, "deny");
+        assert!(address_rule(&deps).is_some());
+        KafkaSourceFactory
+            .build(SourceId(0), &options(&[]), &deps)
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_address_rule_is_the_egress_policys() {
+    let rule = address_rule(&deps(DeclMode::Server, "deny")).unwrap();
+    let ips = |texts: &[&str]| -> Vec<std::net::IpAddr> {
+        texts.iter().map(|t| t.parse().unwrap()).collect()
+    };
+    let mixed = ips(&["10.0.0.1", "127.0.0.1", "169.254.169.254", "8.8.8.8", "::1"]);
+    let public = ips(&["8.8.8.8"]);
+    assert_eq!(rule.check(Some("broker.example.com"), &mixed), public);
+    assert_eq!(rule.check(None, &mixed), public);
+    // A metadata name never passes, whatever it resolves to.
+    let metadata = "metadata.google.internal";
+    assert_eq!(rule.check(Some(metadata), &mixed), ips(&[]));
+    // A name that is an address in another form.
+    assert_eq!(
+        rule.check(Some("2130706433"), &ips(&["127.0.0.1"])),
+        ips(&[])
+    );
+}
+
+#[test]
+fn an_http_egress_proxy_refuses_the_source() {
+    for egress in ["allow", "deny"] {
+        let mut deps = deps(DeclMode::Embedded, egress);
+        deps.proxy = Some("http://proxy:3128".to_owned());
         let e = KafkaSourceFactory
-            .build(SourceId(0), &options(&[]), &deps(mode, "deny"))
+            .build(SourceId(0), &options(&[]), &deps)
             .unwrap_err();
+        let reason = parameter(&e, "reason");
+        assert!(reason.contains("krishiv.io.egress.proxy"), "{e}");
+    }
+}
+
+#[test]
+fn a_server_never_signs_in_with_its_own_aws_credentials() {
+    for (key, value) in [
+        ("kafka.sasl.mechanism", "AWS_MSK_IAM"),
+        ("KAFKA.Sasl.Mechanisms", " aws_msk_iam "),
+    ] {
+        let options = options(&[(key, value)]);
+        let e = build(&options, DeclMode::Server).unwrap_err();
         assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivConnectorUnavailable,
-            "{e}"
+            parameter(&e, "reason"),
+            format!("the option {key} would use the server's own AWS credentials.")
         );
-        assert!(parameter(&e, "reason").contains("egress policy"), "{e}");
     }
 }
 

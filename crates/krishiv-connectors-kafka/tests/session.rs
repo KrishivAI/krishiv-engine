@@ -161,16 +161,44 @@ async fn a_missing_topic_fails_the_query_and_not_load() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_enforced_egress_policy_refuses_the_start_and_not_load() {
+async fn an_enforced_egress_policy_refuses_a_private_broker() {
     let broker = FakeBroker::start().await.expect("broker");
     broker.create_topic("t", 2);
     let s = session(&[("krishiv.io.egress.privateAddresses", "deny")]);
-    let writer = read(&s, &broker, &[]).write_stream().format("memory");
-    let e = writer
-        .query_name("none")
+    let retries = [("fetchOffset.numRetries", "1")];
+    let writer = read(&s, &broker, &retries).write_stream().format("memory");
+    let failed: Result<(), KrishivError> = match writer.query_name("none").start().await {
+        Ok(query) => tokio::time::timeout(WAIT, query.await_termination())
+            .await
+            .expect("the query ends")
+            .map(drop),
+        Err(e) => Err(e),
+    };
+    let e = failed.expect_err("refused").to_string();
+    assert!(e.contains("refused by the egress policy"), "{e}");
+    assert!(!e.contains(&broker.bootstrap_servers()), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_private_broker_is_read_through_the_policy() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    send(&broker, 0, 10).await;
+    let s = session(&[
+        ("krishiv.io.egress.privateAddresses", "deny"),
+        ("krishiv.io.egress.allowedCidrs", "127.0.0.0/8,::1/128"),
+    ]);
+    let query = read(&s, &broker, &[])
+        .write_stream()
+        .format("memory")
+        .query_name("allowed")
+        .trigger(Trigger::AvailableNow)
         .start()
         .await
-        .expect_err("refused");
-    assert_eq!(e.error_class().name(), "KRISHIV_CONNECTOR_UNAVAILABLE");
-    assert!(s.streams().active().is_empty());
+        .expect("start");
+    tokio::time::timeout(WAIT, query.await_termination())
+        .await
+        .expect("the query ends")
+        .expect("without an error");
+    holds_each_once(&s, "allowed", 10).await;
 }

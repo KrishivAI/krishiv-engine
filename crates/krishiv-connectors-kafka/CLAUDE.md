@@ -10,7 +10,8 @@ Implements the connector SDK's `StreamSource` (`krishiv-connector-sdk`; the engi
 `krishiv_stream::connector::ConnectorSource`): one split per topic partition (`<topic>-<partition>`), offsets as
 little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns. The sink is a later task.
 `readStream.format("kafka")` reaches it through `KafkaSourceFactory` (feature `session`), registered with
-`EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. No server, CLI or Python entry yet.
+`EngineRuntimeBuilder::stream_source`; the facade feature `kafka` re-exports this crate. The
+Python module, `krishiv server` and `krishiv sql` register it (their `kafka` features, in every released package).
 
 ## Layout
 - `src/lib.rs` crate root and re-exports.
@@ -27,13 +28,19 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
 - `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
   The cuts of one partition all go to the task that owns it (S2 R3), so they add no parallelism; Spark spreads them.
+- `src/client.rs` `Client`: the krafka client of a source and, under an address rule, the relay it dials through.
+- `src/relay.rs` `AddressRule` (the engine's egress policy as a function of host and resolved addresses) and `Relay`: a
+  SOCKS5 server on loopback inside the process, with a random user and password per source. It resolves a broker's name,
+  applies the rule and dials exactly the address it checked, so no second lookup can change it; TLS runs end to end
+  through it. Every connection passes it, those to advertised brokers too. Tests in `src/relay/tests.rs`.
 - `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
   resolution, read-unit planning, data-loss checks (`failOnDataLoss`), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
   group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
 - `src/factory.rs` (feature `session`) `KafkaSourceFactory`: schema, build, the `KafkaV2[..]` description and read limit.
-  Refuses a secret reference outside `kafka.*`, a user schema, an enforced egress policy (krafka dials the brokers
-  itself) and, on a server, options that name local files. Tests in `src/factory/tests.rs`.
+  Refuses a secret reference, a user schema, the HTTP proxy of `krishiv.io.egress.proxy` and, on a server, options
+  that name local files and `AWS_MSK_IAM` (krafka takes its credentials from the process's environment). An enforced
+  egress policy becomes the source's `AddressRule`. Tests in `src/factory/tests.rs`.
 - `src/reader.rs` the split reader: fetches a unit's offset range and builds Spark's columns (key, value, topic,
   partition, offset, timestamp, timestampType, headers); a bounded read that gets nothing for
   `kafkaConsumer.pollTimeoutMs` fails, or is data loss when its partition is gone.

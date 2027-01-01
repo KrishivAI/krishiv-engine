@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod client;
 mod connector;
 mod error;
 #[cfg(feature = "session")]
@@ -15,6 +16,7 @@ mod factory;
 mod options;
 mod ranges;
 mod reader;
+mod relay;
 mod source;
 
 #[cfg(test)]
@@ -23,4 +25,5 @@ mod testing;
 pub use connector::KafkaConnector;
 #[cfg(feature = "session")]
 pub use factory::KafkaSourceFactory;
+pub use relay::AddressRule;
 pub use source::KafkaSource;

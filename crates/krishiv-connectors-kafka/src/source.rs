@@ -20,12 +20,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use futures::future::{BoxFuture, ready};
 use futures::{FutureExt, TryFutureExt};
+use krafka::KrafkaError;
 use krafka::admin::{
     AlterConsumerGroupOffsetsOptions, DescribeTopicsOptions, ListConsumerGroupOffsetsOptions,
     ListOffsetsOptions, ListTopicsOptions, OffsetSpec, TopicPartition,
 };
 use krafka::error::ErrorCode;
-use krafka::{Kafka, KrafkaError};
 use krishiv_connector_sdk::{
     ConnectorError, ReadLimit, ReadUnit, SourceOffset, SplitId, SplitReader, StreamContext,
     StreamSource,
@@ -33,10 +33,12 @@ use krishiv_connector_sdk::{
 use tokio::sync::{Mutex, OnceCell};
 use tokio::time::Instant;
 
+use crate::client::Client;
 use crate::error::{Result, available_now_lost, data_loss, internal};
 use crate::options::{EARLIEST, KafkaOptions, LATEST, StartingOffsets, Strategy, invalid};
 use crate::ranges::{Range, at_least, cut, pieces};
 use crate::reader::KafkaReader;
+use crate::relay::AddressRule;
 
 /// Version of a split offset: the next offset, `i64` little-endian.
 const OFFSET_VERSION: u16 = 1;
@@ -55,7 +57,9 @@ pub(crate) type Tp = (String, i32);
 pub struct KafkaSource {
     schema: SchemaRef,
     options: KafkaOptions,
-    kafka: OnceCell<Kafka>,
+    /// Which broker addresses the client may connect to; `None` for all.
+    addresses: Option<AddressRule>,
+    kafka: OnceCell<Client>,
     /// Specific starting offsets were checked against the partitions, once per query start.
     specific_checked: OnceCell<()>,
     /// Planning or a reader found data loss and went on (`failOnDataLoss=false`).
@@ -84,6 +88,7 @@ impl KafkaSource {
         Ok(Self {
             schema: kafka_schema(options.include_headers),
             options,
+            addresses: None,
             kafka: OnceCell::new(),
             specific_checked: OnceCell::new(),
             lost: Arc::new(AtomicBool::new(false)),
@@ -93,19 +98,21 @@ impl KafkaSource {
         })
     }
 
-    async fn client(&self) -> Result<&Kafka> {
+    /// Connects only to broker addresses `rule` allows, the ones the cluster advertises included.
+    #[must_use]
+    pub fn with_address_rule(mut self, rule: AddressRule) -> Self {
+        self.addresses = Some(rule);
+        self
+    }
+
+    async fn client(&self) -> Result<&Client> {
         self.kafka
-            .get_or_try_init(|| async {
-                let builder =
-                    Kafka::builder_from_properties(&self.options.client).map_err(|e| {
-                        self.options
-                            .hidden
-                            .client_error("apply the Kafka client options", &e)
-                    })?;
-                builder
-                    .connect()
-                    .await
-                    .map_err(|e| self.options.hidden.client_error("connect", &e))
+            .get_or_try_init(|| {
+                Client::connect(
+                    &self.options.client,
+                    &self.options.hidden,
+                    self.addresses.as_ref(),
+                )
             })
             .await
     }

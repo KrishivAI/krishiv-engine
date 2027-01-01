@@ -239,12 +239,12 @@ impl fmt::Debug for EngineRuntime {
 /// Builds an [`EngineRuntime`].
 #[must_use]
 pub struct EngineRuntimeBuilder {
-    pairs: Vec<(String, String)>,
-    executor: Option<Arc<dyn Executor>>,
+    pub(crate) pairs: Vec<(String, String)>,
+    pub(crate) executor: Option<Arc<dyn Executor>>,
     catalogs: Option<crate::catalog_registry::CatalogSetup>,
     sinks: Vec<Arc<dyn crate::events::EventSink>>,
     #[cfg(feature = "streaming")]
-    stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
+    pub(crate) stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
     #[cfg(feature = "delta")]
     mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
 }
@@ -482,13 +482,7 @@ impl EngineRuntime {
     }
 
     /// The private runtime of a session built without one.
-    pub(crate) fn private(
-        pairs: Vec<(String, String)>,
-        executor: Option<Arc<dyn Executor>>,
-    ) -> Result<Arc<Self>, KrishivError> {
-        let mut builder = Self::builder();
-        builder.pairs = pairs;
-        builder.executor = executor;
+    pub(crate) fn private(builder: EngineRuntimeBuilder) -> Result<Arc<Self>, KrishivError> {
         Self::new(builder, true)
     }
 

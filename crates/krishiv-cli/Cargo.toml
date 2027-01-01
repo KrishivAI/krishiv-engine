@@ -81,6 +81,9 @@ platform = ["dep:krishiv-client"]
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
 streaming = ["krishiv/streaming"]
+# The Kafka source of `readStream`, registered on the server's runtime and on `krishiv sql` sessions. In the release
+# binaries and the image.
+kafka = ["streaming", "krishiv/kafka"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
 vortex = ["krishiv/vortex"]
 jdbc = ["krishiv/jdbc"]

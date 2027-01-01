@@ -111,6 +111,7 @@ impl PySession {
 /// one, so it stays configuration, listed with the unknown-key warning as before. Without a
 /// declaration the session is built as before, on a private runtime; with one it runs on a runtime
 /// of its own, so it has a result cache of its own rather than the process-wide one (ADR 0037 §6).
+/// Either way `readStream.format("kafka")` works when the module is built with `kafka`.
 pub(crate) fn build_session(
     builder: SessionBuilder,
     config: Vec<(String, String)>,
@@ -119,6 +120,10 @@ pub(crate) fn build_session(
     use krishiv_session::catalog_registry::CatalogSetup;
 
     if !config.iter().any(|(k, _)| declares(k)) {
+        #[cfg(feature = "kafka")]
+        let builder = builder.stream_source(std::sync::Arc::new(
+            krishiv_connectors_kafka::KafkaSourceFactory,
+        ));
         return config
             .into_iter()
             .fold(builder, |b, (k, v)| b.config(k, v))
@@ -144,6 +149,12 @@ pub(crate) fn build_session(
         ));
     }
     let mut runtime = krishiv_session::EngineRuntime::builder();
+    #[cfg(feature = "kafka")]
+    {
+        runtime = runtime.stream_source(std::sync::Arc::new(
+            krishiv_connectors_kafka::KafkaSourceFactory,
+        ));
+    }
     for (key, value) in config {
         if declares(&key) {
             setup = setup.setting(key, value);

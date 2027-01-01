@@ -507,11 +507,11 @@ pub(crate) fn feature_states() -> Vec<(&'static str, bool)> {
     vec![
         ("mimalloc", cfg!(feature = "mimalloc")),
         ("server", cfg!(feature = "server")),
-        ("streaming", cfg!(feature = "streaming")),
         ("ui", cfg!(feature = "ui")),
         ("iceberg", cfg!(feature = "iceberg")),
         ("delta", cfg!(feature = "delta")),
         ("streaming", cfg!(feature = "streaming")),
+        ("kafka", cfg!(feature = "kafka")),
         ("vortex", cfg!(feature = "vortex")),
         ("jdbc", cfg!(feature = "jdbc")),
         ("connect", cfg!(feature = "connect")),

@@ -25,7 +25,7 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 | Python data sources | yes | yes | batch | yes | n/a | n/a | [Python data sources](python-data-sources.md) |
 | JDBC (PostgreSQL, MySQL, SQL Server) | no | source builds: `jdbc` | batch | no | no | no | [JDBC](jdbc.md) |
 | PostgreSQL upsert sink | no | written, not selectable yet | streaming | no | no | no | [PostgreSQL streaming sink](postgresql-streaming-sink.md) |
-| Kafka | no (from 0.4, `readStream` from Rust, preview) | no | from 0.4: micro-batch source | no | no | no | [Kafka](kafka.md) |
+| Kafka | no (from 0.4, `readStream`, preview) | no | from 0.4: micro-batch source | from 0.4 | from 0.4 | from 0.4 | [Kafka](kafka.md) |
 | Apache Fluss | not yet | not yet | n/a | no | no | no | [Fluss](fluss.md) |
 | Amazon Kinesis | not yet | not yet | n/a | no | no | no | [Kinesis](kinesis.md) |
 | Apache Pulsar | not yet | not yet | n/a | no | no | no | [Pulsar](pulsar.md) |
@@ -37,8 +37,9 @@ source or sink yet. The artifact columns are the 0.3 release builds ([what each 
 
 - **JDBC.** No artifact has it: `format("jdbc")` and `USING jdbc` fail. A source build can [write to PostgreSQL, MySQL and SQL Server](jdbc.md). Use a
   [Python data source](python-data-sources.md) for a database, or export the table to Parquet.
-- **Kafka and CDC.** No artifact has them. From 0.4 a Rust program can read Kafka as a stream (source builds); the CDC
-  crate has a PostgreSQL source that `readStream` does not reach yet. See [Kafka](kafka.md) and [CDC](cdc.md).
+- **Kafka and CDC.** No 0.3 artifact has them. From 0.4 the Python wheel, the release binary and the Docker image
+  [read Kafka as a stream](kafka.md). CDC is in no artifact: its
+  crate has a PostgreSQL source that `readStream` does not reach yet. See [CDC](cdc.md).
 - **Apache Fluss.** The connector's code exists, but no session can use it yet; see [Fluss](fluss.md).
 - **Amazon Kinesis.** The connector's code exists, but no session can use it yet; see [Kinesis](kinesis.md).
 - **Apache Pulsar.** The connector's code exists, but no session can use it yet; see [Pulsar](pulsar.md).

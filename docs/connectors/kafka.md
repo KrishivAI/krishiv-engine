@@ -1,11 +1,31 @@
 ---
-description: "Kafka: a preview streaming source for Rust programs from 0.4; no sink and no batch reads."
+description: "Kafka: a preview streaming source for Python, Spark Connect clients and Rust from 0.4; no sink and no batch reads."
 ---
 
 # Kafka
 
-**Source: `readStream` from Rust, a preview from 0.4. Sink: no. Batch reads: no.** Python, SQL, the CLI and the server cannot read
-Kafka yet, and 0.3 has no Kafka support at all.
+**Source: `readStream`, a preview from 0.4. Sink: no. Batch reads: no.** The Python wheel, the release binary and the Docker
+image have the source. SQL cannot read Kafka, and 0.3 has no Kafka support at all.
+
+## Read a topic from Python
+
+The same code runs in the embedded session of the `krishiv` package and in a PySpark client of a `krishiv server`:
+
+```python
+# Not run as a doc test: it needs a broker.
+events = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", "broker-1:9092,broker-2:9092")
+    .option("subscribe", "events")
+    .option("startingOffsets", "earliest")
+    .load()
+    .selectExpr("CAST(key AS STRING) AS key", "CAST(value AS STRING) AS value")
+)
+query = events.writeStream.format("console").start()
+```
+
+[Streaming queries from Python](../guides/streaming-queries-python.md) shows how to watch, stop and restart a query, and which
+operators and sinks run. There is no package to add: `spark.jars.packages` is not needed.
 
 ## Read a topic from Rust
 
@@ -71,15 +91,32 @@ and the last batch was less than `maxTriggerDelay` ago, the run ends and the nex
 - **Lost records are only logged.** With `failOnDataLoss=false` the source logs a warning when records are gone. They are not in the
   query's count of lost data.
 - **No data time.** The query does not report up to which time its data is complete.
-- **Not under an egress policy.** The Kafka client connects to the brokers itself and cannot follow `krishiv.io.egress.*`. In a process
-  that enforces that policy the source is refused with `KRISHIV_CONNECTOR_UNAVAILABLE`.
+- **No secret references.** A `kafka.*` option takes its value as text; a secret reference in its place is refused.
 - **One task per partition.** Spark hands the ranges of a divided partition to several tasks; Krishiv reads them one after the other
   in the task that owns the partition. `minPartitions` above the number of partitions therefore does not make a batch faster, nor
   spread a skewed partition. The rows are the same.
 - **No schema of your own.** The source has a fixed schema, as in Spark.
 
+## On a server
+
+The user of a shared server names the brokers, so the server decides which addresses it connects to. A `krishiv server` enforces
+the [egress policy](../reference/config/index.md) by default, and the source follows it:
+
+- Each connection goes only to an address the policy allows. This holds for the brokers in `kafka.bootstrap.servers` and for those the
+  cluster names in its answers.
+- Brokers on private addresses (`10.0.0.0/8`, `127.0.0.1` and so on) are refused until the administrator allows their network, for
+  example with `--conf krishiv.io.egress.allowedCidrs=10.20.0.0/16`. Allow only the brokers' network: the setting opens it for
+  every outbound connection of the server.
+- With an HTTP proxy in `krishiv.io.egress.proxy` the source is refused, because Kafka does not run over that proxy.
+
+A server also refuses, with `KRISHIV_CONNECTOR_UNAVAILABLE`:
+
+- client options that name a file on its disk, such as `kafka.ssl.truststore.location` or a key tab. Give certificates as text
+  (`kafka.ssl.truststore.certificates`, `kafka.ssl.keystore.certificate.chain` and `kafka.ssl.keystore.key` with the type `PEM`);
+- `AWS_MSK_IAM`, which would sign in with the server's own AWS credentials.
+
 ## What to do instead
 
-For a sink, a batch read or Python: land the topic as files (Parquet or JSON) with the tool you use today and read them with
+For a sink or a batch read: land the topic as files (Parquet or JSON) with the tool you use today and read them with
 [Reading and writing files](../io/index.md), or write a batch reader with a [Python data source](python-data-sources.md) (for example
 over `kafka-python`).

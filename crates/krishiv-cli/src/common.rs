@@ -47,6 +47,10 @@ pub(crate) fn build_session(
     for (k, v) in conf {
         builder = builder.config(k, v);
     }
+    #[cfg(feature = "kafka")]
+    {
+        builder = builder.stream_source(std::sync::Arc::new(krishiv::kafka::KafkaSourceFactory));
+    }
     let session = builder.build().map_err(|e| e.to_string())?;
     for (name, path) in tables {
         let df = session.read().parquet([path.as_str()]);

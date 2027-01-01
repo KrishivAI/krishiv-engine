@@ -282,21 +282,8 @@ const ROWS: &[Row] = &[
         everywhere: None,
         reasons: &[
             (
-                "wheel",
-                "the Python package cannot start a streaming query yet",
-            ),
-            (
-                "wheel-cp314t",
-                "the Python package cannot start a streaming query yet",
-            ),
-            (
-                "cli-release",
-                "the server cannot start a streaming query yet",
-            ),
-            ("docker", "the server cannot start a streaming query yet"),
-            (
                 "cargo-install",
-                "the CLI cannot start a streaming query yet",
+                "the CLI's default features have no `kafka`; `cargo install krishiv-cli --features server,connect,kafka`",
             ),
             ("crate", "opt-in feature `kafka`"),
             ("npm", "the addon cannot start a streaming query yet"),

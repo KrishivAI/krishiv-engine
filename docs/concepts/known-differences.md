@@ -1786,8 +1786,8 @@ Each line names what does not work and what to use instead.
   leaves them out), and no files of Iceberg and Delta tables. Partition filters do not shorten the list.
   A Spark Connect client's `inputFiles()` works: the server's `AnalyzePlan` `input_files` returns the scan paths as
   written (not the files under them) and needs `Select` on them.
-- **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
-  sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
+- **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch`, `socket` (for tests)
+  and `kafka` sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
   temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` and `realTime` triggers,
   `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
   checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
@@ -1800,6 +1800,12 @@ Each line names what does not work and what to use instead.
   topic once that has grown past the stored offset. With the source option `failOnDataLoss` set to `false` Krishiv
   warns and continues. When the broker gives no topic ids, Krishiv compares offsets only too, and does not notice a
   recreated topic that has already grown past the stored offset.
+- **Kafka** is a streaming source only: `spark.read.format("kafka")` and `writeStream.format("kafka")` fail. Two
+  options of Spark's source do less: with `minPartitions` and `maxRecordsPerPartition` the ranges of one partition are
+  still read by one task. Client settings given as secret references are refused, and a `krishiv server` refuses
+  the client options that name files on its disk and the `AWS_MSK_IAM` sign-in, which would use the server's own AWS
+  credentials. Under `krishiv.io.egress.*` brokers on private addresses are refused. See
+  [Kafka](../connectors/kafka.md#on-a-server).
 - **Python time functions** (`make_time`, `to_time`, `try_to_time`, `current_time` and the `time_*` functions) are
   not available. Use timestamp columns, or format a time of day with `date_format`.
 - **Python spatial functions** (`st_asbinary`, `st_geomfromwkb`, `st_srid` and the other `st_*` functions) are not
