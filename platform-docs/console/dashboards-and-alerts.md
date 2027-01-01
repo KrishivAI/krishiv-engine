@@ -154,6 +154,21 @@ longer than 15 minutes is stopped and shows Error with `KRISHIV_ALERT_TIMED_OUT`
 The query of each check is in the query history, with its text, as a query of the person the alert runs as. The alert
 keeps the error class of a failed check and not the engine's message.
 
+### Events
+
+The server keeps an event for each time an alert triggers. It opens when the state becomes Triggered and closes at the
+first check that finds the condition no longer holds. A check that ends in Error or No data leaves it open. A second kind
+of event is open while the person the alert runs as may not run it, or while the compute that its query names
+does not exist.
+
+Turning the alert off, or saving it with another query, parameters or condition, closes its events. Any save closes the
+second kind. Deleting the alert deletes them. A closed event is kept for 30 days.
+
+Nothing is sent for an event yet, and the console has no page for them. Read them with
+`GET /api/v1/w/{ws}/alert-events`; `?rule=` with the alert's id keeps those of one alert. They have the kind `chart`, and
+`subject_kind` is `alert` or `alert_run_as`. The alert's id and name show only to those who may read the alert: the person
+who made it and the workspace's admins.
+
 ### Evaluate now
 
 **Evaluate now** runs the query once with your rights and shows the answer. It does not change the alert's state and is

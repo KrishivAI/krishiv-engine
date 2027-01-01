@@ -378,7 +378,8 @@ is only in `platformd`'s log.
 
 - **Computes are not separated from the platform.** They run as the same operating system user as `platformd`, in the
   same container. A process of that user can read `platformd`'s keys and the files of every other compute. Run only
-  the engine's own SQL on this form, as 0.1 does: it has no Python functions from users.
+  the engine's own SQL on this form. Its image has no Python, so a compute runs no Python functions from users, and
+  the computes' Spark Connect ports are not published.
 - **Drivers cannot reach a compute in 0.1.** The computes' ports are not published, so Spark Connect clients such as
   PySpark cannot connect from outside the container, and the console shows no address. Run SQL through the platform.
 - **A compute's size is not enforced.** CPU and memory limits of a size need a form with control groups. Here each

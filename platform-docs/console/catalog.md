@@ -268,9 +268,10 @@ and a commit on a branch do not. The counts come from the table's metadata, and 
 delete files can have a row count that is not known until it is compacted. The rules that need the count then wait.
 
 `GET /api/v1/w/{ws}/alert-events` lists the events of the workspace, newest first. `?state=open` keeps the open ones,
-and `?rule=` with a table's id keeps those of one table. Every member of the workspace can call it, but the name of the
-table shows only to those who may see the table. The numbers of an event need `READ` on the table, and do not show
-to someone whom a row filter or a column mask on the table applies to. A closed event is kept for 30 days.
+and `?rule=` with a table's or an alert's id keeps those of that one. Every member of the workspace can call it, but the
+name of the table shows only to those who may see the table. The numbers of an event need `READ` on the table, and do
+not show to someone whom a row filter or a column mask on the table applies to. A closed event is kept for 30 days. The
+list also has the [events of alerts](dashboards-and-alerts.md#events).
 
 To stop the rules for one table, call `PUT /api/v1/w/{ws}/tables/{id}/stats/mute`. You need to own the table or have
 `MANAGE` on it. This closes the table's open events. `DELETE` on the same address turns the rules on again, from the

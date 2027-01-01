@@ -23,6 +23,7 @@ what you are building.
 | Receive a workspace's events in your own service | [Webhooks](webhooks.md) |
 | Build a `platformd` binary with extensions of your own | [Extending the platformd binary](extensions.md) |
 | Let an assistant or an agent work with Krishiv | The [platform MCP](../agents/connect-an-agent.md) |
+| Connect a dbt project to a compute | [dbt](dbt.md) |
 | Query data from a BI tool or a driver | [Connecting BI tools and drivers](../reference/identity/tokens.md#connecting-bi-tools-and-drivers) |
 
 The SDKs manage the platform: workspaces, computes, jobs, members and the rest of the API.

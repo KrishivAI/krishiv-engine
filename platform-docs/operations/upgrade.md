@@ -120,6 +120,12 @@ docker compose exec platformd platformd upgrade-check
 To confirm a limit, send a `PATCH` of the compute that names it in `limits`, also with the same value. `null` removes
 it.
 
+The same command lists the computes that are set to an engine version this release does not have. They start on this
+release's engine, and their page says so: "Set to 0.4, runs 0.5.1: this release has no 0.4". A release has one engine
+version, so the only way back to the old one is the backup. Your existing computes keep their engine setting, and a new
+compute gets `stable` as before. On an install made with 0.2 or later, a new compute is set to the minor version
+of the engine it was made with.
+
 `platform-signer.json` gets a new version. An older `platformd` does not start with it, which is one reason why going
 back means restoring the backup.
 
