@@ -50,12 +50,14 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   `StoreError`; `plain.rs`: `PlainFiles`, those calls over a `StateStore`;
   `retry.rs`: repeats failed reads everywhere, and creates only on an object service.
   The file side: `data.rs` `Data`, the `DataFiles` over real files; `file.rs` (+ `file/`): one data file, its writer,
-  reader, blocks, filter and index; `output.rs`: rows to files of a limited size; `read.rs` `Reader`: point reads and the
+  reader, blocks, filter and index; `output.rs`: rows to files of a limited size, those of a commit or spill in even
+  pieces, two at once per store; `read.rs` `Reader`: point reads and the
   requests, joined and at most 16 at once; `rows.rs` `SortedRows`: the newest rows of many files in key order, for scans
   and merges; `narrow.rs`: the same file by file and batch by batch, once the pool refuses memory; `budget.rs` `Budget`: the
   two reserves a store holds (16 MiB for one narrow batch, 32 MiB for one merge) and what reads ask for beyond them;
   `merge.rs`: whether a merge may go in, and the merge, which without memory moves its inputs a level up unread or, if they
-  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve;
+  must be rewritten, goes on in `merge/spans.rs`, span by span of the keys within the store's own reserve
+  (`Seen`: which stretches of the cut files a span can skip, and where it may end);
   `merge/pick.rs`: which runs to merge (a run = the files of one stamp whose valid parts meet; a job takes whole runs) and
   whether a seal must wait (`behind`); `merge/join.rs`: files with only cuts, in jobs of their own; `merge/windowed.rs`: the
   slots with windows, learnt from their cuts, whose rows get files of their own that wait 64 epochs for a merge. A row over

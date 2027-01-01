@@ -3,18 +3,19 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use futures::executor::block_on;
 use futures::stream::{StreamExt, TryStreamExt};
 use krishiv_memory::{MemoryConfig, MemoryPool, Reservation, TreePool};
 use krishiv_types::stream::EpochId;
+use tokio::sync::Semaphore;
 
 use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
 use super::super::data::Data;
 use super::super::file::reader::DataFile;
+use super::super::files::StateFiles;
 use super::super::merge::job;
-use super::super::output::OutputLimits;
-use super::super::testing::MemFiles;
+use super::super::output::{OutputLimits, write};
+use super::super::testing::{MemFiles, block_on};
 use super::super::types::{DataFiles, Fragment, LAST_PART, NextName, Stamp, Version};
 use super::*;
 use crate::key::{MAX_KEY_BYTES, StateSlot, encode_key};
@@ -313,8 +314,10 @@ fn copied_rows_make_the_file_that_written_rows_would_have_made() {
     };
     let names = store.names();
     let windows = Arc::default();
-    let written =
-        super::super::output::write(&*store.files, &names, merged[0].at, &part, &windows, limits);
+    let files: Arc<dyn StateFiles> = Arc::<MemFiles>::clone(&store.files);
+    let builds = Arc::new(Semaphore::new(1));
+    let at = merged[0].at;
+    let written = write(&files, &names, at, part, &windows, limits, &builds);
     let written = block_on(written).unwrap();
     let bytes = |f: &FileEntry| store.files.objects.lock().unwrap()[&*f.name].clone();
     let ([a], [b]) = (&merged[..], &written[..]) else {

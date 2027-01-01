@@ -13,6 +13,12 @@ use futures::stream::{self, BoxStream, StreamExt};
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 use super::output::PART_BYTES;
 
+/// Runs `future` on this thread, and the tasks it starts.
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(future)
+}
+
 /// A [`StateFiles`] over a map, which also records every read.
 #[derive(Debug, Default)]
 pub(crate) struct MemFiles {

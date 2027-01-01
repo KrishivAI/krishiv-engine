@@ -31,8 +31,8 @@ pub(super) struct Source {
     longest: u64,
     /// Where the pieces are that were not read yet.
     ahead: VecDeque<Range<u64>>,
-    /// Pieces that were read.
-    stored: VecDeque<Bytes>,
+    /// Pieces that were read, each with its place in the file.
+    stored: VecDeque<(u64, Bytes)>,
     cuts: VecDeque<Cut>,
 }
 
@@ -59,25 +59,39 @@ impl Source {
     /// Makes sure that `cuts` has the next cut, if there is one.
     async fn fill(&mut self, reader: &Reader) -> Result<(), StoreError> {
         while self.cuts.is_empty() {
-            let Some(piece) = self.stored.pop_front() else {
-                if !self.read(reader).await? {
-                    return Ok(());
-                }
-                continue;
+            let Some((_, own)) = self.piece(reader).await? else {
+                break;
             };
-            let mut own = Vec::new();
-            for cut in DataFile::cuts_in(&self.entry.name, &piece)? {
-                clip(&cut, &self.entry, &mut own);
-            }
             self.cuts.extend(own);
-            tokio::task::yield_now().await;
         }
         Ok(())
     }
 
-    pub(super) async fn next(&mut self, reader: &Reader) -> Result<Option<Cut>, StoreError> {
-        self.fill(reader).await?;
-        Ok(self.cuts.pop_front())
+    /// The cuts of the next piece, and its place in the file.
+    pub(super) async fn piece(
+        &mut self,
+        reader: &Reader,
+    ) -> Result<Option<(u64, Vec<Cut>)>, StoreError> {
+        while self.stored.is_empty() {
+            if !self.read(reader).await? {
+                return Ok(None);
+            }
+        }
+        let Some((at, piece)) = self.stored.pop_front() else {
+            return Ok(None);
+        };
+        let mut own = Vec::new();
+        for cut in DataFile::cuts_in(&self.entry.name, &piece)? {
+            clip(&cut, &self.entry, &mut own);
+        }
+        tokio::task::yield_now().await;
+        Ok(Some((at, own)))
+    }
+
+    /// Leaves out the pieces to come whose place is not `wanted`.
+    pub(super) fn keep(&mut self, wanted: impl Fn(u64) -> bool) {
+        self.ahead.retain(|piece| wanted(piece.start));
+        self.stored.retain(|(at, _)| wanted(*at));
     }
 
     /// Reads the next pieces that follow each other; `false` at the end.
@@ -97,7 +111,7 @@ impl Source {
         for at in pieces {
             let piece = slice(&bytes, at.start - from, at.end - at.start);
             // A short one fails its checksum.
-            self.stored.push_back(piece.unwrap_or_default());
+            self.stored.push_back((at.start, piece.unwrap_or_default()));
         }
         Ok(true)
     }

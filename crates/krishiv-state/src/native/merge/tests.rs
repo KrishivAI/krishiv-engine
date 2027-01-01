@@ -4,7 +4,6 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytes::Bytes;
-use futures::executor::block_on;
 use futures::stream::TryStreamExt;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
@@ -13,7 +12,7 @@ use super::super::budget::{Budget, RESERVED};
 use super::super::cache::Cache;
 use super::super::data::Data;
 use super::super::file::reader::{DataFile, read};
-use super::super::testing::MemFiles;
+use super::super::testing::{MemFiles, block_on};
 use super::super::types::{CutStamp, DataFiles, Fragment, LAST_PART};
 use super::pick::{APPLIED_LATE, CUT_ROOM, HURRY, PLACES, PRESSED, STUCK, cut_size};
 use super::*;
