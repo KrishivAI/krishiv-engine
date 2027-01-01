@@ -463,15 +463,20 @@ impl PlanBuilder {
     }
 
     /// The value `v` of the partition field `f`, in the type its source column has in the snapshot's
-    /// schema, or else in the one it is read with.
+    /// schema, or else in the one it is read with. A number that is no sure `float` is not taken as
+    /// the `double` the column was promoted to: the file holds the float it was rounded to.
     fn partition_value(&self, v: &Value, f: &PartitionFieldInfo) -> Option<PartitionValue> {
         let recorded = self.types.get(&f.source_id).and_then(|ty| {
             let (name, ty) = (f.name.clone(), Some(ty.clone()));
             PartitionFieldInfo::new(f.field_id, f.source_id, name, f.transform, ty).result_type
         });
-        recorded
-            .and_then(|ty| partition_value(v, Some(&ty)))
-            .or_else(|| partition_value(v, f.result_type.as_ref()))
+        let value = recorded
+            .as_ref()
+            .and_then(|ty| partition_value(v, Some(ty)));
+        if value.is_some() || recorded == Some(IcebergType::Float) {
+            return value;
+        }
+        partition_value(v, f.result_type.as_ref())
     }
 
     /// The bounds of the columns the snapshot's schema has.

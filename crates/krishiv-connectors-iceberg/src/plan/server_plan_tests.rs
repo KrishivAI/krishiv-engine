@@ -276,6 +276,34 @@ fn values_are_read_with_the_types_of_the_snapshots_schema() {
     );
     assert!(read(&[], &json!([0.1, 7, "2024-01-01"])).is_err());
     assert!(read(&recorded, &json!([0.1, 7, "x"])).is_err());
+    // Halfway between two floats, or past the largest: not the `double` of that number either.
+    for x in [
+        json!(16_777_217),
+        json!(18_014_399_583_223_809_i64),
+        json!(1e39),
+    ] {
+        let error = read(&recorded, &json!([x, 7, "2024-01-01"])).unwrap_err();
+        assert!(error.contains("partition value of x"), "{x}: {error}");
+        assert!(
+            read(&[], &json!([x, 7, "2024-01-01T00:00:00"])).is_ok(),
+            "{x}"
+        );
+    }
+    // A float's own text is taken, and so is one without a number.
+    for (x, want) in [
+        (json!(16_777_216), 16_777_216.0),
+        (json!("Infinity"), f64::INFINITY),
+    ] {
+        let file = read(&recorded, &json!([x, 7, "2024-01-01"])).unwrap();
+        let PartitionValue::Value(bytes) = &file.partition[0] else {
+            panic!("{x}: {:?}", file.partition);
+        };
+        assert_eq!(
+            decode(bytes, &types[0]),
+            Some(ScalarValue::Float64(want)),
+            "{x}"
+        );
+    }
 }
 
 #[test]
