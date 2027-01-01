@@ -33,6 +33,7 @@ use self::payload::Payload;
 use self::writer::{Target, TaskWriter};
 use super::sink::io_clock;
 use super::table::IcebergTable;
+use super::validate::SeenHistory;
 
 /// How a streaming query writes a table.
 #[derive(Debug, Clone)]
@@ -124,6 +125,7 @@ impl IcebergTable {
         }
         let branch = "main".to_owned();
         let mark = SinkMark::new(options.query_id.to_string(), options.sink_id.as_str())?;
+        let seen = SeenHistory::default().with(metadata, &branch, &mark);
         Ok(IcebergStreamSink {
             committer: Committer {
                 registered: self.registered.clone(),
@@ -147,6 +149,7 @@ impl IcebergTable {
                     OnIncompatible::Fail
                 },
                 lost: Mutex::new(None),
+                seen: Mutex::new(Arc::new(seen)),
             },
             target: Target {
                 registered: self.registered.clone(),

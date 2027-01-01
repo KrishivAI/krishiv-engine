@@ -46,7 +46,7 @@ use super::super::manifest_read::read_manifest;
 use super::super::scan::{read_manifest_files, snapshot_refs};
 use super::super::sink::{random_uuid, snapshot_id};
 use super::super::storage::{Registered, from_iceberg};
-use super::super::validate::{HeldMark, Validation, marked, ref_history};
+use super::super::validate::{HeldMark, SeenHistory, Validation, marked, ref_history};
 use super::compat::incompatible;
 use super::payload::Payload;
 use super::recover::OwnFiles;
@@ -101,6 +101,8 @@ pub(super) struct Committer {
     pub(super) on_incompatible: OnIncompatible,
     /// The mark that an earlier group of this recovery found lost.
     pub(super) lost: Mutex<Option<u64>>,
+    /// What this sink has seen of the table's history.
+    pub(super) seen: Mutex<Arc<SeenHistory>>,
 }
 
 /// The writer token and generation that a commit is checked with.
@@ -163,6 +165,7 @@ impl Committer {
         let mut changes = 0;
         loop {
             let base = self.table.load(true).await?;
+            self.see(&base);
             let result = self.attempt(group, payloads, &base).await;
             let error = match &result {
                 Err(error) => error,
@@ -183,7 +186,7 @@ impl Committer {
             }
             let now = self.table.load(true).await?;
             if now.current_schema_id() == base.current_schema_id()
-                && self.held(group, &now) == self.held(group, &base)
+                && self.held(group, &now, &self.seen()) == self.held(group, &base, &self.seen())
             {
                 return result;
             }
@@ -200,13 +203,14 @@ impl Committer {
         let name = self.table.name();
         self.same_table(base, payloads)?;
         let fence = self.fence(group)?;
-        let held = self.held(group, base);
+        let seen = self.seen();
+        let held = self.held(group, base, &seen);
         let validation = Validation {
             own_mark: Some((self.mark.clone(), group.epoch)),
             writer: self.writer.clone(),
             fence: Some(fence.check.clone()),
             staged_schema_id: Some(base.current_schema_id()),
-            decided_from: Some(held),
+            decided_from: Some((held, seen)),
             ..Validation::none()
         };
         validation.admit_fence(base, &name)?;
@@ -324,8 +328,20 @@ impl Committer {
     }
 
     /// What `group` is decided from in `base`.
-    fn held(&self, group: &Group, base: &TableMetadata) -> HeldMark {
-        HeldMark::on(base, &self.branch, &self.mark, group.committed_through)
+    fn held(&self, group: &Group, base: &TableMetadata, seen: &SeenHistory) -> HeldMark {
+        let through = group.committed_through;
+        HeldMark::on(base, &self.branch, &self.mark, through, seen)
+    }
+
+    /// What this sink has seen of the table's history.
+    pub(super) fn seen(&self) -> Arc<SeenHistory> {
+        Arc::clone(&self.seen.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Remembers the history that `m` shows.
+    fn see(&self, m: &TableMetadata) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        *seen = Arc::new(seen.with(m, &self.branch, &self.mark));
     }
 
     /// What an earlier group of this recovery found lost.
@@ -531,6 +547,7 @@ impl Committer {
         };
         let after =
             commit_validated(self.table.as_ref(), cx, base, &mut new, ids, validation).await?;
+        self.see(&after);
         let ours = after
             .snapshots()
             .any(|s| s.summary().additional_properties.get(WRITE_ID_PROP) == Some(&write_id));

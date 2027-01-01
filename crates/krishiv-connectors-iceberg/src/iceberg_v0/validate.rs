@@ -99,6 +99,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use iceberg::io::FileIO;
 use iceberg::spec::{FormatVersion, Operation, SchemaRef, Snapshot, TableMetadata};
@@ -202,6 +203,66 @@ pub(crate) struct PartitionSet {
     pub(crate) text: String,
 }
 
+/// The most links that [`SeenHistory`] follows between two snapshots that the table names.
+const MAX_SEEN_CHAIN: usize = 100_000;
+
+/// What a running stream sink has seen of the table's history, for when its snapshots expire: a
+/// snapshot's parent never changes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SeenHistory {
+    /// Each snapshot's parent.
+    parents: HashMap<i64, i64>,
+    /// The epoch and the snapshot of the newest mark that the branch held.
+    marked: Option<(u64, i64)>,
+}
+
+impl SeenHistory {
+    /// `self` with what `m` shows. Of the links between expired snapshots only those stay that
+    /// lead from a snapshot that `m` has, or the one with the mark, to one that `m` names.
+    pub(crate) fn with(&self, m: &TableMetadata, branch: &str, mark: &SinkMark) -> Self {
+        let on_branch = ref_history(m, branch).into_iter().find_map(|id| {
+            let summary = m.snapshot_by_id(id)?.summary();
+            let (of, epoch) = marked(&summary.additional_properties)?;
+            (of == *mark).then_some((epoch, id))
+        });
+        // A lower epoch is what a rollback left: the lost mark is the one to look for.
+        let marked = on_branch
+            .filter(|(epoch, _)| self.marked.is_none_or(|(seen, _)| *epoch >= seen))
+            .or(self.marked);
+        let mut parents: HashMap<i64, i64> = m
+            .snapshots()
+            .filter_map(|s| Some((s.snapshot_id(), s.parent_snapshot_id()?)))
+            .collect();
+        let has = |id: &i64| m.snapshot_by_id(*id).is_some();
+        let starts: HashSet<i64> = parents
+            .values()
+            .copied()
+            .chain(marked.map(|(_, id)| id))
+            .filter(|id| !has(id))
+            .collect();
+        for start in &starts {
+            let (mut chain, mut child) = (Vec::new(), *start);
+            while chain.len() < MAX_SEEN_CHAIN
+                && let Some(parent) = self.parents.get(&child)
+            {
+                chain.push((child, *parent));
+                if has(parent) || starts.contains(parent) {
+                    parents.extend(chain);
+                    break;
+                }
+                child = *parent;
+            }
+        }
+        Self { parents, marked }
+    }
+
+    /// How many links are held.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.parents.len()
+    }
+}
+
 /// A stream sink's mark on a branch, as a group of the sink is decided by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeldMark {
@@ -215,7 +276,7 @@ pub(crate) struct HeldMark {
 }
 
 impl HeldMark {
-    /// Reads `mark` on `branch` of `m`.
+    /// Reads `mark` on `branch` of `m`, by a sink that has seen `seen`.
     ///
     /// A mark below `committed_through` is a loss when the history is complete down to it, or to
     /// its first snapshot when there is none. A history that ends at an expired snapshot says
@@ -226,13 +287,27 @@ impl HeldMark {
     /// of a snapshot of that history, the expired one at its end included. Any other may be below
     /// the gap, kept by a tag. Timestamps say nothing: a snapshot may be older than its parent by
     /// the clock. So in format version 1, without sequence numbers, only the parents show a loss.
+    ///
+    /// The parents that the sink has seen count after they expire too, and so does the snapshot of
+    /// the mark: it is lost when it is not in the history but was made on top of a part of it.
     pub(crate) fn on(
         m: &TableMetadata,
         branch: &str,
         mark: &SinkMark,
         committed_through: Option<u64>,
+        seen: &SeenHistory,
     ) -> Self {
         let history = ref_history(m, branch);
+        // The history as far as the sink knows it, over snapshots that expired.
+        let line: HashSet<i64> = ancestry(m, &seen.parents, history.first().copied())
+            .into_iter()
+            .collect();
+        let left_line = |id: i64| {
+            !line.contains(&id)
+                && ancestry(m, &seen.parents, Some(id))
+                    .iter()
+                    .any(|id| line.contains(id))
+        };
         let epoch_of = |s: &Snapshot| {
             let (of, epoch) = marked(&s.summary().additional_properties)?;
             (of == *mark).then_some(epoch)
@@ -261,14 +336,14 @@ impl HeldMark {
         let rolled_back = committed_through.is_some_and(|c| epoch < Some(c))
             && (epoch.is_some()
                 || known.len() == history.len()
+                || seen
+                    .marked
+                    .is_some_and(|(e, id)| Some(e) >= committed_through && left_line(id))
                 || known.last().is_none_or(|oldest| {
                     m.snapshots().any(|s| {
-                        !history.contains(&s.snapshot_id())
+                        !line.contains(&s.snapshot_id())
                             && epoch_of(s).is_some()
-                            && (above_gap(s, oldest)
-                                || ancestry(m, s.parent_snapshot_id())
-                                    .iter()
-                                    .any(|id| history.contains(id)))
+                            && (above_gap(s, oldest) || left_line(s.snapshot_id()))
                     })
                 }));
         Self {
@@ -368,7 +443,7 @@ pub(crate) struct Validation {
     /// What a stream sink's commit decided from its mark on the base. A rebase onto a table that
     /// holds another mark, or has lost one since, is a conflict ([`Self::decision_changed`]), and
     /// the caller decides again.
-    pub(crate) decided_from: Option<HeldMark>,
+    pub(crate) decided_from: Option<(HeldMark, Arc<SeenHistory>)>,
     /// A restore: the snapshot put back and its schema, which every attempt's base must be able
     /// to take ([`Self::admit_layout`]).
     pub(crate) restoring: Option<(i64, SchemaRef)>,
@@ -417,8 +492,8 @@ impl Validation {
     /// Whether the sink's mark on `branch` of `m` is no longer what the write was decided from.
     pub(super) fn decision_changed(&self, m: &TableMetadata, branch: &str) -> bool {
         match (&self.own_mark, &self.decided_from) {
-            (Some((mark, _)), Some(from)) => {
-                HeldMark::on(m, branch, mark, from.committed_through) != *from
+            (Some((mark, _)), Some((from, seen))) => {
+                HeldMark::on(m, branch, mark, from.committed_through, seen) != *from
             }
             _ => false,
         }
@@ -1328,12 +1403,12 @@ pub(crate) fn ref_history(m: &TableMetadata, branch: &str) -> Vec<i64> {
             None if branch == "main" => m.current_snapshot_id(),
             None => None,
         });
-    ancestry(m, head)
+    ancestry(m, &HashMap::new(), head)
 }
 
-/// The snapshot `next` and its ancestors, newest first. An expired one is the last: its own parent
-/// is not known any more.
-fn ancestry(m: &TableMetadata, mut next: Option<i64>) -> Vec<i64> {
+/// The snapshot `next` and its ancestors, newest first. An expired one is the last, unless
+/// `parents` has its parent.
+fn ancestry(m: &TableMetadata, parents: &HashMap<i64, i64>, mut next: Option<i64>) -> Vec<i64> {
     let mut seen = HashSet::new();
     let mut history = Vec::new();
     while let Some(id) = next {
@@ -1341,7 +1416,10 @@ fn ancestry(m: &TableMetadata, mut next: Option<i64>) -> Vec<i64> {
             break;
         }
         history.push(id);
-        next = m.snapshot_by_id(id).and_then(|s| s.parent_snapshot_id());
+        next = match m.snapshot_by_id(id) {
+            Some(s) => s.parent_snapshot_id(),
+            None => parents.get(&id).copied(),
+        };
     }
     history
 }

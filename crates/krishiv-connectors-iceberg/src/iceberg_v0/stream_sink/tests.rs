@@ -114,6 +114,19 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The sink as a start opens it that reads only what the table holds now, also after a test
+    /// changed the catalog's metadata by hand.
+    fn restarted(&self) -> IcebergStreamSink {
+        let (metadata, location) = self.catalog.state();
+        let (folder, _) = location.rsplit_once('/').unwrap();
+        let count = metadata.snapshots().len();
+        let location = format!("{folder}/restored-{count}.metadata.json");
+        let json = serde_json::to_vec(&metadata).unwrap();
+        std::fs::write(local_path(&location), json).unwrap();
+        self.catalog.restore((metadata, location));
+        self.sink(options())
+    }
+
     /// One task of run `generation` writes `from..to` and prepares `epoch`.
     fn prepare(
         &self,
@@ -470,7 +483,8 @@ fn a_rollback_below_an_expired_parent_is_a_lost_mark() {
     f.catalog.restore((metadata, location));
     let sibling = head();
     let next = f.prepare(&sink, 1, 1, (30, 40));
-    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    // A start that has seen no more than this.
+    assert_mark_lost(f.commit(&f.restarted(), 1, false, &[next]));
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
@@ -497,7 +511,8 @@ fn a_rollback_past_two_expired_snapshots_is_a_lost_mark() {
     f.catalog.restore((metadata, location));
     let sibling = head();
     let next = f.prepare(&sink, 1, 1, (40, 50));
-    assert_mark_lost(f.commit(&sink, 1, false, &[next]));
+    // A start that has seen no more than this.
+    assert_mark_lost(f.commit(&f.restarted(), 1, false, &[next]));
     assert_eq!(head(), sibling, "nothing is committed");
 }
 
@@ -534,12 +549,16 @@ fn a_rollback_that_a_kept_sibling_shows_is_a_lost_mark() {
     assert!(expired.snapshot_by_id(kept).is_some());
     let next = f.prepare(&sink, 1, 1, (60, 70));
     f.catalog.restore((expired.clone(), location.clone()));
-    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    // A start that has seen no more than this.
+    let fresh = f.restarted();
+    assert_mark_lost(f.commit(&fresh, 1, false, std::slice::from_ref(&next)));
     assert_eq!(head(), sibling, "nothing is committed");
 
     // Without it, the free number may be the expired one's, and the mark below it: no proof.
     f.catalog.restore((without(expired, kept), location));
-    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    // Only the sink that saw the history knows.
+    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+    let done = f.commit(&f.restarted(), 1, false, &[next]).unwrap();
     assert_eq!(done, StreamCommitOutcome::Committed);
 }
 
@@ -601,6 +620,75 @@ fn a_version_1_rollback_to_the_marks_parent_is_a_lost_mark() {
     let next = f.prepare(&sink, 1, 1, (30, 40));
     assert_mark_lost(f.commit(&sink, 1, false, &[next]));
     assert_eq!(head(), back, "nothing is committed");
+}
+
+/// The branch is put back two snapshots below the mark, and the one between expires, with the one
+/// that has the mark or without it: the running sink saw how they hang together.
+#[test]
+fn a_rollback_over_expired_snapshots_that_the_sink_saw_is_a_lost_mark() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        for mark_expires in [false, true] {
+            let f = f();
+            let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+            append_as_another(&f, 0, (0, 10));
+            let oldest = head();
+            append_as_another(&f, 1, (10, 20));
+            let back = head();
+            append_as_another(&f, 2, (20, 30));
+            let between = head();
+            let sink = f.sink(options());
+            let txn = f.prepare(&sink, 1, 0, (30, 40));
+            f.commit(&sink, 0, false, &[txn]).unwrap();
+            let marked = head();
+            let (metadata, location) = f.catalog.state();
+            let mut metadata = without(without(put_back(metadata, back), oldest), between);
+            if mark_expires {
+                metadata = without(metadata, marked);
+            }
+            f.catalog.restore((metadata, location));
+            let next = f.prepare(&sink, 1, 1, (40, 50));
+            // Also when it looks again, after it saw the shorter history.
+            for _ in 0..2 {
+                let again = std::slice::from_ref(&next);
+                assert_mark_lost(f.commit(&sink, 1, false, again));
+            }
+            assert_eq!(head(), back, "nothing is committed");
+        }
+    }
+}
+
+/// A sink that saw the history goes on when its mark and what came after it expire on the branch,
+/// and what it remembers does not grow with the snapshots that expired.
+#[test]
+fn a_mark_that_expires_below_the_branch_is_not_lost_for_the_sink_that_saw_it() {
+    for f in [Fixture::v1, || Fixture::new(false)] {
+        let f = f();
+        let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+        let sink = f.sink(options());
+        for epoch in 0..6 {
+            let from = i64::try_from(epoch).unwrap() * 30;
+            let txn = f.prepare(&sink, 1, epoch, (from, from + 10));
+            let done = f.commit(&sink, epoch, false, &[txn]).unwrap();
+            assert_eq!(done, StreamCommitOutcome::Committed);
+            append_as_another(&f, 2 * epoch, (from + 10, from + 20));
+            // The sink sees the snapshot on top of its mark.
+            let seen = f.prepare(&sink, 1, epoch + 1, (0, 0));
+            f.commit(&sink, epoch + 1, false, &[seen]).unwrap();
+            append_as_another(&f, 2 * epoch + 1, (from + 20, from + 30));
+            let (metadata, location) = f.catalog.state();
+            let last = head();
+            let old: Vec<i64> = metadata
+                .snapshots()
+                .map(|s| s.snapshot_id())
+                .filter(|id| *id != last)
+                .collect();
+            let metadata = old.into_iter().fold(metadata, without);
+            f.catalog.restore((metadata, location));
+        }
+        assert_eq!(f.rows(), expected(0..180));
+        let held = sink.committer.seen().len();
+        assert!(held <= 6, "{held} links");
+    }
 }
 
 /// The mark is lost when a recovered group is decided, and the history that comes back under the
