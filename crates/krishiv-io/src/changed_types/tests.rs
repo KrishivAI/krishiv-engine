@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The casts, and what the mapper pushes to a file whose column has an older type.
 
+use arrow_array::types::Int32Type;
 use arrow_array::{
     Float32Array, Float64Array, Int32Array, Int64Array, RecordBatch, StringViewArray,
 };
@@ -20,7 +21,9 @@ fn read(array: ArrayRef, target: DataType) -> ArrayRef {
     // The names differ by case: the mapping folds it.
     let file = one("C", array.data_type().clone());
     let mut request = ScanRequest::all(one("c", target));
-    request.mapping = FieldMapping::ByNameChangedTypes;
+    request.mapping = FieldMapping::ByNameChangedTypes {
+        case_sensitive: false,
+    };
     let mapper = SchemaMapper::new(&request, Arc::clone(&file), "f").unwrap();
     let batch = RecordBatch::try_new(file, vec![array]).unwrap();
     Arc::clone(mapper.map_batch(&batch).unwrap().column(0))
@@ -111,7 +114,9 @@ fn no_filter_reaches_a_column_of_an_older_type() {
     };
     let pushed = |table: DataType, file: DataType, value: ScalarValue| {
         let mut request = ScanRequest::all(one("c", table));
-        request.mapping = FieldMapping::ByNameChangedTypes;
+        request.mapping = FieldMapping::ByNameChangedTypes {
+            case_sensitive: false,
+        };
         let mapper = SchemaMapper::new(&request, one("c", file), "f").unwrap();
         mapper.map_predicate(&filter(value))
     };
@@ -145,10 +150,50 @@ fn other_mappings_and_nested_fields_still_refuse() {
     let (int, text) = (DataType::Int32, DataType::Utf8);
     let by_name = FieldMapping::default();
     assert_eq!(class(by_name, int.clone(), text.clone()), refused);
-    let changed = FieldMapping::ByNameChangedTypes;
+    let changed = FieldMapping::ByNameChangedTypes {
+        case_sensitive: false,
+    };
     assert_eq!(
         class(changed.clone(), list(int.clone()), list(text.clone())),
         refused
     );
     assert_eq!(class(changed, text, int), refused);
+}
+
+#[test]
+fn columns_that_differ_in_case_are_found_when_the_table_says_so() {
+    let schema = |names: &[&str]| -> SchemaRef {
+        let fields = names.iter().map(|n| Field::new(*n, DataType::Int32, true));
+        Arc::new(Schema::new(fields.collect::<Vec<_>>()))
+    };
+    let read = |case_sensitive, names: &[&str], values: &[i32]| {
+        let mut request = ScanRequest::all(schema(&["a", "A"]));
+        request.mapping = FieldMapping::ByNameChangedTypes { case_sensitive };
+        let file = schema(names);
+        let mapper = SchemaMapper::new(&request, Arc::clone(&file), "f").ok()?;
+        let arrays = values
+            .iter()
+            .map(|v| Arc::new(Int32Array::from(vec![*v])) as ArrayRef);
+        let batch = RecordBatch::try_new(file, arrays.collect()).unwrap();
+        // A decoder gives the columns the mapper asks for, in its order.
+        let decoded = mapper.file_output_schema().fields().iter();
+        let decoded = decoded.map(|f| batch.schema().index_of(f.name()).unwrap());
+        let batch = batch.project(&decoded.collect::<Vec<_>>()).unwrap();
+        let out = mapper.map_batch(&batch).unwrap();
+        let of = |c: usize| {
+            out.column(c)
+                .as_primitive::<Int32Type>()
+                .iter()
+                .next()
+                .unwrap()
+        };
+        Some((of(0), of(1)))
+    };
+    assert_eq!(read(false, &["A", "a"], &[20, 10]), None);
+    assert_eq!(
+        read(true, &["A", "a"], &[20, 10]),
+        Some((Some(10), Some(20)))
+    );
+    // A file from before `a` was added does not give the values of `A` for it.
+    assert_eq!(read(true, &["A"], &[20]), Some((None, Some(20))));
 }

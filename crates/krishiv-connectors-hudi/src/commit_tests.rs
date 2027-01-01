@@ -22,8 +22,8 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{
     CopyOptions, Error as StoreError, GetOptions, GetResult, ListResult, MultipartUpload,
-    ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult,
-    Result as StoreResult,
+    ObjectMeta, ObjectStore, ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload,
+    PutResult, Result as StoreResult,
 };
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -38,11 +38,20 @@ use crate::write_options::HudiWriteOptions;
 
 type Matches = fn(&str) -> bool;
 
+/// Where a held put waits.
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    Before,
+    /// The store does the put first, and only its answer waits.
+    Answer,
+    /// The store does the put, its answer is lost, and the client waits before it asks again.
+    Again,
+}
+
 /// The next put of a file that matches waits.
 struct Gate {
     matches: Matches,
-    /// Whether the store does the put first, and only its answer waits.
-    after: bool,
+    at: Wait,
     reached: oneshot::Sender<()>,
     go: oneshot::Receiver<()>,
 }
@@ -69,20 +78,25 @@ struct Held {
 impl Held {
     /// Holds the next put of a file that `matches`: resolves when it has come, and lets it go on.
     fn hold(&self, matches: Matches) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        self.gate(matches, false)
+        self.gate(matches, Wait::Before)
     }
 
     /// As [`Self::hold`], for the answer to the put.
     fn hold_answer(&self, matches: Matches) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        self.gate(matches, true)
+        self.gate(matches, Wait::Answer)
     }
 
-    fn gate(&self, matches: Matches, after: bool) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    /// As [`Self::hold`], for the second attempt at a put whose first answer is lost.
+    fn hold_again(&self, matches: Matches) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.gate(matches, Wait::Again)
+    }
+
+    fn gate(&self, matches: Matches, at: Wait) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached, came) = oneshot::channel();
         let (let_go, go) = oneshot::channel();
         *self.gate.lock().unwrap() = Some(Gate {
             matches,
-            after,
+            at,
             reached,
             go,
         });
@@ -117,18 +131,20 @@ impl ObjectStore for Held {
         payload: PutPayload,
         options: PutOptions,
     ) -> StoreResult<PutResult> {
-        let gate = self
+        let mut gate = self
             .gate
             .lock()
             .unwrap()
             .take_if(|gate| (gate.matches)(path.as_ref()));
-        if gate.as_ref().is_some_and(|gate| gate.after) {
-            let done = self.inner.put_opts(path, payload, options).await;
-            if let Some(gate) = gate {
-                let _ = gate.reached.send(());
-                let _ = gate.go.await;
-            }
-            return done;
+        if let Some(gate) = gate.take_if(|gate| gate.at != Wait::Before) {
+            let first = (payload.clone(), options.clone());
+            let done = self.inner.put_opts(path, first.0, first.1).await;
+            let _ = gate.reached.send(());
+            let _ = gate.go.await;
+            return match gate.at {
+                Wait::Again => self.inner.put_opts(path, payload, options).await,
+                _ => done,
+            };
         }
         if let Some(gate) = gate {
             let _ = gate.reached.send(());
@@ -410,6 +426,8 @@ async fn a_writer_that_sleeps_after_its_decision_knows_that_it_committed() {
             assert_eq!(lake.ids().await, [1]);
             answer.send(()).unwrap();
             slept.await.unwrap().unwrap();
+            // Its write is in the table, also if the next writer never goes on.
+            assert_eq!(lake.ids().await, [1, 2]);
             go.send(()).unwrap();
             next.await.unwrap().unwrap();
         } else {
@@ -423,6 +441,78 @@ async fn a_writer_that_sleeps_after_its_decision_knows_that_it_committed() {
         }
         lake.goes_on(&[1, 2, 3]).await;
     }
+}
+
+/// A holder that finds another writer after its first file does not leave the rest to that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writer_that_loses_the_lock_in_its_commit_ends_it_first() {
+    let lake = Lake::new().await;
+    let (came, go) = lake.store.hold(metadata_completion);
+    let slept = lake.append("slept", 2, stalled_after_short_wait(), never());
+    came.await.unwrap();
+    let (came, next_goes) = lake.store.hold(metadata_completion);
+    let next = lake.append("next", 3, stalled_after_short_wait(), never());
+    came.await.unwrap();
+    assert_eq!(lake.ids().await, [1]);
+    go.send(()).unwrap();
+    slept.await.unwrap().unwrap();
+    assert_eq!(lake.ids().await, [1, 2]);
+    next_goes.send(()).unwrap();
+    next.await.unwrap().unwrap();
+    lake.goes_on(&[1, 2, 3]).await;
+}
+
+/// The holder that lost the lock ends its decided commit itself. When the store refuses that, it does not say
+/// that its write is in the table.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_left_to_a_writer_that_stopped_is_not_reported_as_done() {
+    let lake = Lake::new().await;
+    let (came, go) = lake.store.hold(prepared);
+    let slept = lake.append("slept", 2, stalled(), never());
+    came.await.unwrap();
+    let (came, answer) = lake.store.hold_answer(number);
+    go.send(()).unwrap();
+    came.await.unwrap();
+    let (came, go) = lake.store.hold(metadata_completion);
+    let next = lake.append("next", 3, stalled_after_short_wait(), never());
+    came.await.unwrap();
+    *lake.store.fail.lock().unwrap() = Some(Fail::Lost(completion));
+    answer.send(()).unwrap();
+    let error = slept.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("it is not known"), "{error}");
+    assert_eq!(lake.ids().await, [1]);
+    *lake.store.fail.lock().unwrap() = None;
+    go.send(()).unwrap();
+    next.await.unwrap().unwrap();
+    lake.goes_on(&[1, 2, 3]).await;
+}
+
+/// The next writer finished the commit and deleted its number, and a writer that had listed the numbers
+/// before made it again. So another writer's name in the number does not say that the commit failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_that_was_made_again_does_not_hide_the_commit() {
+    let lake = Lake::new().await;
+    let (came, go) = lake.store.hold(prepared);
+    let slept = lake.append("slept", 2, stalled(), never());
+    came.await.unwrap();
+    let (came, again) = lake.store.hold_again(number);
+    go.send(()).unwrap();
+    came.await.unwrap();
+    let folder = Path::from("t/.hoodie/.krishiv_lock");
+    let listed = lake.store.list_with_delimiter(Some(&folder)).await.unwrap();
+    let files = listed.objects.into_iter().map(|file| file.location);
+    let taken = files.filter(|path| number(path.as_ref())).max().unwrap();
+    lake.append("next", 3, short(), never())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lake.ids().await, [1, 2, 3]);
+    lake.store.inner.head(&taken).await.unwrap_err();
+    let late = PutPayload::from_static(b"late 0");
+    lake.store.inner.put(&taken, late).await.unwrap();
+    again.send(()).unwrap();
+    slept.await.unwrap().unwrap();
+    lake.goes_on(&[1, 2, 3]).await;
 }
 
 /// A store that asks again after a lost answer is told that the number exists.

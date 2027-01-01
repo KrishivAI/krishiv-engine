@@ -231,6 +231,33 @@ fn capabilities() -> TableCapabilities {
     capabilities
 }
 
+/// Refuses to write columns with a decimal of up to 18 digits: the library stores it as an integer, and Hudi's own
+/// writer then cannot rewrite the file, so Spark could no longer change the table.
+fn refuse_short_decimals(schema: &Schema, table: &str) -> Result<(), KrishivError> {
+    fn has(t: &ArrowType) -> bool {
+        match t {
+            ArrowType::Decimal32(..) | ArrowType::Decimal64(..) => true,
+            ArrowType::Decimal128(precision, _) => *precision <= 18,
+            ArrowType::Struct(fields) => fields.iter().any(|f| has(f.data_type())),
+            ArrowType::List(f)
+            | ArrowType::LargeList(f)
+            | ArrowType::ListView(f)
+            | ArrowType::Map(f, _) => has(f.data_type()),
+            _ => false,
+        }
+    }
+    match schema.fields().iter().find(|f| has(f.data_type())) {
+        Some(f) => Err(refused(
+            table,
+            &format!(
+                "writing the column {} with a decimal of fewer than 19 digits",
+                f.name()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The columns the library is given for `schema`: it knows no view types.
 pub(crate) fn plain(schema: &Schema) -> SchemaRef {
     let fields = schema.fields().iter().map(|f| plain_field(f));
@@ -392,6 +419,7 @@ impl WritableHudiTable {
 
     pub(crate) fn place(&self, options: &BTreeMap<String, String>) -> Result<Place, KrishivError> {
         let inner = &self.table.inner;
+        refuse_short_decimals(&inner.stored, &inner.name)?;
         Ok(Place {
             ctx: inner.ctx.clone(),
             store: inner.store.clone(),
@@ -507,7 +535,8 @@ impl NewHudiTable {
     ///
     /// # Errors
     /// `KRISHIV_INVALID_FORMAT_OPTION_VALUE` without a table name, `UNSUPPORTED_FEATURE.TABLE_OPERATION`
-    /// for a key, partition or ordering column that the rows do not have.
+    /// for a key, partition or ordering column that the rows do not have, or for a decimal of fewer than
+    /// 19 digits.
     pub fn new(new: HudiCreate, options: HudiWriteOptions) -> Result<Self, KrishivError> {
         let name = new.root.as_str().trim_end_matches('/').to_owned();
         let named = [&options.record_key, &options.partitions, &options.ordering];
@@ -521,6 +550,7 @@ impl NewHudiTable {
                 ));
             }
         }
+        refuse_short_decimals(&new.schema, &name)?;
         let root = Path::from_url_path(new.root.path())
             .map_err(|e| internal(format!("the Hudi table URL {}: {e}", new.root)))?;
         let place = Place {

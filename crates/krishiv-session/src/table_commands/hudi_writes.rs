@@ -46,7 +46,8 @@ pub(super) fn is_meta(name: &str) -> bool {
 }
 
 /// Checks that the Hudi table `shown` still has the columns `planned`, for which the statement's values were
-/// cast and checked: another writer can have changed them since. The commit checks it again under its lock.
+/// cast and checked: another writer can have changed them since. The names count with their case, as `a` and `A`
+/// can be two columns. The commit checks it again under its lock.
 ///
 /// # Errors
 /// `KRISHIV_CONCURRENT_COMMIT`.
@@ -58,8 +59,7 @@ fn still_has(
     let now: Vec<_> = now.iter().filter(|c| !is_meta(&c.name)).collect();
     let planned: Vec<_> = planned.iter().filter(|c| !is_meta(&c.name)).collect();
     let same = now.len() == planned.len()
-        && (now.iter().zip(&planned))
-            .all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name) && a.data_type == b.data_type);
+        && (now.iter().zip(&planned)).all(|(a, b)| a.name == b.name && a.data_type == b.data_type);
     if same {
         return Ok(());
     }
@@ -633,8 +633,12 @@ impl Session {
         // The files keep no default, comment or length of a column: those stay as declared.
         let declared = std::mem::take(&mut table.columns);
         let of = |c: TableColumn| {
-            let mut declared = declared.iter();
-            let declared = declared.find(|d| d.name.eq_ignore_ascii_case(&c.name));
+            // `a` and `A` can be two columns.
+            let same = declared.iter().find(|d| d.name == c.name);
+            let declared = same.or_else(|| {
+                let mut declared = declared.iter();
+                declared.find(|d| d.name.eq_ignore_ascii_case(&c.name))
+            });
             let plain = StoreColumn::plain(c.name, c.data_type, c.nullable);
             match declared {
                 Some(d) => StoreColumn {

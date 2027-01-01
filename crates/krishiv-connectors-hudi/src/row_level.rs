@@ -12,8 +12,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use krishiv_exec::planner::{
-    CardinalityRule, MergeOnRead, RowLevelCapabilities, RowLevelOperation, RowLevelTable,
-    RowLevelWrite,
+    CardinalityRule, INSERT_ONLY_OPTION, MergeOnRead, RowLevelCapabilities, RowLevelOperation,
+    RowLevelTable, RowLevelWrite,
 };
 use krishiv_exec::{ScanPushdown, Sink};
 use krishiv_plan::Expr;
@@ -119,6 +119,10 @@ impl RowLevelTable for HudiRowLevel {
             change: Change::RowLevel {
                 instant: newest_instant(&inner.table),
                 delete: matches!(self.op, RowLevelOperation::Delete),
+                adds: request
+                    .options
+                    .get(INSERT_ONLY_OPTION)
+                    .is_some_and(|v| v == "true"),
             },
             if_exists: None,
             columns: self.target.columns(),

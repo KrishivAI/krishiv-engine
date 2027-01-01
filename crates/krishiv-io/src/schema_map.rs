@@ -706,7 +706,7 @@ fn date_as_number(file: &DataType, table: &DataType) -> bool {
 impl Resolver {
     /// Whether the top-level file column `ff` is read as `tf` by the rules for changed types.
     fn changed(&self, tf: &Field, ff: &Field) -> bool {
-        matches!(self.mapping, FieldMapping::ByNameChangedTypes)
+        matches!(self.mapping, FieldMapping::ByNameChangedTypes { .. })
             && crate::changed_types::reads(ff.data_type(), tf.data_type())
     }
 
@@ -722,11 +722,16 @@ impl Resolver {
         Ok(match &self.mapping {
             FieldMapping::ByName {
                 case_sensitive: true,
+            }
+            | FieldMapping::ByNameChangedTypes {
+                case_sensitive: true,
             } => children.iter().position(|f| f.name() == table_field.name()),
             FieldMapping::ByName {
                 case_sensitive: false,
             }
-            | FieldMapping::ByNameChangedTypes => {
+            | FieldMapping::ByNameChangedTypes {
+                case_sensitive: false,
+            } => {
                 let want = table_field.name().to_lowercase();
                 let hits: Vec<usize> = children
                     .iter()

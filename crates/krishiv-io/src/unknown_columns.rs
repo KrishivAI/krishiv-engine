@@ -44,7 +44,9 @@ pub(crate) fn check(req: &ScanRequest, file: &Schema) -> Result<()> {
         req.mapping,
         FieldMapping::ByName {
             case_sensitive: false
-        } | FieldMapping::ByNameChangedTypes
+        } | FieldMapping::ByNameChangedTypes {
+            case_sensitive: false
+        }
     );
     let rule = Rule {
         mapping: &req.mapping,
@@ -89,7 +91,7 @@ impl Rule<'_> {
             None => by_name(),
         };
         match self.mapping {
-            FieldMapping::ByName { .. } | FieldMapping::ByNameChangedTypes => by_name(),
+            FieldMapping::ByName { .. } | FieldMapping::ByNameChangedTypes { .. } => by_name(),
             FieldMapping::FieldId | FieldMapping::FieldIdOr(_) => by_id(FIELD_ID_KEY),
             FieldMapping::DeltaColumnMapping { by_id: true } => by_id(DELTA_ID),
             FieldMapping::DeltaColumnMapping { by_id: false } => {

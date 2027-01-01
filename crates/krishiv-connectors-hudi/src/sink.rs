@@ -49,10 +49,12 @@ pub(crate) enum Change {
     /// Replaces the rows of the partitions that the new rows are in.
     OverwritePartitions,
     /// Deletes and replaces rows that a statement read when `instant` was the table's newest one.
-    /// A `delete` is a DELETE statement: its rows only go.
+    /// A `delete` is a DELETE statement: its rows only go. `adds` is a MERGE that has only clauses for rows
+    /// that are not in the table.
     RowLevel {
         instant: Option<String>,
         delete: bool,
+        adds: bool,
     },
 }
 
@@ -121,8 +123,6 @@ struct Local {
 /// What a row-level statement does.
 #[derive(Default)]
 struct Changes {
-    /// Whether the statement only adds rows, which it says by leaving out the addresses.
-    adds: bool,
     /// New rows and new values of stored ones.
     written: Vec<RecordBatch>,
     /// The rows that go.
@@ -133,17 +133,15 @@ struct Changes {
 
 /// Splits the rows of a row-level statement: the table's columns (none in a DELETE), the row's address
 /// (NULL for a new row), its position, and in a MERGE whether the row's values are written.
-fn changes(batches: &[RecordBatch]) -> Result<Changes, KrishivError> {
+fn changes(batches: &[RecordBatch], adds: bool) -> Result<Changes, KrishivError> {
     let mut out = Changes::default();
     for batch in batches {
         let schema = batch.schema();
-        // A MERGE that only inserts sends rows without the column.
+        // A MERGE that only inserts can send rows without the column.
         let (columns, addresses) = match schema.index_of(ROW_FILE_COLUMN) {
             Ok(at) => (at, addresses(batch.column(at))?),
-            Err(_) => {
-                out.adds = true;
-                (batch.num_columns(), vec![None; batch.num_rows()])
-            }
+            Err(_) if adds => (batch.num_columns(), vec![None; batch.num_rows()]),
+            Err(_) => return Err(internal("Hudi rows of a row-level write without addresses")),
         };
         let flags = match batch.column_by_name(ROW_WRITE_COLUMN) {
             Some(flags) => flags
@@ -202,9 +200,9 @@ fn alike(a: &DataType, b: &DataType) -> bool {
         (Int8 | Int16 | Int32, Int8 | Int16 | Int32) => true,
         (Struct(a), Struct(b)) => {
             a.len() == b.len()
-                && a.iter().zip(b).all(|(a, b)| {
-                    a.name().eq_ignore_ascii_case(b.name()) && alike(a.data_type(), b.data_type())
-                })
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.name() == b.name() && alike(a.data_type(), b.data_type()))
         }
         (List(a), List(b)) => alike(a.data_type(), b.data_type()),
         (Map(a, _), Map(b, _)) => match (a.data_type(), b.data_type()) {
@@ -337,8 +335,12 @@ impl Job {
                 table.overwrite(rows).await
             }
             Change::OverwritePartitions => table.dynamic_partition_overwrite(rows).await,
-            Change::RowLevel { instant, delete } => {
-                let planned = (instant.as_deref(), *delete);
+            Change::RowLevel {
+                instant,
+                delete,
+                adds,
+            } => {
+                let planned = (instant.as_deref(), *delete, *adds);
                 return Box::pin(self.change_rows(&mut table, planned, &rows, &fence)).await;
             }
         };
@@ -348,16 +350,20 @@ impl Job {
     /// Fails when `table` has other columns than the statement was planned with: the rows would take the
     /// old types and names into files of the new schema.
     async fn same_columns(&self, table: &Table) -> Result<(), KrishivError> {
-        let now = crate::table::stored_schema(table, &self.place.name).await?;
-        let now = crate::target::plain(&now);
+        let name = &self.place.name;
+        let now = crate::table::stored_schema(table, name).await?;
+        // Both in the engine's types: a decimal can have another width in the files.
+        let planned = crate::table::engine_schema(&self.columns, name)?;
+        // The names with their case: `a` and `A` can be two columns.
         let of = |schema: &SchemaRef| -> Vec<_> {
-            let fields = schema.fields().iter();
+            let plain = crate::target::plain(schema);
+            let fields = plain.fields().iter();
             let fields = fields.filter(|f| !META.contains(&f.name().as_str()));
             fields
-                .map(|f| (f.name().to_lowercase(), f.data_type().clone()))
+                .map(|f| (f.name().clone(), f.data_type().clone()))
                 .collect()
         };
-        let (now, planned) = (of(&now), of(&self.columns));
+        let (now, planned) = (of(&now), of(&planned));
         let same = now.len() == planned.len()
             && now
                 .iter()
@@ -418,14 +424,11 @@ impl Job {
         table: &Table,
         changes: &Changes,
         now: &[HoodieKey],
-        delete: bool,
+        (delete, adds): (bool, bool),
         fence: &Fence,
     ) -> Result<(), KrishivError> {
         let Changes {
-            adds,
-            deleted,
-            replaced,
-            ..
+            deleted, replaced, ..
         } = changes;
         let stored = self.stored_rows(table, deleted.iter().chain(now), fence);
         let stored = stored.await?;
@@ -443,7 +446,7 @@ impl Job {
             }
             return Ok(());
         }
-        if *adds {
+        if adds {
             if now.iter().any(|key| count(key) > 0) {
                 return Err(unsupported(
                     "a MERGE that inserts a record key that the Hudi table with an ordering column has",
@@ -472,7 +475,7 @@ impl Job {
     async fn change_rows(
         &self,
         table: &mut Table,
-        (planned, delete): (Option<&str>, bool),
+        (planned, delete, adds): (Option<&str>, bool, bool),
         rows: &[RecordBatch],
         fence: &Fence,
     ) -> Result<(), KrishivError> {
@@ -487,9 +490,9 @@ impl Job {
         if rows.iter().all(|b| b.num_rows() == 0) {
             return Ok(());
         }
-        let changes = changes(rows)?;
+        let changes = changes(rows, adds)?;
         let written = fit(&changes.written, &self.columns)?;
-        let (adds, replaced) = (changes.adds, &changes.replaced);
+        let replaced = &changes.replaced;
         // As Hudi: only an ordering column has the new rows with one key combined.
         let combine = crate::target::ordering_fields(&table.hudi_options()).is_some();
         let mut record_keys = None;
@@ -530,7 +533,7 @@ impl Job {
         }
         // Without an ordering column, new rows are added whatever their keys are, as Spark does.
         if record_keys.is_none() && (!adds || combine) {
-            self.one_row_per_key(table, &changes, &now, delete, fence)
+            self.one_row_per_key(table, &changes, &now, (delete, adds), fence)
                 .await?;
         }
         let deleted = changes.deleted;

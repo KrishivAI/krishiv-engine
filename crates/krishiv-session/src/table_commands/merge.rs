@@ -943,7 +943,9 @@ impl Session {
                 .options
                 .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
         }
-        if spark_rule && insert_only {
+        let combines = matches!(rule, CardinalityRule::TableCombines { .. });
+        // A table that finds rows by key must know it also when the rewrite is not the short one.
+        if (spark_rule && insert_only) || (combines && !matched && !by_source) {
             request
                 .options
                 .insert(INSERT_ONLY_OPTION.to_owned(), "true".to_owned());

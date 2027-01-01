@@ -117,6 +117,8 @@ Limits of writes:
 
 - `overwrite` replaces the rows in one commit. It keeps the table's keys, partitioning and columns, where Spark deletes the folder.
 - An append does not add columns to the table.
+- A table with a `DECIMAL` column of fewer than 19 digits can be read but not written, also when the decimal is inside an array, map or struct.
+  Spark could not write to the files. Use a precision of 19 or more for a new table.
 - The rows of one write must fit in the query's memory. The base files an upsert or delete rewrites are read by the Hudi library and are not
   counted in it.
 - Writers of Krishiv take turns through a lock of Krishiv's own. Other engines do not honour it: do not let them write the table at the same time.

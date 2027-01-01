@@ -190,8 +190,8 @@ pub struct FileScan {
     /// name (Spark's Parquet reader), unless the pushdown maps otherwise.
     case_sensitive: bool,
     /// Whether files may hold a column under an older type
-    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]).
-    changed_types: bool,
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]), and then whether names count with their case.
+    changed_types: Option<bool>,
     /// The roots `_metadata.file_path` prints files under.
     roots: PathRoots,
     /// Ranges a planning read of the files fetched ([`Self::offer_held`]),
@@ -235,7 +235,7 @@ impl FileScan {
             constants: None,
             min_morsel_bytes: splits.open_cost_in_bytes,
             case_sensitive: false,
-            changed_types: false,
+            changed_types: None,
             roots: PathRoots::default(),
             held: Arc::default(),
             pins: None,
@@ -262,10 +262,10 @@ impl FileScan {
 
     /// The same scan over files that may hold a column under the type it had
     /// before a later write changed it
-    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]).
+    /// ([`krishiv_io::FieldMapping::ByNameChangedTypes`]). `case_sensitive`: as in that mapping.
     #[must_use]
-    pub fn with_changed_types(mut self) -> Self {
-        self.changed_types = true;
+    pub fn with_changed_types(mut self, case_sensitive: bool) -> Self {
+        self.changed_types = Some(case_sensitive);
         self
     }
 
@@ -984,17 +984,23 @@ fn table_request(scan: &FileScan, p: &ScanPushdowns) -> Result<TableRequest> {
     request.variant_requests.clone_from(&p.variant_requests);
     request.variant_predicates.clone_from(&p.variant_predicates);
     request.metadata_cols.row_index |= p.row_id;
-    request.mapping = match &p.mapping {
-        krishiv_io::FieldMapping::ByName {
-            case_sensitive: false,
-        } if scan.changed_types => krishiv_io::FieldMapping::ByNameChangedTypes,
+    request.mapping = match (&p.mapping, scan.changed_types) {
+        (
+            krishiv_io::FieldMapping::ByName {
+                case_sensitive: false,
+            },
+            Some(case_sensitive),
+        ) => krishiv_io::FieldMapping::ByNameChangedTypes { case_sensitive },
         // A pushdown that names no mapping takes the session's case rule.
-        krishiv_io::FieldMapping::ByName {
-            case_sensitive: false,
-        } if scan.case_sensitive => krishiv_io::FieldMapping::ByName {
+        (
+            krishiv_io::FieldMapping::ByName {
+                case_sensitive: false,
+            },
+            None,
+        ) if scan.case_sensitive => krishiv_io::FieldMapping::ByName {
             case_sensitive: true,
         },
-        other => other.clone(),
+        (other, _) => other.clone(),
     };
     let decoded = Arc::clone(SchemaMapper::new(&request, data_table, "")?.output_schema());
     let (mapped, layout) = if partition_fields.is_empty() {

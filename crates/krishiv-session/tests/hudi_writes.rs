@@ -592,14 +592,46 @@ fn rows_with_the_same_record_key_are_changed_together_or_not_at_all() {
                     "AND s.v = 'none' WHEN NOT MATCHED THEN INSERT *",
                 ));
             }
-            for sql in refused {
-                let e = run(&s, &sql).map(drop).unwrap_err();
-                let class = e.error_class();
-                assert_eq!(class, ErrorClass::KrishivUnsupportedFeature, "{sql}: {e}");
-                assert_eq!(rows(&s, &path, true).unwrap(), before, "{sql}");
+            // However the rewrite of an insert-only MERGE is planned.
+            for short in [true, false] {
+                let conf = "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled";
+                run(&s, &format!("SET {conf}={short}")).unwrap();
+                for sql in &refused {
+                    let e = run(&s, sql).map(drop).unwrap_err();
+                    let class = e.error_class();
+                    assert_eq!(class, ErrorClass::KrishivUnsupportedFeature, "{sql}: {e}");
+                    assert_eq!(rows(&s, &path, true).unwrap(), before, "{sql}");
+                }
             }
             run(&s, &format!("DELETE FROM {t} WHERE id = 1")).unwrap();
             assert_eq!(count(&s, &path), 1, "{kind} {ordered}");
+        }
+    }
+}
+
+/// Without an ordering column an insert-only MERGE adds its rows, whatever their keys are and however its
+/// rewrite is planned: a stored row never goes.
+#[test]
+fn a_merge_that_only_inserts_adds_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    for kind in ["COPY_ON_WRITE", "MERGE_ON_READ"] {
+        for short in [true, false] {
+            let conf = "spark.databricks.delta.merge.optimizeInsertOnlyMerge.enabled";
+            run(&s, &format!("SET {conf}={short}")).unwrap();
+            let path = tmp.path().join(format!("{kind}_{short}"));
+            let options = [("hoodie.datasource.write.table.type", kind)];
+            let first = "SELECT * FROM VALUES (1, 'a'), (2, 'b') AS v(id, v)";
+            save(&s, &path, first, "append", &options).unwrap();
+            let t = format!("hudi.`{}`", path.display());
+            let sql = format!(
+                "MERGE INTO {t} t USING (SELECT * FROM VALUES (2, 'n'), (3, 'n') AS v(id, v)) s \
+                 ON t.id = s.id AND t.v = 'none' WHEN NOT MATCHED THEN INSERT *"
+            );
+            run(&s, &sql).unwrap();
+            let batches = run(&s, &format!("SELECT id FROM {t} WHERE v <> 'n'")).unwrap();
+            let old: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
+            assert_eq!((old, count(&s, &path)), (2, 4), "{kind} {short}");
         }
     }
 }
@@ -859,6 +891,123 @@ fn an_insert_into_a_table_with_other_columns_by_now_is_refused() {
     let e = run(&s, "INSERT INTO t VALUES (2, 2)").unwrap_err();
     assert_eq!(e.error_class(), ErrorClass::KrishivConcurrentCommit, "{e}");
     assert_eq!(rows(&session(), &path, true).unwrap(), before);
+}
+
+/// Columns that differ only in case are two columns: their order counts, and each keeps its own default.
+#[test]
+fn columns_that_differ_in_case_are_not_confused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sensitive = || {
+        let s = session();
+        run(&s, "SET spark.sql.caseSensitive=true").unwrap();
+        s
+    };
+    let s = sensitive();
+    let path = tmp.path().join("t");
+    let create = |s: &Session, columns: &str| {
+        let at = path.display();
+        let sql = format!(
+            "CREATE TABLE t ({columns}) USING hudi LOCATION '{at}' TBLPROPERTIES (primaryKey = 'id')"
+        );
+        run(s, &sql).unwrap();
+    };
+    let stored = |s: &Session| -> Vec<(i32, i32)> {
+        let batches = run(
+            s,
+            &format!("SELECT a, A FROM hudi.`{}` ORDER BY id", path.display()),
+        );
+        let batches = batches.unwrap();
+        let rows = batches.iter().flat_map(|b| {
+            let of = |i: usize| b.column(i).as_primitive::<Int32Type>().values().to_vec();
+            of(0).into_iter().zip(of(1))
+        });
+        rows.collect()
+    };
+    create(&s, "id INT, a INT DEFAULT 1, A INT DEFAULT 2");
+    run(&s, "INSERT INTO t (id) VALUES (1)").unwrap();
+    assert_eq!(stored(&s), [(1, 2)]);
+    // Another writer makes the table anew, with the two in the other order.
+    std::fs::remove_dir_all(&path).unwrap();
+    let other = sensitive();
+    create(&other, "id INT, A INT, a INT");
+    run(&other, "INSERT INTO t VALUES (1, 20, 10)").unwrap();
+    let e = run(&s, "INSERT INTO t VALUES (2, 1, 2)").unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivConcurrentCommit, "{e}");
+    assert_eq!(stored(&other), [(10, 20)]);
+}
+
+/// Spark 4.1.0 with Hudi 1.2.1 read these tables and added a row to each (`KRISHIV_HUDI_KEEP`).
+#[test]
+fn a_table_with_decimals_takes_every_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = std::env::var_os("KRISHIV_HUDI_KEEP")
+        .map_or_else(|| tmp.path().to_path_buf(), PathBuf::from);
+    let s = session();
+    for kind in ["COPY_ON_WRITE", "MERGE_ON_READ"] {
+        let path = folder.join(format!("decimals_{kind}"));
+        let options = [("hoodie.datasource.write.table.type", kind)];
+        let row = |id: i32, v: &str| {
+            format!(
+                "SELECT {id} AS id, CAST('{v}' AS DECIMAL(19,2)) AS a, CAST('{v}' AS DECIMAL(25,5)) AS b, \
+                 CAST('{v}' AS DECIMAL(38,10)) AS c, array(CAST('{v}' AS DECIMAL(20,5))) AS d"
+            )
+        };
+        save(&s, &path, &row(1, "1.5"), "append", &options).unwrap();
+        save(&s, &path, &row(2, "2.5"), "append", &options).unwrap();
+        let t = format!("hudi.`{}`", path.display());
+        for sql in [
+            format!("INSERT INTO {t} {}", row(3, "3.5")),
+            format!("UPDATE {t} SET b = 7.25 WHERE id = 1"),
+            format!(
+                "MERGE INTO {t} t USING ({}) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET b = s.b",
+                row(2, "8.25")
+            ),
+            format!("DELETE FROM {t} WHERE id = 3"),
+        ] {
+            run(&s, &sql).unwrap_or_else(|e| panic!("{kind}: {sql}: {e}"));
+        }
+        let sql = format!("SELECT CAST(b * 100 AS INT) AS b FROM {t} ORDER BY id");
+        let batches = run(&s, &sql).unwrap();
+        let b = batches.iter();
+        let b = b.flat_map(|b| b.column(0).as_primitive::<Int32Type>().values().to_vec());
+        assert_eq!(b.collect::<Vec<_>>(), [725, 825], "{kind}");
+    }
+}
+
+/// Spark with Hudi 1.2.1 reads the files the library makes of a short decimal, and then fails to write to them.
+#[test]
+fn a_table_with_short_decimals_is_not_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    let refused = |e: &KrishivError| {
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation,
+            "{e}"
+        );
+        assert!(e.to_string().contains("fewer than 19 digits"), "{e}");
+    };
+    for (n, value) in [
+        "CAST(1 AS DECIMAL(5,2))",
+        "CAST(1 AS DECIMAL(18,2))",
+        "array(CAST(1 AS DECIMAL(10,5)))",
+        "map('k', named_struct('f', CAST(1 AS DECIMAL(10,5))))",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = tmp.path().join(n.to_string());
+        let rows = format!("SELECT 1 AS id, {value} AS a");
+        refused(&save(&s, &path, &rows, "append", &[]).unwrap_err());
+        assert!(!path.exists(), "{value}");
+    }
+    let path = tmp.path().join("t");
+    let sql = format!(
+        "CREATE TABLE t (id INT, a DECIMAL(5,2)) USING hudi LOCATION '{}'",
+        path.display()
+    );
+    refused(&run(&s, &sql).unwrap_err());
+    assert!(!path.exists());
 }
 
 /// What a declared column has beside its type stays, and what has no Hudi table or write behind it is refused.

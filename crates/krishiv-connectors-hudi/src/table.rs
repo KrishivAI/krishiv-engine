@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A Hudi table at one instant, as the engine plans it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -426,7 +426,7 @@ impl Inner {
             self.scan_options,
             self.splits,
         )
-        .with_changed_types();
+        .with_changed_types(differ_in_case(self.schema.fields()));
         if self.told.is_empty() {
             return Ok(scan);
         }
@@ -681,7 +681,7 @@ async fn library_schema(table: &Table, name: &str) -> Result<(Schema, bool), Kri
 }
 
 /// The table's columns as the engine's types. Nested fields are nullable, as a file read has them.
-fn engine_schema(stored: &Schema, table: &str) -> Result<SchemaRef, KrishivError> {
+pub(crate) fn engine_schema(stored: &Schema, table: &str) -> Result<SchemaRef, KrishivError> {
     let fields = stored
         .fields()
         .iter()
@@ -697,6 +697,22 @@ fn engine_schema(stored: &Schema, table: &str) -> Result<SchemaRef, KrishivError
         })
         .collect::<Result<Vec<Field>, KrishivError>>()?;
     Ok(Arc::new(Schema::new(fields)))
+}
+
+/// Whether two of `fields`, or of the fields inside one, have the same name but for its case. Such a table is
+/// read by exact names.
+pub(crate) fn differ_in_case(fields: &Fields) -> bool {
+    let mut seen = HashSet::new();
+    fields.iter().any(|f| {
+        let inside = match f.data_type() {
+            ArrowType::Struct(fields) => differ_in_case(fields),
+            ArrowType::List(f) | ArrowType::Map(f, _) => {
+                differ_in_case(&Fields::from(vec![Arc::clone(f)]))
+            }
+            _ => false,
+        };
+        inside || !seen.insert(f.name().to_lowercase())
+    })
 }
 
 /// The type of `field` with every timestamp in microseconds and nested fields nullable.

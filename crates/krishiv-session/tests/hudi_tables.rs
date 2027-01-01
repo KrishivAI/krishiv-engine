@@ -443,3 +443,36 @@ fn what_a_hudi_read_refuses() {
         ErrorClass::FailedReadFileFileNotExist
     );
 }
+
+/// Spark could not write to these tables again after the library wrote a file of them.
+#[test]
+fn a_table_of_spark_with_short_decimals_is_read_only() {
+    let tmp = unpack("reads.zip");
+    let s = session();
+    for (name, column, key) in [
+        ("cow__v8_nonpartitioned", "decimalField", "id"),
+        ("mor__v9_nonpartitioned_rollback", "amount", "txn_id"),
+    ] {
+        let path = tmp.path().join(name);
+        let t = format!("hudi.`{}`", path.display());
+        let before = read(&s, &path, &[], None).unwrap();
+        assert!(!before.is_empty(), "{name}");
+        for sql in [
+            format!(
+                "INSERT INTO {t} SELECT * EXCEPT (_hoodie_commit_time, _hoodie_commit_seqno, \
+                 _hoodie_record_key, _hoodie_partition_path, _hoodie_file_name) FROM {t}"
+            ),
+            format!("UPDATE {t} SET {column} = 1"),
+            format!("DELETE FROM {t} WHERE {key} IS NOT NULL"),
+        ] {
+            let e = block_on(async { s.sql(&sql).await?.collect().await }).unwrap_err();
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::UnsupportedFeatureTableOperation,
+                "{sql}: {e}"
+            );
+            assert!(e.to_string().contains("fewer than 19 digits"), "{sql}: {e}");
+        }
+        assert_eq!(read(&s, &path, &[], None).unwrap(), before, "{name}");
+    }
+}

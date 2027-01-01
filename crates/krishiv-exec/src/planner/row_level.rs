@@ -107,10 +107,11 @@ impl RowLevelCapabilities {
 /// [`RowLevelTable::merge_on_read`]).
 pub const MERGE_ON_READ_OPTION: &str = "__krishiv_row_level_merge_on_read";
 
-/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses that the table
-/// commits as an append, with no conflict check (value `true`), as Spark plans it. A table that
-/// does not read the option runs its checked rewrite, which is correct but conflicts with more
-/// commits.
+/// The rewrite option that marks a `MERGE` with only `WHEN NOT MATCHED` clauses (value `true`).
+/// Under [`CardinalityRule::SparkMergeCardinality`] the table commits it as an append, with no
+/// conflict check, as Spark plans it; one that does not read the option runs its checked rewrite,
+/// which is correct but conflicts with more commits. Under [`CardinalityRule::TableCombines`] the
+/// rows may carry addresses, all NULL, and the option says that none of them replaces a stored row.
 pub const INSERT_ONLY_OPTION: &str = "__krishiv_row_level_insert_only";
 
 /// The last column of a merge-on-read rewrite's rows (`BOOLEAN`, never NULL): whether the row's

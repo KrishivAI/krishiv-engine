@@ -254,12 +254,23 @@ struct State {
 /// How an attempt to take the next number ended.
 enum Claim {
     Taken,
-    /// Another writer has it: the number never was the holder's.
+    /// Another writer has it, and it is the newest one: the number never was the holder's.
     Lost,
-    /// A later number exists. Whoever took that may have read the holder's number, with what is in it.
+    /// A later number exists. Whoever took that may have read the holder's number, with what is in it, and
+    /// deleted it. A writer that waited for long can have made the number again.
     Passed,
     /// A request failed, so it is not known which.
     Unknown(KrishivError),
+}
+
+/// What became of a commit whose holder lost the lock.
+enum Fate {
+    /// The newest number names it: it has happened, and its files may not all be there yet.
+    Decided,
+    /// Its last file is there.
+    Done,
+    /// It did not happen and cannot happen any more.
+    Dropped,
 }
 
 /// The lease of a held lock, which the table's store checks before it writes.
@@ -334,7 +345,14 @@ impl Lease {
             // The store asks again after a lost answer, and then finds the file of its first attempt.
             Ok(PutIfAbsent::Exists) => match self.files.read(state.number).await {
                 Ok(Some(there)) if there == text => {}
-                Ok(Some(_)) => return Claim::Lost,
+                // Only numbers before the newest one are deleted, so the newest one never was the holder's.
+                Ok(Some(_)) => {
+                    return match self.files.list().await {
+                        Ok(listed) if listed.newest() == Some(state.number) => Claim::Lost,
+                        Ok(_) => Claim::Passed,
+                        Err(e) => Claim::Unknown(e),
+                    };
+                }
                 Ok(None) => return Claim::Passed,
                 Err(e) => return Claim::Unknown(e),
             },
@@ -356,11 +374,11 @@ impl Lease {
         Claim::Taken
     }
 
-    /// Whether the commit `name` of `files` happens, when writers after this one may have read its number.
+    /// What became of the commit `name` of `files`, when writers after this one may have read its number.
     ///
     /// # Errors
     /// Errors of the store, and when nothing says what they did with it.
-    async fn passed_on(&self, name: &str, files: &[(Path, Bytes)]) -> Result<bool, KrishivError> {
+    async fn passed_on(&self, name: &str, files: &[(Path, Bytes)]) -> Result<Fate, KrishivError> {
         // A file that is gone after the list has a later one.
         let mut newest = None;
         for _ in 0..8 {
@@ -378,12 +396,12 @@ impl Lease {
         // In this order: a writer that finishes a commit first creates its files, then deletes the
         // commit's own file, and only then takes the name out of its number.
         if parse_lock(&newest).1.as_deref() == Some(name) {
-            return Ok(true);
+            return Ok(Fate::Decided);
         }
         if let Some((path, bytes)) = files.last()
             && self.files.holds(path, bytes).await? == Some(true)
         {
-            return Ok(true);
+            return Ok(Fate::Done);
         }
         let path = self.files.folder.clone().join(name);
         if self
@@ -393,7 +411,7 @@ impl Lease {
             .await?
             .is_some()
         {
-            return Ok(false);
+            return Ok(Fate::Dropped);
         }
         Err(internal("other writers have been at the table since"))
     }
@@ -408,7 +426,8 @@ impl Lease {
     }
 
     /// The end of the commit `name` when the holder has lost the lock and writers after it may have read
-    /// its number: `error` when it did not happen.
+    /// its number: `error` when it did not happen. A commit that was decided is in the table afterwards: who
+    /// has the lock now may have stopped before it wrote the files.
     async fn lost_with(
         &self,
         state: &mut State,
@@ -417,15 +436,25 @@ impl Lease {
         error: KrishivError,
     ) -> Result<(), KrishivError> {
         state.lost = true;
-        match self.passed_on(name, files).await {
-            Ok(true) => Ok(()),
-            Ok(false) => {
-                let _ = self.files.delete_commit(name).await;
-                Err(error)
+        // The commit's file stays when it is not known: a later writer may need it.
+        for (path, bytes) in files {
+            // Asked for each file: once the commit is over, its files belong to the writers after it.
+            match self.passed_on(name, files).await {
+                Ok(Fate::Done) => return Ok(()),
+                Ok(Fate::Dropped) => {
+                    let _ = self.files.delete_commit(name).await;
+                    return Err(error);
+                }
+                Ok(Fate::Decided) => {}
+                Err(e) => return Err(self.unknown(&e)),
             }
-            // The commit's file stays: a later writer may need it.
-            Err(e) => Err(self.unknown(&e)),
+            match self.files.land(path, bytes).await {
+                Ok(true) => {}
+                Ok(false) => return Err(self.unknown(&self.taken_over())),
+                Err(e) => return Err(self.unknown(&e)),
+            }
         }
+        Ok(())
     }
 
     /// Creates `files` in order, all or none of them, and the last one makes the commit. `cancelled` is
@@ -464,7 +493,7 @@ impl Lease {
                 let e = self.taken_over();
                 return self.lost_with(&mut state, &name, files, e).await;
             }
-            Claim::Unknown(e) => return self.undo(&mut state, &name, files, false, e).await,
+            Claim::Unknown(e) => return self.undo(&mut state, &name, files, e).await,
         }
         for (path, bytes) in files {
             if self.half_over(&state) {
@@ -472,10 +501,10 @@ impl Lease {
                     Ok(listed) if listed.newest() == Some(state.number) => {}
                     // The writer that took over finishes the commit, and may be far ahead by now.
                     Ok(_) => {
-                        state.lost = true;
-                        return Ok(());
+                        let e = self.taken_over();
+                        return self.lost_with(&mut state, &name, files, e).await;
                     }
-                    Err(e) => return self.undo(&mut state, &name, files, true, e).await,
+                    Err(e) => return self.undo(&mut state, &name, files, e).await,
                 }
             }
             match self.files.land(path, bytes).await {
@@ -483,10 +512,10 @@ impl Lease {
                 Ok(false) => {
                     let e = self.taken_over();
                     // Nobody can finish it: the file of another commit stands in its place.
-                    let _ = self.undo(&mut state, &name, files, true, e).await;
+                    let _ = self.undo(&mut state, &name, files, e).await;
                     return Err(self.taken_over());
                 }
-                Err(e) => return self.undo(&mut state, &name, files, true, e).await,
+                Err(e) => return self.undo(&mut state, &name, files, e).await,
             }
         }
         // If the file stays, the next writer finds that everything in it is done.
@@ -497,21 +526,14 @@ impl Lease {
     }
 
     /// Takes back the commit `name`, which failed with `error`, before another writer finishes it.
-    /// `decided` says whether its number was surely taken.
     async fn undo(
         &self,
         state: &mut State,
         name: &str,
         files: &[(Path, Bytes)],
-        decided: bool,
         error: KrishivError,
     ) -> Result<(), KrishivError> {
         let claim = self.claim(state, None).await;
-        if decided && matches!(claim, Claim::Lost) {
-            // Who took the number has read the name, and finishes the commit.
-            state.lost = true;
-            return Ok(());
-        }
         if matches!(claim, Claim::Lost | Claim::Passed) {
             return self.lost_with(state, name, files, error).await;
         }

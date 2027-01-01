@@ -44,7 +44,7 @@ use krishiv_types::batch::Batch;
 use tokio::sync::OnceCell;
 
 use crate::error::{from_hudi, internal};
-use crate::table::{Inner, LogRead, OrderingColumn};
+use crate::table::{Inner, LogRead, OrderingColumn, differ_in_case};
 
 /// Hudi's record key column.
 const RECORD_KEY: &str = "_hoodie_record_key";
@@ -619,7 +619,9 @@ impl SliceSource {
         }
         let paths = names.into_iter().map(ColumnPath::new).collect();
         let mut request = ScanRequest::new(table, paths);
-        request.mapping = FieldMapping::ByNameChangedTypes;
+        request.mapping = FieldMapping::ByNameChangedTypes {
+            case_sensitive: differ_in_case(self.table.schema.fields()),
+        };
         request.metadata_cols.row_index = by_position;
         let size = file.size;
         ScanStream::open(
