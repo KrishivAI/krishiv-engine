@@ -13,6 +13,7 @@ the same key. Spark has no such sink. `writeStream.format("jdbc")` fails, as in 
 
 ## Example
 
+<!-- no-run: needs a PostgreSQL server and a build with the feature `jdbc` -->
 ```python
 query = (
     events.select("id", "status", "changed_at")
