@@ -19,5 +19,8 @@
   "pulsar": "Apache Pulsar",
   "nats": "NATS JetStream",
   "redis-streams": "Redis Streams",
+  "mqtt": "MQTT",
+  "pubsub": "Google Cloud Pub/Sub",
+  "rabbitmq": "RabbitMQ",
   "cdc": "Change data capture"
 }
