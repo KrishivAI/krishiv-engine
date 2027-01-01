@@ -42,6 +42,8 @@ pub(crate) struct Loads {
     pool: Arc<dyn MemoryPool>,
     uses: Arc<InUse>,
     read: Mutex<BTreeMap<Arc<str>, Slot>>,
+    /// Held while the bytes of a manifest are in memory.
+    one: tokio::sync::Mutex<()>,
 }
 
 impl Loads {
@@ -55,6 +57,7 @@ impl Loads {
             pool,
             uses,
             read: Mutex::default(),
+            one: tokio::sync::Mutex::default(),
         }
     }
 
@@ -73,7 +76,17 @@ impl Loads {
         Ok(Arc::clone(loaded))
     }
 
-    /// Reads the manifest `at` from the storage, whatever is in memory.
+    /// The manifest `at`, from memory if it is there. Otherwise it is read and not kept.
+    pub(crate) async fn look(&self, at: &ManifestRef) -> Result<Arc<Loaded>, StoreError> {
+        let kept = (lock(&self.read).get(&at.name)).and_then(|cell| cell.get().cloned());
+        match kept {
+            Some(loaded) if loaded.at == *at => Ok(loaded),
+            _ => self.read(at).await,
+        }
+    }
+
+    /// Reads the manifest `at` from the storage, whatever is in memory. One is read at a time, and the pool is asked for
+    /// its bytes first.
     pub(crate) async fn read(&self, at: &ManifestRef) -> Result<Arc<Loaded>, StoreError> {
         let size = self.files.size(&at.name).await?;
         if size != at.length || size > MAX_MANIFEST_BYTES as u64 {
@@ -82,6 +95,11 @@ impl Loads {
                 &format!("it has {size} bytes instead of {}", at.length),
             ));
         }
+        let id = self.pool.register("state store manifest", None);
+        let mut memory = Reservation::new(Arc::clone(&self.pool), id);
+        let _one = self.one.lock().await;
+        let length = usize::try_from(size).unwrap_or(usize::MAX);
+        memory.try_grow(length).map_err(KrishivError::from)?;
         let bytes = self.files.read(&at.name, 0..size).await?;
         if Manifest::checksum(&bytes) != at.crc {
             return Err(damaged(
@@ -90,8 +108,8 @@ impl Loads {
             ));
         }
         let mut manifest = Manifest::decode(&at.name, &bytes)?;
-        let id = self.pool.register("state store manifest", None);
-        let mut memory = Reservation::new(Arc::clone(&self.pool), id);
+        drop(bytes);
+        memory.shrink(length);
         (memory.try_grow(manifest.files.len() * ENTRY_BYTES)).map_err(KrishivError::from)?;
         sort_files(&mut manifest.files);
         Ok(Arc::new(Loaded {

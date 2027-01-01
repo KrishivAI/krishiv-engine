@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Support for the state soak (`benches/state_soak.rs`): the seeded Nexmark subset, the latency histogram and the
-//! counting and latency object stores. Tested by `tests/soak_support.rs`.
+//! Support for the state soak (`benches/state_soak.rs`): the seeded Nexmark subset, the latency histogram, the
+//! counting and latency object stores, and the reference the rows are compared with. Tested by `tests/soak_support.rs`.
 
 pub(crate) mod reads;
+pub(crate) mod reference;
 pub(crate) mod store;
 
 /// One second in event-time microseconds.

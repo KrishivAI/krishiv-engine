@@ -26,12 +26,18 @@ Paths are relative to this crate.
 - `tests/native_crash_sweep.rs` the same for the shared store `native` (own store, T2): several operators, one an epoch
   ahead of the seal, one ended, small buffers that spill, merges, releases and a sweep, every restart a rescale; at the
   end every file left is one the last checkpoint needs. `tests/crash/mod.rs` is the process that dies, for both
-- `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child}.rs`; CHAOS-1, Unix only) a streaming query in
+- `tests/native_two_writers.rs` (+ `two_writers/{gate,query}.rs`; own store, T3) two processes of one query over the store `native`: the old one
+  sleeps at every object-store request, a new one takes over or falls back, then the old one wakes, writes, commits, releases and sweeps; every
+  checkpoint kept stays whole and a third process finds the right rows. Also: both asleep in turn, a sweep asleep through a fall-back, a late
+  full check that finds damage, listings that leave out what changed
+- `tests/stream_kill.rs` (+ `stream_kill/{kill,sink,store,query,child,syncs}.rs`; CHAOS-1, Unix only) a streaming query in
   a real child process (this test binary again), stopped at a named point of its epoch or restart, killed with SIGKILL
   and restarted on the same directory; the sink's committed files must equal the output computed without the engine;
   two controls (a sink that appends, a sink that skips recovered epochs) must fail; a checkpoint damaged after
   the kill makes the next start fall back past it, also with a second kill during the fall-back. Also killed at the first
-  state write, while it restores its state, during a compaction, and nine times in a row. `STREAM_KILL_SEED` /
+  state write, while it restores its state, during a compaction, and nine times in a row.
+  `syncs.rs`: on a local location as a session opens it, one sync to disk fails: the process must end with an error that
+  names it, never wait or go on, and the next one continues with exact output. `STREAM_KILL_SEED` /
   `STREAM_KILL_COUNT`: the random plans (nightly: 1,000)
 - `tests/wide_state_sim.rs` (0.4 S8) wide keys (`krishiv_state::wide`) over SlateDb on a throttled object store: the host is killed around every barrier step and at every simulated millisecond of a commit, restarts from a retained epoch, and equals a plain model after each restore; every case also runs with the overlay's spill runs, whose files a killed host does not leave
 - `tests/stream_join_oracle.rs` (0.4 S13) batch == stream for the join of two streams: random schedules (skewed and NULL keys, a side without a watermark,

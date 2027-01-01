@@ -18,17 +18,18 @@ use super::data_time::DataTime;
 use super::epoch::{AckOutcome, EpochTracker};
 use super::facts::EpochFacts;
 use super::io::{BatchSinkHook, CoordinatorEvent, CoordinatorIo, Offsets};
+use super::log_position::{Held, LogPosition};
 use super::retention::{Checkpoint, Leaving, Retention};
 use super::run::{CloseOutcome, LoopConfig};
 use super::source_commit::SourceCommits;
 use super::store::{CheckpointStore, CreateOutcome, PutOutcome};
-use super::write::{Write, WriteDone, WriteKind, WriteLane};
+use super::write::{CheckpointWrite, WriteDone, WriteKind, WriteLane};
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::concurrent_update;
 use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
 use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
-use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
+use crate::log_entry::{EntryHeader, entry_path};
 use crate::record::{cut_path, record_path};
 use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
@@ -45,6 +46,9 @@ macro_rules! raced {
     };
 }
 pub(crate) use raced;
+
+/// A warning is logged each time this many more checkpoints were held back.
+const HELD_BACK_WARN: u64 = 100;
 
 /// The splits `ack` reports: a position or its end.
 fn reported(ack: &BarrierAck) -> BTreeSet<SourceSplit> {
@@ -113,6 +117,8 @@ pub(crate) struct LoopCore<'a> {
     /// The newest log entry this run made or handed to the write lane: its slot and its header.
     /// The next checkpoint takes the slot after it.
     pub(super) log_end: (u64, EntryHeader),
+    /// Where the run's durable checkpoints stand, for the sweep.
+    pub(super) position: LogPosition,
     /// The slots of the hints in the store, listed with the first checkpoint of this run; `None`
     /// before that and after a list that failed.
     hints: Option<BTreeSet<u64>>,
@@ -180,6 +186,7 @@ impl<'a> LoopCore<'a> {
         let assignment = Assignment::new(config.tasks.iter().copied());
         let data_time = DataTime::new(config.sources.iter().map(|s| s.id), None);
         let log_end = (config.start_slot, config.start_header.clone());
+        let position = LogPosition::new(config.start_slot);
         Self {
             io,
             store,
@@ -187,6 +194,7 @@ impl<'a> LoopCore<'a> {
             config,
             retention,
             log_end,
+            position,
             hints: None,
             slots: BTreeMap::new(),
             tracker,
@@ -334,15 +342,9 @@ impl<'a> LoopCore<'a> {
         }
     }
 
-    /// Takes the manifests the run found at its start. Epochs before the oldest one have no usable
-    /// manifest, so the stateful tasks may let go of them from their first commit.
+    /// Takes the manifests the run found at its start. Nothing is released before this run's own
+    /// checkpoints allow it.
     pub(super) fn set_retention(&mut self, retention: Retention) {
-        if let Some(before) = retention
-            .oldest_retained()
-            .and_then(|oldest| oldest.0.checked_sub(1))
-        {
-            self.config.released.raise(EpochId(before));
-        }
         self.retention = retention;
     }
 
@@ -351,8 +353,22 @@ impl<'a> LoopCore<'a> {
         self.slots.contains_key(&epoch)
     }
 
-    /// R16 (b): `epoch`'s manifest is durable; deletes the manifests that left retention, oldest
-    /// first, then releases the newest one deleted to every live source task. `None` on
+    /// The slot of the oldest checkpoint a start may still fall back to, those the retention was not
+    /// told of yet included: the checkpoint that closes a commit group is released after the sinks'
+    /// commit, and later ones may be released before it.
+    fn oldest_held_slot(&self) -> Option<u64> {
+        let below = self.retention.removable_below();
+        let untold = self.slots.range(below..).map(|(_, slot)| *slot).min();
+        self.retention
+            .oldest_held_slot()
+            .into_iter()
+            .chain(untold)
+            .min()
+    }
+
+    /// R16 (b): `epoch`'s manifest is durable; deletes the manifests the release limit passed,
+    /// oldest first, then releases the epochs below the limit, or below the oldest manifest
+    /// whose delete failed, to every live task. `None` on
     /// `Cancel` (read while a delete or a send runs, R12); a manifest whose delete was cut short
     /// goes back to the retention.
     pub(crate) async fn release(&mut self, epoch: EpochId) -> Result<Option<()>, KrishivError> {
@@ -367,6 +383,20 @@ impl<'a> LoopCore<'a> {
             return Ok(None);
         }
         let leaving = self.retention.durable(Checkpoint { epoch, slot });
+        let held = self.retention.held_back();
+        if held > 0 && held.is_multiple_of(HELD_BACK_WARN) {
+            tracing::warn!(
+                epoch = epoch.0,
+                checkpoints = held,
+                "older checkpoints and their state are held back: the release limit did not rise"
+            );
+        }
+        // Before the deletes: a sweep that finds one of these entries gone asks here.
+        self.position.set(Held {
+            newest: slot,
+            oldest: self.oldest_held_slot().unwrap_or(slot),
+        });
+        let mut through = leaving.through;
         let mut back = Leaving::default();
         let mut stop = None;
         for gone in leaving.unreadable {
@@ -387,14 +417,13 @@ impl<'a> LoopCore<'a> {
                 }
             }
         }
-        let mut released = None;
         for gone in leaving.release {
             if stop.is_some() || !back.release.is_empty() {
                 back.release.push(gone);
                 continue;
             }
             match self.delete(gone).await {
-                Ok(Some(true)) => released = Some(gone.epoch),
+                Ok(Some(true)) => {}
                 Ok(Some(false)) => back.release.push(gone),
                 Ok(None) => {
                     back.release.push(gone);
@@ -406,13 +435,16 @@ impl<'a> LoopCore<'a> {
                 }
             }
         }
+        if let Some(first) = back.release.first() {
+            through = through.min(first.epoch.0.checked_sub(1).map(EpochId));
+        }
         if !back.is_empty() {
             self.retention.retry(back);
         }
         if let Some(stop) = stop {
             return stop;
         }
-        let Some(through) = released else {
+        let Some(through) = through.filter(|t| Some(*t) > self.config.released.get()) else {
             return Ok(Some(()));
         };
         self.config.released.raise(through);
@@ -548,7 +580,7 @@ impl<'a> LoopCore<'a> {
     /// this run. The manifest in it holds the epoch's acks and the ended tasks' carried ones (R15),
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
-    /// it ([`Handover`]).
+    /// it ([`Handover`]). Only the state snapshots are still open: the lane seals them.
     pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
         let carried = self
             .tracker
@@ -566,24 +598,22 @@ impl<'a> LoopCore<'a> {
             key_load: crate::key_load::fold(acks.iter().flat_map(|a| &a.key_load)),
         };
         io.epoch_facts(epoch, &facts);
-        let manifest = self
-            .io
-            .writer()
-            .manifest(epoch, &acks, &self.ended_splits)?;
+        let writer = io.writer();
+        let mut manifest = writer.manifest(epoch, &acks, &self.ended_splits)?;
+        manifest.kept_from = Some(self.retention.stamp(epoch));
         let (last, previous) = &self.log_end;
         let slot = last
             .checked_add(1)
             .ok_or_else(|| internal("the checkpoint log is full".to_string()))?;
         let header =
             EntryHeader::checkpoint(previous, previous.token, self.config.generation, epoch);
-        let body = EntryBody::Checkpoint(Box::new(manifest));
-        let bytes = encode_entry(&header, &body, self.config.writer)
-            .map_err(|e| internal(format!("epoch {} checkpoint: {e}", epoch.0)))?;
-        self.lane.push(Write {
-            epoch,
-            kind: WriteKind::Manifest,
+        self.position.begin(slot);
+        self.lane.push_checkpoint(CheckpointWrite {
             path: entry_path(slot),
-            bytes,
+            header: header.clone(),
+            manifest: Box::new(manifest),
+            writer: self.config.writer,
+            sealer: writer,
         })?;
         self.log_end = (slot, header);
         let _none = self.slots.insert(epoch, slot);

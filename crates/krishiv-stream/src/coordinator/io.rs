@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId};
 
 use super::facts::EpochFacts;
@@ -313,6 +314,21 @@ pub trait CheckpointWriter: Send + Sync {
         acks: &[&BarrierAck],
         ended_splits: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError>;
+
+    /// Makes the state of checkpoint `epoch` durable and returns the snapshots its manifest names, in
+    /// the order of `snapshots`: [`StateBackend::seal`](krishiv_state::StateBackend::seal) of the
+    /// query's state backend. The write lane calls it once for each checkpoint, in epoch order, just
+    /// before the checkpoint's entry is made, while later epochs may already run. A query without
+    /// state gives back `snapshots`. There is no default: a writer that forgot the call would store
+    /// checkpoints that no start can restore.
+    ///
+    /// # Errors
+    /// The backend's error: the checkpoint is not made and the run ends.
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>>;
 
     /// Commits the sinks' prepared transactions up to `epoch` (§5.3); the commit marker is
     /// written after it.

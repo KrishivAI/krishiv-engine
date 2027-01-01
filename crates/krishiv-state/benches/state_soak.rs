@@ -3,10 +3,17 @@
 //! access patterns over `StateHandle`, open loop, one 1 s epoch per checkpoint, one task per state instance.
 //!
 //! `cargo bench -p krishiv-state --bench state_soak -- --out DIR [--backend slatedb|native|memory]
-//! [--instances N] [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N]`. Without `--out` it prints this and stops.
+//! [--instances N] [--secs S] [--model SCALE] [--rate EVENTS_PER_S] [--seed N] [--cache-mb MB]`. Without `--out` it
+//! prints this and stops.
 //! `--s3 PREFIX` keeps the objects under a new `PREFIX` of the server of `KRISHIV_TEST_S3_ENDPOINT` (`tests/faults/s3.rs`;
 //! with `--features krishiv-store/cloud`), usually with `--model 0`.
 //! `DIR` gets `data/` (the object store, if local), `epochs.csv`, `load.csv`, `objects.csv` and `summary.md`.
+//! Every row a lookup or scan returned, and at the end the whole state, is compared with a reference by a thread of its
+//! own (`check`), after the epoch's times were taken; the first difference ends the run with an error.
+//! Each query has a backend of its own: a root (`soak/q5`, `soak/q8`) and its own request counters. With SlateDB both
+//! share one block cache, as the queries of an engine runtime do; each native store has its own, and both one memory pool.
+//! The requests in a row of `epochs.csv` are that query's since its previous row.
+//! `epochs.csv` ends with the phase times of the epoch's slowest instance (`Work::phase_us`), without the seal.
 
 #![expect(clippy::panic, reason = "a bench whose setup fails stops loudly")]
 #![expect(clippy::print_stdout, reason = "the usage line and the summary")]
@@ -27,26 +34,30 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::future::join_all;
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
-use krishiv_state::key::{encode_window_key, window_bound};
+use krishiv_state::key::{
+    decode_ordered_i64, encode_window_key, slot_end, slot_start, window_bound,
+};
 use krishiv_state::native::plain::PlainFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
 use krishiv_state::{
-    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
+    KeyGroup, KeyRef, MemoryBackend, SlateDbBackend, SlateDbOptions, StateBackend, StateCache,
+    StateHandle, StateNamespace, StateOperatorId, StateSlot, StateSlots, StateSnapshot, StateStore,
 };
 use krishiv_types::stream::{EpochId, QueryId};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::prefix::PrefixStore;
-use slatedb::admin::Admin;
+use support::reference::{Reference, Scan, Seen};
 use support::store::{CLASSES, Counts, KINDS, Latency, SoakStore};
 use support::{Event, Hist, SEC, event, index, mix};
 
 const GROUPS: u32 = 4_096;
 const MORSEL: usize = 1_024;
+/// Auction scans one instance has under way, as many as the stream join's probes.
+const SCANS: usize = 16;
 /// Checkpoints this many epochs old are released.
 const KEEP: u64 = 100;
 /// Event time of the run's start.
@@ -56,7 +67,10 @@ const Q5_SLIDE: i64 = 2 * SEC;
 const Q8_SIZE: i64 = 10 * SEC;
 /// An epoch longer than this is a stall.
 const STALL_US: u64 = 10_000_000;
-const ROOT: &str = "soak";
+/// The queries, in the order of every array of two.
+const QUERIES: [&str; 2] = ["q5", "q8"];
+/// Each query's root in the store.
+const ROOTS: [&str; 2] = ["soak/q5", "soak/q8"];
 
 type Res<T> = Result<T, String>;
 
@@ -91,6 +105,8 @@ struct Args {
     model: f64,
     rate: u64,
     seed: u64,
+    /// The block cache's size; the backend's default when absent.
+    cache_mb: Option<u64>,
 }
 
 fn args() -> Option<Args> {
@@ -103,6 +119,7 @@ fn args() -> Option<Args> {
         model: 1.0,
         rate: 10_000,
         seed: 1,
+        cache_mb: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -124,6 +141,7 @@ fn args() -> Option<Args> {
             "--model" => a.model = value.parse().ok()?,
             "--rate" => a.rate = value.parse().ok()?,
             "--seed" => a.seed = value.parse().ok()?,
+            "--cache-mb" => a.cache_mb = Some(value.parse().ok()?),
             _ => return None,
         }
     }
@@ -141,9 +159,21 @@ enum Role {
 }
 
 impl Role {
-    /// The slot of its rows: no two operators of a query have the same one.
+    /// The operator of a state: q8's two are operators of their own, so that each has its instances.
+    fn operator(self) -> StateOperatorId {
+        StateOperatorId(match self {
+            Self::Q5 => 5,
+            Self::Persons => 8,
+            Self::Auctions => 9,
+        })
+    }
+
+    /// The slot of a state. q8's two differ, so that a row of the wrong operator shows in a scan.
     fn slot(self) -> StateSlot {
-        StateSlot(u16::from(self == Self::Auctions))
+        StateSlot(match self {
+            Self::Q5 | Self::Persons => 0,
+            Self::Auctions => 1,
+        })
     }
 }
 
@@ -190,6 +220,51 @@ fn window_end(time: i64, slide: i64) -> i64 {
     (time.div_euclid(slide) + 1) * slide
 }
 
+/// The end of the last window the watermark closed.
+fn closed(q5: bool, watermark: i64) -> i64 {
+    let size = if q5 { Q5_SLIDE } else { Q8_SIZE };
+    watermark.div_euclid(size) * size
+}
+
+/// The keys of the hop windows a bid counts in.
+fn count_keys(auction: u64, time: i64) -> [Bytes; 5] {
+    let mut end = window_end(time, Q5_SLIDE) - Q5_SLIDE;
+    [(); 5].map(|()| {
+        end += Q5_SLIDE;
+        encode_window_key(
+            kg(group(auction)),
+            Role::Q5.slot(),
+            end,
+            &auction.to_be_bytes(),
+        )
+    })
+}
+
+fn person_key(id: u64, time: i64) -> Bytes {
+    let end = window_end(time, Q8_SIZE);
+    encode_window_key(kg(group(id)), Role::Persons.slot(), end, &id.to_be_bytes())
+}
+
+fn auction_key(id: u64, seller: u64, time: i64) -> Bytes {
+    let mut user = seller.to_be_bytes().to_vec();
+    user.extend_from_slice(&id.to_be_bytes());
+    let end = window_end(time, Q8_SIZE);
+    encode_window_key(kg(group(seller)), Role::Auctions.slot(), end, &user)
+}
+
+/// A row of `len` bytes that names its id, so a row under a wrong key is found.
+fn row_of(id: u64, len: usize) -> Bytes {
+    let mut row = vec![1; len];
+    row[..8].copy_from_slice(&id.to_be_bytes());
+    Bytes::from(row)
+}
+
+fn count_of(value: Option<&Bytes>) -> u64 {
+    value
+        .and_then(|v| v.as_ref().try_into().ok())
+        .map_or(0, u64::from_be_bytes)
+}
+
 #[derive(Default, Clone, Copy)]
 struct Work {
     gets: u64,
@@ -197,7 +272,9 @@ struct Work {
     puts: u64,
     put_bytes: u64,
     scans: u64,
-    release_failures: u64,
+    /// Microseconds of an epoch's phases: point reads, applying the events (with q8's auction scans), puts and
+    /// the eviction's scans, flush (the buffered puts and range deletes), commit.
+    phase_us: [u64; 5],
 }
 
 impl Work {
@@ -207,7 +284,10 @@ impl Work {
         self.puts += o.puts;
         self.put_bytes += o.put_bytes;
         self.scans += o.scans;
-        self.release_failures += o.release_failures;
+        // The slowest instance's phases: the one that ends last decides the epoch.
+        if o.phase_us.iter().sum::<u64>() > self.phase_us.iter().sum::<u64>() {
+            self.phase_us = o.phase_us;
+        }
     }
 }
 
@@ -218,34 +298,18 @@ struct Instance {
     /// The epoch's writes (and reads, `None` when absent), put at the close.
     cache: HashMap<Bytes, Option<Bytes>>,
     dirty: Vec<Bytes>,
+    /// What the epoch read, for `check`.
+    seen: Seen,
     /// Windows ending at or before this were evicted.
     evicted: i64,
-    /// Where the SlateDB instance lives, once found; releases its checkpoints.
-    admin_path: Option<Path>,
 }
 
 impl Instance {
     /// The keys an operation reads.
-    fn reads(&self, op: Op, out: &mut Vec<Bytes>) {
-        let slot = self.role.slot();
+    fn reads(op: Op, out: &mut Vec<Bytes>) {
         match op {
-            Op::Count { auction, time } => {
-                let first = window_end(time, Q5_SLIDE);
-                for k in 0..5 {
-                    out.push(encode_window_key(
-                        kg(group(auction)),
-                        slot,
-                        first + k * Q5_SLIDE,
-                        &auction.to_be_bytes(),
-                    ));
-                }
-            }
-            Op::FindPerson { id, time } => out.push(encode_window_key(
-                kg(group(id)),
-                slot,
-                window_end(time, Q8_SIZE),
-                &id.to_be_bytes(),
-            )),
+            Op::Count { auction, time } => out.extend(count_keys(auction, time)),
+            Op::FindPerson { id, time } => out.push(person_key(id, time)),
             _ => {}
         }
     }
@@ -256,46 +320,72 @@ impl Instance {
         self.dirty.push(key);
     }
 
-    async fn apply(&mut self, op: Op, at: EpochId, w: &mut Work) -> Res<()> {
-        let slot = self.role.slot();
+    fn apply(&mut self, op: Op) {
         match op {
-            Op::Count { .. } => {
-                let mut keys = Vec::with_capacity(5);
-                self.reads(op, &mut keys);
-                for key in keys {
-                    let old = self.cache.get(&key).and_then(|v| v.as_ref());
-                    let n = old
-                        .and_then(|v| v.as_ref().try_into().ok())
-                        .map_or(0, u64::from_be_bytes);
+            Op::Count { auction, time } => {
+                for key in count_keys(auction, time) {
+                    let n = count_of(self.cache.get(&key).and_then(|v| v.as_ref()));
                     self.write(key, Bytes::copy_from_slice(&(n + 1).to_be_bytes()));
                 }
             }
-            Op::Person { id, time } => {
-                let end = window_end(time, Q8_SIZE);
-                let key = encode_window_key(kg(group(id)), slot, end, &id.to_be_bytes());
-                self.write(key, Bytes::from(vec![1; 200]));
-            }
+            Op::Person { id, time } => self.write(person_key(id, time), row_of(id, 200)),
             Op::Auction { id, seller, time } => {
-                let end = window_end(time, Q8_SIZE);
-                let mut user = seller.to_be_bytes().to_vec();
-                user.extend_from_slice(&id.to_be_bytes());
-                let key = encode_window_key(kg(group(seller)), slot, end, &user);
-                self.write(key, Bytes::from(vec![2; 500]));
+                self.write(auction_key(id, seller, time), row_of(id, 500));
             }
-            Op::FindAuctions { seller, time } => {
-                let g = kg(group(seller));
-                let end = window_end(time, Q8_SIZE);
-                let from = encode_window_key(g, slot, end, &seller.to_be_bytes());
-                let to = encode_window_key(g, slot, end, &(seller + 1).to_be_bytes());
-                let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
-                while let Some(row) = rows.next().await {
-                    row.map_err(text)?;
-                }
-                w.scans += 1;
-            }
-            Op::FindPerson { .. } => {}
+            // Read before the events are applied: `epoch` and `scan_auctions`.
+            Op::FindPerson { .. } | Op::FindAuctions { .. } => {}
         }
+    }
+
+    /// Scans the auctions of the epoch's persons, `SCANS` at a time. The scans read the last commit, so their order
+    /// does not matter. `&mut` because a handle is `Send` and not `Sync`.
+    async fn scan_auctions(&mut self, ops: &[Op], at: EpochId, w: &mut Work) -> Res<()> {
+        let ranges: Vec<(Bytes, Bytes)> = ops
+            .iter()
+            .filter_map(|op| match *op {
+                Op::FindAuctions { seller, time } => {
+                    let g = kg(group(seller));
+                    let slot = Role::Auctions.slot();
+                    let end = window_end(time, Q8_SIZE);
+                    Some((
+                        encode_window_key(g, slot, end, &seller.to_be_bytes()),
+                        encode_window_key(g, slot, end, &(seller + 1).to_be_bytes()),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        w.scans += ranges.len() as u64;
+        let scans: Vec<_> = ranges
+            .iter()
+            .map(|(from, to)| {
+                let rows = self.handle.scan_range(KeyRef(from), KeyRef(to), at);
+                async move {
+                    let rows = rows.try_collect().await.map_err(text)?;
+                    let (from, to) = (from.clone(), to.clone());
+                    Ok::<_, String>(Scan { from, to, rows })
+                }
+            })
+            .collect();
+        let scans: Vec<Scan> = stream::iter(scans)
+            .buffer_unordered(SCANS)
+            .try_collect()
+            .await?;
+        self.seen.scans.extend(scans);
         Ok(())
+    }
+
+    /// Every committed row, for the comparison after the last epoch.
+    async fn scan_all(&mut self, at: EpochId) -> Res<Seen> {
+        let slot = self.role.slot();
+        let from = slot_start(kg(self.groups.start), slot);
+        let to = slot_end(kg(self.groups.end - 1), slot);
+        let rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
+        let rows = rows.try_collect().await.map_err(text)?;
+        Ok(Seen {
+            gets: Vec::new(),
+            scans: vec![Scan { from, to, rows }],
+        })
     }
 
     /// Reads the epoch's keys a morsel at a time (the next morsel's read in flight while this one is applied),
@@ -308,13 +398,18 @@ impl Instance {
         w: &mut Work,
     ) -> Res<StateSnapshot> {
         let at = EpochId(epoch - 1);
+        let mut t = Instant::now();
+        let mut lap = |w: &mut Work, i: usize| {
+            w.phase_us[i] = u64::try_from(t.elapsed().as_micros()).unwrap_or(u64::MAX);
+            t = Instant::now();
+        };
         let mut seen = HashSet::new();
         let wanted: Vec<Vec<Bytes>> = ops
             .chunks(MORSEL)
             .map(|morsel| {
                 let mut keys = Vec::new();
                 for op in morsel {
-                    self.reads(*op, &mut keys);
+                    Self::reads(*op, &mut keys);
                 }
                 let asked = keys.len();
                 keys.retain(|k| seen.insert(k.clone()));
@@ -332,13 +427,21 @@ impl Instance {
         let reads: Vec<_> = refs.iter().map(|r| self.handle.multi_get(r, at)).collect();
         let values: Vec<_> = stream::iter(reads).buffered(2).collect().await;
         for (keys, found) in wanted.iter().zip(values) {
-            for (k, v) in keys.iter().zip(found.map_err(text)?) {
+            let found = found.map_err(text)?;
+            if found.len() != keys.len() {
+                return Err(format!("{} values for {} keys", found.len(), keys.len()));
+            }
+            for (k, v) in keys.iter().zip(found) {
+                self.seen.gets.push((k.clone(), v.clone()));
                 self.cache.insert(k.clone(), v);
             }
         }
+        lap(w, 0);
+        self.scan_auctions(ops, at, w).await?;
         for op in ops {
-            self.apply(*op, at, w).await?;
+            self.apply(*op);
         }
+        lap(w, 1);
         self.dirty.sort_unstable();
         self.dirty.dedup();
         for key in self.dirty.drain(..) {
@@ -350,61 +453,36 @@ impl Instance {
         }
         self.cache.clear();
         self.evict(at, watermark, w).await?;
-        self.handle.commit_epoch(EpochId(epoch)).await.map_err(text)
+        lap(w, 2);
+        // The commit would flush too; done here so that its time is counted apart.
+        self.handle.flush().await.map_err(text)?;
+        lap(w, 3);
+        let snapshot = (self.handle.commit_epoch(EpochId(epoch)).await).map_err(text)?;
+        lap(w, 4);
+        Ok(snapshot)
     }
 
     /// Emits (q5) and deletes the windows the watermark closed. A closed window holds no write of this epoch
     /// (its events are newer than the watermark), so the committed rows are all of it.
     async fn evict(&mut self, at: EpochId, watermark: i64, w: &mut Work) -> Res<()> {
-        let size = if self.role == Role::Q5 {
-            Q5_SLIDE
-        } else {
-            Q8_SIZE
-        };
-        let closed = watermark.div_euclid(size) * size;
+        let closed = closed(self.role == Role::Q5, watermark);
         if closed <= self.evicted {
             return Ok(());
         }
         let slot = self.role.slot();
         for g in self.groups.clone() {
-            let from = encode_window_key(kg(g), slot, 0, &[]);
+            let from = window_bound(kg(g), slot, 0);
             let to = window_bound(kg(g), slot, closed + 1);
             if self.role == Role::Q5 {
-                let mut rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
-                while let Some(row) = rows.next().await {
-                    row.map_err(text)?;
-                }
+                let rows = self.handle.scan_range(KeyRef(&from), KeyRef(&to), at);
+                let rows = rows.try_collect().await.map_err(text)?;
+                let (from, to) = (from.clone(), to.clone());
+                self.seen.scans.push(Scan { from, to, rows });
                 w.scans += 1;
             }
             self.handle.delete_range(KeyRef(&from), KeyRef(&to));
         }
         self.evicted = closed;
-        Ok(())
-    }
-
-    /// Releases the checkpoints that no epoch less than `KEEP` behind `epoch` names, as `StateHandle::release`
-    /// does: an epoch without changes names the newest checkpoint before it, however old.
-    async fn release(&mut self, store: &Arc<dyn ObjectStore>, epoch: u64) -> Res<()> {
-        let Some(path) = &self.admin_path else {
-            return Ok(());
-        };
-        let admin = Admin::builder(path.clone(), Arc::clone(store)).build();
-        let oldest_kept = (epoch + 1).saturating_sub(KEEP);
-        let mut old: Vec<_> = admin
-            .list_checkpoints(None)
-            .await
-            .map_err(text)?
-            .into_iter()
-            .filter_map(|ck| {
-                let n = ck.name.as_deref()?.strip_prefix('e')?.parse::<u64>().ok()?;
-                (n <= oldest_kept).then_some((n, ck.id))
-            })
-            .collect();
-        old.sort_unstable_by_key(|(n, _)| *n);
-        old.pop();
-        for (_, id) in old {
-            admin.delete_checkpoint(id).await.map_err(text)?;
-        }
         Ok(())
     }
 }
@@ -450,22 +528,16 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
     };
     let mut out = Vec::new();
     for (role, part) in states {
-        let operator = operator(*role);
         let ns = StateNamespace {
             query: QueryId(if q5 { 5 } else { 8 }),
-            operator: StateOperatorId(operator),
+            operator: role.operator(),
         };
+        let slots = StateSlots::new([role.slot()], []);
         let n = share(*part).clamp(1, GROUPS);
         for i in 0..n {
             let groups = i * GROUPS / n..(i + 1) * GROUPS / n;
             let handle = backend
-                .open(
-                    &ns,
-                    1,
-                    groups.clone(),
-                    &StateSlots::new([role.slot()], []),
-                    None,
-                )
+                .open(&ns, 1, groups.clone(), &slots, None)
                 .await
                 .map_err(text)?;
             out.push(Instance {
@@ -474,36 +546,12 @@ async fn open(args: &Args, backend: &dyn StateBackend, q5: bool) -> Res<Vec<Inst
                 handle,
                 cache: HashMap::new(),
                 dirty: Vec::new(),
+                seen: Seen::default(),
                 evicted: 0,
-                admin_path: None,
             });
         }
     }
     Ok(out)
-}
-
-/// The operator of a state: q8's two are operators of their own, so that each has its instances.
-fn operator(role: Role) -> u32 {
-    match role {
-        Role::Q5 => 5,
-        Role::Persons => 8,
-        Role::Auctions => 9,
-    }
-}
-
-/// Finds each instance's directory (`<root>/state/<op>/<start>-<end>/g1-<uuid>`) for the releases.
-async fn find_paths(store: &Arc<dyn ObjectStore>, instances: &mut [Instance]) -> Res<()> {
-    for inst in instances {
-        let op = operator(inst.role).to_string();
-        let range = format!("{}-{}", inst.groups.start, inst.groups.end);
-        let prefix = Path::from_iter([ROOT, "state", &op, &range]);
-        let listed = store
-            .list_with_delimiter(Some(&prefix))
-            .await
-            .map_err(text)?;
-        inst.admin_path = listed.common_prefixes.into_iter().next();
-    }
-    Ok(())
 }
 
 #[derive(Default, Clone)]
@@ -518,23 +566,73 @@ struct Stats {
 }
 
 struct EpochRow {
-    query: &'static str,
+    /// Its place in [`QUERIES`].
+    query: usize,
     epoch: u64,
     late_us: u64,
     wall_us: u64,
     work: Work,
 }
 
+/// What one epoch of a query did, for [`check`].
+struct Done {
+    ops: Vec<Vec<Op>>,
+    seen: Vec<Seen>,
+    watermark: i64,
+}
+
+/// Compares what each epoch read with the rows the epochs before it left, then applies the epoch to those rows.
+/// Each instance has its own reference: the scan of all its key groups must return its rows and no other
+/// operator's. Returns how many lookups and scanned rows it compared.
+fn check(q5: bool, epochs: &std::sync::mpsc::Receiver<Done>) -> Res<u64> {
+    let mut references: Vec<Reference> = Vec::new();
+    for (n, done) in epochs.iter().enumerate() {
+        references.resize_with(done.seen.len(), Reference::default);
+        for (reference, seen) in references.iter_mut().zip(&done.seen) {
+            reference
+                .check(seen)
+                .map_err(|e| format!("wrong row in the state of epoch {n}: {e}"))?;
+        }
+        for (reference, ops) in references.iter_mut().zip(done.ops) {
+            for op in ops {
+                match op {
+                    Op::Count { auction, time } => {
+                        for key in count_keys(auction, time) {
+                            let n = count_of(reference.get(&key)) + 1;
+                            reference.put(key, Bytes::copy_from_slice(&n.to_be_bytes()));
+                        }
+                    }
+                    Op::Person { id, time } => reference.put(person_key(id, time), row_of(id, 200)),
+                    Op::Auction { id, seller, time } => {
+                        reference.put(auction_key(id, seller, time), row_of(id, 500));
+                    }
+                    Op::FindPerson { .. } | Op::FindAuctions { .. } => {}
+                }
+            }
+        }
+        let closed = closed(q5, done.watermark);
+        // The window's end follows the key group and the slot.
+        for reference in &mut references {
+            reference.retain(|key| {
+                let end = key.get(4..12).and_then(|end| end.try_into().ok());
+                end.is_some_and(|end| decode_ordered_i64(end) > closed)
+            });
+        }
+    }
+    Ok(references.iter().map(Reference::compared).sum())
+}
+
 /// One query's open loop: epoch `e` starts at its scheduled close (or when `e - 1` ends, if later).
 async fn query(
-    args: Args,
     backend: Arc<dyn StateBackend>,
-    admin: Option<Arc<dyn ObjectStore>>,
+    mut instances: Vec<Instance>,
+    args: Args,
     start: tokio::time::Instant,
     q5: bool,
     rows: tokio::sync::mpsc::UnboundedSender<EpochRow>,
-) -> Res<()> {
-    let mut instances = open(&args, backend.as_ref(), q5).await?;
+) -> Res<u64> {
+    let (seen_epochs, to_check) = std::sync::mpsc::channel();
+    let checker = tokio::task::spawn_blocking(move || check(q5, &to_check));
     for epoch in 1..=args.secs {
         let ops = route(&args, &instances, q5, epoch);
         let close = start + Duration::from_secs(epoch);
@@ -546,49 +644,60 @@ async fn query(
             tokio::spawn(async move {
                 let mut w = Work::default();
                 let done = inst.epoch(&ops, epoch, watermark, &mut w).await;
-                (inst, w, done)
+                (inst, ops, w, done)
             })
         });
         let mut work = Work::default();
         let mut snapshots = Vec::with_capacity(args.instances as usize);
         instances = Vec::new();
+        let (mut ops, mut seen) = (Vec::new(), Vec::new());
         for task in join_all(tasks).await {
-            let (inst, w, done) = task.map_err(text)?;
+            let (mut inst, did, w, done) = task.map_err(text)?;
             snapshots.push(done.map_err(|e| format!("epoch {epoch}: {e}"))?);
             work.add(w);
+            ops.push(did);
+            seen.push(std::mem::take(&mut inst.seen));
             instances.push(inst);
         }
         // The epoch is durable, and its checkpoint can be written, only now.
         (backend.seal(EpochId(epoch), snapshots).await)
             .map_err(|e| format!("sealing epoch {epoch}: {e}"))?;
         let committed = tokio::time::Instant::now();
-        let wall = began.elapsed();
-        if args.backend == Backend::Native && epoch > KEEP {
-            for inst in &mut instances {
-                inst.handle.release(EpochId(epoch - KEEP)).await;
-            }
-        }
-        if let Some(store) = &admin {
-            if epoch == 1 {
-                find_paths(store, &mut instances).await?;
-            }
-            if epoch > KEEP {
-                // A failed release is retried after the next epoch.
-                let done = join_all(instances.iter_mut().map(|i| i.release(store, epoch))).await;
-                work.release_failures += done.iter().filter(|r| r.is_err()).count() as u64;
-            }
+        if epoch > KEEP {
+            // Part of the epoch's work, as in `krishiv_stream`'s commit: its wait counts in `wall_us`.
+            let through = EpochId(epoch - KEEP);
+            join_all(instances.iter_mut().map(|i| i.handle.release(through))).await;
         }
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
         rows.send(EpochRow {
-            query: if q5 { "q5" } else { "q8" },
+            query: usize::from(!q5),
             epoch,
             late_us: us(committed - close),
-            wall_us: us(wall),
+            wall_us: us(began.elapsed()),
             work,
         })
         .map_err(text)?;
+        let done = Done {
+            ops,
+            seen,
+            watermark,
+        };
+        if seen_epochs.send(done).is_err() {
+            // The check stopped at a wrong row, which it returns.
+            return checker.await.map_err(text)?;
+        }
     }
-    Ok(())
+    let at = EpochId(args.secs);
+    let all = join_all(instances.iter_mut().map(|i| i.scan_all(at))).await;
+    let last = Done {
+        ops: Vec::new(),
+        seen: all.into_iter().collect::<Res<_>>()?,
+        watermark: 0,
+    };
+    // A failed send means the check has ended, and its result says why.
+    let _ = seen_epochs.send(last);
+    drop(seen_epochs);
+    checker.await.map_err(text)?
 }
 
 /// Busy and total CPU ticks of the machine, and this process's own.
@@ -642,8 +751,8 @@ async fn live(store: &Arc<dyn ObjectStore>) -> (u64, u64) {
 #[derive(Default, Clone)]
 struct Hour {
     q: [Stats; 2],
-    counts: Counts,
-    of_query: [Counts; 2],
+    /// Requests and bytes of each query.
+    counts: [Counts; 2],
     secs: u64,
     rss_mb: u64,
     objects: u64,
@@ -652,7 +761,12 @@ struct Hour {
     samples: u32,
 }
 
-fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> String {
+fn summary(
+    args: &Args,
+    hours: &BTreeMap<u64, Hour>,
+    compared: [u64; 2],
+    error: Option<&str>,
+) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -666,12 +780,17 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         args.seed
     );
     let _ = writeln!(s, "error: {}\n", error.unwrap_or("none"));
+    let _ = writeln!(
+        s,
+        "lookups and scanned rows equal to the reference: q5 {}, q8 {} (0: the query failed)\n",
+        compared[0], compared[1]
+    );
     s.push_str(
         "## Event latency per query and hour (from the epoch's scheduled close; `sched` from each event's time)\n\n\
          | query | hour | events/s | p50 ms | p99 ms | p99.9 ms | max ms | sched p99 ms | epoch p99 ms | cache hit % | stalls | p99 < 1 s |\n\
          |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n",
     );
-    for (i, name) in ["q5", "q8"].iter().enumerate() {
+    for (i, name) in QUERIES.iter().enumerate() {
         for (hour, h) in hours {
             let q = &h.q[i];
             if q.epochs == 0 {
@@ -704,32 +823,32 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         let _ = write!(s, "{c} MB put | ");
     }
     s.push_str(
-        "write amp | MB read | MB freed | live objects | live MB | RSS MB | $/hour | $/month | other CPU % | release failures |\n|",
+        "write amp | MB read | MB freed | live objects | live MB | RSS MB | $/hour | $/month | other CPU % |\n|",
     );
-    s.push_str(&"---|".repeat(1 + KINDS.len() + CLASSES.len() + 10));
+    s.push_str(&"---|".repeat(1 + KINDS.len() + CLASSES.len() + 9));
     s.push('\n');
     for (hour, h) in hours {
         let _ = write!(s, "| {} | ", hour + 1);
+        let counts = h.counts[0].plus(&h.counts[1]);
         #[expect(clippy::cast_precision_loss, reason = "counts of a run")]
         {
             let secs = h.secs.max(1) as f64;
-            for n in h.counts.requests {
+            for n in counts.requests {
                 let _ = write!(s, "{:.1} | ", n as f64 / secs);
             }
             let mb = |b: u64| b as f64 / 1e6;
-            for b in h.counts.put_bytes {
+            for b in counts.put_bytes {
                 let _ = write!(s, "{:.1} | ", mb(b));
             }
             let logical: u64 = h.q.iter().map(|q| q.work.put_bytes).sum();
-            let per_hour = h.counts.cost_usd() * 3_600.0 / secs;
+            let per_hour = counts.cost_usd() * 3_600.0 / secs;
             let storage = mb(h.bytes) / 1e3 * 0.023;
-            let failures: u64 = h.q.iter().map(|q| q.work.release_failures).sum();
             let _ = writeln!(
                 s,
-                "{:.2} | {:.1} | {:.1} | {} | {:.1} | {} | {per_hour:.3} | {:.0} | {:.0} | {failures} |",
-                h.counts.put_bytes[1] as f64 / logical.max(1) as f64,
-                mb(h.counts.get_bytes),
-                mb(h.counts.freed_bytes),
+                "{:.2} | {:.1} | {:.1} | {} | {:.1} | {} | {per_hour:.3} | {:.0} | {:.0} |",
+                counts.put_bytes[1] as f64 / logical.max(1) as f64,
+                mb(counts.get_bytes),
+                mb(counts.freed_bytes),
                 h.objects,
                 mb(h.bytes),
                 h.rss_mb,
@@ -739,12 +858,12 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         }
     }
     s.push_str(
-        "\n## Cost per query and hour (requests under its state path)\n\n\
+        "\n## Cost per query and hour (its own store's requests)\n\n\
          | hour | query | SSTs/epoch | $/hour | $/month |\n|---:|---|---:|---:|---:|\n",
     );
     for (hour, h) in hours {
-        for (n, name) in ["q5", "q8"].iter().enumerate() {
-            let c = h.of_query[n];
+        for (n, name) in QUERIES.iter().enumerate() {
+            let c = h.counts[n];
             #[expect(clippy::cast_precision_loss, reason = "counts of a run")]
             let (ssts, per_hour) = (
                 c.ssts as f64 / h.q[n].epochs.max(1) as f64,
@@ -759,11 +878,45 @@ fn summary(args: &Args, hours: &BTreeMap<u64, Hour>, error: Option<&str>) -> Str
         }
     }
     s.push_str(
-        "\n`write amp`: bytes put under `compacted/`, or `f/` of the native store (flushes and compaction share it), over the key and value \
-         bytes written. Checkpoint releases use the store without counting or latency. An hour whose `other CPU` is \
-         above 25% cannot fail the run: re-run it on a quiet box.\n",
+        "\n`write amp`: bytes put under `compacted/`, or `f/` of the native store (flushes and compaction share it), over the \
+         key and value bytes written. An hour whose `other CPU` is above 25% cannot fail the run: re-run it on a quiet box.\n",
     );
     s
+}
+
+/// The backend of each query, over its own store.
+fn backends(
+    args: &Args,
+    stores: [SoakStore; 2],
+    pool: &Arc<TreePool>,
+    natives: &mut Vec<Arc<NativeBackend>>,
+) -> Res<Vec<Arc<dyn StateBackend>>> {
+    let mut slate = SlateDbOptions::default();
+    let mut native = NativeOptions::default();
+    if let Some(mb) = args.cache_mb {
+        slate.block_cache_bytes = mb << 20;
+        native.cache_bytes = usize::try_from(mb << 20).map_err(text)?;
+    }
+    let cache = StateCache::new(slate.block_cache_bytes, None);
+    (stores.into_iter().zip(ROOTS))
+        .map(|(store, root)| -> Res<Arc<dyn StateBackend>> {
+            let store = StateStore::for_tests(Arc::new(store));
+            let root = Path::from(root);
+            Ok(match args.backend {
+                Backend::Memory => Arc::new(MemoryBackend::new()),
+                Backend::SlateDb => Arc::new(
+                    SlateDbBackend::new(store, root, &slate).with_cache(Arc::clone(&cache)),
+                ),
+                Backend::Native => {
+                    let files = Arc::new(PlainFiles::new(store, root));
+                    let pool: Arc<dyn MemoryPool> = pool.clone();
+                    let native = NativeBackend::new(files, pool, native).map_err(text)?;
+                    natives.push(Arc::new(native));
+                    Arc::clone(&natives[natives.len() - 1]) as _
+                }
+            })
+        })
+        .collect()
 }
 
 async fn run(args: Args) -> Res<()> {
@@ -778,41 +931,11 @@ async fn run(args: Args) -> Res<()> {
     };
     fs::create_dir_all(&args.out).map_err(text)?;
     let soak = SoakStore::new(Arc::clone(&local), Latency::new(args.model));
-    let counters = soak.counters();
-    let store = StateStore::for_tests(Arc::new(soak));
-    let mut admin = None;
+    let stores = [soak.sibling(), soak];
+    let counters = stores.each_ref().map(SoakStore::counters);
     let pool = TreePool::new(&MemoryConfig::default());
-    let mut natives: Vec<Arc<NativeBackend>> = Vec::new();
-    // One backend for each query, as the native store wants it.
-    let [q5, q8]: [Arc<dyn StateBackend>; 2] = match args.backend {
-        Backend::Memory => [
-            Arc::new(MemoryBackend::new()),
-            Arc::new(MemoryBackend::new()),
-        ],
-        Backend::SlateDb => {
-            admin = Some(Arc::clone(&local));
-            let slate: Arc<dyn StateBackend> = Arc::new(SlateDbBackend::new(
-                store,
-                Path::from(ROOT),
-                &SlateDbOptions::default(),
-            ));
-            [Arc::clone(&slate), slate]
-        }
-        Backend::Native => {
-            let pool: Arc<dyn MemoryPool> = pool.clone();
-            // The roots tell the requests of the queries apart (`Counters::counts_of`).
-            let mut open = |query: &str| -> Res<Arc<dyn StateBackend>> {
-                let root = Path::from_iter([ROOT, "state", query]);
-                let files = Arc::new(PlainFiles::new(store.clone(), root));
-                let options = NativeOptions::default();
-                let native = NativeBackend::new(files, Arc::clone(&pool), options);
-                let native = Arc::new(native.map_err(text)?);
-                natives.push(Arc::clone(&native));
-                Ok(native)
-            };
-            [open("5")?, open("8")?]
-        }
-    };
+    let mut natives = Vec::new();
+    let backends = backends(&args, stores, &pool, &mut natives)?;
     let csv = |name: &str, head: &str| -> Res<File> {
         let mut f = File::create(args.out.join(name)).map_err(text)?;
         writeln!(f, "{head}").map_err(text)?;
@@ -820,35 +943,53 @@ async fn run(args: Args) -> Res<()> {
     };
     let mut epochs = csv(
         "epochs.csv",
-        "query,epoch,events,gets,hits,puts,scans,wall_us,late_us,rss_mb,own_cpu_ticks,put,get,range_get,head,list,delete,put_bytes,get_bytes,ssts",
+        "query,epoch,events,gets,hits,puts,scans,wall_us,late_us,rss_mb,own_cpu_ticks,put,get,range_get,head,list,delete,put_bytes,get_bytes,ssts,reads_us,apply_us,evict_us,flush_us,commit_us",
     )?;
     let mut load = csv("load.csv", "secs,load1,other_cpu_share,rss_mb")?;
     let mut objects = csv("objects.csv", "secs,objects,bytes")?;
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // The clock starts once every instance is open: 600 opens take minutes under the latency model.
+    let opening = Instant::now();
+    let (of_q5, of_q8) = tokio::try_join!(
+        open(&args, backends[0].as_ref(), true),
+        open(&args, backends[1].as_ref(), false)
+    )?;
+    println!(
+        "opened {} instances in {:?}",
+        of_q5.len() + of_q8.len(),
+        opening.elapsed()
+    );
     let start = tokio::time::Instant::now();
     let q5 = tokio::spawn(query(
+        Arc::clone(&backends[0]),
+        of_q5,
         args.clone(),
-        q5,
-        admin.clone(),
         start,
         true,
         tx.clone(),
     ));
-    let q8 = tokio::spawn(query(args.clone(), q8, admin, start, false, tx));
+    let q8 = tokio::spawn(query(
+        Arc::clone(&backends[1]),
+        of_q8,
+        args.clone(),
+        start,
+        false,
+        tx,
+    ));
 
     let mut hours = BTreeMap::<u64, Hour>::new();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
-    let (mut cpu, mut counted, mut row_counts) =
-        (cpu_ticks(), counters.counts(), counters.counts());
-    let mut counted_of = [counters.counts_of(false), counters.counts_of(true)];
+    let mut cpu = cpu_ticks();
+    let mut counted = counters.each_ref().map(|c| c.counts());
+    let mut row_counts = counted;
     let mut ticks = 0_u64;
     loop {
         tokio::select! {
             row = rx.recv() => {
                 let Some(row) = row else { break };
                 let hour = hours.entry((row.epoch - 1) / 3_600).or_default();
-                let q = &mut hour.q[usize::from(row.query == "q8")];
+                let q = &mut hour.q[row.query];
                 let events = args.rate;
                 q.events += events;
                 q.epochs += 1;
@@ -856,16 +997,16 @@ async fn run(args: Args) -> Res<()> {
                 q.wall.record(row.wall_us, 1);
                 q.work.add(row.work);
                 q.stalls += u64::from(row.wall_us > STALL_US);
-                let now = counters.counts();
-                let d = now.since(&row_counts);
-                row_counts = now;
+                let now = counters[row.query].counts();
+                let d = now.since(&row_counts[row.query]);
+                row_counts[row.query] = now;
                 let w = row.work;
                 writeln!(
                     epochs,
-                    "{},{},{events},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-                    row.query, row.epoch, w.gets, w.hits, w.puts, w.scans, row.wall_us, row.late_us, rss_mb(),
+                    "{},{},{events},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    QUERIES[row.query], row.epoch, w.gets, w.hits, w.puts, w.scans, row.wall_us, row.late_us, rss_mb(),
                     cpu_ticks().2, d.requests[0], d.requests[1], d.requests[2], d.requests[3], d.requests[4],
-                    d.requests[5], d.put_bytes.iter().sum::<u64>(), d.get_bytes, d.ssts,
+                    d.requests[5], d.put_bytes.iter().sum::<u64>(), d.get_bytes, d.ssts, w.phase_us[0], w.phase_us[1], w.phase_us[2], w.phase_us[3], w.phase_us[4],
                 ).map_err(text)?;
             }
             _ = tick.tick() => {
@@ -877,15 +1018,11 @@ async fn run(args: Args) -> Res<()> {
                 let load1 = fs::read_to_string("/proc/loadavg").unwrap_or_default();
                 let load1 = load1.split_whitespace().next().unwrap_or("0");
                 writeln!(load, "{secs},{load1},{other:.3},{}", rss_mb()).map_err(text)?;
-                let all = counters.counts();
                 let hour = hours.entry(secs / 3_600).or_default();
-                let d = all.since(&counted);
-                counted = all;
-                hour.counts = hour.counts.plus(&d);
-                for (n, q) in [false, true].into_iter().enumerate() {
-                    let now = counters.counts_of(q);
-                    hour.of_query[n] = hour.of_query[n].plus(&now.since(&counted_of[n]));
-                    counted_of[n] = now;
+                for (n, c) in counters.iter().enumerate() {
+                    let now = c.counts();
+                    hour.counts[n] = hour.counts[n].plus(&now.since(&counted[n]));
+                    counted[n] = now;
                 }
                 hour.secs += if ticks == 0 { 0 } else { 10 };
                 hour.rss_mb = rss_mb();
@@ -902,31 +1039,30 @@ async fn run(args: Args) -> Res<()> {
         }
     }
     let mut error = None;
-    for task in [q5, q8] {
-        if let Err(e) = task.await.map_err(text).and_then(|r| r) {
-            error = Some(e);
+    let mut compared = [0; 2];
+    for (rows, task) in compared.iter_mut().zip([q5, q8]) {
+        match task.await.map_err(text).and_then(|r| r) {
+            Ok(n) => *rows = n,
+            Err(e) => error = Some(e),
         }
     }
     if let Some(hour) = hours.values_mut().next_back() {
         (hour.objects, hour.bytes) = live(&local).await;
     }
-    let mut report = summary(&args, &hours, error.as_deref());
+    let mut report = summary(&args, &hours, compared, error.as_deref());
     if matches!(args.backend, Backend::Native) {
         let _ = write!(
             report,
-            "\n## Range reads of data files\n\nBlock cache {} MiB per query; one memory pool for both, limit {:?} bytes, \
-             at most {} reserved, {:?}. The reads of \
-             merges count too, mostly as `again`.\n\n{}",
-            NativeOptions::default().cache_bytes >> 20,
+            "\n## Range reads of data files\n\nOne memory pool for both queries, limit {:?} bytes, at most {} reserved, {:?}. \
+             The reads of merges count too, mostly as `again`.\n",
             pool.effective_limit(),
             pool.peak_reserved(),
             pool.stats(),
-            counters.reads.table()
         );
-        let _ = write!(
-            report,
-            "\n### Parts by kind\n\n| part | q5 | q8 |\n|---|---:|---:|\n"
-        );
+        for (query, counters) in QUERIES.into_iter().zip(&counters) {
+            let _ = write!(report, "\n{query}:\n\n{}", counters.reads.table());
+        }
+        report.push_str("\n### Parts by kind\n\n| part | q5 | q8 |\n|---|---:|---:|\n");
         let counts: Vec<_> = natives.iter().map(|n| n.read_counts()).collect();
         if let [q5, q8] = &counts[..] {
             for ((name, a), (_, b)) in q5.iter().zip(q8) {
@@ -943,7 +1079,7 @@ fn main() {
     let Some(args) = args() else {
         println!(
             "state_soak --out DIR [--s3 PREFIX] [--backend slatedb|native|memory] [--instances N] [--secs S] \
-             [--model SCALE] [--rate EVENTS_PER_S] [--seed N]"
+             [--model SCALE] [--rate EVENTS_PER_S] [--seed N] [--cache-mb MB]"
         );
         return;
     };

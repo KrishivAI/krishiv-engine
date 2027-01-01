@@ -7,11 +7,13 @@ mod support;
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use support::reads::Reads;
+use support::reference::{Reference, Scan, Seen};
 use support::store::{Latency, SoakStore};
 use support::{Event, Hist, event, index};
 
@@ -63,8 +65,12 @@ async fn the_store_counts_a_scripted_sequence() {
     assert_eq!(c.put_bytes, [0, 10, 3, 0]);
     assert_eq!(c.get_bytes, 14);
     assert_eq!(c.freed_bytes, 10);
-    let left: Vec<_> = store.list(None).collect().await;
+    // A sibling holds the same objects and counts for itself.
+    let sibling = store.sibling();
+    let left: Vec<_> = sibling.list(None).collect().await;
     assert_eq!(left.len(), 1);
+    assert_eq!(sibling.counters().counts().requests, [0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(store.counters().counts(), c);
 }
 
 #[test]
@@ -96,6 +102,54 @@ fn a_queued_epoch_charges_its_wait_to_its_events() {
     near(close.max_ms(), 3_000.0);
     near(scheduled.quantile_ms(0.999), 3_990.0);
     near(scheduled.quantile_ms(0.45), 510.0);
+}
+
+#[test]
+fn the_reference_finds_every_kind_of_wrong_row() {
+    let b = Bytes::from_static;
+    let mut reference = Reference::default();
+    for (key, value) in [(b"a", b"1"), (b"b", b"2"), (b"c", b"3"), (b"d", b"4")] {
+        reference.put(b(key), b(value));
+    }
+    reference.retain(|key| key != b"d");
+    let get = |key: &'static [u8], value: Option<&'static [u8]>| Seen {
+        gets: vec![(b(key), value.map(b))],
+        scans: Vec::new(),
+    };
+    let scan = |rows: &[(&'static [u8], &'static [u8])]| Seen {
+        gets: Vec::new(),
+        scans: vec![Scan {
+            from: b(b"a"),
+            to: b(b"c"),
+            rows: rows.iter().map(|(k, v)| (b(k), b(v))).collect(),
+        }],
+    };
+    for right in [
+        get(b"a", Some(b"1")),
+        get(b"d", None),
+        scan(&[(b"a", b"1"), (b"b", b"2")]),
+    ] {
+        reference.check(&right).unwrap();
+    }
+    assert_eq!(reference.compared(), 4);
+    for (what, wrong) in [
+        ("missing row", get(b"a", None)),
+        ("other value", get(b"a", Some(b"2"))),
+        ("deleted row", get(b"d", Some(b"4"))),
+        ("short scan", scan(&[(b"a", b"1")])),
+        ("scan without its first row", scan(&[(b"b", b"2")])),
+        (
+            "scan past its end",
+            scan(&[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")]),
+        ),
+        (
+            "scan with a wrong value",
+            scan(&[(b"a", b"1"), (b"b", b"9")]),
+        ),
+        ("scan out of order", scan(&[(b"b", b"2"), (b"a", b"1")])),
+    ] {
+        assert!(reference.check(&wrong).is_err(), "{what}");
+    }
 }
 
 #[test]

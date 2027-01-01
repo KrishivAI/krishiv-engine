@@ -350,16 +350,11 @@ impl StateBackend for NativeBackend {
             let epoch = restored.as_ref().map(|r| r.epoch);
             let shared = self.store(ns, generation, |s| s.outdated(ns, &groups, slots, epoch))?;
             let record = shared.add(ns, groups.clone(), slots, restored)?;
-            let handle = NativeHandle { shared, record };
-            if epoch.is_some() {
-                // Reads see them only once they are committed.
-                handle.write(None, 0, |b| {
-                    for (from, to) in slots.retired_ranges(groups) {
-                        b.delete_range(&from, &to);
-                    }
-                });
-            }
-            Ok(Box::new(handle) as Box<dyn StateHandle>)
+            Ok(Box::new(NativeHandle {
+                shared,
+                record,
+                retire: epoch.is_some(),
+            }) as Box<dyn StateHandle>)
         }
         .boxed()
     }
@@ -419,6 +414,9 @@ fn read_err(e: StoreError) -> krishiv_common::error::KrishivError {
 struct NativeHandle {
     shared: Arc<Shared>,
     record: Arc<Record>,
+    /// Whether the first flush or commit still has the rows of the retired slots to delete. There is a range for each key
+    /// group and slot, so the open does not put them into the write buffer.
+    retire: bool,
 }
 
 impl Drop for NativeHandle {
@@ -451,6 +449,19 @@ impl NativeHandle {
             self.shared.budget.release(before - after);
         } else if let Err(e) = self.shared.budget.charge(after - before) {
             state.refused = Some(e);
+        }
+    }
+
+    /// Deletes the rows of the retired slots, once. No live state writes to these slots, so it does not matter that
+    /// other writes are in the buffer already.
+    fn retire(&mut self) {
+        if std::mem::take(&mut self.retire) {
+            let record = &self.record;
+            self.write(None, 0, |b| {
+                for (from, to) in record.slots.retired_ranges(record.groups.clone()) {
+                    b.delete_range(&from, &to);
+                }
+            });
         }
     }
 
@@ -627,6 +638,7 @@ impl StateHandle for NativeHandle {
 
     fn flush(&mut self) -> BoxFuture<'_, Result<()>> {
         async {
+            self.retire();
             {
                 let mut state = lock(&self.record.state);
                 if let Some(e) = &state.refused {
@@ -640,6 +652,7 @@ impl StateHandle for NativeHandle {
     }
 
     fn commit_epoch(&mut self, epoch: EpochId) -> BoxFuture<'_, Result<StateSnapshot>> {
+        self.retire();
         self.shared.commit(&self.record, epoch).boxed()
     }
 

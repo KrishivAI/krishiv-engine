@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use krishiv_io::BeneathStore;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
+use krishiv_io::{BeneathStore, SyncFailed};
+use krishiv_state::SyncFile;
 use object_store::ObjectStore;
 use object_store::path::Path;
 use tempfile::TempDir;
@@ -37,6 +40,7 @@ struct Durable {
     /// Syncs until one fails.
     fail_in: Option<u64>,
     failed: bool,
+    failed_at: String,
     /// All syncs asked for since the last power loss.
     syncs: u64,
     /// Syncs until the power fails.
@@ -45,8 +49,34 @@ struct Durable {
     cut: bool,
 }
 
+/// As `StateSync` and `SyncFound for BeneathStore` in krishiv-stream.
+#[derive(Debug)]
+struct Sync {
+    store: BeneathStore,
+    knows_final: bool,
+}
+
+impl SyncFile for Sync {
+    fn sync_file<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        self.store.sync_file(path).boxed()
+    }
+
+    fn is_final(&self, e: &object_store::Error) -> bool {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(e);
+        while let Some(e) = next {
+            if e.is::<SyncFailed>() {
+                return self.knows_final;
+            }
+            next = e.source();
+        }
+        false
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Disk {
+    latest: Mutex<Option<BeneathStore>>,
+    knows_final: AtomicBool,
     _tmp: TempDir,
     base: PathBuf,
     durable: Mutex<Durable>,
@@ -73,6 +103,8 @@ impl Disk {
         let base = base.join("base");
         fs::create_dir(&base).unwrap_or_else(|e| panic!("{e}"));
         Self {
+            latest: Mutex::default(),
+            knows_final: AtomicBool::new(true),
             _tmp: tmp,
             base,
             durable: Mutex::default(),
@@ -97,8 +129,12 @@ impl Disk {
         rel: &str,
     ) -> object_store::Result<Arc<dyn ObjectStore>> {
         let store = BeneathStore::anchor(&self.base.join(rel)).unwrap_or_else(|e| panic!("{e}"));
-        let disk = Arc::clone(self);
-        let store = store.durable().with_sync_hook(move |file| disk.seen(file));
+        // `latest` keeps the store, so the store must not keep this disk: its directory would never go.
+        let disk = Arc::downgrade(self);
+        let store = store
+            .durable()
+            .with_sync_hook(move |file| disk.upgrade().map_or(Ok(()), |disk| disk.seen(file)));
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(store.clone());
         if self.trusts_directories.load(Ordering::Relaxed) {
             return Ok(Arc::new(store));
         }
@@ -106,6 +142,25 @@ impl Disk {
         let runtime = runtime.unwrap_or_else(|e| panic!("runtime: {e}"));
         runtime.block_on(store.sync_above())?;
         Ok(Arc::new(store))
+    }
+
+    /// What syncs the files that the last client finds.
+    pub(crate) fn sync(&self) -> Arc<dyn SyncFile> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::new(Sync {
+            store: latest.clone().unwrap_or_else(|| panic!("no client")),
+            knows_final: self.knows_final.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Whether the store is told that a failed sync stays.
+    pub(crate) fn set_final(&self, knows: bool) {
+        self.knows_final.store(knows, Ordering::Relaxed);
+    }
+
+    /// The file whose sync failed.
+    pub(crate) fn failed_at(&self) -> String {
+        self.lock().failed_at.clone()
     }
 
     /// A control: from now on a start does not sync the directories that it finds above its anchor.
@@ -164,6 +219,9 @@ impl Disk {
             if *left == 0 {
                 durable.fail_in = None;
                 durable.failed = true;
+                let name = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+                let name = name.strip_prefix(&self.base).unwrap_or(&name);
+                durable.failed_at = name.display().to_string();
                 return Err(io::Error::other("injected: the sync failed"));
             }
         }

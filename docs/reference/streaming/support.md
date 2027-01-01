@@ -168,16 +168,16 @@ operator and schema checks below apply to the stored state of an operator.
 | Change between restarts | Spark's guide | Krishiv | Test |
 |---|---|---|---|
 | Number of input sources (without source names) | not allowed | refused at the start | `source_ids/tests.rs::unnamed_sources_need_the_records_count` |
-| Type of an input source | not allowed | not checked: the checkpoint does not record it | |
-| Source rate limits | allowed | not checked | |
-| Subscribed topics or files | generally not allowed | not checked | |
-| Type of the output sink | some pairs allowed | not checked | |
+| Type of an input source | not allowed | refused from `rate` to `rate-micro-batch` and back; other pairs are not checked: the checkpoint does not record the type | `krishiv-session/tests/streaming_queries.rs::a_restart_refuses_the_offsets_of_the_other_rate_source` |
+| Source rate limits | allowed | allowed: the next batch planned after the start uses the new limit | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_rate_limit` |
+| Subscribed topics or files | generally not allowed | Kafka: an added topic is read from its earliest offset, and one that is not 0 is data loss; a removed topic is data loss too (`KAFKA_DATA_LOSS`); files: not checked | `krishiv-connectors-kafka/tests/source.rs::a_restart_with_other_topics_reads_new_ones_and_refuses_to_drop_one` |
+| Type of the output sink | some pairs allowed | not checked: the new sink gets the batches that are not committed yet. The memory sink refuses a used checkpoint outside complete mode (`_LEGACY_ERROR_TEMP_1299`) | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_sink` |
 | Sink options: output directory, topic, `foreach` code | directory not allowed, others allowed | not checked | |
-| Filters and map-like operations | allowed | not checked: they keep no state | |
-| Projection with another output schema | allowed if the sink accepts it | not checked | |
+| Filters and map-like operations | allowed | allowed: they keep no state | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_another_filter` |
+| Projection with another output schema | allowed if the sink accepts it | not checked: the sink gets the new schema | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_a_projection_with_another_schema` |
 | A stateful operator added, removed or of another kind | not allowed | refused: `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
 | Number or types of grouping, aggregate, deduplication or join columns | not allowed | refused: `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
-| Join type or condition, with the same state schema | not allowed or not defined | not checked | |
+| Join type or condition, with the same state schema | not allowed or not defined | no checkpoint holds the state of a join: a join of two streams does not start | `krishiv-session/tests/streaming_queries.rs::a_join_of_two_streams_does_not_start` |
 
 ## Error conditions
 

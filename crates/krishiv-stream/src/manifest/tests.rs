@@ -131,6 +131,7 @@ pub(crate) fn sample() -> Manifest {
         plan_features: ["limit_offset".to_owned(), "window".to_owned()].into(),
         source_identities: BTreeMap::from([(SourceId(0), SourceIdentity::new(1, &[7, 0xfe]))]),
         high_water: BTreeMap::from([(split(0, "topic-0"), SourceOffset::new(1, &[2, 0]))]),
+        kept_from: Some(EpochId(0)),
     }
 }
 
@@ -220,7 +221,7 @@ fn round_trip() {
     let bytes = m.encode(W).unwrap();
     assert_eq!(Manifest::decode(&bytes).unwrap(), m);
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":1,"));
+    assert!(text.starts_with("{\"kind\":\"manifest\",\"format_version\":2,"));
     assert!(text.contains("\"query_id\":\"01234567-89ab-cdef-0011-223344556677\""));
     assert!(text.contains("\"epoch_record_ref\":\"epochs/12.json\""));
     // Schemas are Spark's JSON form of the struct; lineage is hex.
@@ -265,6 +266,22 @@ fn a_manifest_without_late_rows_and_data_time_reads() {
     assert!(!text.contains("bad_records"));
     assert!(!text.contains("late_rows") && !text.contains("data_time_us"));
     assert_eq!(Manifest::decode(&bytes).unwrap(), old);
+}
+
+/// The release limit is new in format 2: a manifest of format 1 has none, and reads.
+#[test]
+fn a_manifest_of_the_format_before_has_no_release_limit() {
+    let mut m = sample();
+    m.kept_from = Some(EpochId(7));
+    let text = String::from_utf8(m.encode(W).unwrap()).unwrap();
+    assert!(text.contains("\"kept_from\":7"), "{text}");
+    assert_eq!(Manifest::decode(text.as_bytes()).unwrap(), m);
+
+    m.kept_from = None;
+    let body = serde_json::to_value(wire::ManifestJson::from_manifest(&m).unwrap()).unwrap();
+    assert!(body.get("kept_from").is_none());
+    let old = crate::checkpoint_file::encode(KIND, 1, W, &body).unwrap();
+    assert_eq!(Manifest::decode(&old).unwrap(), m);
 }
 
 /// `sample()` with a one hour event time TTL on operator 5, and the plan feature of it.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fences and seals, and the fence over a newest entry whose header does not read.
 
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::future::BoxFuture;
@@ -127,41 +128,62 @@ async fn a_fence_over_a_broken_head_rebuilds_its_bounds() {
 
 /// The files synced since the last look, and whether the next sync fails.
 #[derive(Debug, Default)]
-struct Synced {
+pub(super) struct Synced {
     files: Mutex<Vec<String>>,
-    fails: AtomicBool,
+    pub(super) fails: AtomicBool,
 }
 
 impl Synced {
-    fn take(&self) -> Vec<String> {
+    pub(super) fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.files.lock().unwrap())
+    }
+}
+
+impl Synced {
+    fn sync(&self, what: impl IntoIterator<Item = String>) -> object_store::Result<()> {
+        if self.fails.swap(false, Ordering::Relaxed) {
+            return Err(object_store::Error::Generic {
+                store: "Synced",
+                source: "injected".into(),
+            });
+        }
+        let mut what: Vec<String> = what.into_iter().collect();
+        what.sort_unstable();
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append(&mut what);
+        Ok(())
     }
 }
 
 impl SyncFound for Synced {
     fn sync_found<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        Box::pin(async move { self.sync([path.to_string()]) })
+    }
+
+    /// A directory is noted with a slash at its end, after the files.
+    fn sync_all(
+        &self,
+        files: Vec<Path>,
+        dirs: Vec<Path>,
+    ) -> BoxFuture<'_, object_store::Result<()>> {
         Box::pin(async move {
-            if self.fails.swap(false, Ordering::Relaxed) {
-                return Err(object_store::Error::Generic {
-                    store: "Synced",
-                    source: "injected".into(),
-                });
-            }
-            self.files.lock().unwrap().push(path.to_string());
-            Ok(())
+            self.sync(files.iter().map(Path::to_string))?;
+            self.sync(dirs.iter().map(|d| format!("{d}/")))
         })
     }
 }
 
 /// The log of `store` on a disk whose found files need a sync.
-fn on_disk(store: &Arc<InMemory>) -> (Arc<Synced>, CheckpointLog) {
+pub(super) fn on_disk(store: &Arc<InMemory>) -> (Arc<Synced>, CheckpointLog) {
     let synced = Arc::new(Synced::default());
     let root = CheckpointRoot::new(Arc::clone(store) as _, Path::from("q"))
         .with_sync(Arc::clone(&synced) as _);
     (synced, CheckpointLog::new(root, W))
 }
 
-fn entry(slot: u64) -> String {
+pub(super) fn entry(slot: u64) -> String {
     format!("q/{}", entry_path(slot))
 }
 

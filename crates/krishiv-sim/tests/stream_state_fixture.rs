@@ -434,6 +434,7 @@ fn tracker() -> WatermarkTracker {
 
 struct Io {
     generation: u32,
+    state: QueryState,
     ledger: SinkLedger,
     layouts: Vec<OperatorLayout>,
     next_state_slot: u32,
@@ -681,7 +682,16 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -803,6 +813,8 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        // So that the checkpoint of the fixture has a deleted range that is not finished.
+        range_deletes_per_commit: 1,
     };
     let state = QueryState::slatedb(SlateDbBackend::new(
         StateStore::for_tests(store),
@@ -871,6 +883,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
     let (acks, inbox) = tokio::sync::mpsc::unbounded_channel();
     let io = Io {
         generation,
+        state,
         ledger,
         layouts,
         next_state_slot,
@@ -910,8 +923,9 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
             other => panic!("the source always has a step: {other:?}"),
         }
     }
+    let position = epochs.log_position();
     drop(epochs);
-    let sweeper = Sweeper::new(Arc::new(root), backend, generation);
+    let sweeper = Sweeper::new(Arc::new(root), backend, generation, position);
     match sweeper.sweep().await {
         SweepOutcome::Swept(_) => {}
         other => panic!("the sweep gave {other:?}"),
@@ -945,8 +959,13 @@ fn run_on(dir: &DirPath) -> (Vec<String>, Vec<String>) {
     let snapshots: Vec<_> = restored.state.values().flatten().collect();
     assert_eq!(snapshots.len(), 8, "two operators in four ranges");
     assert!(
-        snapshots.iter().all(|s| s.epoch < restored.epoch),
-        "the last epoch of the fixture is idle: {snapshots:?}"
+        snapshots.iter().any(|s| s.epoch < restored.epoch),
+        "the last epoch of the fixture is idle in some ranges: {snapshots:?}"
+    );
+    // The handle bytes end with the pending ranges: without one, with a count of 0.
+    assert!(
+        snapshots.iter().any(|s| !s.handle.ends_with(&[0; 4])),
+        "a deleted range of the fixture is not finished: {snapshots:?}"
     );
     let last = process(dir, 4, LAST, true);
     assert_eq!(last.restored.unwrap().epoch, EpochId(NEXT));

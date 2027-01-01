@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use futures::future::{BoxFuture, join_all};
-use object_store::{ObjectStore as _, PutMode};
+use object_store::PutMode;
 use tokio::sync::{Notify, mpsc};
 
 use super::durable::{PER_INSTANCE, durable};
@@ -740,6 +740,14 @@ impl CheckpointWriter for Io<'_> {
             .map(|(split, _, end)| (split.clone(), end.clone()))
             .collect();
         Ok(m)
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.cluster.state.seal(epoch, snapshots))
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {

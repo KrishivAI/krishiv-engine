@@ -87,12 +87,29 @@ async fn a_put_after_a_range_delete_stands() {
     overlay.put(b("c"), Bytes::from_static(b"3"));
 
     state.delete_range(KeyRef(&b("b")), KeyRef(&b("d")));
-    overlay.drain_into(&mut *state);
+    overlay.drain_into(&mut *state).await.expect("a drain");
     assert!(overlay.is_empty());
     assert_eq!(overlay.held_bytes(), 0);
     state.commit_epoch(EpochId(2)).await.expect("a commit");
     let got = read_all(&overlay, &*state, "", usize::MAX).await;
     assert_eq!(got, [["a=1", "c=3", "d=1"]]);
+}
+
+#[tokio::test]
+async fn a_long_drain_flushes_on_its_way() {
+    let mut state = committed(&[]).await;
+    let mut overlay = Overlay::default();
+    for i in 0..40 {
+        overlay.put(b(&format!("k{i:02}")), Bytes::from(vec![b'x'; 100_000]));
+    }
+    overlay.drain_into(&mut *state).await.expect("a drain");
+    let buffered = state.buffered_bytes();
+    assert!(buffered < 1 << 20, "{buffered} bytes still in the handle");
+    let before = read_all(&overlay, &*state, "", usize::MAX).await;
+    assert!(before.iter().all(Vec::is_empty), "seen before the commit");
+    state.commit_epoch(EpochId(2)).await.expect("a commit");
+    let after = read_all(&overlay, &*state, "", usize::MAX).await;
+    assert_eq!(after.iter().map(Vec::len).sum::<usize>(), 40);
 }
 
 #[test]

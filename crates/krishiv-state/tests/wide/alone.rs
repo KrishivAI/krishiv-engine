@@ -8,7 +8,9 @@ use std::sync::{Mutex, PoisonError};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::native::plain::PlainFiles;
 use krishiv_state::native::{NativeBackend, NativeOptions};
-use krishiv_state::{SweepReport, VerifyDepth, VerifyError};
+use krishiv_state::{StateStore, SweepReport, VerifyDepth, VerifyError};
+use object_store::memory::InMemory;
+use object_store::path::Path;
 
 use super::*;
 

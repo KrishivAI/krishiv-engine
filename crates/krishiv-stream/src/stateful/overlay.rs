@@ -16,6 +16,7 @@ use krishiv_state::{KeyRef, StateHandle, StateSnapshot};
 use krishiv_types::stream::EpochId;
 
 use crate::ReleasedThrough;
+use crate::join::overlay::flush_when_full;
 
 /// What an entry of the overlay costs besides its bytes.
 const ENTRY_OVERHEAD: usize = 96;
@@ -191,6 +192,7 @@ impl Store {
                 Some(value) => self.handle.put(key.clone(), value.clone()),
                 None => self.handle.delete(key.clone()),
             }
+            flush_when_full(self.handle.as_mut()).await?;
         }
         let snapshot = self.released.commit(self.handle.as_mut(), epoch).await?;
         self.writes.clear();

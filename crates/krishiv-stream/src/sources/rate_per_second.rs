@@ -16,6 +16,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use krishiv_common::error::{
     IncorrectRampUpRate, InternalError, KrishivError, KrishivInvalidFormatOptionValue,
+    KrishivUnsupportedFeature,
 };
 use krishiv_exec::Result;
 use krishiv_types::DataType;
@@ -26,7 +27,11 @@ use crate::source::{ReadLimit, ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 const FORMAT: &str = "rate";
 const SPLIT: &str = "0";
-const OFFSET_VERSION: u16 = 1;
+/// Not `rate-micro-batch`'s 3: the two offsets have the same size, so only this tells them apart.
+const OFFSET_VERSION: u16 = 2;
+/// What both rate sources wrote in development builds, never in a release. Neither reads it: it does not say which
+/// of the two wrote it.
+const FIRST_OFFSET_VERSION: u16 = 1;
 const UNIT_VERSION: u16 = 1;
 /// The most `numPartitions` accepted, as `rate-micro-batch`.
 const MAX_PARTITIONS: u32 = 10_000;
@@ -402,6 +407,14 @@ impl Position {
     }
 
     fn decode(offset: &SourceOffset) -> Result<Self> {
+        if [FIRST_OFFSET_VERSION, 3].contains(&offset.version) {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a restart from a checkpoint of another source type (`rate-micro-batch`), or of a development \
+                          build that did not record the type"
+                    .into(),
+            }
+            .into());
+        }
         if offset.version != OFFSET_VERSION {
             return Err(internal("a rate offset of an unknown version"));
         }
@@ -493,4 +506,19 @@ fn internal(message: &str) -> KrishivError {
         message: message.to_owned(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_offset_that_names_this_source_is_read() {
+        let at = |version| Position::decode(&SourceOffset::new(version, &[0; 16]));
+        assert!(at(2).is_ok());
+        for version in [FIRST_OFFSET_VERSION, 3] {
+            let refused = at(version).map(|_| ()).unwrap_err().to_string();
+            assert!(refused.contains("another source type"), "{refused}");
+        }
+    }
 }

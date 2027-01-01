@@ -15,21 +15,33 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::StreamExt as _;
 use krishiv_common::config::{Config, ConfigValue};
-use krishiv_common::config::{STATE_MAX_INSTANCES_PER_WORKER, STREAM_RESTORE_ON_DEFINITION_CHANGE};
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::config::{
+    STATE_MAX_INSTANCES_PER_WORKER, STATE_STORE, STREAM_RESTORE_ON_DEFINITION_CHANGE,
+};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivStateLocalCheckpointUnsupported, KrishivStateStoreMismatch,
+    KrishivUnsupportedFeature,
+};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
+#[cfg(feature = "native")]
+use krishiv_state::native::NativeBackend;
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
+    StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
+    VerifyDepth,
 };
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
 use krishiv_store::{ParsedUrl, StoreRegistry};
 use krishiv_types::stream::{EpochId, QueryId};
+use object_store::ObjectStore;
+use object_store::path::Path;
 
+use super::recorded::RecordedStore;
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
+use crate::checkpoint_root::SyncFound;
 use crate::manifest::Manifest;
 use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
@@ -37,14 +49,39 @@ use crate::plan_check::{
 };
 use crate::state_layout::OperatorLayout;
 
+/// The name of the SlateDB store, in the setting and in its snapshots.
+pub(crate) const SLATEDB: &str = "slatedb";
+
+/// The store of a new query without `krishiv.state.store`.
+const DEFAULT_STORE: &str = SLATEDB;
+
 /// State instances opened at the same time by one start.
 const OPEN_AT_ONCE: usize = 16;
+
+/// Snapshots whose file versions one start reads at the same time.
+#[cfg(feature = "slatedb")]
+const FORMATS_AT_ONCE: usize = 32;
 
 /// Where a query's checkpoint is. The state is kept under the same root (design DS §2).
 #[derive(Clone)]
 pub enum CheckpointLocation {
-    /// A directory of this machine that exists.
-    Directory(PathBuf),
+    /// A directory of the engine's own on this machine, which exists. It is opened by its name. Never for a directory
+    /// that a user named: that is [`Anchored`](Self::Anchored) or [`Unprotected`](Self::Unprotected).
+    OwnDirectory(PathBuf),
+    /// A directory of this machine that a user named, where no store can be anchored (Windows). State is refused
+    /// there: if a folder in it were swapped for a link, the state's files would be written and deleted elsewhere.
+    Unprotected(PathBuf),
+    /// A directory of this machine in a store that was opened once at a directory above it and follows no link.
+    /// Whoever builds it promises that a completed write is on disk, the file and its directories.
+    Anchored {
+        /// The store.
+        store: Arc<dyn ObjectStore>,
+        /// The checkpoint root in `store`.
+        dir: Path,
+        /// The same store as what syncs a file that is already there: a file can be seen before it
+        /// is safe from a power loss, and the state rests on what it reads.
+        sync: Arc<dyn SyncFound>,
+    },
     /// An object store location.
     Remote {
         /// Builds the store.
@@ -54,11 +91,32 @@ pub enum CheckpointLocation {
     },
 }
 
+/// The checkpoint root's sync, for the state's files in the same store.
+#[cfg(feature = "slatedb")]
+#[derive(Debug)]
+struct StateSync(Arc<dyn SyncFound>);
+
+#[cfg(feature = "slatedb")]
+impl krishiv_state::SyncFile for StateSync {
+    fn sync_file<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> futures::future::BoxFuture<'a, object_store::Result<()>> {
+        self.0.sync_found(path)
+    }
+
+    fn is_final(&self, e: &object_store::Error) -> bool {
+        self.0.is_final(e)
+    }
+}
+
 impl fmt::Debug for CheckpointLocation {
     /// Without the location's address: it may hold credentials.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Directory(path) => f.debug_tuple("Directory").field(path).finish(),
+            Self::OwnDirectory(path) => f.debug_tuple("OwnDirectory").field(path).finish(),
+            Self::Unprotected(path) => f.debug_tuple("Unprotected").field(path).finish(),
+            Self::Anchored { dir, .. } => f.debug_tuple("Anchored").field(dir).finish(),
             Self::Remote { .. } => f.debug_struct("Remote").finish_non_exhaustive(),
         }
     }
@@ -76,6 +134,8 @@ enum Inner {
     Memory(Arc<MemoryBackend>),
     #[cfg(feature = "slatedb")]
     Slate(SlateDbBackend),
+    #[cfg(feature = "native")]
+    Native(Arc<NativeBackend>),
 }
 
 impl fmt::Debug for QueryState {
@@ -85,47 +145,90 @@ impl fmt::Debug for QueryState {
             Inner::Memory(_) => "QueryState::Memory",
             #[cfg(feature = "slatedb")]
             Inner::Slate(_) => "QueryState::SlateDb",
+            #[cfg(feature = "native")]
+            Inner::Native(_) => "QueryState::Native",
         })
     }
 }
 
 impl QueryState {
     /// The backend for a query: none when it is not `stateful`, memory when it has no checkpoint
-    /// `location`, durable state under the location otherwise.
+    /// `location`, durable state under the location otherwise, read through `cache`: the one cache of
+    /// the engine runtime, which all its queries share.
+    ///
+    /// The durable store is the one the location has already (`recorded`, from
+    /// [`recorded_store`](super::recorded_store)), so that a new default changes nothing for a
+    /// running query; before the first checkpoint `krishiv.state.store` decides. This is the only
+    /// place outside krishiv-state that names the stores.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` when durable state is needed and this build lacks the
-    /// `slatedb` feature, or the location cannot be written to; `CANNOT_LOAD_STATE_STORE` when it
-    /// cannot be opened.
+    /// `KRISHIV_STATE_LOCAL_CHECKPOINT_UNSUPPORTED` for an [unprotected](CheckpointLocation::Unprotected)
+    /// location, with every store; `KRISHIV_STATE_STORE_MISMATCH` when the setting names another store than
+    /// the location has;
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when this build lacks the store or the location cannot be
+    /// written to; `CANNOT_LOAD_STATE_STORE` when it cannot be opened. The first three come before
+    /// anything is opened.
     pub fn choose(
         location: Option<&CheckpointLocation>,
         stateful: bool,
         config: &Config,
+        recorded: Option<&RecordedStore>,
+        cache: &Arc<StateCache>,
     ) -> Result<Self, KrishivError> {
         match location {
             _ if !stateful => Ok(Self {
                 inner: Inner::Stateless,
             }),
             None => Ok(Self::memory()),
-            Some(location) => Self::durable(location, config),
+            Some(CheckpointLocation::Unprotected(dir)) => {
+                Err(KrishivStateLocalCheckpointUnsupported {
+                    location: format!("`{}`", dir.display()),
+                }
+                .into())
+            }
+            Some(location) => match store_for(config, recorded)? {
+                SLATEDB => Self::slate_at(location, config, cache),
+                other => Err(no_store(other, recorded)),
+            },
         }
     }
 
     #[cfg(feature = "slatedb")]
-    fn durable(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(
+        location: &CheckpointLocation,
+        config: &Config,
+        cache: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
-        Ok(Self::slatedb(match location {
-            CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
+        let backend = match location {
+            CheckpointLocation::OwnDirectory(dir) => SlateDbBackend::local(dir, &options)?,
+            CheckpointLocation::Unprotected(_) => {
+                return Err(InternalError {
+                    message: "an unprotected checkpoint location got a state store".to_owned(),
+                }
+                .into());
+            }
+            CheckpointLocation::Anchored { store, dir, sync } => SlateDbBackend::new(
+                StateStore::anchored(Arc::clone(store), dir.clone())
+                    .with_synced_reads(Arc::new(StateSync(Arc::clone(sync)))),
+                Path::default(),
+                &options,
+            ),
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
                 &options,
             ),
-        }))
+        };
+        Ok(Self::slatedb(backend.with_cache(Arc::clone(cache))))
     }
 
     #[cfg(not(feature = "slatedb"))]
-    fn durable(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
+    fn slate_at(
+        _: &CheckpointLocation,
+        _: &Config,
+        _: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
             feature: "a stateful streaming query with a checkpoint location in a build without \
                       the `slatedb` feature, which keeps its state durable; use a build that has \
@@ -152,6 +255,15 @@ impl QueryState {
         }
     }
 
+    /// State in the shared store `backend`, which no setting chooses yet.
+    #[cfg(feature = "native")]
+    #[must_use]
+    pub fn native(backend: Arc<NativeBackend>) -> Self {
+        Self {
+            inner: Inner::Native(backend),
+        }
+    }
+
     /// The backend, or `None` for a stateless query.
     #[must_use]
     pub fn backend(&self) -> Option<Arc<dyn StateBackend>> {
@@ -160,6 +272,28 @@ impl QueryState {
             Inner::Memory(memory) => Some(Arc::clone(memory) as _),
             #[cfg(feature = "slatedb")]
             Inner::Slate(slate) => Some(Arc::new(slate.clone())),
+            #[cfg(feature = "native")]
+            Inner::Native(native) => Some(Arc::clone(native) as _),
+        }
+    }
+
+    /// Seals checkpoint `epoch` in the backend ([`StateBackend::seal`]): what a query's
+    /// [`CheckpointWriter::seal`](crate::coordinator::io::CheckpointWriter::seal) calls.
+    ///
+    /// # Errors
+    /// The backend's; an internal error when a stateless query has snapshots.
+    pub async fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> Result<Vec<StateSnapshot>, KrishivError> {
+        match self.backend() {
+            Some(backend) => backend.seal(epoch, snapshots).await,
+            None if snapshots.is_empty() => Ok(snapshots),
+            None => Err(InternalError {
+                message: format!("a stateless query has state in checkpoint {}", epoch.0),
+            }
+            .into()),
         }
     }
 
@@ -171,7 +305,9 @@ impl QueryState {
             Inner::Stateless => Vec::new(),
             Inner::Memory(_) => vec!["memory".to_owned()],
             #[cfg(feature = "slatedb")]
-            Inner::Slate(_) => vec![krishiv_state::SLATEDB_BACKEND.to_owned()],
+            Inner::Slate(_) => vec![SLATEDB.to_owned()],
+            #[cfg(feature = "native")]
+            Inner::Native(_) => vec![krishiv_state::native::NATIVE_BACKEND.to_owned()],
         }
     }
 
@@ -182,6 +318,8 @@ impl QueryState {
         match &self.inner {
             Inner::Slate(slate) => Some(slate),
             Inner::Stateless | Inner::Memory(_) => None,
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 
@@ -192,8 +330,63 @@ impl QueryState {
             Inner::Stateless | Inner::Memory(_) => None,
             #[cfg(feature = "slatedb")]
             Inner::Slate(slate) => Some(slate.max_unflushed_bytes()),
+            // One store for all handles, which takes its memory from the pool itself.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
+
+    /// The block cache of a durable backend.
+    fn cache(&self) -> Option<&Arc<StateCache>> {
+        match &self.inner {
+            Inner::Stateless | Inner::Memory(_) => None,
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(slate) => Some(slate.cache()),
+            // Its blocks are kept by the store itself.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
+        }
+    }
+}
+
+/// The store of a query with durable state: that of its checkpoint, else the setting's, else the
+/// default.
+fn store_for<'a>(
+    config: &'a Config,
+    recorded: Option<&'a RecordedStore>,
+) -> Result<&'a str, KrishivError> {
+    let given = config.get(&STATE_STORE).and_then(ConfigValue::as_str);
+    match (recorded, given) {
+        (Some(found), Some(given)) if *found.store != *given => Err(KrishivStateStoreMismatch {
+            given: given.to_owned(),
+            checkpoint: format!("`{}`", found.checkpoint),
+            found: found.store.to_string(),
+        }
+        .into()),
+        (Some(found), _) => Ok(&found.store),
+        (None, given) => Ok(given.unwrap_or(DEFAULT_STORE)),
+    }
+}
+
+/// The refusal of a store this build does not have.
+fn no_store(store: &str, recorded: Option<&RecordedStore>) -> KrishivError {
+    let (why, way_out) = match recorded {
+        Some(found) => (
+            format!(
+                ", in which checkpoint `{}` keeps the state,",
+                found.checkpoint
+            ),
+            "start the query with a build that has it",
+        ),
+        None => (
+            String::new(),
+            "use a build that has it, or remove \"krishiv.state.store\"",
+        ),
+    };
+    KrishivUnsupportedFeature {
+        feature: format!("the state store `{store}`{why} in a build without it; {way_out}"),
+    }
+    .into()
 }
 
 /// What a plan says about running epochs again after a fall-back (S0 §5.4 step 3a). The default is
@@ -243,8 +436,10 @@ impl StatePlan {
 #[must_use = "dropping the claim gives the instances and the memory back"]
 pub struct StateClaim {
     instances: InstanceReservation,
-    /// Keeps its consumer registered.
+    /// The write buffers. Keeps its consumer registered.
     _bytes: Reservation,
+    /// Its part in the shared block cache.
+    _cache: Option<StateCacheClaim>,
 }
 
 impl fmt::Debug for StateClaim {
@@ -344,9 +539,11 @@ impl StateStart {
             ConsumerHandle::register(Arc::clone(&self.pool), "streaming state", None).reservation();
         let per_instance = usize::try_from(per_instance).unwrap_or(usize::MAX);
         bytes.try_grow(needed.saturating_mul(per_instance))?;
+        let cache = self.state.cache().map(StateCache::claim).transpose()?;
         *claim = Some(StateClaim {
             instances,
             _bytes: bytes,
+            _cache: cache,
         });
         Ok(())
     }
@@ -614,6 +811,29 @@ impl StartChecks for StateStart {
         self.openings(&ids, partitions, Some(manifest)).map(drop)
     }
 
+    async fn check_formats(&self, manifest: &Manifest) -> Result<(), KrishivError> {
+        match &self.state.inner {
+            Inner::Stateless | Inner::Memory(_) => {
+                let _ = manifest;
+                Ok(())
+            }
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(backend) => {
+                use futures::TryStreamExt as _;
+                let checks: Vec<_> = (manifest.state.values().flatten())
+                    .map(|snapshot| backend.check_formats(snapshot))
+                    .collect();
+                futures::stream::iter(checks)
+                    .buffer_unordered(FORMATS_AT_ONCE)
+                    .try_collect()
+                    .await
+            }
+            // `verify` reports a newer format as an error of the store, which no start falls back from.
+            #[cfg(feature = "native")]
+            Inner::Native(_) => Ok(()),
+        }
+    }
+
     fn check_fresh(&self) -> Result<(), KrishivError> {
         check_plan_names(&self.plan.operators)?;
         self.layouts(&vec![None; self.plan.operators.len()], None)?;
@@ -661,6 +881,8 @@ impl StartChecks for StateStart {
             }
             #[cfg(feature = "slatedb")]
             Inner::Slate(_) => SlateDbBackend::ancestry_depth(snapshot),
+            #[cfg(feature = "native")]
+            Inner::Native(_) => None,
         }
     }
 
