@@ -243,6 +243,10 @@ message Node {
     StreamMatchJoinNode stream_match_join = 50;
     // feature: stream_source
     StreamSourceNode stream_source = 51;
+    // feature: ivm_asof_join_v1
+    StreamAsOfJoinNode stream_as_of_join = 52;
+    // feature: ivm_loop_v1
+    StreamDeltaLoopNode stream_delta_loop = 53;
   }
 }
 
@@ -472,6 +476,45 @@ message StreamMatchJoinNode {
   JoinType join_type = 3;
   repeated bool null_safe = 4;
   Residual residual = 5;
+}
+
+// feature: ivm_asof_join_v1
+// The as-of join of two change streams: each left row with the nearest right
+// row of its key. Exactly two inputs, left first, with key lists of one length
+// (which may be 0); keys compare with `=`. The value and tie columns are
+// columns of the inputs.
+message StreamAsOfJoinNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  repeated DeltaJoinInput inputs = 2;
+  uint64 left_value = 3;
+  uint64 right_value = 4;
+  // Order the right rows of one value, ascending with NULLs first.
+  repeated uint64 ties = 5;
+  // The least value at or after the left one, not the greatest at or before.
+  bool forward = 6;
+  // Whether equal values match.
+  bool allow_exact = 7;
+  // Whether a left row without a match is kept, with NULLs.
+  bool left_outer = 8;
+  Residual residual = 9;
+}
+
+// feature: ivm_loop_v1
+// A recursive common table expression over change streams: the change of the
+// sum of its levels. Level 0 is the anchor; the term makes each next level from
+// the one before it.
+message StreamDeltaLoopNode {
+  // The stateful operator's stable id in its query (at least 1).
+  uint32 operator_id = 1;
+  // The anchor, then the relations the term reads that do not read the loop.
+  repeated uint32 inputs = 2;
+  // Its LoopRefNodes read the previous level (id 0) or the input of that place.
+  uint32 term = 3;
+  repeated uint64 layout = 4;
+  repeated bool nullable = 5;
+  // Never with a pushed limit.
+  LoopLimits limits = 6;
 }
 
 // feature: ivm_v1
