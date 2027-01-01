@@ -304,6 +304,33 @@ async fn analyze_schema(
     .map(tonic::Response::into_inner)
 }
 
+/// `AnalyzePlan.explain` of `relation`, in the simple mode.
+async fn analyze_explain(
+    channel: &Channel,
+    relation: pb::Relation,
+    token: &str,
+) -> Result<pb::AnalyzePlanResponse, tonic::Status> {
+    let request = pb::AnalyzePlanRequest {
+        session_id: session_of(token),
+        analyze: Some(pb::analyze_plan_request::Analyze::Explain(Box::new(
+            pb::analyze_plan_request::Explain {
+                plan: Some(root(relation)),
+                explain_mode: pb::analyze_plan_request::explain::ExplainMode::Simple as i32,
+            },
+        ))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.unary(
+        with_token(request, token),
+        path("AnalyzePlan"),
+        tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+    )
+    .await
+    .map(tonic::Response::into_inner)
+}
+
 /// The one field `i bigint` that the range UDTFs declare (a DDL field is nullable), asserted exactly.
 fn assert_declared_i_bigint(response: pb::AnalyzePlanResponse) {
     let schema = response
@@ -1988,6 +2015,14 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
         "{:?}",
         log.lock().expect("spy")
     );
+    // Registered by name too, for the calls below.
+    execute(
+        &channel,
+        register(udf(None, "f", PLUS_ONE, long(), Vec::new())),
+        ADMIN,
+    )
+    .await
+    .expect("registers while the right holds");
     policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
     let prepared = log.lock().expect("spy").len();
     let s = analyze_schema(&channel, pivot_over_a_udf(None), ADMIN)
@@ -1999,6 +2034,20 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
         log.lock().expect("spy").len(),
         prepared,
         "the refused values query prepared nothing"
+    );
+    // A call by name is typed without the right, and its plan, which would prepare the function, is not shown.
+    let by_name = || sql_relation("SELECT f(id) AS r FROM range(3)");
+    let typed = analyze_schema(&channel, root(by_name()), ADMIN).await;
+    assert!(typed.is_ok(), "{typed:?}");
+    let s = analyze_explain(&channel, by_name(), ADMIN)
+        .await
+        .expect_err("planning the call is client code");
+    assert_eq!(s.code(), Code::PermissionDenied, "{s:?}");
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        log.lock().expect("spy").len(),
+        prepared,
+        "the refused explain prepared nothing"
     );
     drop(stop);
 }

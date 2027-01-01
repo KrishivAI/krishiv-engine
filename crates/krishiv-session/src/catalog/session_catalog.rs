@@ -97,7 +97,7 @@ impl SessionCatalog {
         }
     }
 
-    /// Hands each temporary table over a source that runs user code, and each view's pin of one, to
+    /// Hands each temporary table over a client's source, and each view's pin of one, to
     /// `host` ([`TableProvider::rebound`](krishiv_exec::TableProvider::rebound)). The global
     /// temporary views are shared with other sessions and keep theirs.
     pub(crate) fn rebind_sources(&self, host: &dyn std::any::Any) {
@@ -108,14 +108,14 @@ impl SessionCatalog {
             if let TempTable::Provider {
                 columns,
                 table,
-                user_code: true,
+                code: SourceCode::Client,
             } = &**entry
                 && let Some(table) = table.rebound(host)
             {
                 let rebound = Arc::new(TempTable::Provider {
                     columns: columns.clone(),
                     table,
-                    user_code: true,
+                    code: SourceCode::Client,
                 });
                 replaced.push(std::mem::replace(entry, rebound));
             }
