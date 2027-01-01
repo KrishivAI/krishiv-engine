@@ -5651,6 +5651,7 @@ dependencies = [
  "futures",
  "krishiv-alloc",
  "krishiv-common",
+ "krishiv-io",
  "krishiv-kernels",
  "krishiv-memory",
  "krishiv-state",
