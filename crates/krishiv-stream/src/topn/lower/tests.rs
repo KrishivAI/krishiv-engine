@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Plan nodes to top-N specs, and the plans that are refused.
 
+use std::collections::BTreeMap;
+
 use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_exec::SortKey;
 use krishiv_exec::physical::{OperatorId, PhysNode, RangeNode, StreamDedupKey, StreamDedupTime};
@@ -8,7 +10,6 @@ use krishiv_exec::window::RankLike;
 use krishiv_state::MemoryBackend;
 use krishiv_types::DataType;
 
-use super::super::StreamTopN;
 use super::*;
 
 fn key(column: usize, field: Option<usize>, data_type: DataType) -> StreamDedupKey {
@@ -58,7 +59,9 @@ fn lower(plan: &StreamTopNPlan) -> Result<StreamTopNSpec> {
         Field::new("o", ArrowType::Int64, true),
     ]);
     let backend = Arc::new(MemoryBackend::new());
-    topn_spec(plan, Arc::new(schema), backend, Vec::new())
+    let name = topn_state_name(plan, &schema)?;
+    let layout = OperatorLayout::assign([name.as_str()], &BTreeMap::new(), &mut 6)?;
+    topn_spec(plan, Arc::new(schema), backend, layout, None)
 }
 
 #[test]

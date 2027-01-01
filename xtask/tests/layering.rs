@@ -145,6 +145,19 @@ fn forbidden_rule_for_a_non_member_fails() {
     );
 }
 
+#[test]
+fn forbidden_rules_do_not_look_inside_an_opaque_package() {
+    let map = |opaque: &str| {
+        let mut map = partial_map();
+        map.opaque = [opaque.to_owned()].into();
+        map
+    };
+    let graph = forbidden_fixture(false);
+    assert!(check(&graph, &map("some-crate")).unwrap().is_empty());
+    // The banned package itself is still found.
+    assert_eq!(check(&graph, &map("prost")).unwrap().len(), 1);
+}
+
 /// `krishiv-common` depending on the hack crate with `dep`, next to the hack crate itself.
 fn hack_fixture(dep: &str) -> String {
     format!(

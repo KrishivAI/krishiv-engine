@@ -127,10 +127,7 @@ fn lineage_reads_the_analyzed_plan_not_the_optimized_one() {
         assert_eq!(filters(&l), want, "{sql}");
         // The mutation: the optimized plan in the analyzed plan's place.
         let optimized = krishiv_optimizer::optimize(&a.plan).unwrap();
-        let swapped = AnalyzedPlan {
-            plan: optimized,
-            ..(*a).clone()
-        };
+        let swapped = (*a).clone().with_plan(optimized);
         // The optimized plan may have no lineage (an `Err` is also a different answer), but at least one
         // case must have one, so the comparison runs.
         if let Ok(m) = lineage(&swapped) {
