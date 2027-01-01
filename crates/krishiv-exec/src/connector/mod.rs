@@ -230,34 +230,59 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     }
 }
 
-/// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
-/// matching text that is not the secret: over-redaction is the safe side). An empty value is
-/// skipped: replacing it would put `***` between every character. A secret `paths` array reaches the
-/// connector as its single paths ([`open_arguments`]), so each of them is a secret too.
+/// `text` with every stretch that secret option values cover replaced by one `***` (a short secret may also hide
+/// matching text that is not the secret: over-redaction is the safe side). An empty value is skipped. A secret `paths`
+/// array reaches the connector as its single paths ([`open_arguments`]), so each of them is a secret too.
+///
+/// Every secret is looked for in `text` itself, never in a text already redacted: secrets that overlap are hidden
+/// whole, and a secret made of asterisks cannot match a `***` and grow the result.
 pub(super) fn scrub(text: &str, options: &Options) -> String {
-    let mut secrets: Vec<String> = Vec::new();
+    // The single paths are copies, so they are `Secret`s, overwritten on drop; the other values are only borrowed.
+    let mut paths: Vec<Secret> = Vec::new();
+    let mut covered = vec![false; text.len()];
     for key in options.keys() {
         if let Some(secret) = options.secret(key) {
-            let s = secret.expose();
+            cover(text, secret.expose(), &mut covered);
             if key.eq_ignore_ascii_case("paths") {
-                secrets.extend(serde_json::from_str::<Vec<String>>(s).unwrap_or_default());
+                let many = serde_json::from_str::<Vec<String>>(secret.expose());
+                paths.extend(many.unwrap_or_default().into_iter().map(Secret::new));
             }
-            secrets.push(s.to_owned());
         }
     }
-    // A secret that is a URL also hides its own secret parts when one is quoted alone.
-    let parts: Vec<String> = secrets
-        .iter()
-        .flat_map(|s| url_secret_parts(s))
-        .map(str::to_owned)
-        .collect();
-    secrets.extend(parts);
-    // The longest first: a secret inside another one must not break the other up.
-    secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
-    secrets
-        .iter()
-        .filter(|s| !s.is_empty())
-        .fold(text.to_owned(), |out, s| out.replace(s.as_str(), "***"))
+    for path in &paths {
+        cover(text, path.expose(), &mut covered);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut hidden = false;
+    for (at, c) in text.char_indices() {
+        let covered = covered.get(at).copied().unwrap_or(true);
+        if !covered {
+            out.push(c);
+        } else if !hidden {
+            out.push_str("***");
+        }
+        hidden = covered;
+    }
+    out
+}
+
+/// Marks the bytes of `text` that `secret` covers, at every place it occurs, overlapping ones included. A secret that
+/// is a URL also covers its own secret parts where one is quoted alone.
+fn cover(text: &str, secret: &str, covered: &mut [bool]) {
+    for part in std::iter::once(secret).chain(url_secret_parts(secret)) {
+        // The next place may begin inside this one.
+        let Some(step) = part.chars().next().map(char::len_utf8) else {
+            continue;
+        };
+        let mut from = 0;
+        while let Some(found) = text.get(from..).and_then(|rest| rest.find(part)) {
+            let start = from + found;
+            if let Some(bytes) = covered.get_mut(start..start + part.len()) {
+                bytes.fill(true);
+            }
+            from = start + step;
+        }
+    }
 }
 
 /// The password of a URL's userinfo and the values of its query, which a message may quote

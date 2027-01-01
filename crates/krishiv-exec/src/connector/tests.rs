@@ -299,6 +299,41 @@ fn each_path_of_a_secret_paths_array_is_scrubbed() {
     }
 }
 
+/// The text `krishiv_error` makes of `message` when `secrets` are the secret options.
+fn scrubbed(message: &str, secrets: &[(&str, &str)]) -> String {
+    let mut o = krishiv_connector_sdk::Options::new();
+    for (key, value) in secrets {
+        o.insert(
+            *key,
+            krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new(*value)),
+        );
+    }
+    super::scrub(message, &o)
+}
+
+#[test]
+fn secrets_that_overlap_in_an_error_are_hidden_whole() {
+    let secrets = [("path", "https://store.example/"), ("file", "/payroll.csv")];
+    let text = scrubbed("no https://store.example/payroll.csv here", &secrets);
+    assert_eq!(text, "no *** here");
+    // One secret that overlaps itself, and characters of more than one byte.
+    assert_eq!(scrubbed("x abababa y", &[("k", "ababa")]), "x *** y");
+    assert_eq!(
+        scrubbed("é éàéàé ü", &[("k", "éàé"), ("l", "ü")]),
+        "é *** ***"
+    );
+    // One inside another, and two places apart.
+    let secrets = [("a", "abc"), ("b", "b")];
+    assert_eq!(scrubbed("abc-b-abc", &secrets), "***-***-***");
+}
+
+#[test]
+fn secrets_made_of_asterisks_do_not_grow_the_error() {
+    let many = serde_json::to_string(&vec!["*"; 40]).unwrap();
+    let text = scrubbed("no match for *.csv", &[("paths", &many), ("k", "**")]);
+    assert_eq!(text, "no match for ***.csv");
+}
+
 /// Secret parts of a URL option, quoted alone by a careless connector, are hidden too: a password,
 /// a query value, and a token given as the whole user info.
 #[test]
