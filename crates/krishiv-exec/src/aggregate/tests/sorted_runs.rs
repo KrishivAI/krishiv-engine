@@ -1095,3 +1095,26 @@ fn byte_pool(limit: usize) -> Arc<TreePool> {
         Arc::new(TokioClock),
     )
 }
+
+/// A `count_min_sketch` stays on the hash path, which reserves the copies of
+/// its counters; a plain aggregate beside the same bounds does not.
+#[tokio::test]
+async fn a_count_min_sketch_never_runs_sorted() {
+    let rows = repeated(1..=4, 2);
+    let s = input_schema();
+    let f = AggregateFunction::CountMinSketch {
+        depth: 2,
+        width: 64,
+        seed: 1,
+    };
+    let sketch = AggregateExpr::new(f, 1, DataType::Int64, "sketch".to_owned());
+    let run = |bounds| {
+        let sp = spec(&s, vec![0], vec![agg(Sum, 1, &s), sketch.clone()]);
+        plan_of(&rows, bounds, sp, |_| Weights::Const(1))
+    };
+    let (plan, sorted) = run(Some(cell(&[(1, 4)])));
+    assert!(Sink::coalesce_input(&*sorted), "on the run path");
+    let got = run_sorted(plan, 1, 1 << 30).await.unwrap();
+    assert_eq!(got.len(), 4);
+    assert_eq!(got, run_sorted(run(None).0, 1, 1 << 30).await.unwrap());
+}
