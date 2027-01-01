@@ -13,7 +13,10 @@ use std::collections::HashMap;
 use arrow_array::types::Date32Type;
 use arrow_cast::parse::Parser as _;
 use arrow_schema::{DataType, Schema};
+use krishiv_common::error::KrishivError;
 use krishiv_io::ScalarValue;
+
+use crate::error::refused;
 
 /// What Hudi names the partition of rows without a value.
 const DEFAULT_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
@@ -31,6 +34,35 @@ const KEY_GENERATOR: &str = "hoodie.table.keygenerator.";
 /// Whether a table with these properties has partition columns.
 pub(crate) fn partitioned(options: &HashMap<String, String>) -> bool {
     options.get(FIELDS).is_some_and(|f| !f.trim().is_empty())
+}
+
+/// The names of the partition columns of a table with these properties, in order, as `schema` writes them.
+///
+/// # Errors
+/// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table is partitioned by something else than a column,
+/// such as a field of a struct.
+pub(crate) fn names(
+    options: &HashMap<String, String>,
+    schema: &Schema,
+    table: &str,
+) -> Result<Vec<String>, KrishivError> {
+    let fields = options.get(FIELDS).map_or("", String::as_str);
+    fields
+        .split(',')
+        // A custom key generator writes `name:type`.
+        .map(|field| field.split(':').next().unwrap_or(field).trim())
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let mut columns = schema.fields().iter();
+            let found = columns.find(|c| c.name().eq_ignore_ascii_case(name));
+            found.map(|c| c.name().clone()).ok_or_else(|| {
+                refused(
+                    table,
+                    &format!("the partition field {name}, which is not a column of the Hudi table"),
+                )
+            })
+        })
+        .collect()
 }
 
 /// The columns of `schema` that the paths of `partitions` tell, and per partition their values.

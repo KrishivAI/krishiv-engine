@@ -51,6 +51,8 @@ pub(crate) struct HudiInputs {
     pub(crate) config: Arc<krishiv_common::config::Config>,
     /// The executor's drivers, for split planning.
     pub(crate) slots: u64,
+    /// The session's cached relations, which the end of a commit drops.
+    pub(crate) cache: Arc<crate::cache::RelationCache>,
 }
 
 #[cfg(not(feature = "hudi"))]

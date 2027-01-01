@@ -1186,6 +1186,7 @@ impl Session {
             runtime: self.state.runtime.executor.io_handle().clone(),
             config: Arc::clone(&config),
             slots,
+            cache: Arc::clone(&self.state.cache),
         }));
         let delta = Arc::new(crate::delta::DeltaReads::new(crate::delta::DeltaInputs {
             io: io.clone(),

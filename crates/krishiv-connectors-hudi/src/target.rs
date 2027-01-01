@@ -9,6 +9,7 @@ use std::sync::Arc;
 use arrow_array::RecordBatch;
 use arrow_cast::{CastOptions, cast_with_options};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef};
+use futures::future::BoxFuture;
 use hudi_core::config::table::TableTypeValue;
 use hudi_core::table::Table;
 use hudi_core::table::builder::TableBuilder;
@@ -28,6 +29,8 @@ use tokio::runtime::Handle;
 use url::Url;
 
 use crate::error::{from_hudi, internal, refused, unsupported};
+use crate::fence::Fence;
+use crate::lock::Times;
 use crate::options::{PART, invalid};
 use crate::row_level::HudiRowLevel;
 use crate::sink::{Change, HudiWrite, IfExists, Job};
@@ -82,12 +85,13 @@ impl Place {
         Ok(self.ctx.head(&self.store, &properties).await?.is_some())
     }
 
-    /// The table as it is now, made first if this write makes it.
-    pub(crate) async fn open_or_create(&self) -> Result<Table, KrishivError> {
+    /// The table as it is now, made first if this write makes it. `fence` guards what the table writes.
+    pub(crate) async fn open_or_create(&self, fence: Arc<Fence>) -> Result<Table, KrishivError> {
         let io: Arc<dyn ObjectStore> = Arc::new(IoStore::writable(
             self.ctx.clone(),
             self.store.clone(),
             self.root.clone(),
+            fence,
         ));
         let failed = |e| from_hudi(&e, &self.name);
         let missing = !self.exists().await?;
@@ -289,21 +293,64 @@ pub(crate) fn fit(
     batches.iter().map(fitted).collect()
 }
 
-/// A table that exists, with the runtime its writes run on.
+/// Where the commits of writes run: each is a task of its own, which a cancelled query does not stop.
+#[derive(Clone)]
+pub struct WriteTasks {
+    /// The runtime of the tasks.
+    pub handle: Handle,
+    /// Called when a task ends, also when it fails: the table may have changed, and the query that started
+    /// the task may be long over.
+    pub ended: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl fmt::Debug for WriteTasks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WriteTasks").finish_non_exhaustive()
+    }
+}
+
+/// Calls [`WriteTasks::ended`] when it is dropped, so after a panic too.
+struct Ended(Arc<dyn Fn() + Send + Sync>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+impl WriteTasks {
+    /// Runs `commit` as a task and waits for it. `what` names it in errors. The future is boxed, so that
+    /// callers in other crates do not have to prove the library's deep futures `Send`.
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        what: &str,
+        commit: BoxFuture<'static, Result<T, KrishivError>>,
+    ) -> Result<T, KrishivError> {
+        let ended = Ended(Arc::clone(&self.ended));
+        let task = self.handle.spawn(async move {
+            let _ended = ended;
+            commit.await
+        });
+        task.await
+            .map_err(|e| internal(format!("the Hudi {what} task stopped: {e}")))?
+    }
+}
+
+/// A table that exists, with the tasks its writes run as.
 #[derive(Clone, Debug)]
 pub struct WritableHudiTable {
     pub(crate) table: HudiTable,
-    pub(crate) handle: Handle,
+    pub(crate) tasks: WriteTasks,
 }
 
 impl HudiTable {
-    /// The table as the target of writes, which run as tasks on `handle`. Only a read of the table as it
+    /// The table as the target of writes, which commit in `tasks`. Only a read of the table as it
     /// is now takes writes.
     #[must_use]
-    pub fn writable(&self, handle: Handle) -> WritableHudiTable {
+    pub fn writable(&self, tasks: WriteTasks) -> WritableHudiTable {
         WritableHudiTable {
             table: self.clone(),
-            handle,
+            tasks,
         }
     }
 }
@@ -330,7 +377,8 @@ impl WritableHudiTable {
         options: &BTreeMap<String, String>,
     ) -> Result<Option<(String, usize)>, KrishivError> {
         let job = Job {
-            handle: self.handle.clone(),
+            tasks: self.tasks.clone(),
+            times: Times::default(),
             place: self.place(options)?,
             change: Change::Append,
             if_exists: None,
@@ -338,8 +386,8 @@ impl WritableHudiTable {
             writer: writer_name(),
         };
         // A task of its own, so that a cancelled statement cannot stop a commit half way.
-        let done = self.handle.spawn(async move { job.compact().await }).await;
-        done.map_err(|e| internal(format!("the Hudi compaction task stopped: {e}")))?
+        let compaction = Box::pin(async move { job.compact().await });
+        self.tasks.run("compaction", compaction).await
     }
 
     pub(crate) fn place(&self, options: &BTreeMap<String, String>) -> Result<Place, KrishivError> {
@@ -420,7 +468,8 @@ impl TableProvider for WritableHudiTable {
         let place = self.place(&request.options)?;
         let change = place.options.change(&request.mode, self.keyed())?;
         Ok(Arc::new(HudiWrite::new(Job {
-            handle: self.handle.clone(),
+            tasks: self.tasks.clone(),
+            times: Times::default(),
             place,
             change,
             if_exists: None,
@@ -435,7 +484,7 @@ impl TableProvider for WritableHudiTable {
 pub struct NewHudiTable {
     place: Place,
     schema: SchemaRef,
-    handle: Handle,
+    tasks: WriteTasks,
 }
 
 /// What a [`NewHudiTable`] is made from.
@@ -449,8 +498,8 @@ pub struct HudiCreate {
     pub root: Url,
     /// The columns.
     pub schema: SchemaRef,
-    /// The runtime the write's task runs on.
-    pub handle: Handle,
+    /// The tasks the write commits in.
+    pub tasks: WriteTasks,
 }
 
 impl NewHudiTable {
@@ -488,7 +537,7 @@ impl NewHudiTable {
         Ok(Self {
             place,
             schema: new.schema,
-            handle: new.handle,
+            tasks: new.tasks,
         })
     }
 }
@@ -509,7 +558,8 @@ impl TableProvider for NewHudiTable {
         let keyed = self.place.options.record_key.as_ref();
         let keyed = keyed.is_some_and(|k| !k.is_empty());
         Ok(Arc::new(HudiWrite::new(Job {
-            handle: self.handle.clone(),
+            tasks: self.tasks.clone(),
+            times: Times::default(),
             place: self.place.clone(),
             change: self.place.options.change(&request.mode, keyed)?,
             if_exists: request
@@ -534,4 +584,35 @@ pub(crate) fn writer_name() -> String {
         .map_or(0, |d| d.as_nanos());
     let count = WRITES.fetch_add(1, Ordering::Relaxed);
     format!("krishiv {} {now} {count}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Who waits for the task can go: the task goes on, and its end is still told.
+    #[tokio::test]
+    async fn a_task_ends_after_its_query_is_gone() {
+        let (told, end) = tokio::sync::oneshot::channel();
+        let told = std::sync::Mutex::new(Some(told));
+        let tasks = WriteTasks {
+            handle: Handle::current(),
+            ended: Arc::new(move || {
+                let told = told.lock().unwrap().take();
+                told.unwrap().send(()).unwrap();
+            }),
+        };
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let mut run = Box::pin(tasks.run(
+            "commit",
+            Box::pin(async move {
+                wait.await.unwrap();
+                Ok(())
+            }),
+        ));
+        assert!(futures::poll!(run.as_mut()).is_pending());
+        drop(run);
+        go.send(()).unwrap();
+        end.await.unwrap();
+    }
 }

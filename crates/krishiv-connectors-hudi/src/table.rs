@@ -280,6 +280,15 @@ impl HudiTable {
         &self.inner.schema
     }
 
+    /// The names of the table's partition columns, in order.
+    ///
+    /// # Errors
+    /// `UNSUPPORTED_FEATURE.TABLE_OPERATION` when the table is partitioned by something else than a column.
+    pub fn partition_columns(&self) -> Result<Vec<String>, KrishivError> {
+        let inner = &self.inner;
+        partitions::names(&inner.table.hudi_options(), &inner.schema, &inner.name)
+    }
+
     /// `options` without the one this crate adds when it splits a read in two.
     #[must_use]
     pub fn user_options(options: &BTreeMap<String, OptionValue>) -> BTreeMap<String, OptionValue> {

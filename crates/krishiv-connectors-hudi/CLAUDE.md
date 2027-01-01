@@ -21,10 +21,13 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
 - `src/write_options.rs` `HudiWriteOptions`: Spark's names and defaults (not the library's); an option that would change the table is refused.
 - `src/target.rs` `WritableHudiTable` (a table that exists), `NewHudiTable` (one the write makes), `Place::open_or_create`.
 - `src/sink.rs` `HudiWrite`: collects the rows, then one task commits them under the lock.
-- `src/lock.rs` `TableLock`: `.hoodie/.krishiv_lock/<n>`, one writer at a time; other engines do not know it.
+- `src/lock.rs` `TableLock`: `.hoodie/.krishiv_lock/<n>`, one writer at a time; other engines do not know it. `Lease::commit` decides a
+  commit by taking the next number, with the commit's files stored beside it; who takes the lock next finishes a decided commit.
+- `src/fence.rs` `Fence`: asked before every write and delete of the library: lease, cancel, and both completions as one commit.
 - `src/row_level.rs`, `src/address.rs` DELETE, UPDATE and MERGE: a row's address is its record key and partition path.
 - `src/error.rs`: the library's errors as ours.
-- Tests: `crates/krishiv-session/tests/hudi_tables.rs` and `hudi_writes.rs` over `tests/fixtures/hudi-1.2.1/`.
+- Tests: `crates/krishiv-session/tests/hudi_tables.rs` and `hudi_writes.rs` over `tests/fixtures/hudi-1.2.1/`; `src/commit_tests.rs`
+  writers that stall, fail or are cancelled in a commit.
 
 ## Rules
 - A slice merges by record position or by record key, never both: one log block without usable positions means by key.
@@ -39,7 +42,10 @@ empty there; `krishiv-session/hudi` turns the feature on for builds in this repo
 - A MERGE that Spark with Hudi 1.2.1 answers with lost changes is refused, never copied and never "corrected" in silence: DELETE clauses
   (`CardinalityRule::TableCombines`), a changed key or partition (`sink.rs`). The recordings are in `WRITES.json`, cases `*_sql_merge*`.
 - Rows of a table without a record key are found by their stored key (`UpsertOptions::record_keys` of the fork).
-- The commit runs as a task of its own: a cancelled query must not stop it half way.
+- The commit runs as a task of its own (`WriteTasks`): a cancelled query must not stop it half way. The task itself stops for the cancel
+  until its commit is decided.
+- A commit is never decided by a clock: every file that completes an instant goes through `Lease::commit`. A new kind of completion file
+  needs its role in `fence.rs`.
 - The library takes all rows of a commit at once, so a write that does not fit the query's memory fails.
 - No type of the library in the API other crates use.
 - Changing the fork: commit on its branch, push, move `rev` in the root `Cargo.toml`.

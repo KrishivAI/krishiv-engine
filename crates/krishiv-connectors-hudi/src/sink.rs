@@ -22,12 +22,12 @@ use krishiv_exec::planner::ROW_WRITE_COLUMN;
 use krishiv_exec::{GlobalState, LocalState, ROW_FILE_COLUMN, Sink, SinkStatus, TaskContext};
 use krishiv_memory::Reservation;
 use krishiv_types::batch::Batch;
-use tokio::runtime::Handle;
 
 use crate::address::decode;
 use crate::error::{from_hudi, internal, unsupported};
-use crate::lock::{TableLock, Times};
-use crate::target::{Place, fit};
+use crate::fence::Fence;
+use crate::lock::{Cancelled, TableLock, Times};
+use crate::target::{Place, WriteTasks, fit};
 use crate::write_options::Operation;
 
 /// What a row takes: itself, the library's one batch of all rows, and the batch with Hudi's columns.
@@ -55,7 +55,6 @@ pub(crate) struct HudiWrite {
     job: Arc<Job>,
 }
 
-/// What the commit needs.
 /// What a write that makes its table does when another write has made it first.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum IfExists {
@@ -65,8 +64,11 @@ pub(crate) enum IfExists {
     Ignore,
 }
 
+/// What the commit needs.
 pub(crate) struct Job {
-    pub(crate) handle: Handle,
+    pub(crate) tasks: WriteTasks,
+    /// The times of the table's lock.
+    pub(crate) times: Times,
     /// Where the table is, or is to be made.
     pub(crate) place: Place,
     pub(crate) change: Change,
@@ -191,10 +193,14 @@ impl Job {
         from_hudi(error, &self.place.name)
     }
 
-    /// The whole write, under the table's lock.
-    async fn commit(&self, batches: Vec<RecordBatch>) -> Result<(), KrishivError> {
-        let lock = self.lock().await?;
-        let done = Box::pin(self.locked(&lock, batches)).await;
+    /// The whole write, under the table's lock. Until it is committed, it stops for a cancelled query.
+    pub(crate) async fn commit(
+        &self,
+        batches: Vec<RecordBatch>,
+        cancelled: Cancelled,
+    ) -> Result<(), KrishivError> {
+        let (lock, fence) = self.lock(cancelled).await?;
+        let done = Box::pin(self.locked(fence, batches)).await;
         // The commit counts, not whether the next writer has to wait for the lease.
         let _ = lock.release().await;
         done
@@ -203,10 +209,9 @@ impl Job {
     /// Merges the log files of the table into new base files: the instant of the commit and the number of
     /// file groups it rewrote, `None` when no file group has log files.
     pub(crate) async fn compact(&self) -> Result<Option<(String, usize)>, KrishivError> {
-        let lock = self.lock().await?;
+        let (lock, fence) = self.lock(Arc::new(|| None)).await?;
         let done = async {
-            let mut table = self.place.open_or_create().await?;
-            lock.held().await?;
+            let mut table = self.place.open_or_create(fence).await?;
             table.compact().await.map_err(|e| self.error(&e))
         }
         .await;
@@ -215,21 +220,24 @@ impl Job {
         Ok(done.requested_time.map(|at| (at, done.num_file_groups)))
     }
 
-    async fn lock(&self) -> Result<TableLock, KrishivError> {
-        TableLock::acquire(
+    async fn lock(&self, cancelled: Cancelled) -> Result<(TableLock, Arc<Fence>), KrishivError> {
+        let lock = TableLock::acquire(
             &self.place.ctx,
             &self.place.store,
             &self.place.root,
             &self.writer,
-            self.handle.clone(),
-            Times::default(),
+            &self.tasks.handle,
+            self.times,
+            &cancelled,
         )
-        .await
+        .await?;
+        let fence = Fence::new(lock.lease(), cancelled, self.place.root.clone());
+        Ok((lock, Arc::new(fence)))
     }
 
     async fn locked(
         &self,
-        lock: &TableLock,
+        fence: Arc<Fence>,
         batches: Vec<RecordBatch>,
     ) -> Result<(), KrishivError> {
         // Asked under the lock: the statement found no table, but another may have made it since.
@@ -244,8 +252,8 @@ impl Job {
                 .into()),
             };
         }
-        let mut table = self.place.open_or_create().await?;
-        lock.held().await?;
+        let mut table = self.place.open_or_create(Arc::clone(&fence)).await?;
+        fence.check_cancelled()?;
         // A commit without rows still says which columns it has.
         let rows = if batches.is_empty() {
             vec![RecordBatch::new_empty(Arc::clone(&self.columns))]
@@ -445,16 +453,16 @@ impl Sink for HudiWrite {
             ctx.query().check_cancelled()?;
             let Rows { batches, memory } = std::mem::take(&mut *rows(global)?);
             let job = Arc::clone(&self.job);
-            // A task of its own, so that a cancelled query cannot stop a commit half way.
-            self.job
-                .handle
-                .spawn(async move {
-                    let done = Box::pin(job.commit(batches)).await;
-                    drop(memory);
-                    done
-                })
-                .await
-                .map_err(|e| internal(format!("the Hudi commit task stopped: {e}")))?
+            let query = Arc::clone(ctx.query());
+            let cancelled: Cancelled = Arc::new(move || query.check_cancelled().err());
+            // A task of its own, so that a cancelled query cannot stop a commit half way. It stops by
+            // itself as long as nothing is committed.
+            let commit = Box::pin(async move {
+                let done = job.commit(batches, cancelled).await;
+                drop(memory);
+                done
+            });
+            self.job.tasks.run("commit", commit).await
         })
     }
 }

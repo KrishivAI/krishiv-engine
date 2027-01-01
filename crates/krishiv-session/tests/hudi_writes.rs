@@ -288,6 +288,36 @@ fn concurrent_writers_all_commit() {
     assert_eq!(count(&session(), &path), 13);
 }
 
+/// A save whose query is over while it waits for another writer does not commit when that one is done.
+#[test]
+fn a_cancelled_save_does_not_commit_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t");
+    save(&session(), &path, "SELECT 1 AS id, 'x' AS v", "append", &[]).unwrap();
+    // The lock of a writer that works, as another process.
+    let locks = path.join(".hoodie").join(".krishiv_lock");
+    let newest = |locks: &Path| {
+        let names = std::fs::read_dir(locks).unwrap();
+        names.map(|f| f.unwrap().path()).max().unwrap()
+    };
+    let lock = newest(&locks);
+    std::fs::write(&lock, "another 1").unwrap();
+    let limited = Session::builder()
+        .config("krishiv.query.maxExecutionTime", "2s")
+        .build()
+        .unwrap();
+    let error = save(&limited, &path, "SELECT 2 AS id, 'x' AS v", "append", &[]).unwrap_err();
+    assert_eq!(error.sql_state(), Some("HY008"), "{error}");
+    // Longer than the save would wait before it looks at the lock again.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::write(&lock, "released").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert_eq!(newest(&locks), lock, "the cancelled save took the lock");
+    assert_eq!(count(&session(), &path), 1);
+    save(&session(), &path, "SELECT 3 AS id, 'x' AS v", "append", &[]).unwrap();
+    assert_eq!(count(&session(), &path), 2);
+}
+
 /// Saves that find no table at the same time: one makes it, the others follow their save mode.
 #[test]
 fn a_first_save_keeps_its_mode_against_another() {
@@ -540,6 +570,87 @@ fn a_catalog_table_is_the_hudi_table_at_its_location() {
         3,
         "an external table keeps its files"
     );
+}
+
+/// A table over the files of a partitioned one, and the files by their path, have its partition columns: an
+/// overwrite of some partitions leaves the others alone.
+#[test]
+fn an_overwrite_through_an_adopted_table_keeps_the_other_partitions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = session();
+    // The partition column is not the last one, which a catalog table's would be.
+    let partitions = ("hoodie.datasource.write.partitionpath.field", "p");
+    let three = "SELECT * FROM VALUES (1, 'x', 'a'), (2, 'y', 'b'), (3, 'z', 'c') AS v(id, p, v)";
+    let stored = |path: &Path| -> Vec<String> {
+        let sql = format!(
+            "SELECT concat_ws('|', id, p, v) AS r FROM hudi.`{}` ORDER BY r",
+            path.display()
+        );
+        let batches = run(&s, &sql).unwrap();
+        let text = |b: &arrow_array::RecordBatch| {
+            let text = arrow_cast::cast(b.column(0), &arrow_schema::DataType::Utf8).unwrap();
+            let text = text.as_string::<i32>().iter();
+            text.map(|v| v.unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        batches.iter().flat_map(text).collect()
+    };
+    for (i, kind) in ["COPY_ON_WRITE", "MERGE_ON_READ"].into_iter().enumerate() {
+        let path = tmp.path().join(kind);
+        let options = [partitions, ("hoodie.datasource.write.table.type", kind)];
+        save(&s, &path, three, "errorifexists", &options).unwrap();
+        let at = path.display();
+        let by_path = format!("hudi.`{at}`");
+        let adopted = format!("adopted_{i}");
+        run(
+            &s,
+            &format!("CREATE TABLE {adopted} USING hudi LOCATION '{at}'"),
+        )
+        .unwrap();
+        let mut expected = ["1|x|a", "2|y|b", "3|z|c"].map(str::to_owned);
+        for (round, target) in [adopted.as_str(), &by_path].into_iter().enumerate() {
+            run(&s, "SET spark.sql.sources.partitionOverwriteMode=dynamic").unwrap();
+            run(
+                &s,
+                &format!("INSERT OVERWRITE {target} SELECT 4, 'y', 'dynamic{round}'"),
+            )
+            .unwrap();
+            expected[1] = format!("4|y|dynamic{round}");
+            let mut now = expected.to_vec();
+            now.sort();
+            assert_eq!(stored(&path), now, "{kind} {target}");
+            run(&s, "SET spark.sql.sources.partitionOverwriteMode=static").unwrap();
+            run(
+                &s,
+                &format!("INSERT OVERWRITE {target} PARTITION (p = 'x') SELECT 5, 'named{round}'"),
+            )
+            .unwrap();
+            expected[0] = format!("5|x|named{round}");
+            let mut now = expected.to_vec();
+            now.sort();
+            assert_eq!(stored(&path), now, "{kind} {target}");
+        }
+        // Partition columns that the table does not have are refused, its own are not.
+        let declare = |name: &str, by: &str| {
+            run(
+                &s,
+                &format!(
+                    "CREATE TABLE {name}_{i} (id INT, p STRING, v STRING) USING hudi PARTITIONED BY ({by}) LOCATION '{at}'"
+                ),
+            )
+        };
+        declare("same", "p").unwrap();
+        assert_eq!(
+            declare("other", "v").unwrap_err().error_class(),
+            ErrorClass::UnsupportedFeatureTableOperation
+        );
+        // The whole table still goes when the overwrite says so.
+        run(
+            &s,
+            &format!("INSERT OVERWRITE {adopted} SELECT 6, 'w', 'd'"),
+        )
+        .unwrap();
+        assert_eq!(stored(&path), ["6|w|d"]);
+    }
 }
 
 #[test]

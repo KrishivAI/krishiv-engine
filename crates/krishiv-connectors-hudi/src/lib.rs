@@ -18,7 +18,10 @@
 
 mod address;
 mod archive;
+#[cfg(test)]
+mod commit_tests;
 mod error;
+mod fence;
 mod lock;
 mod options;
 mod partitions;
@@ -34,5 +37,6 @@ pub use options::{HudiQuery, HudiReadOptions};
 pub use table::{HudiOpen, HudiTable};
 pub use target::{
     HudiCreate, IF_EXISTS, IF_EXISTS_IGNORE, META, NewHudiTable, ONE_PARTITION, WritableHudiTable,
+    WriteTasks,
 };
 pub use write_options::HudiWriteOptions;

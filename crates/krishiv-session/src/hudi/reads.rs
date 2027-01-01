@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_hudi::{
     HudiCreate, HudiOpen, HudiReadOptions, HudiTable, HudiWriteOptions, NewHudiTable,
-    WritableHudiTable,
+    WritableHudiTable, WriteTasks,
 };
 use krishiv_exec::planner::TableProvider;
 use krishiv_plan::ReadSource;
@@ -134,6 +134,17 @@ impl HudiReads {
         }
     }
 
+    /// The partition columns of the table `source` reads (opening it), which its own properties name.
+    ///
+    /// # Errors
+    /// As [`Self::open`]; a table partitioned by something else than columns.
+    pub(crate) async fn partition_columns(
+        &self,
+        source: &ReadSource,
+    ) -> Result<Vec<String>, KrishivError> {
+        self.open(source).await?.partition_columns()
+    }
+
     /// The table `source` reads, for a change that is not a query.
     ///
     /// # Errors
@@ -143,7 +154,17 @@ impl HudiReads {
         source: &ReadSource,
     ) -> Result<WritableHudiTable, KrishivError> {
         let table = self.open(source).await?;
-        Ok(table.writable(self.inputs.runtime.clone()))
+        Ok(table.writable(self.tasks()))
+    }
+
+    /// Where writes commit. A commit can end after its statement, when a cancel came too late for it, so it
+    /// drops what the session has cached of files itself.
+    fn tasks(&self) -> WriteTasks {
+        let cache = Arc::clone(&self.inputs.cache);
+        WriteTasks {
+            handle: self.inputs.runtime.clone(),
+            ended: Arc::new(move || cache.invalidate_files()),
+        }
     }
 
     /// The table a write makes at `source` with the columns of `schema`. Nothing is written before its
@@ -166,7 +187,7 @@ impl HudiReads {
             store,
             root,
             schema,
-            handle: self.inputs.runtime.clone(),
+            tasks: self.tasks(),
         };
         NewHudiTable::new(new, write)
     }
@@ -217,7 +238,7 @@ impl HudiReads {
         let read = HudiReadOptions::parse(&asked)?;
         let (store, root) = located(self.inputs.paths.as_ref(), paths, &asked, "Hudi")?;
         self.find(&format!("{}\u{0}{read:?}", table_key(&store, &root)))
-            .map(|t| t.writable(self.inputs.runtime.clone()).provider(options))
+            .map(|t| t.writable(self.tasks()).provider(options))
             .ok_or_else(|| internal("a Hudi scan whose table was not opened before planning"))
     }
 }

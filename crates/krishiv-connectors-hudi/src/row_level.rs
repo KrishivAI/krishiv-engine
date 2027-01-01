@@ -112,7 +112,8 @@ impl RowLevelTable for HudiRowLevel {
     fn rewriter(&self, request: &RowLevelWrite) -> krishiv_exec::Result<Arc<dyn Sink>> {
         let inner = &self.target.table.inner;
         Ok(Arc::new(HudiWrite::new(Job {
-            handle: self.target.handle.clone(),
+            tasks: self.target.tasks.clone(),
+            times: crate::lock::Times::default(),
             place: self.target.place(&request.options)?,
             change: Change::RowLevel {
                 instant: newest_instant(&inner.table),

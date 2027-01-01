@@ -506,6 +506,25 @@ impl Session {
                     }
                     .into());
                 }
+                // Without them a dynamic overwrite would take the table for one without partitions, and
+                // replace all of it.
+                let own = env.catalog.hudi().partition_columns(&source).await?;
+                let declared = &table.layout.partition_columns;
+                let agrees = declared.len() == own.len()
+                    && (declared.iter().zip(&own)).all(|(a, b)| a.eq_ignore_ascii_case(b));
+                if !declared.is_empty() && !agrees {
+                    return Err(krishiv_common::error::UnsupportedFeatureTableOperation {
+                        table_name: shown,
+                        operation: format!(
+                            "PARTITIONED BY ({}) over the Hudi table at the location, whose partition \
+                             columns are ({})",
+                            declared.join(", "),
+                            own.join(", ")
+                        ),
+                    }
+                    .into());
+                }
+                table.layout.partition_columns = own;
             }
             (None, _) => {
                 if table.columns.is_empty() {
@@ -602,13 +621,16 @@ impl Session {
             krishiv_sql::StatementClass::Write,
         )
         .await?;
-        let columns = path_columns(&qualified, env).await?;
-        Ok(columns.map(|columns| {
-            let mut table = entry(&qualified, &[]);
-            path.clone_into(&mut table.name);
-            table.columns = columns;
-            Arc::new(table)
-        }))
+        let Some(columns) = path_columns(&qualified, env).await? else {
+            return Ok(None);
+        };
+        let mut table = entry(&qualified, &[]);
+        path.clone_into(&mut table.name);
+        table.columns = columns;
+        // A dynamic overwrite replaces the partitions it writes, and no others.
+        let source = hudi_source(&qualified, &BTreeMap::new());
+        table.layout.partition_columns = env.catalog.hudi().partition_columns(&source).await?;
+        Ok(Some(Arc::new(table)))
     }
 
     /// The mode and options of an `INSERT` into `table`, refusing what the write would refuse of them.

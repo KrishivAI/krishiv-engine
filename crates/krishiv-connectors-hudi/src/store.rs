@@ -20,6 +20,7 @@ use object_store::{
 };
 
 use crate::error::internal;
+use crate::fence::Fence;
 
 /// The name errors carry.
 const NAME: &str = "krishiv";
@@ -37,7 +38,7 @@ const DELETES_AT_ONCE: usize = 16;
 const METADATA: &str = ".hoodie";
 
 /// The store of one table for one query, as the library wants it: only below the table's folder, and read
-/// only unless made by [`writable`](Self::writable).
+/// only unless made by [`writable`](Self::writable), whose [`Fence`] is asked before every write and delete.
 ///
 /// A ranged read needs the file's size and version, which the library does not pass on: the first read of a
 /// data file asks for them (one HEAD), later reads use the remembered answer.
@@ -45,7 +46,8 @@ pub(crate) struct IoStore {
     ctx: IoContext,
     id: StoreId,
     root: Path,
-    writes: bool,
+    /// Set for a store that writes and deletes too.
+    writes: Option<Arc<Fence>>,
     known: Arc<Mutex<KnownFiles>>,
 }
 
@@ -55,24 +57,16 @@ impl IoStore {
             ctx,
             id,
             root,
-            writes: false,
+            writes: None,
             known: Arc::default(),
         }
     }
 
     /// A store that writes and deletes too.
-    pub(crate) fn writable(ctx: IoContext, id: StoreId, root: Path) -> Self {
+    pub(crate) fn writable(ctx: IoContext, id: StoreId, root: Path, fence: Arc<Fence>) -> Self {
         Self {
-            writes: true,
+            writes: Some(fence),
             ..Self::new(ctx, id, root)
-        }
-    }
-
-    fn may_write(&self, path: &Path, what: &str) -> StoreResult<()> {
-        if self.writes {
-            self.check(path)
-        } else {
-            Err(unsupported(what))
         }
     }
 
@@ -187,10 +181,15 @@ impl ObjectStore for IoStore {
         payload: PutPayload,
         options: PutOptions,
     ) -> StoreResult<PutResult> {
-        self.may_write(location, "a write")?;
-        let put = self
-            .write(location, Bytes::from(payload), options.mode)
-            .await;
+        let fence = self.writes.as_ref();
+        let fence = fence.ok_or_else(|| unsupported("a write"))?;
+        self.check(location)?;
+        let bytes = Bytes::from(payload);
+        let put = match fence.put(location, &bytes).await {
+            Ok(true) => Ok(()),
+            Ok(false) => self.write(location, bytes, options.mode).await,
+            Err(e) => Err(failed(e)),
+        };
         // A read may have remembered the file that was there before.
         self.known().remove(location);
         put?;
@@ -246,22 +245,23 @@ impl ObjectStore for IoStore {
         &self,
         locations: BoxStream<'static, StoreResult<Path>>,
     ) -> BoxStream<'static, StoreResult<Path>> {
-        if !self.writes {
+        let Some(fence) = self.writes.clone() else {
             return stream::once(async { Err(unsupported("a delete")) }).boxed();
-        }
+        };
         let store = Arc::new(Self {
             ctx: self.ctx.clone(),
             id: self.id.clone(),
             root: self.root.clone(),
-            writes: true,
+            writes: Some(Arc::clone(&fence)),
             known: Arc::clone(&self.known),
         });
         locations
             .map(move |location| {
-                let store = Arc::clone(&store);
+                let (store, fence) = (Arc::clone(&store), Arc::clone(&fence));
                 async move {
                     let location = location?;
                     store.check(&location)?;
+                    fence.delete().await.map_err(failed)?;
                     store.known().remove(&location);
                     let deleted = store.ctx.delete(&store.id, &location).await;
                     deleted.map_err(failed)?;
@@ -382,6 +382,7 @@ mod tests {
     use object_store::memory::InMemory;
 
     use super::*;
+    use crate::lock::{Cancelled, TableLock, Times};
 
     fn table_store() -> (IoStore, Arc<InMemory>) {
         let inner = Arc::new(InMemory::new());
@@ -433,7 +434,21 @@ mod tests {
     #[tokio::test]
     async fn a_writable_store_writes_and_deletes_in_the_tables_folder_only() {
         let (read, inner) = table_store();
-        let store = IoStore::writable(read.ctx.clone(), read.id.clone(), read.root.clone());
+        let (ctx, id, root) = (read.ctx.clone(), read.id.clone(), read.root.clone());
+        let never: Cancelled = Arc::new(|| None);
+        let lock = TableLock::acquire(
+            &ctx,
+            &id,
+            &root,
+            "w",
+            &tokio::runtime::Handle::current(),
+            Times::default(),
+            &never,
+        )
+        .await
+        .unwrap();
+        let fence = Arc::new(Fence::new(lock.lease(), never, root.clone()));
+        let store = IoStore::writable(ctx, id, root, fence);
         let path = Path::from("t/a");
         let large = Bytes::from(vec![7_u8; ONE_REQUEST + 1]);
         for bytes in [Bytes::from_static(b"small"), large, Bytes::new()] {

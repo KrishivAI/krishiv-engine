@@ -112,9 +112,13 @@ Limits of writes:
 - The rows of one write must fit in the query's memory. The base files an upsert or delete rewrites are read by the Hudi library and are not
   counted in it.
 - Writers of Krishiv take turns through a lock of Krishiv's own. Other engines do not honour it: do not let them write the table at the same time.
-  It is a lease of 60 seconds: a writer whose commit stalls for longer than that can be taken over while it still writes.
-- A cancelled save can still commit. A cached relation of the table read before it did keeps the old rows until it is refreshed or
-  unpersisted.
+  It is a lease of 60 seconds. A writer that stalls for longer is taken over, and its save then fails with `KRISHIV_CONCURRENT_COMMIT` and
+  commits nothing. If its commit was already decided, the next writer finishes that commit first. A request that was under way
+  when the writer stalled can leave a file that no commit names.
+- A cancelled save stops and commits nothing, unless its commit was already decided: then the rows are in the table although the save reports
+  the cancel. Cached relations of the table are dropped when such a commit ends. A cancelled `CREATE TABLE ... AS SELECT` can leave an empty table.
+- When the store stops answering in the middle of a commit, the error can say that it is not known whether the write was committed.
+  Look at the table before you write again.
 - An `UPDATE` that gives a row a lower ordering value keeps the stored row, as Hudi's event time ordering does.
 - Old file versions are not cleaned, so storage grows until another engine cleans the table.
 - `krishiv.write.idempotencyKey` is refused.

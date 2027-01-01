@@ -11,24 +11,32 @@
 //! when the newest file is released, or has not changed for [`LEASE`] by the waiter's own clock. Clocks of
 //! two machines are never compared.
 //!
-//! As with every lease, a holder that sleeps longer than the lease and wakes up in its commit is not
-//! stopped. [`TableLock::held`] renews the lease right before the commit and fails for a holder that was
-//! taken over, which leaves a commit that stalls for longer than the lease.
+//! A lease alone cannot stop a holder that sleeps through it and wakes up in its commit. So a commit is
+//! decided by the lock's numbers and not by the clock ([`Lease::commit`]): the holder stores what the commit
+//! writes in a file `commit-<name>` beside the lock, and takes the next number with that name in it. If
+//! another writer has taken the number, the commit did not happen and cannot happen any more. If the holder
+//! has it, the commit has happened: who takes the lock next reads the name and writes what the holder did not
+//! get to write, before it looks at the table. All files of a commit are created only if there are none, so
+//! that writing them twice changes nothing.
+//!
+//! Other writes and deletes of a holder check the lease ([`Lease::confirm`]). One such request that is under
+//! way for longer than the lease can still arrive; it is a file that no commit names.
 //! Other engines do not know this lock.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
 use krishiv_common::error::{KrishivConcurrentCommit, KrishivError};
 use krishiv_io::{IoContext, PutIfAbsent, StoreId};
 use object_store::path::Path;
+use serde_json::{Value, json};
 use tokio::runtime::Handle;
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
-use crate::error::unsupported;
+use crate::error::{internal, unsupported};
 
 /// How often a holder shows that it is alive.
 const BEAT: Duration = Duration::from_secs(10);
@@ -40,6 +48,13 @@ const POLL: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(600);
 
 const RELEASED: &str = "released";
+/// How the files of decided commits are named. No number starts like this.
+const COMMIT: &str = "commit-";
+/// The version of a commit's file.
+const COMMIT_VERSION: u64 = 1;
+
+/// The error of a query that was cancelled, `None` while it runs.
+pub(crate) type Cancelled = Arc<dyn Fn() -> Option<KrishivError> + Send + Sync>;
 
 /// The times of a lock.
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +81,23 @@ impl Default for Times {
 struct Files {
     ctx: IoContext,
     store: StoreId,
+    /// The table's folder.
+    root: Path,
     folder: Path,
+}
+
+/// What the lock's folder holds.
+struct Listed {
+    /// In order.
+    numbers: Vec<u64>,
+    /// The names of the commits' files.
+    commits: Vec<String>,
+}
+
+impl Listed {
+    fn newest(&self) -> Option<u64> {
+        self.numbers.last().copied()
+    }
 }
 
 impl Files {
@@ -75,15 +106,21 @@ impl Files {
         self.folder.clone().join(format!("{number:020}"))
     }
 
-    /// The numbers there are, in order.
-    async fn numbers(&self) -> Result<Vec<u64>, KrishivError> {
+    async fn list(&self) -> Result<Listed, KrishivError> {
         let listed = self.ctx.list(&self.store, &self.folder).await?;
-        let mut numbers: Vec<u64> = listed
-            .iter()
-            .filter_map(|f| f.location.filename()?.parse().ok())
-            .collect();
-        numbers.sort_unstable();
-        Ok(numbers)
+        let mut out = Listed {
+            numbers: Vec::new(),
+            commits: Vec::new(),
+        };
+        for name in listed.iter().filter_map(|f| f.location.filename()) {
+            if name.starts_with(COMMIT) {
+                out.commits.push(name.to_owned());
+            } else if let Ok(number) = name.parse() {
+                out.numbers.push(number);
+            }
+        }
+        out.numbers.sort_unstable();
+        Ok(out)
     }
 
     async fn read(&self, number: u64) -> Result<Option<Bytes>, KrishivError> {
@@ -95,63 +132,405 @@ impl Files {
             .put_object(&self.store, &self.path(number), text.into())
             .await
     }
+
+    async fn delete_commit(&self, name: &str) -> Result<(), KrishivError> {
+        let path = self.folder.clone().join(name);
+        self.ctx.delete(&self.store, &path).await
+    }
+
+    /// Stores the files of a commit as `name`: a line of JSON, and the contents one after the other.
+    async fn write_commit(&self, name: &str, files: &[(Path, Bytes)]) -> Result<(), KrishivError> {
+        let mut entries = Vec::with_capacity(files.len());
+        for (path, bytes) in files {
+            let within = path.as_ref().strip_prefix(self.root.as_ref());
+            let within = within
+                .map(|p| p.trim_start_matches('/'))
+                .ok_or_else(|| internal(format!("a Hudi commit file {path} outside the table")))?;
+            entries.push(json!({"path": within, "length": bytes.len()}));
+        }
+        let head = json!({"version": COMMIT_VERSION, "files": entries});
+        let mut content = format!("{head}\n").into_bytes();
+        for (_, bytes) in files {
+            content.extend_from_slice(bytes);
+        }
+        let path = self.folder.clone().join(name);
+        self.ctx
+            .put_object(&self.store, &path, content.into())
+            .await
+    }
+
+    /// The files of the commit `name`; `None` when it is over and its file is gone.
+    async fn read_commit(&self, name: &str) -> Result<Option<Vec<(Path, Bytes)>>, KrishivError> {
+        let path = self.folder.clone().join(name);
+        let Some(content) = self.ctx.get_object(&self.store, &path).await? else {
+            return Ok(None);
+        };
+        let files = parse_commit(&self.root, &content);
+        files.map(Some).ok_or_else(|| {
+            internal(format!(
+                "{path}, an unfinished Hudi commit, is damaged or from a newer version"
+            ))
+        })
+    }
+
+    /// Whether `path` holds `bytes`; `None` when there is no such file.
+    async fn holds(&self, path: &Path, bytes: &Bytes) -> Result<Option<bool>, KrishivError> {
+        let stored = self.ctx.get_object(&self.store, path).await?;
+        Ok(stored.map(|stored| stored == *bytes))
+    }
+
+    /// Creates `path` with `bytes`, if it is not there yet; `false` when it is there with other content.
+    async fn land(&self, path: &Path, bytes: &Bytes) -> Result<bool, KrishivError> {
+        let put = self.ctx.put_if_absent(&self.store, path, bytes.clone());
+        let failed = match put.await {
+            Ok(PutIfAbsent::Created) => return Ok(true),
+            Ok(PutIfAbsent::Exists) => None,
+            Ok(PutIfAbsent::Unsupported) => return Err(no_create()),
+            Err(e) => Some(e),
+        };
+        match (self.holds(path, bytes).await, failed) {
+            (Ok(Some(same)), _) => Ok(same),
+            (Ok(None) | Err(_), Some(e)) | (Err(e), None) => Err(e),
+            (Ok(None), None) => Err(internal(format!("{path} exists and cannot be read"))),
+        }
+    }
+}
+
+fn no_create() -> KrishivError {
+    unsupported("writing a Hudi table on a store that cannot create a file only if there is none")
+}
+
+/// The files in `content`, which [`Files::write_commit`] wrote.
+fn parse_commit(root: &Path, content: &Bytes) -> Option<Vec<(Path, Bytes)>> {
+    let line = content.iter().position(|b| *b == b'\n')?;
+    let head: Value = serde_json::from_slice(content.get(..line)?).ok()?;
+    if head.get("version")?.as_u64()? != COMMIT_VERSION {
+        return None;
+    }
+    let mut at = line.checked_add(1)?;
+    let mut files = Vec::new();
+    for file in head.get("files")?.as_array()? {
+        let within = file.get("path")?.as_str()?;
+        if !within.starts_with(".hoodie/") {
+            return None;
+        }
+        let end = at.checked_add(usize::try_from(file.get("length")?.as_u64()?).ok()?)?;
+        if end > content.len() {
+            return None;
+        }
+        // Not `from`, which would encode the encoded name again.
+        let path = Path::parse(format!("{root}/{within}")).ok()?;
+        files.push((path, content.slice(at..end)));
+        at = end;
+    }
+    (at == content.len()).then_some(files)
+}
+
+/// What a lock's file says: whether the lock is released, and the commit that its holder decided and may not
+/// have finished.
+fn parse_lock(content: &[u8]) -> (bool, Option<String>) {
+    let text = String::from_utf8_lossy(content);
+    let mut lines = text.lines();
+    let released = lines.next() == Some(RELEASED);
+    let pending = lines
+        .next()
+        .filter(|name| name.starts_with(COMMIT) && !name.contains('/'));
+    (released, pending.map(str::to_owned))
+}
+
+/// What the holder knows about its lock.
+struct State {
+    number: u64,
+    /// The commit that is decided and whose file is not known to be deleted.
+    pending: Option<String>,
+    /// Makes every content of the lock's files another one.
+    count: u64,
+    /// The lease runs at least from here.
+    renewed: Instant,
+    /// Another writer took the lock over, or nobody knows who has it.
+    lost: bool,
+}
+
+/// How an attempt to take the next number ended.
+enum Claim {
+    Taken,
+    /// Another writer has it or a later one.
+    Lost,
+    /// A request failed, so it is not known which.
+    Unknown(KrishivError),
+}
+
+/// The lease of a held lock, which the table's store checks before it writes.
+pub(crate) struct Lease {
+    files: Files,
+    writer: String,
+    times: Times,
+    /// Held during the requests, so that the lock's files change one after the other.
+    state: Mutex<State>,
+}
+
+impl Lease {
+    fn taken_over(&self) -> KrishivError {
+        KrishivConcurrentCommit {
+            root: format!("{}/{}", self.files.store, self.files.root),
+            version: "a writer that took over the lock of this one".to_owned(),
+        }
+        .into()
+    }
+
+    /// Writes the lock's file with `first` as its first line.
+    async fn write(&self, state: &State, first: &str) -> Result<(), KrishivError> {
+        let text = lock_text(first, state.pending.as_deref());
+        self.files.write(state.number, text).await
+    }
+
+    /// Starts the lease again.
+    async fn renew(&self, state: &mut State) -> Result<(), KrishivError> {
+        let now = Instant::now();
+        state.count = state.count.saturating_add(1);
+        self.write(state, &format!("{} {}", self.writer, state.count))
+            .await?;
+        // A waiter counts the lease from the last change it saw. The list comes after the write, to see a
+        // waiter that did not wait for it.
+        if self.files.list().await?.newest() != Some(state.number) {
+            state.lost = true;
+            return Err(self.taken_over());
+        }
+        state.renewed = now;
+        Ok(())
+    }
+
+    fn half_over(&self, state: &State) -> bool {
+        state.renewed.elapsed() >= self.times.lease / 2
+    }
+
+    /// Fails when another writer took the lock over; otherwise at least half of the lease is left.
+    pub(crate) async fn confirm(&self) -> Result<(), KrishivError> {
+        let mut state = self.state.lock().await;
+        if state.lost {
+            return Err(self.taken_over());
+        }
+        if self.half_over(&state) {
+            self.renew(&mut state).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes the number after the holder's, with `pending` in it.
+    async fn claim(&self, state: &mut State, pending: Option<String>) -> Claim {
+        let old = state.number;
+        let now = Instant::now();
+        state.number = old.saturating_add(1);
+        state.count = state.count.saturating_add(1);
+        let path = self.files.path(state.number);
+        let first = format!("{} {}", self.writer, state.count);
+        let text = lock_text(&first, pending.as_deref());
+        let (ctx, store) = (&self.files.ctx, &self.files.store);
+        match ctx.put_if_absent(store, &path, text.into()).await {
+            Ok(PutIfAbsent::Created) => {}
+            Ok(PutIfAbsent::Exists | PutIfAbsent::Unsupported) => return Claim::Lost,
+            Err(e) => return Claim::Unknown(e),
+        }
+        // Old numbers are deleted, so a holder that slept can create one again.
+        match self.files.list().await {
+            Ok(listed) if listed.newest() == Some(state.number) => {}
+            Ok(_) => {
+                let _ = ctx.delete(store, &path).await;
+                return Claim::Lost;
+            }
+            Err(e) => return Claim::Unknown(e),
+        }
+        state.pending = pending;
+        state.renewed = now;
+        let _ = ctx.delete(store, &self.files.path(old)).await;
+        Claim::Taken
+    }
+
+    /// Creates `files` in order, all or none of them, and the last one makes the commit.
+    ///
+    /// # Errors
+    /// `KRISHIV_CONCURRENT_COMMIT` when another writer took the lock over, and errors of the store. Nothing
+    /// is committed then, unless the error says that it is not known.
+    pub(crate) async fn commit(&self, files: &[(Path, Bytes)]) -> Result<(), KrishivError> {
+        let mut state = self.state.lock().await;
+        if state.lost {
+            return Err(self.taken_over());
+        }
+        let writer = self.writer.replace(' ', "-");
+        let name = format!("{COMMIT}{writer}-{}", state.count);
+        if let Err(e) = self.files.write_commit(&name, files).await {
+            let _ = self.files.delete_commit(&name).await;
+            return Err(e);
+        }
+        match self.claim(&mut state, Some(name.clone())).await {
+            Claim::Taken => {}
+            Claim::Lost => {
+                state.lost = true;
+                let _ = self.files.delete_commit(&name).await;
+                return Err(self.taken_over());
+            }
+            Claim::Unknown(e) => return self.undo(&mut state, &name, files, false, e).await,
+        }
+        for (path, bytes) in files {
+            if self.half_over(&state) {
+                match self.files.list().await {
+                    Ok(listed) if listed.newest() == Some(state.number) => {}
+                    // The writer that took over finishes the commit, and may be far ahead by now.
+                    Ok(_) => {
+                        state.lost = true;
+                        return Ok(());
+                    }
+                    Err(e) => return self.undo(&mut state, &name, files, true, e).await,
+                }
+            }
+            match self.files.land(path, bytes).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    let e = self.taken_over();
+                    // Nobody can finish it: the file of another commit stands in its place.
+                    let _ = self.undo(&mut state, &name, files, true, e).await;
+                    return Err(self.taken_over());
+                }
+                Err(e) => return self.undo(&mut state, &name, files, true, e).await,
+            }
+        }
+        // If the file stays, the next writer finds that everything in it is done.
+        if self.files.delete_commit(&name).await.is_ok() {
+            state.pending = None;
+        }
+        Ok(())
+    }
+
+    /// Takes back the commit `name`, which failed with `error`, before another writer finishes it.
+    /// `decided` says whether its number was surely taken.
+    async fn undo(
+        &self,
+        state: &mut State,
+        name: &str,
+        files: &[(Path, Bytes)],
+        decided: bool,
+        error: KrishivError,
+    ) -> Result<(), KrishivError> {
+        let claim = self.claim(state, None).await;
+        if decided && matches!(claim, Claim::Lost) {
+            // Who took the number has read the name, and finishes the commit.
+            state.lost = true;
+            return Ok(());
+        }
+        let landed = match files.last() {
+            Some((path, bytes)) => self.files.holds(path, bytes).await,
+            None => Ok(None),
+        };
+        if matches!(landed, Ok(Some(true))) {
+            return Ok(());
+        }
+        let _ = self.files.delete_commit(name).await;
+        if matches!(claim, Claim::Taken) && landed.is_ok() {
+            return Err(error);
+        }
+        // The files of the write must stay, for the case that it is committed.
+        state.lost = true;
+        Err(internal(format!(
+            "it is not known whether a write to the Hudi table {} was committed, look at the table before \
+             writing again: {error}",
+            self.files.root
+        )))
+    }
+
+    /// Writes what the holder before this one decided and did not finish.
+    async fn finish(&self) -> Result<(), KrishivError> {
+        let mut state = self.state.lock().await;
+        let Some(name) = state.pending.clone() else {
+            return Ok(());
+        };
+        if let Some(files) = self.files.read_commit(&name).await? {
+            for (path, bytes) in &files {
+                if !self.files.land(path, bytes).await? {
+                    break;
+                }
+            }
+            self.files.delete_commit(&name).await?;
+        }
+        state.pending = None;
+        Ok(())
+    }
+
+    /// Lets the next writer in.
+    async fn end(&self) -> Result<(), KrishivError> {
+        let state = self.state.lock().await;
+        if state.lost {
+            return Ok(());
+        }
+        self.write(&state, RELEASED).await
+    }
+}
+
+fn lock_text(first: &str, pending: Option<&str>) -> String {
+    pending.map_or_else(|| first.to_owned(), |name| format!("{first}\n{name}"))
 }
 
 /// A held lock. Dropping it releases the lock in the background.
 pub(crate) struct TableLock {
-    files: Files,
-    number: u64,
-    writer: String,
-    /// Set when the lock was found taken by another writer.
-    lost: Arc<AtomicBool>,
+    lease: Arc<Lease>,
     beats: JoinHandle<()>,
     handle: Handle,
     released: bool,
 }
 
 impl TableLock {
-    /// Waits for the lock of the table at `root`. `writer` names this write and no other.
+    /// Waits for the lock of the table at `root`, and finishes the commit of a holder before this one that
+    /// did not. `writer` names this write and no other.
     ///
     /// # Errors
     /// `KRISHIV_CONCURRENT_COMMIT` when other writers hold it for too long, `KRISHIV_UNSUPPORTED_FEATURE`
-    /// for a store that cannot create a file only if there is none, and errors of the store.
+    /// for a store that cannot create a file only if there is none, the error of a cancelled query, and
+    /// errors of the store.
     pub(crate) async fn acquire(
         ctx: &IoContext,
         store: &StoreId,
         root: &Path,
         writer: &str,
-        handle: Handle,
+        handle: &Handle,
         times: Times,
+        cancelled: &Cancelled,
     ) -> Result<Self, KrishivError> {
         let files = Files {
             ctx: ctx.clone(),
             store: store.clone(),
+            root: root.clone(),
             folder: root.clone().join(".hoodie").join(".krishiv_lock"),
         };
         let started = Instant::now();
         // The newest file, its content, and since when it has had that content.
         let mut seen: Option<(u64, Option<Bytes>, Instant)> = None;
         loop {
-            let newest = files.numbers().await?.last().copied();
-            let next = match newest {
-                None => Some(1),
+            if let Some(e) = cancelled() {
+                return Err(e);
+            }
+            let next = match files.list().await?.newest() {
+                None => Some((1, None)),
                 Some(number) => {
                     let content = files.read(number).await?;
-                    let released = content
-                        .as_ref()
-                        .is_some_and(|c| c.as_ref() == RELEASED.as_bytes());
+                    let (released, pending) =
+                        content.as_deref().map(parse_lock).unwrap_or_default();
                     let since = match &seen {
                         Some((n, c, since)) if *n == number && *c == content => *since,
                         _ => Instant::now(),
                     };
                     seen = Some((number, content, since));
-                    (released || since.elapsed() >= times.lease).then(|| number.saturating_add(1))
+                    (released || since.elapsed() >= times.lease)
+                        .then(|| (number.saturating_add(1), pending))
                 }
             };
-            if let Some(number) = next
+            if let Some((number, pending)) = next
                 && let Some(lock) =
-                    Self::take(&files, number, writer, handle.clone(), times).await?
+                    Self::take(&files, number, pending, writer, handle, times).await?
             {
+                if let Err(e) = lock.lease.finish().await {
+                    // The commit stays in the lock's file, for the next writer.
+                    let _ = lock.release().await;
+                    return Err(e);
+                }
                 return Ok(lock);
             }
             if started.elapsed() >= times.patience {
@@ -165,75 +544,62 @@ impl TableLock {
         }
     }
 
-    /// Takes `number`, unless another writer has it or a later one.
+    /// Takes `number`, unless another writer has it or a later one. `pending` is the commit named in the
+    /// file before it.
     async fn take(
         files: &Files,
         number: u64,
+        pending: Option<String>,
         writer: &str,
-        handle: Handle,
+        handle: &Handle,
         times: Times,
     ) -> Result<Option<Self>, KrishivError> {
-        let first = format!("{writer} 0");
-        let created = files
-            .ctx
-            .put_if_absent(&files.store, &files.path(number), first.into())
-            .await?;
-        match created {
+        let now = Instant::now();
+        let first = lock_text(&format!("{writer} 0"), pending.as_deref());
+        let (ctx, store) = (&files.ctx, &files.store);
+        let path = files.path(number);
+        match ctx.put_if_absent(store, &path, first.into()).await? {
             PutIfAbsent::Created => {}
             PutIfAbsent::Exists => return Ok(None),
-            PutIfAbsent::Unsupported => {
-                return Err(unsupported(
-                    "writing a Hudi table on a store that cannot create a file only if there is none",
-                ));
-            }
+            PutIfAbsent::Unsupported => return Err(no_create()),
         }
         // Old numbers are deleted, so a writer that listed long ago can create one again.
-        let numbers = files.numbers().await?;
-        if numbers.last() != Some(&number) {
-            files.write(number, RELEASED.to_owned()).await?;
+        let listed = files.list().await?;
+        if listed.newest() != Some(number) {
+            let _ = ctx.delete(store, &path).await;
             return Ok(None);
         }
-        // What stays behind is only litter.
-        for old in numbers.into_iter().filter(|n| *n < number) {
-            let _ = files.ctx.delete(&files.store, &files.path(old)).await;
+        // What stays behind is only litter. A commit that no newest file named was not decided.
+        for old in listed.numbers.into_iter().filter(|n| *n < number) {
+            let _ = ctx.delete(store, &files.path(old)).await;
         }
-        let lost = Arc::new(AtomicBool::new(false));
-        let beats = handle.spawn(beat(
-            files.clone(),
-            number,
-            writer.to_owned(),
-            Arc::clone(&lost),
-            times,
-        ));
-        Ok(Some(Self {
+        for name in listed.commits {
+            if pending.as_ref() != Some(&name) {
+                let _ = files.delete_commit(&name).await;
+            }
+        }
+        let lease = Arc::new(Lease {
             files: files.clone(),
-            number,
             writer: writer.to_owned(),
-            lost,
-            beats,
-            handle,
+            times,
+            state: Mutex::new(State {
+                number,
+                pending,
+                count: 0,
+                renewed: now,
+                lost: false,
+            }),
+        });
+        Ok(Some(Self {
+            beats: handle.spawn(beat(Arc::clone(&lease))),
+            lease,
+            handle: handle.clone(),
             released: false,
         }))
     }
 
-    /// Renews the lease, so that what follows starts with all of it, and fails when another writer took
-    /// the lock over.
-    pub(crate) async fn held(&self) -> Result<(), KrishivError> {
-        if !self.lost.load(Ordering::Acquire) {
-            // A waiter counts the lease from the last change it saw. The list comes after the write, to
-            // see a waiter that did not wait for it.
-            self.files
-                .write(self.number, format!("{} held", self.writer))
-                .await?;
-            if self.files.numbers().await?.last() == Some(&self.number) {
-                return Ok(());
-            }
-        }
-        Err(KrishivConcurrentCommit {
-            root: format!("{}/{}", self.files.store, self.files.folder),
-            version: "a writer that took over the lock of this one".to_owned(),
-        }
-        .into())
+    pub(crate) fn lease(&self) -> Arc<Lease> {
+        Arc::clone(&self.lease)
     }
 
     /// Lets the next writer in.
@@ -245,7 +611,7 @@ impl TableLock {
         self.beats.abort();
         // Its last write must not land after ours.
         let _ = (&mut self.beats).await;
-        self.files.write(self.number, RELEASED.to_owned()).await
+        self.lease.end().await
     }
 }
 
@@ -255,32 +621,26 @@ impl Drop for TableLock {
             return;
         }
         self.beats.abort();
-        let (files, number) = (self.files.clone(), self.number);
+        let lease = Arc::clone(&self.lease);
         self.handle.spawn(async move {
-            let _ = files.write(number, RELEASED.to_owned()).await;
+            let _ = lease.end().await;
         });
     }
 }
 
-/// Rewrites the lock's file until it is stopped or finds a later number.
-async fn beat(files: Files, number: u64, writer: String, lost: Arc<AtomicBool>, times: Times) {
-    let mut written = Instant::now();
-    for count in 1_u64.. {
-        sleep(times.beat).await;
-        let newest = files.numbers().await;
-        if newest.is_ok_and(|n| n.last() != Some(&number)) {
-            lost.store(true, Ordering::Release);
-            return;
-        }
+/// Renews the lease until it is stopped or another writer has the lock.
+async fn beat(lease: Arc<Lease>) {
+    loop {
+        sleep(lease.times.beat).await;
+        let mut state = lease.state.lock().await;
         // A store that does not answer is asked again at the next beat, as long as the lease runs.
-        if files
-            .write(number, format!("{writer} {count}"))
-            .await
-            .is_ok()
+        if !state.lost
+            && lease.renew(&mut state).await.is_err()
+            && state.renewed.elapsed() >= lease.times.lease
         {
-            written = Instant::now();
-        } else if written.elapsed() >= times.lease {
-            lost.store(true, Ordering::Release);
+            state.lost = true;
+        }
+        if state.lost {
             return;
         }
     }
