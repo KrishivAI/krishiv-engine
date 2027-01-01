@@ -58,6 +58,10 @@ sys.stdout.buffer.write(cloudpickle.dumps(F))
 ";
 
 /// `open` hands out no stop guard, so the read must not end when it returns.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test macro blocks the test's own thread, not a worker"
+)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_partition_opened_without_a_stop_guard_is_read_to_its_end() {
     let Some(path) = std::env::var_os("KRISHIV_TEST_UDF_PYTHON").map(PathBuf::from) else {
