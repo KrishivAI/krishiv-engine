@@ -27,11 +27,12 @@ arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
 arrow-data.workspace = true
-# The staged rows of a materialized view's sink.
-arrow-ipc.workspace = true
+# The inbox segments' bodies, and the staged rows of a materialized view's sink.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true
+# One batch per inbox segment.
 arrow-select.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
