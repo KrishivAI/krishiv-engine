@@ -9,14 +9,13 @@ use krishiv_common::config::{
     Config, ConfigValue, METRICS_ENABLED, SERVER_MEMBER_ID, UI_ALLOWED_HOSTS, UI_ALLOWED_ORIGINS,
     UI_EMBED_HIDE_ATTRIBUTION, UI_EMBED_LINK_TTL, UI_ENABLED,
 };
+use krishiv_connect_server::auth::SessionOpenGate;
 use krishiv_server::guard::Guard;
 use krishiv_server::udf_workers::UdfWorkersProvider;
 use krishiv_session::auth::{Authenticated, ServerAuth};
 use krishiv_session::{EngineRuntime, Session, Transport};
 
-use super::{
-    allowed_hosts, caller_sessions, flag, metrics_need_token, open_gate, profile_choice, profiled,
-};
+use super::{allowed_hosts, caller_sessions, flag, metrics_need_token, profile_choice, profiled};
 
 /// Samples another service adds to `/metrics` once it exists (the Flight SQL service is built
 /// after the admin router).
@@ -48,14 +47,11 @@ fn ui_sessions(
     Ok((open, template))
 }
 
-/// The platform's session-open check for those sessions, `None` on a compute the platform does not run.
+/// The platform's session-open check for those sessions, asked through `gate`.
 fn session_admission(
-    config: &Config,
-) -> Result<Option<Arc<krishiv_server::session_source::SessionAdmission>>, String> {
-    let Some(gate) = open_gate(config)? else {
-        return Ok(None);
-    };
-    Ok(Some(Arc::new(move |caller, session_id| {
+    gate: Arc<SessionOpenGate>,
+) -> Arc<krishiv_server::session_source::SessionAdmission> {
+    Arc::new(move |caller, session_id| {
         let gate = Arc::clone(&gate);
         let caller = caller.clone();
         let session_id = session_id.to_owned();
@@ -65,9 +61,11 @@ fn session_admission(
             if caller.program.is_some() {
                 return Err(gate.refuse_program(&caller, &session_id));
             }
-            gate.admit(&caller, &session_id).await.map(|_| ())
+            gate.admit(&caller, &session_id)
+                .await
+                .map(|admitted| admitted.guard)
         })
-    })))
+    })
 }
 
 #[expect(
@@ -86,6 +84,7 @@ pub(super) fn admin_router(
     late: LateMetrics,
     udf_workers: Option<UdfWorkersProvider>,
     mut templates: Vec<String>,
+    editor_gate: Option<Arc<SessionOpenGate>>,
 ) -> Result<axum::Router, String> {
     let authenticated = auth.is_some();
     let revocable = auth.clone();
@@ -131,11 +130,23 @@ pub(super) fn admin_router(
         templates.push(template);
         admin_api = admin_api.with_sessions(open);
     }
+    if let Some(auth) = &revocable {
+        // `CheckStatement` starts from the catalogs and defaults a new session gets (ADR 0077).
+        let base = profiled(
+            Session::builder().runtime(Arc::clone(runtime)),
+            profile_choice(config)?,
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+        templates.push(base.id().to_owned());
+        admin_api = admin_api.with_statement_checks(base, Arc::clone(auth));
+    }
     if let Some(auth) = revocable {
         admin_api = admin_api.with_auth(auth);
     }
-    if let Some(admit) = session_admission(config)? {
-        admin_api = admin_api.with_session_admission(admit);
+    // MCP-E3: the admin API's and the editor's sessions ask the platform as Connect's do.
+    if let Some(gate) = &editor_gate {
+        admin_api = admin_api.with_session_admission(session_admission(Arc::clone(gate)));
     }
     let admin_v1 = krishiv_server::admin_v1::router(
         Arc::new(admin_api),
@@ -157,9 +168,8 @@ pub(super) fn admin_router(
             source = source.with_caller_sessions(open);
         }
         let mut source = source.with_template_sessions(templates);
-        // MCP-E3: the editor's sessions ask the platform as Connect's do (a gate of its own: its own 30 s cache).
-        if let Some(admit) = session_admission(config)? {
-            source = source.with_session_admission(admit);
+        if let Some(gate) = editor_gate {
+            source = source.with_session_admission(session_admission(gate));
         }
         // The `Host` allowlist (DNS rebinding, T-W5): on a loopback address the loopback names and
         // `krishiv.ui.allowedHosts`; on another address only when names are configured. The environment variable
