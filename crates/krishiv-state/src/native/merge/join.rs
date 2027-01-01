@@ -145,7 +145,7 @@ pub(super) async fn join(
         return Ok(Vec::new());
     }
     let _reserve = reader.budget().merge().await;
-    write(reader, job, at, names, limits).await
+    write(reader, job, names, limits).await
 }
 
 /// Whether a cut that is not newer than `at` may hide rows of `file`.
@@ -153,15 +153,19 @@ fn needs(file: &FileEntry, at: Stamp) -> bool {
     file.at < at && file.cuts_applied < at.epoch
 }
 
-/// Writes the cuts of the inputs of `job` that an older file still needs to files without rows. The caller has the
-/// reserve of a merge.
+/// Writes the cuts of the inputs of `job` that an older file still needs to files without rows. Their stamp is that of
+/// the newest input with cuts, which may be newer than all rows of the job: no cut may be newer than its file. The
+/// caller has the reserve of a merge.
 pub(super) async fn write(
     reader: &Reader,
     job: &MergeJob,
-    at: Stamp,
     names: &NextName,
     limits: OutputLimits,
 ) -> Result<Vec<FileEntry>, StoreError> {
+    let inputs: Vec<_> = job.inputs.iter().filter(|f| f.cuts > 0).collect();
+    let Some(at) = inputs.iter().map(|f| f.at).max() else {
+        return Ok(Vec::new());
+    };
     let older: Vec<_> = job.older.iter().filter(|f| needs(f, at)).collect();
     if older.is_empty() {
         return Ok(Vec::new());
@@ -174,7 +178,6 @@ pub(super) async fn write(
     let useful = |cut: &Cut| {
         !whole_slots.iter().any(|whole| covers(whole, cut)) && older.iter().any(|f| reaches(cut, f))
     };
-    let inputs: Vec<_> = job.inputs.iter().filter(|f| f.cuts > 0).collect();
     let mut sources = Vec::with_capacity(inputs.len());
     for entry in &inputs {
         sources.push(Source::open(reader, entry, inputs.len(), |_, _| true).await?);

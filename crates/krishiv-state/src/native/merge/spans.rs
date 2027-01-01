@@ -224,7 +224,7 @@ pub(super) async fn rewrite(
     let mut files = if part.cuts_done {
         Vec::new()
     } else {
-        join::write(reader, job, at, names, cut_limits).await?
+        join::write(reader, job, names, cut_limits).await?
     };
     let limits = OutputLimits {
         rows: limits.rows.min(ROWS),

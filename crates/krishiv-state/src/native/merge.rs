@@ -282,13 +282,18 @@ struct Part {
 }
 
 /// The passes of `job` if one is not enough: windows and other rows go to files of their own. Also, an output that
-/// does not claim all slots cannot hold every cut of an input that does. The cuts then come first, by themselves.
+/// does not claim all slots cannot hold every cut of an input that does, and one with older rows none that is newer. The
+/// cuts then come first, by themselves.
 fn parts_of(job: &MergeJob, windows: &WindowSlots) -> Option<Vec<Part>> {
     let valid = output_valid(&job.inputs);
     let kind = kind_of(&job.inputs, windows);
     let all_slots = |f: &Arc<FileEntry>| f.cuts > 0 && f.valid == Valid::All;
+    // No cut may be newer than its file: what asks whether a file needs the cuts of another compares their stamps.
+    let at = output_stamp(&job.inputs);
+    let newer = |f: &Arc<FileEntry>| f.cuts > 0 && Some(f.at) > at;
     // A file with cuts is never dropped whole, so those of windows have none.
     let apart = (valid != Valid::All && job.inputs.iter().any(all_slots))
+        || job.inputs.iter().any(newer)
         || (kind == Kind::Windows && job.inputs.iter().any(|f| f.cuts > 0));
     let slots = if kind == Kind::Mixed {
         union(job.inputs.iter().filter(|f| f.rows > 0))
@@ -381,7 +386,7 @@ pub(crate) async fn merge(
     let mut files = Vec::new();
     if job.inputs.iter().any(|f| f.cuts > 0) {
         let _reserve = reader.budget().merge().await;
-        files = join::write(reader, &job, at, names, cut_limits).await?;
+        files = join::write(reader, &job, names, cut_limits).await?;
     }
     for part in &parts {
         files.extend(match rewrite(reader, part, at, names, limits).await {

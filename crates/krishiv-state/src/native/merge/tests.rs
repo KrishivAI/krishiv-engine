@@ -556,6 +556,35 @@ fn cut_files_have_jobs_of_their_own_and_keep_the_age_of_each_cut() {
     assert!(pick(&joined, &HashSet::new(), &Arc::default()).is_none());
 }
 
+/// A job with a cut file that is newer than all its rows skips a file between the two.
+#[test]
+fn cuts_newer_than_the_rows_of_a_job_still_reach_the_files_between() {
+    let store = Store::new();
+    let of_file = CutStamp::OfFile { part: 2 };
+    let old = store.file(at(1, 0), &[("a", Some("old"))], vec![]);
+    let between = store.file(at(1, 1), &[("b", Some("cut"))], vec![]);
+    let cuts = store.write(at(1, 2), vec![], vec![cut("b", Some("c"), of_file)]);
+    // Once with a limited output, which cannot hold the cuts, and once with one that can.
+    for old in [limited(&old, &[(0, 1)]), old] {
+        let all = version([&old, &between, &cuts].map(Arc::clone).to_vec(), vec![]);
+        let merged = store.merge(&all, &[&old, &cuts]);
+        assert_eq!(store.get(&merged, "b"), None);
+        assert_eq!(store.scan(&merged).len(), 1);
+        let file = merged.files.iter().find(|f| f.cuts > 0).unwrap();
+        assert_eq!((file.rows, file.at), (0, at(1, 2)));
+        assert!(store.cuts(&merged).iter().all(|c| stamp(c) == at(1, 2)));
+
+        // The cuts are found again by all that compares stamps of files.
+        let newer = store.write(at(1, 3), vec![], vec![cut("x", None, of_file)]);
+        let files = [merged.files.clone(), vec![Arc::clone(&newer)]].concat();
+        let joined = store.merge(&version(files, vec![]), &[file, &newer]);
+        assert_eq!(store.get(&joined, "b"), None);
+        let settled = store.settle(joined);
+        assert_eq!(store.get(&settled, "b"), None);
+        assert!(store.get(&settled, "a").is_some());
+    }
+}
+
 #[test]
 fn a_join_leaves_out_what_no_file_needs_and_what_a_wider_cut_covers() {
     let store = Store::new();

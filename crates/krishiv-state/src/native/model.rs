@@ -18,7 +18,7 @@ use super::budget::{Budget, RESERVED, Sizes};
 use super::cache::Cache;
 use super::cuts::{split, stamp};
 use super::data::Data;
-use super::file::reader::DataFile;
+use super::file::reader::{DataFile, read};
 use super::merge;
 use super::output::OutputLimits;
 use super::testing::MemFiles;
@@ -344,6 +344,14 @@ impl World {
             let names = Arc::<dyn Fn() -> Arc<str> + Send + Sync>::clone(&self.names);
             let merged = block_on(self.data.merge(job.clone(), names)).unwrap();
             assert!(merged.iter().all(|f| f.level == job.level));
+            for entry in merged.iter().filter(|f| f.cuts > 0) {
+                let file = block_on(DataFile::open(&*self.files, entry)).unwrap();
+                for place in file.cuts_at(|_, _| true) {
+                    let stored = block_on(read(&*self.files, &entry.name, place)).unwrap();
+                    let cuts = file.cuts(entry, &stored).unwrap();
+                    assert!(cuts.iter().all(|cut| stamp(cut) <= entry.at));
+                }
+            }
             if merge::still_allowed(&worker.version, &job) {
                 self.merges += 1;
                 let gone: HashSet<_> = job.inputs.iter().map(|f| Arc::clone(&f.name)).collect();
