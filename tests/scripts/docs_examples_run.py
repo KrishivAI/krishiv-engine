@@ -145,12 +145,15 @@ def exceptions() -> dict[tuple[str, str], str]:
 
 def new_blocks(page: str, head: str, base: str, table: dict[tuple[str, str], str]) -> list[tuple[str, int, str]]:
     """The runnable blocks of `head` that are not in `base`, with neither an inline marker nor an exception."""
-    seen = Counter((kind, body) for kind, body, _, _ in steps(base))
+    # A skipped block never ran: it does not stand for a copy of itself that will.
+    seen = Counter((kind, body) for kind, body, inline, _ in steps(base) if inline is None)
     out: list[tuple[str, int, str]] = []
     for n, (kind, body, inline, _) in enumerate(steps(head), 1):
+        if inline is not None:
+            continue
         if seen[(kind, body)]:
             seen[(kind, body)] -= 1
-        elif inline is None and (page, "*") not in table and (page, str(n)) not in table:
+        elif (page, "*") not in table and (page, str(n)) not in table:
             out.append((page, n, kind))
     return out
 
@@ -159,14 +162,15 @@ def list_new(base: str) -> int:
     """Print the new blocks under docs/ since `base`: only a run can tell whether they work. Never a failure."""
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+        return subprocess.run(["git", *args], capture_output=True, encoding="utf-8", check=False)
 
-    changed = git("diff", "--name-only", "--no-renames", "--diff-filter=AM", base, "--", str(DOCS))
+    # -z: git quotes a non-ASCII name otherwise, and it would not end in ".md".
+    changed = git("diff", "-z", "--name-only", "--no-renames", "--diff-filter=AM", base, "--", str(DOCS))
     if changed.returncode != 0:
         print(changed.stderr, file=sys.stderr)
         return 1
     table = exceptions()
-    for page in changed.stdout.splitlines():
+    for page in changed.stdout.split("\0"):
         if not page.endswith(".md"):
             continue
         before = git("show", f"{base}:{page}")  # fails for an added page: every block is new

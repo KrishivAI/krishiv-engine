@@ -2,6 +2,7 @@
 """Tests of docs_examples_run.py: printed results, and what the exceptions file must cover (no wheel needed)."""
 
 import pathlib
+import subprocess
 
 import pytest
 
@@ -85,3 +86,23 @@ def test_new_blocks_are_those_not_in_the_base_page_and_not_exempt():
     assert run.new_blocks("p.md", head, base, {}) == [("p.md", 2, "python"), ("p.md", 4, "sql")]
     assert run.new_blocks("p.md", head, base, {("p.md", "2"): "r"}) == [("p.md", 4, "sql")]
     assert run.new_blocks("p.md", head, base, {("p.md", "*"): "r"}) == []
+
+
+def test_a_runnable_copy_before_a_skipped_block_is_new():
+    skipped = "<!-- no-run: x -->\n```python\nsame()\n```\n"
+    head = "```python\nsame()\n```\n" + skipped
+    assert run.new_blocks("p.md", head, skipped, {}) == [("p.md", 1, "python")]
+
+
+def test_new_blocks_of_a_page_with_a_non_ascii_name_are_listed(tmp_path, monkeypatch, capsys):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "café.md").write_text("```python\nnew()\n```\n", encoding="utf-8")
+    git("add", "docs")
+    assert run.list_new("HEAD") == 0
+    assert capsys.readouterr().out == "docs/café.md | 1 | new python block; it first runs in the merge queue\n"

@@ -142,6 +142,12 @@ jobs:
             | grep -qE '^(crates/krishiv-python/|python/|integrations/krishiv-sqlalchemy/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
           fi
+          # A new docs example first runs on a wheel, so it needs one in the merge queue. An assignment, not a
+          # pipe: a failing script fails the step.
+          if [ "$python" = false ]; then
+            new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+            if [ -n "$new" ]; then python=true; fi
+          fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
       # The test scope of a pull request: the changed crates and every crate that depends on them
@@ -527,7 +533,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git fetch -q --depth=1 origin "$BASE_SHA"
-          python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA" | sed 's/^/::notice::/'
+          new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+          if [ -n "$new" ]; then sed 's/^/::notice::/' <<< "$new"; fi
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
