@@ -22,7 +22,7 @@ use krishiv_types::DataType as SparkType;
 use crate::VortexFormat;
 use crate::reader_tests::Opened;
 use crate::tests::batch;
-use crate::writer::VortexEncoder;
+use crate::writer::{Recent, VortexEncoder};
 
 /// A finished file: its bytes, what `finish` returned and the most the
 /// encoder held.
@@ -148,6 +148,83 @@ fn between_calls_the_encoder_is_idle_and_accounts_for_its_rows() {
     }
 }
 
+/// What `buffered_bytes` adds for the rows in the repartition layouts.
+fn allowance(leaves: u64, batches: &[RecordBatch]) -> usize {
+    let mut recent = Recent::default();
+    for batch in batches {
+        let bytes = batch.columns().iter();
+        let bytes = bytes.map(|c| c.to_data().get_slice_memory_size().unwrap());
+        recent.push(batch.num_rows() as u64, bytes.sum::<usize>() as u64);
+    }
+    usize::try_from(recent.repartitioned(leaves)).unwrap()
+}
+
+/// Wide values after many narrow ones are counted at their own size.
+#[test]
+fn wide_rows_after_narrow_ones_are_counted() {
+    const WIDE: usize = 1000;
+    const WIDTH: usize = 16 << 10;
+    let column = |values: Vec<String>| {
+        let values: arrow_array::ArrayRef = Arc::new(arrow_array::StringArray::from(values));
+        RecordBatch::try_from_iter([("s", values)]).unwrap()
+    };
+    let narrow = column(vec![String::new(); 100_000]);
+    let wide = column((0..WIDE).map(|i| format!("{i:0WIDTH$}")).collect());
+    let mut e = VortexEncoder::new(&narrow.schema(), false).unwrap();
+    e.write(&narrow).unwrap();
+    e.write(&wide).unwrap();
+    assert!(e.buffered_bytes() >= WIDE * WIDTH, "{}", e.buffered_bytes());
+}
+
+/// Vortex keeps the validity of a struct until the file ends.
+#[test]
+fn struct_validity_is_counted_until_the_file_ends() {
+    const ROWS: usize = 1 << 16;
+    let child: ArrayRef = Arc::new(Int8Array::from(vec![1; ROWS]));
+    let nulls: Vec<bool> = (0..ROWS).map(|i| i % 2 == 0).collect();
+    let field = Arc::new(Field::new("i", DataType::Int8, true));
+    let s = StructArray::new(vec![field].into(), vec![child], Some(nulls.into()));
+    let rows = nullable(&[("s", Arc::new(s))]);
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
+    for _ in 0..512 {
+        e.write(&rows).unwrap();
+    }
+    // A bit a row, besides what the layouts and the sink hold.
+    let validity = 512 * ROWS / 8;
+    assert!(e.buffered_bytes() >= validity, "{}", e.buffered_bytes());
+}
+
+/// A nullable struct without a null is kept all the same, an array a batch.
+#[test]
+fn struct_validity_is_counted_without_nulls() {
+    let child: ArrayRef = Arc::new(Int8Array::from(vec![1]));
+    let field = Arc::new(Field::new("i", DataType::Int8, true));
+    let s = StructArray::new(vec![field].into(), vec![child], None);
+    let row = nullable(&[("s", Arc::new(s))]);
+    let mut e = VortexEncoder::new(&row.schema(), false).unwrap();
+    for _ in 0..1000 {
+        e.write(&row).unwrap();
+    }
+    assert!(e.buffered_bytes() >= 1000 * 256, "{}", e.buffered_bytes());
+}
+
+/// Rows too few to leave the first layout are counted all the same.
+#[test]
+fn rows_still_being_gathered_count_as_held() {
+    let rows = batch(100);
+    let mut e = VortexEncoder::new(&rows.schema(), false).unwrap();
+    e.write(&rows).unwrap();
+    let columns = rows.columns().iter();
+    let input: usize = columns
+        .map(|c| c.to_data().get_slice_memory_size().unwrap())
+        .sum();
+    assert!(
+        e.buffered_bytes() >= input,
+        "{} < {input}",
+        e.buffered_bytes()
+    );
+}
+
 /// A column of few values stays in one dictionary, whose values Vortex writes
 /// last; everything after them in the file would wait in memory (design note
 /// §6a). The other column makes the file large.
@@ -175,7 +252,9 @@ fn a_dictionary_column_does_not_hold_the_file_in_memory() {
     let file = encode(&batches[0].schema(), &batches).unwrap();
     let size = file.bytes.len();
     assert!(size > 30 << 20, "{size}");
-    assert!(file.peak < size / 2, "held {} of {size}", file.peak);
+    // Less the allowance for the rows Vortex does not count: two columns.
+    let held = file.peak - allowance(2, &batches);
+    assert!(held < size / 2, "held {held} of {size}");
 }
 
 /// A block of booleans at Vortex's default size is eight million rows, and it
@@ -203,11 +282,15 @@ fn boolean_columns_do_not_hold_the_file_in_memory() {
         ("nested", Arc::new(nested)),
         ("noise", Arc::new(Int8Array::from(noise))),
     ]);
-    let file = encode(&rows.schema(), &vec![rows; BATCHES]).unwrap();
+    let batches = vec![rows; BATCHES];
+    let file = encode(&batches[0].schema(), &batches).unwrap();
     let size = file.bytes.len();
     assert!(size > 20 << 20, "{size}");
+    // The validity of `nested`: 256 bytes for each block of rows written.
+    let validity = BATCHES * ROWS.div_ceil(8192) * 256;
     // What the buffers of three columns hold; at the default, 8 MB more.
-    assert!(file.peak < 12 << 20, "held {} of {size}", file.peak);
+    let held = file.peak - allowance(3, &batches) - validity;
+    assert!(held < 12 << 20, "held {held} of {size}");
 }
 
 #[test]

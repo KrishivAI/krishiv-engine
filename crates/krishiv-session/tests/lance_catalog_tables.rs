@@ -282,7 +282,7 @@ fn a_registered_table_is_changed_by_name() {
     );
     assert_eq!(
         e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
+        ErrorClass::UnsupportedFeatureTableOperation,
         "{e}"
     );
     assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);

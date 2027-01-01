@@ -168,7 +168,7 @@ fn a_scan_is_refused_by_name() {
     let lake = catalog(&server, &[]);
     let id = ident(&["s"], "t");
     let error = run(lake.load_table(&me(), &id, None, FORM)).unwrap_err();
-    assert_eq!(class(&error), "KRISHIV_UNSUPPORTED_FEATURE");
+    assert_eq!(class(&error), "KRISHIV_CATALOG_TABLE_UNSUPPORTED");
     assert!(error.to_string().contains("no Lance reader"), "{error}");
 }
 

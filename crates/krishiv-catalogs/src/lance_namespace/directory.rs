@@ -386,10 +386,13 @@ fn location(display: &str, name: &str) -> String {
     let folder = format!("{name}{SUFFIX}");
     if display.contains("://")
         && let Ok(mut url) = url::Url::parse(display)
-        && let Ok(mut segments) = url.path_segments_mut()
+        && url
+            .path_segments_mut()
+            .map(|mut segments| {
+                segments.pop_if_empty().push(&folder);
+            })
+            .is_ok()
     {
-        segments.pop_if_empty().push(&folder);
-        drop(segments);
         return url.into();
     }
     format!("{display}/{folder}")

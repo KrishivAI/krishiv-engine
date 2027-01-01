@@ -11,7 +11,8 @@ use std::mem::{align_of, offset_of, size_of};
 use std::sync::Arc;
 
 use krishiv_arrow_bridge::{
-    record_batch_59_to_60, record_batch_60_to_59, schema_59_to_60, schema_60_to_59,
+    record_batch_59_to_60, record_batch_60_to_59, record_batch_60_to_59_owned, schema_59_to_60,
+    schema_60_to_59,
 };
 use samples::{SpecArray, SpecSchema};
 
@@ -471,3 +472,139 @@ refuses_and_releases!(
     record_batch_60_to_59,
     "60 to 59"
 );
+
+/// A slice of no rows that starts inside its values crosses, and so does a
+/// timestamp's refusal: an empty time zone would arrive as none.
+#[test]
+fn an_empty_slice_crosses_and_an_empty_time_zone_is_refused() {
+    use arrow_array::{RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema, TimeUnit};
+
+    let text = StringArray::from(vec!["abc"]).slice(1, 0);
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(text) as _)]).unwrap();
+    let moved = record_batch_60_to_59(&batch).unwrap();
+    assert_eq!(record_batch_59_to_60(&moved).unwrap().num_rows(), 0);
+
+    let zoned = DataType::Timestamp(TimeUnit::Microsecond, Some("".into()));
+    let nested = DataType::Struct(vec![Field::new("t", zoned, true)].into());
+    let schema = Schema::new(vec![Field::new("c", nested, true)]);
+    let e = schema_60_to_59(&schema).unwrap_err().to_string();
+    assert!(e.contains("empty time zone"), "{e}");
+}
+
+#[test]
+fn an_empty_child_slice_crosses_and_an_empty_time_zone_is_refused_from_59() {
+    use arrow_array::{ListArray, RecordBatch, StringArray};
+    use arrow_buffer::OffsetBuffer;
+
+    let text = Arc::new(StringArray::from(vec!["abc"]).slice(1, 0));
+    let item = Arc::new(arrow_schema::Field::new(
+        "item",
+        arrow_schema::DataType::Utf8,
+        true,
+    ));
+    let list = ListArray::new(item, OffsetBuffer::from_lengths([0]), text, None);
+    let batch = RecordBatch::try_from_iter([("l", Arc::new(list) as _)]).unwrap();
+    assert_eq!(record_batch_60_to_59(&batch).unwrap().num_rows(), 1);
+
+    let zoned = arrow_schema_59::DataType::Timestamp(
+        arrow_schema_59::TimeUnit::Microsecond,
+        Some("".into()),
+    );
+    let field = arrow_schema_59::Field::new("t", zoned, true);
+    let e = schema_59_to_60(&arrow_schema_59::Schema::new(vec![field]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("empty time zone"), "{e}");
+}
+
+/// Vortex keeps a struct's validity to the end of the file, so it must not
+/// hold the column it came with.
+#[test]
+fn a_struct_validity_is_copied() {
+    use arrow_array::{Array, Int32Array, RecordBatch, StructArray};
+    use arrow_array_59::Array as _;
+
+    let child = Arc::new(Int32Array::from(vec![1, 2]));
+    let field = Arc::new(arrow_schema::Field::new(
+        "i",
+        arrow_schema::DataType::Int32,
+        true,
+    ));
+    let inner = StructArray::new(
+        vec![field].into(),
+        vec![child],
+        Some(vec![true, false].into()),
+    );
+    let source = inner.nulls().unwrap().buffer().as_ptr();
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(inner) as _)]).unwrap();
+    let moved = record_batch_60_to_59_owned(&batch).unwrap();
+    let data = moved.column(0).to_data();
+    let copied = data.nulls().unwrap();
+    assert_ne!(copied.buffer().as_ptr(), source);
+    assert_eq!(copied.iter().collect::<Vec<_>>(), [true, false]);
+}
+
+/// A slice crosses as its own rows only, not the allocation it was cut from.
+#[test]
+fn an_owned_batch_holds_only_its_rows() {
+    use arrow_array::{Array, BinaryArray, RecordBatch, StringViewArray, StructArray};
+    use arrow_array_59::Array as _;
+
+    let big = vec![7_u8; 1 << 20];
+    let bytes = BinaryArray::from(vec![big.as_slice(), b"x"]);
+    let long = "a string too long for a view".repeat(10_000);
+    let text = StringViewArray::from(vec![long.as_str(), "another string past twelve"]);
+    let field = Arc::new(arrow_schema::Field::new(
+        "t",
+        arrow_schema::DataType::Utf8View,
+        false,
+    ));
+    let nested = StructArray::from(vec![(field, Arc::new(text) as _)]);
+    let batch = RecordBatch::try_from_iter([
+        ("b", Arc::new(bytes) as _),
+        ("s", Arc::new(nested) as Arc<dyn Array>),
+    ])
+    .unwrap()
+    .slice(1, 1);
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    for column in owned.columns() {
+        let held = column.get_array_memory_size();
+        // A new block for long views is a few KiB; the source had 1 MiB.
+        assert!(held < 64 << 10, "{held}");
+    }
+}
+
+/// Views that share a value share its copy.
+#[test]
+fn shared_views_are_copied_once() {
+    use arrow_array::{RecordBatch, StringViewArray};
+    use arrow_array_59::Array as _;
+
+    let long = "x".repeat(1 << 16);
+    let one = StringViewArray::from(vec![long.as_str()]);
+    let views = vec![one.views()[0]; 1000];
+    let buffers = one.data_buffers().to_vec();
+    let shared = StringViewArray::new(views.into(), buffers, None);
+    let batch = RecordBatch::try_from_iter([("s", Arc::new(shared) as _)]).unwrap();
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    assert!(owned.column(0).get_array_memory_size() < 2 << 16);
+    assert_eq!(owned.num_rows(), 1000);
+}
+
+/// A dictionary's values are copied, not shared with the source.
+#[test]
+fn a_dictionary_owns_its_values() {
+    use arrow_array::types::Int32Type;
+    use arrow_array::{DictionaryArray, RecordBatch, StringArray};
+    use arrow_array_59::Array as _;
+
+    let values = StringArray::from(vec!["a", "b"]);
+    let source = values.values().as_ptr();
+    let keys = arrow_array::Int32Array::from(vec![1, 0]);
+    let column = DictionaryArray::<Int32Type>::new(keys, Arc::new(values));
+    let batch = RecordBatch::try_from_iter([("d", Arc::new(column) as _)]).unwrap();
+    let owned = record_batch_60_to_59_owned(&batch).unwrap();
+    let data = owned.column(0).to_data();
+    assert_ne!(data.child_data()[0].buffers()[1].as_ptr(), source);
+}

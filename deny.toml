@@ -241,7 +241,7 @@ deny = [
     # separate binary that evaluates no query; no other crate may depend on 0.2 (also in `skip` below).
     # The second: Vortex 0.93 requires jiff 0.2 for its own temporal extension types (ADR 0088 update
     # 2026-12-31); Krishiv reads and writes those through Arrow and takes no time zone result from it.
-    { crate = "jiff@0.2", wrappers = ["k8s-openapi", "kube-client", "kube-core", "lance-jsonb", "vortex-array", "vortex-error"], reason = "one jiff (V1 note D8)" },
+    { crate = "jiff@0.2", wrappers = ["k8s-openapi", "kube-client", "kube-core", "krishiv-format-vortex", "lance-jsonb", "vortex-array", "vortex-error"], reason = "one jiff (V1 note D8)" },
 ]
 
 # EXCEPTION (ADR 0029 update 2026-11-13, ADR 0028; design/P3-lakehouse.md §5.2):

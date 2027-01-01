@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature};
-use krishiv_common::secret::SecretString;
 use url::Url;
 
 pub use crate::auth::tokens::RestAuth;

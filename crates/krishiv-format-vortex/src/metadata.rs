@@ -10,8 +10,10 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use futures::FutureExt as _;
-use krishiv_arrow_bridge::schema_59_to_60;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_arrow_bridge::{arrow59, schema_59_to_60};
+use krishiv_common::error::{
+    KrishivError, KrishivUnsupportedFeature, UnsupportedDataTypeForDatasource,
+};
 use krishiv_io::{
     FileMetadata, FileRef, FileStatistics, FormatError, FormatResult, IoContext, Precision,
     PushReadAt,
@@ -117,6 +119,22 @@ pub(crate) fn file_statistics(rows: u64, bytes: u64) -> FileStatistics {
     stats
 }
 
+/// Whether a field inside `data_type` has a NUL byte in its name.
+fn has_nul(data_type: &arrow59::DataType) -> bool {
+    use arrow59::DataType as T;
+    let field = |f: &arrow59::Field| f.name().contains('\0') || has_nul(f.data_type());
+    match data_type {
+        T::List(f)
+        | T::LargeList(f)
+        | T::ListView(f)
+        | T::LargeListView(f)
+        | T::FixedSizeList(f, _)
+        | T::Map(f, _) => field(f),
+        T::Struct(fields) => fields.iter().any(|f| field(f)),
+        _ => false,
+    }
+}
+
 /// Reads `file`'s footer through `io`: one tail read of at least the largest
 /// postscript, then the ranges the footer needs, each through the scheduler.
 ///
@@ -181,6 +199,18 @@ pub async fn read_metadata(io: &IoContext, file: &FileRef) -> FormatResult<Arc<V
             .arrow()
             .to_arrow_schema(footer.dtype())
             .map_err(|e| vortex_error("Vortex schema", FormatError::CorruptFooter, &e))?;
+        // The Arrow C Data Interface the bridge uses has NUL-terminated names.
+        let nul = |f: &&Arc<arrow59::Field>| f.name().contains('\0') || has_nul(f.data_type());
+        if let Some(field) = schema.fields().iter().find(nul) {
+            return Err(FormatError::Other(
+                UnsupportedDataTypeForDatasource {
+                    format: "Vortex".to_owned(),
+                    column_name: format!("`{}`", field.name().escape_default()),
+                    column_type: "a field name with a NUL byte".to_owned(),
+                }
+                .into(),
+            ));
+        }
         let schema =
             schema_59_to_60(&schema).map_err(|e| FormatError::CorruptFooter(e.to_string()))?;
         let sizes = footer

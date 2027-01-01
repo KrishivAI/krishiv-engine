@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use krishiv_common::error::{
-    KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue, SchemaAlreadyExists,
-    SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
+    KrishivCatalogFailure, KrishivCatalogTableUnsupported, KrishivError, KrishivInvalidConfigValue,
+    SchemaAlreadyExists, SchemaNotEmpty, SchemaNotFound, TableOrViewAlreadyExists,
 };
 use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
@@ -343,13 +343,20 @@ impl CallerCatalog for LanceDeclared {
                 }
                 .into());
             }
-            Err(unsupported(if version.is_some() {
-                format!("time travel on the Lance table {relation}")
-            } else if table.managed_versioning {
-                format!("reading the Lance table {relation}, whose versions the catalog manages")
-            } else {
-                format!("reading the Lance table {relation}: this build has no Lance reader")
-            }))
+            // Krishiv's own refusal: the analyzer shows this class as it is.
+            Err(KrishivCatalogTableUnsupported {
+                catalog: quoted(&self.name),
+                feature: if version.is_some() {
+                    "time travel on a Lance table"
+                } else if table.managed_versioning {
+                    "a Lance table whose versions the catalog manages"
+                } else {
+                    "a Lance table: this build has no Lance reader"
+                }
+                .to_owned(),
+                relation_name: relation,
+            }
+            .into())
         })
     }
 

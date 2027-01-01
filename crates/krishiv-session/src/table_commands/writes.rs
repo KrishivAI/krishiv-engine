@@ -87,19 +87,15 @@ impl Session {
                 {
                     return Err(delta_write_refused(name.quoted(), operation));
                 }
-                // INSERT writes a Lance table through its writer (`insert_lance`), DELETE, UPDATE and
-                // MERGE through its row-level table; the metadata `ALTER`s never reach here
-                // (`lance_alterable`).
+                // INSERT writes a Lance table through its writer (`insert_lance`), DELETE and UPDATE
+                // through its row-level table; the metadata `ALTER`s never reach here
+                // (`lance_alterable`). SQL MERGE is not supported yet.
                 #[cfg(feature = "lance")]
                 if access == Access::Write
                     && is_lance_table(&table)
                     && !matches!(
                         operation,
-                        "INSERT"
-                            | "INSERT OVERWRITE"
-                            | "DELETE"
-                            | "UPDATE TABLE"
-                            | "MERGE INTO TABLE"
+                        "INSERT" | "INSERT OVERWRITE" | "DELETE" | "UPDATE TABLE"
                     )
                 {
                     return Err(lance_write_refused(name.quoted(), operation));
