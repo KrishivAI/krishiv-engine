@@ -149,7 +149,7 @@ fn data_files(table: &Path) -> BTreeSet<OsString> {
         .collect()
 }
 
-/// A table of two files at `<dir>/source` and the view `v`, `SELECT <select> FROM <the table> <rest>`, refreshed, then a commit that rewrites
+/// A table of two files at `<dir>/source` and the view `v` over it, refreshed, then a commit that rewrites
 /// the table into one new file.
 fn view_behind_its_source(dir: &Path, session: &Session) -> PathBuf {
     let source = dir.join("source");
