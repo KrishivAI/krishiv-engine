@@ -348,10 +348,12 @@ impl Session {
     }
 }
 
-/// Whether the values of a row made an expression fail: a data exception (SQLSTATE class 22), or what the query
-/// itself or a user function raises.
+/// Whether the values of the rows made an expression fail, by the class of its SQLSTATE: a subquery with too many rows
+/// (21), a data exception (22), a key given twice (23), what a user function (39) or the query itself (P0) raises, or a
+/// value over a size limit (54).
 fn of_a_row(error: &KrishivError) -> bool {
-    (error.sql_state()).is_some_and(|state| ["22", "39", "P0"].iter().any(|c| state.starts_with(c)))
+    const CLASSES: [&str; 6] = ["21", "22", "23", "39", "54", "P0"];
+    (error.sql_state()).is_some_and(|state| CLASSES.iter().any(|class| state.starts_with(class)))
 }
 
 async fn newest(table: &DeltaMvTable, query_id: &str) -> Result<Option<OwnCommit>, KrishivError> {
