@@ -119,7 +119,8 @@ pub struct Notice {
 pub enum NoticeBody {
     /// Files that were created.
     Files(Vec<NotifiedFile>),
-    /// A valid message about something else, such as a test event or a removed file.
+    /// A valid message about something else, such as a test event or a removed file. It is not
+    /// acknowledged: it can belong to another reader of the queue.
     Nothing,
     /// Not a message of a known form.
     Malformed,
@@ -143,10 +144,11 @@ pub struct NotificationCounts {
     /// Messages of no known form. They are not acknowledged: they can belong to another reader of
     /// the queue. Each delivery counts again, until the queue drops them.
     pub malformed: u64,
-    /// Files outside the input path, or with a key that is not plain. A message that names
-    /// no other files is not acknowledged, for the same reason.
+    /// Files outside the input path, or with a key that is not plain. A message that names one is
+    /// not acknowledged, for the same reason.
     pub refused: u64,
-    /// Files below the input path that are no input: hidden, or not matched by the pattern.
+    /// Files below the input path that are no input: hidden, or not matched by the pattern. A
+    /// message that names one of the second kind is not acknowledged either.
     pub ignored: u64,
     /// Files that were loaded already.
     pub duplicate: u64,

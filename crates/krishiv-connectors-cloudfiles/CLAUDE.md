@@ -27,11 +27,13 @@ only Pub/Sub client in the repo.
 - `cloudFiles.connectionString` gives credentials only; its account must be the input path's, and it wins over the provider.
 - A renamed directory has no event that names its files: the next full listing finds them.
 - A failed acknowledgement is counted, not raised: the message comes back and the source drops it. Azure deletes with one attempt,
-  and after 16 failed requests in a row the rest of the batch is left in the queue (`transport.rs`, `RemovalFailures`).
-- A message that is malformed, or names only files outside the input path, is counted and left in the queue, not acknowledged.
+  and after 16 failed requests in a row the rest of the batch is left in the queue (`transport.rs`, `RemovalFailures`). The source
+  stops removing for the rest of a cut after 16 messages in a row that stayed (`notified.rs`), whatever the size of the batches.
+- Only a message whose files are all the stream's own is acknowledged. One that is malformed, names no file, or names any file
+  outside the input path or not matched by its pattern, is left in the queue; the stream's files in it are loaded all the same.
 - Text from the service reaches the log only through `QueueError::log_detail`, which redacts and shortens it. An input path that is
   refused is not shown.
-- Limits: 500 events in a message, 4 KiB for a receipt, 1,000 elements in an XML document, `max` messages in an answer, and four
+- Limits: 500 events in a message, 4 KiB for a receipt, 128 bytes for an Azure message id, 1,000 elements in an XML document, `max` messages in an answer, and four
   answers over 1 MiB in memory at once in the process (`transport.rs`).
 - The session wiring (not written yet) must check that the user may read the queue, and use credentials of that user, never the server's.
 - `#![forbid(unsafe_code)]`.

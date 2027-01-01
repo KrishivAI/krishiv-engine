@@ -688,13 +688,15 @@ impl FileSource {
 
     /// Whether a listed path belongs to the input: not hidden, and matched by the pattern if any.
     fn is_input(&self, path: &str) -> bool {
-        match &self.options.path_glob {
-            Some(glob) => {
-                let key = path_key(path);
-                glob.matches(&key) && !is_hidden_path(&key, &self.input_parts)
-            }
-            None => !is_hidden_path(path, &self.input_parts),
+        if self.options.path_glob.is_none() {
+            return !is_hidden_path(path, &self.input_parts);
         }
+        self.matches_pattern(path) && !is_hidden_path(&path_key(path), &self.input_parts)
+    }
+
+    /// Whether the input path has no pattern, or one that matches `path`, hidden or not.
+    fn matches_pattern(&self, path: &str) -> bool {
+        (self.options.path_glob.as_ref()).is_none_or(|glob| glob.matches(&path_key(path)))
     }
 
     /// The oldest modification time that is still loaded, if `maxFileAge` applies.

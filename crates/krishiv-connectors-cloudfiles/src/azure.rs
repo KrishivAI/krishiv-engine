@@ -200,9 +200,13 @@ impl AzureQueue {
     }
 }
 
-/// An id becomes a part of a URL; the service's are GUIDs.
+/// The longest id of a message, in bytes; the service's are GUIDs, of 36.
+const MAX_MESSAGE_ID_BYTES: usize = 128;
+
+/// An id becomes a part of a URL and is kept with the receipt.
 fn is_message_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    (1..=MAX_MESSAGE_ID_BYTES).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl NotificationQueue for AzureQueue {
@@ -249,6 +253,16 @@ mod tests {
     use super::*;
     use crate::fake::connector;
     use fake::Fake;
+
+    #[test]
+    fn the_id_of_a_message_is_short_and_plain() {
+        assert!(is_message_id("5974b586-0df3-4e2d-ad0c-18e3892bfca2"));
+        assert!(is_message_id(&"a".repeat(MAX_MESSAGE_ID_BYTES)));
+        assert!(!is_message_id(&"a".repeat(MAX_MESSAGE_ID_BYTES + 1)));
+        for id in ["", "a b", "../a", "a?b"] {
+            assert!(!is_message_id(id), "{id}");
+        }
+    }
 
     const PATH: &str = "abfss://in@acct.dfs.core.windows.net/data";
 

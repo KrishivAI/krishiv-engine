@@ -7,9 +7,10 @@
 //! fails again and again would let good messages expire into a dead-letter queue. Not earlier: a
 //! crash would lose the file until the next listing.
 //!
-//! A message that says nothing about this stream, because it has no known form or names only files
-//! outside the input path, is counted and left alone. It can belong to another reader, so the
-//! queue's own retention or dead-letter queue decides about it.
+//! Only a message whose files are all this stream's is acknowledged. One that names no file, has no
+//! known form, or names a file outside the input path or not matched by its pattern, can belong to
+//! another reader too: it is left alone, and the queue's own retention or dead-letter queue decides
+//! about it. What it names of this stream is loaded all the same, once.
 //!
 //! The lock of the log is always taken before the one of the state, and neither is held across an
 //! await.
@@ -35,6 +36,10 @@ const NOTICES_PER_REQUEST: usize = 10;
 /// What an answer of the queue has beyond it waits for the next cut; only a message that names more
 /// files than this by itself goes over it, in a cut with no other file to ask for.
 const NOTICES_PER_CUT: usize = 10_000;
+
+/// After this many messages in a row that the queue did not remove, a cut removes no more: each try
+/// can cost a request that fails slowly.
+const FAILED_REMOVALS_PER_CUT: usize = 16;
 
 /// How many files the store is asked for at the same time.
 const STATS_AT_ONCE: usize = 32;
@@ -74,6 +79,8 @@ struct State {
     /// What a message of the queue's last answer cost on average; 0 before the first. Fewer are
     /// asked for when they are expensive, as they would expire while they wait in `deferred`.
     usual_cost: usize,
+    /// Messages in a row that the queue did not remove in this cut.
+    failed_removals: usize,
     counts: NotificationCounts,
 }
 
@@ -218,6 +225,7 @@ impl Notified {
         max_files: Option<u64>,
         max_bytes: Option<u64>,
     ) -> Result<(Vec<FileEntry>, bool)> {
+        self.lock().failed_removals = 0;
         let mut left = NOTICES_PER_CUT.saturating_sub(self.refresh(source).await?);
         let drained = loop {
             let ask = {
@@ -280,8 +288,6 @@ impl Notified {
             for Notice { receipt, body } in notices {
                 counts.received += 1;
                 let mut paths = Vec::new();
-                // Whether it is a message for this stream, which this stream may remove.
-                let mut ours = matches!(body, NoticeBody::Nothing);
                 let files = match body {
                     NoticeBody::Files(files) => files,
                     NoticeBody::Nothing => Vec::new(),
@@ -290,9 +296,16 @@ impl Notified {
                         Vec::new()
                     }
                 };
+                // Whether the message is about this stream alone, which may remove it then.
+                let mut ours = !files.is_empty();
                 for file in files {
                     let place = self.scope.place(&file);
-                    ours |= place != Place::Refused;
+                    ours &= match &place {
+                        Place::Input(path) => source.matches_pattern(path),
+                        // A pattern is for files: it does not say whose a directory marker is.
+                        Place::Ignored => source.options.path_glob.is_none(),
+                        Place::Refused => false,
+                    };
                     let path = match place {
                         Place::Input(path) if source.is_input(&path) => path,
                         Place::Input(_) | Place::Ignored => {
@@ -358,18 +371,34 @@ impl Notified {
             state.counts.too_old += too_old;
         }
         self.acknowledge().await;
+        self.lock().failed_removals = 0;
     }
 
     /// Acknowledges the settled messages. A failure is only counted: the message comes back, and
-    /// its files are in the log then.
+    /// its files are in the log then. So are messages that are not tried after
+    /// [`FAILED_REMOVALS_PER_CUT`] failures.
     async fn acknowledge(&self) {
-        let receipts = self.lock().settled();
+        let (receipts, give_up) = {
+            let mut state = self.lock();
+            let give_up = state.failed_removals >= FAILED_REMOVALS_PER_CUT;
+            (state.settled(), give_up)
+        };
         if receipts.is_empty() {
             return;
         }
-        let failed = self.queue.acknowledge(&receipts).await;
-        let failed = failed.map_or(receipts.len(), |n| n.min(receipts.len()));
-        self.lock().counts.unacknowledged += failed as u64;
+        let failed = if give_up {
+            receipts.len()
+        } else {
+            let failed = self.queue.acknowledge(&receipts).await;
+            failed.map_or(receipts.len(), |n| n.min(receipts.len()))
+        };
+        let mut state = self.lock();
+        state.counts.unacknowledged += failed as u64;
+        state.failed_removals = if failed < receipts.len() {
+            0
+        } else {
+            state.failed_removals.saturating_add(failed)
+        };
     }
 }
 

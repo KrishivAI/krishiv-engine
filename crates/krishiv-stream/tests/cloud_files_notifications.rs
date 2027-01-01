@@ -137,6 +137,8 @@ struct Messages {
     /// Received and not acknowledged.
     in_flight: Vec<Notice>,
     acknowledged: BTreeSet<String>,
+    /// How often the source asked to remove messages.
+    removals: usize,
     refuses_receive: bool,
     refuses_acknowledge: bool,
 }
@@ -174,6 +176,9 @@ impl Queue {
     fn acknowledged(&self) -> Vec<String> {
         lock(&self.0).acknowledged.iter().cloned().collect()
     }
+    fn removals(&self) -> usize {
+        lock(&self.0).removals
+    }
     fn waiting(&self) -> usize {
         lock(&self.0).waiting.len()
     }
@@ -200,6 +205,7 @@ impl NotificationQueue for Queue {
     }
     fn acknowledge<'a>(&'a self, receipts: &'a [String]) -> BoxFuture<'a, ExecResult<usize>> {
         let mut messages = lock(&self.0);
+        messages.removals += 1;
         if messages.refuses_acknowledge {
             return ready(Ok(receipts.len())).boxed();
         }
@@ -218,6 +224,8 @@ struct Query {
     queue: Arc<Queue>,
     store: Arc<InMemory>,
     clock: Arc<AtomicI64>,
+    /// The input path, when it is not [`INPUT`].
+    input: Option<&'static str>,
 }
 
 struct Running {
@@ -234,7 +242,8 @@ impl Query {
         ];
         let pairs = base.iter().chain(extra);
         let options = pairs.map(|(k, v)| ((*k).to_owned(), (*v).to_owned()));
-        let options = CloudFilesOptions::parse(INPUT, &options.collect())?;
+        let input = self.input.unwrap_or(INPUT);
+        let options = CloudFilesOptions::parse(input, &options.collect())?;
         let schema = Arc::new(Schema::empty());
         let empty = Arc::clone(&schema);
         let decoder: FileDecoder = Arc::new(move |_: &str, _: &[u8]| {
@@ -243,7 +252,7 @@ impl Query {
         });
         let store = Arc::clone(&self.bucket) as Arc<dyn FileStore>;
         let clock = Arc::clone(&self.clock);
-        let source = FileSource::new(SourceId(3), schema, store, decoder, options.source, INPUT)?
+        let source = FileSource::new(SourceId(3), schema, store, decoder, options.source, input)?
             .with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
         let Some(notifications) = options.notifications else {
             return failure("the options have no notifications");
@@ -441,8 +450,8 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     running.cut()?;
     assert_eq!(running.loaded().len(), 0);
     assert_eq!(query.bucket.stats(), ["s3://bucket/data/gone"]);
-    // A test event, hidden files below the input path, and a file of this stream beside others.
-    assert_eq!(query.queue.acknowledged(), ["r5", "r6", "r7"]);
+    // Only the message whose files are all below the input path, and hidden.
+    assert_eq!(query.queue.acknowledged(), ["r6"]);
     let counts = NotificationCounts {
         received: 7,
         malformed: 1,
@@ -452,6 +461,69 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
         ..NotificationCounts::default()
     };
     assert_eq!(running.counts(), counts);
+    Ok(())
+}
+
+/// A message that names a file of this stream beside one of somebody else stays in the queue, and
+/// this stream's file is loaded once, however often the message comes back.
+#[test]
+fn a_message_shared_with_another_reader_stays_and_its_file_loads_once() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    query.bucket.put("data/a", 1);
+    query.queue.created(&["data/a", "other/x"]);
+    for _ in 0..3 {
+        running.cut()?;
+        query.queue.end_visibility_timeout();
+    }
+    assert_eq!(running.loaded(), [["data/a"]]);
+    assert_eq!(query.queue.acknowledged().len(), 0);
+    assert_eq!(running.counts().duplicate, 2);
+    Ok(())
+}
+
+/// A file that the input's pattern does not match can be another stream's, so its message stays. A
+/// hidden file that it matches is no other stream's.
+#[test]
+fn a_message_for_a_file_outside_the_pattern_stays() -> TestResult {
+    let query = Query {
+        input: Some("s3://bucket/data/*.json"),
+        ..Query::default()
+    };
+    let mut running = query.started(&[])?;
+    query.bucket.put("data/a.json", 1);
+    query.queue.created(&["data/a.csv"]);
+    query.queue.created(&["data/a.json", "data/b.csv"]);
+    query.queue.created(&["data/dir/"]);
+    let hidden = query.queue.created(&["data/_b.json"]);
+    let own = query.queue.created(&["data/a.json"]);
+    running.cut()?;
+    assert_eq!(running.loaded(), [["data/a.json"]]);
+    assert_eq!(query.queue.acknowledged(), [hidden, own]);
+    assert_eq!(running.counts().ignored, 4);
+    Ok(())
+}
+
+/// A queue that removes nothing is not asked again and again in one cut, and is asked in the next.
+#[test]
+fn a_cut_stops_removing_messages_that_stay() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    for i in 0..300 {
+        query.queue.created(&[&format!("data/gone-{i}")]);
+    }
+    query.queue.refuse(false, true);
+    running.cut()?;
+    // Ten messages at a time: the second answer reaches the limit of 16.
+    assert_eq!(query.queue.removals(), 2);
+    assert_eq!(running.counts().received, 300);
+    assert_eq!(running.counts().unacknowledged, 300);
+
+    query.queue.refuse(false, false);
+    query.queue.end_visibility_timeout();
+    running.cut()?;
+    assert_eq!(query.queue.acknowledged().len(), 300);
+    assert_eq!(running.counts().unacknowledged, 300);
     Ok(())
 }
 
