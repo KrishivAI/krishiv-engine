@@ -40,8 +40,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   removes; complete neither drops nor removes. Such state has its own name (`wagg<n>`, the time being
   grouping key `n`, with `e<m>` when a user's struct has its `end` at field `m` instead of 1; untimed `agg`) and the time in the key before the other keys, so eviction reads and deletes a key
   range; one row per window, no panes. A restart with another name is refused (`plan_check.rs`).
-  The late rows of a batch are split off once, and only after the pool gave the memory of the copies; `process` asks for
-  it and takes no row until then.
+  The late rows of a batch are split off once, and only after the pool gave the memory of the copies (`late/memory.rs`);
+  what they took beyond that is charged before the state is read, or they are dropped. `process` asks for the memory and
+  takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
 - `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
@@ -265,8 +266,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `WatermarkTracker`, tested against `tests/spark-golden/streaming/watermark/`).
 - `output_mode.rs` (+ `output_mode/tests.rs`): `OutputMode`, `ShapeNode`, `JoinKind`, `check_streaming` (S5 step D;
   Spark's `UnsupportedOperationChecker.checkForStreaming` over a plan summary, tested against the goldens' `output_mode_matrix`).
-- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `late_split_within` (asks for memory before it copies), `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
+- `late.rs` (+ `late/tests.rs`): `late_filter`, `late_split`, `late_split_within` (asks for memory before it copies; a batch whose rows are all late is not copied), `EventTimeColumn`, `LateFiltered`, `LateSplit` (S5 step B; the late-row filter every
   stateful operator applies, Spark's `applyRemovingRowsOlderThanWatermark`; drop counts tested against the goldens).
+  `late/memory.rs` (+ `late/memory/tests.rs`): `split_bytes`, what to ask for before a split (the values a slice refers
+  to, the room Arrow makes for one value a row at every level below a list, and a list of buffers a part for views below
+  one), and `new_bytes`, what the copies hold beyond what they share with the batch.
 - `delivery.rs` (+ `delivery/tests.rs`): `DeliveryMode`, `requested_delivery` (sink option `krishiv.delivery`, else
   `krishiv.stream.delivery`, else auto) and `effective_delivery` (checked against the sink's `Delivery`; S5 step E).
 - `guarantee.rs`: a query's effective guarantee from `may_lose` per source and the sink's `Delivery` (the 2 x 3 table, no `Ord`), the refusal of a request it does not meet (`Unmet`, every limiting cause), and the restart check against the recorded facts (P4-T054, design r3).
