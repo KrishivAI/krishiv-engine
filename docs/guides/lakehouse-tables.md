@@ -190,7 +190,8 @@ A vended answer's `s3.endpoint` is not used: against an S3-compatible store that
 | `allowInsecure` | allows an `http://` uri, server mode only |
 
 With `auth = delegated` every request to the catalog carries the calling user's identity, so the catalog decides what
-that user may see. Declaring a catalog never connects: a catalog that is down does not stop the server. The names
+that user may see. For a server several people use, and for the setups in which the catalog's rights do not hold per user, see
+[Let the catalog decide who may read](../connectors/iceberg-rest-catalog.md#let-the-catalog-decide-who-may-read). Declaring a catalog never connects: a catalog that is down does not stop the server. The names
 `delegation` and `vended` are reserved for engine settings. `krishiv.catalog.requestTimeout`, `maxMetadataBytes` and
 `maxColumns` bound one request, one piece of metadata and one schema.
 

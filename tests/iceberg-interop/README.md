@@ -87,3 +87,17 @@ has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`
   `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
   the vended endpoint either: the declaration accepts the key and nothing reads it.
 - Same `string_view` limit as above: appends are integer columns only.
+
+## Users without rights (Lakekeeper, OpenFGA, Keycloak)
+
+`test_lakekeeper_permissions.py` starts a second Lakekeeper with OpenFGA rules, Keycloak for the sign-in and one
+`krishiv server` with `auth = delegated`, `delegation = forward` and `storage = vended`. `peter` may read the schema
+`tpch`; `anna` may not, and holds the same Krishiv role. The checks: reads by name, before and after peter's in the same
+server; writes; the data and metadata files by path; listings, `EXPLAIN` and a view; and a right taken away while the
+server runs, which ends within the 30 s for which Krishiv keeps a user's table metadata. Over Flight SQL the tests cover
+the files by path and the shared cache only: Flight SQL does not hand the user's token to a delegated catalog yet, and
+`test_flight_sql_reaches_no_delegated_catalog_yet` pins the error both users get for it.
+
+It needs `KRISHIV_SERVER_BIN`, a `krishiv` built with `cloud,iceberg,connect,flight-sql,catalog-iceberg-rest`, and
+`pyspark-client` and `adbc-driver-flightsql` in the Python environment. Without the variable the module is skipped. The
+nightly job builds the binary and sets it; the merge queue does not run this module.

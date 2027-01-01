@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `cargo xtask docs-compat`: the compatibility page, rendered from a data file
-//! (`docs/concepts/compatibility.toml`, one status per surface) and the golden report
-//! (`target/golden-report.json`, the pass rates of the Spark golden suite).
+//! (`docs/concepts/compatibility.toml`, one status per surface), the golden report
+//! (`target/golden-report.json`, the pass rates of the Spark golden suite) and the name counts of
+//! `tests/parity/capabilities.json`, which a note cites as `{methods.python}`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -28,15 +29,37 @@ struct Data {
 /// The statuses the page allows.
 const STATUSES: [&str; 3] = ["supported", "partial", "not yet"];
 
-/// Renders the page from the data file's text and the golden report's JSON text.
+/// Fills `{functions.<key>}` and `{methods.<key>}` in `text` from the `counts` of the parity
+/// capabilities, where `<key>` is `pyspark` (the PySpark names counted) or a surface.
+fn fill(text: &str, parity: &serde_json::Value) -> Result<String, String> {
+    let mut out = text.to_owned();
+    for kind in ["functions", "methods"] {
+        for key in ["pyspark", "python", "rust", "js"] {
+            let mark = format!("{{{kind}.{key}}}");
+            if out.contains(&mark) {
+                let n = count(&parity["counts"][kind][key])?;
+                out = out.replace(&mark, &n.to_string());
+            }
+        }
+        if out.contains(&format!("{{{kind}.")) {
+            return Err(format!("compatibility data: unknown count in `{text}`"));
+        }
+    }
+    Ok(out)
+}
+
+/// Renders the page from the data file's text, the golden report's JSON text and the parity
+/// capabilities' JSON text.
 ///
 /// # Errors
 /// Returns a message when either input does not parse, a status is not one of
 /// `supported`, `partial` or `not yet`, or the report lacks a number.
-pub fn render(data: &str, report: &str) -> Result<String, String> {
+pub fn render(data: &str, report: &str, parity: &str) -> Result<String, String> {
     let data: Data = toml::from_str(data).map_err(|e| format!("compatibility data: {e}"))?;
     let report: serde_json::Value =
         serde_json::from_str(report).map_err(|e| format!("golden report: {e}"))?;
+    let parity: serde_json::Value =
+        serde_json::from_str(parity).map_err(|e| format!("parity capabilities: {e}"))?;
     let mut groups: BTreeMap<&str, Vec<&Surface>> = BTreeMap::new();
     for s in &data.surface {
         if !STATUSES.contains(&s.status.as_str()) {
@@ -61,7 +84,8 @@ pub fn render(data: &str, report: &str) -> Result<String, String> {
             "## {group}\n\n| Surface | Status | Notes |\n| --- | --- | --- |"
         );
         for s in rows {
-            let _ = writeln!(out, "| {} | {} | {} |", s.name, s.status, s.note);
+            let (name, note) = (fill(&s.name, &parity)?, fill(&s.note, &parity)?);
+            let _ = writeln!(out, "| {name} | {} | {note} |", s.status);
         }
         out.push('\n');
     }
@@ -181,11 +205,19 @@ pub fn run(root: &Path, flags: &[&str]) -> Result<(), String> {
     let read = |p: &Path| {
         std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
     };
+    let data = read(&data)?;
+    // Only a data file that cites a name count needs the parity capabilities.
+    let parity = if data.contains("{functions.") || data.contains("{methods.") {
+        read(&root.join("tests/parity/capabilities.json"))?
+    } else {
+        "{}".to_owned()
+    };
     let page = render(
-        &read(&data)?,
+        &data,
         &read(&report).map_err(|e| {
             format!("{e} (run `cargo xtask golden --engine session` first, or pass --report)")
         })?,
+        &parity,
     )?;
     if check {
         let dest = dest.ok_or("docs-compat: --check needs the page to compare")?;
@@ -222,7 +254,7 @@ note = "later"
 
     #[test]
     fn the_page_lists_surfaces_and_rates() -> Result<(), String> {
-        let page = render(DATA, REPORT)?;
+        let page = render(DATA, REPORT, "{}")?;
         assert!(page.contains("| Parquet | supported |  |"), "{page}");
         assert!(page.contains("| ORC | not yet | later |"), "{page}");
         assert!(page.contains("| Parse | 9 | 10 | 90.0% |"), "{page}");
@@ -244,7 +276,7 @@ note = "later"
             {"file":"a.sql","parse":{"passed":1,"total":2},"negative":{"passed":0,"total":0},"result":{"passed":1,"total":1}},
             {"file":"subquery/x.sql","parse":{"passed":1,"total":1},"negative":{"passed":0,"total":0},"result":{"passed":0,"total":1}},
             {"file":"subquery/y.sql","parse":{"passed":1,"total":2},"negative":{"passed":0,"total":0},"result":{"passed":1,"total":1}}]}"#;
-        let page = render(DATA, report)?;
+        let page = render(DATA, report, "{}")?;
         assert!(
             page.contains("| general | 50.0% | n/a | 100.0% |"),
             "{page}"
@@ -257,15 +289,29 @@ note = "later"
     }
 
     #[test]
+    fn a_note_cites_the_name_counts() -> Result<(), String> {
+        let parity = r#"{"counts":{"methods":{"pyspark":9,"python":7}}}"#;
+        let data = DATA.replace(
+            "later",
+            "Has {methods.python} of {methods.pyspark} methods.",
+        );
+        let page = render(&data, REPORT, parity)?;
+        assert!(page.contains("Has 7 of 9 methods."), "{page}");
+        let unknown = DATA.replace("later", "{methods.scala}");
+        assert!(render(&unknown, REPORT, parity).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn an_unknown_status_is_refused() {
         let bad = DATA.replace("supported", "mostly");
-        let err = render(&bad, REPORT).expect_err("refused");
+        let err = render(&bad, REPORT, "{}").expect_err("refused");
         assert!(err.contains("mostly"), "{err}");
     }
 
     #[test]
     fn a_report_without_numbers_is_refused() {
-        assert!(render(DATA, r#"{"spark_tag":"v4.2.0","totals":{}}"#).is_err());
+        assert!(render(DATA, r#"{"spark_tag":"v4.2.0","totals":{}}"#, "{}").is_err());
     }
 
     #[test]
@@ -278,9 +324,13 @@ note = "later"
     #[test]
     fn the_committed_data_file_is_valid() -> Result<(), String> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let data = std::fs::read_to_string(root.join("docs/concepts/compatibility.toml"))
-            .map_err(|e| e.to_string())?;
-        render(&data, REPORT).map(|_| ())
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).map_err(|e| e.to_string());
+        render(
+            &read("docs/concepts/compatibility.toml")?,
+            REPORT,
+            &read("tests/parity/capabilities.json")?,
+        )
+        .map(|_| ())
     }
 
     fn scratch(name: &str) -> Result<PathBuf, String> {

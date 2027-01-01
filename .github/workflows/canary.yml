@@ -89,7 +89,7 @@ jobs:
           # runs. A skipped weekly run alerts on each of the next seven days; a manual run does not clear it
           # (only scheduled runs are read).
           if [ -z "$problem" ]; then
-            for spec in "nightly.yml:all-features:2" "mutants.yml:mutants:2" "fuzz-weekly.yml:kernels:1" "connect-clients.yml:smoke:1"; do
+            for spec in "nightly.yml:all-features:2" "mutants.yml:mutants:2" "fuzz-weekly.yml:kernels:1" "connect-clients.yml:smoke:1" "iceberg-interop.yml:interop:2"; do
               wf=${spec%%:*}; rest=${spec#*:}; job=${rest%%:*}; count=${rest#*:}
               ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$wf" --branch main --event schedule \
                 --limit "$count" --json databaseId -q '.[].databaseId') || ids=""
