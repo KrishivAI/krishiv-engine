@@ -13,6 +13,20 @@ Tables: `basic`, `partitioned`, `pos_deletes` (position delete files), `dvs` (fo
 refusal, from the same Spark 4.1.0 + Iceberg 1.12.0 pair. Regenerate with `tests/scripts/gen_iceberg_type_goldens.py`
 (command in its docstring; it runs as your user, `--user "$(id -u)"`, so the output directory must be writable by you).
 
+`ref-columns-spark-{3.5.9,4.0.0,4.1.0}.json` (not a table): which qualifiers name the columns of `t.branch_b`, `t.tag_x`
+and `t VERSION AS OF 'b'`, with the rows or the error of each statement; the outcomes agree on the three versions.
+Regenerate with `tests/scripts/gen_iceberg_ref_column_goldens.py`. The `SELECT`s are replayed by
+`crates/krishiv-catalogs/src/declared/branch_write_tests.rs`. Known difference: Krishiv refuses `t.branch_b.id` in the
+`WHERE` of a `DELETE` or `UPDATE`, which Spark accepts.
+
+`overwrite-spark-{3.5.9,4.0.0,4.1.0}.json` (not a table): what `INSERT OVERWRITE` with and without `PARTITION`,
+`REPLACE WHERE` and the overwrites of the `DataFrame` writers replace, over six partition layouts and both values of
+`spark.sql.sources.partitionOverwriteMode` (468 cases). Each case has the rows left, the operation of the last snapshot,
+the number of snapshots and the first line of the error, if any; a data file's path in an error is written `<file>`. The
+three versions agree on everything but the text of some messages. Regenerate with
+`tests/scripts/gen_iceberg_overwrite_goldens.py` (command in its docstring). Replayed by
+`crates/krishiv-catalogs/src/declared/overwrite_tests.rs`.
+
 `procedures/` (PR-36e, design `P3-T027-36e-maintenance.md` §7): `expire_snapshots`, `rewrite_manifests` and
 `remove_orphan_files` as Spark 4.1.0 + Iceberg 1.12.0 run them. One `<scenario>.json` per scenario: the table state
 before the first `CALL`, then per statement the result schema and rows or the error (Java class, message) and the
@@ -101,6 +115,34 @@ Regenerate with `tests/scripts/gen_iceberg_w2a_goldens.py` (command in its docst
 Generator: `tests/scripts/gen_iceberg_rewrite_curve_goldens.py`; replayed by krishiv-catalogs'
 `declared/rewrite_curve_tests.rs`. In `zorder.options.max-size.{8,9,10}` rows 1, 4, 6, 7 and 8 have equal
 truncated keys: their order among themselves is not fixed in Spark, and the test ignores it.
+
+`cherrypick/` (P4, ice-procedures): `cherrypick_snapshot` and `publish_changes`. `cherrypick-spark-<version>.json` holds,
+per scenario, the refs, snapshots and rows before the first `CALL`, then for each statement its result or error and the
+state after it; snapshot ids are written `S1`, `S2`, … `before/<scenario>/` is the table before the first `CALL`, from
+the 4.1.0 run. `iceberg_v0/cherrypick_golden_tests.rs` replays the 4.1.0 file. The other two are for comparison: 4.0.0
+gives the same results, 3.5.9 other errors for missing, NULL, uncastable and extra arguments. Regenerate with
+`tests/scripts/gen_iceberg_cherrypick_goldens.py` (command in its docstring), delete the `*.crc` files, and replace
+`cherrypick/`.
+
+`add-files/`: what `CALL cat.system.add_files` answers and does to the table, on Spark 3.5.9, 4.0.0 and 4.1.0 with
+Iceberg 1.12.0 (`add-files-spark-<version>.json`): per scenario the table's DDL, each call with its rows or error, and
+the table afterwards (snapshot operations and summaries, `schema.*` properties, the `files` table, the data). `$s` in a
+call is the source folder; `source/` is the one the 4.1.0 run made. Spark versions write Parquet files of different
+sizes, so only the 4.1.0 file sizes match `source/`. `metrics_error` and `data_error` are Iceberg's own failures on a
+file whose column has another type than the table's. Regenerate with `tests/scripts/gen_iceberg_add_files_goldens.py`
+(command in its docstring) and replace `add-files/source/`.
+
+`snapshot-migrate/`: what `CALL spark_catalog.system.snapshot` and `migrate` answer and do, on Spark 3.5.9, 4.0.0 and
+4.1.0 with Iceberg 1.12.0 (`snapshot-migrate-spark-<version>.json`): per scenario its namespace, setup, each call with
+its rows or error, the tables left in the namespace, and each table afterwards (provider, type, location, properties,
+schema, specs, snapshot summaries, files, data). `$n` is the scenario's namespace, `$s` the `add-files/source/` folder,
+`$w` the warehouse. The session catalog is Iceberg's `SparkSessionCatalog` over a Hive metastore, `cat` a Hadoop
+catalog. Spark 3.5.9 refuses a call that mixes named and positional arguments. Files that Spark itself writes
+(`*_then_write`) have a new name in every run. Regenerate with `tests/scripts/gen_iceberg_snapshot_migrate_goldens.py`.
+
+`view-spark-<version>.json` (P4 ice-views): what Spark 3.5.9, 4.0.0 and 4.1.0 answer for the statements that create,
+read, show, change, rename and drop Iceberg views, and the view metadata after each change (JDBC catalog on SQLite,
+schema version 1). Regenerate with `tests/scripts/gen_iceberg_view_goldens.py` (command in its docstring).
 
 `defaults/` (P4-W2 V3-T): format v3 tables whose columns have default values, set through Iceberg's `UpdateSchema`
 (Spark 4.1 SQL cannot add one to an Iceberg table). `defaults/wh/EXPECTED.json` has, per table, the Spark schema with

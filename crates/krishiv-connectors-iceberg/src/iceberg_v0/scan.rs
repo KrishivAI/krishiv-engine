@@ -39,6 +39,7 @@ use crate::plan::snapshot::{
 use crate::plan::types::{
     IcebergType, PartitionFieldInfo, PartitionSpecInfo, PartitionSpecs, SchemaField, Transform,
 };
+use crate::plan::version::{ReadDialect, ReadRequest, choose};
 
 /// Manifests read at once by one plan.
 pub(crate) const MANIFEST_CONCURRENCY: usize = 8;
@@ -258,6 +259,18 @@ pub(crate) fn metadata_view(
     })
 }
 
+/// The version `request` reads of `metadata` ([`choose`]).
+///
+/// # Errors
+/// As [`choose`].
+pub(crate) fn read_version(
+    metadata: &TableMetadata,
+    dialect: ReadDialect,
+    request: &ReadRequest,
+) -> Result<Option<VersionSpec>, KrishivError> {
+    choose(&metadata_view(metadata, true)?, dialect, request)
+}
+
 /// The snapshot `version` of `metadata` reads.
 ///
 /// # Errors
@@ -268,7 +281,10 @@ pub(crate) fn table_snapshot(
     metadata: &TableMetadata,
     version: &VersionSpec,
 ) -> Result<TableSnapshot, KrishivError> {
-    let view = metadata_view(metadata, matches!(version, VersionSpec::Ref(_)))?;
+    let view = metadata_view(
+        metadata,
+        matches!(version, VersionSpec::Ref(_) | VersionSpec::Branch(_)),
+    )?;
     let Resolved {
         snapshot,
         schema_id,
