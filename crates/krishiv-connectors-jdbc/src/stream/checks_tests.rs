@@ -86,6 +86,23 @@ impl Catalog {
         }
     }
 
+    fn marks_named(&self, name: &str) -> Texts {
+        let name = name.rsplit('.').next().unwrap_or(name).trim_matches('"');
+        let mut marks = self.marks.clone();
+        for row in &mut marks {
+            if name != "krishiv_sink_marks" {
+                row[0] = Some(OTHER_MARK_OID.to_owned());
+            }
+            row[2] = Some(name.to_owned());
+        }
+        marks
+    }
+
+    /// The object id of the mark table `name`.
+    pub(in crate::stream) fn mark_oid(&self, name: &str) -> Option<String> {
+        self.marks_named(name).first()?.first()?.clone()
+    }
+
     fn set(&mut self, name: &str, place: usize, value: &str) {
         for column in &mut self.columns {
             if column[0].as_deref() == Some(name) {
@@ -113,17 +130,7 @@ impl Transactions for Catalog {
         let value = values.first().copied().flatten().unwrap_or_default();
         let answer = match text {
             // Whichever mark table is asked for exists once one was created.
-            RELATION if value.contains("mark") => {
-                let name = value.rsplit('.').next().unwrap_or(value).trim_matches('"');
-                let mut marks = self.marks.clone();
-                for row in &mut marks {
-                    if name != "krishiv_sink_marks" {
-                        row[0] = Some(OTHER_MARK_OID.to_owned());
-                    }
-                    row[2] = Some(name.to_owned());
-                }
-                marks
-            }
+            RELATION if value.contains("mark") => self.marks_named(value),
             RELATION => self.target.clone(),
             COLUMNS if [MARK_OID, OTHER_MARK_OID, "300"].contains(&value) => {
                 self.mark_columns.clone()

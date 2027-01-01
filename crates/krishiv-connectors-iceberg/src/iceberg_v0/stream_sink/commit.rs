@@ -6,10 +6,12 @@
 //! that the table holds ([`GroupCommit::decide`]), and the commit loop looks for the mark again
 //! at each attempt, so an epoch that landed is never added twice.
 //!
-//! A mark that is certainly lost ([`Committer::rolled_back`]: the table was put back to an older
-//! snapshot) fails every group unless `onLostCommitMark` says otherwise, also a new epoch and a
+//! A mark that is certainly lost ([`HeldMark::on`]: the table was put back to an older snapshot)
+//! fails every group unless `onLostCommitMark` says otherwise, also a new epoch and a
 //! recovered one without files: its mark would move past the rows that are gone, and no later
-//! start could tell. A mark that `expire_snapshots` may have removed is written again.
+//! start could tell. A mark that `expire_snapshots` may have removed is written again. The table
+//! may also be put back while a commit is under way: the loop compares the mark at each rebase
+//! with the one the group was decided from, and another one starts the commit again.
 //!
 //! The prepared files are never deleted here, whatever the outcome: the checkpoint names them and
 //! a later attempt commits them.
@@ -44,13 +46,13 @@ use super::super::manifest_read::read_manifest;
 use super::super::scan::{read_manifest_files, snapshot_refs};
 use super::super::sink::{random_uuid, snapshot_id};
 use super::super::storage::{Registered, from_iceberg};
-use super::super::validate::{Validation, marked, ref_history};
+use super::super::validate::{HeldMark, Validation, marked, ref_history};
 use super::compat::incompatible;
 use super::payload::Payload;
 use super::recover::OwnFiles;
 
-/// How often a commit starts again because the table's schema changed under it.
-const SCHEMA_CHANGES: usize = 5;
+/// How often a commit starts again because the table's schema or the sink's mark changed under it.
+const TABLE_CHANGES: usize = 5;
 
 /// What a group does whose files the table can no longer take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,15 +165,18 @@ impl Committer {
             let base = self.table.load(true).await?;
             let result = self.attempt(group, payloads, &base).await;
             let Err(error) = &result else { return result };
-            // The one conflict that an append has: the schema changed during the loop. The files
-            // may still fit the new one, which the next round decides.
+            // The two conflicts that an append has: the schema or the sink's mark changed during
+            // the loop. The files may still fit the new schema, and a lost mark is for the option
+            // to decide, which the next round does.
             if error.error_class() != ErrorClass::KrishivIcebergCommitConflict
-                || changes == SCHEMA_CHANGES
+                || changes == TABLE_CHANGES
             {
                 return result;
             }
-            let now = self.table.load(false).await?;
-            if now.current_schema_id() == base.current_schema_id() {
+            let now = self.table.load(true).await?;
+            if now.current_schema_id() == base.current_schema_id()
+                && self.held(group, &now) == self.held(group, &base)
+            {
                 return result;
             }
             changes += 1;
@@ -187,11 +192,13 @@ impl Committer {
         let name = self.table.name();
         self.same_table(base, payloads)?;
         let fence = self.fence(group)?;
+        let held = self.held(group, base);
         let validation = Validation {
             own_mark: Some((self.mark.clone(), group.epoch)),
             writer: self.writer.clone(),
             fence: Some(fence.check.clone()),
             staged_schema_id: Some(base.current_schema_id()),
+            decided_from: Some(held),
             ..Validation::none()
         };
         validation.admit_fence(base, &name)?;
@@ -202,7 +209,7 @@ impl Committer {
         if let Some(expected) = group.committed_through.filter(|c| at < Some(*c))
             && self.on_lost == OnLostMark::Fail
         {
-            if self.rolled_back(base, at) {
+            if held.rolled_back {
                 return Err(mark_lost(&self.mark, &name, group.epoch, at, expected));
             }
             tracing::warn!(
@@ -308,14 +315,9 @@ impl Committer {
             })
     }
 
-    /// Whether the branch never held, or no longer holds, what came after the mark `at`: the
-    /// history is complete down to that mark, or to its first snapshot when there is none. A
-    /// history that ends at an expired snapshot says nothing.
-    fn rolled_back(&self, base: &TableMetadata, at: Option<u64>) -> bool {
-        at.is_some()
-            || ref_history(base, &self.branch)
-                .iter()
-                .all(|id| base.snapshot_by_id(*id).is_some())
+    /// What `group` is decided from in `base`.
+    fn held(&self, group: &Group, base: &TableMetadata) -> HeldMark {
+        HeldMark::on(base, &self.branch, &self.mark, group.committed_through)
     }
 
     /// What an earlier group of this recovery found lost. A group that finds the loss itself

@@ -357,6 +357,171 @@ fn a_rollback_after_a_clean_stop_stops_the_query_until_the_option_is_set() {
     }
 }
 
+/// Appends `from..to` as another query, which knows nothing of this one's mark.
+fn append_as_another(f: &Fixture, epoch: u64, (from, to): (i64, i64)) {
+    let other = QueryId(8);
+    let mut o = options();
+    o.query_id = other;
+    let sink = f.sink(o);
+    let mut ctx = context(1);
+    ctx.query = other;
+    let mut writer = sink.writer(&ctx).unwrap();
+    let txn = f.env.rt.block_on(async {
+        writer.write(&Batch::new(range(from, to))).await.unwrap();
+        writer.prepare(EpochId(epoch)).await.unwrap()
+    });
+    let key = StreamCommit {
+        query_id: other,
+        sink_id: SinkId::default_single(),
+        c: EpochId(epoch),
+        committed_through: None,
+        recovered: false,
+        recovered_set_has_files: false,
+    };
+    f.env.rt.block_on(sink.commit(key, vec![txn])).unwrap();
+}
+
+/// `base` after `expire_snapshots` removed the snapshot `id`.
+fn without(base: TableMetadata, id: i64) -> TableMetadata {
+    let builder = base.into_builder(None).remove_snapshots(&[id]);
+    builder.build().unwrap().metadata
+}
+
+/// `base` with `main` set to the snapshot `id`.
+fn put_back(base: TableMetadata, id: i64) -> TableMetadata {
+    let kept = iceberg::spec::SnapshotRetention::branch(None, None, None);
+    let main = iceberg::spec::SnapshotReference::new(id, kept);
+    let builder = base.into_builder(None).set_ref("main", main).unwrap();
+    builder.build().unwrap().metadata
+}
+
+/// The branch is put back below the mark, and its own history has a gap from an expiry long ago:
+/// the snapshot with the mark is still in the table, newer than all that the branch holds.
+#[test]
+fn a_rollback_over_an_expired_history_is_a_lost_mark() {
+    let f = Fixture::new(false);
+    let head = || f.catalog.metadata().current_snapshot_id().unwrap();
+    append_as_another(&f, 0, (0, 10));
+    let oldest = head();
+    append_as_another(&f, 1, (10, 20));
+    let back = head();
+    let sink = f.sink(options());
+    let txn = f.prepare(&sink, 1, 0, (20, 30));
+    f.commit(&sink, 0, false, &[txn]).unwrap();
+    let marked = head();
+    let (metadata, location) = f.catalog.state();
+    let metadata = without(metadata, oldest);
+    f.catalog
+        .restore((put_back(metadata.clone(), back), location.clone()));
+    let next = f.prepare(&sink, 1, 1, (30, 40));
+    assert_mark_lost(f.commit(&sink, 1, false, std::slice::from_ref(&next)));
+
+    // The mark below the gap, kept by a tag, is older than what the branch holds: no rollback.
+    f.catalog.restore((metadata, location));
+    append_as_another(&f, 2, (40, 50));
+    let gone = head();
+    append_as_another(&f, 3, (50, 60));
+    let tag = iceberg::spec::SnapshotReference::new(
+        marked,
+        iceberg::spec::SnapshotRetention::Tag {
+            max_ref_age_ms: None,
+        },
+    );
+    let (metadata, location) = f.catalog.state();
+    let builder = metadata.into_builder(None).set_ref("kept", tag).unwrap();
+    let metadata = without(builder.build().unwrap().metadata, gone);
+    assert!(metadata.snapshot_by_id(marked).is_some());
+    f.catalog.restore((metadata, location));
+    let done = f.commit(&sink, 1, false, &[next]).unwrap();
+    assert_eq!(done, StreamCommitOutcome::Committed);
+    assert_eq!(f.rows(), expected(0..60));
+}
+
+/// The table is put back after the sink looked for its mark, before the catalog applies the
+/// request: the commit must not land on the older snapshot unseen.
+#[test]
+fn a_rollback_under_the_request_is_a_lost_mark() {
+    for (on_lost, kept) in [
+        (OnLostMark::Fail, None),
+        (OnLostMark::Skip, Some(0..10)),
+        (OnLostMark::Commit, Some(0..10)),
+    ] {
+        // A new epoch, and one that a recovery commits.
+        for recovered in [false, true] {
+            let f = Fixture::new(false);
+            let mut o = options();
+            o.on_lost_mark = on_lost;
+            let sink = f.sink(o);
+            let first = f.prepare(&sink, 1, 0, (0, 10));
+            f.commit(&sink, 0, false, &[first]).unwrap();
+            let older = f.catalog.metadata().current_snapshot_id().unwrap();
+            let second = f.prepare(&sink, 1, 1, (10, 20));
+            f.commit(&sink, 1, false, &[second]).unwrap();
+            let third = f.prepare(&sink, 1, 2, (20, 30));
+            let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+            *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+                if !once.swap(true, Ordering::SeqCst) {
+                    let (metadata, location) = catalog.state();
+                    catalog.restore((put_back(metadata, older), location));
+                }
+            }));
+            let done = f.commit(&sink, 2, recovered, &[third]);
+            let Some(kept) = kept.clone() else {
+                assert_mark_lost(done);
+                // Nothing was committed on top of the older snapshot.
+                let now = f.catalog.metadata().current_snapshot_id();
+                assert_eq!(now, Some(older));
+                continue;
+            };
+            assert_eq!(done.unwrap(), StreamCommitOutcome::Committed);
+            // `skip` leaves out the group of a recovery; a new epoch's rows are never left out.
+            let added = (on_lost == OnLostMark::Commit || !recovered).then_some(20..30);
+            assert_eq!(f.rows(), expected(kept.chain(added.into_iter().flatten())));
+        }
+    }
+}
+
+/// Another writer's commit under the request leaves the mark: the epoch lands on top of it.
+#[test]
+fn another_commit_under_the_request_keeps_the_mark() {
+    let f = Fixture::new(false);
+    let sink = f.sink(options());
+    let first = f.prepare(&sink, 1, 0, (0, 10));
+    f.commit(&sink, 0, false, &[first]).unwrap();
+    let before = f.catalog.state();
+    append_as_another(&f, 0, (10, 20));
+    let after = f.catalog.state();
+    f.catalog.restore(before);
+    let second = f.prepare(&sink, 1, 1, (20, 30));
+    let (catalog, once) = (Arc::clone(&f.catalog), AtomicBool::new(false));
+    *f.catalog.observe.lock().unwrap() = Some(Box::new(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            catalog.restore(after.clone());
+        }
+    }));
+    f.commit(&sink, 1, false, &[second]).unwrap();
+    assert_eq!(f.rows(), expected(0..30));
+}
+
+/// Format version 1 allows a table without a uuid, and all of those would be the same table.
+#[test]
+fn a_table_without_a_uuid_is_refused() {
+    let f = Fixture::new(false);
+    let path = local_path(&f.catalog.location());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let uuid = f.catalog.metadata().uuid().to_string();
+    let nil = "00000000-0000-0000-0000-000000000000";
+    std::fs::write(&path, text.replace(&uuid, nil)).unwrap();
+    let error = f
+        .table()
+        .with_committer(Arc::clone(&f.lossy) as Arc<dyn CommitTable>)
+        .stream_sink(options())
+        .unwrap_err();
+    let class = ErrorClass::KrishivUnsupportedFeature;
+    assert_eq!(error.error_class(), class, "{error}");
+    assert!(error.to_string().contains("table-uuid"), "{error}");
+}
+
 /// An expired mark says nothing about the rows: a new epoch goes on and writes it again.
 #[test]
 fn an_expired_mark_does_not_stop_a_new_epoch() {
@@ -366,32 +531,9 @@ fn an_expired_mark_does_not_stop_a_new_epoch() {
     f.commit(&sink, 0, false, &[txn]).unwrap();
     let marked = f.catalog.metadata().current_snapshot_id().unwrap();
     // Another writer's commit on top, then the snapshot with the mark expires.
-    let mut other = options();
-    other.query_id = QueryId(8);
-    let other = f.sink(other);
-    let mut ctx = context(1);
-    ctx.query = QueryId(8);
-    let mut writer = other.writer(&ctx).unwrap();
-    let txn = f.env.rt.block_on(async {
-        writer.write(&Batch::new(range(10, 20))).await.unwrap();
-        writer.prepare(EpochId(0)).await.unwrap()
-    });
-    let key = StreamCommit {
-        query_id: QueryId(8),
-        sink_id: SinkId::default_single(),
-        c: EpochId(0),
-        committed_through: None,
-        recovered: false,
-        recovered_set_has_files: false,
-    };
-    f.env.rt.block_on(other.commit(key, vec![txn])).unwrap();
+    append_as_another(&f, 0, (10, 20));
     let (metadata, location) = f.catalog.state();
-    let expired = metadata
-        .into_builder(None)
-        .remove_snapshots(&[marked])
-        .build()
-        .unwrap()
-        .metadata;
+    let expired = without(metadata, marked);
     f.catalog.restore((expired, location));
 
     let next = f.prepare(&sink, 1, 1, (20, 30));

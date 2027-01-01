@@ -32,6 +32,7 @@ fn mark(epoch: Option<i64>) -> Mark {
         epoch,
         writer: Some("run-1".into()),
         token: None,
+        made: false,
     }
 }
 
@@ -40,6 +41,7 @@ const FRESH: Group = Group {
     committed_through: Some(4),
     recovered: false,
     recovered_has_rows: false,
+    staged_for: StagedFor::Here,
 };
 const RECOVERED: Group = Group {
     recovered: true,
@@ -96,6 +98,52 @@ fn a_lost_mark_stops_a_recovered_group_unless_the_user_chose() {
         let commit = step(&lost, RECOVERED, OnLostMark::Commit);
         assert_eq!(commit, Ok(Step::Apply { above: stored }));
     }
+}
+
+#[test]
+fn rows_of_another_mark_are_never_judged_by_this_one() {
+    for through in [None, Some(3), Some(4)] {
+        let group = Group {
+            staged_for: StagedFor::Elsewhere,
+            committed_through: through,
+            ..RECOVERED
+        };
+        for stored in [None, Some(4)] {
+            let step = |on_lost| step(&mark(stored), group, on_lost);
+            assert_eq!(step(OnLostMark::Skip), Ok(Step::MarkOnly));
+            assert_eq!(step(OnLostMark::Fail), Err(Refusal::Unproven));
+            let apply = Step::Apply { above: stored };
+            assert_eq!(step(OnLostMark::Commit), Ok(apply));
+        }
+        let done = step(&mark(Some(5)), group, OnLostMark::Skip);
+        assert_eq!(done, Ok(Step::Done));
+    }
+}
+
+#[test]
+fn rows_that_name_no_mark_need_one_that_was_there_before() {
+    let group = |committed_through| Group {
+        staged_for: StagedFor::Unsaid,
+        committed_through,
+        ..RECOVERED
+    };
+    let made = Mark {
+        made: true,
+        ..mark(None)
+    };
+    let mut other = mark(None);
+    other.target_oid = 8;
+    let all = Step::Apply { above: None };
+    for on_lost in [OnLostMark::Fail, OnLostMark::Skip] {
+        assert_eq!(step(&mark(None), group(None), on_lost), Ok(all));
+        for unproven in [&made, &other] {
+            let step = step(unproven, group(None), on_lost);
+            assert_eq!(step, Err(Refusal::Unproven));
+        }
+    }
+    assert_eq!(step(&made, group(None), OnLostMark::Commit), Ok(all));
+    let lost = step(&made, group(Some(4)), OnLostMark::Skip);
+    assert_eq!(lost, Ok(Step::MarkOnly));
 }
 
 #[test]

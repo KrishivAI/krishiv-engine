@@ -94,7 +94,9 @@ impl IcebergTable {
     /// The sink that appends a streaming query's rows to this table's `main` branch.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a table that the catalog serves read-only.
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a table that the catalog serves read-only, and for one
+    /// without a uuid, which format version 1 allows: nothing would tell it from a table made
+    /// again under its name, or its files from another table's in the same folder.
     pub fn stream_sink(
         &self,
         options: StreamSinkOptions,
@@ -112,6 +114,14 @@ impl IcebergTable {
             None => io_clock(&self.registered)?,
         };
         let metadata = self.table.metadata();
+        if metadata.uuid().is_nil() {
+            let feature = format!(
+                "a streaming write into {}: the table's metadata has no table-uuid, which tells \
+                 the table from another one. Copy it into a new table and write there",
+                self.table.identifier().name()
+            );
+            return Err(KrishivUnsupportedFeature { feature }.into());
+        }
         let branch = "main".to_owned();
         let mark = SinkMark::new(options.query_id.to_string(), options.sink_id.as_str())?;
         Ok(IcebergStreamSink {

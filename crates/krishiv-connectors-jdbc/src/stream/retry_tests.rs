@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use tokio_postgres::types::Type;
 
 use super::super::group::{RowsError, Texts};
-use super::super::mark::{Lineage, Owner};
+use super::super::mark::{Lineage, Owner, StagedFor};
 use super::*;
 use crate::write::encode::Parameter;
 use crate::write::session::CommitError;
@@ -103,6 +103,7 @@ impl Transactions for Fake {
                 epoch.map(|epoch| epoch.to_string()),
                 Some("run-1".into()),
                 None,
+                Some("9".into()),
             ]])
         })
     }
@@ -194,6 +195,7 @@ async fn run(faults: &[Fault]) -> (Result<Done, GiveUp>, u32, u32, Option<i64>) 
     };
     let mark = MarkRow {
         table: "m",
+        oid: 9,
         owner: &owner,
         lineage: &Follows,
     };
@@ -208,6 +210,7 @@ async fn run(faults: &[Fault]) -> (Result<Done, GiveUp>, u32, u32, Option<i64>) 
         committed_through: Some(4),
         recovered: false,
         recovered_has_rows: false,
+        staged_for: StagedFor::Here,
     };
     let retries = Retries {
         most: 2,

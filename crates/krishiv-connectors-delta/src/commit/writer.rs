@@ -72,12 +72,22 @@ impl WriterTxn {
         winners: &[WinningCommit],
         table: &str,
     ) -> Result<(), KrishivError> {
-        let app = self.app_id();
-        for (_, stamp) in winners
+        winners
             .iter()
-            .flat_map(|w| &w.txns)
-            .filter(|(id, _)| *id == app)
-        {
+            .try_for_each(|w| self.check_txns(&w.txns, table))
+    }
+
+    /// Refuses the commit when one of `txns` is the sink's by a run outside the lineage.
+    ///
+    /// # Errors
+    /// `KRISHIV_SINK_WRITER_CONFLICT`.
+    pub(crate) fn check_txns(
+        &self,
+        txns: &[(String, Option<i64>)],
+        table: &str,
+    ) -> Result<(), KrishivError> {
+        let app = self.app_id();
+        for (_, stamp) in txns.iter().filter(|(id, _)| *id == app) {
             // A `txn` without a readable version is no stamp of any run.
             let writer = stamp.map_or_else(
                 || StoredWriter::Text("an unreadable writer".to_owned()),

@@ -23,6 +23,10 @@
 //!   the property is gone. So a `txn` that a snapshot does not show is looked for in the commit
 //!   files, which keep it ([`DeltaMvTable::last_txn`]); when log cleanup deleted some of them, its
 //!   absence is not proven and the restore is refused.
+//! - That holds for the writer token and the writer of a newer run as well: its commits above the
+//!   version are found in their files ([`DeltaMvTable::restored_above`]), and the older start is
+//!   fenced. At or below the version there is none to look for: a run takes its token after the
+//!   checkpoint that names the version was made.
 //! - A repeated restore of the same start (scope, sink, token, generation, version) finds the
 //!   first by its idempotency key and answers `NoOp`.
 
@@ -60,8 +64,8 @@ fn refused(feature: String) -> KrishivError {
 
 /// What the commit files of some versions say about an app id.
 enum LastTxn {
-    /// Its newest `txn`, and the version that has it.
-    At { version: u64, epoch: i64 },
+    /// The epoch of its newest `txn`.
+    At { epoch: i64 },
     /// None of them has one.
     Never,
     /// None of the newer ones has one, and this one is gone.
@@ -128,16 +132,13 @@ impl DeltaMvTable {
             if self.holds_mark(&snapshot, &done_before).await? {
                 return self.restored_before(&done_before, snapshot.version()).await;
             }
-            // An earlier restore to the version is above it.
-            let above = target.saturating_add(1)..=snapshot.version();
-            match self.last_txn(&done_before.app_id, above).await? {
-                LastTxn::At { version, .. } => {
-                    return Ok(SinkCommit::NoOp {
-                        version: delta(version),
-                    });
-                }
-                LastTxn::Unknown { missing } => return Err(self.cleaned_up(target, missing)),
-                LastTxn::Never => {}
+            if let Some(version) = self
+                .restored_above(target, snapshot.version(), &done_before)
+                .await?
+            {
+                return Ok(SinkCommit::NoOp {
+                    version: delta(version),
+                });
             }
             check_write(&name, &WriteProtocol::of(&snapshot))?;
             let restored = self.snapshot(target).await?;
@@ -210,6 +211,50 @@ impl DeltaMvTable {
         ))
     }
 
+    /// The version of this start's earlier restore `key` to `target`, from the commit files above
+    /// `target` up to `head`. What no checkpoint shows any more is there: first the newest writer
+    /// and fence of the sink are checked, as [`Self::holds_mark`] does with the snapshot's.
+    ///
+    /// # Errors
+    /// A newer run's commit; a commit file that is gone, so that neither is proven absent.
+    async fn restored_above(
+        &self,
+        target: u64,
+        head: u64,
+        key: &SinkTxn,
+    ) -> Result<Option<u64>, KrishivError> {
+        // The newest `txn` of each app id. A restore's commit has its run's writer and fence, so
+        // nothing below it matters.
+        let mut newest: Vec<(String, Option<i64>)> = Vec::new();
+        let (mut done, mut missing) = (None, None);
+        for version in (target.saturating_add(1)..=head).rev() {
+            let Some(commit) = self.read(version).await? else {
+                missing = Some(version);
+                break;
+            };
+            for txn in commit.txns {
+                if newest.iter().all(|(id, _)| *id != txn.0) {
+                    newest.push(txn);
+                }
+            }
+            if newest.iter().any(|(id, _)| *id == key.app_id) {
+                done = Some(version);
+                break;
+            }
+        }
+        let name = self.label();
+        if let Some(writer) = &key.writer {
+            writer.check_txns(&newest, &name)?;
+        }
+        if let Some(fence) = &key.fence {
+            fence.check_txns(&newest, &name)?;
+        }
+        match missing {
+            Some(missing) => Err(self.cleaned_up(target, missing)),
+            None => Ok(done),
+        }
+    }
+
     /// The newest `txn` of `app` in the commit files of `versions`, which no checkpoint shortens.
     async fn last_txn(
         &self,
@@ -222,7 +267,7 @@ impl DeltaMvTable {
             };
             let txn = commit.txns.iter().find(|(id, _)| id == app);
             if let Some(epoch) = txn.and_then(|(_, epoch)| *epoch) {
-                return Ok(LastTxn::At { version, epoch });
+                return Ok(LastTxn::At { epoch });
             }
         }
         Ok(LastTxn::Never)
@@ -292,7 +337,7 @@ impl DeltaMvTable {
         let held = match held {
             Some(epoch) => Some(epoch),
             None => match self.last_txn(&txn.app_id, 0..=version).await? {
-                LastTxn::At { epoch, .. } => Some(epoch),
+                LastTxn::At { epoch } => Some(epoch),
                 LastTxn::Never => None,
                 LastTxn::Unknown { missing } => return Err(self.cleaned_up(version, missing)),
             },

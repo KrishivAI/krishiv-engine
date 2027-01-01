@@ -398,3 +398,44 @@ fn a_later_epoch_at_the_version_is_found_after_its_txn_expired() {
     std::fs::remove_file(env.log.join(format!("{:020}.json", at[1]))).unwrap();
     env.assert_refused(&by(7, 1), to, "the commit file of version");
 }
+
+/// The same checkpoint forgot the newer run's token: the older start must not undo its rows.
+#[test]
+fn a_newer_run_is_found_after_its_token_expired() {
+    let mut env = Env::stream();
+    let at = env.epochs(3);
+    let done = committed(&env.restore(&by(7, 2), at[1]).unwrap());
+    env.write(&by(7, 3), done, &[4, 5]).unwrap();
+    env.checkpoint_without_txns();
+    let head = env.head();
+    let refused = || {
+        let err = env.restore(&by(6, 1), at[0]).unwrap_err();
+        assert_eq!(env.head(), head, "nothing is committed");
+        err
+    };
+    let err = refused();
+    assert_eq!(
+        err.error_class(),
+        ErrorClass::KrishivSinkWriterFencedLowerToken,
+        "{err}"
+    );
+    assert_eq!(env.kv(), rows(0..6));
+
+    // Gone with the files: then it is not proven that no newer run wrote.
+    for version in [done, done + 1] {
+        std::fs::remove_file(env.log.join(format!("{version:020}.json"))).unwrap();
+    }
+    let err = refused();
+    assert!(
+        err.to_string().contains("the commit file of version"),
+        "{err}"
+    );
+
+    // A later start takes the table over as before.
+    let mut env = Env::stream();
+    let at = env.epochs(3);
+    committed(&env.restore(&by(7, 2), at[1]).unwrap());
+    env.checkpoint_without_txns();
+    committed(&env.restore(&by(8, 1), at[0]).unwrap());
+    assert_eq!(env.kv(), rows(0..2));
+}

@@ -135,6 +135,9 @@ pub(crate) const CHECK_REF_DROPPED: &str = "ref dropped";
 /// ([`Validation::pinned_head`]).
 pub(crate) const CHECK_HEAD_MOVED: &str = "current snapshot";
 
+/// The check that fires when a stream's commit mark is not the one its commit was decided from.
+pub(crate) const CHECK_MARK_MOVED: &str = "stream commit mark";
+
 /// Java's `TableProperties.COMMIT_NUM_RETRIES`.
 const COMMIT_NUM_RETRIES: &str = "commit.retry.num-retries";
 /// Java's `TableProperties.COMMIT_MIN_RETRY_WAIT_MS`.
@@ -985,6 +988,14 @@ impl Loop<'_> {
                     "the table's schema changed after the write started: the rows were staged \
                      under schema {staged}, the table's is {}.",
                     m.current_schema_id()
+                ),
+            ))
+        } else if self.validation.decision_changed(m, self.ids.branch) {
+            Some((
+                CHECK_MARK_MOVED,
+                format!(
+                    "the stream's commit mark on {} changed after the commit was decided from it.",
+                    self.ids.branch
                 ),
             ))
         } else if let Some(built) = self

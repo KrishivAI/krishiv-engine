@@ -6,7 +6,8 @@
 //! refused also when the newer run lands between its attempts.
 //!
 //! A table whose `delta.setTransactionRetentionDuration` drops old `txn`s forgets a token that
-//! no commit renewed for that long: the check then has nothing to compare with.
+//! no commit renewed for that long: the check then has nothing to compare with. A restore, which
+//! undoes what a newer run wrote, looks in the commit files too ([`FenceTxn::check_txns`]).
 
 use delta_kernel::Snapshot;
 use krishiv_common::error::KrishivError;
@@ -85,22 +86,33 @@ impl FenceTxn {
         winners: &[WinningCommit],
         table: &str,
     ) -> Result<(), KrishivError> {
-        for w in winners {
-            let read = |app: &str| {
-                w.txns
-                    .iter()
-                    .find(|(id, _)| id == app)
-                    .map(|(_, v)| self.number(*v, app, table))
-                    .transpose()
-            };
-            let stored = StoredFence {
-                token: read(&self.fence.delta_token_app_id())?,
-                generation: read(&self.fence.delta_generation_app_id())?,
-            };
-            // A winner that is no fenced commit of this sink says nothing about its runs.
-            if stored.token.is_some() || stored.generation.is_some() {
-                self.fence.admit(table, stored)?;
-            }
+        winners
+            .iter()
+            .try_for_each(|w| self.check_txns(&w.txns, table))
+    }
+
+    /// Refuses the commit when `txns`, the first of each app id, are a newer run's of the sink.
+    ///
+    /// # Errors
+    /// `KRISHIV_SINK_WRITER_FENCED`.
+    pub(crate) fn check_txns(
+        &self,
+        txns: &[(String, Option<i64>)],
+        table: &str,
+    ) -> Result<(), KrishivError> {
+        let read = |app: &str| {
+            txns.iter()
+                .find(|(id, _)| id == app)
+                .map(|(_, v)| self.number(*v, app, table))
+                .transpose()
+        };
+        let stored = StoredFence {
+            token: read(&self.fence.delta_token_app_id())?,
+            generation: read(&self.fence.delta_generation_app_id())?,
+        };
+        // Commits without a fence of this sink say nothing about its runs.
+        if stored.token.is_some() || stored.generation.is_some() {
+            self.fence.admit(table, stored)?;
         }
         Ok(())
     }

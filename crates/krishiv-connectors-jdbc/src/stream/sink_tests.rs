@@ -99,13 +99,14 @@ impl Transactions for Connection {
     ) -> BoxFuture<'a, Result<Texts, ServerError>> {
         let value = |number: usize| values.get(number - 1).copied().flatten().map(str::to_owned);
         let answer = if text.starts_with("INSERT INTO") {
+            let made = self.mark.is_none();
             self.mark.get_or_insert_with(|| Row {
                 query: value(4).unwrap(),
                 oid: value(5).unwrap(),
                 epoch: None,
                 writer: value(7),
             });
-            Ok(Vec::new())
+            Ok(made.then(|| vec![value(1)]).into_iter().collect())
         } else if text.starts_with("SELECT format::text") {
             let row = self.mark.clone().unwrap();
             Ok(vec![vec![
@@ -115,6 +116,8 @@ impl Transactions for Connection {
                 row.epoch,
                 row.writer,
                 None,
+                self.server
+                    .with(|database| database.catalog.mark_oid(&value(3).unwrap())),
             ]])
         } else if text.starts_with("UPDATE") {
             let row = self.mark.as_mut().unwrap();
@@ -683,7 +686,6 @@ async fn a_restart_that_writes_elsewhere_is_refused_while_rows_wait() {
         (&[marks][..], same, Some(1)),
         (&[], other, Some(1)),
         (&[], other, None),
-        (&[marks, skip], same, None),
     ] {
         let error = restart(more, place, through, &prepared).await.unwrap_err();
         let text = told(&error);
@@ -697,6 +699,9 @@ async fn a_restart_that_writes_elsewhere_is_refused_while_rows_wait() {
     restart(&[marks], same, Some(1), &empty).await.unwrap();
     restart(&[marks], same, Some(2), &prepared).await.unwrap();
     restart(&[marks, skip], same, Some(1), &prepared)
+        .await
+        .unwrap();
+    restart(&[marks, skip], same, None, &prepared)
         .await
         .unwrap();
     restart(&[commit], other, None, &prepared).await.unwrap();
@@ -734,9 +739,29 @@ async fn a_recovered_commit_checks_where_its_rows_were_to_go() {
     assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
     assert!(server.with(|database| database.applied.is_empty() && database.mark.is_none()));
 
+    // Left out whether or not an earlier epoch is known, and whatever the mark there holds.
     let skip = [("onLostCommitMark", "skip")];
-    commit(&skip, other, Some(1)).await.unwrap();
-    assert!(server.with(|database| database.applied.is_empty()));
+    let stored = |epoch: Option<&str>| {
+        Some(Row {
+            query: QUERY.to_string(),
+            oid: "100".into(),
+            epoch: epoch.map(str::to_owned),
+            writer: Some("first".into()),
+        })
+    };
+    for (through, mark) in [
+        (Some(1), None),
+        (None, None),
+        (None, stored(None)),
+        (Some(1), stored(Some("1"))),
+    ] {
+        server.with(|database| database.mark = mark);
+        commit(&skip, other, through).await.unwrap();
+        let (applied, mark) =
+            server.with(|database| (database.applied.len(), database.mark.clone()));
+        assert_eq!(applied, 0, "{through:?}");
+        assert_eq!(mark.unwrap().epoch.as_deref(), Some("2"), "{through:?}");
+    }
     server.with(|database| database.mark = None);
     let accept = [("onLostCommitMark", "commit")];
     let done = commit(&accept, other, None).await.unwrap();
@@ -744,26 +769,105 @@ async fn a_recovered_commit_checks_where_its_rows_were_to_go() {
     assert!(server.with(|database| !database.applied.is_empty()));
 }
 
-/// Format 1 is the rows alone: it does not say where they were to go.
-#[tokio::test]
-async fn rows_staged_in_the_older_format_are_applied() {
-    let server = Server::new();
-    let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
-    let mut txn = stage(&sink, 2, Some(rows(&[(1, None, None)]))).await;
+/// `txn` as an engine before format 2 staged it: the rows alone, without where they were to go.
+fn in_format_1(mut txn: PreparedTxn) -> PreparedTxn {
     let TxnPayload::Inline(bytes) = &txn.payload else {
         panic!("{txn:?}");
     };
     let (_, old) = Destination::split(bytes).unwrap();
     txn.payload = TxnPayload::Inline(old.to_vec().into());
     txn.format_version = 1;
-    let keep = [txn.clone()];
+    txn
+}
+
+/// A run makes its mark row before its first epoch, so the row shows that the rows belong here.
+#[tokio::test]
+async fn rows_staged_in_the_older_format_are_applied_where_the_query_has_its_mark() {
     let ours = BTreeSet::from([WriterId([1; 16])]);
-    let asked = StagedCleanup {
-        keep: &keep,
-        ..cleanup(&ours)
+    let recovered = |epoch, through| StreamCommit {
+        recovered: true,
+        recovered_set_has_files: true,
+        ..group(epoch, through)
     };
-    sink.recover(QUERY, &sink_id(), asked).await.unwrap();
-    let done = sink.commit(group(2, None), vec![txn]).await.unwrap();
-    assert_eq!(done, StreamCommitOutcome::Committed);
-    assert_eq!(server.with(|database| database.applied.len()), 1);
+    // Both ways into a restart: the group's commit comes first, or the recovery does.
+    for recovers in [false, true] {
+        let server = Server::new();
+        let options = |more: &[(&'static str, &'static str)]| {
+            let mut asked = start(&server, &[&KEYED[..], more].concat());
+            asked.lineage = Arc::new(Restarts);
+            asked
+        };
+        let sink = PostgresSink::start(options(&[])).await.unwrap();
+        let txn = in_format_1(stage(&sink, 2, Some(rows(&[(1, None, None)]))).await);
+        let keep = [txn.clone()];
+        let run = async |sink: &PostgresSink| {
+            if recovers {
+                let asked = StagedCleanup {
+                    committed_through: None,
+                    keep: &keep,
+                    ..cleanup(&ours)
+                };
+                sink.recover(QUERY, &sink_id(), asked).await?;
+            }
+            sink.commit(recovered(2, None), vec![txn.clone()]).await
+        };
+
+        let skip = PostgresSink::start(options(&[("onLostCommitMark", "skip")]))
+            .await
+            .unwrap();
+        for sink in [&sink, &skip, &sink] {
+            let text = told(&run(sink).await.unwrap_err());
+            assert!(text.contains("KRISHIV_STREAM_SINK_CHANGED"), "{text}");
+            assert!(text.contains("epoch 2 "), "{text}");
+            let untouched =
+                server.with(|database| database.mark.is_none() && database.applied.is_empty());
+            assert!(
+                untouched,
+                "a refused start makes no row that would prove it"
+            );
+        }
+
+        server.with(|database| {
+            database.mark = Some(Row {
+                query: QUERY.to_string(),
+                oid: "100".into(),
+                epoch: None,
+                writer: Some("first".into()),
+            });
+        });
+        let done = run(&sink).await.unwrap();
+        assert_eq!(done, StreamCommitOutcome::Committed);
+        assert_eq!(server.with(|database| database.applied.len()), 1);
+    }
+}
+
+/// A mark table that was made again while the query runs holds no mark for what waits.
+#[tokio::test]
+async fn a_mark_table_made_again_under_a_running_query_stops_it() {
+    let server = Server::new();
+    let sink = PostgresSink::start(start(&server, &KEYED)).await.unwrap();
+    let first = stage(&sink, 1, Some(rows(&[(1, None, None)]))).await;
+    sink.commit(group(1, None), vec![first]).await.unwrap();
+    let next = stage(&sink, 2, Some(rows(&[(2, None, None)]))).await;
+    server.with(|database| {
+        database.catalog.recreate_marks();
+        database.mark = None;
+    });
+    let text = told(
+        &sink
+            .commit(group(2, Some(1)), vec![next])
+            .await
+            .unwrap_err(),
+    );
+    assert!(text.contains("dropped and created again"), "{text}");
+    let ours = BTreeSet::from([WriterId([1; 16])]);
+    let text = told(
+        &sink
+            .recover(QUERY, &sink_id(), cleanup(&ours))
+            .await
+            .unwrap_err(),
+    );
+    assert!(text.contains("dropped and created again"), "{text}");
+    let (applied, mark) = server.with(|database| (database.applied.len(), database.mark.clone()));
+    assert_eq!((applied, mark), (1, None));
 }
