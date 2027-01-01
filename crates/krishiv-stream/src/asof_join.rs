@@ -17,6 +17,7 @@ use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::ordered::{AsOf, AsOfOptions, Candidate, JoinedMatch, OrderedBatch};
 use krishiv_exec::rows::row_value::{RowValueError, decode_rows};
 use krishiv_exec::{LocalState, OperatorOutput, Predicate, Result};
+use krishiv_state::StateOperatorId;
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 
@@ -25,7 +26,7 @@ use crate::delta_join::{
     StreamDeltaJoin, StreamDeltaJoinSpec, Task, Touched, Writes, build_bytes, counted_batch,
     task_of, write_bytes, writes,
 };
-use crate::ivm_state::{Evaluated, arrow_error, internal, resize, take_dropped};
+use crate::ivm_state::{Evaluated, Table, arrow_error, internal, resize, take_dropped};
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
@@ -71,7 +72,7 @@ pub struct StreamAsOfJoin {
 }
 
 /// The type of `column` of an input.
-fn column_type(schema: &SchemaRef, column: usize) -> Result<DataType> {
+pub(crate) fn column_type(schema: &SchemaRef, column: usize) -> Result<DataType> {
     let field = schema.fields().get(column).ok_or_else(|| {
         internal(format!(
             "an input of a stream as-of join has no column {column}"
@@ -146,7 +147,7 @@ impl StreamAsOfJoin {
         }
         join.schema = Arc::new(Schema::new(wide));
         let residual = join.residual.take();
-        let join = StreamDeltaJoin::new(join)?;
+        let join = StreamDeltaJoin::over(join)?;
         let [left, right] = join.fields.as_slice() else {
             return Err(internal("a stream as-of join has two inputs"));
         };
@@ -182,9 +183,25 @@ impl StreamAsOfJoin {
             pairs,
             schema,
         };
-        // A type without an encoding fails here and not in the first epoch.
-        op.state()?;
+        // A type without an encoding, or a state without a slot, fails here and not in the first epoch.
+        op.tables()?;
         Ok(op)
+    }
+
+    /// The names of the states of an as-of join on `keys` and of `value`, whose right rows of one value are in the
+    /// order of `ties`: the left input's rows, then the right one's.
+    ///
+    /// # Errors
+    /// An internal error for a type that has no state key.
+    pub fn state_names(
+        operator: StateOperatorId,
+        keys: &[DataType],
+        value: &DataType,
+        ties: &[DataType],
+        options: AsOfOptions,
+    ) -> Result<Vec<String>> {
+        let state = AsOf::new(operator.0, keys, value, ties, options)?;
+        Ok(state.state_names().map(str::to_owned).into())
     }
 
     /// The state of one key group, empty.
@@ -199,18 +216,29 @@ impl StreamAsOfJoin {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let names = self.state()?.state_names().map(str::to_owned);
-        self.join.start_with(names.into(), ctx).await
+        self.join.start_with(self.tables()?, ctx).await
+    }
+
+    /// The left and the right state's table, empty.
+    fn tables(&self) -> Result<Vec<Table>> {
+        self.join.tables_of(self.state()?.state_names().into_iter())
     }
 
     /// Loads the stored rows of the touched keys; returns the bytes that are missing when the pool refuses them.
     async fn load(task: &mut Task, touched: &Touched, state: &mut AsOf) -> Result<Option<usize>> {
-        let [left, right] = task.tables.as_mut_slice() else {
+        let Task {
+            handle,
+            tables,
+            memory,
+            ..
+        } = task;
+        let handle = handle.as_ref();
+        let [left, right] = tables.as_slice() else {
             return Err(internal("a stream as-of join has two states"));
         };
         for key in &touched.keys {
             let missing = left
-                .load_entries(key, touched.group, &mut task.memory, |row, weight| {
+                .load_entries(handle, key, touched.group, memory, |row, weight| {
                     state.load_left(row, weight);
                 })
                 .await?;
@@ -218,7 +246,7 @@ impl StreamAsOfJoin {
                 return Ok(missing);
             }
             let missing = right
-                .load_entries(key, touched.group, &mut task.memory, |row, weight| {
+                .load_entries(handle, key, touched.group, memory, |row, weight| {
                     state.load_right(row, weight);
                 })
                 .await?;
@@ -358,12 +386,16 @@ impl StreamAsOfJoin {
             late_dropped += delta.late_retractions_dropped();
             let [left_weight, right_weight] = state.weights();
             let [left_delta, right_delta] = delta.sides();
+            let [left_table, right_table] = task.tables.as_slice() else {
+                return Err(internal("a stream as-of join has two states"));
+            };
+            let places = [left_table.place, right_table.place];
             let new = [
-                writes(left_delta, touched.group, left_weight),
-                writes(right_delta, touched.group, right_weight),
+                writes(left_delta, places[0], touched.group, left_weight),
+                writes(right_delta, places[1], touched.group, right_weight),
             ];
-            for (written, new) in written.iter_mut().zip(new) {
-                kept += write_bytes(&new);
+            for ((written, new), place) in written.iter_mut().zip(new).zip(places) {
+                kept += write_bytes(place, &new);
                 written.extend(new);
             }
             if !matches.is_empty() {

@@ -10,12 +10,13 @@ use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_exec::{Filter, Predicate};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_state::MemoryBackend;
+use krishiv_state::{MemoryBackend, StateSnapshot};
 use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
 use crate::delta_join::{DeltaJoinSide, StreamDeltaJoinSpec};
+use crate::state_layout::test_layout;
 
 /// A row `(from, to)` of an input and its weight.
 type Change = (&'static str, &'static str, i64);
@@ -75,10 +76,11 @@ fn step(backend: &Arc<MemoryBackend>, base: usize) -> TermJoin {
         schema: strings(),
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: OperatorLayout::default(),
+        restore: None,
     };
     TermJoin {
-        join: Arc::new(StreamDeltaJoin::new(spec).expect("a join")),
+        join: Arc::new(StreamDeltaJoin::over(spec).expect("a join")),
         sides: vec![
             TermSide {
                 term: Term::Input(0),
@@ -101,7 +103,7 @@ fn later(backend: &Arc<MemoryBackend>) -> TermJoin {
     spec.inputs.iter_mut().for_each(|side| side.keys.clear());
     spec.null_safe = Vec::new();
     spec.residual = Some(Arc::new(ToBeforeFrom));
-    join.join = Arc::new(StreamDeltaJoin::new(spec).expect("a join"));
+    join.join = Arc::new(StreamDeltaJoin::over(spec).expect("a join"));
     join
 }
 
@@ -117,7 +119,8 @@ fn spec(
         schema: strings(),
         bounds: UNBOUNDED,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&state_names(&joins).expect("the names")),
+        restore: None,
         term,
         joins,
         chains: Vec::new(),
@@ -213,6 +216,7 @@ impl Run {
 
     /// The same query, started again from `restore`.
     async fn restart(self, spec: StreamDeltaLoopSpec, restore: Vec<StateSnapshot>) -> Self {
+        let restore = RestoreFrom::for_tests(&restore);
         Self {
             epoch: self.epoch,
             sink: self.sink,
@@ -341,7 +345,11 @@ async fn a_restored_task_goes_on_from_its_levels() {
         )
         .await
         .expect("a checkpoint");
-    assert_eq!(snapshots.len(), 3, "the levels and the join's two sides");
+    assert_eq!(
+        snapshots.len(),
+        1,
+        "the levels and the join's sides are in one state"
+    );
     // Not in the checkpoint, so the restarted task does not have it.
     let sink_then = run.sink.clone();
     run.step(&[(1, &[("d", "e", 1)])]).await;

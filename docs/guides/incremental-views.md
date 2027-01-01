@@ -224,6 +224,7 @@ When several hold at once, the one listed first is reported first.
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
 | `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is not error | full refresh | full refresh | does not arise |
+| `incremental_plan_failed` | building the plan of the incremental refresh failed | full refresh | refresh fails | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 
 <!-- end generated: reasons -->
@@ -241,6 +242,16 @@ readers never see a part of the view. When a refresh is interrupted, the next on
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,
 when the values must differ.
+
+## Views and `VACUUM`
+
+A refresh reads what changed in a source table since the view's last refresh, so it needs the files of those versions.
+`VACUUM` of a source table keeps them, also with `RETAIN 0 HOURS`, and deletes them in the first run after the view is
+refreshed. A view that is never refreshed therefore keeps its sources' old files: refresh it or drop it.
+
+`VACUUM` fails before it deletes anything when it cannot read the views. It sees only the views the session loads: a
+`VACUUM` from another engine, or from a session without the view's catalog, does not keep these files. The next
+refresh then has the reason `expired_source_snapshot`: a full refresh under `AUTO`, an error under `ALWAYS`.
 
 ## Checking a view for drift
 

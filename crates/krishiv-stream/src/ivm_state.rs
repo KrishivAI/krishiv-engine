@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the incremental-view operators share: a state namespace of a task with the writes held since the last
+//! What the incremental-view operators share: one state of a task's operator with the writes held since the last
 //! checkpoint, entries whose value is a weight, and the Δ of an epoch as one set of columns.
 
 use std::ops::Range;
@@ -8,60 +8,27 @@ use arrow_array::{Array, ArrayRef};
 use arrow_schema::{ArrowError, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::error::{
-    ErrorClass, InternalError, KrishivError, KrishivIvmLateRetraction, KrishivIvmStateCorrupt,
+    CannotLoadStateStoreUncategorized, ErrorClass, InternalError, KrishivError,
+    KrishivIvmLateRetraction, KrishivIvmStateCorrupt,
 };
 use krishiv_exec::Result;
 use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
 use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_memory::Reservation;
 use krishiv_state::key::{encode_key, key_group_of};
-use krishiv_state::{
-    KeyGroup, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::{KeyGroup, StateHandle, StateOperatorId};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
-use crate::context::StreamTaskContext;
 use crate::join::overlay::{Overlay, Span};
 use crate::late_rows::LateRows;
-use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, StatePlace};
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
 /// The bytes of one slice of a key's stored entries.
 pub(crate) const LOAD_SLICE_BYTES: usize = 64 * 1024;
-
-/// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
-pub(crate) const NO_TTL: u8 = 0x00;
-
-/// The snapshots of `restore` that a task with the key groups `groups` opens `namespace` from: several after a
-/// rescale, none for a query that starts without a checkpoint. The backend checks that together they cover `groups`.
-///
-/// # Errors
-/// An internal error when the restore has snapshots, but none of `namespace` holds any of `groups`.
-pub(crate) fn sources(
-    restore: &[StateSnapshot],
-    namespace: &StateNamespace,
-    groups: &Range<u32>,
-) -> Result<Vec<StateSnapshot>> {
-    let from: Vec<StateSnapshot> = restore
-        .iter()
-        .filter(|snapshot| {
-            snapshot.namespace == *namespace
-                && snapshot.groups.start < groups.end
-                && snapshot.groups.end > groups.start
-        })
-        .cloned()
-        .collect();
-    if from.is_empty() && !restore.is_empty() {
-        return Err(internal(format!(
-            "no snapshot of the state `{}` covers key groups {}..{}",
-            namespace.name, groups.start, groups.end
-        )));
-    }
-    Ok(from)
-}
 
 /// What evaluating an epoch's Δ did.
 pub(crate) enum Evaluated {
@@ -96,68 +63,64 @@ pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
     3 * pending_bytes + rows * 128
 }
 
-/// One state namespace of a task: what is committed, and the writes since.
+/// One state of a task's operator: its place in the operator's handle, and the writes since the last commit.
 pub(crate) struct Table {
-    pub(crate) handle: Box<dyn StateHandle>,
+    pub(crate) place: StatePlace,
     pub(crate) overlay: Overlay,
-    released: ReleasedThrough,
     /// Whose state it is, for the error of a value that cannot be read.
-    namespace: StateNamespace,
+    operator: StateOperatorId,
+    name: String,
 }
 
 impl Table {
-    /// Opens `namespace` for the key groups of a task, from the snapshots of `restore` that hold some of them.
-    pub(crate) async fn open(
-        backend: &dyn StateBackend,
-        restore: &[StateSnapshot],
-        namespace: StateNamespace,
-        ctx: &StreamTaskContext,
+    /// The state `name` of `operator`, which `layout` places, without writes.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `layout` has no such state.
+    pub(crate) fn new(
+        operator: StateOperatorId,
+        layout: &OperatorLayout,
+        name: &str,
     ) -> Result<Self> {
-        let groups = &ctx.key_groups;
-        let from = sources(restore, &namespace, groups)?;
-        let handle = backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
         Ok(Self {
-            handle,
+            place: layout.place(name)?,
             overlay: Overlay::default(),
-            released: ctx.released.clone(),
-            namespace,
+            operator,
+            name: name.to_owned(),
         })
     }
 
     /// The error of a value of this state that cannot be read. `key` is its state key, empty when not known.
     pub(crate) fn corrupt(&self, key: &[u8], reason: impl std::fmt::Display) -> KrishivError {
-        state_corrupt(self.namespace.operator, &self.namespace.name, key, reason)
+        state_corrupt(self.operator, &self.name, key, reason)
     }
 
     /// The operator's own bytes of the value stored under the state key `key`.
     ///
     /// # Errors
-    /// `KRISHIV_IVM_STATE_CORRUPT` for a value with another flag byte than [`NO_TTL`].
+    /// `KRISHIV_IVM_STATE_CORRUPT` for a value with another flag byte or schema id than the state's.
     pub(crate) fn body<'a>(&self, key: &[u8], value: &'a [u8]) -> Result<&'a [u8]> {
-        match value.split_first() {
-            Some((&NO_TTL, body)) => Ok(body),
-            _ => Err(self.corrupt(key, "a value without its flag byte")),
-        }
+        (self.place.read_value(value)).map_err(|e| self.unreadable(key, e))
     }
 
     /// The weight stored under the state key `key`.
     fn weight(&self, key: &[u8], value: &[u8]) -> Result<i64> {
-        weight_of(value)
-            .ok_or_else(|| self.corrupt(key, format!("a weight entry of {} bytes", value.len())))
+        weight_of(self.place, value).map_err(|e| self.unreadable(key, e))
     }
 
-    /// Every entry whose state key starts with `norm_key`, without its key group, and its weight; not charged.
-    ///
-    /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
+    fn unreadable(&self, key: &[u8], error: KrishivError) -> KrishivError {
+        unreadable(self.operator, &self.name, false, key, error)
+    }
+
+    /// Every entry whose state key starts with `norm_key`, without its key group and slot, and its weight; not charged.
     #[cfg(test)]
     pub(crate) async fn entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
     ) -> Result<Vec<(Vec<u8>, i64)>> {
-        let prefix = encode_key(group, norm_key);
+        let prefix = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&prefix).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = prefix.len() - norm_key.len();
@@ -168,7 +131,7 @@ impl Table {
         };
         let chunk = self
             .overlay
-            .read(self.handle.as_ref(), LAST_COMMIT, span, usize::MAX)
+            .read(handle, LAST_COMMIT, span, usize::MAX)
             .await?;
         if chunk.next.is_some() {
             return Err(internal("the entries of a key were not read whole"));
@@ -183,17 +146,18 @@ impl Table {
             .collect()
     }
 
-    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group, and its weight. The
-    /// entries are read in slices, and each slice is charged to `memory` before it is copied; returns the bytes that
-    /// are missing when the pool refuses one.
+    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group and slot, and its
+    /// weight. The entries are read in slices, and each slice is charged to `memory` before it is copied; returns the
+    /// bytes that are missing when the pool refuses one.
     pub(crate) async fn load_entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
         memory: &mut Reservation,
         mut each: impl FnMut(Vec<u8>, i64) + Send,
     ) -> Result<Option<usize>> {
-        let mut from = encode_key(group, norm_key);
+        let mut from = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&from).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = from.len() - norm_key.len();
@@ -205,7 +169,7 @@ impl Table {
             };
             let chunk = self
                 .overlay
-                .read(self.handle.as_ref(), LAST_COMMIT, span, LOAD_SLICE_BYTES)
+                .read(handle, LAST_COMMIT, span, LOAD_SLICE_BYTES)
                 .await?;
             let bytes = chunk
                 .entries
@@ -231,14 +195,13 @@ impl Table {
         if weight == 0 {
             self.overlay.delete(key);
         } else {
-            self.overlay.put(key, weight_value(weight));
+            self.overlay.put(key, weight_value(self.place, weight));
         }
     }
 
-    /// Writes what is held to the state and commits it.
-    pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        self.overlay.drain_into(self.handle.as_mut());
-        self.released.commit(self.handle.as_mut(), epoch).await
+    /// Writes what is held to `handle`; the task commits it once, after its last table.
+    pub(crate) fn stage(&mut self, handle: &mut dyn StateHandle) {
+        self.overlay.drain_into(handle);
     }
 }
 
@@ -337,21 +300,29 @@ pub(crate) fn arrow_error(e: &ArrowError) -> KrishivError {
     ))
 }
 
-pub(crate) fn weight_value(weight: i64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
-    value.extend_from_slice(&weight.to_be_bytes());
-    value.into()
+/// The stored value of the bytes `body` of a state at `place`.
+pub(crate) fn value_of(place: StatePlace, body: &[u8]) -> Bytes {
+    let mut value = place.start_value(body.len());
+    value.extend_from_slice(body);
+    value.freeze()
 }
 
-/// The weight of an entry, `None` for a value that is not one.
-fn weight_of(value: &[u8]) -> Option<i64> {
-    match value.split_first() {
-        Some((&NO_TTL, weight)) => <[u8; 8]>::try_from(weight).ok().map(i64::from_be_bytes),
-        _ => None,
-    }
-    // An entry of weight 0 is deleted, so a stored weight is positive.
-    .filter(|&weight| weight > 0)
+pub(crate) fn weight_value(place: StatePlace, weight: i64) -> Bytes {
+    value_of(place, &weight.to_be_bytes())
+}
+
+/// The error of a stored value that is not what the operator writes, before its state is known.
+pub(crate) fn corrupt(message: impl Into<String>) -> KrishivError {
+    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
+}
+
+pub(crate) fn weight_of(place: StatePlace, value: &[u8]) -> Result<i64> {
+    <[u8; 8]>::try_from(place.read_value(value)?)
+        .ok()
+        .map(i64::from_be_bytes)
+        // An entry of weight 0 is deleted, so a stored weight is positive.
+        .filter(|&weight| weight > 0)
+        .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
 }
 
 /// The key group of a row, refused when another task owns it.
@@ -394,7 +365,7 @@ pub(crate) fn dropped(late: &[LateRows]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use krishiv_common::error::CannotLoadStateStoreUncategorized;
+    use krishiv_state::{StateSlot, ValueSchemaId};
 
     use super::*;
 
@@ -409,26 +380,23 @@ mod tests {
 
     #[test]
     fn only_a_positive_stored_weight_is_read() {
-        assert_eq!(weight_of(&weight_value(3)), Some(3));
+        let place = StatePlace {
+            slot: StateSlot(6),
+            value_schema: ValueSchemaId(0),
+        };
+        let value = weight_value(place, 3);
+        assert_eq!(weight_of(place, &value).expect("a weight"), 3);
         for bad in [0, -1, i64::MIN] {
-            assert_eq!(
-                weight_of(&weight_value(bad)),
-                None,
-                "no entry has this weight"
-            );
+            weight_of(place, &weight_value(place, bad)).expect_err("no entry has this weight");
         }
-        let value = weight_value(1);
-        assert_eq!(weight_of(&value[..8]), None, "cut short");
-        assert_eq!(
-            weight_of(&[&[1], &value[1..]].concat()),
-            None,
-            "another flag"
-        );
+        weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
+        weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
     }
 
     #[test]
     fn only_the_state_of_a_view_gets_its_own_error() {
-        let key = encode_key(KeyGroup::new(7).expect("a key group"), b"k");
+        let key = encode_key(KeyGroup::new(7).expect("a key group"), StateSlot(6), b"k");
         let stored = || {
             KrishivError::from(CannotLoadStateStoreUncategorized {})
                 .with_cause(internal("cut short"))

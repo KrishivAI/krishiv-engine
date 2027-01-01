@@ -28,7 +28,7 @@ use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::{LocalState, Operator, OperatorOutput, Result, TaskContext};
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
-use krishiv_state::{KeyGroup, StateBackend, StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
@@ -42,6 +42,8 @@ use crate::ivm_state::{
 };
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 use crate::task::yield_once;
 
 pub mod lower;
@@ -67,8 +69,10 @@ pub struct StreamDeltaLoopSpec {
     pub bounds: LoopBounds,
     /// Where the state is kept.
     pub backend: Arc<dyn StateBackend>,
-    /// The snapshots to start from; empty for a new view.
-    pub restore: Vec<StateSnapshot>,
+    /// The slots of its states: the levels, then each side of each join.
+    pub layout: OperatorLayout,
+    /// The checkpoint to start from; `None` starts empty.
+    pub restore: Option<RestoreFrom>,
     /// The recursive term.
     pub(crate) term: Term,
     /// The joins of the term, which [`Term::Join`] names by place.
@@ -119,6 +123,16 @@ pub(crate) fn join_state(join: usize, side: &str) -> String {
     format!("loop_{join}_{side}")
 }
 
+/// The names of the states of a loop whose term has `joins`: the levels, then the sides of each join in order.
+fn state_names(joins: &[TermJoin]) -> Result<Vec<String>> {
+    let mut names = vec![LEVELS.to_owned()];
+    for (at, join) in joins.iter().enumerate() {
+        let arrangements = join.join.arrangements()?;
+        names.extend(arrangements.iter().map(|a| join_state(at, a.state_name())));
+    }
+    Ok(names)
+}
+
 /// The incremental recursive CTE (see the module).
 #[derive(Debug)]
 pub struct StreamDeltaLoop {
@@ -154,6 +168,9 @@ fn hold_bytes(memory: &mut Reservation, bytes: usize) -> Step<()> {
 
 /// One task's state.
 struct Task {
+    /// The operator's state, for every table.
+    handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     groups: Range<u32>,
     memory: Reservation,
     exec: Arc<TaskContext>,
@@ -204,6 +221,8 @@ struct Running {
     group: KeyGroup,
     /// Per join and side; `None` for a side that reads the loop.
     bases: Vec<Vec<Option<Base>>>,
+    /// Where each table's entries are.
+    places: Vec<StatePlace>,
     /// The new weights of each table.
     writes: Vec<Writes>,
     /// What `writes` take.
@@ -213,13 +232,23 @@ struct Running {
     late_dropped: u64,
 }
 
+fn no_table(table: usize) -> KrishivError {
+    internal(format!("a stream delta loop has no table {table}"))
+}
+
 impl Running {
+    /// Where the entries of `table` are.
+    fn place(&self, table: usize) -> Result<StatePlace> {
+        (self.places.get(table).copied()).ok_or_else(|| no_table(table))
+    }
+
     fn write(&mut self, table: usize, new: Writes) -> Result<usize> {
-        let bytes = write_bytes(&new);
-        self.writes
-            .get_mut(table)
-            .ok_or_else(|| internal(format!("a stream delta loop has no table {table}")))?
-            .extend(new);
+        let (Some(writes), Some(&place)) = (self.writes.get_mut(table), self.places.get(table))
+        else {
+            return Err(no_table(table));
+        };
+        let bytes = write_bytes(place, &new);
+        writes.extend(new);
         self.write_bytes += bytes;
         Ok(bytes)
     }
@@ -246,7 +275,8 @@ impl StreamDeltaLoop {
     /// The operator for `spec`.
     ///
     /// # Errors
-    /// An internal error when there is no anchor or the anchor has another number of columns than the loop.
+    /// An internal error when there is no anchor, when the anchor has another number of columns than the loop, or when
+    /// a state has no slot.
     pub fn new(spec: StreamDeltaLoopSpec) -> Result<Self> {
         let anchor = (spec.inputs.first())
             .ok_or_else(|| internal("a stream delta loop has no anchor"))?
@@ -267,26 +297,33 @@ impl StreamDeltaLoop {
             first.push(next);
             next += join.sides.len();
         }
-        Ok(Self { spec, first })
+        let op = Self { spec, first };
+        // A key type without an encoding, or a state without a slot, fails here and not in the first epoch.
+        op.tables()?;
+        Ok(op)
+    }
+
+    /// The tables of the levels and of each join's sides, empty.
+    fn tables(&self) -> Result<Vec<Table>> {
+        let names = state_names(&self.spec.joins)?;
+        (names.iter())
+            .map(|name| Table::new(self.spec.operator, &self.spec.layout, name))
+            .collect()
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let mut names = vec![LEVELS.to_owned()];
-        for (at, join) in self.spec.joins.iter().enumerate() {
-            let arrangements = join.join.arrangements()?;
-            names.extend(arrangements.iter().map(|a| join_state(at, a.state_name())));
-        }
-        let mut tables = Vec::with_capacity(names.len());
-        for name in names {
-            let namespace = StateNamespace {
-                query: ctx.query,
-                operator: self.spec.operator,
-                name: name.into(),
-            };
-            let backend = self.spec.backend.as_ref();
-            tables.push(Table::open(backend, &self.spec.restore, namespace, ctx).await?);
-        }
+        let tables = self.tables()?;
+        let handle = open_state(
+            self.spec.backend.as_ref(),
+            ctx,
+            self.spec.operator,
+            &self.spec.layout,
+            self.spec.restore.as_ref(),
+        )
+        .await?;
         Ok(Task {
+            handle,
+            released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),
             exec: Arc::clone(&ctx.exec),
@@ -360,7 +397,7 @@ impl StreamDeltaLoop {
         let out_bytes = self.levels(task, &mut running, &mut epoch, anchor).await?;
         let out = epoch.finish()?;
 
-        let levels = level_writes(running.group, &before, state.levels())?;
+        let levels = level_writes(running.place(0)?, running.group, &before, state.levels())?;
         let level_bytes = running.write(0, levels)?;
         // The change as columns, once more beside its encoding.
         charge(&mut task.memory, level_bytes + 2 * out_bytes)?;
@@ -391,6 +428,7 @@ impl StreamDeltaLoop {
             raw,
             group: own_group(raw, &task.groups)?,
             bases: Vec::with_capacity(self.spec.joins.len()),
+            places: task.tables.iter().map(|table| table.place).collect(),
             writes: vec![Vec::new(); task.tables.len()],
             write_bytes: 0,
             locals,
@@ -401,12 +439,16 @@ impl StreamDeltaLoop {
     /// The number of rows each level had after the last epoch.
     async fn load_levels(&self, task: &mut Task, group: KeyGroup) -> Step<LoopState> {
         let mut stored = Vec::new();
-        let table = (task.tables.first_mut())
+        let table = (task.tables.first())
             .ok_or_else(|| internal("a stream delta loop has no table of its levels"))?;
         let missing = table
-            .load_entries(&[], group, &mut task.memory, |key, rows| {
-                stored.push((key, rows));
-            })
+            .load_entries(
+                task.handle.as_ref(),
+                &[],
+                group,
+                &mut task.memory,
+                |key, rows| stored.push((key, rows)),
+            )
             .await?;
         if let Some(missing) = missing {
             return Err(Stop::Memory(missing));
@@ -416,7 +458,9 @@ impl StreamDeltaLoop {
             // A level without rows has none above it, so the stored levels have no gap.
             if key != at.to_be_bytes() {
                 let reason = format!("the rows of level {at} are missing");
-                return Err(table.corrupt(&encode_key(group, &[]), reason).into());
+                return Err(table
+                    .corrupt(&encode_key(group, table.place.slot, &[]), reason)
+                    .into());
             }
             levels.push(
                 u64::try_from(rows).map_err(|_| internal("a level with fewer than no rows"))?,
@@ -452,7 +496,8 @@ impl StreamDeltaLoop {
                 let delta = prepare(&arrangement, &changes, join.spec.late)?;
                 running.late_dropped += delta.late_retractions_dropped();
                 arrangement.integrate(&delta)?;
-                let new = writes(&delta, running.group, |key| arrangement.weight(key));
+                let place = running.place(first + at)?;
+                let new = writes(&delta, place, running.group, |key| arrangement.weight(key));
                 let bytes = running.write(first + at, new)?;
                 hold_bytes(&mut task.memory, held + bytes)?;
                 bases.push(Some(Base { changes, keys }));
@@ -653,7 +698,8 @@ impl StreamDeltaLoop {
         let changed = sides.iter().zip(&arrangements).zip(&deltas);
         for (input, ((side, arrangement), delta)) in changed.enumerate() {
             if side.looped {
-                let new = looped_writes(running.group, prefix, arrangement, delta)?;
+                let place = running.place(first + input)?;
+                let new = looped_writes(place, running.group, prefix, arrangement, delta)?;
                 kept += running.write(first + input, new)?;
             }
         }
@@ -678,12 +724,13 @@ impl StreamDeltaLoop {
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
         }
-        let mut snapshots = Vec::with_capacity(task.tables.len());
+        let handle = task.handle.as_mut();
         for table in &mut task.tables {
-            snapshots.push(table.commit(frame.epoch).await?);
+            table.stage(handle);
         }
+        let snapshot = task.released.commit(handle, frame.epoch).await?;
         task.settle_memory();
-        Ok(EmitStep::Done(Some(snapshots)))
+        Ok(EmitStep::Done(Some(vec![snapshot])))
     }
 }
 
@@ -749,11 +796,11 @@ async fn load(
     keys: &BTreeSet<Vec<u8>>,
     arrangement: &mut Arrangement,
 ) -> Step<()> {
-    let table = (task.tables.get_mut(table))
-        .ok_or_else(|| internal(format!("a stream delta loop has no table {table}")))?;
+    let table = (task.tables.get(table)).ok_or_else(|| no_table(table))?;
     for key in keys {
         let missing = table
             .load_entries(
+                task.handle.as_ref(),
                 &[prefix, key].concat(),
                 group,
                 &mut task.memory,
@@ -772,6 +819,7 @@ async fn load(
 
 /// The state entries `delta` changes at the level `prefix`, with their weights in `arrangement`.
 fn looped_writes(
+    place: StatePlace,
     group: KeyGroup,
     prefix: [u8; 4],
     arrangement: &Arrangement,
@@ -784,13 +832,18 @@ fn looped_writes(
             let state_key = [&prefix[..], key, row].concat();
             let operator = arrangement.operator_id();
             check_state_key_len(state_key.len(), operator, arrangement.state_name())?;
-            Ok((encode_key(group, &state_key), weight))
+            Ok((encode_key(group, place.slot, &state_key), weight))
         })
         .collect()
 }
 
 /// The entries of the levels whose number of rows changed.
-fn level_writes(group: KeyGroup, before: &[u64], after: &[u64]) -> Result<Writes> {
+fn level_writes(
+    place: StatePlace,
+    group: KeyGroup,
+    before: &[u64],
+    after: &[u64],
+) -> Result<Writes> {
     let mut writes = Vec::new();
     for at in 0..before.len().max(after.len()) {
         let rows = |of: &[u64]| of.get(at).copied().unwrap_or(0);
@@ -799,7 +852,8 @@ fn level_writes(group: KeyGroup, before: &[u64], after: &[u64]) -> Result<Writes
         }
         let level = u32::try_from(at).map_err(|e| internal(e.to_string()))?;
         let rows = i64::try_from(rows(after)).map_err(|e| internal(e.to_string()))?;
-        writes.push((encode_key(group, &level.to_be_bytes()), rows));
+        let key = encode_key(group, place.slot, &level.to_be_bytes());
+        writes.push((key, rows));
     }
     Ok(writes)
 }

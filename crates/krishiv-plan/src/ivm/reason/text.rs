@@ -179,6 +179,7 @@ impl RefreshReason {
                  krishiv.ivm.lateRetraction is not error"
             }
             Self::CostModelFull => "the cost model estimated that a full recompute is cheaper",
+            Self::IncrementalPlanFailed => "building the plan of the incremental refresh failed",
             Self::Unknown(raw) => return Cow::Owned(raw.as_str().to_owned()),
         })
     }

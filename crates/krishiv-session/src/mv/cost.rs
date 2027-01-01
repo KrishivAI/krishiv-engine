@@ -25,7 +25,8 @@ use crate::mv::choose::mode_of;
 use crate::mv::maintain::{Maintained, lost_source, root_at};
 use crate::mv::plan_reasons::DeltaPlan;
 use crate::mv::refresher::RefreshMode;
-use crate::mv::store::{MvEntry, MvState, RefreshCost};
+use crate::mv::store::{MvEntry, MvState, PlanError, RefreshCost};
+use crate::mv::upkeep::is_of_the_plan;
 use crate::session::Session;
 
 /// What a refresh on saved state, or with new state, runs.
@@ -46,15 +47,17 @@ pub(super) struct Asked<'a> {
 }
 
 impl Session {
-    /// The plan of this refresh, or `None` when this build cannot run it. `reasons` gets the reason to recompute
-    /// the view when only the sources tell it, and `cost` what the cost rule found when it was asked.
+    /// The plan of this refresh, or `None` when this build cannot run it or cannot build it: `plan_error` then says
+    /// why it cannot be built. `reasons` gets the reason to recompute the view when only the planning or the sources
+    /// tell it, and `cost` what the cost rule found when it was asked.
     ///
     /// # Errors
-    /// A source that cannot be opened, or an optimizer rule's error.
+    /// A source that cannot be opened, an optimizer rule's error, and those of `planning_failed`.
     pub(super) async fn prepared(
         &self,
         asked: &Asked<'_>,
         reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
         cost: &mut Option<RefreshCost>,
     ) -> Result<Option<Prepared>, KrishivError> {
         let analysis = asked.analysis;
@@ -72,7 +75,7 @@ impl Session {
             (Some(root), true) => root.source_rows.clone(),
             _ => new_state(),
         };
-        let Some(mut maintained) = self.ordered(asked, &tables, &rows).await? else {
+        let Some(mut maintained) = self.ordered(asked, &tables, &rows, reasons, plan_error)? else {
             return Ok(None);
         };
         if !reasons.is_empty() {
@@ -97,7 +100,7 @@ impl Session {
             let now = new_state();
             if now != rows {
                 rows = now;
-                match self.ordered(asked, &tables, &rows).await? {
+                match self.ordered(asked, &tables, &rows, reasons, plan_error)? {
                     Some(again) => maintained = again,
                     None => return Ok(None),
                 }
@@ -111,26 +114,40 @@ impl Session {
 
     /// The view's plan with its joins in the order that `rows` give, or as written when a refresh cannot run
     /// that order: two inputs that only an inequality joins may come first in it. Equal `rows` choose the same.
-    async fn ordered(
+    /// Only an error in the plan as written is a reason to recompute the view.
+    fn ordered(
         &self,
         asked: &Asked<'_>,
         tables: &Arc<dyn TableProviderResolver>,
         rows: &BTreeMap<String, u64>,
+        reasons: &mut RefreshReasons,
+        plan_error: &mut Option<PlanError>,
     ) -> Result<Option<Maintained>, KrishivError> {
         let delta = asked.delta.ordered(&RecordedRows {
             tables,
             versions: asked.versions,
             rows,
         })?;
-        if let Some(delta) = delta
-            && let Some(maintained) = self
-                .maintained(asked.analysis, &delta, asked.versions)
-                .await?
-        {
-            return Ok(Some(maintained));
+        let (analysis, versions) = (asked.analysis, asked.versions);
+        if let Some(delta) = delta {
+            match self.delta_plan(analysis, &delta) {
+                Ok(plan) => {
+                    if let Some(maintained) = Self::maintained(analysis, &delta, plan, versions)? {
+                        return Ok(Some(maintained));
+                    }
+                }
+                Err(e) if is_of_the_plan(&e) => tracing::debug!(target: "krishiv::mv", error = %e,
+                    "the joins of a view stay in their written order"),
+                Err(e) => return Err(e),
+            }
         }
-        self.maintained(asked.analysis, asked.delta.written(), asked.versions)
-            .await
+        let written = asked.delta.written();
+        let Some(plan) =
+            self.delta_plan_or_reason(analysis, written, asked.entry, reasons, plan_error)?
+        else {
+            return Ok(None);
+        };
+        Self::maintained(analysis, written, plan, versions)
     }
 
     /// Whether a recompute is cheaper than applying the changes since the saved state, and the numbers that say

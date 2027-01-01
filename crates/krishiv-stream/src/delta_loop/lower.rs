@@ -10,15 +10,15 @@ use krishiv_exec::physical::{
     union_relabel,
 };
 use krishiv_exec::{Operator, Result};
-use krishiv_state::{StateOperatorId, StateSnapshot};
+use krishiv_state::StateOperatorId;
 
-use super::{StreamDeltaLoopSpec, Term, TermJoin, TermSide, internal};
+use super::{StreamDeltaLoopSpec, Term, TermJoin, TermSide, internal, state_names};
 use crate::delta_join::StreamDeltaJoin;
 use crate::delta_join::lower::delta_join_spec;
 use crate::ivm::{IvmEnv, joined_schema};
 
-/// The spec of the operator that runs `plan`, whose inputs have the schemas `inputs`. The state starts from the
-/// snapshots `restore` (empty for new state).
+/// The spec of the operator that runs `plan`, whose inputs have the schemas `inputs`. Its state is
+/// `env`'s for the operator.
 ///
 /// # Errors
 /// An internal error when `inputs` has another length than the plan's inputs or when the recursive term is not made
@@ -27,7 +27,6 @@ pub fn delta_loop_spec(
     plan: &StreamDeltaLoopPlan,
     inputs: Vec<SchemaRef>,
     env: &IvmEnv<'_>,
-    restore: Vec<StateSnapshot>,
 ) -> Result<StreamDeltaLoopSpec> {
     if plan.inputs.len() != inputs.len() {
         return Err(internal(
@@ -53,6 +52,7 @@ pub fn delta_loop_spec(
         ));
     }
     let Lower { joins, chains, .. } = lower;
+    let state = env.join_state(plan.operator_id);
     Ok(StreamDeltaLoopSpec {
         operator: StateOperatorId(plan.operator_id.0),
         schema,
@@ -60,8 +60,9 @@ pub fn delta_loop_spec(
             level: plan.limits.level,
             rows: plan.limits.rows,
         },
-        backend: Arc::clone(&env.backend),
-        restore,
+        backend: state.backend,
+        layout: state.layout,
+        restore: state.restore,
         term: term.term,
         joins,
         chains,
@@ -208,14 +209,13 @@ impl Lower<'_> {
             residual,
             Arc::clone(&schema),
             env.late,
-            Arc::clone(&env.backend),
-            Vec::new(),
+            env.join_state(self.plan.operator_id),
         )?;
-        // The loop keeps its joins' state.
+        // The loop keeps its joins' state, under names of its own.
         spec.operator = StateOperatorId(self.plan.operator_id.0);
         let at = self.joins.len();
         self.joins.push(TermJoin {
-            join: Arc::new(StreamDeltaJoin::new(spec)?),
+            join: Arc::new(StreamDeltaJoin::over(spec)?),
             sides,
         });
         Ok(Lowered {
@@ -224,4 +224,17 @@ impl Lower<'_> {
             looped: true,
         })
     }
+}
+
+/// The names of the states of the operator that runs `plan` over inputs of the schemas `inputs`. They follow from the
+/// joins of its term, so the term is lowered.
+///
+/// # Errors
+/// As [`delta_loop_spec`].
+pub fn delta_loop_state_names(
+    plan: &StreamDeltaLoopPlan,
+    inputs: &[SchemaRef],
+    env: &IvmEnv<'_>,
+) -> Result<Vec<String>> {
+    state_names(&delta_loop_spec(plan, inputs.to_vec(), env)?.joins)
 }

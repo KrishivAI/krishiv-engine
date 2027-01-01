@@ -87,7 +87,8 @@ impl Session {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` for `USING INVENTORY`; a setting that is not a boolean; the
     /// target's errors ([`Self::delta_command_table`]); `DELTA_TABLE_ONLY_OPERATION` where there is
-    /// no Delta table; the run's ([`vacuum`]).
+    /// no Delta table; the materialized views cannot be read, before anything is deleted; the run's
+    /// ([`vacuum`]).
     pub(crate) async fn exec_delta_vacuum(
         &self,
         v: &DeltaVacuum,
@@ -132,6 +133,11 @@ impl Session {
                     "{} moved after its access check; VACUUM deleted nothing",
                     authorized.display()
                 )));
+            }
+            // A view reads its source's changes since the version it recorded, whatever `RETAIN` says.
+            if let Some(views) = self.runtime().mv_store() {
+                let id = table.snapshot().table_configuration().metadata().id();
+                request.floors = crate::mv::upkeep::history_floors(&*views, id)?;
             }
             request.sorter = Some(Sorter::new(
                 Arc::clone(&self.state.runtime.executor),

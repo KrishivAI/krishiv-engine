@@ -7,7 +7,7 @@ use krishiv_exec::planner::MemoryTables;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_plan::{ReadSource, TableVersion};
 use krishiv_state::{InstanceBudget, VerifyDepth};
-use krishiv_types::stream::SourceId;
+use krishiv_types::stream::{EpochId, SourceId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
@@ -46,7 +46,7 @@ async fn assigned(
     stored: Option<&(StateAssignment, Restore)>,
 ) -> Result<StateAssignment> {
     let backend = state.backend().unwrap();
-    let lowered = lower(root, &tables(), (None, 0), &backend, Restore::new())?;
+    let lowered = lower(root, &tables(), (None, 0), &backend, &Restore::new())?;
     let plan = state_plan(QueryId(7), &lowered, PARTITIONS, Vec::new());
     let checks = StateStart::new(
         state.clone(),
@@ -92,6 +92,9 @@ fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
     manifest.query_id = QueryId(7);
     manifest.key_group_ranges = assignment.partitions;
     manifest.next_operator_id = assignment.next_operator_id;
+    manifest.next_state_slot = assignment.next_state_slot;
+    // `first` runs as epoch 0.
+    manifest.epoch = EpochId(0);
     manifest.operators = (0..)
         .zip(&assignment.operators)
         .map(|(ordinal, op)| {
@@ -99,6 +102,7 @@ fn manifest(assignment: &StateAssignment, state: &Restore) -> Manifest {
                 ordinal,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: op.descriptor.clone(),
+                places: op.layout.states.clone(),
                 ttl: None,
             };
             (op.id, stored)
@@ -190,7 +194,15 @@ async fn changes_without_the_state_of_the_rows_before_them_are_refused() {
     let (_, checkpoint) = first(&state, joined).await;
     let mut next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
     assert!(assigned_lower(joined(), &next, true, CHANGES).is_ok());
-    next.operators[1].restore.pop();
+    let restore = next.operators[1].restore.as_mut().unwrap();
+    restore.snapshots.pop();
+    let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
+    assert!(state_does_not_fit(&error), "{error}");
+
+    // One that has the operator without one of its states, which would start empty.
+    let mut next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
+    let name = next.operators[1].layout.states.keys().next().unwrap();
+    next.operators[1].new_states = vec![name.clone()];
     let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();
     assert!(state_does_not_fit(&error), "{error}");
 }
@@ -217,7 +229,7 @@ async fn state_with_other_key_formats_is_refused() {
     for other in [".k0", ".k1.c0"] {
         let (_, mut checkpoint) = first(&state, joined).await;
         assert!(assigned(&state, joined(), Some(&checkpoint)).await.is_ok());
-        let (assignment, kept) = &mut checkpoint;
+        let (assignment, _) = &mut checkpoint;
         let renamed = |name: &str| {
             assert!(name.ends_with(".k1"), "{name}");
             name.replace(".k1", other)
@@ -227,9 +239,6 @@ async fn state_with_other_key_formats_is_refused() {
             op.descriptor.states = (states.into_iter())
                 .map(|(name, schemas)| (renamed(&name), schemas))
                 .collect();
-        }
-        for snapshot in kept.values_mut().flatten() {
-            snapshot.namespace.name = renamed(&snapshot.namespace.name).into();
         }
         let next = assigned(&state, joined(), Some(&checkpoint)).await.unwrap();
         let error = assigned_lower(joined(), &next, true, CHANGES).unwrap_err();

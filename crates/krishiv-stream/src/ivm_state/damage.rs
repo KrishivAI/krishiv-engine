@@ -12,8 +12,8 @@ use futures::stream::BoxStream;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::Result;
 use krishiv_state::{
-    KeyRef, MemoryBackend, StateBackend, StateHandle, StateNamespace, StateSnapshot, SweepReport,
-    VerifyDepth, VerifyError,
+    KeyRef, MemoryBackend, Restore, StateBackend, StateHandle, StateNamespace, StateSlot,
+    StateSlots, StateSnapshot, SweepReport, VerifyDepth, VerifyError,
 };
 use krishiv_types::stream::EpochId;
 
@@ -22,20 +22,23 @@ use krishiv_types::stream::EpochId;
 enum Damage {
     /// A flipped bit in the flag byte.
     Flag,
-    /// An unknown byte after the flag: the format, the kind or the first byte of a number.
-    Format,
+    /// Another schema id after the flag.
+    Schema,
+    /// An unknown byte after the schema id: the kind or the first byte of a number.
+    Body,
     /// The last byte is missing.
     Cut,
 }
 
 impl Damage {
-    const ALL: [Self; 3] = [Self::Flag, Self::Format, Self::Cut];
+    const ALL: [Self; 4] = [Self::Flag, Self::Schema, Self::Body, Self::Cut];
 
     fn of(self, value: &Bytes) -> Bytes {
         let mut value = value.to_vec();
         match self {
             Self::Flag => value[0] ^= 0x40,
-            Self::Format => value[1] = 0xff,
+            Self::Schema => value[1] ^= 0x40,
+            Self::Body => value[3] = 0xff,
             Self::Cut => {
                 value.pop();
             }
@@ -48,21 +51,24 @@ impl Damage {
 #[derive(Debug, Default)]
 struct Damaged {
     inner: MemoryBackend,
-    target: Option<(String, Damage)>,
+    target: Option<(StateSlot, Damage)>,
     /// The states that were opened.
-    opened: Mutex<BTreeSet<String>>,
+    opened: Mutex<BTreeSet<StateSlot>>,
 }
 
 struct DamagedHandle {
     inner: Box<dyn StateHandle>,
-    damage: Option<Damage>,
+    target: Option<(StateSlot, Damage)>,
 }
 
 impl DamagedHandle {
-    fn value(damage: Option<Damage>, value: Bytes) -> Bytes {
-        match damage {
-            Some(damage) => damage.of(&value),
-            None => value,
+    fn value(target: Option<(StateSlot, Damage)>, key: &[u8], value: Bytes) -> Bytes {
+        // A key starts with its key group and its slot.
+        match target {
+            Some((slot, damage)) if key.get(2..4) == Some(&slot.0.to_be_bytes()[..]) => {
+                damage.of(&value)
+            }
+            _ => value,
         }
     }
 }
@@ -73,18 +79,14 @@ impl StateBackend for Damaged {
         ns: &'a StateNamespace,
         generation: u32,
         groups: Range<u32>,
-        from: &'a [StateSnapshot],
+        slots: &'a StateSlots,
+        from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>>> {
         Box::pin(async move {
-            let inner = self.inner.open(ns, generation, groups, from).await?;
-            self.opened
-                .lock()
-                .expect("states")
-                .insert(ns.name.to_string());
-            let damage = (self.target.as_ref())
-                .filter(|(name, _)| **name == *ns.name)
-                .map(|(_, damage)| *damage);
-            Ok(Box::new(DamagedHandle { inner, damage }) as Box<dyn StateHandle>)
+            let inner = self.inner.open(ns, generation, groups, slots, from).await?;
+            self.opened.lock().expect("states").extend(slots.live());
+            let target = self.target;
+            Ok(Box::new(DamagedHandle { inner, target }) as Box<dyn StateHandle>)
         })
     }
 
@@ -112,12 +114,12 @@ impl StateHandle for DamagedHandle {
         at: EpochId,
     ) -> BoxFuture<'a, Result<Vec<Option<Bytes>>>> {
         // A handle is not `Sync`, so the future may not hold `self`.
-        let damage = self.damage;
+        let target = self.target;
         let values = self.inner.multi_get(keys, at);
         Box::pin(async move {
-            let values = values.await?.into_iter();
+            let values = keys.iter().zip(values.await?);
             Ok(values
-                .map(|value| value.map(|value| Self::value(damage, value)))
+                .map(|(key, value)| value.map(|value| Self::value(target, key.0, value)))
                 .collect())
         })
     }
@@ -128,10 +130,15 @@ impl StateHandle for DamagedHandle {
         to: KeyRef<'a>,
         at: EpochId,
     ) -> BoxStream<'a, Result<(Bytes, Bytes)>> {
-        let damage = self.damage;
+        let target = self.target;
         let entries = self.inner.scan_range(from, to, at);
         entries
-            .map(move |entry| entry.map(|(key, value)| (key, Self::value(damage, value))))
+            .map(move |entry| {
+                entry.map(|(key, value)| {
+                    let value = Self::value(target, &key, value);
+                    (key, value)
+                })
+            })
             .boxed()
     }
 
@@ -166,7 +173,7 @@ impl StateHandle for DamagedHandle {
 
 /// `run` commits a checkpoint to the backend it is given and then runs an epoch that reads each of the operator's
 /// `states` states back; it returns that epoch's outcome. Undamaged it passes; with any one of the states damaged in any
-/// way the epoch fails with `class`, and an error of a view names the state.
+/// way the epoch fails with `class`, and the error of a view names a state, another one for each.
 pub(crate) async fn refuses_damage(
     states: usize,
     class: ErrorClass,
@@ -176,24 +183,37 @@ pub(crate) async fn refuses_damage(
     run(Arc::clone(&whole) as Arc<dyn StateBackend>)
         .await
         .expect("the state is whole");
-    let names = whole.opened.lock().expect("states").clone();
-    assert_eq!(names.len(), states, "{names:?}");
-    for name in names {
+    let slots = whole.opened.lock().expect("states").clone();
+    assert_eq!(slots.len(), states, "{slots:?}");
+    let mut named = BTreeSet::new();
+    for slot in slots {
+        let mut names = BTreeSet::new();
         for damage in Damage::ALL {
             let backend = Damaged {
-                target: Some((name.clone(), damage)),
+                target: Some((slot, damage)),
                 ..Damaged::default()
             };
             let Err(error) = run(Arc::new(backend)).await else {
-                panic!("{name} was read with its values damaged: {damage:?}");
+                panic!("state {slot} was read with its values damaged: {damage:?}");
             };
-            assert_eq!(error.error_class(), class, "{name}, {damage:?}: {error}");
+            assert_eq!(
+                error.error_class(),
+                class,
+                "state {slot}, {damage:?}: {error}"
+            );
             if class == ErrorClass::KrishivIvmStateCorrupt {
-                assert!(
-                    error.to_string().contains(&name),
-                    "{name}, {damage:?}: {error}"
-                );
+                let error = error.to_string();
+                let name = error.split('`').find(|part| part.contains(".k"));
+                names.insert(name.expect("the error names a state").to_owned());
             }
+        }
+        if class == ErrorClass::KrishivIvmStateCorrupt {
+            assert_eq!(names.len(), 1, "state {slot}: {names:?}");
+            assert!(
+                named.is_disjoint(&names),
+                "{names:?} is the name of two states"
+            );
+            named.extend(names);
         }
     }
 }

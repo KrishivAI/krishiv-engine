@@ -4,7 +4,7 @@
 //! The inner part of an outer join is [`StreamDeltaJoin`]'s. A row of a preserved side is shown on its own while it has
 //! a match (semi), while it has none (anti, and an outer join's row padded with NULLs), or always, with a flag
 //! (existence). Without a residual the stored rows of its key say which. With one, the matches of each preserved row are
-//! counted in state, one more namespace per preserved side. Both are read as they were before the epoch, so the
+//! counted in state, one more state per preserved side. Both are read as they were before the epoch, so the
 //! arrangements take the epoch's changes last.
 
 use std::slice;
@@ -15,14 +15,14 @@ use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use futures::future::BoxFuture;
 use krishiv_exec::JoinType;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::ivm::arrangement::{Arrangement, JoinedRow, joined_columns};
+use krishiv_exec::ivm::arrangement::{Arrangement, JoinKey, JoinedRow, joined_columns};
 use krishiv_exec::ivm::match_count::{
     CandidatePairs, Keep, MatchCounts, candidate_pairs, key_matches,
 };
 use krishiv_exec::ivm::weighted::PreparedDelta;
 use krishiv_exec::physical::StreamMatchJoinPlan;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
-use krishiv_state::StateNamespace;
+use krishiv_state::StateOperatorId;
 use krishiv_types::batch::{Batch, Weights};
 
 use crate::context::StreamTaskContext;
@@ -128,12 +128,36 @@ impl StreamMatchJoin {
             )));
         };
         let schema = Arc::new(Schema::new(output_fields(join_type, left, right)));
-        Ok(Self {
+        let join = Self {
             join,
             join_type,
             preserved,
             schema,
-        })
+        };
+        // A state without a slot fails here and not in the first epoch.
+        join.count_tables()?;
+        Ok(join)
+    }
+
+    /// The names of the states of a join of `join_type` on `keys`: both inputs' rows, then, for a join with a
+    /// `residual`, the match counts of each preserved side.
+    ///
+    /// # Errors
+    /// An internal error when a key's type has no state key.
+    pub fn state_names(
+        operator: StateOperatorId,
+        join_type: JoinType,
+        residual: bool,
+        keys: &[JoinKey],
+    ) -> Result<Vec<String>> {
+        let mut names = StreamDeltaJoin::state_names(operator, 2, keys)?;
+        if residual {
+            for &input in StreamMatchJoinPlan::preserves(join_type).unwrap_or_default() {
+                let side = Arrangement::new(operator.0, input, 0, keys)?;
+                names.push(MatchCounts::new(&side, input).state_name().to_owned());
+            }
+        }
+        Ok(names)
     }
 
     /// Which rows of a preserved side the join shows on their own.
@@ -155,17 +179,15 @@ impl StreamMatchJoin {
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let mut task = self.join.start(ctx).await?;
-        for counts in self.counts(&self.join.arrangements()?)? {
-            let spec = &self.join.spec;
-            let namespace = StateNamespace {
-                query: ctx.query,
-                operator: spec.operator,
-                name: counts.state_name().to_owned().into(),
-            };
-            let table = Table::open(spec.backend.as_ref(), &spec.restore, namespace, ctx).await?;
-            task.tables.push(table);
-        }
+        task.tables.extend(self.count_tables()?);
         Ok(task)
+    }
+
+    /// The table of each preserved side's match counts, empty.
+    fn count_tables(&self) -> Result<Vec<Table>> {
+        let counts = self.counts(&self.join.arrangements()?)?;
+        self.join
+            .tables_of(counts.iter().map(MatchCounts::state_name))
     }
 
     /// Empty match counts, one for each preserved side: none without a residual.
@@ -190,12 +212,19 @@ impl StreamMatchJoin {
         inputs: usize,
         counts: &mut [MatchCounts],
     ) -> Result<Option<usize>> {
-        for (counts, table) in counts.iter_mut().zip(task.tables.iter_mut().skip(inputs)) {
+        let handle = task.handle.as_ref();
+        for (counts, table) in counts.iter_mut().zip(task.tables.iter().skip(inputs)) {
             for key in &touched.keys {
                 let missing = table
-                    .load_entries(key, touched.group, &mut task.memory, |row, weight| {
-                        counts.load(row, weight);
-                    })
+                    .load_entries(
+                        handle,
+                        key,
+                        touched.group,
+                        &mut task.memory,
+                        |row, weight| {
+                            counts.load(row, weight);
+                        },
+                    )
                     .await?;
                 if missing.is_some() {
                     return Ok(missing);
@@ -255,7 +284,8 @@ impl StreamMatchJoin {
             if let Some(missing) = task.charge(self.scratch(&arrangements, &deltas)) {
                 return Ok(task.refused(missing));
             }
-            let (stored, count_written) = written.split_at_mut(arrangements.len());
+            let (stored, count_written) = written.split_at_mut(inputs);
+            let count_tables = task.tables.get(inputs..).unwrap_or_default();
 
             for (position, &input) in self.preserved.iter().enumerate() {
                 let sides = Sides::new(input, &arrangements, &deltas)?;
@@ -266,9 +296,11 @@ impl StreamMatchJoin {
                     None => self.by_key(&sides)?,
                     Some(counts) => {
                         let (shown, delta) = self.by_count(&sides, counts, raw)?;
-                        if let Some(written) = count_written.get_mut(position) {
-                            let new = writes(&delta, touched.group, |key| counts.count(key));
-                            kept += write_bytes(&new);
+                        let table = count_tables.get(position);
+                        if let Some((written, table)) = count_written.get_mut(position).zip(table) {
+                            let place = table.place;
+                            let new = writes(&delta, place, touched.group, |key| counts.count(key));
+                            kept += write_bytes(place, &new);
                             written.extend(new);
                         }
                         shown
@@ -301,10 +333,17 @@ impl StreamMatchJoin {
                     arrangement.integrate(delta)?;
                 }
             }
-            for ((delta, arrangement), written) in deltas.iter().zip(&arrangements).zip(stored) {
+            for (((delta, arrangement), table), written) in deltas
+                .iter()
+                .zip(&arrangements)
+                .zip(&task.tables)
+                .zip(stored)
+            {
                 late_dropped += delta.late_retractions_dropped();
-                let new = writes(delta, touched.group, |key| arrangement.weight(key));
-                kept += write_bytes(&new);
+                let new = writes(delta, table.place, touched.group, |key| {
+                    arrangement.weight(key)
+                });
+                kept += write_bytes(table.place, &new);
                 written.extend(new);
             }
             if let Some(missing) = resize(&mut task.memory, kept + alone_bytes) {

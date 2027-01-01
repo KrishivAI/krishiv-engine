@@ -1012,3 +1012,100 @@ python3 -m krishiv_bench.clickbench_samebox --checkout <ClickBench> --out <out d
 * **JSON**: `<entry>.json` is the entry's result in the board's form (`template.json` plus date, machine, load time,
   data size, `result`). The combined metric of the page (load time and data size weighted in) is not computed.
 * The exit code is 1 when an entry's `benchmark.sh` failed, an entry was missing or a try has no time.
+
+## File formats (`krishiv-io-bench`, BENCH-IO)
+
+Scan and write of Parquet, ORC, CSV, JSON, XML, text, Avro, Excel, protobuf and Vortex on `krishiv-connect`,
+`spark-connect`, `duckdb` and `polars`. Krishiv reads and writes Vortex only in a build with `--features vortex`
+(not a default feature, and not in `full`): without it the two Krishiv Vortex cases fail.
+
+```bash
+export KRISHIV_BENCH_SERVER=<path to a dist build of krishiv>
+docker compose -f baselines/docker-compose.yml up -d spark   # only for spark-connect
+uv run krishiv-io-bench --rows 1000000 --iterations 3        # --engines, --formats, --ops, --warmup
+docker compose -f baselines/docker-compose.yml stop spark
+```
+
+- **Data:** one seeded table in `$KRISHIV_DATA/io-bench/v1/<rows>/`, one `input.<format>` each (`input.xlsx` for
+  Excel), written by pyarrow, DuckDB, Polars, protobuf or the standard library, so every engine scans the same bytes.
+  A run writes only the inputs that are missing, and stops when `input.parquet` has another number of rows. Excel holds at most 1,048,575 rows. Vortex inputs use DuckDB's
+  `vortex` extension, which DuckDB downloads on first use.
+- **Cases:** `scan` reads the input and computes one summary row over all columns; `write` reads the Parquet input and
+  writes the format.
+- **Correctness:** every run is compared with the source's summary. A written output is read back by a library outside
+  the engine under test; Spark in its container writes inside the container, so Spark reads its own output back and no
+  size is recorded. Vortex output is read back with DuckDB's extension, also when DuckDB wrote it. Avro output is read back with
+  DuckDB's `avro` extension, so DuckDB's own Avro write is not run. A case with a wrong
+  answer is `wrong` and has no time. The command exits non-zero when a case is `wrong` or `failed`.
+- **Status:** `unsupported` (the harness has no API of the engine for the format) or `failed` with the engine's error.
+  The plain `apache/spark:4.2.0` image has no Avro, protobuf, Vortex or S3 module; add
+  `-f baselines/docker-compose.io-files.yml` to the `up` command for them.
+- **Recorded:** `$KRISHIV_DATA/results/<time>_io_<rows>.json` and `.md`: median seconds, rows and MB per second,
+  CPU-seconds, peak memory, engine configs and the load average. Engines take turns, in an order rotated by iteration.
+  Peak memory of DuckDB and Polars is that of the harness process, which hosts them; Krishiv's is its server's.
+
+**Object storage** (`--object-files N`): each engine scans `N` Parquet files under a prefix of the compose MinIO.
+Krishiv needs a build with the features `server,connect,cloud`; without `cloud` it rejects the S3 URLs.
+`scan-cold` is the first read of a new prefix and `scan-warm` the next read of the same prefix; each iteration uploads
+its own prefix and removes it afterwards. Spark's scan needs the S3A packages of `docker-compose.io-files.yml`, so run
+it apart from the table formats and ClickBench, whose Spark server does not have them.
+
+**ClickBench on Iceberg** (`--clickbench-rows N`, `--clickbench <hits.parquet>` if it is not under `$KRISHIV_DATA`):
+the Spark engines load the first `N` rows into an Iceberg table each and run the 43 queries. Every result is compared
+with DuckDB's over the same rows. It needs the `io-iceberg` services and the Krishiv build of the table formats below.
+
+```bash
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-files.yml up -d spark minio
+uv run krishiv-io-bench --rows 100000 --object-files 100
+```
+
+Not covered: Hudi (no Krishiv writer yet), Paimon and Lance (no connector).
+
+**Table formats** (`--tables delta,iceberg`): each engine builds its own table from the same Parquet input and runs
+`write`, `append`, `delete`, `scan`, `merge` and `compaction` in order. After each step the engine reads the table back
+and the answer is compared with the one DuckDB computes from the source. A failed or wrong step fails the steps after
+it. A step's rows per second counts the rows it writes or reads; `delete` and `merge` count the rows of the table they
+start from. A compaction that rewrites no file fails.
+
+- Delta: a path table with deletion vectors; compaction is `OPTIMIZE`.
+- Iceberg: a table of an Iceberg REST catalog (Apache's fixture, warehouse on the compose MinIO) with the default table
+  properties, so `DELETE` and `MERGE` are copy-on-write; compaction is `CALL ... rewrite_data_files` with `rewrite-all`. The Spark side
+  is 4.1, as Iceberg 1.12.0 has no runtime for 4.2. The tables of a run stay in the MinIO bucket `krishiv-io-bench`.
+
+The two formats need different Spark servers, so run one format at a time. Krishiv needs a build with the features
+`delta,iceberg,catalog-iceberg-rest`:
+
+```bash
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-tables.yml up -d spark
+uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables delta
+docker compose -f baselines/docker-compose.yml -f baselines/docker-compose.io-iceberg.yml up -d spark minio iceberg-rest
+uv run krishiv-io-bench --engines krishiv-connect,spark-connect --formats "" --tables iceberg
+```
+
+## Connectors (`krishiv-connect-bench`, BENCH-CONNECT)
+
+A JDBC batch write into PostgreSQL and a Kafka stream into Parquet files on `krishiv-connect` and `spark-connect`,
+each output compared with what the generated rows must give.
+
+```bash
+export KRISHIV_BENCH_SERVER=<a build of krishiv from source with --features server,connect,jdbc>
+cd baselines
+docker compose -p krishiv-bench -f docker-compose.yml -f docker-compose.io-connect.yml --profile kafka up -d \
+  spark kafka postgres    # recreates the bench Spark container with the Kafka and PostgreSQL packages
+cd .. && uv run krishiv-connect-bench --rows 100000 --rate 1000 --seconds 30   # --engines, --connectors
+docker compose -p krishiv-bench -f baselines/docker-compose.yml -f baselines/docker-compose.io-connect.yml \
+  --profile kafka stop spark kafka postgres
+```
+
+- `jdbc write`: a new table, read back with `psql`. The `krishiv-connect` server runs on the host: it writes to the
+  port the compose file publishes (`$POSTGRES_PORT`, 19432), with `krishiv.io.egress.allowedCidrs=127.0.0.0/8`, and
+  the harness calls `save("")`, as the Connect server asks every `save()` for a path.
+- `kafka drain`: a backlog taken with `availableNow`. `kafka delay`: rows sent at `--rate`; p50 and p99 from a row's
+  send to the modification of the file that holds it. `kafka recovery`: the Spark container is killed during the stream
+  and the query restarts from its checkpoint; the time runs from the kill to the first new file. A replayed row may
+  appear twice after the kill, so only the distinct rows are compared there.
+- Not measured, with the reason in the report: Kafka on `krishiv-connect` (no streaming over Spark Connect), and the
+  other connectors no Spark Connect session reaches.
+- The run holds `$KRISHIV_DATA/.bench.lock`: `recovery` kills the shared Spark container. `krishiv-bench run` and
+  `nested-check` with `--engine spark-connect` take it too, as do `minimize --reference spark-connect` and the other
+  benchmarks that use it. The lock is in one data root: runs that share the Spark container must share `$KRISHIV_DATA`.

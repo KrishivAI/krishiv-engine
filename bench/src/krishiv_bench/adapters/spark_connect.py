@@ -41,12 +41,19 @@ class SparkConnectEngine(Engine):
     def _spark_version_server(self) -> str:
         return self.spark.version if self.spark else "?"
 
-    def version(self) -> str:
+    def _session(self) -> SparkSession:
+        """This engine's session, made once: ``version()`` may be asked before ``setup()``."""
         if self.spark is None:
             from pyspark.sql import SparkSession
 
-            self.spark = SparkSession.builder.remote(self.remote).getOrCreate()
-        return self.spark.version
+            builder = SparkSession.builder.remote(self.remote)
+            # create, not getOrCreate, which hands a second engine the first one's session. Only getOrCreate starts
+            # the server of a local master, and create refuses one.
+            self.spark = builder.getOrCreate() if self.remote.startswith("local") else builder.create()
+        return self.spark
+
+    def version(self) -> str:
+        return self._session().version
 
     def config(self) -> dict:
         out = {"remote": self.remote, "container": self.container}
@@ -58,9 +65,7 @@ class SparkConnectEngine(Engine):
         return out
 
     def setup(self, dataset: Dataset) -> None:
-        from pyspark.sql import SparkSession
-
-        self.spark = SparkSession.builder.remote(self.remote).getOrCreate()
+        self._session()
         host_root = str(self.host_data_root or dataset.root.parents[1])
         for t in dataset.tables:
             p = str(dataset.root / f"{t}.parquet")
@@ -118,5 +123,6 @@ class SparkConnectEngine(Engine):
         )
 
     def teardown(self) -> None:
-        if self.spark:
-            self.spark.stop()
+        spark, self.spark = self.spark, None
+        if spark:
+            spark.stop()

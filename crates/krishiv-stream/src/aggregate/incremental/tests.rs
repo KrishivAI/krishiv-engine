@@ -12,13 +12,15 @@ use krishiv_exec::rows::norm_key::MAX_STATE_KEY_BYTES;
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::parse_data_type;
 use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
-use super::lower::inc_aggregate_spec;
+use super::lower::{inc_aggregate_spec, inc_aggregate_state_names};
 use super::*;
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<i64>, i64);
@@ -98,6 +100,15 @@ fn spec(
     keyed: bool,
     aggregates: Vec<AggregateExpr>,
 ) -> StreamIncAggregateSpec {
+    let key_types = if keyed {
+        vec![DataType::String]
+    } else {
+        Vec::new()
+    };
+    // The distinct rows' states too, which `distinct_spec` uses.
+    let distinct = [DataType::Long];
+    let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types, Some(&distinct))
+        .expect("the names");
     StreamIncAggregateSpec {
         distinct: vec![false; aggregates.len()],
         operator: StateOperatorId(6),
@@ -113,14 +124,11 @@ fn spec(
             unsorted_map_keys_from: usize::MAX,
             udafs: None,
         },
-        key_types: if keyed {
-            vec![DataType::String]
-        } else {
-            Vec::new()
-        },
+        key_types,
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names),
+        restore: None,
     }
 }
 
@@ -200,7 +208,11 @@ impl Run {
         Self {
             epoch: self.epoch,
             sink: self.sink,
-            ..Self::new(StreamIncAggregateSpec { restore, ..spec }).await
+            ..Self::new(StreamIncAggregateSpec {
+                restore: RestoreFrom::for_tests(&restore),
+                ..spec
+            })
+            .await
         }
     }
 
@@ -264,9 +276,7 @@ impl Run {
             .epoch(batches, BarrierKind::Checkpoint)
             .await
             .expect("a checkpoint");
-        let spellings = usize::from(self.op.encoder.collated());
-        let distinct = 2 * usize::from(self.op.distinct.is_some());
-        assert_eq!(snapshots.len(), 1 + spellings + distinct, "{snapshots:?}");
+        assert_eq!(snapshots.len(), 1, "one state instance");
         snapshots
     }
 
@@ -517,8 +527,13 @@ async fn an_aggregate_without_arguments_counts_rows() {
 #[tokio::test]
 async fn equal_keys_that_are_not_identical_are_one_group() {
     let backend = Arc::new(MemoryBackend::default());
+    let lcase = vec![parse_data_type("string collate utf8_lcase").expect("a type")];
+    let names =
+        StreamIncAggregate::state_names(StateOperatorId(6), &lcase, None).expect("the names");
+    assert_eq!(names.len(), 2, "the groups, and the keys sent");
     let collated = || StreamIncAggregateSpec {
-        key_types: vec![parse_data_type("string collate utf8_lcase").expect("a type")],
+        key_types: lcase.clone(),
+        layout: test_layout(&names),
         ..spec(&backend, true, vec![sum()])
     };
     let mut run = Run::new(collated()).await;
@@ -552,6 +567,16 @@ async fn a_distinct_value_is_counted_once_over_the_spellings_of_its_key() {
         let mut spec = counted(&backend);
         spec.aggregate.input = Arc::clone(&input);
         spec.key_types = vec![key.clone()];
+        let distinct = [DataType::Long];
+        let names =
+            StreamIncAggregate::state_names(spec.operator, &spec.key_types, Some(&distinct))
+                .expect("the names");
+        assert_eq!(
+            names.len(),
+            4,
+            "the groups, the keys sent and the distinct rows' two"
+        );
+        spec.layout = test_layout(&names);
         spec
     };
     let (upper, one, two) = (Some("A"), Some("1"), Some("2"));
@@ -905,13 +930,15 @@ fn lower(plan: &StreamAggregatePlan) -> Result<StreamIncAggregateSpec> {
         ansi: true,
         ..StreamAggregateEval::default()
     };
+    let layout = test_layout(&inc_aggregate_state_names(plan, &schema())?);
     inc_aggregate_spec(
         plan,
         schema(),
         LateRetraction::WarnDrop,
         eval,
         Arc::new(MemoryBackend::default()),
-        Vec::new(),
+        layout,
+        None,
     )
 }
 
@@ -922,7 +949,7 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
     assert_eq!(spec.key_types, [DataType::Long, DataType::String]);
     assert_eq!(spec.aggregate.group_by, [1, 0]);
     assert_eq!(spec.late, LateRetraction::WarnDrop);
-    assert!(spec.aggregate.ansi && spec.restore.is_empty());
+    assert!(spec.aggregate.ansi && spec.restore.is_none());
     StreamIncAggregate::new(spec).expect("an operator");
 }
 

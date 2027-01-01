@@ -43,21 +43,21 @@ use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, NO_TTL, Table, arrow_error, concat, epoch_scratch, final_schema,
-    internal, own_group, refused, state_corrupt, take_dropped, weight_value,
+    Evaluated, LAST_COMMIT, Table, arrow_error, concat, epoch_scratch, final_schema, internal,
+    own_group, refused, state_corrupt, take_dropped, value_of, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, open_state};
 
 pub mod lower;
 #[cfg(test)]
@@ -88,8 +88,10 @@ pub struct StreamRecomputeSpec {
     pub late: LateRetraction,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The streaming recompute operator.
@@ -134,6 +136,8 @@ struct Seen {
 
 /// One task's state.
 struct RecomputeTask {
+    handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     groups: Range<u32>,
     memory: Reservation,
     epoch: Option<EpochId>,
@@ -162,12 +166,19 @@ impl RecomputeTask {
         keys: &BTreeMap<Vec<u8>, KeyGroup>,
         state: &mut RecomputeGroups,
     ) -> Result<Option<usize>> {
+        let handle = self.handle.as_ref();
         for (norm_key, &group) in keys {
             let missing = self
                 .rows
-                .load_entries(norm_key, group, &mut self.memory, |state_key, weight| {
-                    state.load_row(state_key, weight);
-                })
+                .load_entries(
+                    handle,
+                    norm_key,
+                    group,
+                    &mut self.memory,
+                    |state_key, weight| {
+                        state.load_row(state_key, weight);
+                    },
+                )
                 .await?;
             if missing.is_some() {
                 return Ok(missing);
@@ -180,7 +191,7 @@ impl RecomputeTask {
         }
         let mut wanted = Vec::new();
         for (norm_key, &group) in keys {
-            let key = encode_key(group, norm_key);
+            let key = encode_key(group, self.out.place.slot, norm_key);
             match self.out.overlay.get(&key) {
                 Some(Some(value)) => {
                     // The row, its copy to compare with, and the one in the output when it is retracted.
@@ -199,7 +210,7 @@ impl RecomputeTask {
             return Ok(None);
         }
         let refs: Vec<KeyRef<'_>> = wanted.iter().map(|(_, key)| KeyRef(key)).collect();
-        let found = self.out.handle.multi_get(&refs, LAST_COMMIT).await?;
+        let found = self.handle.multi_get(&refs, LAST_COMMIT).await?;
         if found.len() != wanted.len() {
             return Err(internal(format!(
                 "{} state values for {} keys",
@@ -297,7 +308,9 @@ impl StreamRecomputeGroups {
             )));
         }
         // Fails here, not in the first epoch, for types that cannot be keys.
-        RecomputeGroups::new(spec.operator.0, &spec.key_types)?;
+        let [rows, out] = Self::state_names(spec.operator, &spec.key_types)?;
+        spec.layout.place(&rows)?;
+        spec.layout.place(&out)?;
         let schema = final_schema(&spec.aggregate)?;
         distinct_arguments(&spec.aggregate.aggregates, &spec.distinct)?;
 
@@ -390,26 +403,35 @@ impl StreamRecomputeGroups {
         Ok(parts)
     }
 
-    async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: name.to_owned().into(),
-        };
-        let backend = self.spec.backend.as_ref();
-        Table::open(backend, &self.spec.restore, namespace, ctx).await
+    /// The names of the states of a recompute grouped by keys of `key_types`: the stored rows, then the output rows.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when a key's type has no state key.
+    pub fn state_names(operator: StateOperatorId, key_types: &[DataType]) -> Result<[String; 2]> {
+        let names = RecomputeGroups::new(operator.0, key_types)?;
+        Ok([names.groups_state_name(), names.out_state_name()].map(str::to_owned))
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<RecomputeTask> {
-        let names = RecomputeGroups::new(self.spec.operator.0, &self.spec.key_types)?;
-        let rows = self.open(ctx, names.groups_state_name()).await?;
-        let out = self.open(ctx, names.out_state_name()).await?;
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let [rows, out] = Self::state_names(spec.operator, &spec.key_types)?;
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(RecomputeTask {
+            handle,
+            released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
-            rows,
-            out,
+            rows: Table::new(spec.operator, &spec.layout, &rows)?,
+            out: Table::new(spec.operator, &spec.layout, &out)?,
             pending: Vec::new(),
             pending_bytes: 0,
             late_dropped: 0,
@@ -513,7 +535,8 @@ impl StreamRecomputeGroups {
                 .get(norm_key)
                 .ok_or_else(|| internal("a recompute Δ row of a key that was not loaded"))?;
             let state_key = [norm_key, row].concat();
-            rows.push((encode_key(*group, &state_key), state.weight(&state_key)));
+            let key = encode_key(*group, task.rows.place.slot, &state_key);
+            rows.push((key, state.weight(&state_key)));
         }
         let out: Vec<(Bytes, Option<Bytes>)> = keys
             .iter()
@@ -523,14 +546,14 @@ impl StreamRecomputeGroups {
             .map(|(norm_key, &group)| {
                 let value = state
                     .out_row(norm_key)
-                    .map(|row| [&[NO_TTL][..], row].concat().into());
-                (encode_key(group, norm_key), value)
+                    .map(|row| value_of(task.out.place, row));
+                (encode_key(group, task.out.place.slot, norm_key), value)
             })
             .collect();
 
         let bytes: usize = rows
             .iter()
-            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
+            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(task.rows.place, *weight)))
             .chain(out.iter().map(|(key, value)| {
                 Overlay::entry_bytes(key, value.as_ref().unwrap_or(&Bytes::new()))
             }))
@@ -865,12 +888,12 @@ impl StreamRecomputeGroups {
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
         }
-        let mut snapshots = Vec::with_capacity(2);
-        for table in [&mut task.rows, &mut task.out] {
-            snapshots.push(table.commit(frame.epoch).await?);
-        }
+        let handle = task.handle.as_mut();
+        task.rows.stage(handle);
+        task.out.stage(handle);
+        let snapshot = task.released.commit(handle, frame.epoch).await?;
         task.settle_memory();
-        Ok(EmitStep::Done(Some(snapshots)))
+        Ok(EmitStep::Done(Some(vec![snapshot])))
     }
 }
 

@@ -15,6 +15,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::delta_join::DeltaJoinSide;
 use crate::ivm_state::concat;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 type Text = Option<&'static str>;
 /// A change of one input: its key, its as-of value, its payload and its weight.
@@ -83,6 +84,19 @@ fn spec(backend: &Arc<MemoryBackend>, on: On) -> StreamAsOfJoinSpec {
         keys: vec![0],
         projection: vec![0, 1, 2],
     };
+    let string = [DataType::String];
+    let names = StreamAsOfJoin::state_names(
+        StateOperatorId(5),
+        &string,
+        &DataType::String,
+        &string,
+        AsOfOptions {
+            forward: on.forward,
+            allow_exact: on.allow_exact,
+            left_outer: on.left_outer,
+            conditional: on.residual,
+        },
+    );
     StreamAsOfJoinSpec {
         join: StreamDeltaJoinSpec {
             operator: StateOperatorId(5),
@@ -92,7 +106,8 @@ fn spec(backend: &Arc<MemoryBackend>, on: On) -> StreamAsOfJoinSpec {
             schema: strings(&["k", "v", "p"].repeat(2)),
             late: LateRetraction::Error,
             backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-            restore: Vec::new(),
+            layout: test_layout(&names.expect("the names")),
+            restore: None,
         },
         left_value: 1,
         right_value: 1,
@@ -169,7 +184,7 @@ impl Run {
 
     /// The same query, started again from `restore`.
     async fn restart(self, mut spec: StreamAsOfJoinSpec, restore: Vec<StateSnapshot>) -> Self {
-        spec.join.restore = restore;
+        spec.join.restore = RestoreFrom::for_tests(&restore);
         Self {
             epoch: self.epoch,
             sink: self.sink,
@@ -352,7 +367,7 @@ async fn a_restored_task_knows_both_inputs() {
         .epoch(&rows, BarrierKind::Checkpoint)
         .await
         .expect("a checkpoint");
-    assert_eq!(snapshots.len(), 2, "one for each input");
+    assert_eq!(snapshots.len(), 1, "one state instance");
 
     let mut run = run.restart(spec, snapshots).await;
     run.step(&[(1, &[(A, TWO, ONE, -1)])]).await;

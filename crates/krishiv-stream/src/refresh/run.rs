@@ -189,18 +189,17 @@ pub async fn run_refresh(
     );
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, &checks).await?;
+    let backend = run.state.backend();
     let mut stateful = false;
-    let mut backend = None;
     let result = match checks.assign(&started) {
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
-            backend.clone_from(&assignment.backend);
             // Held until the tasks have ended.
             let _claim = assignment.claim.take();
             if let Some(warning) = checks.definition_warning(&started) {
                 env.warn(&warning);
             }
-            Box::pin(run_generation(
+            let result = Box::pin(run_generation(
                 run,
                 &tables,
                 Generation {
@@ -212,7 +211,13 @@ pub async fn run_refresh(
                 env,
                 on_started,
             ))
-            .await
+            .await;
+            // The tasks have dropped their state. Until it is closed it still writes to the view's folder, which the
+            // caller may delete as soon as the refresh is over.
+            if let Some(backend) = &backend {
+                backend.settled().await;
+            }
+            result
         }
         Err(e) => Err(e),
     };
@@ -292,6 +297,7 @@ fn described(run: &RefreshRun) -> Result<LoweredRefresh> {
     let state = RefreshState {
         backend: Arc::new(MemoryBackend::new()),
         restore: BTreeMap::new(),
+        layouts: BTreeMap::new(),
         eval: run.eval.clone(),
         late: run.late,
     };
@@ -595,6 +601,9 @@ async fn run_generation(
             next_operator_id: restored
                 .map_or(0, |m| m.next_operator_id)
                 .max(assignment.next_operator_id),
+            next_state_slot: restored
+                .map_or(0, |m| m.next_state_slot)
+                .max(assignment.next_state_slot),
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },

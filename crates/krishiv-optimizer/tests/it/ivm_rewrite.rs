@@ -17,7 +17,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use crate::ivm_classify::{CORPUS, Rows};
 
 /// `sql` resolved, then optimized by the IVM pass subset (the refresher's input).
-fn subset(sql: &str) -> Plan {
+pub(crate) fn subset(sql: &str) -> Plan {
     let plan = crate::as_of::resolve(sql);
     optimize_with_udfs_options(
         &plan,

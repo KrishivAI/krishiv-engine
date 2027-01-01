@@ -139,3 +139,33 @@ fn a_never_view_has_only_the_reasons_of_its_mode() {
     };
     assert_eq!(full(&written, &[]), ["incremental_never"]);
 }
+
+#[test]
+fn a_plan_that_cannot_be_built_is_a_recompute_only_where_the_mode_allows_it() {
+    let broken = || -> KrishivError {
+        krishiv_common::error::InternalError {
+            message: "no delta rule".to_owned(),
+        }
+        .into()
+    };
+    let reasons = |mode: &str, error: KrishivError| {
+        let entry = refreshed(mode);
+        choose(&found(&entry), || Err(error)).map(|choice| match choice {
+            Choice::Full(r) => r.as_slice().iter().map(ToString::to_string).collect(),
+            other => vec![format!("{other:?}")],
+        })
+    };
+    assert_eq!(
+        reasons("AUTO", broken()).unwrap(),
+        ["incremental_plan_failed"]
+    );
+    assert_eq!(reasons("NEVER", broken()).unwrap(), ["incremental_never"]);
+    let failed = reasons("ALWAYS", broken()).unwrap_err();
+    assert_eq!(failed.to_string(), broken().to_string());
+    // Cancelling the planning cancels the refresh.
+    let cancelled = || krishiv_common::error::OperationCanceled {}.into();
+    for mode in ["AUTO", "ALWAYS", "NEVER"] {
+        let e = reasons(mode, cancelled()).unwrap_err();
+        assert_eq!(e.error_class().name(), "OPERATION_CANCELED");
+    }
+}

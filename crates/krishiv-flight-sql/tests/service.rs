@@ -43,10 +43,15 @@ use tonic::{Code, Request, Status};
 mod data_only;
 #[path = "service/ingest.rs"]
 mod ingest;
+#[cfg(feature = "client")]
+#[path = "service/ingest_client.rs"]
+mod ingest_client;
 #[path = "service/metadata.rs"]
 mod metadata;
 #[path = "service/prepared.rs"]
 mod prepared;
+#[path = "service/push_ingest.rs"]
+mod push_ingest;
 #[path = "service/query_tags.rs"]
 mod query_tags;
 #[path = "service/read_only.rs"]
@@ -66,6 +71,8 @@ mod session_options;
 mod subscribe;
 #[path = "service/updates.rs"]
 mod updates;
+#[path = "service/user_token.rs"]
+mod user_token;
 
 const OPS: &str = "flight-operator-token-0123456789abcdef";
 const OTHER: &str = "flight-other-token-0123456789abcdefgh";
@@ -116,6 +123,12 @@ struct Harness {
     /// The runtime of the base session, whose drain flag refuses queries (design P3-T066 §5.1).
     runtime: Arc<krishiv_session::EngineRuntime>,
     client: FlightServiceClient<Channel>,
+    /// Where the server listens.
+    #[cfg_attr(
+        not(feature = "client"),
+        expect(dead_code, reason = "the Rust client's tests")
+    )]
+    addr: std::net::SocketAddr,
     /// Sending (or dropping) it starts `serve`'s shutdown.
     stop: Option<oneshot::Sender<()>>,
     /// `serve`'s task: it ends once shutdown has waited for the running operations.
@@ -147,6 +160,8 @@ struct Setup {
     gate: Option<Arc<krishiv_connect_server::auth::SessionOpenGate>>,
     /// Auth settings after those of `server_auth`.
     auth: &'static [(&'static str, &'static str)],
+    /// Who a request's credentials are; `server_auth` when `None`.
+    authenticator: Option<Arc<dyn Authenticator>>,
 }
 
 async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
@@ -158,6 +173,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         base,
         gate,
         auth: auth_settings,
+        authenticator,
     } = setup;
     let dir = tempfile::tempdir().expect("tempdir");
     let auth = server_auth(dir.path(), auth_settings);
@@ -173,8 +189,10 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         Some(gate) => manager.with_open_gate(gate),
         None => manager,
     });
+    let authenticator =
+        authenticator.unwrap_or_else(|| Arc::clone(&auth) as Arc<dyn Authenticator>);
     let connect_auth = || {
-        ConnectAuth::new(Arc::clone(&auth) as Arc<dyn Authenticator>)
+        ConnectAuth::new(Arc::clone(&authenticator))
             .with_denials(Arc::clone(&denials))
             .with_impersonation(Arc::clone(&auth))
     };
@@ -209,6 +227,7 @@ async fn start_with(config: FlightSqlConfig, setup: Setup) -> Harness {
         draining,
         runtime,
         client: FlightServiceClient::new(channel),
+        addr,
         stop: Some(stop),
         served,
         budget,

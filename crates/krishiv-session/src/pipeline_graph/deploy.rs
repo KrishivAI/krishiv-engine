@@ -204,8 +204,9 @@ impl PipelineStart {
 /// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
 /// `kind`, `reads` (full names), `graph_fingerprint` and `compared_version` (both the same on
 /// every member; the version is null on a first deploy), `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
-/// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
-/// carries event text, as Spark Connect does, reads the plan from these.
+/// `schema` (Spark's schema JSON, null for a removed member), `downstream`, `user_code`, `auto_cdc`,
+/// `check_actions` and `connections`. A surface that only carries event text, as Spark Connect
+/// does, reads the plan from these. Every member has every field.
 fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
     let quoted = |name: &[String]| {
         let parts: Vec<_> = name
@@ -239,6 +240,10 @@ fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
         "lints": member.lints,
         "schema": schema,
         "downstream": member.downstream,
+        "user_code": member.user_code,
+        "auto_cdc": member.auto_cdc,
+        "check_actions": member.check_actions,
+        "connections": member.connections,
     });
     format!("Plan: {plan}")
 }
