@@ -66,6 +66,19 @@ DROP TABLE r.db.noprovider
 DROP NAMESPACE r.missing
 DROP NAMESPACE IF EXISTS r.missing
 DROP NAMESPACE r.props
+CREATE NAMESPACE r.d2
+CREATE TABLE r.d2.plain (id INT, s STRING) USING iceberg
+DESCRIBE TABLE r.d2.plain
+DESCRIBE TABLE EXTENDED r.d2.plain
+SHOW CREATE TABLE r.d2.plain
+CREATE TABLE r.d2.idp (id INT, region STRING COMMENT 'where', d DATE) USING iceberg PARTITIONED BY (region, d)
+DESCRIBE TABLE r.d2.idp
+CREATE TABLE r.d2.mixed (id BIGINT, region STRING, ts TIMESTAMP) USING iceberg PARTITIONED BY (region, bucket(4, id), truncate(2, region), months(ts))
+DESCRIBE TABLE r.d2.mixed
+SHOW CREATE TABLE r.d2.mixed
+INSERT INTO r.d2.plain VALUES (1, 'a'), (2, 'b')
+DESCRIBE TABLE EXTENDED r.d2.plain
+SHOW TABLE EXTENDED IN r.d2 LIKE 'idp'
 """
 
 

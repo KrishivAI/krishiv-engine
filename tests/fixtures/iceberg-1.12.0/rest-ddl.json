@@ -907,5 +907,496 @@
   "schema": [],
   "rows": [],
   "ok": true
+ },
+ {
+  "sql": "CREATE NAMESPACE r.d2",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.d2.plain (id INT, s STRING) USING iceberg",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE TABLE r.d2.plain",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "int",
+    null
+   ],
+   [
+    "s",
+    "string",
+    null
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE TABLE EXTENDED r.d2.plain",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "int",
+    null
+   ],
+   [
+    "s",
+    "string",
+    null
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Metadata Columns",
+    "",
+    ""
+   ],
+   [
+    "_spec_id",
+    "int",
+    ""
+   ],
+   [
+    "_partition",
+    "struct<>",
+    ""
+   ],
+   [
+    "_file",
+    "string",
+    ""
+   ],
+   [
+    "_pos",
+    "bigint",
+    ""
+   ],
+   [
+    "_deleted",
+    "boolean",
+    ""
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Detailed Table Information",
+    "",
+    ""
+   ],
+   [
+    "Name",
+    "r.d2.plain",
+    ""
+   ],
+   [
+    "Type",
+    "MANAGED",
+    ""
+   ],
+   [
+    "Location",
+    "$WAREHOUSE/d2/plain",
+    ""
+   ],
+   [
+    "Provider",
+    "iceberg",
+    ""
+   ],
+   [
+    "Owner",
+    "krishiv",
+    ""
+   ],
+   [
+    "Table_type",
+    "EXTERNAL",
+    ""
+   ],
+   [
+    "Table Properties",
+    "[current-snapshot-id=none,format=iceberg/parquet,format-version=2,write.parquet.compression-codec=zstd]",
+    ""
+   ],
+   [
+    "Statistics",
+    "0 bytes, 0 rows",
+    null
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "SHOW CREATE TABLE r.d2.plain",
+  "schema": [
+   [
+    "createtab_stmt",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "CREATE TABLE r.d2.plain (\n  id INT,\n  s STRING)\nUSING iceberg\nLOCATION '$WAREHOUSE/d2/plain'\nTBLPROPERTIES (\n  'current-snapshot-id' = 'none',\n  'format' = 'iceberg/parquet',\n  'format-version' = '2',\n  'write.parquet.compression-codec' = 'zstd')\n"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.d2.idp (id INT, region STRING COMMENT 'where', d DATE) USING iceberg PARTITIONED BY (region, d)",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE TABLE r.d2.idp",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "int",
+    null
+   ],
+   [
+    "region",
+    "string",
+    "where"
+   ],
+   [
+    "d",
+    "date",
+    null
+   ],
+   [
+    "# Partition Information",
+    "",
+    ""
+   ],
+   [
+    "# col_name",
+    "data_type",
+    "comment"
+   ],
+   [
+    "region",
+    "string",
+    "where"
+   ],
+   [
+    "d",
+    "date",
+    null
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "CREATE TABLE r.d2.mixed (id BIGINT, region STRING, ts TIMESTAMP) USING iceberg PARTITIONED BY (region, bucket(4, id), truncate(2, region), months(ts))",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE TABLE r.d2.mixed",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "bigint",
+    null
+   ],
+   [
+    "region",
+    "string",
+    null
+   ],
+   [
+    "ts",
+    "timestamp",
+    null
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Partitioning",
+    "",
+    ""
+   ],
+   [
+    "Part 0",
+    "region",
+    ""
+   ],
+   [
+    "Part 1",
+    "bucket(4, id)",
+    ""
+   ],
+   [
+    "Part 2",
+    "truncate(2, region)",
+    ""
+   ],
+   [
+    "Part 3",
+    "months(ts)",
+    ""
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "SHOW CREATE TABLE r.d2.mixed",
+  "schema": [
+   [
+    "createtab_stmt",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "CREATE TABLE r.d2.mixed (\n  id BIGINT,\n  region STRING,\n  ts TIMESTAMP)\nUSING iceberg\nPARTITIONED BY (region, truncate(2, region), months(ts))\nCLUSTERED BY (id)\nINTO 4 BUCKETS\nLOCATION '$WAREHOUSE/d2/mixed'\nTBLPROPERTIES (\n  'current-snapshot-id' = 'none',\n  'format' = 'iceberg/parquet',\n  'format-version' = '2',\n  'write.parquet.compression-codec' = 'zstd')\n"
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "INSERT INTO r.d2.plain VALUES (1, 'a'), (2, 'b')",
+  "schema": [],
+  "rows": [],
+  "ok": true
+ },
+ {
+  "sql": "DESCRIBE TABLE EXTENDED r.d2.plain",
+  "schema": [
+   [
+    "col_name",
+    "string",
+    false
+   ],
+   [
+    "data_type",
+    "string",
+    false
+   ],
+   [
+    "comment",
+    "string",
+    true
+   ]
+  ],
+  "rows": [
+   [
+    "id",
+    "int",
+    null
+   ],
+   [
+    "s",
+    "string",
+    null
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Metadata Columns",
+    "",
+    ""
+   ],
+   [
+    "_spec_id",
+    "int",
+    ""
+   ],
+   [
+    "_partition",
+    "struct<>",
+    ""
+   ],
+   [
+    "_file",
+    "string",
+    ""
+   ],
+   [
+    "_pos",
+    "bigint",
+    ""
+   ],
+   [
+    "_deleted",
+    "boolean",
+    ""
+   ],
+   [
+    "",
+    "",
+    ""
+   ],
+   [
+    "# Detailed Table Information",
+    "",
+    ""
+   ],
+   [
+    "Name",
+    "r.d2.plain",
+    ""
+   ],
+   [
+    "Type",
+    "MANAGED",
+    ""
+   ],
+   [
+    "Location",
+    "$WAREHOUSE/d2/plain",
+    ""
+   ],
+   [
+    "Provider",
+    "iceberg",
+    ""
+   ],
+   [
+    "Owner",
+    "krishiv",
+    ""
+   ],
+   [
+    "Table_type",
+    "EXTERNAL",
+    ""
+   ],
+   [
+    "Table Properties",
+    "[current-snapshot-id=4400329568728566326,format=iceberg/parquet,format-version=2,write.parquet.compression-codec=zstd]",
+    ""
+   ],
+   [
+    "Statistics",
+    "48 bytes, 2 rows",
+    null
+   ]
+  ],
+  "ok": true
+ },
+ {
+  "sql": "SHOW TABLE EXTENDED IN r.d2 LIKE 'idp'",
+  "schema": [
+   [
+    "namespace",
+    "string",
+    false
+   ],
+   [
+    "tableName",
+    "string",
+    false
+   ],
+   [
+    "isTemporary",
+    "boolean",
+    false
+   ],
+   [
+    "information",
+    "string",
+    false
+   ]
+  ],
+  "rows": [
+   [
+    "d2",
+    "idp",
+    "False",
+    "Catalog: r\nNamespace: d2\nTable: idp\nType: MANAGED\nLocation: $WAREHOUSE/d2/idp\nProvider: iceberg\nOwner: krishiv\nTable_type: EXTERNAL\nTable Properties: [[, c, u, r, r, e, n, t, -, s, n, a, p, s, h, o, t, -, i, d, =, n, o, n, e, ,, f, o, r, m, a, t, =, i, c, e, b, e, r, g, /, p, a, r, q, u, e, t, ,, f, o, r, m, a, t, -, v, e, r, s, i, o, n, =, 2, ,, w, r, i, t, e, ., p, a, r, q, u, e, t, ., c, o, m, p, r, e, s, s, i, o, n, -, c, o, d, e, c, =, z, s, t, d, ]]\nSchema: root\n |-- id: integer (nullable = true)\n |-- region: string (nullable = true)\n |-- d: date (nullable = true)\n\n"
+   ]
+  ],
+  "ok": true
  }
 ]
