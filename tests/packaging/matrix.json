@@ -9,21 +9,21 @@
     },
     {
       "budget": "bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`)",
-      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming",
+      "flags": "--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming,streaming-state",
       "key": "wheel-cp314t",
       "package": "krishiv-python",
       "title": "Free-threaded wheel (cp314t)"
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
+      "flags": "--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,streaming-state",
       "key": "cli-release",
       "package": "krishiv-cli",
       "title": "CLI release binaries (install.sh, GitHub releases)"
     },
     {
       "budget": "third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated",
-      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs",
+      "flags": "--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,streaming-state",
       "key": "docker",
       "package": "krishiv-cli",
       "title": "Container image"
@@ -339,27 +339,27 @@
         {
           "artifact": "wheel",
           "available": false,
-          "reason": "the Python package cannot start a streaming query yet"
+          "reason": "the Python package does not enable `kafka` yet"
         },
         {
           "artifact": "wheel-cp314t",
           "available": false,
-          "reason": "the Python package cannot start a streaming query yet"
+          "reason": "the Python package does not enable `kafka` yet"
         },
         {
           "artifact": "cli-release",
           "available": false,
-          "reason": "the server cannot start a streaming query yet"
+          "reason": "the server does not enable `kafka` yet"
         },
         {
           "artifact": "docker",
           "available": false,
-          "reason": "the server cannot start a streaming query yet"
+          "reason": "the server does not enable `kafka` yet"
         },
         {
           "artifact": "cargo-install",
           "available": false,
-          "reason": "the CLI cannot start a streaming query yet"
+          "reason": "the CLI does not enable `kafka` by default"
         },
         {
           "artifact": "crate",
@@ -374,7 +374,7 @@
         {
           "artifact": "npm",
           "available": false,
-          "reason": "the addon cannot start a streaming query yet"
+          "reason": "the addon does not enable `kafka` yet"
         }
       ],
       "key": "kafka",

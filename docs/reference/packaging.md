@@ -75,11 +75,11 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 ### Kafka source for `readStream` (preview)
 
-- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package cannot start a streaming query yet.
-- CLI release binaries (install.sh, GitHub releases), Container image: the server cannot start a streaming query yet.
-- `cargo install krishiv-cli`: the CLI cannot start a streaming query yet.
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t): the Python package does not enable `kafka` yet.
+- CLI release binaries (install.sh, GitHub releases), Container image: the server does not enable `kafka` yet.
+- `cargo install krishiv-cli`: the CLI does not enable `kafka` by default.
 - `krishiv` crate (default features): opt-in feature `kafka`.
-- npm addon (`npm install krishiv`): the addon cannot start a streaming query yet.
+- npm addon (`npm install krishiv`): the addon does not enable `kafka` yet.
 
 ### Amazon Kinesis sources and sinks
 
@@ -177,9 +177,9 @@ A pull request that grows a gated measure (third-party crates, wheel bytes, the 
 | Artifact | Package | Features | Budget |
 |---|---|---|---|
 | Python wheel (`pip install krishiv`) | `krishiv-python` | `default` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
-| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
-| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Free-threaded wheel (cp314t) | `krishiv-python` | `--no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming,streaming-state` | bytes per wheel tag (`wheel-sizes`), third-party crates (`budgets`) |
+| CLI release binaries (install.sh, GitHub releases) | `krishiv-cli` | `--features server,ui,connect,flight-sql,cloud,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,streaming-state` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
+| Container image | `krishiv-cli` | `--features server,connect,flight-sql,cloud,ui,delta,iceberg,catalog-iceberg-rest,catalog-unity,mcp,telemetry-logs,streaming,streaming-state` | third-party crates (`budgets`); bytes per platform measured and reported (`artifact-sizes`), not gated |
 | `cargo install krishiv-cli` | `krishiv-cli` | `default` | `dist` binary bytes, third-party crates (`budgets`) |
 | `krishiv` crate (default features) | `krishiv` | `default` | third-party crates (`budgets`) |
 | `krishiv` crate (`full`) | `krishiv` | `--features full` | third-party crates (`budgets`) |
