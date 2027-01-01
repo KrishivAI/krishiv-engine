@@ -313,6 +313,44 @@ async fn closed_groups_come_in_parts_from_the_overlay_and_from_the_committed_sta
     }
 }
 
+/// The batch is split once, and both parts are paid for until its last slice is processed.
+#[tokio::test]
+async fn the_late_rows_of_a_batch_in_slices_are_split_once_and_paid_for() {
+    let mut run = Run::new(by_time(&Arc::new(MemoryBackend::new()), Append)).await;
+    let input: Vec<_> = (0..6_000)
+        .map(|i| (Some(i % 2 * 10 + 1), format!("k{i}")))
+        .collect();
+    let batch = Batch::new(by_time_rows(&input));
+    run.begin_at(5 * SECOND, 5 * SECOND).await;
+    let (mut slices, mut kept) = (0, None);
+    loop {
+        let step = (run.op.prefetch(0, &batch, 1, &mut run.local).await).expect("a slice");
+        let task = run.task();
+        let (rows, late) = task.split.as_ref().expect("late rows");
+        let parts = batch_bytes(rows) + late.batch.as_ref().map_or(0, batch_bytes);
+        let found = task.cursor.as_ref().expect("a slice").bytes;
+        assert_eq!(task.pinned.size(), parts + found);
+        // The same columns in every slice, not a new split.
+        let column = Arc::clone(rows.data().column(0));
+        assert!(Arc::ptr_eq(
+            kept.get_or_insert(Arc::clone(&column)),
+            &column
+        ));
+        let output = (run.op.process(0, &batch, &mut run.local)).expect("a processed slice");
+        assert!(matches!(output, OperatorOutput::NeedMoreInput(None)));
+        slices += 1;
+        if step == PrefetchStep::Ready {
+            break;
+        }
+        assert_eq!(run.task().pinned.size(), parts);
+        assert!(run.op.take_late(&mut run.local).is_empty(), "counted once");
+    }
+    assert!(slices > 1);
+    assert_eq!(run.task().pinned.size(), 0);
+    assert_eq!(late_groups(&mut run, 2).await, (3_000, 3_000));
+    assert_eq!(run.entries().await, 3_000);
+}
+
 #[test]
 fn an_event_time_decides_the_mode_and_the_state() {
     let backend = Arc::new(MemoryBackend::new());
@@ -344,6 +382,14 @@ fn an_event_time_decides_the_mode_and_the_state() {
     });
     assert_eq!(untimed.0, NoDataEpoch::Never);
     assert_ne!(untimed.1, name, "its keys have another layout");
+    let second = aggregate_state_name(
+        &NormKeyEncoder::new(&[DataType::Timestamp, DataType::Timestamp]).expect("an encoder"),
+        Some(StreamAggregateTime {
+            key: 1,
+            ..TIMESTAMP
+        }),
+    );
+    assert_ne!(second, name, "another key comes first");
 }
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,

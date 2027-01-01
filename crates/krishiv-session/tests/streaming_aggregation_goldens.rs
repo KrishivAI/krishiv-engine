@@ -354,7 +354,7 @@ fn a_running_query_emits_what_spark_emitted() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(ran, 33);
+    assert_eq!(ran, 34);
 }
 
 /// A new query over the same checkpoint for every step: the groups, the sessions and the watermark come back from it.
@@ -477,6 +477,14 @@ fn restarted(query: &str) -> (&'static str, String) {
                 ", count(*) AS c, sum(v) AS s",
             ),
         ),
+        "ro_sess5_append" => (
+            "append",
+            windowed("session_window(ts, '5 seconds')", "k,", COUNT),
+        ),
+        "ro_sess5_complete" => (
+            "complete",
+            windowed("session_window(ts, '5 seconds')", "k,", COUNT),
+        ),
         "ro_plain_k_complete" => ("complete", plain(COUNT)),
         "ro_plain_k_update" => ("update", plain(COUNT)),
         "ro_plain_count_distinct" => ("update", plain(", count(DISTINCT v) AS c")),
@@ -520,9 +528,12 @@ fn an_edited_query_restarts_or_is_refused_as_in_spark() {
         let dir = tempfile::tempdir().unwrap();
         let once = async |which: &str| {
             run.steps.add(&rows);
-            let (mode, sql) = restarted(case[which].as_str().unwrap());
+            let query = case[which].as_str().unwrap();
+            let (mode, sql) = restarted(query);
+            let timed = ["ro_sess5_append", "ro_sess5_complete"].contains(&query);
+            let watermark = timed.then_some("1 second");
             let (now, at) = (Trigger::AvailableNow, dir.path().to_str());
-            let started = run.start(&(None, sql), mode, now, at).await?;
+            let started = run.start(&(watermark, sql), mode, now, at).await?;
             started.await_termination().await
         };
         block_on(once("base")).unwrap_or_else(|e| panic!("{name}: {e}"));
