@@ -16,8 +16,9 @@ use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, slot_end, slot_start};
 use crate::native::files::StateFiles;
 use crate::native::plain::PlainFiles;
+use crate::native::shared::ENTRY_BYTES;
 use crate::native::testing::MemFiles;
-use crate::native::types::KeyEnd;
+use crate::native::types::{KeyEnd, SlotBounds};
 use crate::native::{NativeBackend, NativeOptions, spill};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
@@ -408,7 +409,13 @@ fn old_files(shared: &Shared, count: u32, valid: impl Fn(u32) -> Valid) -> Vec<A
             },
             rows: 1,
             cuts: 0,
-            slots: Arc::from([]),
+            // Without bounds no row of the file would count, and the seal would leave it out.
+            slots: Arc::from([SlotBounds {
+                from: SLOTS[0],
+                to: SLOTS[0],
+                min: [0; 8],
+                max: [0xff; 8],
+            }]),
             version: 0,
             features: 0,
             largest_block: 1 << 15,
@@ -425,7 +432,8 @@ fn old_files(shared: &Shared, count: u32, valid: impl Fn(u32) -> Valid) -> Vec<A
 async fn a_seal_over_the_limits_of_the_manifest_is_refused() {
     // Nearly 2,000 key groups that do not touch, without two that differ from file to file: no list is stored twice.
     let scattered = |n: u32| {
-        let without = [n % 2_000, n / 2_000 * 7 + 3];
+        // Key group 100, where the files have their row, stays in all of them.
+        let without = [100 + n % 1_900, n / 1_900 * 7 + 3];
         let groups = (0..2_000).filter(|i| !without.contains(i));
         let groups = groups.map(|i| 50 + 2 * i);
         let groups = groups.map(|g| g..g + 1).collect();
@@ -448,6 +456,8 @@ async fn a_seal_over_the_limits_of_the_manifest_is_refused() {
         {
             let mut inner = lock(&shared.inner);
             let mut base = (*inner.base).clone();
+            // The seals give this back.
+            shared.budget.charge(more.len() * ENTRY_BYTES).unwrap();
             base.files.extend(more);
             inner.base = shared.uses.version(base);
         }
@@ -592,11 +602,12 @@ async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
     let mut a = open(&backend, 0..4).await;
     let mut b = open(&backend, 4..8).await;
     let [windows, other] = SLOTS;
-    // Windows close: each epoch deletes from the same key up to a higher one.
+    // Windows close: each epoch deletes from the same key up to a higher one, and so the window of the epoch before. A
+    // range delete that hides nothing leaves no trace to learn from.
     let mut sealed = Vec::new();
     for epoch in 1..=3 {
         for (h, group) in [(&mut a, 0), (&mut b, 5)] {
-            h.put(key(group, windows, &format!("{}", epoch + 5)), v("window"));
+            h.put(key(group, windows, &format!("{epoch}")), v("window"));
             h.put(key(group, other, "x"), v(&format!("{epoch}")));
             let to = key(group, windows, &format!("{epoch}"));
             h.delete_range(KeyRef(&key(group, windows, "")), KeyRef(&to));
@@ -608,7 +619,7 @@ async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
         sealed = backend.seal(EpochId(epoch), given).await.unwrap();
     }
     let of_b = all(&*b, 4..8, 3).await;
-    assert_eq!(of_b.len(), 4, "{of_b:?}");
+    assert_eq!(of_b.len(), 2, "{of_b:?}");
 
     for (h, group) in [(&mut a, 0), (&mut b, 5)] {
         h.put(key(group, windows, "9"), v("spilled"));
@@ -645,6 +656,6 @@ async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
     let h = h.unwrap();
     assert_eq!(all(&*h, 4..8, 4).await, of_b);
     let of_a = all(&*h, 0..4, 4).await;
-    assert_eq!(of_a.len(), 5, "{of_a:?}");
+    assert_eq!(of_a.len(), 3, "{of_a:?}");
     assert_eq!(get(&*h, &key(0, other, "x"), 4).await, Some(v("spilled")));
 }

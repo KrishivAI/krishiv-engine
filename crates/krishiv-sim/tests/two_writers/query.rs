@@ -32,6 +32,7 @@ use krishiv_stream::coordinator::sweep::{SweepOutcome, Sweeper};
 use krishiv_stream::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::manifest::ENGINE_VERSION;
+use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::plan_check::{
     LINEAGE_VERSION, Matching, OnDefinitionChange, OperatorDescriptor, OperatorKind, StoredOperator,
 };
@@ -88,9 +89,12 @@ fn key_of(id: u64) -> Bytes {
     encode_key(group, SLOT, &id.to_be_bytes())
 }
 
+/// The key groups an epoch clears first, and its keys with their values, `None` to delete.
+type Writes = (Option<Range<u32>>, Vec<(u64, Option<Bytes>)>);
+
 /// What `epoch` writes: each key with its value, `None` to delete it. Every third epoch first clears the key groups
 /// this gives.
-fn writes(epoch: u64) -> (Option<Range<u32>>, Vec<(u64, Option<Bytes>)>) {
+fn writes(epoch: u64) -> Writes {
     let cleared = epoch.is_multiple_of(3).then(|| {
         let first = u32::try_from(mix(epoch) % 3072).unwrap();
         first..first + 1024
@@ -539,7 +543,12 @@ async fn late_check(
     state: &dyn StateBackend,
     last: Option<u64>,
 ) -> Result<bool, KrishivError> {
-    assert!(started.background.is_some(), "the start owes a full check");
+    assert!(
+        started.background.is_some(),
+        "the start of generation {} owes a full check of {:?}",
+        started.generation,
+        started.restored.as_ref().map(|m| m.epoch),
+    );
     for snapshot in started.restored.iter().flat_map(|m| &m.state[&OPERATOR]) {
         let (file, cause) = match state.verify(snapshot, VerifyDepth::Full).await {
             Ok(()) => continue,
@@ -580,6 +589,11 @@ pub(crate) async fn run(
         sources: Vec::new(),
     };
     let checks = StateStart::new(state.clone(), plan, InstanceBudget::new(1024), pool(), None);
+    let metadata = CheckpointMetadata {
+        query_id: QUERY,
+        created_at_ms: 1_765_000_000_000,
+    };
+    log.open_metadata(metadata).await?;
     let started = start(&log, &start_config(&state, job.verify), &checks).await?;
     let open = checks.open(&started).await?;
     let ledger = SinkLedger::open(&log, &started, QUERY, BTreeMap::new(), Some(1)).await?;
@@ -650,7 +664,7 @@ pub(crate) async fn run(
                 if let Ok(snapshots) = worker.epoch(next, &released).await {
                     let _sealed = io.state.seal(next, snapshots).await;
                 }
-                let _swept = sweeper.sweep().await;
+                let _swept = ended(&sweeper).await;
                 return Err(e);
             }
         }
@@ -660,12 +674,13 @@ pub(crate) async fn run(
                 aside = Some(sweep);
             }
         } else if n == 2 {
-            swept(sweeper.sweep().await)?;
+            swept(&log, ended(&sweeper).await, &started, false).await?;
         }
     }
     if let Some(sweep) = aside {
         gate.sleep().await;
-        let _swept = sweep.await;
+        let _swept =
+            (tokio::time::timeout(HANGS, sweep).await).expect("the sweep that slept hangs");
     }
     let last = io.worker.lock().await.last;
     let found_damage =
@@ -673,7 +688,7 @@ pub(crate) async fn run(
     if !job.late_check {
         io.worker.lock().await.check().await?;
         if !job.sweep_aside {
-            swept(sweeper.sweep().await)?;
+            swept(&log, ended(&sweeper).await, &started, true).await?;
         }
     }
     Ok(Done {
@@ -682,16 +697,40 @@ pub(crate) async fn run(
     })
 }
 
-/// The sweep of a process that nobody replaced ends and removes all it wants to.
-fn swept(outcome: SweepOutcome) -> Result<(), KrishivError> {
+/// On the paused clock this passes at once when nothing can go on.
+pub(crate) const HANGS: Duration = Duration::from_secs(1 << 20);
+
+async fn ended(sweeper: &Sweeper) -> SweepOutcome {
+    (tokio::time::timeout(HANGS, sweeper.sweep()).await)
+        .unwrap_or_else(|_| panic!("a sweep hangs: {sweeper:?}"))
+}
+
+/// The sweep of a process that nobody replaced ends and removes all it wants to. Before the first checkpoint of its own
+/// a process sweeps nothing: one that fell back writes none for the epochs it repeats.
+async fn swept(
+    log: &CheckpointLog,
+    outcome: SweepOutcome,
+    started: &Started,
+    last: bool,
+) -> Result<(), KrishivError> {
+    let own = started.generation;
     match outcome {
         SweepOutcome::Swept(report) => {
             assert_eq!(report.failed, 0, "{:?}", report.first_failure);
             Ok(())
         }
+        // The damaged checkpoint counts until the retention lets it go. Nobody knows which files it names, so nothing goes.
+        SweepOutcome::Failed(e) if started.fall_back.is_some() => {
+            let text = format!("{e:?}");
+            assert!(text.contains("/m/") && text.contains("damaged"), "{text}");
+            Ok(())
+        }
         SweepOutcome::Failed(e) => Err(e),
         // Its next epoch, if it has one, fails.
         SweepOutcome::Superseded => Ok(()),
-        other => panic!("{other:?}"),
+        SweepOutcome::NoManifestYet if started.fall_back.is_some() && !last => Ok(()),
+        // A later process removed a checkpoint that this one still counts as its own.
+        SweepOutcome::UnreadableManifest(_) if log.newest_generation().await? > Some(own) => Ok(()),
+        other => panic!("{other:?} in generation {own}"),
     }
 }

@@ -53,7 +53,8 @@ pub(crate) struct Gate {
 
 async fn until(asleep: &watch::Sender<bool>, state: bool) {
     // The sender lives as long as the wait.
-    let _ended = asleep.subscribe().wait_for(|now| *now == state).await;
+    let mut changes = asleep.subscribe();
+    let _ended = changes.wait_for(|now| *now == state).await;
 }
 
 impl Gate {

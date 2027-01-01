@@ -17,17 +17,19 @@ mod query;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::stream::TryStreamExt;
 use gate::{Gate, Side, Stop};
 use krishiv_state::{StateBackend, VerifyDepth};
+use krishiv_stream::generation::{EndReason, GenerationEnd, VerifyOutcome};
 use krishiv_stream::log_view::LogView;
 use krishiv_stream::{CheckpointLog, Manifest, WriterId};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt};
-use query::{Job, ROOT, backend, mix, root, run};
+use query::{HANGS, Job, ROOT, backend, mix, root, run};
 
 /// More requests than any run makes.
 const MAX_REQUESTS: u64 = 2_000;
@@ -106,13 +108,13 @@ async fn check(store: &Arc<InMemory>, damaged: &BTreeSet<u64>, case: &str) {
     for (slot, checkpoint) in &all {
         if checkpoint.epoch >= kept_from && !damaged.contains(slot) {
             let found = whole(store, checkpoint).await;
-            found.unwrap_or_else(|e| panic!("{case}: {e}"));
+            found.unwrap_or_else(|e| panic!("{case}: {e:?}"));
         }
     }
     let mut third = Job::new(9, 2, 7);
     third.verify = VerifyDepth::Full;
     let done = run(Arc::clone(store), Gate::new(None), third).await;
-    let done = done.unwrap_or_else(|e| panic!("{case}: the third process failed: {e}"));
+    let done = done.unwrap_or_else(|e| panic!("{case}: the third process failed: {e:?}"));
     assert_eq!(
         done.fell_back,
         damaged.contains(&all[0].0),
@@ -149,7 +151,7 @@ async fn duel(base: &InMemory, takeover: Takeover, old_at: Stop, new_at: Option<
         Job::new(2, 4, 3),
     ));
     if let Some(ended) = old_gate.run(old.as_mut()).await {
-        ended.unwrap_or_else(|e| panic!("{case}: the old process failed alone: {e}"));
+        ended.unwrap_or_else(|e| panic!("{case}: the old process failed alone: {e:?}"));
         return Outcome {
             slept: None,
             new_slept: false,
@@ -166,12 +168,14 @@ async fn duel(base: &InMemory, takeover: Takeover, old_at: Stop, new_at: Option<
     let mut new = Box::pin(run(Arc::clone(&store), Arc::clone(&new_gate), job));
     let ended = new_gate.run(new.as_mut()).await;
     let new_slept = ended.is_none();
+    // The clock moves only once nothing else can run: the deletes that the new process left to a task are done.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let before = paths(&store).await;
     let generation = checkpoints(&store).await[0].1.generation;
     old_gate.wake();
     let old = old.await;
     let fell_back = if let Some(new) = ended {
-        let new = new.unwrap_or_else(|e| panic!("{case}: the new process failed: {e}"));
+        let new = new.unwrap_or_else(|e| panic!("{case}: the new process failed: {e:?}"));
         let after = paths(&store).await;
         let newest = &checkpoints(&store).await[0].1;
         if newest.generation == generation {
@@ -308,7 +312,9 @@ fn a_sweep_that_slept_through_a_fall_back_deletes_nothing_the_new_process_needs(
                 let mut job = Job::new(2, 3, 3);
                 job.sweep_aside = true;
                 let mut old = Box::pin(run(Arc::clone(&store), Arc::clone(&gate), job));
-                if let Some(ended) = gate.run(old.as_mut()).await {
+                let ran = tokio::time::timeout(HANGS, gate.run(old.as_mut())).await;
+                let ran = ran.unwrap_or_else(|_| panic!("{case}: the old process hangs"));
+                if let Some(ended) = ran {
                     ended.unwrap();
                     return None;
                 }
@@ -317,12 +323,15 @@ fn a_sweep_that_slept_through_a_fall_back_deletes_nothing_the_new_process_needs(
                     damage(&store, checkpoint).await;
                     damaged.insert(*slot);
                 }
-                let new = run(Arc::clone(&store), Gate::new(None), Job::new(3, 5, 1)).await;
-                let new = new.unwrap_or_else(|e| panic!("{case}: {e}"));
+                let new = run(Arc::clone(&store), Gate::new(None), Job::new(3, 5, 1));
+                let new = tokio::time::timeout(HANGS, new).await;
+                let new = new.unwrap_or_else(|_| panic!("{case}: the new process hangs"));
+                let new = new.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 assert!(new.fell_back, "{case}");
                 let before = checkpoints(&store).await;
                 gate.wake();
-                let _old = old.await;
+                let old = tokio::time::timeout(HANGS, old).await;
+                let _old = old.unwrap_or_else(|_| panic!("{case}: the old process hangs"));
                 assert_eq!(checkpoints(&store).await, before, "{case}");
                 check(&store, &damaged, &case).await;
                 Some(gate.stopped_at_listing())
@@ -379,16 +388,26 @@ fn a_late_full_check_finds_damage_while_an_old_process_wakes() {
                     ended.unwrap();
                     return false;
                 }
+                // The process before has ended well and owes no check. The old one may have started and have no end.
+                let log = CheckpointLog::new(root(Arc::clone(&store) as _), WriterId([0xff; 16]));
+                let last = log.newest_generation().await.unwrap().unwrap();
+                let end = GenerationEnd {
+                    reason: EndReason::Graceful,
+                    verify: VerifyOutcome::NotNeeded,
+                    state_removed: true,
+                    last_manifest: None,
+                };
+                log.create_end(last, &end).await.unwrap();
                 let damaged = damage_data(&store).await;
                 let mut job = Job::new(3, 4, 1);
                 job.late_check = true;
                 let new = run(Arc::clone(&store), Gate::new(None), job).await;
-                let new = new.unwrap_or_else(|e| panic!("{case}: {e}"));
+                let new = new.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 assert_eq!(new.found_damage, damaged, "{case}");
                 gate.wake();
                 let old = old.await;
                 let third = run(Arc::clone(&store), Gate::new(None), Job::new(4, 3, 1)).await;
-                let third = third.unwrap_or_else(|e| panic!("{case}: {e}"));
+                let third = third.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 // An old process that had no generation yet is the one that fell back.
                 assert!(third.fell_back || !damaged || old.is_ok(), "{case}");
                 found += u64::from(damaged);
@@ -422,7 +441,8 @@ fn two_unreadable_checkpoints_refuse_the_start() {
         }
         let before = paths(&store).await;
         let refused = run(Arc::clone(&store), Gate::new(None), Job::new(2, 1, 3)).await;
-        assert!(refused.is_err(), "{refused:?}");
+        let why = refused.unwrap_err();
+        assert!(format!("{why:?}").contains("log/"), "{why:?}");
         assert_eq!(paths(&store).await, before);
     });
 }

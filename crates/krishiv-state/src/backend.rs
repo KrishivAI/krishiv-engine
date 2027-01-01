@@ -304,8 +304,8 @@ impl InvalidWrite {
     }
 
     /// Why the handle cannot delete `[from, to)`, if it cannot: the range must stay in one live
-    /// slot of one of its key groups. An empty range is fine. A bound is never stored, so it may be longer than
-    /// a key: the range that ends after the longest key ends one byte past [`MAX_KEY_BYTES`].
+    /// slot of one of its key groups. An empty range is fine. A bound may be longer than a key: the range that
+    /// ends after the longest key ends one byte past [`MAX_KEY_BYTES`]. A store that keeps bounds shortens them.
     pub(crate) fn check_range(
         from: &[u8],
         to: &[u8],
