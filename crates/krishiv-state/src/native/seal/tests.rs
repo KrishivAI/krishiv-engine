@@ -19,7 +19,7 @@ use crate::native::plain::PlainFiles;
 use crate::native::testing::MemFiles;
 use crate::native::types::KeyEnd;
 use crate::native::{NativeBackend, NativeOptions, spill};
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId};
 use crate::store::StateStore;
 use crate::verify::VerifyDepth;
 
@@ -582,4 +582,69 @@ async fn a_first_write_of_seventy_files_moves_as_one_run() {
         };
         assert!(get(&*h, &k(0, &user(i)), 6).await == Some(want), "row {i}");
     }
+}
+
+/// A spill keeps the rows of a windowed slot in a file apart from the others, and each file says which slots count. If one
+/// of its handles ends before its commit, its key groups count in neither file.
+#[tokio::test]
+async fn a_spill_with_windows_counts_only_for_the_handles_that_commit() {
+    let (backend, files) = setup();
+    let mut a = open(&backend, 0..4).await;
+    let mut b = open(&backend, 4..8).await;
+    let [windows, other] = SLOTS;
+    // Windows close: each epoch deletes from the same key up to a higher one.
+    let mut sealed = Vec::new();
+    for epoch in 1..=3 {
+        for (h, group) in [(&mut a, 0), (&mut b, 5)] {
+            h.put(key(group, windows, &format!("{}", epoch + 5)), v("window"));
+            h.put(key(group, other, "x"), v(&format!("{epoch}")));
+            let to = key(group, windows, &format!("{epoch}"));
+            h.delete_range(KeyRef(&key(group, windows, "")), KeyRef(&to));
+        }
+        let given = vec![
+            a.commit_epoch(EpochId(epoch)).await.unwrap(),
+            b.commit_epoch(EpochId(epoch)).await.unwrap(),
+        ];
+        sealed = backend.seal(EpochId(epoch), given).await.unwrap();
+    }
+    let of_b = all(&*b, 4..8, 3).await;
+    assert_eq!(of_b.len(), 4, "{of_b:?}");
+
+    for (h, group) in [(&mut a, 0), (&mut b, 5)] {
+        h.put(key(group, windows, "9"), v("spilled"));
+        h.put(key(group, other, "x"), v("spilled"));
+    }
+    force_spill(&backend).await;
+    drop(b);
+    let of_a = a.commit_epoch(EpochId(4)).await.unwrap();
+    // The checkpoint still names what `b` committed last.
+    let last = backend
+        .seal(EpochId(4), vec![of_a, sealed[1].clone()])
+        .await
+        .unwrap();
+
+    let base = Arc::clone(&lock(&backend.shared().unwrap().inner).base);
+    let spilled: Vec<_> = (base.files.iter())
+        .filter(|f| f.at.epoch == EpochId(4) && f.rows > 0)
+        .collect();
+    assert_eq!(spilled.len(), 2, "one file a kind: {spilled:?}");
+    for file in &spilled {
+        let counts = |group| SLOTS.map(|slot| file.valid.contains(group, slot));
+        assert_eq!(counts(0).iter().filter(|c| **c).count(), 1, "{file:?}");
+        assert_eq!(counts(5), [false; 2], "{file:?}");
+    }
+
+    // Also in a new process, where one handle has all key groups.
+    let after = process(&files);
+    let slots = StateSlots::new(SLOTS, []);
+    let from = Restore {
+        epoch: EpochId(4),
+        snapshots: &last,
+    };
+    let h = after.open(&ns(1), 2, 0..8, &slots, Some(from)).await;
+    let h = h.unwrap();
+    assert_eq!(all(&*h, 4..8, 4).await, of_b);
+    let of_a = all(&*h, 0..4, 4).await;
+    assert_eq!(of_a.len(), 5, "{of_a:?}");
+    assert_eq!(get(&*h, &key(0, other, "x"), 4).await, Some(v("spilled")));
 }
