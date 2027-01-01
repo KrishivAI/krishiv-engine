@@ -25,25 +25,23 @@ use krishiv_common::error::{
 use krishiv_exec::aggregate::AggregateSpec;
 use krishiv_exec::aggregate::keyed_state::KeyedAggregate;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
-use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len, prefix_successor};
+use krishiv_exec::rows::norm_key::{NormKeyEncoder, check_state_key_len};
 use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::EMPTY_KEY_GROUP;
 use krishiv_memory::Reservation;
-use krishiv_state::key::{encode_key, group_start, key_group_of};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::key::{encode_key, key_group_of, slot_end, slot_start};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 
 use crate::columns::key_column;
 use crate::context::StreamTaskContext;
-use crate::ivm_state::sources;
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod incremental;
 pub mod lower;
@@ -51,8 +49,8 @@ pub mod lower;
 /// The read epoch of an operator's own lookups: everything committed.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
-/// The first byte of every value: no time-to-live (S14).
-const NO_TTL: u8 = 0x00;
+/// The state's name, before what the encoding of the keys adds.
+const STATE_NAME: &str = "agg";
 
 /// The rows whose groups one state read of a prefetch looks up.
 const PREFETCH_ROWS: usize = 1_024;
@@ -88,8 +86,10 @@ pub struct StreamAggregateSpec {
     pub output: StreamAggregateOutput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
     /// The snapshots of the checkpoint the query starts from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The streaming aggregate operator.
@@ -98,6 +98,7 @@ pub struct StreamAggregate {
     spec: StreamAggregateSpec,
     keyed: KeyedAggregate,
     encoder: NormKeyEncoder,
+    place: StatePlace,
 }
 
 /// One task's state.
@@ -202,32 +203,40 @@ impl StreamAggregate {
             }
             .into());
         }
+        let place = spec.layout.place(&encoder.state_name(STATE_NAME))?;
         Ok(Self {
             spec,
             keyed,
             encoder,
+            place,
         })
     }
 
-    fn state_name(&self) -> String {
-        self.encoder.state_name("agg")
+    /// The name of the state of an aggregate grouped by keys of `key_types`.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when a key's type has no state key.
+    pub fn state_name(key_types: &[DataType]) -> Result<String> {
+        Ok(NormKeyEncoder::new(key_types)?.state_name(STATE_NAME))
+    }
+
+    fn name(&self) -> String {
+        self.encoder.state_name(STATE_NAME)
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<Task> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: self.state_name().into(),
-        };
-        let groups = ctx.key_groups.clone();
-        let from = sources(&self.spec.restore, &namespace, &groups)?;
-        let handle = self
-            .spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(Task {
-            groups,
+            groups: ctx.key_groups.clone(),
             handle,
             released: ctx.released.clone(),
             overlay: Overlay::default(),
@@ -253,7 +262,7 @@ impl StreamAggregate {
         num_rows: usize,
         groups: &Range<u32>,
     ) -> Result<Vec<Bytes>> {
-        let name = self.state_name();
+        let name = self.name();
         let norm = self.encoder.encode(columns, num_rows)?;
         let key_groups = self.encoder.key_groups(columns, num_rows)?;
         norm.iter()
@@ -265,7 +274,7 @@ impl StreamAggregate {
                         "a row of key group {group} reached the wrong stream aggregate task"
                     )));
                 }
-                let key = encode_key(key_group(group)?, norm);
+                let key = encode_key(key_group(group)?, self.place.slot, norm);
                 check_state_key_len(key.len(), self.spec.operator.0, &name)?;
                 Ok(key)
             })
@@ -439,7 +448,7 @@ impl StreamAggregate {
         keys.into_iter()
             .enumerate()
             .map(|(row, key)| {
-                let mut value = vec![NO_TTL];
+                let mut value = Vec::from(self.place.start_value(0));
                 encode_row(merged.columns(), row, &mut value).map_err(|e| {
                     internal(format!(
                         "a row of stream aggregate state has no encoding: {e}"
@@ -468,14 +477,11 @@ impl StreamAggregate {
         }
         let values = entries
             .iter()
-            .map(|(_, value)| match value.split_first() {
-                Some((&NO_TTL, row)) => Ok(row),
-                _ => Err(corrupt("a stream aggregate value has an unknown header")),
-            })
+            .map(|(_, value)| self.place.read_value(value))
             .collect::<Result<Vec<_>>>()?;
         let columns = decode_rows(schema.fields(), &values).map_err(|e| {
             let group = key_group_of(first).map_or(0, KeyGroup::get);
-            e.into_state_corrupt(self.spec.operator.0, &self.state_name(), group)
+            e.into_state_corrupt(self.spec.operator.0, &self.name(), group)
         })?;
         let options = RecordBatchOptions::new().with_row_count(Some(entries.len()));
         let rows = RecordBatch::try_new_with_options(Arc::clone(schema), columns, &options)
@@ -631,8 +637,8 @@ impl StreamAggregate {
         let mut entries = Vec::new();
         let mut bytes = 0;
         while group < task.groups.end && entries.len() < OUTPUT_ROWS && bytes < STEP_BYTES {
-            let first = group_start(key_group(group)?);
-            let to = after(&first)?;
+            let first = slot_start(key_group(group)?, self.place.slot);
+            let to = slot_end(key_group(group)?, self.place.slot);
             let start = from.take().unwrap_or(first);
             let span = Span {
                 from: &start,
@@ -767,13 +773,6 @@ fn task_of(local: &mut LocalState) -> Result<&mut Task> {
 
 fn key_group(group: u32) -> Result<KeyGroup> {
     KeyGroup::new(group).ok_or_else(|| internal(format!("{group} is not a key group")))
-}
-
-/// The first key after every key that starts with `prefix`.
-fn after(prefix: &[u8]) -> Result<Bytes> {
-    prefix_successor(prefix)
-        .map(Bytes::from)
-        .ok_or_else(|| internal("a key group has no end"))
 }
 
 fn internal(message: impl Into<String>) -> KrishivError {

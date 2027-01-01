@@ -126,6 +126,17 @@ fn the_order_holds_under_deterministic_order() {
     assert_eq!(rows, ["0|399999"]);
 }
 
+/// Four compute threads, for tests that spill under a fixed memory limit.
+pub(super) fn four_threads() -> krishiv_exec::ExecutorConfig {
+    krishiv_exec::ExecutorConfig {
+        compute_threads: 4,
+        io_threads: 1,
+        blocking_threads: 2,
+        io_blocking_threads: 2,
+        release_when_idle: true,
+    }
+}
+
 /// `plan` run under a `limit`-byte pool with a spill directory: its rows
 /// (one string per row, in output order) and the spill files written.
 pub(super) fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
@@ -146,14 +157,7 @@ pub(super) fn run_spilling(plan: Runnable, limit: usize) -> (Vec<String>, u64) {
     // split 24 ways on a big host and the arbitrator aborts the query before the first spill.
     // Every test that spills through this helper runs on it. The per-core split is engine
     // behaviour this pin hides, not one the tests accept.
-    let executor = krishiv_exec::ExecutorConfig {
-        compute_threads: 4,
-        io_threads: 1,
-        blocking_threads: 2,
-        io_blocking_threads: 2,
-        release_when_idle: true,
-    };
-    let (out, query) = super::run_on(&plan.with_spill(scope), &root, &executor);
+    let (out, query) = super::run_on(&plan.with_spill(scope), &root, &four_threads());
     let out = out.unwrap();
     let files = query
         .metrics()

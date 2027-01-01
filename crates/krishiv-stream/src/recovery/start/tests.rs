@@ -222,6 +222,7 @@ fn manifest(epoch: u64, generation: u32) -> Manifest {
             *s = StateSnapshot::new(
                 s.namespace.clone(),
                 s.groups.clone(),
+                EpochId(epoch),
                 "memory",
                 1,
                 handle.as_bytes(),
@@ -1199,7 +1200,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
         (
             "unknown data type",
             Box::new(|b| {
-                let s = b["operators"][0]["states"][0]["value_schema"]
+                let s = b["operators"][0]["states"][0]["value_schemas"][0]["schema"]
                     .as_str()
                     .unwrap()
                     .to_owned();
@@ -1207,7 +1208,7 @@ fn newer_body_edits() -> Vec<BodyEdit> {
                     .replace("\"long\"", "\"type_of_a_newer_build\"")
                     .replace("\"integer\"", "\"type_of_a_newer_build\"");
                 assert_ne!(s, changed, "{s}");
-                b["operators"][0]["states"][0]["value_schema"] = changed.into();
+                b["operators"][0]["states"][0]["value_schemas"][0]["schema"] = changed.into();
             }),
         ),
     ]
@@ -1294,6 +1295,7 @@ fn resnapshot(s: &mut StateSnapshot, backend: &str, format_version: u16) {
     *s = StateSnapshot::new(
         s.namespace.clone(),
         s.groups.clone(),
+        s.epoch,
         backend,
         format_version,
         &Arc::clone(&s.handle),

@@ -9,10 +9,12 @@ use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::{limited_task_context, standalone_task_context};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change of one input: its key, its value and its weight.
 type Change = (Option<&'static str>, Option<&'static str>, i64);
@@ -64,6 +66,11 @@ fn spec(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         keys: vec![0],
         projection: vec![0, 1],
     };
+    let keys = [JoinKey {
+        data_type: DataType::String,
+        null_safe: false,
+    }];
+    let names = StreamDeltaJoin::state_names(StateOperatorId(5), inputs, &keys);
     StreamDeltaJoinSpec {
         operator: StateOperatorId(5),
         inputs: vec![side; inputs],
@@ -72,7 +79,8 @@ fn spec(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         schema: strings(&["k", "v"].repeat(inputs)),
         late: LateRetraction::Error,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: test_layout(&names.expect("the names")),
+        restore: None,
     }
 }
 
@@ -141,7 +149,11 @@ impl Run {
         Self {
             epoch: self.epoch,
             sink: self.sink,
-            ..Self::new(StreamDeltaJoinSpec { restore, ..spec }).await
+            ..Self::new(StreamDeltaJoinSpec {
+                restore: RestoreFrom::for_tests(&restore),
+                ..spec
+            })
+            .await
         }
     }
 
@@ -372,7 +384,7 @@ async fn a_restored_task_joins_the_committed_rows() {
         .epoch(&[(0, &[(B, ONE, 1)])], BarrierKind::Checkpoint)
         .await
         .expect("a checkpoint");
-    assert_eq!(snapshots.len(), 2, "one per input");
+    assert_eq!(snapshots.len(), 1, "one state instance");
 
     let mut run = run.restart(spec(&backend, 2), snapshots).await;
     run.step(&[(1, &[(A, TWO, 1), (B, TWO, 1)])]).await;

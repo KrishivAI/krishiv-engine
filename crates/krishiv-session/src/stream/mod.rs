@@ -96,6 +96,8 @@ struct Inner {
     plan: OnceLock<String>,
     /// Whether the source and the sink were opened: an error before that is the start's own.
     started: AtomicBool,
+    /// See [`registry::Launch::session_gone`].
+    session_gone: AtomicBool,
     /// The query's row of `system.streams`.
     row: Mutex<StreamInfo>,
 }

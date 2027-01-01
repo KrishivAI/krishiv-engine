@@ -5,7 +5,7 @@ use super::*;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::log_entry::{OperatorBody, StartBody, encode_entry};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 
 const W: WriterId = WriterId([7; 16]);
 
@@ -37,8 +37,7 @@ impl Log {
 
     fn checkpoint(&mut self, epoch: u64) -> u64 {
         let prev = self.head.clone().unwrap();
-        let mut m = sample();
-        m.epoch = EpochId(epoch);
+        let mut m = sample_at(EpochId(epoch));
         m.generation = prev.max_generation.unwrap();
         let header = EntryHeader::checkpoint(&prev, None, m.generation, m.epoch);
         self.add(header, &EntryBody::Checkpoint(Box::new(m)))

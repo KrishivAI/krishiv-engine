@@ -9,20 +9,26 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 use super::*;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::sample_at;
 
 const W: crate::checkpoint_file::WriterId = crate::checkpoint_file::WriterId([7; 16]);
 
 /// A manifest at `epoch` whose snapshots are of `stores`, in turn; no state without any.
 fn manifest(epoch: u64, stores: &[&str]) -> Manifest {
-    let mut m = sample();
-    m.epoch = krishiv_types::stream::EpochId(epoch);
+    let mut m = sample_at(krishiv_types::stream::EpochId(epoch));
     m.generation = 0;
     if stores.is_empty() {
         m.state.clear();
     }
     for (s, store) in m.state.values_mut().flatten().zip(stores.iter().cycle()) {
-        *s = StateSnapshot::new(s.namespace.clone(), s.groups.clone(), store, 1, b"h");
+        *s = StateSnapshot::new(
+            s.namespace.clone(),
+            s.groups.clone(),
+            s.epoch,
+            store,
+            1,
+            b"h",
+        );
     }
     m
 }

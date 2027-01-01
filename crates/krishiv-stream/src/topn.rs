@@ -31,7 +31,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchOptions};
-use arrow_schema::SchemaRef;
+use arrow_schema::{Schema, SchemaRef};
 use bytes::{BufMut, Bytes, BytesMut};
 use futures::future::BoxFuture;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
@@ -43,10 +43,8 @@ use krishiv_exec::rows::row_value::{decode_rows, encode_row};
 use krishiv_exec::window::RankLike;
 use krishiv_exec::{LocalState, OperatorOutput, Result, SortKey};
 use krishiv_memory::Reservation;
-use krishiv_state::key::{encode_key, encode_window_key, group_start};
-use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateHandle, StateNamespace, StateOperatorId, StateSnapshot,
-};
+use krishiv_state::key::{encode_key, encode_window_key, slot_end, slot_start};
+use krishiv_state::{KeyGroup, KeyRef, StateBackend, StateHandle, StateOperatorId};
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{EpochId, WatermarkView};
@@ -56,11 +54,11 @@ use self::partition::{Entry, Ranker, TAG_HEADER, TAG_ROW, Visit, Walk, split_key
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
-use crate::ivm_state::sources;
-use crate::join::layout::{NULL_TIME, expired_buckets};
+use crate::join::layout::NULL_TIME;
 use crate::join::overlay::{Overlay, Span, flush_when_full};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 /// The state table's base name.
 const STATE_NAME: &str = "topn_rows";
@@ -113,8 +111,10 @@ pub struct StreamTopNSpec {
     pub output: TopNOutput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The place of the state in the operator's instance.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The top-N operator.
@@ -123,6 +123,8 @@ pub struct StreamTopN {
     spec: StreamTopNSpec,
     partition: NormKeyEncoder,
     order: OrderKeyEncoder,
+    /// Where the operator's rows are in its state.
+    place: StatePlace,
 }
 
 /// The rows of one batch, combined with what the state holds of them.
@@ -247,23 +249,52 @@ impl TopNTask {
     }
 
     /// Drops the closed partitions from the overlay.
-    fn forget_closed(&mut self) -> Result<()> {
+    fn forget_closed(&mut self, place: StatePlace) -> Result<()> {
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.closed_us);
+            let (from, to) = place.expired(key_group(group)?, self.closed_us);
             self.overlay.forget_range(&from, &to);
         }
         Ok(())
     }
 
     /// Deletes the closed partitions from the backend.
-    async fn delete_closed(&mut self) -> Result<()> {
+    async fn delete_closed(&mut self, place: StatePlace) -> Result<()> {
         for group in self.groups.clone() {
-            let (from, to) = expired_buckets(key_group(group)?, self.closed_us);
+            let (from, to) = place.expired(key_group(group)?, self.closed_us);
             self.handle.delete_range(KeyRef(&from), KeyRef(&to));
             flush_when_full(self.handle.as_mut()).await?;
         }
         Ok(())
     }
+}
+
+/// The encoders of the partition and of the order columns.
+fn encoders(
+    partition_by: &[DedupKeyPart],
+    order_by: &[SortKey],
+    schema: &Schema,
+) -> Result<(NormKeyEncoder, OrderKeyEncoder)> {
+    let types: Vec<DataType> = partition_by.iter().map(|p| p.data_type.clone()).collect();
+    let partition = NormKeyEncoder::new(&types)?;
+    let fields = schema.fields();
+    let types = order_by
+        .iter()
+        .map(|key| {
+            let field = fields.get(key.column).ok_or_else(|| {
+                internal(format!(
+                    "a stream top-N is ordered by column {} of {}",
+                    key.column,
+                    fields.len()
+                ))
+            })?;
+            DataType::from_arrow_field(field)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((partition, OrderKeyEncoder::new(order_by, &types)?))
+}
+
+fn name_of(partition: &NormKeyEncoder, order: &OrderKeyEncoder) -> String {
+    state_name(STATE_NAME, partition.collated() || order.collated())
 }
 
 impl StreamTopN {
@@ -310,39 +341,27 @@ impl StreamTopN {
                 fields.len()
             )));
         }
-        let types = spec
-            .partition_by
-            .iter()
-            .map(|p| p.data_type.clone())
-            .collect::<Vec<_>>();
-        let partition = NormKeyEncoder::new(&types)?;
-        let types = spec
-            .order_by
-            .iter()
-            .map(|key| {
-                let field = fields.get(key.column).ok_or_else(|| {
-                    internal(format!(
-                        "a stream top-N is ordered by column {} of {}",
-                        key.column,
-                        fields.len()
-                    ))
-                })?;
-                DataType::from_arrow_field(field)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let order = OrderKeyEncoder::new(&spec.order_by, &types)?;
+        let (partition, order) = encoders(&spec.partition_by, &spec.order_by, &spec.schema)?;
+        let place = spec.layout.place(&name_of(&partition, &order))?;
         Ok(Self {
             spec,
             partition,
             order,
+            place,
         })
     }
 
-    fn state_name(&self) -> String {
-        state_name(
-            STATE_NAME,
-            self.partition.collated() || self.order.collated(),
-        )
+    /// The name of the operator's state, which its layout must place.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for an order column that does not exist; an order or partition type that has no key encoding.
+    pub fn state_name(
+        partition_by: &[DedupKeyPart],
+        order_by: &[SortKey],
+        schema: &Schema,
+    ) -> Result<String> {
+        let (partition, order) = encoders(partition_by, order_by, schema)?;
+        Ok(name_of(&partition, &order))
     }
 
     fn ranker(&self) -> Ranker {
@@ -364,18 +383,17 @@ impl StreamTopN {
     }
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<TopNTask> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: self.state_name().into(),
-        };
+        let spec = &self.spec;
         let groups = ctx.key_groups.clone();
-        let from = sources(&self.spec.restore, &namespace, &groups)?;
-        let handle = self
-            .spec
-            .backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(TopNTask {
             groups,
             handle,
@@ -453,8 +471,10 @@ impl StreamTopN {
                     internal(format!("a row of key group {group} reached the wrong task"))
                 })?;
             let prefix = match time {
-                Some(us) => encode_window_key(group, us.unwrap_or(NULL_TIME), partition),
-                None => encode_key(group, partition),
+                Some(us) => {
+                    encode_window_key(group, self.place.slot, us.unwrap_or(NULL_TIME), partition)
+                }
+                None => encode_key(group, self.place.slot, partition),
             };
             let entry = Entry {
                 partition: length(prefix.len())?,
@@ -468,7 +488,11 @@ impl StreamTopN {
             key.extend_from_slice(order);
             encode_row(data.columns(), row, &mut key)
                 .map_err(|e| internal(format!("a row of a stream top-N has no encoding: {e}")))?;
-            check_state_key_len(key.len(), self.spec.operator.0, &self.state_name())?;
+            check_state_key_len(
+                key.len(),
+                self.spec.operator.0,
+                &name_of(&self.partition, &self.order),
+            )?;
             match changes.entry(Bytes::from(key)) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(entry);
@@ -530,7 +554,7 @@ impl StreamTopN {
         for (index, (key, entry)) in cursor.entries.iter_mut().enumerate() {
             match task.overlay.get(key) {
                 Some(Some(value)) => {
-                    cursor.were_negative += combine(entry, value)?;
+                    cursor.were_negative += combine(self.place, entry, value)?;
                 }
                 Some(None) => {}
                 None => unknown.push(index),
@@ -546,7 +570,7 @@ impl StreamTopN {
             let values = read.await?;
             for (index, value) in unknown.into_iter().zip(values) {
                 if let (Some((_, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
-                    cursor.were_negative += combine(entry, &value)?;
+                    cursor.were_negative += combine(self.place, entry, &value)?;
                 }
             }
         }
@@ -562,7 +586,7 @@ impl StreamTopN {
         let mut bytes = 0;
         let mut touched = Vec::<Bytes>::new();
         for (key, entry) in &cursor.entries {
-            bytes += Overlay::entry_bytes(key, &entry.encode());
+            bytes += Overlay::entry_bytes(key, &entry.encode(self.place));
             if self.tracks_partitions() {
                 let prefix = key.slice(..split_key(key, entry)?.partition.len());
                 // The entries are in key order, so a partition's come together.
@@ -591,7 +615,7 @@ impl StreamTopN {
             if entry.is_empty() {
                 task.overlay.delete(key);
             } else {
-                task.overlay.put(key, entry.encode());
+                task.overlay.put(key, entry.encode(self.place));
             }
         }
         task.settle_memory();
@@ -620,7 +644,7 @@ impl StreamTopN {
                         Visit::Changes
                     } else {
                         // A partition that closes now is read whole below.
-                        let (_, open) = expired_buckets(group_of(&prefix)?, emission.evict_us);
+                        let (_, open) = self.place.expired(group_of(&prefix)?, emission.evict_us);
                         if prefix < open {
                             continue;
                         }
@@ -637,20 +661,21 @@ impl StreamTopN {
                     emission.phase = Phase::Closing(group + 1);
                     let group = key_group(group)?;
                     let from = if task.closed_us == i64::MIN {
-                        expired_buckets(group, emission.evict_us).0
+                        self.place.expired(group, emission.evict_us).0
                     } else {
-                        expired_buckets(group, task.closed_us).1
+                        self.place.expired(group, task.closed_us).1
                     };
                     (
                         Visit::Final,
                         from,
-                        expired_buckets(group, emission.evict_us).1,
+                        self.place.expired(group, emission.evict_us).1,
                     )
                 }
                 Phase::Every(group) => {
                     emission.phase = Phase::Every(group + 1);
-                    let from = group_start(key_group(group)?);
-                    let to = after(&from)?;
+                    let group = key_group(group)?;
+                    let from = slot_start(group, self.place.slot);
+                    let to = slot_end(group, self.place.slot);
                     (Visit::All, from, to)
                 }
                 Phase::Over => return Ok(None),
@@ -763,7 +788,7 @@ impl StreamTopN {
 
     /// Applies one entry of a scan.
     fn visit(&self, walk: &mut Walk, key: &Bytes, value: &[u8], edits: &mut Edits) -> Result<()> {
-        let entry = Entry::decode(value)?;
+        let entry = Entry::decode(self.place, value)?;
         let split = split_key(key, &entry)?;
         if walk.partition.as_deref() != Some(split.partition) {
             walk.partition = Some(Bytes::copy_from_slice(split.partition));
@@ -808,7 +833,7 @@ impl StreamTopN {
             if left.is_empty() {
                 edits.gone.push(key.clone());
             } else {
-                edits.puts.push((key.clone(), left.encode()));
+                edits.puts.push((key.clone(), left.encode(self.place)));
             }
         }
         Ok(())
@@ -845,7 +870,7 @@ impl StreamTopN {
             copies: 0,
             sent: walk.total,
         };
-        edits.puts.push((key, entry.encode()));
+        edits.puts.push((key, entry.encode(self.place)));
     }
 
     /// The next batch of the rows to send.
@@ -944,27 +969,29 @@ impl StreamTopN {
         let evict_us = task.emission.take().map_or(i64::MIN, |e| e.evict_us);
         if evict_us > task.closed_us {
             task.closed_us = evict_us;
-            task.forget_closed()?;
+            task.forget_closed(self.place)?;
         }
         if frame.kind == BarrierKind::EpochOnly {
             task.settle_memory();
             return Ok(EmitStep::Done(None));
         }
         if task.closed_us > task.deleted_us {
-            task.delete_closed().await?;
+            task.delete_closed(self.place).await?;
             task.deleted_us = task.closed_us;
         }
         task.overlay.drain_into(task.handle.as_mut()).await?;
-        let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
-        let snapshot = commit.await?;
+        let snapshot = task
+            .released
+            .commit(task.handle.as_mut(), frame.epoch)
+            .await?;
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }
 }
 
 /// Adds what the state holds of a row to the batch's change of it. Returns 1 when the stored copies were below zero.
-fn combine(entry: &mut Entry, stored: &[u8]) -> Result<usize> {
-    let stored = Entry::decode(stored)?;
+fn combine(place: StatePlace, entry: &mut Entry, stored: &[u8]) -> Result<usize> {
+    let stored = Entry::decode(place, stored)?;
     if (stored.partition, stored.order) != (entry.partition, entry.order) {
         return Err(corrupt("an entry of a stream top-N does not match its key"));
     }

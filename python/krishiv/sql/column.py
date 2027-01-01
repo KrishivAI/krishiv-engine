@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import json
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
@@ -25,6 +26,8 @@ from krishiv.errors import (
 from krishiv.sql.types import DataType, _simple_string_of
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from krishiv.sql.window import WindowSpec
 
 
@@ -496,8 +499,19 @@ class Column:
         return Column(self._c.drop_fields(list(fieldNames)))
 
     def isin(self, *cols: Any) -> Column:
+        """Whether this value is one of ``cols``: values, one list of them, or a DataFrame whose rows are the
+        values (``struct(a, b).isin(df)`` compares ``a`` and ``b`` with its two columns)."""
+        from krishiv.sql.dataframe import DataFrame
+
+        if len(cols) == 1 and isinstance(cols[0], DataFrame):
+            return Column(self._c.isin_query(cols[0]._df))
         values = cols[0] if len(cols) == 1 and isinstance(cols[0], list | tuple | set) else cols
         return Column(self._c.isin([_operand(v) for v in values]))
+
+    def outer(self) -> Column:
+        """This column, marked as one of the outer query for a subquery or a lateral join. A name the inner query
+        has wins over the outer one, so give the outer DataFrame an alias when both have it."""
+        return Column(self._c, self._text)
 
     def between(self, lowerBound: Any, upperBound: Any) -> Column:
         return Column(self._c.between(_operand(lowerBound), _operand(upperBound)))
@@ -548,6 +562,9 @@ class Column:
         return _WhenColumn(self._branches, _operand(value))
 
     def alias(self, *alias: str, **kwargs: Any) -> Column:
+        """This column named ``alias``. With one name, ``metadata=`` (a dict) sets the metadata of the
+        resulting column; several names are for a generator."""
+        metadata = kwargs.pop("metadata", None)
         if kwargs:
             raise PySparkValueError(
                 errorClass="UNSUPPORTED_OPERATION",
@@ -562,9 +579,16 @@ class Column:
             if not isinstance(name, str):
                 raise not_expected_type("alias", "str", name)
         if len(alias) > 1:
+            if metadata is not None:
+                raise PySparkValueError(
+                    errorClass="ONLY_ALLOWED_FOR_SINGLE_COLUMN",
+                    messageParameters={"arg_name": "metadata"},
+                )
             # Several names are for a generator (``explode(m).alias("k", "v")``).
             return Column(self._c.alias_all(list(alias)))
         text = None if self._text is None else f"{self._text} AS {alias[0]}"
+        if metadata is not None:
+            return Column(self._c.alias_with_metadata(alias[0], json.dumps(metadata)), text)
         return Column(self._c.alias(alias[0]), text)
 
     name = alias
@@ -585,6 +609,18 @@ class Column:
         return Column(self._c.try_cast(_simple_string_of(dataType)))
 
     astype = cast
+
+    def transform(self, f: Callable[[Column], Column]) -> Column:
+        """``f`` applied to this column, so that functions of a column chain, as
+        ``pyspark.sql.Column.transform``.
+
+        Examples
+        --------
+        >>> df = spark.createDataFrame([("  hello  ",)], ["t"])
+        >>> df.select(df.t.transform(sf.trim).transform(sf.upper).alias("r")).collect()
+        [Row(r='HELLO')]
+        """
+        return f(self)
 
     # Sort orders: Spark's defaults are nulls first ascending, nulls last descending.
     def asc(self) -> Column:

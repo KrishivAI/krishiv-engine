@@ -12,9 +12,16 @@ use object_store::{ObjectStore, ObjectStoreExt as _};
 use super::super::handle_bytes::SlateHandle;
 use super::super::{SlateDbOptions, StateStore};
 use super::*;
-use crate::backend::{StateBackend as _, StateHandle};
-use crate::key::encode_key;
-use crate::snapshot::{KeyGroup, StateNamespace, StateOperatorId, StateSnapshot};
+use crate::backend::{StateBackend as _, StateHandle, StateSlots};
+use crate::key::{StateSlot, encode_key};
+use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateOperatorId, StateSnapshot};
+
+/// The slot of the state under test.
+const S: StateSlot = StateSlot(7);
+
+fn slots() -> StateSlots {
+    StateSlots::new([S], [])
+}
 
 /// Three instances, each a clone of the one before, with the snapshot that each of them took. There is one file for
 /// each of them, too few for a compaction.
@@ -37,7 +44,6 @@ impl Chain {
         let ns = StateNamespace {
             query: QueryId(1),
             operator: StateOperatorId(3),
-            name: Arc::from("agg"),
         };
         let group = KeyGroup::new(1).unwrap_or_else(|| unreachable!());
         let mut chain = Self {
@@ -51,10 +57,10 @@ impl Chain {
             let from = chain.snapshots.last().map_or(&[][..], std::slice::from_ref);
             let mut h = chain
                 .backend
-                .open(&ns, n, 0..16, from)
+                .open(&ns, n, 0..16, &slots(), Restore::for_tests(from))
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
-            let key = encode_key(group, format!("k{n}").as_bytes());
+            let key = encode_key(group, S, format!("k{n}").as_bytes());
             h.put(key, Bytes::from_static(b"v"));
             let snapshot = h
                 .commit_epoch(EpochId(u64::from(n)))

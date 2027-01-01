@@ -33,7 +33,7 @@ pub async fn flush_when_full(state: &mut dyn StateHandle) -> Result<()> {
     Ok(())
 }
 
-/// Uncommitted writes of one namespace: a put (`Some`) or a delete (`None`) by key.
+/// Uncommitted writes of one state: a put (`Some`) or a delete (`None`) by key.
 #[derive(Debug, Default)]
 pub struct Overlay {
     points: BTreeMap<Bytes, Option<Bytes>>,

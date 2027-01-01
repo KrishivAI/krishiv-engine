@@ -39,9 +39,8 @@ crosses the socket: an Arrow IPC stream in a memfd does.
 - a Python data source (``source.py``) is a ``udf`` with eval type -1, its command the cloudpickled class alone.
   server → worker: ``source`` ``{step, udf, blob, len}`` + a sealed memfd holding ``blob`` bytes (nothing, the
   pickled instance, or the planned read) and then ``len`` bytes of JSON, the request; ``step`` is ``create``,
-  ``plan`` or ``read``; answered by ``sourced`` ``{blob, len}`` + a memfd of the same shape, or ``error``. A
-  ``create`` or ``plan`` error carries ``action`` and ``type``, Spark's names for the step that failed.
-  ``read`` reads one
+  ``plan`` or ``read``. ``create`` and ``plan`` are answered by ``sourced`` ``{blob, len}`` + a memfd of the same
+  shape, or by ``error`` with ``action`` and ``type``, Spark's names for the step that failed. ``read`` reads one
   partition: each batch is a ``result`` ``{len}`` + a memfd holding an Arrow stream, after which the worker waits
   for ``next`` ``{}``; it ends with ``done`` ``{}`` or ``error``.
 - a streaming read of one (``stream_source.py``) adds four steps. ``stream_open`` (blob: the pickled instance) makes

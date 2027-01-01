@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use krishiv_exec::exchange::stream::InputState;
 use krishiv_plan_codec::ReaderFeatures;
-use krishiv_state::{StateNamespace, StateOperatorId, StateSnapshot};
+use krishiv_state::{StateNamespace, StateOperatorId, StateSlot, StateSnapshot, ValueSchemaId};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId,
     WatermarkId,
@@ -23,6 +23,7 @@ use crate::plan_check::{
 };
 use crate::propagate::StatefulOpId;
 use crate::sink::{PreparedTxn, TxnPayload};
+use crate::state_layout::{STATE_SLOTS, StatePlace};
 use crate::ttl::{StateTtl, TtlClock};
 
 /// The plan feature of a checkpoint whose state was ever written with a TTL (S14). It is a
@@ -56,7 +57,7 @@ pub struct Manifest {
     pub epoch: EpochId,
     /// Per split, the offset after the epoch: the restore point in every profile.
     pub source_offsets: BTreeMap<SourceSplit, SourceOffset>,
-    /// Per stateful operator, its handles' snapshots.
+    /// Per stateful operator, its handles' snapshots: one per key-group range, for all its states.
     pub state: BTreeMap<StateOperatorId, Vec<StateSnapshot>>,
     /// The global value per watermark operator, microseconds.
     pub watermarks: BTreeMap<WatermarkId, i64>,
@@ -83,6 +84,10 @@ pub struct Manifest {
     /// The id the next new operator gets; ids are never reused, so every id in `operators` is
     /// below it. Every id in `state` is one of `operators` (decode checks both).
     pub next_operator_id: u32,
+    /// The slot the next new state gets, at most [`STATE_SLOTS`]; slots are never reused, so every
+    /// slot in `operators` is below it. A restart from an older manifest takes it back too, which
+    /// is safe: the slots given since are in no state that manifest names.
+    pub next_state_slot: u32,
     /// The version of the build that wrote this manifest (`ENGINE_VERSION`); named in a refusal.
     pub engine_version: String,
     /// The ADR 0040 plan features the query's plan uses (E22). A build that lacks one refuses to
@@ -277,6 +282,7 @@ mod wire {
         sinks: Vec<SinkJson>,
         operators: Vec<OperatorJson>,
         next_operator_id: u32,
+        next_state_slot: u32,
         engine_version: String,
         /// Sorted and unique (ADR 0040).
         plan_features: Vec<String>,
@@ -365,9 +371,21 @@ mod wire {
     #[serde(deny_unknown_fields)]
     struct StateJson {
         name: String,
+        slot: u16,
         key_schema: String,
-        value_schema: String,
+        /// The schemas its values may be in, by the id each value starts with. This version writes
+        /// and reads one.
+        value_schemas: Vec<ValueSchemaJson>,
+        /// The id of the schema new values are written in.
+        value_schema_id: u16,
         value_encoding_version: u8,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ValueSchemaJson {
+        id: u16,
+        schema: String,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -397,9 +415,9 @@ mod wire {
     struct SnapshotJson {
         query_id: String,
         operator: u32,
-        name: String,
         groups_start: u32,
         groups_end: u32,
+        epoch: u64,
         backend: String,
         format_version: u16,
         handle: String,
@@ -591,10 +609,18 @@ mod wire {
                     .states
                     .iter()
                     .map(|(name, s)| {
+                        let place = op.places.get(name).ok_or_else(|| {
+                            format!("operator {} has no place for state {name:?}", id.0)
+                        })?;
                         Ok(StateJson {
                             name: name.clone(),
+                            slot: place.slot.0,
                             key_schema: schema_json(&s.key)?,
-                            value_schema: schema_json(&s.value)?,
+                            value_schemas: vec![ValueSchemaJson {
+                                id: place.value_schema.0,
+                                schema: schema_json(&s.value)?,
+                            }],
+                            value_schema_id: place.value_schema.0,
                             value_encoding_version: s.value_encoding_version,
                         })
                     })
@@ -614,12 +640,32 @@ mod wire {
             let detail = u64::from_str_radix(&self.detail, 16)
                 .map_err(|_| format!("bad detail {:?}", self.detail))?;
             let mut states = BTreeMap::new();
+            let mut places = BTreeMap::new();
             for s in self.states {
+                let [value] = &s.value_schemas[..] else {
+                    return Err(format!(
+                        "state {:?} of operator {} has {} value schemas, not 1",
+                        s.name,
+                        self.id,
+                        s.value_schemas.len()
+                    ));
+                };
+                if value.id != s.value_schema_id {
+                    return Err(format!(
+                        "state {:?} of operator {} is written in value schema {}, which it does not list",
+                        s.name, self.id, s.value_schema_id
+                    ));
+                }
                 let schemas = StateSchemas {
                     key: schema_fields(&s.key_schema)?,
-                    value: schema_fields(&s.value_schema)?,
+                    value: schema_fields(&value.schema)?,
                     value_encoding_version: s.value_encoding_version,
                 };
+                let place = StatePlace {
+                    slot: StateSlot(s.slot),
+                    value_schema: ValueSchemaId(s.value_schema_id),
+                };
+                places.insert(s.name.clone(), place);
                 if states.insert(s.name.clone(), schemas).is_some() {
                     return Err(format!(
                         "operator {} lists state {:?} twice",
@@ -654,6 +700,7 @@ mod wire {
                         previous: None,
                         states,
                     },
+                    places,
                     ttl,
                 },
             ))
@@ -680,14 +727,61 @@ mod wire {
         Ok(())
     }
 
+    /// Every slot below `next` and used once; `next` itself no more than one past the last slot.
+    fn check_slots(ops: &BTreeMap<StateOperatorId, StoredOperator>, next: u32) -> Parse<()> {
+        if next > STATE_SLOTS {
+            return Err(format!("next_state_slot {next} is over {STATE_SLOTS}"));
+        }
+        let mut seen = BTreeSet::new();
+        for (id, op) in ops {
+            for (name, place) in &op.places {
+                let slot = place.slot;
+                if u32::from(slot.0) >= next {
+                    return Err(format!(
+                        "slot {slot} of state {name:?} of operator {} is not below next_state_slot {next}",
+                        id.0
+                    ));
+                }
+                if !seen.insert(slot) {
+                    return Err(format!("two states have slot {slot}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// No key group of an operator is in two of its snapshots.
+    fn check_ranges(id: StateOperatorId, snapshots: &[StateSnapshot]) -> Parse<()> {
+        let mut ranges: Vec<_> = snapshots
+            .iter()
+            .map(|s| (s.groups.start, s.groups.end))
+            .collect();
+        ranges.sort_unstable();
+        match ranges.windows(2).find(|w| matches!(w, [a, b] if b.0 < a.1)) {
+            Some(w) => Err(format!("snapshots of operator {} overlap: {w:?}", id.0)),
+            None => Ok(()),
+        }
+    }
+
+    /// No snapshot is newer than the checkpoint; one of an idle range is older.
+    fn check_epochs(id: StateOperatorId, snapshots: &[StateSnapshot], epoch: EpochId) -> Parse<()> {
+        match snapshots.iter().find(|s| s.epoch > epoch) {
+            Some(s) => Err(format!(
+                "a snapshot of operator {} has epoch {}, after the checkpoint's epoch {}",
+                id.0, s.epoch.0, epoch.0
+            )),
+            None => Ok(()),
+        }
+    }
+
     impl From<&StateSnapshot> for SnapshotJson {
         fn from(s: &StateSnapshot) -> Self {
             Self {
                 query_id: s.namespace.query.to_string(),
                 operator: s.namespace.operator.0,
-                name: s.namespace.name.to_string(),
                 groups_start: s.groups.start,
                 groups_end: s.groups.end,
+                epoch: s.epoch.0,
                 backend: s.backend.to_string(),
                 format_version: s.format_version,
                 handle: hex(&s.handle),
@@ -709,9 +803,9 @@ mod wire {
                 namespace: StateNamespace {
                     query: query_id(&self.query_id)?,
                     operator: StateOperatorId(self.operator),
-                    name: Arc::from(self.name),
                 },
                 groups,
+                epoch: EpochId(self.epoch),
                 backend: Arc::from(self.backend),
                 format_version: self.format_version,
                 handle: unhex(&self.handle)?,
@@ -867,6 +961,7 @@ mod wire {
                     .map(|(id, op)| OperatorJson::from_operator(*id, op))
                     .collect::<Parse<_>>()?,
                 next_operator_id: m.next_operator_id,
+                next_state_slot: m.next_state_slot,
                 engine_version: m.engine_version.clone(),
                 plan_features: m.plan_features.iter().cloned().collect(),
                 late_rows: m
@@ -935,7 +1030,10 @@ mod wire {
                         .into_iter()
                         .map(SnapshotJson::into_snapshot)
                         .collect::<Parse<Vec<_>>>()?;
-                    Ok((StateOperatorId(op.operator), snaps))
+                    let id = StateOperatorId(op.operator);
+                    check_ranges(id, &snaps)?;
+                    check_epochs(id, &snaps, epoch)?;
+                    Ok((id, snaps))
                 }),
             )?;
             let mut operators = BTreeMap::new();
@@ -946,6 +1044,7 @@ mod wire {
                 }
             }
             check_operators(&operators, self.next_operator_id)?;
+            check_slots(&operators, self.next_state_slot)?;
             // Every state belongs to an operator the plan check sees (Fable r1 nit 3).
             if let Some(id) = state.keys().find(|id| !operators.contains_key(id)) {
                 return Err(format!(
@@ -1048,6 +1147,7 @@ mod wire {
                 sinks,
                 operators,
                 next_operator_id: self.next_operator_id,
+                next_state_slot: self.next_state_slot,
                 engine_version: self.engine_version,
                 plan_features: self.plan_features.into_iter().collect(),
                 late_rows: unique(

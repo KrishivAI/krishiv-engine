@@ -29,7 +29,7 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 
-use super::handle_bytes::{SLATEDB_FORMAT_VERSION, SlateHandle};
+use super::handle_bytes::{SlateHandle, reads_format};
 use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, failed_err, versions};
 use crate::confined::{is_changed, is_outside};
 use crate::snapshot::StateSnapshot;
@@ -328,7 +328,7 @@ async fn check_sst(
 /// The handle of a snapshot this build can read.
 fn readable(s: &StateSnapshot) -> Result<SlateHandle, VerifyError> {
     check_snapshot(&s.namespace, s).map_err(|e| {
-        let foreign = &*s.backend != SLATEDB_BACKEND || s.format_version > SLATEDB_FORMAT_VERSION;
+        let foreign = &*s.backend != SLATEDB_BACKEND || !reads_format(s.format_version);
         if s.checksum_ok() && foreign {
             VerifyError::Store(e)
         } else {

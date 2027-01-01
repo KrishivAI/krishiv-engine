@@ -473,13 +473,25 @@ async fn look<C: StartChecks + Sync>(
     }
 
     // The newest manifest that reads: the runs after its generation saved nothing. Below one with a
-    // damaged snapshot the next one is read too, which the start may fall back to.
+    // damaged snapshot the next one is read too, which the start may fall back to: it can lie below
+    // the hint, so the whole log counts then.
+    let mut whole = false;
     let (newest, written_in) = loop {
         let (newest, written_in, intact) = newest_manifest(&view, &config.state_backends);
         let newest = newest.cloned();
-        if intact || !log.read_next(&mut view).await? {
+        if intact {
             break (newest, written_in);
         }
+        if log.read_next(&mut view).await? {
+            continue;
+        }
+        if whole {
+            break (newest, written_in);
+        }
+        if !log.extend(&mut view).await? {
+            return Err(Stop::Moved);
+        }
+        whole = true;
     };
     let after = newest.as_ref().map(|m| m.generation);
     // One more than the runs after it: the checkpoint's own run says which format it wrote.
@@ -1082,8 +1094,8 @@ fn check_snapshots(
     for snapshot in manifest.state.values().flatten() {
         let ns = &snapshot.namespace;
         let what = format!(
-            "snapshot `{}` of operator {:?}, key groups {}..{}, in `{file}`",
-            ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+            "the state snapshot of operator {:?}, key groups {}..{}, in `{file}`",
+            ns.operator, snapshot.groups.start, snapshot.groups.end
         );
         if !snapshot.checksum_ok() {
             damaged.get_or_insert(VerifyError::Damaged {
@@ -1145,8 +1157,8 @@ fn clone_depth<C: StartChecks>(checks: &C, manifest: &Manifest) -> (u16, String)
             deepest = (
                 d,
                 format!(
-                    "`{}` of operator {:?}, key groups {}..{}",
-                    ns.name, ns.operator, snapshot.groups.start, snapshot.groups.end
+                    "operator {:?}, key groups {}..{}",
+                    ns.operator, snapshot.groups.start, snapshot.groups.end
                 ),
             );
         }

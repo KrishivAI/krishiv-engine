@@ -8,7 +8,7 @@ use std::time::Instant;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use krishiv_common::error::InternalError;
-use krishiv_state::{StateHandle, StateNamespace, VerifyDepth, VerifyError};
+use krishiv_state::{Restore, StateHandle, StateNamespace, StateSlots, VerifyDepth, VerifyError};
 
 use super::super::log_position::Held;
 use super::super::store::{MemoryCheckpointStore, PutOutcome};
@@ -39,7 +39,8 @@ impl StateBackend for Recorder {
         _ns: &'a StateNamespace,
         _generation: u32,
         _groups: Range<u32>,
-        _from: &'a [StateSnapshot],
+        _slots: &'a StateSlots,
+        _from: Option<Restore<'a>>,
     ) -> BoxFuture<'a, Result<Box<dyn StateHandle>, KrishivError>> {
         async { Err(refused()) }.boxed()
     }
@@ -92,16 +93,27 @@ impl Clock for Jump {
 }
 
 /// Lands the checkpoint of `epoch` by `generation` at the slot of the same number, naming the
-/// handles `names`.
+/// handles `names`, each for its own part of the key groups.
 async fn land(store: &MemoryCheckpointStore, epoch: u64, generation: u32, names: &[&[u8]]) {
     let mut manifest = sample();
     manifest.epoch = EpochId(epoch);
     manifest.generation = generation;
     for snapshots in manifest.state.values_mut() {
         let first = snapshots[0].clone();
-        *snapshots = names
-            .iter()
-            .map(|h| StateSnapshot::new(first.namespace.clone(), 0..4096, "memory", 1, h))
+        let parts = u32::try_from(names.len()).unwrap();
+        *snapshots = (0..parts)
+            .zip(names)
+            .map(|(i, h)| {
+                let groups = 4096 * i / parts..4096 * (i + 1) / parts;
+                StateSnapshot::new(
+                    first.namespace.clone(),
+                    groups,
+                    EpochId(epoch),
+                    "memory",
+                    1,
+                    h,
+                )
+            })
             .collect();
     }
     let start = EntryHeader::start(None, None, generation);
