@@ -70,9 +70,15 @@ pub fn crc32c_append(crc: u32, bytes: &[u8]) -> u32 {
     })
 }
 
+/// CRC32C (Castagnoli) of the concatenation of `parts`, without building it.
+#[must_use]
+pub fn crc32c_of_parts(parts: &[&[u8]]) -> u32 {
+    parts.iter().fold(0, |crc, part| crc32c_append(crc, part))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{crc32c, crc32c_append};
+    use super::{crc32c, crc32c_append, crc32c_of_parts};
 
     #[test]
     fn crc32c_matches_the_standard_check_value() {
@@ -98,5 +104,11 @@ mod tests {
                 assert_eq!(crc32c_append(first, &bytes[at..len]), slow);
             }
         }
+    }
+
+    #[test]
+    fn the_parts_checksum_is_that_of_their_concatenation() {
+        assert_eq!(crc32c_of_parts(&[b"1234", b"", b"56789"]), 0xE306_9283);
+        assert_eq!(crc32c_of_parts(&[]), 0);
     }
 }

@@ -28,10 +28,13 @@ test-store = ["krishiv-state/test-store"]
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-cast.workspace = true
+# The inbox segments' bodies.
+arrow-ipc = { workspace = true, features = ["zstd"] }
 arrow-data.workspace = true
 # The lookup join's distinct keys (0.4 S18 part B).
 arrow-row.workspace = true
 arrow-schema.workspace = true
+# One batch per inbox segment.
 arrow-select.workspace = true
 bytes.workspace = true
 futures = { workspace = true, features = ["alloc", "std"] }
