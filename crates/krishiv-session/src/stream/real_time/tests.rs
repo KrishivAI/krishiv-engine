@@ -72,11 +72,34 @@ fn assert_same(observed: &Value, error: &KrishivError, what: &str) {
     let got: BTreeMap<String, String> = error
         .message_parameters()
         .iter()
-        .map(|(k, v)| ((*k).to_owned(), v.to_string()))
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
         .collect();
     let want: BTreeMap<String, String> =
         serde_json::from_value(observed["parameters"].clone()).unwrap();
     assert_eq!(got, want, "{what}");
+}
+
+/// Whether `error`, which ended a started query, quotes the golden's error in full. The goldens hold
+/// `query.exception()`, which has the cause without the `STREAM_FAILED` around it.
+fn assert_ended_with(observed: &Value, error: &KrishivError, what: &str) {
+    assert_eq!(error.error_class().name(), "STREAM_FAILED", "{what}");
+    let text = observed["message"].as_str().unwrap();
+    assert!(
+        error.to_string().contains(text),
+        "{what}: Spark: {text}\ngot: {error}"
+    );
+}
+
+/// The class of the error `error`, or of the one it quotes when it ended a started query.
+fn class_of(error: &KrishivError) -> String {
+    let text = error.to_string();
+    let mut classes = text.split('[').skip(1).filter_map(|t| t.split_once("] "));
+    let (first, _) = classes.next().unwrap();
+    if first != "STREAM_FAILED" {
+        return first.to_owned();
+    }
+    // `Query [id = .., runId = ..] terminated with exception: [CLASS] ..`
+    classes.nth(1).unwrap().0.to_owned()
 }
 
 #[test]
@@ -146,7 +169,7 @@ fn a_source_without_a_real_time_mode_ends_the_started_query() {
                     .unwrap();
                 query.await_termination().await.unwrap_err()
             });
-            assert_same(&golden(version, id), &error, &what);
+            assert_ended_with(&golden(version, id), &error, &what);
             let written = std::fs::read_dir(checkpoint.path()).unwrap().count();
             assert!(written > 0, "{what}: the checkpoint has no query id");
         }
@@ -236,6 +259,9 @@ fn a_union_of_a_frame_with_itself_reads_one_source_twice() {
         assert_same(&golden(version, "union"), &error, version);
         // Two loads have their own columns, so they are two sources.
         assert!(refused(df.union(&stream(&session))).is_none(), "{version}");
+        // A self-join gives one side new columns.
+        let joined = df.join_using(&df, ["k"], JoinType::Inner);
+        assert!(refused(joined).is_none(), "{version}");
     }
 }
 
@@ -243,15 +269,12 @@ fn a_union_of_a_frame_with_itself_reads_one_source_twice() {
 #[test]
 fn the_rules_that_only_sparks_source_shows() {
     let class = |writer: crate::DataStreamWriter| {
-        block_on(async {
+        class_of(&block_on(async {
             match writer.start().await {
                 Ok(query) => query.await_termination().await.unwrap_err(),
                 Err(error) => error,
             }
-        })
-        .error_class()
-        .name()
-        .to_owned()
+        }))
     };
     for (profile, version) in VERSIONS {
         let session = session(profile);

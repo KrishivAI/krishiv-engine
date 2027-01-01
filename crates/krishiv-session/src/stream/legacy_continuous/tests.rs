@@ -64,8 +64,10 @@ fn plan_error(df: &DataFrame) -> Option<String> {
     let analysis = block_on(df.analysis()).unwrap();
     let error = check_plan(analysis.analyzed.plan.root()).err()?;
     assert_eq!(error.error_class().name(), PLAN);
-    let parameters = error.message_parameters();
-    Some(parameters.iter().next().unwrap().1.to_string())
+    error
+        .message_parameters()
+        .first()
+        .map(|(_, text)| text.clone())
 }
 
 fn not_supported(what: &str) -> Option<String> {
