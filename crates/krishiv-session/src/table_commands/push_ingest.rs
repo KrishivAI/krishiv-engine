@@ -8,6 +8,7 @@
 //! callers with one stream id, the later commit fails (`KRISHIV_INGEST_FENCED`). Within one runtime
 //! the newer caller ends the older one as soon as it opens the stream.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -21,11 +22,14 @@ use krishiv_common::error::{
     KrishivServerDraining, KrishivUnsupportedFeature,
 };
 use krishiv_exec::planner::check_stream_id;
+use krishiv_plan::Canonical;
 use krishiv_plan::analyzer::TableColumn;
 use tokio::sync::{oneshot, watch};
 
+use super::declared_writes::write_branch;
 use super::ingest::{IfTableExists, IfTableMissing, IngestTarget, carried, columns_of};
 use super::push_group::{Call, Member, PushClock, Submission, fenced, taken_over};
+use crate::catalog_registry::DeclaredKey;
 use crate::ingest_streams::{Listed, Record};
 use crate::session::Session;
 
@@ -409,19 +413,29 @@ impl Session {
                 krishiv_sql::parse_statement(&text, &env.parser).map_err(|e| e.error)?;
             let class = krishiv_sql::classify(&statement);
             self.authorize_statement(&statement, class, &env).await?;
-            let declared = self.load_declared_target(&parts, &env).await?;
-            // Opened and looked up at the version the catalog has now: Iceberg's REST and SQL
-            // catalogs give a table's snapshot as its version.
-            let loaded = self.load_declared_target(&declared.parts, &env).await?;
-            let (name, version) = (loaded.meta.ident.parts(), loaded.meta.version);
-            env.catalog.open_write_target(&name, version).await?;
+            // Where the append would go: by the name, `spark.wap.branch` or `spark.wap.id`.
+            let read = write_branch(&mut BTreeMap::new(), &env.config).into_read();
+            let loaded = self.load_declared_as(&parts, &read, &env).await?;
+            // The table keeps one mark per stream, not one per branch: a mark moved by rows on a
+            // branch would outlive the branch, and the caller never sends those rows again.
+            if loaded.meta.canonical != Canonical::Current {
+                return Err(KrishivUnsupportedFeature {
+                    feature: format!(
+                        "push ingest into a branch of {quoted} or as a staged write (named in the \
+                         table's name, by spark.wap.branch or by spark.wap.id)"
+                    ),
+                }
+                .into());
+            }
+            let key = DeclaredKey::of(&loaded.meta);
+            env.catalog.open_write_target(&key).await?;
             let provider = env
                 .catalog
-                .declared_provider(&name, version)
+                .declared_provider(&key)
                 .filter(|p| p.capabilities().ingest_marks)
                 .ok_or_else(|| unsupported(quoted))?;
             return Ok(Found {
-                name,
+                name: loaded.meta.ident.parts(),
                 mark: provider.ingest_mark(stream).await?,
                 columns: loaded.meta.columns.clone(),
             });

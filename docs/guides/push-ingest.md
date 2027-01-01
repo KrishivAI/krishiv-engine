@@ -71,7 +71,9 @@ removed are not sent again.
 Push ingest is refused while `krishiv.write.idempotencyKey` is set: the offsets already keep rows from being written
 twice.
 
-An Iceberg table holds the offsets of at most 1,000 stream ids.
+An Iceberg table holds the offsets of at most 1,000 stream ids. Its rows go to `main` only: while `spark.wap.branch` or `spark.wap.id`
+is set on a session and the table has `write.wap.enabled`, push ingest is refused with `KRISHIV_UNSUPPORTED_FEATURE`,
+because the offsets belong to the whole table and would outlive a dropped branch.
 
 ## How often the server commits
 

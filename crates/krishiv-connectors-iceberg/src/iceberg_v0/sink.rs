@@ -87,8 +87,7 @@ use futures::future::BoxFuture;
 use iceberg::io::FileIO;
 use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
-    InternalError, KrishivError, KrishivIngestUnsupportedTable, KrishivUnsupportedFeature,
-    NotNullAssertViolation,
+    InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
 use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
@@ -310,10 +309,10 @@ impl IcebergWriteSink {
     /// The sink of `request` into `target`'s table.
     ///
     /// # Errors
-    /// `KRISHIV_INGEST_UNSUPPORTED_TABLE` for a push-ingest write that does not go to `main`;
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
-    /// refusals under `mergeSchema`; the table schema's
+    /// refusals under `mergeSchema`, and for push-ingest marks on a
+    /// branch or a staged write; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
@@ -321,13 +320,16 @@ impl IcebergWriteSink {
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
         let ingest_marks = request.ingest_marks()?;
-        let name = &request.table_name;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
         if !ingest_marks.is_empty() && !target.takes_ingest_marks() {
-            return Err(KrishivIngestUnsupportedTable {
-                table_name: format!("{name}, on a branch or as a staged write"),
-            }
-            .into());
+            let name = &request.table_name;
+            let feature = match &target.staged {
+                Some(_) => format!("push ingest into {name} as a staged write"),
+                None => format!("push ingest into branch {} of {name}", target.branch),
+            };
+            return Err(KrishivUnsupportedFeature { feature }.into());
         }
+        let name = &request.table_name;
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
         } else {

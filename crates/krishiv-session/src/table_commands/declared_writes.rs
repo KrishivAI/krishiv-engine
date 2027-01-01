@@ -137,7 +137,10 @@ pub(crate) fn wap_branch(conf: &Config) -> Option<Arc<str>> {
 /// The branch settings of a write: the option [`BRANCH_OPTION`] (any letter case), taken out of
 /// `options`, and the session's write-audit-publish settings, which only a table with
 /// `write.wap.enabled` follows.
-fn write_branch(options: &mut BTreeMap<String, String>, conf: &Config) -> WriteBranchRequest {
+pub(super) fn write_branch(
+    options: &mut BTreeMap<String, String>,
+    conf: &Config,
+) -> WriteBranchRequest {
     let key = options
         .keys()
         .find(|k| k.eq_ignore_ascii_case(BRANCH_OPTION))

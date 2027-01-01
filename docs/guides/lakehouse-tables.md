@@ -52,6 +52,7 @@ of the old ones. A read without such an option returns the latest version. To ke
 
 A table of a declared Iceberg catalog can be read at a snapshot, a time, a branch or a tag:
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 SELECT * FROM lake.sales.orders VERSION AS OF 5937117119577207079;   -- a snapshot id
 SELECT * FROM lake.sales.orders VERSION AS OF 'audit';               -- a branch or a tag
@@ -59,6 +60,7 @@ SELECT * FROM lake.sales.orders TIMESTAMP AS OF '2026-12-01 00:00:00';
 SELECT * FROM lake.sales.orders.branch_audit;                        -- also tag_x, snapshot_id_1, at_timestamp_1000
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 spark.read.option("versionAsOf", "audit").table("lake.sales.orders")
 spark.read.option("timestampAsOf", "2026-12-01 00:00:00").table("lake.sales.orders")
@@ -110,12 +112,14 @@ schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 
 ### Writing to a branch of an Iceberg table
 
+<!-- no-run: needs an Iceberg catalog -->
 ```sql
 INSERT INTO lake.sales.orders.branch_audit VALUES (9, 'new');
 UPDATE lake.sales.orders.branch_audit SET name = 'z' WHERE id = 1;
 DELETE FROM lake.sales.orders.branch_audit WHERE id = 1;
 ```
 
+<!-- no-run: needs an Iceberg catalog -->
 ```python
 df.writeTo("lake.sales.orders").option("branch", "audit").append()
 ```
@@ -131,8 +135,8 @@ df.writeTo("lake.sales.orders").option("branch", "audit").append()
   `CALL lake.system.publish_changes('sales.orders', 'w1')` brings it to `main`. A write with a
   `krishiv.write.idempotencyKey` is staged once: a retry finds the staged snapshot. Reads are refused while
   `spark.wap.id` is set, so run `RESET spark.wap.id` first. Both settings together are an error.
-- A write to a tag or a snapshot is refused with `KRISHIV_UNSUPPORTED_FEATURE`. A push-ingest stream writes to `main`
-  only (`KRISHIV_INGEST_UNSUPPORTED_TABLE` elsewhere).
+- A write to a tag or a snapshot is refused with `KRISHIV_UNSUPPORTED_FEATURE`. So is
+  [push ingest](push-ingest.md) into a branch or as a staged write.
 
 ### Overwriting part of an Iceberg table
 
@@ -178,8 +182,11 @@ for the prefixes you list instead. A write (`INSERT`, `DELETE`, `UPDATE`, a writ
 maintenance procedure (`CALL lake.system.rewrite_data_files(...)`) ask the catalog for credentials that write for
 the table they change, and only for that table: a statement the caller may not write fails before it reads or writes a file,
 and the other tables it reads keep read credentials. A table whose catalog answers with remote signing instead of credentials is read
-through the catalog's signer under vended storage; writing it or running a procedure on it is refused
-with `KRISHIV_UNSUPPORTED_FEATURE`, and so is `storage = remote-signing`. The `sql` catalog has no vended credentials
+and written through the catalog's signer under vended storage: `INSERT`, `DELETE`, `UPDATE`, `MERGE`, `ALTER TABLE` and
+the maintenance procedures ask the signer for every storage request, one per part of a large file. Two limits apply: the
+signer must be on the catalog's own origin, and a table whose `write.data.path` or `write.metadata.path` is outside its
+location is refused (`KRISHIV_CATALOG_LOCATION_REFUSED`). The metric `krishiv.iceberg.signer.calls` counts the requests
+to signers. `storage = remote-signing` is refused with `KRISHIV_UNSUPPORTED_FEATURE`. The `sql` catalog has no vended credentials
 (its file is local), so `storage = vended` on it is refused.
 
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
@@ -250,8 +257,9 @@ A declared Iceberg REST catalog runs Iceberg's table maintenance procedures with
 `system` namespace. Arguments are named (`table => 'db.t'`) or positional, and `table` is required. A `CALL` needs
 `option.write = true` on the catalog, like any change to a table; without it the call is refused as read-only. It runs
 with `storage = allowed-prefixes`, as in the [declaration above](#declare-a-catalog), and with vended credentials (the
-default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. A
-table that asks for remote signing is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+default for `iceberg-rest`): the engine then asks the catalog for credentials that write, before it reads a file. On a
+table that asks for remote signing, the catalog's signer signs each storage request. `remove_orphan_files` lists the
+table's folders, which a signer may refuse: the call then fails with an error that names the signer.
 
 <!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql

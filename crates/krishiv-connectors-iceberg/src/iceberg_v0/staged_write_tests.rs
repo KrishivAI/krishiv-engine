@@ -186,7 +186,7 @@ fn an_ingest_mark_moves_only_with_main() {
         let sink = p.writer(&req);
         assert_eq!(sink.is_ok(), takes, "{target:?}");
         if let Err(e) = sink {
-            assert_eq!(e.error_class(), ErrorClass::KrishivIngestUnsupportedTable);
+            assert_eq!(e.error_class(), ErrorClass::KrishivUnsupportedFeature);
         }
     }
     assert_eq!(snapshots(&catalog), 1);
