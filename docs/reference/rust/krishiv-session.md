@@ -2816,7 +2816,7 @@ pub struct CatalogCaller {
 | `identity` | `IdentityKey` | The identity key. |
 | `credential` | `Option<crate::auth::InboundCredential>` | The user token (OIDC or a signed assertion), when the session has one. |
 | `method` | `Option<crate::auth::Method>` | How the session's latest RPC authenticated; `None` for an embedded session. |
-| `metadata_only` | `bool` | The call reads metadata only, to answer a `CheckStatement` (ADR 0077): the catalog is not<br>asked for storage credentials, and none is kept from its answer. |
+| `metadata_only` | `bool` | The call reads metadata only, to answer a `CheckStatement`: the catalog is not<br>asked for storage credentials, and none is kept from its answer. |
 
 ##### Implementations
 
@@ -13850,7 +13850,7 @@ pub use tree::GroupSlot;
 
 ## Module `session_grant`
 
-The platform's grant for a session (SES-E1b; `design/engine-for-platform-0.4.md` §4).
+The platform's grant for a session.
 
 A platform that runs this compute answers the session-open check with a *grant*: a short-lived
 credential the engine later exchanges for a token of the AI gateway, as the person who opened the

@@ -137,7 +137,7 @@ pub struct CatalogCaller {
     pub credential: Option<InboundCredential>,
     /// How the session's latest RPC authenticated; `None` for an embedded session.
     pub method: Option<Method>,
-    /// The call reads metadata only, to answer a `CheckStatement` (ADR 0077): the catalog is not
+    /// The call reads metadata only, to answer a `CheckStatement`: the catalog is not
     /// asked for storage credentials, and none is kept from its answer.
     pub metadata_only: bool,
 }
