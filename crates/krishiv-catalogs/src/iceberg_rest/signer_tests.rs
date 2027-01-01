@@ -4,6 +4,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test helpers")]
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use krishiv_common::secret::SecretString;
@@ -80,7 +81,7 @@ fn a_configured_header_is_refused_only_where_the_client_sets_it() {
 }
 
 /// A refused table token and the request after it are two requests; one whose token was never got is none.
-/// The count is the process's: nextest runs each test in its own.
+/// Counted apart from the process's total, which other tests add to.
 #[test]
 fn each_signing_request_sent_is_counted() {
     let server = serve(|r| match r.header("authorization") {
@@ -90,11 +91,15 @@ fn each_signing_request_sent_is_counted() {
     let c = client(&server, RestAuth::Token(SecretString::new("tok")));
     let url = c.signer_url(None, None).unwrap();
     let old = SecretString::new("old");
-    let before = signer_calls::total();
-    c.sign_storage(&RestCaller::server(), &mut Some(&old), &url, &[], b"{}")
+    let (caller, sent) = (RestCaller::server(), Cell::new(0));
+    let count = || sent.set(sent.get() + 1);
+    c.sign_storage_counted(&caller, &mut Some(&old), &url, &[], b"{}", count)
         .unwrap();
-    assert_eq!(server.seen().len(), 2);
-    assert_eq!(signer_calls::total() - before, 2);
+    assert_eq!((server.seen().len(), sent.get()), (2, 2));
+    let before = signer_calls::total();
+    c.sign_storage(&caller, &mut Some(&old), &url, &[], b"{}")
+        .unwrap();
+    assert!(signer_calls::total() - before >= 2);
 
     let server = serve(|_| Reply::Json(500, "{}".into()));
     let auth = RestAuth::ClientCredentials {
@@ -106,9 +111,8 @@ fn each_signing_request_sent_is_counted() {
     };
     let c = client(&server, auth);
     let url = c.signer_url(None, None).unwrap();
-    let before = signer_calls::total();
-    c.sign_storage(&RestCaller::server(), &mut None, &url, &[], b"{}")
+    c.sign_storage_counted(&caller, &mut None, &url, &[], b"{}", count)
         .unwrap_err();
     assert!(server.seen().iter().all(|r| r.target != SIGN));
-    assert_eq!(signer_calls::total(), before);
+    assert_eq!(sent.get(), 2);
 }

@@ -17,7 +17,8 @@ use crate::error::Result;
 const PAYLOAD_HEADER: &str = "x-amz-content-sha256";
 const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const DATE_HEADER: &str = "x-amz-date";
-const SIGNATURE_PARAM: &str = "x-amz-signature";
+/// What the algorithm of a Signature Version 4 starts with (`AWS4-HMAC-SHA256`).
+const ALGORITHM_PREFIX: &str = "AWS4-";
 
 /// The headers a signer may add: those that authenticate a request. Any other `x-amz-*` header
 /// changes what the request does (`x-amz-acl` opens the object to others).
@@ -36,8 +37,20 @@ const AUTH_PARAMS: [&str; 8] = [
     DATE_HEADER,
     "x-amz-expires",
     "x-amz-security-token",
-    SIGNATURE_PARAM,
+    "x-amz-signature",
     "x-amz-signedheaders",
+];
+
+/// The fields an `Authorization` header must have to sign a request.
+const SIGNATURE_FIELDS: [&str; 3] = ["Credential", "SignedHeaders", "Signature"];
+
+/// The query parameters a presigned URI must have, as S3 spells them, besides the algorithm.
+const SIGNATURE_PARAMS: [&str; 5] = [
+    "X-Amz-Credential",
+    "X-Amz-Date",
+    "X-Amz-Expires",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Signature",
 ];
 
 /// One S3 request to sign, in the shape of the Iceberg REST signer's request body.
@@ -65,7 +78,7 @@ pub struct SignedRequest {
     /// `x-amz-date`: the signature covers the date the signer answers with. Only
     /// `authorization`, `x-amz-date`, `x-amz-content-sha256` and `x-amz-security-token` are added;
     /// an echoed `host` of the request and `cache-control` are dropped, and any other header refuses
-    /// the request. So does an answer with no signature, here or in the URI.
+    /// the request. So does an answer without a complete Signature Version 4, here or in the URI.
     pub headers: BTreeMap<String, Vec<String>>,
 }
 
@@ -129,8 +142,27 @@ fn query_params(uri: &http::Uri) -> Vec<&str> {
     query.filter(|p| !p.is_empty()).collect()
 }
 
+/// Whether every one of `names` has a value in `fields`.
+fn has_all(fields: &[(&str, &str)], names: &[&str]) -> bool {
+    let has = |name: &str| fields.iter().any(|(n, v)| *n == name && !v.is_empty());
+    names.iter().all(|name| has(name))
+}
+
+/// Whether an `Authorization` value is a complete Signature Version 4. A store may ignore any other
+/// one and take the request as anonymous.
+fn is_signature(value: &str) -> bool {
+    let Some((algorithm, fields)) = value.trim().split_once(' ') else {
+        return false;
+    };
+    let fields: Vec<_> = fields
+        .split(',')
+        .filter_map(|field| field.trim().split_once('='))
+        .collect();
+    algorithm.starts_with(ALGORITHM_PREFIX) && has_all(&fields, &SIGNATURE_FIELDS)
+}
+
 /// The URI the signer answered with, if it is `original` with at most [`AUTH_PARAMS`] added (a
-/// presigned form), and whether it holds a signature: the signature and the body go nowhere else,
+/// presigned form), and whether it holds a complete signature: the signature and the body go nowhere else,
 /// and a list or delete keeps its parameters. Errors do not quote the answer: it holds a signature.
 fn signed_uri(
     original: &http::Uri,
@@ -149,15 +181,19 @@ fn signed_uri(
         let at = at.ok_or_else(|| failed("the answer changes the query"))?;
         added.remove(at);
     }
-    let mut has_signature = false;
-    for param in added {
-        let (name, value) = param.split_once('=').unwrap_or((param, ""));
-        let name = name.to_ascii_lowercase();
-        if !AUTH_PARAMS.contains(&name.as_str()) {
+    let added: Vec<_> = added
+        .into_iter()
+        .map(|param| param.split_once('=').unwrap_or((param, "")))
+        .collect();
+    for (name, _) in &added {
+        if !AUTH_PARAMS.contains(&name.to_ascii_lowercase().as_str()) {
             return Err(failed("the answer changes the query"));
         }
-        has_signature |= name == SIGNATURE_PARAM && !value.is_empty();
     }
+    let has_signature = has_all(&added, &SIGNATURE_PARAMS)
+        && added
+            .iter()
+            .any(|(n, v)| *n == "X-Amz-Algorithm" && v.starts_with(ALGORITHM_PREFIX));
     Ok((signed, has_signature))
 }
 
@@ -227,7 +263,7 @@ async fn sign(
             ));
         }
         has_signature |=
-            name == http::header::AUTHORIZATION && values.iter().any(|v| !v.trim().is_empty());
+            name == http::header::AUTHORIZATION && matches!(&values[..], [v] if is_signature(v));
         parts.headers.remove(&name);
         for value in values {
             let mut value = http::HeaderValue::from_str(value).map_err(failed)?;
@@ -237,7 +273,7 @@ async fn sign(
     }
     // Nothing else signs the request, and a store open to anonymous writes would take it.
     if !has_signature {
-        return Err(failed("the answer has no signature"));
+        return Err(failed("the answer has no complete signature"));
     }
     Ok(HttpRequest::from_parts(parts, body))
 }
@@ -248,6 +284,10 @@ mod tests {
 
     use super::*;
 
+    fn authorization(region: &str) -> String {
+        format!("AWS4-HMAC-SHA256 Credential=AKID/{region}, SignedHeaders=host, Signature=0")
+    }
+
     #[derive(Debug)]
     struct Stub;
 
@@ -256,9 +296,12 @@ mod tests {
         async fn sign(&self, request: SignRequest) -> Result<SignedRequest> {
             let header = |value: &str| vec![value.to_owned()];
             Ok(SignedRequest {
-                uri: format!("{}&X-Amz-Signature=1", request.uri),
+                uri: format!("{}&X-Amz-Expires=60", request.uri),
                 headers: BTreeMap::from([
-                    ("authorization".to_owned(), header(&request.region)),
+                    (
+                        "authorization".to_owned(),
+                        header(&authorization(&request.region)),
+                    ),
                     (
                         "x-amz-security-token".to_owned(),
                         header(request.body.as_deref().unwrap_or("-")),
@@ -289,9 +332,12 @@ mod tests {
             let signed = sign(&Stub, "eu-west-1", req).await.unwrap();
             assert_eq!(
                 signed.uri().to_string(),
-                format!("http://s3.test/b?{query}&X-Amz-Signature=1")
+                format!("http://s3.test/b?{query}&X-Amz-Expires=60")
             );
-            assert_eq!(signed.headers()["authorization"], "eu-west-1");
+            assert_eq!(
+                signed.headers()["authorization"],
+                authorization("eu-west-1")
+            );
             assert_eq!(signed.headers()["x-amz-security-token"], body);
             assert_eq!(signed.headers()[PAYLOAD_HEADER], UNSIGNED_PAYLOAD);
             let dates: Vec<_> = signed.headers().get_all(DATE_HEADER).iter().collect();
@@ -317,7 +363,10 @@ mod tests {
     }
 
     const SAME: &str = "http://s3.test/b?prefix=a";
-    const PRESIGNED: &str = "http://s3.test/b?prefix=a&X-Amz-Expires=60&X-Amz-Signature=1";
+    const PRESIGNED: &str = "http://s3.test/b?prefix=a&X-Amz-Algorithm=AWS4-HMAC-SHA256\
+        &X-Amz-Credential=AKID&X-Amz-Date=20150830T123600Z&X-Amz-Expires=60\
+        &X-Amz-SignedHeaders=host&X-Amz-Signature=1";
+    const SIGNED: &str = "AWS4-HMAC-SHA256 Credential=AKID/x, SignedHeaders=host, Signature=0";
 
     async fn answered(signer: Fixed) -> bool {
         let req = http::Request::builder()
@@ -340,7 +389,7 @@ mod tests {
             "http://s3.test/b?prefix=a&X-Amz-Signature=1&x-amz-acl=public-read",
             "http://s3.test/b?prefix=a&X-Amz-Signature=1&X-Amz-%41cl=public-read",
         ] {
-            let signed = Some(("authorization", "s"));
+            let signed = Some(("authorization", SIGNED));
             assert!(!answered(Fixed(uri, signed)).await, "{uri}");
         }
         for header in [
@@ -355,7 +404,7 @@ mod tests {
             );
         }
         assert!(answered(Fixed(PRESIGNED, Some(("host", "s3.test")))).await);
-        assert!(answered(Fixed(SAME, Some(("Authorization", "s")))).await);
+        assert!(answered(Fixed(SAME, Some(("Authorization", SIGNED)))).await);
     }
 
     #[tokio::test]
@@ -363,12 +412,39 @@ mod tests {
         for (uri, header) in [
             (SAME, None),
             (SAME, Some(("authorization", ""))),
+            (SAME, Some(("authorization", "s"))),
+            (SAME, Some(("authorization", "Bearer s"))),
             (SAME, Some((DATE_HEADER, "20150830T123600Z"))),
-            ("http://s3.test/b?prefix=a&X-Amz-Signature=", None),
-            ("http://s3.test/b?prefix=a&X-Amz-Expires=60", None),
+            ("http://s3.test/b?prefix=a&X-Amz-Signature=1", None),
         ] {
             assert!(!answered(Fixed(uri, header)).await, "{uri} {header:?}");
         }
         assert!(answered(Fixed(PRESIGNED, None)).await);
+    }
+
+    /// Each part is needed, in a header and in a presigned URI.
+    #[test]
+    fn a_signature_without_one_of_its_parts_is_none() {
+        assert!(is_signature(SIGNED));
+        assert!(is_signature(&SIGNED.replace(", ", ",")));
+        for part in [
+            "AWS4-HMAC-SHA256 ",
+            "AKID/x",
+            "SignedHeaders=host,",
+            "Signature=0",
+        ] {
+            assert!(!is_signature(&SIGNED.replace(part, "")), "{part}");
+        }
+        let original: http::Uri = SAME.parse().unwrap();
+        let signed = |uri: &str| signed_uri(&original, uri).unwrap().1;
+        assert!(signed(PRESIGNED));
+        let (_, added) = PRESIGNED.split_once("prefix=a&").unwrap();
+        for param in added.split('&') {
+            let (name, _) = param.split_once('=').unwrap();
+            let without = PRESIGNED.replace(&format!("&{param}"), "");
+            assert!(!signed(&without), "{without}");
+            let empty = PRESIGNED.replace(param, &format!("{name}="));
+            assert!(!signed(&empty), "{empty}");
+        }
     }
 }

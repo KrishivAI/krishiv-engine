@@ -106,7 +106,7 @@ fn catalog(s3: &S3Server, table: &WrittenTable, signing: Signing) -> Server {
                 }
                 st.3 += 1;
                 let auth = format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIASIGNED{}/x, Signature=0",
+                    "AWS4-HMAC-SHA256 Credential=AKIASIGNED{}/x, SignedHeaders=host, Signature=0",
                     st.3
                 );
                 let body =

@@ -714,7 +714,7 @@ fn signing_catalog(load: String, sign: u16) -> Server {
             let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
             let answer = serde_json::json!({
                 "uri": asked["uri"],
-                "headers": {"Authorization": ["AWS4-HMAC-SHA256 Credential=AKIASIGNED/x, Signature=0"]},
+                "headers": {"Authorization": ["AWS4-HMAC-SHA256 Credential=AKIASIGNED/x, SignedHeaders=host, Signature=0"]},
             });
             Reply::Json(sign, answer.to_string())
         }

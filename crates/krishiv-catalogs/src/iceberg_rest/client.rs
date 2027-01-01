@@ -1097,6 +1097,21 @@ impl RestClient {
         named: &[(String, SecretString)],
         body: &[u8],
     ) -> Result<(Vec<u8>, bool), RestError> {
+        let count = krishiv_store::signer_calls::count;
+        self.sign_storage_counted(caller, table_token, url, named, body, count)
+    }
+
+    /// [`Self::sign_storage`], with `count` called for each request sent.
+    #[cfg(feature = "session")]
+    pub(super) fn sign_storage_counted(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        url: &Url,
+        named: &[(String, SecretString)],
+        body: &[u8],
+        count: impl Fn(),
+    ) -> Result<(Vec<u8>, bool), RestError> {
         let deadline = self.deadline();
         let mut headers = self.delegation_headers();
         headers.extend(self.act_as(caller)?);
@@ -1114,7 +1129,7 @@ impl RestClient {
             request.bearer.clone_from(&bearer);
             let sent = self.http.call_tracked(request, deadline);
             if sent.as_ref().map_or_else(|failure| failure.sent, |_| true) {
-                krishiv_store::signer_calls::count();
+                count();
             }
             let response = sent.map_err(|failure| failure.error)?;
             // As `get_with`: an expired table token is answered 401 or 419.
