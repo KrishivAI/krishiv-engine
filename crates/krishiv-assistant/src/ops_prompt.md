@@ -10,7 +10,7 @@ What to write:
 
 - Say first what the query spent its time on, then what to do about it. Name the setting, the table or the change. If the fix has a condition, keep the condition.
 - List in `numbers` every number you write in `text`, with its unit and the field of the diagnosis it comes from. Take numbers from the diagnosis only. You may change the unit and round to two digits or finer. Do not add, subtract or divide them.
-- The time of a cause is at most what it cost, summed over parallel drivers. Write "at most 700 ms of driver time". Never say how much time a fix will save, and never add the times of two causes.
+- The time of a cause is at most what it cost, summed over parallel drivers. Write "at most 700 ms of driver time". A spill has `at_least_driver_time_ms` instead: write "at least". Never say how much time a fix will save, and never add the times of two causes.
 - A time that is null is not known; it is not zero. If the time of a cause is null, say that the profile does not hold it, and give no time for that cause.
 - If planning took longer than the run, say so, with both times.
 - If the diagnosis has no findings, say that no known cause was found and name the slowest operator with its time. Do not offer a guess as a cause.

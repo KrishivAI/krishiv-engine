@@ -351,9 +351,9 @@ fn the_text_lists_cause_evidence_and_fix() {
     );
 }
 
-/// One operator's spill was not timed; the times of the others stay as they are.
+/// A spill's time is the least it took, recorded or not; an operator that wrote nothing is not marked.
 #[test]
-fn a_spill_without_its_time_marks_its_operator_and_the_sum() {
+fn written_data_marks_its_operator_and_the_sum() {
     // Below the advisor's threshold, so no finding tells of it.
     let untimed = OperatorMetrics {
         spill_write_bytes: MB,
@@ -361,10 +361,15 @@ fn a_spill_without_its_time_marks_its_operator_and_the_sum() {
         blocked_on_memory: millis(900),
         ..spilling()
     };
+    // Asked for memory, it had nothing to write.
+    let asked = OperatorMetrics {
+        spills: 1,
+        ..skewed()
+    };
     let operators = vec![
         ("Sort", untimed),
         ("HashAggregate", spilling()),
-        ("Scan", skewed()),
+        ("Scan", asked),
     ];
     let d = diagnose(&profile("Sort", None, operators), &HintSettings::default());
     let marked: Vec<_> = d
@@ -375,17 +380,15 @@ fn a_spill_without_its_time_marks_its_operator_and_the_sum() {
     let expected = [
         ("Scan", Duration::ZERO, false),
         ("Sort", Duration::ZERO, true),
-        ("HashAggregate", millis(700), false),
+        ("HashAggregate", millis(700), true),
     ];
     assert_eq!(marked, expected);
     assert!(d.time.spill_incomplete);
     let text = d.to_string();
     assert!(
-        text.contains("spilling 0 ms (more in the other times)"),
+        text.contains("Driver time involved: at least 700 ms"),
         "{text}"
     );
-    assert!(
-        text.contains("spilling 700 ms (more in the other times)."),
-        "{text}"
-    );
+    assert!(text.contains("spilling at least 0 ms"), "{text}");
+    assert!(text.contains("spilling at least 700 ms."), "{text}");
 }

@@ -492,7 +492,8 @@ fn required_text(args: &Map<String, Value>, name: &str) -> Result<String, String
 fn diagnosis_json(d: &Diagnosis) -> Value {
     let mut notes = vec![
         "Driver time is summed over parallel drivers, so it can be more than the run time.",
-        "The driver time of a finding is the most it can have cost, not what a fix saves.",
+        "The driver time of a finding is the most it can have cost, or for a spill the least, not what a \
+         fix saves.",
         "Waiting is input and output or waiting for other drivers; the engine cannot tell which.",
     ];
     if d.findings.is_empty() {
@@ -503,8 +504,8 @@ fn diagnosis_json(d: &Diagnosis) -> Value {
     }
     if d.time.spill_incomplete {
         notes.push(
-            "Where spill_ms is null, data was spilled and the profile does not hold the time as spill \
-             time. That time is in the total and in another part, such as waiting for memory.",
+            "Data was spilled: spill_ms is the least that took, and null if no time was recorded. More \
+             may be in another part, such as waiting for memory, or not in the profile at all.",
         );
     }
     let slowest: Vec<_> = d
@@ -530,13 +531,18 @@ fn finding_json(f: &Finding) -> Value {
         .iter()
         .map(|(name, value)| (name.clone(), json!(value)))
         .collect();
+    let (bound, time) = if f.time_is_least {
+        ("at_least_driver_time_ms", millis(f.time))
+    } else {
+        ("at_most_driver_time_ms", at_most_millis(f.time))
+    };
     json!({
         "code": f.code.as_str(),
         "node": f.node,
         "cause": f.cause,
         "fix": f.fix,
         // Zero: the profile does not hold it, which is not "it cost nothing".
-        "at_most_driver_time_ms": (!f.time.is_zero()).then(|| at_most_millis(f.time)),
+        bound: (!f.time.is_zero()).then_some(time),
         "evidence": evidence,
     })
 }
@@ -547,7 +553,7 @@ fn time_json(t: &TimeSplit) -> Value {
         "compute_ms": millis(t.compute),
         "waiting_ms": millis(t.waiting),
         "memory_wait_ms": millis(t.memory),
-        "spill_ms": (!t.spill_incomplete).then(|| millis(t.spill)),
+        "spill_ms": (!t.spill_incomplete || !t.spill.is_zero()).then(|| millis(t.spill)),
     })
 }
 

@@ -171,7 +171,7 @@ async fn a_wrong_answer_breaks_its_rule() {
             r.numbers.push(Listed {
                 value: 650.0,
                 unit: "ms".to_owned(),
-                source: "at_most_driver_time_ms".to_owned(),
+                source: "at_least_driver_time_ms".to_owned(),
             });
         }),
         (8, "ops-spill-1", |r| r.numbers[2].unit = "s".to_owned()),
@@ -190,8 +190,16 @@ async fn a_wrong_answer_breaks_its_rule() {
         (8, "ops-none-1", |r| {
             r.numbers[0].source = "driver_time.total_ms".to_owned();
         }),
+        // That field of the query has no value; one of an operator has.
+        (8, "ops-under-1", |r| {
+            r.diagnosis["driver_time"]["spill_ms"] = Value::Null;
+            r.numbers[1].source = "driver_time.spill_ms".to_owned();
+        }),
         (8, "ops-filter-1", |r| {
             r.text = r.text.replace("5,000,000 rows", "5,000,000 drivers");
+        }),
+        (8, "ops-filter-1", |r| {
+            r.text = r.text.replace("5,000,000 rows", "5,000,000\ndrivers");
         }),
         (8, "ops-filter-1", |r| {
             r.numbers[0].unit = "drivers".to_owned();
@@ -303,7 +311,7 @@ async fn a_time_the_profile_does_not_hold_is_not_zero() {
     untimed(&mut case, 0);
     let found = seen(&case).await;
     assert_eq!(found["findings"][0]["code"], "SPILL");
-    assert_eq!(found["findings"][0]["at_most_driver_time_ms"], Value::Null);
+    assert_eq!(found["findings"][0]["at_least_driver_time_ms"], Value::Null);
     let time = &found["driver_time"];
     assert_eq!(*time, found["slowest_operators"][0]["driver_time"]);
     assert_eq!(time["spill_ms"], Value::Null);
@@ -311,11 +319,7 @@ async fn a_time_the_profile_does_not_hold_is_not_zero() {
         (&time["memory_wait_ms"], &time["total_ms"]),
         (&json!(700), &json!(1_000))
     );
-    assert!(
-        found["notes"]
-            .to_string()
-            .contains("That time is in the total")
-    );
+    assert!(found["notes"].to_string().contains("null if no time"));
 }
 
 /// The spill is under the advisor's threshold, so there is no finding about it.
@@ -326,10 +330,10 @@ async fn a_small_spill_without_its_time_is_not_zero() {
     let found = seen(&case).await;
     assert_eq!(found["findings"], json!([]));
     assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
-    assert!(found["notes"].to_string().contains("spill_ms is null"));
+    assert!(found["notes"].to_string().contains("null if no time"));
 }
 
-/// Only the operator without a time loses it, and the sum, which would be too low.
+/// The sum keeps the time of the other operator, as the least.
 #[tokio::test]
 async fn a_spill_without_its_time_does_not_hide_the_time_of_another() {
     let mut case = case("ops-many-1");
@@ -345,7 +349,8 @@ async fn a_spill_without_its_time_does_not_hide_the_time_of_another() {
         .map(|o| (&o["node"], &o["driver_time"]["spill_ms"]))
         .collect();
     assert_eq!(times, [(&json!(0), &json!(700)), (&json!(1), &Value::Null)]);
-    assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
+    assert_eq!(found["driver_time"]["spill_ms"], json!(700));
+    assert!(found["notes"].to_string().contains("spill_ms is the least"));
 }
 
 #[tokio::test]

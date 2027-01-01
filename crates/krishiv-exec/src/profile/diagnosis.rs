@@ -32,9 +32,13 @@ pub struct Finding {
     pub fix: String,
     /// Driver time tied to the finding, summed over drivers: what the operator spent spilling, waiting for
     /// memory or on its slowest driver beyond the others, or a join's whole work for a finding about its
-    /// inputs. An upper bound on what the fix can save there, not a prediction; zero when the profile does
-    /// not hold the time (spill time before minor 9).
+    /// inputs. An upper bound on what the fix can save there, not a prediction, unless
+    /// [`time_is_least`](Self::time_is_least); zero when the profile does not hold the time (spill time
+    /// before minor 9).
     pub time: Duration,
+    /// Whether [`time`](Self::time) is the least it took, not the most: a spill, whose time the profile
+    /// holds only in part ([`TimeSplit::spill_incomplete`]).
+    pub time_is_least: bool,
 }
 
 /// Where an operator's driver time went.
@@ -62,11 +66,13 @@ pub struct TimeSplit {
     pub waiting: Duration,
     /// Waiting for memory.
     pub memory: Duration,
-    /// Writing spilled data.
+    /// Spilling when asked for memory; no other time of writing spilled data is recorded as such.
     pub spill: Duration,
-    /// Whether data was spilled whose time is not in [`spill`](Self::spill) but in one of the other parts:
-    /// memory waits in a profile from before minor 9, or the work of an operator that wrote its files
-    /// without being asked for memory. `spill` is then too low, and [`total`](Self::total) still right.
+    /// Whether data was written to spill files. [`spill`](Self::spill) is then the least it took: the
+    /// profile does not tell whether there was more. The work of an operator that wrote without being
+    /// asked, as a sort does when its input ends, is in one of the other parts, and so is all of it in a
+    /// profile from before minor 9. The time of a separate task, which writes finished output, is in no
+    /// part and not in [`total`](Self::total).
     pub spill_incomplete: bool,
 }
 
@@ -77,8 +83,8 @@ impl TimeSplit {
             waiting: m.blocked_on_io,
             memory: m.blocked_on_memory,
             spill: m.spill_time,
-            spill_incomplete: m.spill_time.is_zero()
-                && (m.spills > 0 || m.spill_files > 0 || m.spill_write_bytes > 0),
+            // Not `spills`: a request that was served may have written nothing.
+            spill_incomplete: m.spill_files > 0 || m.spill_write_bytes > 0,
         }
     }
 
@@ -106,16 +112,17 @@ impl fmt::Display for TimeSplit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "compute {}, waiting for I/O or other drivers {}, waiting for memory {}, spilling {}",
+            "compute {}, waiting for I/O or other drivers {}, waiting for memory {}, spilling {}{}",
             ms(self.compute),
             ms(self.waiting),
             ms(self.memory),
+            if self.spill_incomplete {
+                "at least "
+            } else {
+                ""
+            },
             ms(self.spill)
-        )?;
-        if self.spill_incomplete {
-            write!(f, " (more in the other times)")?;
-        }
-        Ok(())
+        )
     }
 }
 
@@ -197,6 +204,7 @@ fn finding(h: &Hint, metrics: &QueryMetrics) -> Finding {
         evidence,
         fix,
         time: time_of(h, metrics),
+        time_is_least: h.code == HintCode::Spill,
     }
 }
 
@@ -253,7 +261,8 @@ impl fmt::Display for Diagnosis {
                 writeln!(f, "   Evidence: {}", evidence.join(", "))?;
             }
             if !x.time.is_zero() {
-                writeln!(f, "   Driver time involved: at most {}", ms(x.time))?;
+                let bound = if x.time_is_least { "least" } else { "most" };
+                writeln!(f, "   Driver time involved: at {bound} {}", ms(x.time))?;
             }
             writeln!(f, "   Fix: {}", x.fix)?;
         }

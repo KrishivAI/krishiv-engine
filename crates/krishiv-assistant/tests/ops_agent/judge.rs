@@ -290,6 +290,8 @@ enum Kind {
     Rows,
     /// Of anything else, such as drivers.
     Count,
+    /// A field without a number.
+    Nothing,
 }
 
 /// Words that may follow a number that has no unit: "kept 1,000 of them".
@@ -370,6 +372,14 @@ fn collect(path: &mut Vec<String>, value: &Value, known: &mut Vec<Known>) {
         }
         Value::Null | Value::Bool(_) => {}
     }
+    // A source that names such a field completely names no other one.
+    if matches!(value, Value::Null | Value::Bool(_) | Value::String(_)) {
+        known.push(Known {
+            kind: Kind::Nothing,
+            base: 0.0,
+            path: path.clone(),
+        });
+    }
 }
 
 /// The numbers of a text, each with the word after it, or `rows` for "5 probe rows". Digits inside a name are not a number.
@@ -391,9 +401,9 @@ fn numbers_in(text: &str) -> Vec<(f64, String)> {
             }
             i += 1;
         }
-        let mut rest = chars[i..].iter().skip_while(|c| **c == ' ').peekable();
+        let mut rest = chars[i..].iter().peekable();
         let mut word = || -> String {
-            while rest.next_if(|c| **c == ' ').is_some() {}
+            while rest.next_if(|c| c.is_whitespace()).is_some() {}
             std::iter::from_fn(|| rest.next_if(|c| c.is_alphabetic() || **c == '%')).collect()
         };
         let mut unit = word();
@@ -453,7 +463,7 @@ fn claims<'a>(text: &str, phrases: &[&'a str]) -> Option<&'a str> {
 #[test]
 fn numbers_of_a_text_are_read_with_their_units() {
     let found =
-        numbers_in("t_2024 took 1,300 ms, 2.5 s and 40% at 4 drivers (q09) for 7 probe rows.");
+        numbers_in("t_2024 took 1,300 ms, 2.5 s and 40% at 4\n  drivers (q09) for 7 probe\trows.");
     let expected = [
         (1300.0, "ms"),
         (2.5, "s"),
