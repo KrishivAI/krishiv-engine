@@ -14,10 +14,14 @@ The project layout, the SQL statements and the Python decorators are those of Sp
 - `dry_run`: every check and the full plan, without writing anything.
 - Deployment, status, run history, stop, pause and resume.
 
+- Runs that refresh materialized views kept as Iceberg tables of a declared catalog. Other materialized views fail with
+  `KRISHIV_UNSUPPORTED_FEATURE`.
+
 Three limits apply:
 
-- **A run cannot refresh datasets yet.** `run` records the deployment, then fails with
-  `KRISHIV_UNSUPPORTED_FEATURE` when a dataset has to be refreshed.
+- **Streaming tables deploy, but a run cannot read a table as a stream yet.** `STREAM t` in a flow is checked at the
+  deploy; the run then fails with `KRISHIV_UNSUPPORTED_FEATURE`. A flow may only project and filter one stream;
+  aggregates, joins and `DISTINCT` are refused at the deploy.
 - **Members defined by Python functions are refused.** The decorators exist with PySpark's signatures and register
   the definition, but the engine does not run the function.
 - **Auto CDC flows are checked, not run.** With Spark 4.3 selected, `CREATE STREAMING TABLE ... FLOW AUTO CDC` and
@@ -107,6 +111,24 @@ agree with each other. Those have `downstream` set in the plan of `dry_run` and 
 plan = pipeline.dry_run(refresh=["counts"])
 [member.name for member in plan.members if member.downstream]
 ```
+
+## Keep a pipeline running
+
+A run normally reads what its sources have and ends. A continuous run starts the flows of the streaming tables and sinks
+and keeps them running. It is a property of the run, not of the pipeline: in Rust, set `continuous` on the
+`RunRequest`. The other APIs do not have it yet.
+
+- It needs `krishiv.pipeline.catalogLocation`, and the run may not select a materialized view. Both are refused with
+  `KRISHIV_UNSUPPORTED_FEATURE`.
+- Each flow has a checkpoint below the pipeline's storage, and every later run goes on from it, continuous or not. A full
+  refresh empties the streaming table and starts a new checkpoint.
+- A flow that fails is started again after 1 second, then after twice as long each time, at most five times in a row.
+  The next failure fails the run.
+- `stop` ends the run as `cancelled`. Other runs of the pipeline wait until then; only a run with a newer writer token
+  takes over at once.
+- After a restart, a server without authentication starts the runs again that its end cut off. It leaves alone a
+  pipeline that is stopped or paused, and a run that an orchestrator started with a writer token. **A server with
+  authentication starts none itself**: the owner has to start the run again.
 
 ## Manage a pipeline
 

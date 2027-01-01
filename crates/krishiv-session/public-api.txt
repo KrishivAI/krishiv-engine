@@ -3163,6 +3163,7 @@ pub async fn krishiv_session::pipelines::Pipelines<'_>::deploy(&self, krishiv_se
 pub async fn krishiv_session::pipelines::Pipelines<'_>::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::PipelineStatus>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::pause(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::resume(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::resume_continuous(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::run(&self, krishiv_session::pipelines::RunRequest, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<krishiv_session::pipelines::PipelineRun, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::runs(&self, &krishiv_session::pipelines::PipelineKey, usize) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::RunRecord>, krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipelines::Pipelines<'_>::select(&self, krishiv_session::pipelines::RunRequest, bool, &[alloc::string::String], &[alloc::string::String]) -> core::result::Result<krishiv_session::pipelines::RunRequest, krishiv_common::error::KrishivError>
@@ -3186,6 +3187,7 @@ impl core::fmt::Debug for krishiv_session::pipelines::RunEvent
 pub fn krishiv_session::pipelines::RunEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunEvent
 #[non_exhaustive] pub struct krishiv_session::pipelines::RunRecord
+pub krishiv_session::pipelines::RunRecord::continuous: bool
 pub krishiv_session::pipelines::RunRecord::ended_at: core::option::Option<i64>
 pub krishiv_session::pipelines::RunRecord::epoch: core::option::Option<u64>
 pub krishiv_session::pipelines::RunRecord::error_class: core::option::Option<alloc::string::String>
@@ -3210,6 +3212,7 @@ impl core::fmt::Debug for krishiv_session::pipelines::RunRecord
 pub fn krishiv_session::pipelines::RunRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for krishiv_session::pipelines::RunRecord
 #[non_exhaustive] pub struct krishiv_session::pipelines::RunRequest
+pub krishiv_session::pipelines::RunRequest::continuous: bool
 pub krishiv_session::pipelines::RunRequest::full_refresh_all: bool
 pub krishiv_session::pipelines::RunRequest::full_refresh_selection: alloc::vec::Vec<krishiv_session::pipelines::DatasetName>
 pub krishiv_session::pipelines::RunRequest::key: krishiv_session::pipelines::PipelineKey
