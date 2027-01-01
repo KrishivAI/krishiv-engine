@@ -538,12 +538,14 @@ impl Reorder<'_> {
         // Costed by bytes, an input is as wide as the columns read above the
         // tree (or by a join of it).
         let above = self.reads.as_ref().map(|r| r.above(root));
+        let by_state = self.settings.cost == JoinCost::State;
         let mut graph = Graph::new(
             &leaves,
             &ests,
             preds.clone(),
             self.propagate,
             above.as_ref(),
+            by_state,
         );
         if graph.binary_parts() > graph.parts(true) {
             // Some inputs are joined only by a condition over three or more
@@ -552,7 +554,14 @@ impl Reorder<'_> {
             // as conditions of their own (TPC-DS q13). Only then: elsewhere
             // they would add join keys the inputs do not need.
             let preds = preds.iter().flat_map(common_equalities).collect();
-            graph = Graph::new(&leaves, &ests, preds, self.propagate, above.as_ref());
+            graph = Graph::new(
+                &leaves,
+                &ests,
+                preds,
+                self.propagate,
+                above.as_ref(),
+                by_state,
+            );
         }
         if graph.parts(false) < graph.parts(true) {
             // Inputs related only through a conjunct with a subquery: as
@@ -562,7 +571,7 @@ impl Reorder<'_> {
         }
         graph.trace = self.settings.trace;
         graph.by_bytes = self.settings.cost != JoinCost::Rows;
-        graph.by_state = self.settings.cost == JoinCost::State;
+        graph.by_state = by_state;
         let clustered = self.settings.prune_first.then_some(self.stats);
         let (plan, stats) = graph.plan(self.settings, clustered);
         if self.settings.trace {
@@ -576,6 +585,50 @@ fn deterministic_condition(c: &JoinCondition) -> bool {
     match c {
         JoinCondition::On(e) => is_deterministic(e),
         _ => true,
+    }
+}
+
+/// Gives each join column without a distinct count the fewest values any column it equals can hold.
+///
+/// An unknown count reads as the input's rows, as if the column were a key. Two foreign keys to one small table
+/// (`c_nationkey = s_nationkey = n_nationkey` in TPC-H q5) then look like a key join, although every row of one
+/// meets a 25th of the other. Only values that all the columns hold reach the result, so the smallest of their
+/// tables, before its filters (`base_rows`), bounds them. A view's state is ordered by row counts alone, and that
+/// intermediate result would be kept.
+fn shared_domains(
+    all: &mut RelStats,
+    keys: &[[AttrId; 2]],
+    base_rows: impl Fn(AttrId) -> Option<f64>,
+) {
+    let mut domains: AttrMap<f64> = AttrMap::default();
+    for &id in keys.iter().flatten() {
+        if let (Some(c), Some(base)) = (all.cols.get(&id), base_rows(id)) {
+            domains.insert(id, if c.ndv_known() { c.ndv } else { base.max(1.0) });
+        }
+    }
+    // Each round carries the smallest count one equality further.
+    for _ in keys {
+        let mut changed = false;
+        for [a, b] in keys {
+            let (Some(&x), Some(&y)) = (domains.get(a), domains.get(b)) else {
+                continue;
+            };
+            if x.total_cmp(&y).is_ne() {
+                domains.insert(*a, x.min(y));
+                domains.insert(*b, x.min(y));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (id, domain) in domains {
+        if let Some(c) = all.cols.get_mut(&id)
+            && !c.ndv_known()
+        {
+            c.ndv = c.ndv.min(domain);
+        }
     }
 }
 
@@ -756,6 +809,7 @@ impl Graph {
         preds: Vec<Arc<Expr>>,
         narrow: bool,
         above: Option<&Attrs>,
+        by_state: bool,
     ) -> Self {
         let mut owner: AttrMap<usize> = AttrMap::default();
         for (i, l) in leaves.iter().enumerate() {
@@ -923,6 +977,14 @@ impl Graph {
                     c.ndv = c.ndv.min(rows[i]);
                 }
             }
+        }
+        if by_state {
+            let base: Vec<f64> = order.iter().map(|&i| ests[i].base_rows()).collect();
+            let keys = joins.iter().filter_map(|(p, _)| equality(p));
+            let keys: Vec<[AttrId; 2]> = keys.map(|[a, b]| [a.id, b.id]).collect();
+            shared_domains(&mut all, &keys, |id| {
+                owner.get(&id).and_then(|i| at.get(i)).map(|&i| base[i])
+            });
         }
         let mut kept = Vec::new();
         for (p, on) in joins {
