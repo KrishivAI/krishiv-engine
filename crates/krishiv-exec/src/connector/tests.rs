@@ -304,7 +304,7 @@ fn scrubbed(message: &str, secrets: &[(&str, &str)]) -> String {
     let mut o = krishiv_connector_sdk::Options::new();
     for (key, value) in secrets {
         o.insert(
-            *key,
+            key,
             krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new(*value)),
         );
     }
@@ -332,6 +332,72 @@ fn secrets_made_of_asterisks_do_not_grow_the_error() {
     let many = serde_json::to_string(&vec!["*"; 40]).unwrap();
     let text = scrubbed("no match for *.csv", &[("paths", &many), ("k", "**")]);
     assert_eq!(text, "no match for ***.csv");
+}
+
+/// A search that starts again at every place would read and mark 256 GiB here.
+#[test]
+fn a_long_secret_that_overlaps_itself_is_hidden_in_linear_time() {
+    let text = format!("no {} here", "a".repeat(1 << 20));
+    let secret = "a".repeat(1 << 19);
+    assert_eq!(scrubbed(&text, &[("k", &secret)]), "no *** here");
+    // The same with a last byte that never matches.
+    let secret = format!("{secret}b");
+    assert_eq!(scrubbed(&text, &[("k", &secret)]), text);
+}
+
+/// The places found are those of a plain comparison at every byte, for every short secret over two letters.
+#[test]
+fn every_place_of_a_secret_is_found() {
+    let words = |len: u32| {
+        (0..1_u32 << len).map(move |bits| -> String {
+            let letter = |i| if bits >> i & 1 == 0 { 'a' } else { 'b' };
+            (0..len).map(letter).collect()
+        })
+    };
+    for text in words(9) {
+        for secret in (1..=5).flat_map(words) {
+            let mut want = [false; 9];
+            for (at, _) in text.match_indices(|_: char| true) {
+                if text[at..].starts_with(&secret) {
+                    want[at..at + secret.len()].fill(true);
+                }
+            }
+            let mut got = [false; 9];
+            super::cover(&text, &secret, &mut got);
+            assert_eq!(got, want, "{secret} in {text}");
+        }
+    }
+}
+
+/// The paths decoded for the redaction are the ones the connector gets.
+#[test]
+fn a_path_with_json_escapes_is_scrubbed_as_the_connector_got_it() {
+    let json = r#"[ "/plain", "s3:\/\/b\/\u00e9\ud83d\ude00\"q\\", "\b\f\n\r\t\u0041é" , "\\" ]"#;
+    let want: Vec<String> = serde_json::from_str(json).unwrap();
+    let (mut parts, mut decoded) = (Vec::new(), Vec::new());
+    super::json_paths(json, &mut parts, &mut decoded);
+    assert_eq!(parts, ["/plain"]);
+    let decoded: Vec<&str> = decoded
+        .iter()
+        .map(krishiv_connector_sdk::Secret::expose)
+        .collect();
+    assert_eq!(decoded, want[1..]);
+    for path in &want {
+        let text = scrubbed(&format!("no {path} here"), &[("paths", json)]);
+        assert_eq!(text, "no *** here");
+    }
+    // Not valid JSON: nothing is decoded, and nothing fails.
+    for bad in [
+        r#"["\x"]"#,
+        r#"["\ud800"]"#,
+        r#"["\u12"]"#,
+        r#"["a\"#,
+        r#"["\ud800\u0041"]"#,
+    ] {
+        let (mut parts, mut decoded) = (Vec::new(), Vec::new());
+        super::json_paths(bad, &mut parts, &mut decoded);
+        assert!(parts.is_empty() && decoded.is_empty(), "{bad}");
+    }
 }
 
 /// Secret parts of a URL option, quoted alone by a careless connector, are hidden too: a password,

@@ -237,20 +237,25 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
 /// Every secret is looked for in `text` itself, never in a text already redacted: secrets that overlap are hidden
 /// whole, and a secret made of asterisks cannot match a `***` and grow the result.
 pub(super) fn scrub(text: &str, options: &Options) -> String {
-    // The single paths are copies, so they are `Secret`s, overwritten on drop; the other values are only borrowed.
-    let mut paths: Vec<Secret> = Vec::new();
-    let mut covered = vec![false; text.len()];
+    let mut decoded: Vec<Secret> = Vec::new();
+    let mut parts: Vec<&str> = Vec::new();
     for key in options.keys() {
         if let Some(secret) = options.secret(key) {
-            cover(text, secret.expose(), &mut covered);
+            add_parts(secret.expose(), &mut parts);
             if key.eq_ignore_ascii_case("paths") {
-                let many = serde_json::from_str::<Vec<String>>(secret.expose());
-                paths.extend(many.unwrap_or_default().into_iter().map(Secret::new));
+                json_paths(secret.expose(), &mut parts, &mut decoded);
             }
         }
     }
-    for path in &paths {
-        cover(text, path.expose(), &mut covered);
+    for path in &decoded {
+        add_parts(path.expose(), &mut parts);
+    }
+    // One search each: a URL may repeat a query value many times.
+    parts.sort_unstable();
+    parts.dedup();
+    let mut covered = vec![false; text.len()];
+    for part in parts {
+        cover(text, part, &mut covered);
     }
     let mut out = String::with_capacity(text.len());
     let mut hidden = false;
@@ -266,22 +271,128 @@ pub(super) fn scrub(text: &str, options: &Options) -> String {
     out
 }
 
-/// Marks the bytes of `text` that `secret` covers, at every place it occurs, overlapping ones included. A secret that
-/// is a URL also covers its own secret parts where one is quoted alone.
-fn cover(text: &str, secret: &str, covered: &mut [bool]) {
-    for part in std::iter::once(secret).chain(url_secret_parts(secret)) {
-        // The next place may begin inside this one.
-        let Some(step) = part.chars().next().map(char::len_utf8) else {
-            continue;
+/// Adds `secret` to `parts`, and the secret parts of one that is a URL, as a message may quote one alone.
+fn add_parts<'a>(secret: &'a str, parts: &mut Vec<&'a str>) {
+    parts.push(secret);
+    parts.extend(url_secret_parts(secret));
+}
+
+/// The strings of the JSON array `json`, a secret `paths` value: one without escapes is borrowed into `parts`, one
+/// with escapes is decoded into a `Secret` of `decoded`. `serde_json` is not used here: it decodes escapes in a buffer
+/// of its own, which it frees without overwriting. [`open_arguments`] has refused anything but an array of strings.
+fn json_paths<'a>(json: &'a str, parts: &mut Vec<&'a str>, decoded: &mut Vec<Secret>) {
+    let mut rest = json;
+    while let Some((_, string)) = rest.split_once('"') {
+        let mut after_backslash = false;
+        let mut escapes = false;
+        let end = string.bytes().position(|b| {
+            let literal = std::mem::take(&mut after_backslash);
+            after_backslash = !literal && b == b'\\';
+            escapes |= after_backslash;
+            !literal && b == b'"'
+        });
+        let Some((raw, tail)) = end.and_then(|end| string.split_at_checked(end)) else {
+            return;
         };
-        let mut from = 0;
-        while let Some(found) = text.get(from..).and_then(|rest| rest.find(part)) {
-            let start = from + found;
-            if let Some(bytes) = covered.get_mut(start..start + part.len()) {
+        if escapes {
+            decoded.extend(unescaped(raw));
+        } else {
+            add_parts(raw, parts);
+        }
+        rest = tail.get(1..).unwrap_or_default();
+    }
+}
+
+/// The text of the JSON string `raw` (without its quotes), or `None` for an invalid escape. The only copy made is the
+/// `Secret`: it never grows, as no escape is shorter than its character.
+fn unescaped(raw: &str) -> Option<Secret> {
+    let mut out = String::with_capacity(raw.len());
+    let valid = unescape_into(raw, &mut out).is_some();
+    let out = Secret::new(out);
+    valid.then_some(out)
+}
+
+fn unescape_into(raw: &str, out: &mut String) -> Option<()> {
+    let mut rest = raw;
+    while let Some((plain, escape)) = rest.split_once('\\') {
+        out.push_str(plain);
+        let kind = escape.chars().next()?;
+        rest = escape.get(kind.len_utf8()..)?;
+        out.push(match kind {
+            '"' | '\\' | '/' => kind,
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                let first = hex_unit(&mut rest)?;
+                if (0xD800..0xDC00).contains(&first) {
+                    rest = rest.strip_prefix("\\u")?;
+                    let second = hex_unit(&mut rest)?;
+                    char::decode_utf16([first, second]).next()?.ok()?
+                } else {
+                    char::from_u32(u32::from(first))?
+                }
+            }
+            _ => return None,
+        });
+    }
+    out.push_str(rest);
+    Some(())
+}
+
+/// Takes the four hex digits of a `\u` escape off `rest`.
+fn hex_unit(rest: &mut &str) -> Option<u16> {
+    let (digits, tail) = rest.split_at_checked(4)?;
+    *rest = tail;
+    u16::from_str_radix(digits, 16).ok()
+}
+
+/// Marks the bytes of `text` that `part` covers, at every place it occurs, overlapping ones included. The time is
+/// linear in both lengths (Knuth-Morris-Pratt), also for a part that overlaps itself at every byte.
+fn cover(text: &str, part: &str, covered: &mut [bool]) {
+    let part_bytes = part.as_bytes();
+    if part_bytes.is_empty() {
+        return;
+    }
+    let Some(first) = text.find(part) else {
+        return;
+    };
+    // For each prefix of the part, the length of its longest proper prefix that is also its suffix.
+    let mut borders = Vec::with_capacity(part_bytes.len());
+    borders.push(0);
+    let mut border = 0;
+    for byte in part_bytes.iter().skip(1) {
+        border = extend_match(part_bytes, &borders, border, *byte);
+        borders.push(border);
+    }
+    let mut matched = 0;
+    let mut marked = first;
+    for (at, byte) in text.bytes().enumerate().skip(first) {
+        matched = extend_match(part_bytes, &borders, matched, byte);
+        if matched == part_bytes.len() {
+            // Only what the place before did not mark.
+            let end = at + 1;
+            if let Some(bytes) = covered.get_mut(marked.max(end - matched)..end) {
                 bytes.fill(true);
             }
-            from = start + step;
+            marked = end;
         }
+    }
+}
+
+/// The length of the longest prefix of `part` that ends at `byte`, when `matched` bytes matched before it.
+fn extend_match(part: &[u8], borders: &[usize], mut matched: usize, byte: u8) -> usize {
+    loop {
+        if part.get(matched) == Some(&byte) {
+            return matched + 1;
+        }
+        let shorter = matched.checked_sub(1).and_then(|last| borders.get(last));
+        let Some(shorter) = shorter else {
+            return 0;
+        };
+        matched = *shorter;
     }
 }
 
