@@ -12,6 +12,7 @@
 //! - Reads only, in a read-only transaction, under the platform's limits of time and rows.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -130,6 +131,7 @@ impl CatalogFactory for PostgresFactory {
             client: Arc::new(client),
             allowed: Arc::new(move |ip| scope.permits(None, ip)),
             max_wait: MAX_WAIT,
+            epoch: AtomicU64::new(0),
         }))
     }
 }
@@ -140,6 +142,8 @@ struct PostgresDeclared {
     client: Arc<RestClient>,
     allowed: AddressRule,
     max_wait: Duration,
+    /// Moved by `REFRESH TABLE`, so plans and frames that read a table are analyzed again.
+    epoch: AtomicU64,
 }
 
 impl std::fmt::Debug for PostgresDeclared {
@@ -305,6 +309,8 @@ struct Platform {
     about: About,
     runtime: Handle,
     max_wait: Duration,
+    /// The `TimeZone` of each session with the database: the zone its values are read in.
+    zone: String,
     /// The messages on their way that say a session ended.
     ending: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -387,7 +393,7 @@ impl Platform {
                 database: Some(grant.database),
                 user: grant.user,
                 password: Some(grant.password.expose_secret().to_owned()),
-                settings: Vec::new(),
+                settings: vec![("TimeZone".to_owned(), self.zone.clone())],
                 ssl_mode: if grant.verify_host {
                     SslMode::VerifyFull
                 } else {
@@ -525,6 +531,7 @@ impl DeclaredTable for PostgresTable {
                 .to_owned();
             let platform = Platform {
                 runtime: runtime(Some(&inputs))?,
+                zone: zone.clone(),
                 ..self.platform.clone()
             };
             let options = Options::table(&platform.schema, &platform.table);
@@ -643,6 +650,30 @@ fn columns(table: &PostgresTable) -> Result<Vec<TableColumn>, KrishivError> {
 }
 
 impl CallerCatalog for PostgresDeclared {
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn invalidate(&self, _caller: &CatalogCaller, _id: &TableIdent) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn refresh<'a>(
+        &'a self,
+        caller: &'a CatalogCaller,
+        id: &'a TableIdent,
+    ) -> BoxFuture<'a, Result<bool, KrishivError>> {
+        let form = NameForm {
+            case_sensitive: false,
+            qualified: true,
+            temporary_only: false,
+        };
+        Box::pin(async move {
+            self.invalidate(caller, id);
+            Ok(self.load_table(caller, id, None, form).await?.is_some())
+        })
+    }
+
     fn load_table<'a>(
         &'a self,
         caller: &'a CatalogCaller,
@@ -700,6 +731,8 @@ impl CallerCatalog for PostgresDeclared {
                 runtime: runtime.clone(),
                 max_wait: self.max_wait,
                 ending: Arc::default(),
+                // Column types do not depend on it; a scan sets the session's own.
+                zone: "UTC".to_owned(),
             };
             // The analysis may run on a thread without a network driver.
             let asked = runtime.spawn(Self::describe(Arc::clone(&self.allowed), platform));

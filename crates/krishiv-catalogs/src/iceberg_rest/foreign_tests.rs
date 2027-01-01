@@ -131,6 +131,7 @@ fn an_answer_with_a_missing_or_wrong_field_is_refused_without_its_text() {
         ("/target/tls", json!("prefer")),
         ("/target/tls", Value::Null),
         ("/limits/statement_timeout_seconds", json!(0)),
+        ("/limits/statement_timeout_seconds", json!(u64::MAX)),
         ("/limits/max_estimated_rows", Value::Null),
         ("/expires_in_seconds", json!(0)),
         ("/expires_in_seconds", json!(u64::MAX)),

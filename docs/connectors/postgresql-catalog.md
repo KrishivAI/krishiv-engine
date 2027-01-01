@@ -14,7 +14,8 @@ krishiv.catalog.shop.type      = postgres
 krishiv.catalog.shop.uri       = https://platform.example.com/internal/compute/v1/foreign/
 krishiv.catalog.shop.warehouse = main/shop
 krishiv.catalog.shop.auth      = token
-krishiv.catalog.shop.token     = {env:SHOP_TOKEN}
+krishiv.catalog.shop.token     = env:SHOP_TOKEN
+krishiv.catalog.shop.option.actAsUser = true
 ```
 
 ```sql

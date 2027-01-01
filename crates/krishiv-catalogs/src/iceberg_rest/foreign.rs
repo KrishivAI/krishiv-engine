@@ -413,7 +413,10 @@ fn grant(
         user: text(target, "user")?,
         password: password.ok_or_else(|| malformed("password"))?,
         verify_host,
-        statement_timeout: seconds(limits, "statement_timeout_seconds")?,
+        // PostgreSQL's `statement_timeout` is an `int` of milliseconds.
+        statement_timeout: Some(seconds(limits, "statement_timeout_seconds")?)
+            .filter(|time| time.as_millis() <= i32::MAX.unsigned_abs().into())
+            .ok_or_else(|| malformed("statement_timeout_seconds"))?,
         max_estimated_rows: number(limits, "max_estimated_rows")?,
         // Counted from before the request was sent, so never later than the platform's own end.
         until: asked
