@@ -43,7 +43,7 @@ mod heads {
     use std::path::Path;
 
     use krishiv_stream::CheckpointLog;
-    use krishiv_stream::recovery::operator::{fence, seal};
+    use krishiv_stream::recovery::{fence, seal};
 
     use super::super::super::flow_start::FlowStart;
     use super::super::super::store::runs::tests::{finish_in, run_in, run_now};
