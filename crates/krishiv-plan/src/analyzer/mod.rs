@@ -840,6 +840,8 @@ pub struct ContextFingerprint {
     pub catalogs: u64,
     /// The epoch of every catalog consulted.
     pub catalog_epochs: BTreeMap<String, u64>,
+    /// [`Catalog::answers_for`] of every catalog consulted that has one.
+    pub catalog_tokens: BTreeMap<String, [u8; 16]>,
     /// [`FunctionRegistry::version`].
     pub functions: u64,
     /// [`TableFunctionRegistry::version`].
@@ -950,6 +952,11 @@ impl ContextFingerprint {
         for (name, epoch) in &self.catalog_epochs {
             text(&mut b, name);
             num(&mut b, *epoch);
+        }
+        num(&mut b, self.catalog_tokens.len() as u64);
+        for (name, token) in &self.catalog_tokens {
+            text(&mut b, name);
+            b.extend_from_slice(token);
         }
         num(&mut b, self.functions);
         num(&mut b, self.table_functions);
@@ -1167,7 +1174,7 @@ pub(crate) fn current_path(catalogs: &dyn CatalogResolver) -> String {
         .join(",")
 }
 
-/// The fingerprint of `ctx`, with the epochs of the catalogs consulted.
+/// The fingerprint of `ctx`, with the epochs of the catalogs consulted and the tokens they answer for.
 pub(crate) fn fingerprint(
     ctx: &AnalysisContext,
     catalog_epochs: BTreeMap<String, u64>,
@@ -1175,12 +1182,17 @@ pub(crate) fn fingerprint(
     let mut current = vec![ctx.catalogs.current_catalog().to_owned()];
     current.extend(ctx.catalogs.current_namespace().iter().cloned());
     current.push(current_path(&*ctx.catalogs));
+    let catalog_tokens = catalog_epochs
+        .keys()
+        .filter_map(|name| Some((name.clone(), ctx.catalogs.catalog(name)?.answers_for()?)))
+        .collect();
     ContextFingerprint {
         profile: ctx.profile,
         conf: ctx.conf,
         current,
         catalogs: ctx.catalogs.epoch(),
         catalog_epochs,
+        catalog_tokens,
         functions: ctx.functions.version(),
         table_functions: ctx.table_functions.version(),
         sql: ctx.sql.as_ref().map(|f| f.fingerprint()),

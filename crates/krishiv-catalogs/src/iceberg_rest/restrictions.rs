@@ -48,7 +48,7 @@ pub(crate) fn parse(
     let mut out = ReadRestriction::default();
     for (key, v) in m {
         match (key.as_str(), v) {
-            (_, Value::Null) => {}
+            ("required-row-filter" | "required-column-projections", Value::Null) => {}
             ("required-column-projections", Value::Array(list)) => out.masks = masks(list, fields)?,
             ("required-row-filter", v) => {
                 out.row_filter = Some(predicate(v, fields, MAX_DEPTH)?)

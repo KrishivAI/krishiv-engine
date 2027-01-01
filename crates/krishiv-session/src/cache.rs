@@ -15,12 +15,13 @@
 //! the `relation_cache` memory pool (a pool consumer of that name), keyed by
 //! the plan's [`CacheKey`] without table versions (normalized plan hash,
 //! principal id, policy version, resolution configuration; [`key_of`]); the
-//! versions of the tables it was filled from stay on the entry.
+//! versions of the tables it was filled from, and the user tokens its catalogs
+//! answered for, stay on the entry.
 //! Materialization is lazy: the first action after `cache()` runs
 //! the query and keeps its batches when the stream completes; later actions
 //! substitute the cached snapshot for any matching (sub)plan (a subplan matches
-//! when the versions its query pins of the tables the subplan reads equal those
-//! it was filled from, else the next action refills it). Substitution
+//! when the versions its query pins of the tables the subplan reads, and the
+//! tokens, equal those it was filled from, else the next action refills it). Substitution
 //! replaces the matching subtree by a scan of an in-memory table, the same
 //! [`MemoryTable`] provider reads of created DataFrames use; no plan node is
 //! added and nothing is shared between sessions (a recorded difference from
@@ -311,24 +312,28 @@ pub(crate) struct CacheEntry {
     /// The versions of the tables it was filled from: a query matches it only
     /// when its own pins of those tables are the same.
     pins: BTreeMap<PinKey, Pin>,
+    /// The user tokens it was filled under ([`CacheKey::tokens`]): it answers no other.
+    tokens: BTreeMap<String, [u8; 16]>,
     /// Which version of which table its rows came from, for the events of the queries that read it.
     reads: Arc<[crate::events::ReadIdentity]>,
 }
 
 impl CacheEntry {
-    /// Whether the entry holds the data of `key`: filled from the versions it pins.
+    /// Whether the entry holds the data of `key`: filled from the versions it pins, under its tokens.
     fn holds(&self, key: &CacheKey) -> bool {
-        self.pins == key.pins
+        self.pins == key.pins && self.tokens == key.tokens
     }
 }
 
-/// The registry's key of `key`: the same without the table versions.
+/// The registry's key of `key`: the same without the table versions and the user tokens.
 /// Registrations, entries and hidden names are kept under it, so a write to a
 /// cached table keeps the registration (Spark's `recacheByPlan`, design §3.1);
-/// the versions an entry was filled from stay on the entry.
+/// the versions and tokens an entry was filled under stay on the entry, so a
+/// renewed token refills it.
 fn unpinned(key: &CacheKey) -> CacheKey {
     CacheKey {
         pins: BTreeMap::new(),
+        tokens: BTreeMap::new(),
         ..key.clone()
     }
 }
@@ -336,7 +341,7 @@ fn unpinned(key: &CacheKey) -> CacheKey {
 /// The relation-cache key of `node`, a (sub)plan of `analyzed`: its hash
 /// without table versions, and the pins of the tables it reads (not those of
 /// the whole query: a derived plan reading another versioned table still
-/// matches a cached subtree).
+/// matches a cached subtree). The tokens are those of every catalog the query asked.
 pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheKey {
     let pins = if analyzed.pins.is_empty() {
         BTreeMap::new()
@@ -357,6 +362,7 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         plan: unversioned_subtree_hash(node),
         pins,
         principal: analyzed.context.principal.clone(),
+        tokens: analyzed.context.catalog_tokens.clone(),
         policy: analyzed.context.policy,
         conf: analyzed.context.conf,
     }
@@ -946,12 +952,12 @@ impl RelationCache {
         Some(self.install(&mut state, &key, entry))
     }
 
-    /// Puts `entry` under `key`'s registry key with `key`'s pins (replacing
+    /// Puts `entry` under `key`'s registry key with `key`'s pins and tokens (replacing
     /// any entry there, which keeps its hidden name: plans substituted
     /// earlier still read the same name, and each holds the table it
     /// resolved) and returns the hidden name.
     fn install(&self, state: &mut CacheState, key: &CacheKey, entry: Placed) -> String {
-        let pins = key.pins.clone();
+        let (pins, tokens) = (key.pins.clone(), key.tokens.clone());
         let key = unpinned(key);
         if let Some(old) = state.entries.get(&key) {
             state.used = state.used.saturating_sub(old.bytes);
@@ -982,6 +988,7 @@ impl RelationCache {
                 reads_files: entry.reads_files,
                 tables: entry.tables,
                 pins,
+                tokens,
                 reads: entry.reads,
             }),
         );
@@ -1052,6 +1059,7 @@ impl RelationCache {
                         reads_files: entry.reads_files,
                         tables: entry.tables.clone(),
                         pins: entry.pins.clone(),
+                        tokens: entry.tokens.clone(),
                         reads: Arc::clone(&entry.reads),
                     });
                     state.entries.insert(key, disk);

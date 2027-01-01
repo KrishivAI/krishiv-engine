@@ -384,6 +384,11 @@ fn one_version_answered_both_ways_is_asked_whole_and_by_column() {
     assert_eq!(not_b(cross(of(t(), "c"), of(filtered, "c"))), REFUSED);
     // By the output of the catalog's mask.
     assert_eq!(not_b(cross(of(t(), "b"), of(before.clone(), "c"))), REFUSED);
+    // A projection of its own, as wide as the table but of other columns, reads what it names and no more.
+    let picked = barrier(before.clone().project(vec![c("a"), c("c"), int(0)]));
+    assert_eq!(not_b(cross(of(t(), "c"), of(picked, "c"))), "OK");
+    let picked = barrier(before.clone().project(vec![c("a"), c("b"), int(0)]));
+    assert_eq!(not_b(cross(of(t(), "c"), of(picked, "b"))), REFUSED);
     // Both run for who may read the table.
     let all: Arc<dyn AccessPolicy> = Arc::new(crate::analyzer::AllowAll);
     assert_eq!(class(counted(), Arc::clone(&all)), "OK");

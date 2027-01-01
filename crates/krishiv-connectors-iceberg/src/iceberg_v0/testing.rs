@@ -61,9 +61,9 @@ fn local_paths(dir: &Path) -> impl FnOnce(&Arc<IoScheduler>) -> Arc<dyn PathLoca
     }
 }
 
-/// Writes `<namespace>.t` under `dir` with the columns and rows of `batch` (`INT`, `BIGINT` and
-/// `STRING` columns) in one append; the field ids are the column positions from 1. Two tables of
-/// one namespace need two directories.
+/// Writes `<namespace>.t` under `dir` with the columns and rows of `batch` (`INT`, `BIGINT`,
+/// `FLOAT`, `DOUBLE` and `STRING` columns) in one append; the field ids are the column positions
+/// from 1. Two tables of one namespace need two directories.
 ///
 /// # Errors
 /// As [`write_table`], and for a column of another type.
@@ -257,6 +257,8 @@ fn iceberg_fields(batches: &[RecordBatch]) -> Result<Vec<Arc<NestedField>>, Kris
         let ty = match f.data_type() {
             DataType::Int32 => PrimitiveType::Int,
             DataType::Int64 => PrimitiveType::Long,
+            DataType::Float32 => PrimitiveType::Float,
+            DataType::Float64 => PrimitiveType::Double,
             DataType::Utf8 => PrimitiveType::String,
             other => return Err(internal(format!("a test column of type {other}"))),
         };

@@ -6,9 +6,11 @@
 //! what the access policy answered, below one `SecurityBarrier`. It is built here as resolved expressions, never
 //! as text a name lookup reads, so nothing in the reader's session changes its meaning.
 //!
-//! The row filter follows the Iceberg expression spec, which is two-valued: a comparison with NULL is false and
-//! its negation true, and `<`, `<=`, `>`, `>=` with NaN are false (Spark orders NaN above every number). Anything
-//! that does not fit the columns read makes [`predicate`] or [`mask`] answer `None`, and the read is refused.
+//! The row filter is two-valued and is read two ways: by the Iceberg expression spec (a comparison with NULL is
+//! false, `<`, `<=`, `>`, `>=` with NaN are false, `-0.0` equals `0.0`) and by the order of Iceberg's Java evaluator
+//! (NULL, then the numbers with `-0.0` before `0.0`, then NaN). A row shows when both readings show it, so a test
+//! the two answer differently is false where it shows rows and true below a `NOT`. Anything that does not fit the
+//! columns read makes [`predicate`] or [`mask`] answer `None`, and the read is refused.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -125,8 +127,8 @@ pub enum PredicateOp {
     GtEq,
 }
 
-/// A row filter over the table's top-level columns, true or false for every row (see the module's text on NULL and
-/// NaN). A constant has exactly its column's type and is neither NULL nor NaN.
+/// A row filter over the table's top-level columns, true or false for every row (see the module's text on NULL,
+/// NaN and the two zeros). A constant has exactly its column's type and is neither NULL nor NaN.
 #[derive(Clone, PartialEq, Eq)]
 pub enum RowPredicate {
     /// `true` or `false`.
@@ -174,15 +176,21 @@ impl fmt::Debug for RowPredicate {
 
 /// `p` over `columns` as a boolean that is never NULL; `None` if it does not fit them.
 pub(super) fn predicate(p: &RowPredicate, columns: &[&BoundColumn]) -> Option<Arc<Expr>> {
-    build(p, columns, MAX_FILTER_DEPTH)
+    build(p, columns, true, MAX_FILTER_DEPTH)
 }
 
-fn build(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> Option<Arc<Expr>> {
+/// `shown` is whether a true `p` shows the row; below an odd number of `NOT`s it hides the row.
+fn build(
+    p: &RowPredicate,
+    columns: &[&BoundColumn],
+    shown: bool,
+    depth: usize,
+) -> Option<Arc<Expr>> {
     let depth = depth.checked_sub(1)?;
     let joined = |parts: &[RowPredicate], op: Builtin, empty: bool| -> Option<Arc<Expr>> {
         let mut built = parts
             .iter()
-            .map(|p| build(p, columns, depth))
+            .map(|p| build(p, columns, shown, depth))
             .collect::<Option<Vec<_>>>()?;
         if built.is_empty() {
             return Some(constant(Literal::Boolean(empty)));
@@ -203,7 +211,7 @@ fn build(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> Option<Arc
         RowPredicate::Always(b) => Some(constant(Literal::Boolean(*b))),
         RowPredicate::And(parts) => joined(parts, Builtin::And, true),
         RowPredicate::Or(parts) => joined(parts, Builtin::Or, false),
-        RowPredicate::Not(p) => Some(boolean(Builtin::Not, vec![build(p, columns, depth)?])),
+        RowPredicate::Not(p) => Some(negated(build(p, columns, !shown, depth)?)),
         RowPredicate::IsNull(name) => {
             let c = column(name, columns)?;
             Some(boolean(Builtin::IsNull, vec![column_expr(c)]))
@@ -219,15 +227,7 @@ fn build(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> Option<Arc
         } => {
             let c = column(name, columns)?;
             fits(value, c).then_some(())?;
-            let compared = |op| boolean(op, vec![column_expr(c), constant(value.clone())]);
-            let test = match op {
-                PredicateOp::Eq => compared(Builtin::Eq),
-                PredicateOp::Lt => compared(Builtin::Lt),
-                PredicateOp::LtEq => compared(Builtin::LtEq),
-                PredicateOp::Gt => not_nan(c, compared(Builtin::Gt))?,
-                PredicateOp::GtEq => not_nan(c, compared(Builtin::GtEq))?,
-            };
-            present(c, test)
+            compare(*op, c, value, shown)
         }
         RowPredicate::In {
             column: name,
@@ -240,7 +240,16 @@ fn build(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> Option<Arc
             }
             let mut args = vec![column_expr(c)];
             args.extend(values.iter().cloned().map(constant));
-            present(c, boolean(Builtin::In, args))
+            let mut test = boolean(Builtin::In, args);
+            if shown {
+                let zeros: Vec<_> = values.iter().filter_map(zero).collect();
+                for negative in [true, false] {
+                    if zeros.contains(&negative) && !zeros.contains(&!negative) {
+                        test = boolean(Builtin::And, vec![test, negated(is_zero(c, !negative))]);
+                    }
+                }
+            }
+            present(c, test)
         }
         RowPredicate::StartsWith {
             column: name,
@@ -255,6 +264,71 @@ fn build(p: &RowPredicate, columns: &[&BoundColumn], depth: usize) -> Option<Arc
             )
         }
     }
+}
+
+/// `c <op> value`. Where the two readings of the module's text differ, the answer is false if `shown`, else true.
+fn compare(op: PredicateOp, c: &BoundColumn, value: &Literal, shown: bool) -> Option<Arc<Expr>> {
+    let builtin = match op {
+        PredicateOp::Eq => Builtin::Eq,
+        PredicateOp::Lt => Builtin::Lt,
+        PredicateOp::LtEq => Builtin::LtEq,
+        PredicateOp::Gt => Builtin::Gt,
+        PredicateOp::GtEq => Builtin::GtEq,
+    };
+    let mut test = boolean(builtin, vec![column_expr(c), constant(value.clone())]);
+    if let Some(negative) = zero(value) {
+        // The zero of the other sign: equal to the constant in the spec, before or after it in Java.
+        let spec = matches!(op, PredicateOp::Eq | PredicateOp::LtEq | PredicateOp::GtEq);
+        let java = if negative {
+            matches!(op, PredicateOp::Gt | PredicateOp::GtEq)
+        } else {
+            matches!(op, PredicateOp::Lt | PredicateOp::LtEq)
+        };
+        let wanted = if shown { spec && java } else { spec || java };
+        // `test` compares as the spec does.
+        if wanted != spec {
+            let other = is_zero(c, !negative);
+            test = if wanted {
+                boolean(Builtin::Or, vec![test, other])
+            } else {
+                boolean(Builtin::And, vec![test, negated(other)])
+            };
+        }
+    }
+    match op {
+        // Java's order has NaN above every number, as Spark's: only the spec says false.
+        PredicateOp::Gt | PredicateOp::GtEq if shown => present(c, not_nan(c, test)?),
+        // Java's order has NULL below every value: only the spec says false.
+        PredicateOp::Lt | PredicateOp::LtEq if !shown && c.nullable => {
+            let null = boolean(Builtin::IsNull, vec![column_expr(c)]);
+            Some(boolean(Builtin::Or, vec![null, test]))
+        }
+        _ => present(c, test),
+    }
+}
+
+/// Whether `v` is a floating-point zero, and then whether it is the negative one.
+fn zero(v: &Literal) -> Option<bool> {
+    match v {
+        Literal::Float(x) if *x == 0.0 => Some(x.is_sign_negative()),
+        Literal::Double(x) if *x == 0.0 => Some(x.is_sign_negative()),
+        _ => None,
+    }
+}
+
+/// Whether `c`, a `FLOAT` or `DOUBLE`, is the zero of that sign. Spark's comparisons hold the two equal, its text
+/// does not.
+fn is_zero(c: &BoundColumn, negative: bool) -> Arc<Expr> {
+    let text = Arc::new(Expr::new(ExprNode::Cast {
+        expr: column_expr(c),
+        to: DataType::String,
+        mode: CastMode::Ansi,
+    }));
+    let zero = if negative { "-0.0" } else { "0.0" };
+    boolean(
+        Builtin::Eq,
+        vec![text, constant(Literal::String(zero.to_owned()))],
+    )
 }
 
 /// `c` under `mask`; `None` if the mask does not take the column.
@@ -309,6 +383,10 @@ fn column_expr(c: &BoundColumn) -> Arc<Expr> {
     ))))
 }
 
+fn negated(test: Arc<Expr>) -> Arc<Expr> {
+    boolean(Builtin::Not, vec![test])
+}
+
 /// `test`, false where `c` is NULL.
 fn present(c: &BoundColumn, test: Arc<Expr>) -> Option<Arc<Expr>> {
     if !c.nullable {
@@ -328,8 +406,7 @@ fn not_nan(c: &BoundColumn, test: Arc<Expr>) -> Option<Arc<Expr>> {
     if !matches!(c.data_type, DataType::Float | DataType::Double) {
         return Some(test);
     }
-    let number = boolean(Builtin::Not, vec![is_nan(c)?]);
-    Some(boolean(Builtin::And, vec![number, test]))
+    Some(boolean(Builtin::And, vec![negated(is_nan(c)?), test]))
 }
 
 fn is_nan(c: &BoundColumn) -> Option<Arc<Expr>> {

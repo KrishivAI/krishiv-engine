@@ -847,6 +847,7 @@ fn cache_keys_separate_principals_policies_and_pins() {
         current: vec!["spark_catalog".to_owned(), "default".to_owned()],
         catalogs: 0,
         catalog_epochs: BTreeMap::new(),
+        catalog_tokens: BTreeMap::new(),
         functions: 0,
         table_functions: 0,
         sql: None,
@@ -897,6 +898,14 @@ fn cache_keys_separate_principals_policies_and_pins() {
         crate::TableVersion(3).into(),
     );
     assert_ne!(CacheKey::of(&pinned), base, "pins");
+    let token = |t: u8| {
+        let mut a = analyzed("a", 7);
+        a.context.catalog_tokens = [("lake".to_owned(), [t; 16])].into();
+        CacheKey::of(&a)
+    };
+    assert_ne!(token(1), base, "a token");
+    assert_ne!(token(1), token(2), "tokens");
+    assert_eq!(token(1), token(1), "one token");
     assert_eq!(CacheKey::of(&analyzed("a", 7)), base, "same inputs");
 }
 

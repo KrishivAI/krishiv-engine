@@ -409,8 +409,9 @@ impl Walk {
     /// looks at no column would hide that its column was asked for. Each projection keeps its input's columns by
     /// position, so a column read above is the same column read below; one that does not proves nothing.
     ///
-    /// Under [`Guard::Unclear`] the columns are kept by position and the answer is `None`, so that the expressions
-    /// count too.
+    /// Under [`Guard::Unclear`] the answer is `None`, so that the expressions count too, and the columns are kept by
+    /// position only through a projection laid out as the masks' one is: every column of its input, in order and under
+    /// its name. Through any other, the query's own, the expressions say what is read.
     fn guarded<'a>(&mut self, input: &'a LogicalPlan, off: u64) -> Option<&'a LogicalPlan> {
         let mut projections = Vec::new();
         let mut p = input;
@@ -437,6 +438,12 @@ impl Walk {
         };
         for (above, below) in projections {
             match (above.resolved_output(), below.resolved_output()) {
+                (Some(above), Some(below))
+                    if guard == Guard::Unclear
+                        && !above
+                            .iter()
+                            .map(|c| &c.name)
+                            .eq(below.iter().map(|c| &c.name)) => {}
                 (Some(above), Some(below)) if above.len() == below.len() => {
                     for (a, b) in above.iter().zip(&below) {
                         self.edge(a.id.0, b.id.0, off, off);

@@ -167,6 +167,7 @@ fn projections_that_cannot_be_applied_refuse() {
         json!("x"),
         json!([]),
         json!({"something-new": 1}),
+        json!({"something-new": null}),
         json!({"required-column-projections": {}}),
         json!({"required-column-projections": [1]}),
         json!({"required-column-projections": [{"field-id": 10}]}),

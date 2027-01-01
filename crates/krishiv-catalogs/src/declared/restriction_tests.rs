@@ -634,6 +634,12 @@ fn each_token_of_a_user_reads_by_its_own_restrictions() {
     // One load for each token: the answers are kept, apart.
     let loads = server.seen().iter().filter(|r| path(r) == TABLE).count();
     assert_eq!(loads, 2);
+    // A kept relation follows the token too.
+    block_on(s.sql("CACHE TABLE lake.db.t")).unwrap();
+    for (token, seen) in [("wide-jwt", 3), ("narrow-jwt", 1), ("wide-jwt", 3)] {
+        sign_in(token);
+        assert_eq!((count(), rows(&s, READ).len()), (seen, seen), "{token}");
+    }
 }
 
 /// A session on `server`'s writable catalog `lake`.

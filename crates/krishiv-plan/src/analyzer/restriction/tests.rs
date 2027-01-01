@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A restricted table's plan: its order, its shape on the Iceberg spec's NULL and NaN rules, and every refusal.
+//! A restricted table's plan: its order, its shape on Iceberg's NULL, NaN and zero rules, and every refusal.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -186,6 +186,42 @@ fn comparisons_are_never_null_and_never_true_for_nan() {
             RowPredicate::Always(false),
         ])),
     ];
+    insta::assert_snapshot!(texts.join("\n"));
+}
+
+#[test]
+fn a_test_two_readings_answer_differently_hides_the_row() {
+    let not = |p| RowPredicate::Not(Box::new(p));
+    let list = |values: &[f64]| RowPredicate::In {
+        column: "x".to_owned(),
+        values: values.iter().map(|v| Literal::Double(*v)).collect(),
+    };
+    let mut texts = Vec::new();
+    for op in [
+        PredicateOp::Eq,
+        PredicateOp::Lt,
+        PredicateOp::LtEq,
+        PredicateOp::Gt,
+        PredicateOp::GtEq,
+    ] {
+        for zero in [-0.0, 0.0] {
+            texts.push(built(cmp(op, "x", Literal::Double(zero))));
+            texts.push(built(not(cmp(op, "x", Literal::Double(zero)))));
+        }
+    }
+    let name = || cmp(PredicateOp::Lt, "name", Literal::String("b".to_owned()));
+    texts.extend([
+        built(cmp(PredicateOp::Eq, "y", Literal::Float(0.0))),
+        built(not(cmp(PredicateOp::Gt, "y", Literal::Float(1.0)))),
+        built(not(name())),
+        built(not(not(name()))),
+        built(not(RowPredicate::And(vec![name(), not(name())]))),
+        built(not(cmp(PredicateOp::Lt, "id", Literal::Long(1)))),
+        built(list(&[0.0, 1.0])),
+        built(list(&[-0.0])),
+        built(list(&[0.0, -0.0])),
+        built(not(list(&[0.0]))),
+    ]);
     insta::assert_snapshot!(texts.join("\n"));
 }
 

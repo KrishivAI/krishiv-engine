@@ -43,6 +43,7 @@ fn pinned(version: i64) -> CacheKey {
             TableVersion(version).into(),
         )]),
         principal: "p".to_owned(),
+        tokens: std::collections::BTreeMap::new(),
         policy: PolicyVersion(0),
         conf: ResolutionConf::default(),
     }
@@ -152,6 +153,42 @@ fn a_registration_outlives_the_table_versions_it_was_filled_under() {
     assert!(cache.remove(&pinned(3)));
     let stats = cache.stats();
     assert_eq!((stats.entries, stats.entries_pending), (0, 0));
+}
+
+/// A registration serves every token of its user; its rows serve the one they were read with.
+#[test]
+fn an_entry_answers_the_token_it_was_filled_under() {
+    let s = session();
+    let cache = &s.state.cache;
+    let of = |token: u8| CacheKey {
+        tokens: [("lake".to_owned(), [token; 16])].into(),
+        ..pinned(1)
+    };
+    let reg = Registration {
+        label: None,
+        level: StorageLevel::MEMORY_AND_DISK,
+        plan: Arc::clone(&s.table("t").plan),
+        keep: Vec::new(),
+        tables: vec!["src".to_owned()],
+        filling: false,
+        epoch: 0,
+    };
+    assert!(cache.register(&of(1), reg, 0));
+    assert!(fill(cache, &of(1)).is_some());
+    for other in [of(2), pinned(1)] {
+        assert_eq!(cache.level_of(&other), Some(StorageLevel::MEMORY_AND_DISK));
+        assert!(cache.lookup(&other).is_none());
+    }
+    // On disk too.
+    assert!(block_on(cache.spill_for(1)) > 0);
+    assert_eq!(cache.stats().spills, 1);
+    assert!(cache.lookup(&of(2)).is_none());
+    assert!(cache.lookup(&of(1)).is_some());
+    // The next action of another token refills it.
+    assert!(fill(cache, &of(2)).is_some());
+    assert!(cache.lookup(&of(1)).is_none());
+    assert!(cache.lookup(&of(2)).is_some());
+    assert_eq!(cache.stats().entries, 1);
 }
 
 /// A `persist` taken off the queue before a `CLEAR CACHE` or a close registers nothing when

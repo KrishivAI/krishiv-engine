@@ -225,6 +225,12 @@ pub trait Catalog: Send + Sync {
     fn answers_hold_for(&self) -> Option<std::time::Duration> {
         None
     }
+    /// The user token this catalog answers for, as [`krishiv_common::secret::SecretString::fingerprint`], when its
+    /// answers follow the token and not only the principal. Part of the context fingerprint and of the cache keys:
+    /// what was kept under one token answers no other.
+    fn answers_for(&self) -> Option<[u8; 16]> {
+        None
+    }
     /// Whether table names in this catalog take exactly one namespace part
     /// (Spark's session catalog): the analyzer raises
     /// `REQUIRES_SINGLE_PART_NAMESPACE` for any other name, without

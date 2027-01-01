@@ -2,10 +2,14 @@
 //! Reads of and writes to a table whose catalog answers `loadTable` with `read-restrictions` (I7): what a session
 //! shows of it, and what it refuses.
 
+use std::cmp::Ordering;
+use std::sync::Arc;
+
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
+use arrow_array::{ArrayRef, Float32Array, Float64Array, Int64Array, RecordBatch};
 use krishiv_common::error::ErrorClass;
-use krishiv_connectors_iceberg::testing::write_table;
+use krishiv_connectors_iceberg::testing::{write_batch, write_table};
 use krishiv_session::Session;
 use krishiv_session::catalog_decl::DeclMode;
 
@@ -202,4 +206,96 @@ fn a_restricted_table_is_not_rewritten() {
         assert!(e.to_string().contains("read restrictions"), "{sql}: {e}");
     }
     assert!(server.seen().iter().all(|r| r.method != "POST"));
+}
+
+/// `v <op> c` read two ways: by the expression spec (IEEE numbers, NULL and NaN match no order) and by the
+/// reference implementation's order (NULL, then the numbers with `-0.0` before `0.0`, then NaN).
+fn both_readings(op: &str, v: Option<f64>, c: f64) -> [bool; 2] {
+    let holds = |o: Option<Ordering>| match op {
+        "eq" => o == Some(Ordering::Equal),
+        "lt" => o == Some(Ordering::Less),
+        "lt-eq" => matches!(o, Some(Ordering::Less | Ordering::Equal)),
+        "gt" => o == Some(Ordering::Greater),
+        "gt-eq" => matches!(o, Some(Ordering::Greater | Ordering::Equal)),
+        _ => unreachable!("{op}"),
+    };
+    let ordered = v.map_or(Ordering::Less, |v| v.total_cmp(&c));
+    [
+        holds(v.and_then(|v| v.partial_cmp(&c))),
+        holds(Some(ordered)),
+    ]
+}
+
+/// A row shows when every reading of the filter shows it, under `not` too.
+#[test]
+fn a_filter_over_floats_shows_the_rows_every_reading_shows() {
+    let values = [
+        None,
+        Some(f64::NEG_INFINITY),
+        Some(-1.0),
+        Some(-0.0),
+        Some(0.0),
+        Some(1.0),
+        Some(f64::NAN),
+    ];
+    let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..7));
+    let doubles: ArrayRef = Arc::new(Float64Array::from(values.to_vec()));
+    let floats: ArrayRef = Arc::new(Float32Array::from_iter([
+        None,
+        Some(f32::NEG_INFINITY),
+        Some(-1.0),
+        Some(-0.0),
+        Some(0.0),
+        Some(1.0),
+        Some(f32::NAN),
+    ]));
+    let batch = RecordBatch::try_from_iter_with_nullable([
+        ("id", ids, false),
+        ("x", doubles, true),
+        ("y", floats, true),
+    ])
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_batch(dir.path(), "db", &batch).unwrap();
+    let check = |filter: &str, shows: &dyn Fn(Option<f64>) -> bool| {
+        let extra = format!(r#", "read-restrictions": {{"required-row-filter": {filter}}}"#);
+        let server = catalog(body(&table, "{}", &extra));
+        let s = session(&server, None);
+        let mut seen: Vec<i64> = run(&s, "SELECT id FROM lake.db.t")
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+            .collect();
+        seen.sort_unstable();
+        let expected: Vec<i64> = (0..)
+            .zip(values)
+            .filter(|(_, v)| shows(*v))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(seen, expected, "{filter}");
+    };
+    for field in [2, 3] {
+        let column = format!(r#"{{"type": "reference", "id": {field}}}"#);
+        for c in [-0.0, 0.0, 1.0] {
+            for op in ["eq", "lt", "lt-eq", "gt", "gt-eq"] {
+                let test = format!(r#"{{"type": "{op}", "left": {column}, "right": {c:?}}}"#);
+                check(&test, &|v| both_readings(op, v, c) == [true; 2]);
+                let not = format!(r#"{{"type": "not", "child": {test}}}"#);
+                check(&not, &|v| both_readings(op, v, c) == [false; 2]);
+                let twice = format!(r#"{{"type": "not", "child": {not}}}"#);
+                check(&twice, &|v| both_readings(op, v, c) == [true; 2]);
+            }
+        }
+        for list in [&[-0.0, 1.0][..], &[0.0], &[-0.0, 0.0], &[1.0, 2.0]] {
+            let any = |v, of: bool| {
+                let found = |way: usize| list.iter().any(|c| both_readings("eq", v, *c)[way]);
+                [found(0), found(1)] == [of; 2]
+            };
+            for (kind, of) in [("in", true), ("not-in", false)] {
+                let test =
+                    format!(r#"{{"type": "{kind}", "child": {column}, "values": {list:?}}}"#);
+                check(&test, &|v| any(v, of));
+            }
+        }
+    }
 }

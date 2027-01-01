@@ -3,10 +3,10 @@
 //!
 //! [`normalized_plan_hash`] renumbers attribute ids in first-use order, so
 //! two analyses of the same query hash equal however each numbered its
-//! attributes. [`CacheKey`] adds the pins, the principal id and the policy
-//! version: a relation cached under one principal is never substituted into
-//! another principal's plan, and a policy-version change makes old entries
-//! unreachable.
+//! attributes. [`CacheKey`] adds the pins, the principal id, the tokens its
+//! catalogs answered for and the policy version: a relation cached under one
+//! principal or token is never substituted into a plan of another, and a
+//! policy-version change makes old entries unreachable.
 //!
 //! The encoding is a byte string written field by field (length-prefixed
 //! strings, little-endian integers, one tag per node and expression form),
@@ -46,6 +46,8 @@ pub struct CacheKey {
     pub pins: BTreeMap<PinKey, crate::Pin>,
     /// [`Principal::id`](crate::analyzer::Principal::id).
     pub principal: String,
+    /// [`ContextFingerprint::catalog_tokens`](crate::analyzer::ContextFingerprint::catalog_tokens).
+    pub tokens: BTreeMap<String, [u8; 16]>,
     /// The access-policy version.
     pub policy: PolicyVersion,
     /// The resolution configuration (ANSI mode, session time zone, ...): the
@@ -61,6 +63,7 @@ impl CacheKey {
             plan: normalized_plan_hash(&analyzed.plan),
             pins: analyzed.pins.clone(),
             principal: analyzed.context.principal.clone(),
+            tokens: analyzed.context.catalog_tokens.clone(),
             policy: analyzed.context.policy,
             conf: analyzed.context.conf,
         }

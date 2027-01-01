@@ -115,6 +115,8 @@ as a string and a `fixed(n)` column as binary, masked or not.
 
 - A restriction Krishiv does not know, or that does not fit the table's schema, refuses the read
   (`KRISHIV_CATALOG_TABLE_UNSUPPORTED`). So does a filter or a mask on a nested field.
+- A row filter is true or false for every row, never NULL. Where the Iceberg specification and Iceberg's Java library order values
+  differently (NULL, NaN, `-0.0` against `0.0`), a row shows only when both show it.
 - `INSERT INTO` a restricted table works when its query reads no restricted table. `INSERT OVERWRITE`, `UPDATE`, `DELETE`, `MERGE`,
   `ALTER TABLE`, a procedure and a materialized view refresh into it are refused, and so are its metadata tables (`t.files`, `t.snapshots`).
 - `EXPLAIN` shows a `SecurityBarrier` in place of the scan, never the filter or the masks. `count(*)`, `min` and `max` read the rows; they are

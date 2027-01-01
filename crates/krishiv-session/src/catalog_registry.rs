@@ -1103,6 +1103,16 @@ impl Catalog for DeclaredCatalog {
             .and_then(|c| c.answers_hold_for())
     }
 
+    fn answers_for(&self) -> Option<[u8; 16]> {
+        let token = self.1.credential.as_ref()?.token().fingerprint();
+        let built = self.0.built.lock().unwrap_or_else(PoisonError::into_inner);
+        // A catalog whose answers hold while its epoch stays gives every token of a user the same ones.
+        match built.as_ref() {
+            Some(c) if c.answers_hold_for().is_none() => None,
+            _ => Some(token),
+        }
+    }
+
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,

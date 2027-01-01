@@ -857,6 +857,32 @@ fn pins_securables_and_fingerprint() {
     assert_eq!(a.context.catalog_epochs.len(), 1);
 }
 
+/// `spark_catalog`, answering for the token `.0`.
+struct ForToken(u8);
+
+impl crate::analyzer::Catalog for ForToken {
+    fn name(&self) -> &str {
+        "spark_catalog"
+    }
+
+    fn epoch(&self) -> u64 {
+        1
+    }
+
+    fn answers_for(&self) -> Option<[u8; 16]> {
+        Some([self.0; 16])
+    }
+
+    fn load_table<'a>(
+        &'a self,
+        _: &'a crate::analyzer::TableIdent,
+        _: crate::TableRead,
+        _: crate::analyzer::NameForm,
+    ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+}
+
 /// Every input of resolution enters the context fingerprint: changing any
 /// one changes the digest.
 #[test]
@@ -941,6 +967,13 @@ fn every_context_input_changes_the_key() {
             ..VariableSnapshot::default()
         });
     });
+    let token = |c: &mut AnalysisContext, t| {
+        c.catalogs = Arc::new(OneCatalog(
+            Arc::new(ForToken(t)),
+            vec!["default".to_owned()],
+        ));
+    };
+    v("catalog token", &|c| token(c, 1));
     let key = digest(&base, &[("spark_catalog", 1)]);
     assert_ne!(
         key,
@@ -950,6 +983,12 @@ fn every_context_input_changes_the_key() {
     for (what, c) in &variants {
         assert_ne!(key, digest(c, &[("spark_catalog", 1)]), "{what}");
     }
+    let (mut one, mut two) = (base.clone(), base.clone());
+    token(&mut one, 1);
+    token(&mut two, 2);
+    let used = [("spark_catalog", 1)];
+    assert_ne!(digest(&one, &used), digest(&two, &used), "another token");
+    assert_eq!(digest(&one, &[]), digest(&two, &[]), "a catalog not asked");
     assert_eq!(base.catalogs.epoch(), 0);
 }
 
