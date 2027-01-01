@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use krishiv_common::checksum::crc32c;
+use krishiv_common::error::ErrorClass;
 use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::QueryId;
 use proptest::prelude::*;
@@ -9,12 +10,12 @@ use proptest::prelude::*;
 use super::*;
 use crate::backend::{StateBackend, StateHandle, StateSlots};
 use crate::key::{KeyRef, encode_key, in_groups, slot_of};
-use crate::native::NativeBackend;
 use crate::native::handle::{Target, target};
 use crate::native::manifest::MAX_CUTS;
 use crate::native::seal::tests::{
     SLOTS, all, count, force_spill, get, k, key, ns, open, process, setup, v,
 };
+use crate::native::{NativeBackend, NativeOptions};
 use crate::snapshot::{KeyGroup, Restore, StateNamespace, StateSnapshot};
 use crate::verify::{VerifyDepth, VerifyError};
 
@@ -317,6 +318,61 @@ async fn manifests_are_read_one_at_a_time_in_memory_of_the_pool() {
     let loads = Loads::new(files, Arc::clone(&pool) as _, Arc::default());
     assert!(loads.look(&at).await.is_err());
     assert_eq!(pool.reserved(), 0);
+}
+
+/// A start that the pool refuses fails with the pool's error. It is no damage, so no start may fall back because of it,
+/// and the same checkpoint opens once the memory is there.
+#[tokio::test]
+async fn a_start_without_memory_fails_with_the_error_of_the_pool() {
+    let refused = ErrorClass::UnableToAcquireMemory;
+    let (seed, files) = setup();
+    let mut handles = [open(&seed, 0..4).await];
+    // One row larger than what a check reads at once: it needs memory of the pool beyond the store's reserves.
+    let large = Bytes::from(vec![7; 20 << 20]);
+    handles[0].put(k(0, "large"), large.clone());
+    handles[0].put(k(1, "small"), v("1"));
+    let sealed = commit_and_seal(&seed, &mut handles, 1).await;
+
+    let limit = 512 << 20;
+    let pool = TreePool::new(&MemoryConfig {
+        limit: Some(limit),
+        quantum: 1,
+        spill_scratch_reserve: 0,
+        ..MemoryConfig::default()
+    });
+    let shared_pool: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+    let start = NativeBackend::new(
+        Arc::clone(&files),
+        Arc::clone(&shared_pool),
+        NativeOptions::default(),
+    )
+    .unwrap();
+    let id = pool.register("other users", None);
+    let mut others = Reservation::new(shared_pool, id);
+
+    // Nothing for the manifest, then enough for it but not for the large row.
+    for left in [0, 1 << 20] {
+        others.shrink(others.size());
+        others.try_grow(limit - pool.reserved() - left).unwrap();
+        for _ in 0..2 {
+            match start.verify(&sealed[0], VerifyDepth::Full).await {
+                Err(VerifyError::Store(e)) => assert_eq!(e.error_class(), refused, "{e}"),
+                other => panic!("{left} bytes left: {other:?}"),
+            }
+        }
+    }
+    // The write buffer does not fit either.
+    let opened = try_open(&start, &ns(1), 2, 0..4, &SLOTS, (1, &sealed)).await;
+    let Err(e) = opened else {
+        panic!("opened without memory")
+    };
+    assert_eq!(e.error_class(), refused, "{e}");
+
+    drop(others);
+    start.verify(&sealed[0], VerifyDepth::Full).await.unwrap();
+    let h = restore(&start, 2, 0..4, (1, &sealed)).await;
+    assert!(get(&*h, &k(0, "large"), 1).await == Some(large));
+    assert_eq!(get(&*h, &k(1, "small"), 1).await, Some(v("1")));
 }
 
 /// The ranges of retired slots take no write buffer until the first flush or commit, and work after either.
