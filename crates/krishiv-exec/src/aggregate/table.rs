@@ -312,26 +312,53 @@ impl AggTable {
     }
 
     /// The bytes that [`state_batch`](Self::state_batch) of groups `ids` takes at its peak, beside the table: an upper
-    /// bound but for an aggregate UDF's state ([`Accumulator::states_bound`]).
+    /// bound, if an aggregate UDF's state takes at most two copies of what it holds ([`Accumulator::copies_whole`]).
     pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
-        /// A view, an offset and a validity byte of one key.
-        const KEY: usize = 32;
+        /// A view, an offset and a validity byte of one value, or the slice a list is decoded from.
+        const VALUE: usize = 32;
+        /// The fewest bytes of an encoded key that one element of a list takes: two that frame it and a block of 8.
+        const ELEMENT: usize = 10;
+        /// The values beside the encoded bytes: those of one row, and those of one element of each list in it.
+        fn values(ty: &DataType) -> (usize, usize) {
+            match ty {
+                DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
+                    let (row, element) = values(f.data_type());
+                    (1, row.saturating_add(element))
+                }
+                // Its elements have no bytes of their own where it is NULL.
+                DataType::FixedSizeList(f, n) => {
+                    let (row, element) = values(f.data_type());
+                    let n = usize::try_from(*n).unwrap_or(0);
+                    (row.saturating_mul(n).saturating_add(1), element)
+                }
+                DataType::Struct(fields) => (fields.iter().map(|f| values(f.data_type())))
+                    .fold((1, 0), |a, b| {
+                        (a.0.saturating_add(b.0), a.1.saturating_add(b.1))
+                    }),
+                _ => (1, 0),
+            }
+        }
         let keys = match self.core.keys() {
             0 => 0,
-            n => {
+            _ => {
                 let encoded = (ids.iter())
                     .map(|&g| self.keys.row(g as usize).len())
                     .fold(0, usize::saturating_add);
+                let fixed = (self.core.encoder.types().iter())
+                    .map(|ty| {
+                        let (row, element) = values(ty);
+                        (ids.len().saturating_mul(row))
+                            .saturating_add((encoded / ELEMENT).saturating_mul(element))
+                    })
+                    .fold(0, usize::saturating_add);
                 super::accumulator::column_bound(encoded, ids.len())
-                    .saturating_add(ids.len().saturating_mul(n * KEY))
+                    .saturating_add(fixed.saturating_mul(VALUE))
             }
         };
-        (self.accs.iter())
-            .map(|a| a.states_bound(ids, self.len()))
-            .fold(
-                keys.saturating_add(self.states_overhead()),
-                usize::saturating_add,
-            )
+        (self.accs.iter()).map(|a| a.states_bound(ids)).fold(
+            keys.saturating_add(self.states_overhead()),
+            usize::saturating_add,
+        )
     }
 
     /// What a batch of partial states takes whatever its rows are: the arrays themselves, their buffers' padding and
@@ -340,9 +367,10 @@ impl AggTable {
         fn column(ty: &DataType) -> usize {
             let inner = match ty {
                 DataType::Utf8View | DataType::BinaryView => super::accumulator::VIEW_BLOCK,
-                DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
-                    column(f.data_type())
-                }
+                DataType::List(f)
+                | DataType::LargeList(f)
+                | DataType::FixedSizeList(f, _)
+                | DataType::Map(f, _) => column(f.data_type()),
                 DataType::Struct(fields) => (fields.iter())
                     .map(|f| column(f.data_type()))
                     .fold(0, usize::saturating_add),

@@ -43,7 +43,7 @@ pub type Reserve<'a> = &'a mut dyn FnMut(usize) -> bool;
 pub struct StatesRoom {
     /// How many times the bytes of the table one group may take.
     pub(super) copies: usize,
-    /// The bytes one batch aims at. A text or binary value or key of a group that is longer is not in the room: when
+    /// The bytes one batch aims at. A text or binary value, or a key, of a group that is longer is not in the room: when
     /// memory is full, that group may have to wait for more.
     pub(super) step: usize,
     /// The bytes one group may take beside that.
@@ -283,9 +283,9 @@ impl KeyedGroups {
 
     /// How many groups [`states`](Self::states) gives of `range`, and the
     /// bytes it takes beside the table while it builds them, without building
-    /// them. The bytes are an upper bound, but for an aggregate UDF: it tells
-    /// only what all its groups hold, and the state of some is estimated as
-    /// their share.
+    /// them. The bytes are an upper bound. An aggregate UDF tells only what
+    /// all its groups hold: any of them may have it all, and its state is taken
+    /// to need at most two copies of that.
     ///
     /// # Errors
     ///
@@ -355,3 +355,7 @@ fn with_output(table: &AggTable) -> usize {
 #[cfg(test)]
 #[path = "keyed_state/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "keyed_state/bytes_tests.rs"]
+mod bytes_tests;

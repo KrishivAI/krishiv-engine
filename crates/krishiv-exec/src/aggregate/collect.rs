@@ -713,7 +713,8 @@ impl VectorAcc {
         let field = Arc::new(Field::new("element", DataType::Float64, false));
         let mut offsets = Vec::with_capacity(ids.len() + 1);
         offsets.push(0_i32);
-        let mut values = Vec::new();
+        let dimensions = |&g: &u32| self.sums[g as usize].as_ref().map_or(0, Vec::len);
+        let mut values = Vec::with_capacity(ids.iter().map(dimensions).sum());
         let mut validity = Vec::with_capacity(ids.len());
         let mut total = 0_i32;
         for i in ids {

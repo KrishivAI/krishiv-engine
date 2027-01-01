@@ -97,6 +97,8 @@ impl StreamPartialAggregate {
             return Ok(Some(task.memory.refused));
         }
         // The reservation was for a projection, which an aggregate UDF's state may pass.
+        // When not even one group can leave, `give` asks for what it lacks beside the groups as they are now, so the
+        // growth is in it; the batch stays in them, and `folded` says so, until there is room.
         let total = (task.groups.room(STEP_BYTES)).with(task.groups.memory_size());
         if task.memory.hold(total) {
             task.settle(total);

@@ -180,10 +180,10 @@ impl ExactAcc {
     }
 
     /// The bytes that building the partial state of group `g` takes at its peak: a sorted copy of its pairs, and the
-    /// two columns, which grow by doubling.
+    /// two columns.
     pub(crate) fn state_bound(&self, g: u32) -> usize {
         let pairs = self.maps.get(g as usize).map_or(0, HashMap::len);
-        pairs.saturating_mul(48)
+        pairs.saturating_mul(32)
     }
 
     /// The projected size after adding `new` groups (empty maps) and folding
@@ -304,8 +304,10 @@ impl ExactAcc {
     /// The partial state of groups `ids`: the values and their counts.
     pub(crate) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
         use arrow_array::builder::{Float64Builder, Int64Builder};
-        let mut values = Float64Builder::new();
-        let mut counts = Int64Builder::new();
+        // Counted first: a builder that grows takes twice the bytes, and at least those of 1,024 values.
+        let pairs = (ids.iter().map(|&g| self.maps[g as usize].len())).sum();
+        let mut values = Float64Builder::with_capacity(pairs);
+        let mut counts = Int64Builder::with_capacity(pairs);
         let mut vo = Vec::with_capacity(ids.len() + 1);
         let mut co = Vec::with_capacity(ids.len() + 1);
         vo.push(0);

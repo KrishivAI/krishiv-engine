@@ -526,7 +526,8 @@ fn grow_spec() -> StreamAggregateSpec {
 async fn a_state_that_outgrows_its_reservation_leaves_with_its_batch() {
     let spec = grow_spec();
     let of = |rows: i64| longs((0..rows).map(|i| (i % 100, i)));
-    let mut partial = Partial::new(&spec, Some(3 << 19)).await;
+    // The groups and two copies of them, which is what their states may take, but not the room for a whole step.
+    let mut partial = Partial::new(&spec, Some(7 << 19)).await;
     partial.begin(1).await;
     // The second batch grows by a hundred times as much as the first, which is what its reservation goes by.
     assert_eq!(partial.push(of(10)), Some(Vec::new()));
@@ -546,6 +547,49 @@ async fn a_state_that_outgrows_its_reservation_leaves_with_its_batch() {
     for row in out {
         let first = row["k"].as_i64().expect("a key") < 10;
         assert_eq!(row["n"], if first { 12 } else { 10 }, "{row:?}");
+    }
+}
+
+/// When the pool has no room for even one state row of groups that outgrew their reservation, the operator asks for
+/// the growth too, and the groups leave once, with the batch in them, when there is room.
+#[tokio::test]
+async fn a_state_that_outgrows_the_pool_waits_for_its_growth() {
+    let spec = grow_spec();
+    let of = |rows: i64| longs((0..rows).map(|i| (i % 100, i)));
+    let ctx = context(Some(7 << 19), 0..KEY_GROUPS);
+    let op = StreamPartialAggregate::new(spec.aggregate.clone()).expect("an operator");
+    let local = op.local_state(&ctx).await.expect("a task");
+    let mut partial = Partial { op, local };
+    partial.begin(1).await;
+    let mut other = ctx.exec.consumer().reservation();
+    other.try_grow(5 << 19).expect("room for another operator");
+
+    let batch = Batch::new(of(1_000));
+    assert_eq!(partial.push(of(10)), Some(Vec::new()));
+    // Asked twice: the second time, the batch is not folded again.
+    for _ in 0..2 {
+        match (partial.op.process(0, &batch, &mut partial.local)).expect("a request") {
+            OperatorOutput::NeedMemory { bytes } => {
+                assert!(bytes >= 1_000 * PER_ROW, "{bytes} bytes asked for");
+            }
+            _ => panic!("the pool has no room for a state row"),
+        }
+    }
+    drop(other);
+    let early = partial.push(of(1_000)).expect("the groups can leave");
+    assert_eq!(early.iter().map(RecordBatch::num_rows).sum::<usize>(), 100);
+    assert_eq!(partial.barrier(1).await, Some(Vec::new()));
+
+    let mut merge = Run::new(merging(spec)).await;
+    merge.begin().await;
+    for batch in early {
+        merge.push(batch).await;
+    }
+    let out = json_rows(&merge.barrier(BarrierKind::EpochOnly).await.batches);
+    assert_eq!(out.len(), 100);
+    for row in out {
+        let first = row["k"].as_i64().expect("a key") < 10;
+        assert_eq!(row["n"], if first { 11 } else { 10 }, "{row:?}");
     }
 }
 
