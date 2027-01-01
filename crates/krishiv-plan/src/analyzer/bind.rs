@@ -1346,6 +1346,8 @@ async fn load(
         };
         if !scan && b.tables.get(name, &selected).is_some()
             || scan
+                // A kept clause is checked against its table: no checked scan stands for it.
+                && !kept_clause
                 && validated.get(name).is_some_and(|v| {
                     v.iter().any(|(s, ver, c, cols)| {
                         *s == stream && *ver == version && *c == canonical && *cols == columns
