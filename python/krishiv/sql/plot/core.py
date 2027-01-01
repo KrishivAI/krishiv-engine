@@ -540,7 +540,7 @@ class PySparkKdePlotBase:
             else:
                 min_col = F.min(sdf.columns[-1])
                 max_col = F.max(sdf.columns[-1])
-            row = sdf.select(min_col, max_col).first()  # type: ignore
+            row = sdf.select(min_col, max_col).first()
             # A decimal column's bounds are ``Decimal``s, which do not multiply with a float.
             return float(row[0]), float(row[1])  # type: ignore
 
@@ -817,6 +817,8 @@ class PySparkBoxPlotBase:
             )
 
         row = sdf.select(*result_scols).first()
+        # An aggregation without groups has exactly one row.
+        assert row is not None
 
         # If it shows fliers, take the top 1k furthest from the median. Spark does this inside the
         # aggregation with `collect_top_k`; a query per column with a limit is as bounded.

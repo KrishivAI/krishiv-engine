@@ -15,7 +15,7 @@ from krishiv.sql.functions import col, lit
 @pytest.fixture
 def spark(tmp_path: Path) -> SparkSession:
     session = SparkSession.builder.create()
-    path = str(tmp_path / "t")
+    path = (tmp_path / "t").as_posix()
     session.createDataFrame([(1, "a"), (2, "b"), (3, "c")], "id INT, s STRING").write.format("delta").save(path)
     session.sql(f"CREATE TABLE t USING delta LOCATION '{path}'")
     return session

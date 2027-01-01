@@ -31,6 +31,7 @@ use super::analysis::{
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
+use super::plan_fields::{Facts, check_checks};
 use super::record::{
     DefFp, Member, OwnerIdentity, OwnerKind, PipelineDeployment, StoredDecision, StoredFormat,
 };
@@ -86,7 +87,11 @@ pub(super) async fn deploy(
                     // The same start, sent twice, made the pipeline meanwhile: its tables and its marker are
                     // no conflict, and the next pass finds it.
                     Err(_) if first_start && known() => {}
-                    Err(refused) => return Err(refused),
+                    // Or it was recorded before a newer deploy, which this old graph does not fit.
+                    Err(refused) => {
+                        let made = sent_twice(&this, &prepared).await;
+                        return made.ok().flatten().ok_or(refused);
+                    }
                 }
             }
             Err(concurrent(&prepared.request, None))
@@ -216,6 +221,12 @@ async fn prepare(session: &Session, mut request: DeployRequest) -> Result<Prepar
     }
     let profile = session.state.profile;
     let (deploy_id, expected_parent) = take_deploy_keys(&mut request)?;
+    // A writer's request names its deploy too. The id is recorded and compared in the catalog's own write, so a late
+    // copy of the request cannot deploy its graph over a newer one.
+    let deploy_id = deploy_id.or_else(|| {
+        let writer = request.writer.as_ref().filter(|_| !request.dry_run)?;
+        Some(format!("request:{}", writer.request_id))
+    });
     check_conf(&request.analysis.conf, profile)?;
     let case_sensitive = match case_sensitivity(&request.analysis.conf) {
         Some(value) => value,
@@ -330,6 +341,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
+    check_checks(&name, &member.table_properties)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -377,23 +389,49 @@ fn existing_pipeline(catalog: &PipelineCatalog, prepared: &Prepared) -> Option<E
     Some(Existing { id, row, current })
 }
 
+/// The version an earlier send of this deploy got: by its deploy id, or by the run its writer's request started.
+/// `KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE` when that run has another token.
+fn made_before(
+    session: &Session,
+    prepared: &Prepared,
+    id: &str,
+) -> Result<Option<u64>, KrishivError> {
+    let request = &prepared.request;
+    let store = &session.state.runtime.catalog_store;
+    store
+        .pipelines(|catalog| {
+            let writer = request.writer.as_ref().filter(|_| !request.dry_run);
+            let run = match writer {
+                Some(writer) => catalog.run_of_request(id, writer)?,
+                None => None,
+            };
+            let deployed = prepared.deploy_id.as_deref();
+            Ok(deployed
+                .and_then(|deploy_id| catalog.version_of_deploy(id, deploy_id))
+                .or_else(|| run.map(|run| run.version)))
+        })
+        .map_err(|why| super::lifecycle::refusal(why, &key_text(request)))
+}
+
 /// The answer to `prepared` when a deploy with its id was recorded while it ran. The pipeline is
 /// looked up again: for a first deploy the winner made it, under an id this attempt never had.
 async fn sent_twice(
     session: &Session,
     prepared: &Prepared,
 ) -> Result<Option<DeployPlan>, KrishivError> {
-    let Some(deploy_id) = &prepared.deploy_id else {
+    if prepared.deploy_id.is_none() {
         return Ok(None);
-    };
+    }
     let store = &session.state.runtime.catalog_store;
     let Some(winner) = store.pipelines(|catalog| existing_pipeline(catalog, prepared)) else {
         return Ok(None);
     };
     authorize_pipeline(session, prepared, Some(&winner)).await?;
-    Ok(store
-        .pipelines(|catalog| catalog.version_of_deploy(&winner.id, deploy_id))
-        .map(|version| repeated(store, winner.id, version)))
+    if let Some(writer) = &prepared.request.writer {
+        writer.check_scope(&winner.id, &key_text(&prepared.request))?;
+    }
+    let version = made_before(session, prepared, &winner.id)?;
+    Ok(version.map(|version| repeated(store, winner.id, version)))
 }
 
 /// Where a test can hold one deploy while another one runs.
@@ -459,9 +497,8 @@ async fn attempt(
             Some(writer.new_id(taken, &key_text(request))?)
         }
     };
-    if let (Some(deploy_id), Some(found)) = (&prepared.deploy_id, &existing)
-        && let Some(version) =
-            store.pipelines(|catalog| catalog.version_of_deploy(&found.id, deploy_id))
+    if let Some(found) = &existing
+        && let Some(version) = made_before(session, prepared, &found.id)?
     {
         return Ok(Some(repeated(store, found.id.clone(), version)));
     }
@@ -560,6 +597,7 @@ async fn attempt(
         current,
         &request,
         &graph,
+        &found,
         hex(new.graph_fingerprint),
         existing.as_ref().map(|e| e.row.current_version),
     );
@@ -664,29 +702,44 @@ async fn attempt(
     }
 }
 
-/// Each member's kind and what it reads, for the plan: the requested graph, then the members only
-/// the current deployment has, which read nothing anymore.
+/// What the plan says of each member itself: the requested graph, then the members only the current
+/// deployment has, which read nothing anymore.
 fn shape(
     current: Option<&PipelineDeployment>,
     request: &DeployRequest,
     graph: &Graph,
+    found: &GraphFound,
     fingerprint: String,
     compared_version: Option<u64>,
 ) -> Shape {
-    let mut members: BTreeMap<DatasetName, (MemberKind, Vec<DatasetName>)> = current
+    let mut members: BTreeMap<DatasetName, Facts> = current
         .into_iter()
         .flat_map(|deployment| &deployment.members)
-        .map(|member| (member.ident.clone(), (member.kind.into(), Vec::new())))
+        .map(|member| (member.ident.clone(), Facts::recorded(member)))
         .collect();
     for (index, member) in request.graph.members.iter().enumerate() {
-        let reads: BTreeSet<&DatasetName> = graph
-            .definitions
-            .iter()
-            .filter(|definition| definition.member == index)
-            .flat_map(|definition| &definition.reads)
-            .collect();
-        let reads = reads.into_iter().cloned().collect();
-        members.insert(member.name.clone(), (member.kind, reads));
+        let mut reads = BTreeSet::new();
+        let mut connections = BTreeSet::new();
+        let mut user_code = false;
+        for (position, definition) in graph.of_member(index) {
+            reads.extend(definition.reads.iter().cloned());
+            match found.definitions.get(position) {
+                Some(found) => {
+                    user_code |= found.user_code;
+                    connections.extend(found.connections.iter().cloned());
+                }
+                // Every definition was analysed.
+                None => {
+                    user_code = true;
+                    connections.insert(super::plan_fields::UNKNOWN.to_owned());
+                }
+            }
+        }
+        let reads = reads.into_iter().collect();
+        members.insert(
+            member.name.clone(),
+            Facts::requested(member, reads, user_code, connections),
+        );
     }
     Shape {
         members,
@@ -796,8 +849,8 @@ async fn authorize_pipeline(
 
 /// Refuses a location that holds what a pipeline wrote and that this catalog maps to none.
 ///
-/// The catalog has no lasting id yet, so a marker cannot be told from another catalog's: it is
-/// refused with `adopt` too, which takes a `checkpoints/` tree only.
+/// The catalog has no lasting id yet, so every marker here is another catalog's: it is refused with
+/// `adopt` too, which takes a `checkpoints/` tree only.
 async fn check_location(session: &Session, uri: &str, adopt: bool) -> Result<(), KrishivError> {
     let refused = || KrishivError::from(KrishivPipelineStorageNotEmpty {});
     let env = session.query_env();

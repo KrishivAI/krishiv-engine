@@ -17,7 +17,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/work.rs` the work of a run that can still write
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/marker.rs` the marker at a pipeline's storage; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/work.rs` the work of a run that can still write
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
 - `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
@@ -145,7 +145,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 ## Writers (Spark 4.0 `DataFrameWriter` is the reference)
 - `saveAsTable` modes: `errorifexists` fails on an existing table, `ignore` leaves it, `append` adds by column name (a view, another format (the writer's default is `spark.sql.sources.default`), another column count or names, partitioning or bucketing are Spark's `_LEGACY_ERROR_TEMP_1158`, `1159`, `1161`-`1164`, checked in that order; bucketing is compared as options, so no `bucketBy` into a bucketed table is 1164), `overwrite` drops and recreates. `insertInto` is by position: `append`, `ignore` and `errorifexists` all append, `overwrite` is `INSERT OVERWRITE`. The format defaults to `spark.sql.sources.default` when `format()` was not called.
-- The file formats the engine writes are Parquet, CSV, JSON, Avro, XML (`read.xml`, `format("xml")`; `rowTag` required, `XML_ROW_TAG_MISSING` otherwise) and text (one string column); `orc` writes are `KRISHIV_UNSUPPORTED_FEATURE`.
+- The file formats the engine writes are Parquet, CSV, JSON, Avro, XML (`read.xml`, `format("xml")`; `rowTag` required, `XML_ROW_TAG_MISSING` otherwise), ORC (`lzo` and `brotli` are `KRISHIV_UNSUPPORTED_FEATURE`), Excel, LibSVM and text (one string column).
 
 ## Extension points
 - New DataFrame action: an async method in `src/dataframe.rs` running on the session executor; transformations only build IR.

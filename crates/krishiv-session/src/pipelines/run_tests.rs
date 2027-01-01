@@ -664,7 +664,7 @@ async fn a_run_claims_its_storage_and_refuses_another_pipelines() {
         .iter()
         .find(|(path, _)| path.ends_with(super::super::deploy::MARKER))
         .unwrap();
-    assert_eq!(marker.1, id.as_bytes());
+    assert_eq!(*marker.1, marker_of(&f.session, &id));
 
     std::fs::write(marker.0, "someone-else").unwrap();
     recorder.take();
@@ -726,7 +726,41 @@ async fn racing_first_deploys_one_marker() {
     assert!(recorders[1 - winner].take().is_empty());
     let found = markers(&f);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].1, id.as_bytes());
+    assert_eq!(found[0].1, marker_of(sessions[winner], &id));
+}
+
+/// The marker of the pipeline `id` in the catalog of `session`.
+fn marker_of(session: &Session, id: &str) -> Vec<u8> {
+    crate::pipelines::marker::content(session.state.runtime.pipeline_runs.instance(), id)
+}
+
+#[tokio::test]
+async fn two_catalogs_with_one_chosen_id_do_not_share_a_storage() {
+    const SCOPE: &str = "0b9f1c52-7d3e-4a86-9c11-5e2f60718293";
+    let f = Fixture::new().await;
+    let other = Fixture::new().await;
+    let mut request = f.request("p", vec![mv("base", "SELECT k, v FROM src")]);
+    let key = request.key.clone();
+    request.writer = written(&key, 1, SCOPE, "q1").writer;
+    // Both before either left a marker, so both catalogs take the chosen id.
+    deploy(&f.session, request.clone()).await;
+    deploy(&other.session, request).await;
+    assert_eq!(id_of(&f, &key).await, SCOPE);
+    assert_eq!(id_of(&other, &key).await, SCOPE);
+
+    let recorder = Arc::new(Recorder::default());
+    start(&f.session, written(&key, 1, SCOPE, "q1"), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(recorder.take(), [first("base")]);
+    fails_with(
+        start(&other.session, written(&key, 1, SCOPE, "q1"), &recorder).await,
+        "KRISHIV_PIPELINE_STORAGE_NOT_EMPTY",
+    );
+    assert!(recorder.take().is_empty());
+    let found = markers(&f);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, marker_of(&f.session, SCOPE));
 }
 
 #[tokio::test]
@@ -1237,6 +1271,36 @@ async fn a_repeated_request_waits_for_the_run_in_progress() {
     let locks = &f.session.state.runtime.pipeline_runs;
     tokio::time::timeout(Duration::from_secs(60), async {
         while locks.waiters().values().sum::<usize>() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the repeat joins the run");
+    recorder.release(8);
+    let ran = running.await.unwrap().unwrap();
+    assert_eq!(repeat.await.unwrap().unwrap().run_id, ran.run_id);
+    assert_eq!(recorder.take().len(), 1, "the work is done once");
+}
+
+#[tokio::test]
+async fn a_repeated_request_joins_its_run_after_a_deploy_removed_what_it_selected() {
+    let f = Fixture::new().await;
+    let (key, request) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let id = id_of(&f, &key).await;
+    let selected = || {
+        let mut run = written(&key, 1, &id, "q1");
+        run.refresh_selection = vec![request.graph.members[0].name.clone()];
+        run
+    };
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&f.session, selected(), &recorder);
+    recorder.began().await;
+    let newer = f.request("p", vec![mv("other", "SELECT k FROM src")]);
+    deploy(&f.session, newer).await;
+    let repeat = spawn(&f.session, selected(), &recorder);
+    let locks = &f.session.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while locks.waiters().values().sum::<usize>() < 2 && !repeat.is_finished() {
             tokio::task::yield_now().await;
         }
     })
