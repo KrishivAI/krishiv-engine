@@ -3,9 +3,9 @@
 //! for the files just before the query runs, with the query's filter and the columns it reads.
 //!
 //! The provider knows the table's schema and the snapshot read, from the metadata alone. Its scan decides once
-//! (`ScanPushdown::decides_once`, with or without a filter), which gives it every conjunct and the projection
-//! at plan time; it claims none of them, so the whole filter stays above the scan and the catalog can only
-//! leave files out. The bound scan asks the catalog ([`ServerReads`]) when an execution starts: never at open,
+//! (`ScanPushdown::decides_once`, with or without a filter), which gives it the filter, whole, and the
+//! projection at plan time; it claims nothing, so the filter stays above the scan as written and the catalog
+//! can only leave files out. The bound scan asks the catalog ([`ServerReads`]) when an execution starts: never at open,
 //! never for `EXPLAIN`, and again for each execution, since a plan and its credentials go stale.
 //!
 //! The same filters are given to the scan of the planned files, so Krishiv skips the files and row groups that
@@ -135,21 +135,16 @@ impl ScanPushdown for ServerScan {
         true
     }
 
+    fn decides_whole_filter(&self) -> bool {
+        true
+    }
+
     fn decide(
         &self,
         conjuncts: &[OfferedConjunct],
         projection: &[ColumnPath],
     ) -> krishiv_exec::Result<ScanDecision> {
-        // A split `LIKE` is offered three times with one filter.
-        let mut filters: Vec<PushedFilter> = Vec::new();
-        for c in conjuncts {
-            if !filters
-                .iter()
-                .any(|f| Arc::ptr_eq(&f.predicate, &c.filter.predicate))
-            {
-                filters.push(c.filter.clone());
-            }
-        }
+        let filters: Vec<PushedFilter> = conjuncts.iter().map(|c| c.filter.clone()).collect();
         let exprs: Vec<PushdownExpr> = filters.iter().filter_map(|f| f.expr.clone()).collect();
         // The filter stays above the scan, so the projection has its columns too.
         let request = self

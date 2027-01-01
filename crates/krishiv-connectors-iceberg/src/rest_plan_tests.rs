@@ -95,7 +95,7 @@ fn completed(paths: &[&str], more: &[&str]) -> Value {
 
 async fn fetch(catalog: &Arc<Catalog>, limits: &PlanLimits) -> Result<ServerPlan, KrishivError> {
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(catalog) as _;
-    ServerPlan::fetch(transport, &snapshot(), PlanRequest::new(false), limits).await
+    ServerPlan::fetch(transport, &snapshot(), PlanRequest::default(), limits).await
 }
 
 #[track_caller]
@@ -136,7 +136,7 @@ async fn the_filter_and_the_columns_are_sent() {
     let snapshot = snapshot();
     let column = snapshot.fields[0].path.clone();
     let name = column.0.join(".");
-    let request = PlanRequest::new(true)
+    let request = PlanRequest::with_names(SnapshotNames::unchanged(&snapshot.fields))
         .with_filters(
             &snapshot,
             &[krishiv_io::PushdownExpr::IsNotNull(column.clone())],
@@ -170,7 +170,7 @@ async fn a_table_without_a_snapshot_asks_nothing() {
         ..snapshot()
     };
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
-    let plan = ServerPlan::fetch(transport, &empty, PlanRequest::new(false), &limits())
+    let plan = ServerPlan::fetch(transport, &empty, PlanRequest::default(), &limits())
         .await
         .unwrap();
     assert_eq!(plan.locations().count(), 0);

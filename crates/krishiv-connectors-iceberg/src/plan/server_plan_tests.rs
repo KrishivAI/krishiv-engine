@@ -6,6 +6,7 @@ use krishiv_io::ColumnPath;
 use krishiv_types::StructType;
 use serde_json::{Value, json};
 
+use super::rest_filter::{SnapshotNames, rest_filter};
 use super::server_plan::{PlanBuilder, ScanTasks};
 use super::snapshot::TableSnapshot;
 use super::types::{IcebergType, PartitionFieldInfo, PartitionSpecInfo, SchemaField, Transform};
@@ -81,7 +82,7 @@ fn task(file: &Value, deletes: &[u64]) -> Value {
 }
 
 fn plan(answers: &[Value]) -> Result<(ScanPlan, DeleteIndex), String> {
-    let mut builder = PlanBuilder::new(&snapshot(), false);
+    let mut builder = PlanBuilder::new(&snapshot(), None);
     for answer in answers {
         let tasks: ScanTasks = serde_json::from_value(answer.clone()).map_err(|e| e.to_string())?;
         builder.add(
@@ -217,15 +218,25 @@ fn with_a_filter_sent_a_residual_filter_is_what_is_left_of_it() {
         let mut task = task(&data("a"), &[]);
         task["residual-filter"] = filter;
         let tasks: ScanTasks = serde_json::from_value(answer(&[], &[task])).unwrap();
-        let mut builder = PlanBuilder::new(&snapshot(), true);
+        let snapshot = snapshot();
+        let id = krishiv_io::PushdownExpr::cmp(
+            krishiv_io::ColumnPath::new("id"),
+            krishiv_io::CmpOp::Eq,
+            krishiv_io::ScalarValue::Int32(1),
+        );
+        let names = SnapshotNames::unchanged(&snapshot.fields);
+        let sent = rest_filter([&id], &snapshot.fields, &names);
+        let mut builder = PlanBuilder::new(&snapshot, sent);
         builder
             .add(Vec::new(), tasks.file_scan_tasks.unwrap())
             .map(|()| builder.finish().0.tasks.len())
     };
-    let left = json!({ "type": "eq", "term": "id", "value": 1 });
-    for filter in [json!(true), json!(false), left] {
-        assert_eq!(add(filter), Ok(1));
-    }
+    let eq = |v: i64| json!({ "type": "eq", "term": "id", "value": v });
+    assert_eq!(add(json!(true)), Ok(1));
+    assert_eq!(add(eq(1)), Ok(1));
+    assert_eq!(add(json!(false)), Ok(0), "no row of the file matches");
+    // What the query did not ask for would be dropped without a word.
+    assert!(add(eq(2)).unwrap_err().contains("does not follow"));
     assert!(add(json!(null)).unwrap_err().contains("null"));
 }
 

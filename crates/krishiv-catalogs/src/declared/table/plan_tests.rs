@@ -131,7 +131,7 @@ fn a_planned_table_reads_the_files_of_the_plan() {
     let plan = seen.iter().find(|r| r.target.ends_with("/plan")).unwrap();
     let body: Value = serde_json::from_str(&plan.body).unwrap();
     assert_eq!(body["snapshot-id"], json!(snapshot));
-    assert_eq!(body["use-snapshot-schema"], json!(false));
+    assert_eq!(body["use-snapshot-schema"], json!(true));
     let sent = body["filter"].to_string();
     assert!(
         sent.contains(r#""type":"gt""#) && sent.contains(r#""term":"id""#),

@@ -55,7 +55,7 @@ pub(crate) fn bound(v: &Value, ty: &IcebergType) -> Option<Vec<u8>> {
 }
 
 /// `v` as a value of `ty`.
-fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
+pub(crate) fn scalar(v: &Value, ty: &IcebergType) -> Option<ScalarValue> {
     use IcebergType as T;
     Some(match ty {
         T::Boolean => ScalarValue::Boolean(v.as_bool()?),

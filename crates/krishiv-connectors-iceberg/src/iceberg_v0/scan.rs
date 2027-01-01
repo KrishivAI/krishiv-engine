@@ -110,6 +110,27 @@ pub(crate) fn schema_fields(schema: &Schema) -> Vec<SchemaField> {
     out
 }
 
+/// Every field of `schema` reachable through structs, the structs too, as field id, path and type.
+pub(crate) fn named_fields(schema: &Schema) -> Vec<(i32, ColumnPath, &Type)> {
+    fn walk<'a>(
+        fields: &'a [Arc<NestedField>],
+        prefix: &[String],
+        out: &mut Vec<(i32, ColumnPath, &'a Type)>,
+    ) {
+        for f in fields {
+            let mut path = prefix.to_vec();
+            path.push(f.name.clone());
+            if let Type::Struct(s) = f.field_type.as_ref() {
+                walk(s.fields(), &path, out);
+            }
+            out.push((f.id, ColumnPath(path), f.field_type.as_ref()));
+        }
+    }
+    let mut out = Vec::new();
+    walk(schema.as_struct().fields(), &[], &mut out);
+    out
+}
+
 /// The `variant` columns reachable through structs, as field id and path.
 /// [`schema_fields`] leaves them out: they are not primitive, so nothing
 /// prunes or partitions on them.

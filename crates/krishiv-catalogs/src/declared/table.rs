@@ -1295,7 +1295,7 @@ impl RestTable {
     ) -> Result<Arc<dyn TableProvider>, KrishivError> {
         let metadata = &self.loaded.metadata;
         let snapshot = metadata.snapshot(&self.spec)?;
-        let request = PlanRequest::new(metadata.reads_snapshot_schema(&snapshot));
+        let request = metadata.plan_request(&snapshot);
         // For the schemas only: no file is read through it.
         let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
         let table = IcebergTable::from_metadata(

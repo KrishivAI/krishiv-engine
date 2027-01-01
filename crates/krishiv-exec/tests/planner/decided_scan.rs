@@ -35,6 +35,7 @@ struct Table {
     inner: Arc<MemoryTable>,
     log: Arc<Log>,
     always: bool,
+    whole: bool,
 }
 
 impl TableProvider for Table {
@@ -43,6 +44,7 @@ impl TableProvider for Table {
             inner: self.inner.scan()?,
             log: Arc::clone(&self.log),
             always: self.always,
+            whole: self.whole,
         }))
     }
 }
@@ -51,6 +53,7 @@ struct Deciding {
     inner: Arc<dyn ScanPushdown>,
     log: Arc<Log>,
     always: bool,
+    whole: bool,
 }
 
 impl ScanPushdown for Deciding {
@@ -68,6 +71,9 @@ impl ScanPushdown for Deciding {
     }
     fn decides_without_filter(&self) -> bool {
         self.always
+    }
+    fn decides_whole_filter(&self) -> bool {
+        self.whole
     }
     fn decide(
         &self,
@@ -147,6 +153,11 @@ fn fixture() -> Fixture {
 
 /// The same table; with `always` the source is asked without a filter too.
 fn fixture_with(always: bool) -> Fixture {
+    fixture_of(always, false)
+}
+
+/// The same table; with `whole` the source is offered the filter as one conjunct.
+fn fixture_of(always: bool, whole: bool) -> Fixture {
     let env = env();
     let inner = env.tables.provider(&scan_of_t()).unwrap();
     let log = Arc::new(Log::default());
@@ -160,6 +171,7 @@ fn fixture_with(always: bool) -> Fixture {
             inner: memory,
             log: Arc::clone(&log),
             always,
+            whole,
         }),
         bound: Mutex::new(Vec::new()),
     });
@@ -442,4 +454,30 @@ fn a_scan_that_always_decides_does_not_run_undecided() {
         assert!(err.to_string().contains("without its decision"), "{err}");
         assert_eq!(*f.log.reads.lock().unwrap(), 0);
     }
+}
+
+/// Spark evaluates the conjuncts of a filter in written order, so an error that the first one raises on a row
+/// is seen although the second one rejects the row. Spark's residual for a source that decides moves the
+/// conjuncts it cannot translate last, which hides the error.
+#[test]
+fn a_scan_offered_the_whole_filter_leaves_it_as_written() {
+    // `a` is 0 in the first row, which `a > 5` rejects.
+    let raises = "SELECT b FROM t WHERE 1 / a > 0 AND a > 5 AND CAST(b AS STRING) LIKE '8%0'";
+    let f = fixture_of(true, true);
+    let plan = f.plan(raises, true);
+    assert!(has_filter(&plan), "{plan}");
+    let err = run(&plan).unwrap_err();
+    assert!(err.to_string().contains("DIVIDE_BY_ZERO"), "{err}");
+    {
+        let decides = f.log.decides.lock().unwrap();
+        assert_eq!(decides.len(), 1);
+        // One offer: nothing is split or inferred.
+        assert!(
+            matches!(decides[0].as_slice(), [SourceConjunct::Untranslated]),
+            "{decides:?}"
+        );
+    }
+    let f = fixture_of(true, true);
+    let plan = f.plan("SELECT b FROM t WHERE a > 5 AND 1 / a > 0", true);
+    assert_eq!(first_column(&plan), [60, 80, 90]);
 }

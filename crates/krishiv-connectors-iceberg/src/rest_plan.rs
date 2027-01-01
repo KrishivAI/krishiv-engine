@@ -30,7 +30,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::plan::rest_filter::{field_name, rest_filter};
+use crate::plan::rest_filter::{Atom, SnapshotNames, Tree, rest_filter};
 use crate::plan::server_plan::{PlanBuilder, ScanTasks};
 use crate::plan::{DeleteIndex, ScanPlan, TableSnapshot};
 
@@ -104,18 +104,23 @@ impl PlanLimits {
 
 /// What one scan asks a catalog to plan, next to the snapshot.
 ///
+/// Made by [`IcebergTable::plan_request`](crate::IcebergTable::plan_request). The default asks for every
+/// file and every column: names are only sent when the schema the catalog resolves them in is known, which
+/// is the one recorded with the snapshot. The table's current schema can have moved on since the table was
+/// loaded, and a name can be another column in it.
+///
 /// The filter holds constants of the query's text, which `Debug` leaves out.
 #[derive(Clone, Default)]
 pub struct PlanRequest {
-    use_snapshot_schema: bool,
-    filter: Option<Value>,
+    names: Option<Arc<SnapshotNames>>,
+    filter: Option<Tree<Atom>>,
     select: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for PlanRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlanRequest")
-            .field("use_snapshot_schema", &self.use_snapshot_schema)
+            .field("use_snapshot_schema", &self.names.is_some())
             .field("filtered", &self.filter.is_some())
             .field("select", &self.select)
             .finish()
@@ -123,13 +128,11 @@ impl std::fmt::Debug for PlanRequest {
 }
 
 impl PlanRequest {
-    /// A request for every file of the snapshot and all its columns. `use_snapshot_schema` is for a
-    /// snapshot read by its id, a time or a tag (REST spec: a branch is read with the table's
-    /// current schema).
-    #[must_use]
-    pub fn new(use_snapshot_schema: bool) -> Self {
+    /// A request for every file of the snapshot and all its columns, in the snapshot's own schema, which
+    /// calls the columns read `names`.
+    pub(crate) fn with_names(names: SnapshotNames) -> Self {
         Self {
-            use_snapshot_schema,
+            names: Some(Arc::new(names)),
             filter: None,
             select: None,
         }
@@ -139,36 +142,42 @@ impl PlanRequest {
     /// cannot express is left out, so the plan can hold more files than match, never fewer.
     #[must_use]
     pub fn with_filters(mut self, snapshot: &TableSnapshot, filters: &[PushdownExpr]) -> Self {
-        self.filter = rest_filter(filters, &snapshot.fields);
+        self.filter = self
+            .names
+            .as_ref()
+            .and_then(|names| rest_filter(filters, &snapshot.fields, names));
         self
     }
 
     /// Names the columns the scan reads: `columns`, which must hold those that only the query's
     /// filter needs. Equality deletes name their own columns. Nothing is named, which asks for all
-    /// columns, when `columns` is empty or one of them has a dot in a name.
+    /// columns, when `columns` is empty or the snapshot's schema has no sure name for one of them.
     #[must_use]
     pub fn with_columns(mut self, columns: &[ColumnPath]) -> Self {
-        let names: Option<BTreeSet<String>> = columns.iter().map(field_name).collect();
-        self.select = names
+        let named: Option<BTreeSet<&str>> = self
+            .names
+            .as_ref()
+            .and_then(|names| columns.iter().map(|c| names.name(c)).collect());
+        self.select = named
             .filter(|n| !n.is_empty())
-            .map(|n| n.into_iter().collect());
+            .map(|n| n.into_iter().map(str::to_owned).collect());
         self
     }
 
     /// The filter as the spec's `Expression` in JSON text, for `EXPLAIN`.
     #[must_use]
     pub fn filter_text(&self) -> Option<String> {
-        self.filter.as_ref().map(Value::to_string)
+        self.filter.as_ref().map(|f| f.json().to_string())
     }
 
     fn body(self, snapshot_id: i64) -> Value {
         let mut body = json!({
             "snapshot-id": snapshot_id,
             "case-sensitive": true,
-            "use-snapshot-schema": self.use_snapshot_schema,
+            "use-snapshot-schema": self.names.is_some(),
         });
         if let Some(filter) = self.filter {
-            body["filter"] = filter;
+            body["filter"] = filter.json();
         }
         if let Some(select) = self.select {
             body["select"] = Value::from(select);
@@ -240,7 +249,7 @@ impl ServerPlan {
         request: PlanRequest,
         limits: &PlanLimits,
     ) -> Result<Self, KrishivError> {
-        let mut builder = PlanBuilder::new(snapshot, request.filter.is_some());
+        let mut builder = PlanBuilder::new(snapshot, request.filter.clone());
         let Some(snapshot_id) = snapshot.snapshot_id else {
             let (plan, index) = builder.finish();
             return Ok(Self {

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::prop_tests::{Row, case, eval, fields};
 use super::super::types::{IcebergType, SchemaField};
-use super::{MAX_TERMS, rest_filter};
+use super::{MAX_TERMS, SnapshotNames};
 
 fn cmp(c: &str, op: CmpOp, value: ScalarValue) -> PushdownExpr {
     PushdownExpr::Cmp {
@@ -31,6 +31,22 @@ fn contains() -> PushdownExpr {
         needle: "x".to_owned(),
         collation: Collation::Utf8Binary,
     }
+}
+
+/// The JSON sent when the snapshot's schema is the one read.
+fn rest_filter<'a>(
+    filters: impl IntoIterator<Item = &'a PushdownExpr>,
+    fields: &[SchemaField],
+) -> Option<Value> {
+    named(filters, fields, &SnapshotNames::unchanged(fields))
+}
+
+fn named<'a>(
+    filters: impl IntoIterator<Item = &'a PushdownExpr>,
+    fields: &[SchemaField],
+    names: &SnapshotNames,
+) -> Option<Value> {
+    super::rest_filter(filters, fields, names).map(|t| t.json())
 }
 
 fn of(e: &PushdownExpr) -> Option<Value> {
@@ -156,6 +172,71 @@ fn a_long_list_is_left_out() {
     };
     assert!(of(&list(MAX_TERMS)).is_some());
     assert_eq!(of(&list(MAX_TERMS + 1)), None);
+}
+
+/// A `NOT IN` reaches the filter as one `<>` for each value.
+#[test]
+fn a_long_list_of_denied_values_is_left_out() {
+    let denied = |n: usize| {
+        PushdownExpr::Not(Box::new(PushdownExpr::In {
+            column: ColumnPath::new("k"),
+            values: (0..n)
+                .map(|v| ScalarValue::Int32(i32::try_from(v).unwrap()))
+                .collect(),
+            collation: Collation::Utf8Binary,
+        }))
+    };
+    assert!(of(&denied(10)).is_some());
+    assert_eq!(of(&denied(MAX_TERMS + 1)), None);
+    let many: Vec<_> = (0..=i64::try_from(MAX_TERMS).unwrap())
+        .map(|v| PushdownExpr::Not(Box::new(long("a", CmpOp::Eq, v))))
+        .collect();
+    assert_eq!(of(&PushdownExpr::Or(many)), None);
+    // The other conjuncts of the filter are still sent.
+    let a = long("a", CmpOp::Lt, 1);
+    let whole = PushdownExpr::And(vec![denied(MAX_TERMS + 1), a.clone()]);
+    assert_eq!(of(&whole), of(&a));
+}
+
+/// A catalog resolves the names in the snapshot's schema, where a name can be another column than the
+/// one read.
+#[test]
+fn a_column_is_called_what_the_snapshots_schema_calls_it() {
+    let field = |id, name: &str, ty| SchemaField {
+        id,
+        path: ColumnPath::new(name),
+        ty,
+    };
+    let entry = |id, name: &str, ty| (id, ColumnPath::new(name), ty);
+    // Since the snapshot: 1 was renamed from `old` to `id`, 2 from `id` to `b`, 3 was added and 4 widened.
+    let read = [
+        field(1, "id", IcebergType::Int),
+        field(2, "b", IcebergType::Int),
+        field(3, "new", IcebergType::Int),
+        field(4, "wide", IcebergType::Long),
+    ];
+    let names = SnapshotNames::new(
+        read.iter().map(|f| (f.id, f.path.clone(), f.ty.clone())),
+        [
+            entry(1, "old", IcebergType::Int),
+            entry(2, "id", IcebergType::Int),
+            entry(4, "wide", IcebergType::Int),
+        ],
+    );
+    let ask = |name: &str| named([&long(name, CmpOp::Eq, 7)], &read, &names);
+    assert_eq!(
+        ask("id"),
+        Some(json!({"type": "eq", "term": "old", "value": 7}))
+    );
+    assert_eq!(
+        ask("b"),
+        Some(json!({"type": "eq", "term": "id", "value": 7}))
+    );
+    assert_eq!(ask("new"), None, "the snapshot has no such column");
+    assert_eq!(ask("wide"), None, "its bounds are of another type");
+    assert_eq!(names.name(&ColumnPath::new("id")), Some("old"));
+    assert_eq!(names.name(&ColumnPath::new("new")), None);
+    assert_eq!(names.name(&ColumnPath::new("wide")), Some("wide"));
 }
 
 /// How a catalog compares floats: Java's total order, or no order at all for a NaN, which is what

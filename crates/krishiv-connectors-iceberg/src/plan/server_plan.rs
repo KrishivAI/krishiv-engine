@@ -9,15 +9,14 @@
 //! tuple that does not fit its spec, a delete reference outside its answer, a
 //! data file named twice, a deletion vector that is incomplete or named by two
 //! data files, a delete file described in two ways, an encrypted file, a
-//! residual filter without a filter sent. An answer that says less than a manifest is
-//! taken for what it says: there are no sequence numbers and no snapshot id of
-//! a file, and column bounds that could be read two ways are dropped.
+//! residual filter that asks for more than the filter sent. An answer that says
+//! less than a manifest is taken for what it says: there are no sequence
+//! numbers and no snapshot id of a file, and column bounds that could be read two ways are dropped.
 //!
-//! With a filter sent, the residual filter of a task is what is left of it for
-//! that file. It is not read: Krishiv's own filter, which is never wider than
-//! the one sent, stays above the scan. With no filter sent, nothing can be left,
-//! so a residual filter other than `true` names rows the catalog wants removed,
-//! and the task is refused.
+//! The residual filter of a task is what is left of the filter sent for that
+//! file. One that does not follow from it names rows the catalog wants removed,
+//! so the task is refused (`residual.rs`); with no filter sent, nothing but
+//! `true` can be left. A task whose residual filter is `false` is not read.
 //!
 //! Two forms are read where the spec and Java's client library differ: a
 //! partition tuple as an array in spec order or an object keyed by partition
@@ -34,6 +33,8 @@ use super::entry::{
     ContentFile, ContentKind, DataFileEntry, DeleteFileEntry, DeleteKind, EntryStatus,
     FileFormatKind, FileScanTask, PartitionValue, ScanPlan,
 };
+use super::residual::{SentFilter, still_read};
+use super::rest_filter::{Atom, Tree};
 use super::single_value::{bound, partition_value};
 use super::snapshot::TableSnapshot;
 use super::types::{IcebergType, PartitionSpecs};
@@ -63,20 +64,6 @@ pub(crate) struct WireTask {
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
-}
-
-/// Whether `filter` is `true` in one of its forms: the bare literal, the
-/// deprecated `{"type": "true"}`, or Java's `{"type": "literal", "value": true}`.
-fn always_true(filter: &Value) -> bool {
-    let of_type = |name: &str| {
-        filter
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case(name))
-    };
-    *filter == Value::Bool(true)
-        || of_type("true")
-        || (of_type("literal") && filter.get("value") == Some(&Value::Bool(true)))
 }
 
 /// `DataFile`, `PositionDeleteFile` and `EqualityDeleteFile`.
@@ -138,15 +125,15 @@ pub(crate) struct PlanBuilder {
     by_path: HashMap<String, Arc<TaskDeletes>>,
     deletes: HashMap<DeleteKey, Arc<DeleteFileEntry>>,
     equality: bool,
-    /// Whether the request held a filter.
-    filtered: bool,
+    /// The filter of the request.
+    sent: Option<SentFilter>,
 }
 
 impl PlanBuilder {
-    /// A builder for a scan of `snapshot`; `filtered` says whether a filter was sent.
-    pub(crate) fn new(snapshot: &TableSnapshot, filtered: bool) -> Self {
+    /// A builder for a scan of `snapshot`; `sent` is the filter of the request.
+    pub(crate) fn new(snapshot: &TableSnapshot, sent: Option<Tree<Atom>>) -> Self {
         Self {
-            filtered,
+            sent: sent.map(|tree| SentFilter::new(tree, &snapshot.fields)),
             snapshot_id: snapshot.snapshot_id,
             specs: snapshot.partition_specs.clone(),
             types: snapshot
@@ -179,18 +166,9 @@ impl PlanBuilder {
                     file_name(&file.path)
                 ));
             }
-            if task.residual_filter.as_ref().is_some_and(Value::is_null) {
-                return Err(format!(
-                    "the scan task of {} has a residual filter that is null",
-                    file_name(&file.path)
-                ));
-            }
-            if !self.filtered && task.residual_filter.is_some_and(|f| !always_true(&f)) {
-                return Err(format!(
-                    "the scan task of {} has a residual filter, and no filter was sent",
-                    file_name(&file.path)
-                ));
-            }
+            let residual = task.residual_filter.as_ref();
+            let read = still_read(residual, self.sent.as_ref(), &file, &self.specs)
+                .map_err(|e| format!("the scan task of {} has {e}", file_name(&file.path)))?;
             let assigned = self.assign(
                 &file.path,
                 task.delete_file_references.as_deref().unwrap_or_default(),
@@ -207,11 +185,13 @@ impl PlanBuilder {
                     file_name(&file.path)
                 ));
             }
-            self.tasks.push(FileScanTask {
-                file: Arc::new(self.entry(file)),
-                residual: None,
-                deletes: assigned,
-            });
+            if read {
+                self.tasks.push(FileScanTask {
+                    file: Arc::new(self.entry(file)),
+                    residual: None,
+                    deletes: assigned,
+                });
+            }
         }
         Ok(())
     }
