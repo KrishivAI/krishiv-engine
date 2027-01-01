@@ -33,18 +33,22 @@ pub(super) fn record_views(
 }
 
 impl Session {
-    /// `Usage` on `System("udf")` when the query `analyzed` reads a table over a client's data source: that
-    /// source's code runs from physical planning on, also through a view made while the right still held.
+    /// `Usage` on `System("udf")` when the query `analyzed` runs a client's code: a Python or WebAssembly
+    /// function it calls, or a client's data source it reads, whose code runs from physical planning on. Asked
+    /// also for a call by name and through a view, both made while the right still held.
     /// The use joins the securables, so a running stream asks it again between its epochs and
-    /// [`crate::Analysis::check_read_only`] refuses the query. A source of the embedder needs no right
-    /// ([`SourceCode`](crate::catalog::SourceCode)).
-    pub(super) async fn authorize_client_sources(
+    /// [`crate::Analysis::check_read_only`] refuses the query. The embedder's own
+    /// sources and native functions need no right ([`SourceCode`](crate::catalog::SourceCode)).
+    pub(super) async fn authorize_client_code(
         &self,
         env: &QueryEnv,
         analyzed: &mut AnalyzedPlan,
     ) -> Result<(), KrishivError> {
-        // A session of built-ins only refuses the source as such (`analyze_in_keyed`).
-        if env.refused.is_some() || !env.catalog.loaded_client_code() {
+        // A session of built-ins only refuses the source or function as such (`analyze_in_keyed`).
+        if env.refused.is_some()
+            || !(env.catalog.loaded_client_code()
+                || krishiv_plan::runs_client_function(analyzed.plan.root()))
+        {
             return Ok(());
         }
         let securable = Securable::System(crate::auth::SYSTEM_UDF.to_owned());

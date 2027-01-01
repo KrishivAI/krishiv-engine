@@ -533,12 +533,14 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     let Some(py) = python() else { return };
     let policy = Arc::new(Revocable::default());
     let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
-    // Each read gives how many its worker ran so far: the sandbox lets a worker write no file the test sees.
+    // Each read gives its worker's own mark and how many reads that worker ran so far: the sandbox lets a worker
+    // write no file the test sees.
     let marking = format!(
         "{}\ndef counted(self, partition):\n\
-         \x20   import sys\n\
+         \x20   import os, sys\n\
+         \x20   sys.mark = getattr(sys, 'mark', None) or os.urandom(8).hex()\n\
          \x20   sys.reads = getattr(sys, 'reads', 0) + 1\n\
-         \x20   yield (str(sys.reads), '', None)[:len(self.schema.fields)]\nR.read = counted",
+         \x20   yield (f'{{sys.mark}} {{sys.reads}}', '', None)[:len(self.schema.fields)]\nR.read = counted",
         plain("v1")
     );
     register_ok(&run, &py, "revoked", &marking).await;
@@ -546,7 +548,9 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     execute(&run.channel, view, ADMIN).await.expect("the view");
     let query = || sql("SELECT tag FROM revoked_view");
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    assert_eq!(json_rows(&rows).1, [r#"["1"]"#]);
+    let first = json_rows(&rows).1;
+    assert_eq!(first.len(), 1);
+    assert!(first[0].ends_with(r#" 1"]"#), "{first:?}");
 
     policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
     for plan in [
@@ -561,11 +565,11 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     }
     policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    // The pool kept the one worker of the first read, so its count holds every read that ran: a refused
-    // read on it gives 3, and one that lost it or started another gives another count or a second worker.
+    // The mark shows that the worker of the first read is still the one that reads, so its count holds every
+    // read that ran: a refused read on it gives 3, and one that replaced it gives another mark.
     assert_eq!(
         json_rows(&rows).1,
-        [r#"["2"]"#],
+        [first[0].replace(r#" 1"]"#, r#" 2"]"#)],
         "a refused read ran the source"
     );
     assert_eq!(run.pool.live_workers(), 1);
