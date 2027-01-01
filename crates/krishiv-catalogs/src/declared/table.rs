@@ -13,9 +13,11 @@
 //!   `token` is kept only with a vended answer, as the bearer of that table's `loadCredentials` and
 //!   reload (`vended.rs`) and of its signing requests; otherwise it is dropped (and the RFC 8693 token-type keys beside it
 //!   always are); refresh-endpoint keys are dropped and never followed. A response asking for remote signing
-//!   (`s3.remote-signing-enabled`, or `signer.*` keys without credentials) is read through the catalog's
-//!   signer (`iceberg_rest/signer.rs`, §4.5) under vended storage; a write, or a read with no signer,
-//!   is refused (`KRISHIV_UNSUPPORTED_FEATURE`).
+//!   (`s3.remote-signing-enabled`, or `signer.*` keys or a `remote-signing-config` without credentials) is
+//!   read and written through the catalog's signer (`iceberg_rest/signer.rs`, §4.5) under vended storage, only
+//!   under the table's location: a write whose `write.data.path` or `write.metadata.path` is outside it is refused.
+//!   With no signer (another storage, a signer off the catalog's origin) the table is refused
+//!   (`KRISHIV_UNSUPPORTED_FEATURE`). The commit itself is an ordinary catalog request, not signed.
 //! - **Metadata cache (§3.5).** A `loadTable` answer is kept [`METADATA_TTL`] per table and
 //!   identity key (the caller's on a `delegated` catalog, the catalog's otherwise), so a revoked
 //!   grant is seen within the TTL; `REFRESH TABLE` drops the table's entries for every identity
@@ -76,7 +78,7 @@ use super::vended::{
     Instance, Refetch, VendedAnswer, VendedCache, VendedOp, VendedRead, cache_identity, cache_scope,
 };
 use super::{quoted, rest_caller};
-use crate::iceberg_rest::signer::RestSigner;
+use crate::iceberg_rest::signer::{RestSigner, SignerKeys};
 use crate::iceberg_rest::types::error_model;
 use crate::iceberg_rest::{
     CommitFailure, CommitReply, LoadedTable, RestCaller, RestClient, RestError, RestLimits,
@@ -129,8 +131,8 @@ struct Loaded {
     metadata_location: String,
     /// The answer asks for remote signing (§4.5).
     signing: bool,
-    /// `s3.signer.uri` and `s3.signer.endpoint` of the answer, for a `signing` table.
-    signer: (Option<String>, Option<String>),
+    /// The signer the answer names, for a `signing` table.
+    signer: SignerKeys,
     /// The host of the `s3.endpoint` the answer names (table or credential `config`), which no
     /// read uses (module docs): kept only to say so when the server has no store endpoint.
     store_endpoint: Option<String>,
@@ -332,7 +334,12 @@ impl RestCatalog {
         };
         let signing = asks_for_signing(&found);
         let config = |key| found.config.get(key).map(|v| v.expose_secret().to_owned());
-        let signer = (config("s3.signer.uri"), config("s3.signer.endpoint"));
+        // The spec's names first, then the ones Iceberg used before them.
+        let signer = SignerKeys {
+            uri: config("signer.uri").or_else(|| config("s3.signer.uri")),
+            endpoint: config("signer.endpoint").or_else(|| config("s3.signer.endpoint")),
+            config: found.remote_signing.clone().unwrap_or_default(),
+        };
         let store_endpoint = named_store_endpoint(&found);
         let vended = (self.storage == CatalogStorage::Vended)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
@@ -393,19 +400,19 @@ impl RestCatalog {
     fn signer(
         &self,
         caller: &CatalogCaller,
+        namespace: &[String],
+        name: &str,
         loaded: &Loaded,
-        relation: &str,
     ) -> Option<Arc<dyn RemoteSigner>> {
         if !loaded.signing || self.storage != CatalogStorage::Vended {
             return None;
         }
-        let (uri, endpoint) = &loaded.signer;
         let signer = RestSigner::new(
             Arc::clone(&self.client),
             rest_caller(caller),
-            relation.to_owned(),
-            uri.as_deref(),
-            endpoint.as_deref(),
+            self.relation(namespace, name),
+            (namespace, name),
+            &loaded.signer,
             loaded
                 .vended
                 .as_ref()
@@ -438,13 +445,13 @@ impl RestCatalog {
 }
 
 /// Whether a `loadTable` answer asks for remote signing (§4.5): the S3 signing flag, or signer
-/// keys with no credential to read with.
+/// keys or a signing configuration with no credential to read with.
 pub(super) fn asks_for_signing(t: &LoadedTable) -> bool {
     let flag = t
         .config
         .get(SIGNING)
         .is_some_and(|v| v.expose_secret().trim().eq_ignore_ascii_case("true"));
-    let signer = t.config.keys().any(|k| k.starts_with("signer."));
+    let signer = t.remote_signing.is_some() || t.config.keys().any(|k| k.starts_with("signer."));
     let credentials =
         !t.storage_credentials.is_empty() || t.config.contains_key("s3.access-key-id");
     flag || (signer && !credentials)
@@ -567,7 +574,7 @@ impl CallerCatalog for RestCatalog {
                     VendedOp::ReadWrite,
                 )
             });
-            let signer = self.signer(caller, &loaded, &relation);
+            let signer = self.signer(caller, &id.namespace, &id.name, &loaded);
             let table = RestTable {
                 relation,
                 vended,
@@ -600,6 +607,8 @@ impl CallerCatalog for RestCatalog {
             catalog: self.clone(),
             caller: caller.clone(),
             inputs,
+            // `__alter_table` and `__alter_refs`, the session's names for `ALTER TABLE`.
+            alters: name.starts_with("__alter_"),
             registrations: Mutex::new(Vec::new()),
         });
         Box::pin(async move { Ok(maintenance_procedure(name, tables)) })
@@ -669,6 +678,9 @@ struct RestProcedureTables {
     catalog: RestCatalog,
     caller: CatalogCaller,
     inputs: ScanInputs,
+    /// An `ALTER TABLE`: only a commit, no file written, so it may correct a `write.*.path` that a
+    /// signed write is refused for.
+    alters: bool,
     /// Kept while the procedure runs: the storage registrations its files are read through.
     registrations: Mutex<Vec<StorageRegistration>>,
 }
@@ -716,11 +728,6 @@ impl RestProcedureTables {
     ) -> Result<IcebergTable, KrishivError> {
         let catalog = &self.catalog;
         let relation = catalog.relation(&namespace, &table);
-        if loaded.signing {
-            return Err(unsupported(format!(
-                "an Iceberg procedure or ALTER TABLE on the REST table {relation} with remote signing"
-            )));
-        }
         // `storage = vended`: a write credential, asked for before any file is read, so a caller who may not
         // write the table is refused before the work, not after it.
         let access = catalog.vended_access(
@@ -730,7 +737,15 @@ impl RestProcedureTables {
             loaded,
             VendedOp::ReadWrite,
         );
+        let signer = catalog.signer(&self.caller, &namespace, &table, loaded);
         let paths = match &access {
+            Some(v) if loaded.signing => {
+                if !self.alters {
+                    check_signed_write(v.refetch.catalog(), &relation, &loaded.metadata)?;
+                }
+                signed_paths(v, signer, loaded, &self.inputs, &relation)?
+            }
+            _ if loaded.signing => return Err(no_signer(&relation)),
             Some(v) => vended_paths(v, loaded, &self.inputs, &relation).await?,
             None => Arc::clone(&self.inputs.paths),
         };
@@ -966,7 +981,7 @@ struct RestTable {
     /// The same with the write credential, for [`DeclaredTable::open_for_write`]: `None` when the
     /// table takes no commit (`committer`).
     vended_write: Option<VendedRead>,
-    /// The catalog's signer, for a `signing` table read with `storage = vended`.
+    /// The catalog's signer, for a `signing` table with `storage = vended`.
     signer: Option<Arc<dyn RemoteSigner>>,
     namespace: Vec<String>,
     name: String,
@@ -987,21 +1002,47 @@ impl std::fmt::Debug for RestTable {
     }
 }
 
+/// The refusal of a signing table with no signer to ask.
+fn no_signer(relation: &str) -> KrishivError {
+    unsupported(format!(
+        "Iceberg REST remote signing for the table {relation}"
+    ))
+}
+
+/// Refuses a write of a signing table that puts its data or metadata files outside its location,
+/// the only place the signer is asked for, before any file is written.
+fn check_signed_write(
+    catalog: &str,
+    relation: &str,
+    t: &IcebergMetadata,
+) -> Result<(), KrishivError> {
+    let own = crate::iceberg_rest::vended::VendedPrefix::parse(t.location())
+        .map_err(|_| no_signer(relation))?;
+    let inside =
+        |path: &&str| krishiv_store::parse_object_url(path).is_ok_and(|url| own.covers(&url));
+    if t.write_paths().iter().all(inside) {
+        Ok(())
+    } else {
+        Err(refused(
+            catalog,
+            relation,
+            LocationRule::OutsideVendedPrefixes,
+        ))
+    }
+}
+
 /// The paths of a signing table: only under its location, each S3 request signed by the
 /// catalog's signer, never with the server's own credentials.
 fn signed_paths(
     read: &VendedRead,
-    signer: Arc<dyn RemoteSigner>,
+    signer: Option<Arc<dyn RemoteSigner>>,
     loaded: &Loaded,
     inputs: &ScanInputs,
     relation: &str,
 ) -> Result<Arc<dyn PathLocator>, KrishivError> {
     let location = loaded.metadata.location();
-    let refuse = || {
-        unsupported(format!(
-            "Iceberg REST remote signing for the table {relation}"
-        ))
-    };
+    let refuse = || no_signer(relation);
+    let signer = signer.ok_or_else(refuse)?;
     let scope = CredentialScope::new(location).map_err(|_| refuse())?;
     let prefix =
         crate::iceberg_rest::vended::VendedPrefix::parse(location).map_err(|_| refuse())?;
@@ -1068,12 +1109,8 @@ impl RestTable {
         write: bool,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            // A signing table is only read, through the catalog's signer.
-            if self.loaded.signing && (write || self.signer.is_none()) {
-                return Err(unsupported(format!(
-                    "Iceberg REST remote signing for the table {}",
-                    self.relation
-                )));
+            if self.loaded.signing && self.signer.is_none() {
+                return Err(no_signer(&self.relation));
             }
             // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
             // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
@@ -1097,12 +1134,11 @@ impl RestTable {
             let access = self.vended_write.as_ref().filter(|_| write);
             let paths = match access.or(self.vended.as_ref()) {
                 Some(v) if self.loaded.signing => {
-                    let signer = self.signer.clone().ok_or_else(|| {
-                        unsupported(format!(
-                            "Iceberg REST remote signing for the table {}",
-                            self.relation
-                        ))
-                    })?;
+                    if write {
+                        let catalog = v.refetch.catalog();
+                        check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
+                    }
+                    let signer = self.signer.clone();
                     signed_paths(v, signer, &self.loaded, &inputs, &self.relation)?
                 }
                 Some(v) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
@@ -1427,6 +1463,7 @@ mod endpoint_tests {
                 prefix: "s3://b/wh".to_owned(),
                 config: map(credentials),
             }],
+            remote_signing: None,
             restricted: false,
         }
     }
