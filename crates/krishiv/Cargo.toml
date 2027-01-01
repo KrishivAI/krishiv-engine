@@ -47,6 +47,7 @@ unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 delta = ["krishiv-session/delta"]
 # Structured Streaming's builders (`Session::read_stream`, `DataFrame::write_stream`; DS-2, ADR 0070).
 streaming = ["krishiv-session/streaming"]
+streaming-state = ["streaming", "krishiv-session/streaming-state"]
 # The Kafka source for `readStream` (preview): `krishiv::kafka::KafkaSourceFactory`, registered on the engine runtime.
 kafka = ["streaming", "dep:krishiv-connectors-kafka", "krishiv-connectors-kafka/session"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so not in `full`.
@@ -76,4 +77,4 @@ tokio-console = ["dep:krishiv-exec", "krishiv-exec/tokio-console"]
 telemetry-logs = ["krishiv-session/telemetry-logs"]
 # OTLP export of the query spans and engine metrics (`krishiv_session::otlp`), off by default.
 telemetry-otlp = ["krishiv-session/telemetry-otlp"]
-full = ["iceberg", "unity", "delta", "streaming", "kafka", "connect", "flight-sql", "mcp", "ui", "cloud"]
+full = ["iceberg", "unity", "delta", "streaming", "streaming-state", "kafka", "connect", "flight-sql", "mcp", "ui", "cloud"]
