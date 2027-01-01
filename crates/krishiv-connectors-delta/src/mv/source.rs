@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use delta_kernel::StorageHandler as _;
 use krishiv_common::error::KrishivError;
 use serde_json::{Map, Value};
 
-use super::{DeltaMvTable, LogState, parse_schema};
-use crate::commit::winner::{FileAction, WinningCommit};
+use super::{DeltaMvTable, LogState, from_kernel, internal, parse_schema};
+use crate::commit::winner::{FileAction, WinningCommit, commit_url};
 
 const MAPPING: &str = "delta.columnMapping.mode";
 
@@ -93,7 +94,14 @@ impl DeltaMvTable {
         if head <= since && to.is_none() {
             return done(SourceChange::Unchanged);
         }
-        let start = self.state_at(since).await?;
+        let start = match self.state_at(since).await {
+            Ok(start) => start,
+            // A cleanup can leave the commit of `since` and take the older ones it builds on.
+            Err(_) if !self.can_be_built(since).await? => {
+                return done(SourceChange::HistoryExpired);
+            }
+            Err(e) => return Err(e),
+        };
         if start.id != table_id {
             return done(SourceChange::TableReplaced);
         }
@@ -109,6 +117,63 @@ impl DeltaMvTable {
         }
         done(walk.finish())
     }
+
+    /// Whether the log still has the files that a snapshot of `version` is built from.
+    async fn can_be_built(&self, version: u64) -> Result<bool, KrishivError> {
+        let root = self.label();
+        self.engine
+            .delta_blocking(move |e| -> Result<bool, KrishivError> {
+                let first = commit_url(e.table_root(), 0)?;
+                let log = (first.join("./")).map_err(|e| internal(format!("log folder: {e}")))?;
+                let listed =
+                    (e.storage().list_from(&log)).map_err(|err| from_kernel(&err, &root))?;
+                let mut names = Vec::new();
+                for file in listed {
+                    let url = file.map_err(|err| from_kernel(&err, &root))?.location;
+                    if let Some(name) = url.as_str().strip_prefix(log.as_str()) {
+                        names.push(name.to_owned());
+                    }
+                }
+                Ok(log_builds(&names, version))
+            })
+            .await?
+    }
+}
+
+/// Whether a log of the files `names` builds `version`: from its newest complete checkpoint up to `version`, or from
+/// the first commit when it has none, every commit is there.
+pub(super) fn log_builds(names: &[String], version: u64) -> bool {
+    let mut commits = BTreeSet::new();
+    let mut checkpoints = BTreeSet::new();
+    let mut parts: HashMap<(u64, u64), BTreeSet<u64>> = HashMap::new();
+    for name in names {
+        let mut fields = name.split('.');
+        let Some(at) = fields.next().filter(|v| v.len() == 20) else {
+            continue;
+        };
+        let Ok(at) = at.parse::<u64>() else {
+            continue;
+        };
+        match fields.collect::<Vec<_>>()[..] {
+            ["json"] => {
+                commits.insert(at);
+            }
+            // A classic checkpoint, or one named with a UUID.
+            ["checkpoint", "parquet"] | ["checkpoint", _, "parquet" | "json"] => {
+                checkpoints.insert(at);
+            }
+            ["checkpoint", part, of, "parquet"] => {
+                if let (Ok(part), Ok(of)) = (part.parse(), of.parse()) {
+                    parts.entry((at, of)).or_default().insert(part);
+                }
+            }
+            _ => {}
+        }
+    }
+    let whole = (parts.iter()).filter(|((_, of), parts)| parts.len() as u64 == *of);
+    checkpoints.extend(whole.map(|((at, _), _)| *at));
+    let first = (checkpoints.range(..=version).next_back()).map_or(0, |at| at.saturating_add(1));
+    (first..=version).all(|v| commits.contains(&v))
 }
 
 /// What the commits read so far add up to.

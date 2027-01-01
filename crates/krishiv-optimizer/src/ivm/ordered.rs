@@ -15,16 +15,16 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
-    AsOfDirection, AsOfMatch, BoundColumn, Expr, ExprNode, FunctionId, FunctionKind, JoinCondition,
-    Literal, LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction, SortOrder, conjuncts,
-    decimal_never_raises, may_raise,
+    AsOfDirection, AsOfMatch, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind,
+    JoinCondition, Literal, LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction, SortOrder,
+    conjuncts, decimal_never_raises, may_raise,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
 use super::classify::{attrs, is_equi};
 use crate::collation_keys::registry;
 use crate::dag;
-use crate::expr::{column, data_type, nullable, output_of, same, strip_alias};
+use crate::expr::{builtin, column, data_type, nullable, output_of, same, strip_alias};
 use crate::limit::limit_value;
 
 /// A global sort under a chain of `LIMIT` and `OFFSET`, and the rows of it the chain keeps.
@@ -285,6 +285,7 @@ fn with_ties(join: &LogicalPlan) -> Result<Option<LogicalPlan>, KrishivError> {
 }
 
 /// Whether every conjunct of `condition` that is no key of the join of `left` and `right` raises on no pair of rows.
+/// Only `=` is a key of the as-of state: it evaluates `<=>` with the rest of the condition, until the first match.
 fn residual_never_raises(
     left: &LogicalPlan,
     right: &LogicalPlan,
@@ -298,9 +299,10 @@ fn residual_never_raises(
     let (Some(l), Some(r)) = (attrs(left), attrs(right)) else {
         return false;
     };
+    let is_key = |c: &Expr| matches!(builtin(c), Some((Builtin::Eq, _, _))) && is_equi(c, &l, &r);
     conjuncts(on)
         .into_iter()
-        .all(|c| is_equi(c, &l, &r) || decimal_never_raises(c) || !may_raise(c, true))
+        .all(|c| is_key(c) || decimal_never_raises(c) || !may_raise(c, true))
 }
 
 /// Whether the as-of state maintains `node`, an as-of join: a backward or forward match on two values of one type

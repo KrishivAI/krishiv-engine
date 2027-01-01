@@ -8,7 +8,7 @@
 //! stored: a change of what is written here needs a new
 //! [`LINEAGE_VERSION`](crate::plan_check::LINEAGE_VERSION). `state/tests.rs` pins values.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arrow_schema::{Field, Schema, SchemaRef};
 use krishiv_common::error::KrishivError;
@@ -393,6 +393,33 @@ const fn join_name(join_type: Option<JoinType>) -> &'static str {
     }
 }
 
+/// The columns each side of a join returns. A column that two sides have, as in a join of a table with itself, is
+/// known by its side too: what reads the one is not what reads the other.
+fn told_apart(sides: Vec<Vec<u128>>) -> Vec<Vec<u128>> {
+    let mut of_sides: HashMap<u128, BTreeSet<usize>> = HashMap::new();
+    for (at, columns) in sides.iter().enumerate() {
+        for &column in columns {
+            of_sides.entry(column).or_default().insert(at);
+        }
+    }
+    let shared = |column: &u128| of_sides.get(column).is_some_and(|sides| sides.len() > 1);
+    (sides.into_iter().enumerate())
+        .map(|(at, columns)| {
+            (columns.into_iter())
+                .map(|column| {
+                    if !shared(&column) {
+                        return column;
+                    }
+                    DefinitionHasher::new("side-column")
+                        .number(at as u64)
+                        .hash(column)
+                        .finish()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// A delta join, or with a `join_type` a match join. Its lineage has the inputs in their order, since the name of an
 /// input's state is its place.
 fn join(
@@ -442,6 +469,7 @@ fn join(
         kept.push(columns);
     }
     let lineage = lineage.finish();
+    let mut kept = told_apart(kept);
     if let Some(residual) = residual {
         let by_id = by_id(&residual.layout, &kept.concat())?;
         let conjuncts = (residual.conjuncts.iter())
@@ -548,6 +576,7 @@ fn as_of_join(plan: &StreamAsOfJoinPlan, inputs: &[Input]) -> Result<(OperatorDe
         states.insert(name.to_owned(), schemas(key, row));
     }
     let lineage = lineage.finish();
+    let kept = told_apart(kept);
     if let Some(residual) = &plan.residual {
         let by_id = by_id(&residual.layout, &kept.concat())?;
         let conjuncts = (residual.conjuncts.iter())

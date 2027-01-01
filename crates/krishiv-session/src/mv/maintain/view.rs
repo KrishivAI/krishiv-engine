@@ -13,6 +13,7 @@ use krishiv_exec::mv_table::{
     DELTA_MV_SOURCE_VERSIONS, MvSink, MvTable as _, OwnCommit, SinkMark, TableVersion,
 };
 use krishiv_plan::ivm::reason::{IncrementalMode, RefreshReason, RefreshReasons};
+use krishiv_stream::refresh::start::state_is_damaged;
 
 use super::{
     Job, Maintained, Ran, Stopped, late_retraction, lost_source, new_root, recompute_after,
@@ -152,8 +153,12 @@ impl Session {
             };
             let Some(reason) = again else {
                 // The state holds the changes that failed, and every later refresh would meet them first, even
-                // when the sources have been corrected since. A recompute meets the sources as they are.
-                if !stopped.cancelled && mode == IncrementalMode::Auto {
+                // when the sources have been corrected since. A recompute meets the sources as they are. After a
+                // failure that says nothing of the changes, the next refresh goes on from the state.
+                if !stopped.cancelled
+                    && mode == IncrementalMode::Auto
+                    && !may_pass_by_itself(&stopped.error)
+                {
                     entry.state.abandon_roots(now_us());
                     self.save_after_failure(entry, revision);
                 }
@@ -385,6 +390,30 @@ fn may_be_of_a_row(error: &KrishivError) -> bool {
     (error.sql_state()).is_none_or(|state| !NEVER.iter().any(|class| state.starts_with(class)))
 }
 
+/// Whether the same refresh may succeed later, with the same changes and the same state: a store, a connection, a
+/// quota or another writer stood in its way. Not when memory ran out, which can come from the changes, and not when
+/// the view's table was written by another.
+fn may_pass_by_itself(error: &KrishivError) -> bool {
+    const CLASSES: [&str; 8] = ["08", "2D", "40", "530", "531", "533", "534", "57"];
+    if state_is_damaged(error)
+        || error.error_class() == ErrorClass::KrishivMvConcurrentExternalWrite
+    {
+        return false;
+    }
+    let of_a_store = |error: &KrishivError| {
+        matches!(
+            error.error_class(),
+            ErrorClass::KrishivObjectStoreRequestFailed
+                | ErrorClass::KrishivObjectStoreAccessDenied
+                | ErrorClass::KrishivCatalogFailure
+        )
+    };
+    of_a_store(error)
+        || error.causes().any(of_a_store)
+        || (error.sql_state())
+            .is_some_and(|state| CLASSES.iter().any(|class| state.starts_with(class)))
+}
+
 /// Why the changes of the sources do not lead from what the saved state read to the versions of this refresh, if they do
 /// not. The plan does not show it: a column dropped and added again has its old name and type, and other values.
 ///
@@ -462,4 +491,48 @@ fn reads_of(commit: &OwnCommit) -> BTreeMap<String, SourceMark> {
         .and_then(|(_, json)| serde_json::from_str::<BTreeMap<String, String>>(json).ok())
         .and_then(|versions| source_marks(&versions).ok())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::error::{
+        CannotLoadStateStoreUncategorized, DivideByZero, KrishivMvConcurrentExternalWrite,
+        KrishivObjectStoreRequestFailed,
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_failure_of_the_store_says_nothing_of_the_changes() {
+        let store = || {
+            KrishivError::from(KrishivObjectStoreRequestFailed {
+                path: "s3://b/f".to_owned(),
+                attempts: "3".to_owned(),
+                reason: "503".to_owned(),
+            })
+        };
+        let state = || KrishivError::from(CannotLoadStateStoreUncategorized {});
+        assert!(may_pass_by_itself(&store()));
+        assert!(may_pass_by_itself(&state().with_cause(store())));
+        assert!(may_pass_by_itself(
+            &internal("a task failed".to_owned()).with_cause(store())
+        ));
+
+        // The same changes and the same state would fail again.
+        let other = KrishivMvConcurrentExternalWrite {
+            mv_name: "v".to_owned(),
+            change: "a write".to_owned(),
+        };
+        let row = DivideByZero {
+            config: String::new(),
+        };
+        for error in [
+            state(),
+            other.into(),
+            row.into(),
+            internal("a bug".to_owned()),
+        ] {
+            assert!(!may_pass_by_itself(&error), "{error}");
+        }
+    }
 }

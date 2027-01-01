@@ -283,15 +283,17 @@ def _churn_steps(
         n += 1
         views.change(n, len(ranges) + n, ranges[(n - 1) % len(ranges)])
         step = {"rate": rate, "views": views.measure(full_first=False, check=n % check_every == 0)}
-        yield {**step, "state_bytes": state_bytes(views.warehouse)}
+        yield {**step, "state_bytes": state_bytes(views.warehouse, views.views)}
 
 
-def state_bytes(warehouse: Path) -> int:
-    """The bytes of the saved operator state of the views refreshed from the changes.
+def state_bytes(warehouse: Path, queries: Sequence[str]) -> int:
+    """The bytes of the saved operator state of the views of `queries` refreshed from the changes.
 
     The recomputed twins do not count: each recompute starts a new state and the replaced one stays for 14 days.
+    Nor does a view whose twin was refused: no step refreshes it.
     """
-    views = (d for d in warehouse.rglob("*_changes") if d.is_dir())
+    names = {f"{q}_changes" for q in queries}
+    views = (d for d in warehouse.rglob("*_changes") if d.is_dir() and d.name in names)
     return sum(tree_bytes(d) for view in views for d in view.rglob("state") if d.is_dir())
 
 

@@ -4,6 +4,10 @@
 use super::*;
 #[cfg(feature = "delta")]
 use krishiv_common::config::SQL_DEFAULT_PATH;
+#[cfg(feature = "delta")]
+use krishiv_common::config::{
+    BINARY_OUTPUT_STYLE, IO_TEXT_SECOND_OFFSETS, LEGACY_STATISTICAL_AGGREGATE,
+};
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
 pub(super) const PARSER_KEYS: [&str; 26] = [
@@ -106,16 +110,26 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
         .collect()
 }
 
+/// The settings that only the evaluation of an expression reads, and that change its result.
+#[cfg(feature = "delta")]
+const EVALUATION_KEYS: [&str; 3] = [
+    LEGACY_STATISTICAL_AGGREGATE.key,
+    IO_TEXT_SECOND_OFFSETS.key,
+    BINARY_OUTPUT_STYLE.key,
+];
+
 #[cfg(feature = "delta")]
 impl Session {
-    /// The settings that say what the text of a query means, as its queries see them now: the parser's and name
-    /// resolution's, with the defaults of the session's Spark release and the local time zone. The SQL path, also
-    /// one of `SET PATH`, is the value of `krishiv.sql.defaultPath`; the release is that of [`RELEASE`].
+    /// The settings that say what the text of a query means, as its queries see them now: the parser's, name
+    /// resolution's and those of evaluation, with the defaults of the session's Spark release and the local time
+    /// zone. The SQL path, also one of `SET PATH`, is the value of `krishiv.sql.defaultPath`; the release is that of
+    /// [`RELEASE`].
     pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
         let config = self.state.conf.effective();
         let values = conf_values(&config, &PARSER_KEYS)
             .into_iter()
-            .chain(conf_values(&config, &ResolutionConf::KEYS));
+            .chain(conf_values(&config, &ResolutionConf::KEYS))
+            .chain(conf_values(&config, &EVALUATION_KEYS));
         let mut settings: BTreeMap<String, String> =
             values.map(|(key, value)| (key.to_owned(), value)).collect();
         let path = self.state.catalog.stored_path().unwrap_or_else(|| {

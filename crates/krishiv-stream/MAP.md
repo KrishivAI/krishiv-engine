@@ -378,7 +378,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   first). Its hashes follow a column from its table's name, never from a source id or an attribute id, because the next
   plan may order a join's inputs in another way. A window and a top-N keep whole rows by position, so their detail also
   covers every column of their input in order; the hashes are stored, so a change of what is hashed needs a new
-  `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
+  `LINEAGE_VERSION`. A column that two sides of a join have (a self-join) is hashed with its side (`told_apart`), so a
+  condition or an output that moves to the other side changes the hash. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
   `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one; a

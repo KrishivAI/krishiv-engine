@@ -485,6 +485,15 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d AND t.a / u.a > 0",
         "full: non_incremental_operator(asof_join)",
     ),
+    // `<=>` is no key of the as-of state.
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d AND t.a <=> u.a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d AND t.a <=> 10 / u.a",
+        "full: non_incremental_operator(asof_join)",
+    ),
     (
         "SELECT a, row_number() OVER (ORDER BY c) FROM t",
         "incremental [recompute_touched_groups(window_partition)]",

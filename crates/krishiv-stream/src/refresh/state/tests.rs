@@ -427,7 +427,7 @@ fn the_hashes_are_pinned() {
     });
     let want = [
         (10_804_949_211_233_783_043, 12_599_718_703_245_143_102),
-        (8_669_981_711_369_233_975, 4_206_940_472_838_741_416),
+        (13_158_232_705_862_511_735, 4_206_940_472_838_741_416),
         (10_254_689_549_609_642_575, 12_757_221_160_821_422_069),
         (5_884_130_966_091_477, 5_184_016_033_435_051_350),
         (7_091_963_505_446_419_147, 5_184_016_033_435_051_350),
@@ -617,4 +617,46 @@ fn a_window_and_a_top_n_are_known_by_the_order_of_all_their_columns() {
         assert_eq!(moved.lineage, kept.lineage);
         assert_ne!(moved.detail, kept.detail);
     }
+}
+
+/// A join of a table with itself returns each column twice, once from each side.
+#[test]
+fn the_sides_of_a_self_join_are_told_apart() {
+    let product = || product((scan(), 1), (scan(), 1));
+    let as_of = || {
+        let mut node = as_of_join(false, None);
+        if let PhysNode::StreamAsOfJoin(plan) = &mut node {
+            plan.inputs = vec![side(table("a")), side(table("a"))];
+        }
+        node
+    };
+    let inner = || join(table("a"), table("a"), None);
+    let sides: [&dyn Fn() -> PhysNode; 3] = [&product, &as_of, &inner];
+    for joined in sides {
+        let over = |order: [usize; 2]| PhysNode::Project {
+            input: Box::new(joined()),
+            layout: vec![AttrId(1), AttrId(2)],
+            items: (order.into_iter())
+                .map(|index| ProjectItemPlan::Column { index, name: None })
+                .collect(),
+            nullable: None,
+            subqueries: Vec::new(),
+        };
+        let kept = hashes(largest(over([0, 1]), 2));
+        assert_eq!(hashes(largest(over([0, 1]), 2)), kept);
+        assert_ne!(hashes(largest(over([1, 0]), 2)), kept);
+    }
+
+    // The condition reads the one side or the other.
+    let on = |id| {
+        let mut node = inner();
+        if let PhysNode::StreamDeltaJoin(plan) = &mut node {
+            plan.residual = residual(Some(1)).map(|residual| Residual {
+                conjuncts: vec![greater(id, 1)],
+                ..residual
+            });
+        }
+        hashes(node)
+    };
+    assert_ne!(on(1).detail, on(2).detail);
 }

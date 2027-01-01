@@ -778,6 +778,52 @@ fn a_failed_refresh_does_not_block_the_view() {
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
+/// The newest data file of table `s` cannot be read for a while.
+#[cfg(unix)]
+#[test]
+fn a_store_failure_keeps_the_state_of_the_view() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let w = World::new();
+    w.ok(NO_COST_RULE);
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let data = || {
+        let mut files = Vec::new();
+        let mut dirs = vec![w.dir.path().join("wh").join("s")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "parquet") {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    };
+    let old = data();
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    let new: Vec<_> = data().into_iter().filter(|f| !old.contains(f)).collect();
+    assert!(!new.is_empty());
+    let allow = |mode| {
+        for file in &new {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    let kept = root(&w.state()).location.clone();
+    allow(0o000);
+    let failed = sql(&w.session, "REFRESH MATERIALIZED VIEW v");
+    allow(0o644);
+    // Root reads the file whatever its mode.
+    let Err(failed) = failed else {
+        return;
+    };
+    assert_eq!(root(&w.state()).location, kept, "{failed:?}");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+    assert_eq!(root(&w.state()).location, kept);
+}
+
 /// `c (k, v, w)` maps its columns by name, so that they can be dropped; no view reads `w`.
 fn mapped() -> World {
     let w = World::new();

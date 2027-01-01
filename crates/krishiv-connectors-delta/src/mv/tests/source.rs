@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::{Env, TABLE_ID, add, base_fields, field, info, metadata, mv_config, with};
-use crate::mv::source::{PartitionKey, Rebuild, SourceChange};
+use crate::mv::source::{PartitionKey, Rebuild, SourceChange, log_builds};
 
 fn changes(env: &Env, since: u64) -> (u64, SourceChange) {
     let read = env
@@ -183,6 +183,59 @@ fn a_cleaned_up_start_version_is_history_expired() {
     let head = write(&mut env, &[add("a.parquet", true)]);
     std::fs::remove_file(env.log.join(format!("{:020}.json", 0))).unwrap();
     assert_eq!(changes(&env, 0), (head, SourceChange::HistoryExpired));
+}
+
+/// A cleanup removes the commits before a checkpoint by their age, so the one of the start version can be left.
+#[test]
+fn a_start_version_that_cannot_be_built_is_history_expired() {
+    let mut env = Env::bare();
+    let since = write(&mut env, &[add("a.parquet", true)]);
+    let head = write(&mut env, &[add("b.parquet", true)]);
+    assert_eq!(changes(&env, since), (head, SourceChange::Appended));
+    std::fs::remove_file(env.log.join(format!("{:020}.json", 0))).unwrap();
+    assert!(env.log.join(format!("{since:020}.json")).exists());
+    assert_eq!(changes(&env, since), (head, SourceChange::HistoryExpired));
+}
+
+#[test]
+fn a_start_version_that_is_damaged_is_an_error() {
+    let mut env = Env::bare();
+    let since = write(&mut env, &[add("a.parquet", true)]);
+    write(&mut env, &[add("b.parquet", true)]);
+    std::fs::write(env.log.join(format!("{:020}.json", 0)), "{").unwrap();
+    let read = env.mv.source_changes(since, None, TABLE_ID, None);
+    assert!(env.rt.block_on(read).is_err());
+}
+
+#[test]
+fn a_version_is_built_from_a_whole_checkpoint_or_the_first_commit() {
+    let builds = |files: &[&str], version| {
+        let names: Vec<String> = (files.iter())
+            .map(|file| {
+                let (at, rest) = file.split_once('.').unwrap();
+                format!("{:020}.{rest}", at.parse::<u64>().unwrap())
+            })
+            .collect();
+        log_builds(&names, version)
+    };
+    assert!(builds(&["0.json", "1.json"], 1));
+    assert!(!builds(&["1.json", "2.json"], 2));
+    assert!(!builds(&["0.json", "2.json"], 2));
+    let uuid = "1.checkpoint.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json";
+    for checkpoint in ["1.checkpoint.parquet", uuid] {
+        assert!(builds(&[checkpoint, "2.json"], 2));
+        assert!(builds(&[checkpoint, "2.json"], 1));
+        assert!(!builds(&[checkpoint, "3.json"], 3));
+        // A checkpoint of a later version does not help.
+        assert!(!builds(&[checkpoint, "1.json"], 0));
+    }
+    let parts = [
+        "1.checkpoint.0000000001.0000000002.parquet",
+        "1.checkpoint.0000000002.0000000002.parquet",
+        "2.json",
+    ];
+    assert!(builds(&parts, 2));
+    assert!(!builds(&parts[1..], 2));
 }
 
 /// What a view that reads the columns `read` does about the commits after `since`.
