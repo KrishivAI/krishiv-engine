@@ -334,6 +334,12 @@ async fn materialized_views_are_read_as_the_caller_and_the_read_is_not_listed() 
     let id = source.sql_start(own, Some(&ann)).await.unwrap();
     assert_eq!(ended(&source, &id, Some(&ann)).await["state"], "finished");
 
+    // A view the caller cached is still read as it is, and the read is still not recorded.
+    let cache = "CACHE TABLE system.materialized_views";
+    let id = source.sql_start(cache, Some(&ann)).await.unwrap();
+    assert_eq!(ended(&source, &id, Some(&ann)).await["state"], "finished");
+    source.rows_for(tables[0], Some(&ann)).await.unwrap();
+
     let reader = session_as(&rt, "reader");
     let sql = "SELECT count(*) AS n FROM system.queries \
                WHERE principal = 'ann' AND query_text LIKE 'SELECT * FROM system.m%'";
@@ -349,7 +355,12 @@ async fn materialized_views_are_read_as_the_caller_and_the_read_is_not_listed() 
         .filter(|r| r["principal"] == "ann")
         .map(|r| &r["query_text"])
         .collect();
-    assert_eq!(of_ann, [own], "{listed:?}");
+    let reads = of_ann.iter().filter(|q| {
+        q.as_str()
+            .is_some_and(|q| q.starts_with("SELECT * FROM system.m"))
+    });
+    assert_eq!(reads.count(), 0, "{listed:?}");
+    assert!(of_ann.iter().any(|q| **q == own), "{listed:?}");
 
     // A caller the source cannot identify holds no rights: refused, never answered as the console.
     let mut unknown = Caller::anonymous();
