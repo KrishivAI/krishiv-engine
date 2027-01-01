@@ -25,16 +25,20 @@ struct Case {
     columns: Option<Vec<String>>,
     except_columns: Option<Vec<String>>,
     batches: Vec<String>,
+    /// A case whose flow Spark cannot make tables for has no schemas and no rows.
+    #[serde(default)]
     target_schema: String,
+    #[serde(default)]
     auxiliary_schema: String,
     steps: Vec<Step>,
 }
 
 #[derive(Deserialize)]
 struct Step {
-    /// Absent where Spark refused the first batch before it made the tables.
-    target: Option<Vec<String>>,
-    auxiliary: Option<Vec<String>>,
+    #[serde(default)]
+    target: Vec<String>,
+    #[serde(default)]
+    auxiliary: Vec<String>,
     error: Option<Refused>,
 }
 
@@ -85,6 +89,9 @@ impl Tables {
         let name = ["spark_catalog", "default", "t"].map(str::to_owned);
         let flow = Type1::new(name.to_vec(), spec).unwrap();
         for (table, columns) in [(&flow.target, target), (&flow.auxiliary, auxiliary)] {
+            if columns.is_empty() {
+                continue;
+            }
             let create = format!(
                 "CREATE TABLE {} ({}) USING delta",
                 quote_parts(table),
@@ -182,7 +189,6 @@ async fn each_batch_gives_the_tables_of_spark() {
         assert_eq!(case.batches.len(), case.steps.len(), "{}", case.name);
         for (n, (batch, step)) in case.batches.iter().zip(&case.steps).enumerate() {
             let at = format!("{}, batch {n}", case.name);
-            let before = tables.state().await;
             let applied = tables.apply(n as u64, batch).await;
             match (&step.error, applied) {
                 (None, applied) => applied.unwrap_or_else(|e| panic!("{at}: {e}")),
@@ -191,20 +197,22 @@ async fn each_batch_gives_the_tables_of_spark() {
                     let text = error.to_string();
                     assert!(text.contains(&expected.condition), "{at}: {text}");
                     assert_eq!(error.sql_state(), Some(expected.sqlstate.as_str()), "{at}");
-                    for value in expected.parameters.values() {
+                    // The tables of the two runs have other names.
+                    let values = expected
+                        .parameters
+                        .iter()
+                        .filter(|(k, _)| *k != "tableName");
+                    for (_, value) in values {
                         assert!(text.contains(value), "{at}: {value} in {text}");
                     }
                 }
             }
+            if case.target_schema.is_empty() {
+                continue;
+            }
             let (target, auxiliary) = tables.state().await;
-            let or_before = |recorded: &Option<Vec<String>>, before| match recorded {
-                Some(rows) => sorted(rows),
-                None => before,
-            };
-            assert!(step.error.is_some() || step.target.is_some(), "{at}");
-            assert_eq!(target, or_before(&step.target, before.0), "{at}: target");
-            let expected = or_before(&step.auxiliary, before.1);
-            assert_eq!(auxiliary, expected, "{at}: auxiliary");
+            assert_eq!(target, sorted(&step.target), "{at}: target");
+            assert_eq!(auxiliary, sorted(&step.auxiliary), "{at}: auxiliary");
         }
     }
 }
