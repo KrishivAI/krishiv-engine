@@ -1052,6 +1052,95 @@ fn explain_cost_keeps_the_numbers_of_an_open_table() {
     assert!(text.contains("Statistics("), "{text}");
 }
 
+/// The same numbers stay hidden when the query reads the table from a cache, filled or not yet.
+#[test]
+fn explain_cost_of_a_cached_read_shows_no_statistics_of_a_guarded_table() {
+    for cache in ["CACHE LAZY TABLE t", "CACHE TABLE t"] {
+        let s = session(Arc::new(OnlyT(secret_policy())));
+        let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, false)]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![Arc::new(Int32Array::from(vec![1, 2]))],
+        )
+        .unwrap();
+        s.register_batches("o", schema, vec![batch]).unwrap();
+        run(&s, cache).unwrap();
+        for query in [
+            "SELECT a FROM t",
+            "SELECT count(*) FROM t WHERE a = 1",
+            "SELECT a FROM t WHERE a > (SELECT min(b) FROM t)",
+            "SELECT t.a FROM t JOIN o ON t.a = o.k",
+        ] {
+            let text = text_of(&run(&s, &format!("EXPLAIN COST {query}")).unwrap());
+            assert!(!text.contains("Distinct-Value Samples"), "{cache}: {text}");
+            for line in text.lines().filter(|l| l.contains("Statistics(")) {
+                // The open table of the join keeps its own.
+                assert!(
+                    query.contains("JOIN") && line.contains("Scan") && line.contains("default.o "),
+                    "{cache}: {query}: {text}"
+                );
+            }
+            assert_eq!(
+                text.contains("Statistics("),
+                query.contains("JOIN"),
+                "{cache}: {text}"
+            );
+        }
+        // An open table read from its cache keeps them.
+        run(&s, &cache.replace("TABLE t", "TABLE o")).unwrap();
+        let text = text_of(&run(&s, "EXPLAIN COST SELECT k FROM o").unwrap());
+        assert!(text.contains("Statistics("), "{cache}: {text}");
+    }
+}
+
+/// [`Later`] with one version for both answers, as a provider whose answer can change without it.
+struct SameVersion(Arc<Later>);
+
+impl AccessPolicy for SameVersion {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        self.0.check(principal, securable, privilege)
+    }
+}
+
+/// What is read below a barrier comes from the table, never from a relation cached without one.
+#[test]
+fn a_guarded_read_takes_nothing_below_the_barrier_from_the_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("u");
+    let at = at.to_str().unwrap();
+    let writer = Session::new().unwrap();
+    let write = |sql: &str| {
+        let df = block_on(writer.sql(sql)).unwrap();
+        block_on(df.write().mode("overwrite").parquet(at)).unwrap();
+    };
+    write("SELECT 1 AS a UNION ALL SELECT 2");
+    let later = Arc::new(Later {
+        on: AtomicBool::new(false),
+        policy: policy(Some("a > 1"), &[]),
+    });
+    let s = session(Arc::new(SameVersion(Arc::clone(&later))));
+    run(
+        &s,
+        &format!("CREATE TABLE u (a INT) USING parquet LOCATION '{at}'"),
+    )
+    .unwrap();
+    run(&s, "CACHE TABLE u").unwrap();
+    assert_eq!(ints(&run(&s, "SELECT a FROM u").unwrap()), [1, 2]);
+    write("SELECT 5 AS a UNION ALL SELECT 1");
+    assert_eq!(ints(&run(&s, "SELECT a FROM u").unwrap()), [1, 2]);
+    later.on.store(true, Ordering::SeqCst);
+    assert_eq!(ints(&run(&s, "SELECT a FROM u").unwrap()), [5]);
+}
+
 /// A profile holds no counter of an operator under the barrier, and the query's row in
 /// `system.queries` no total or operator at all.
 #[test]

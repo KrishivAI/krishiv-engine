@@ -575,10 +575,24 @@ fn push(
     (out, stay)
 }
 
-/// `movable` at a security barrier: each conjunct moves into `input` only if it is leakproof and
-/// a guarded trial push brings it to rest in a `Filter` directly over a scan; any other stays
-/// above the barrier in its original form (a stop part-way, above an inner aggregate or the mask
-/// projection, too). Whether the push outside is guarded does not matter: the trial always is.
+/// A barrier's `input` with the conjunct `c` moved into it: only if `c` is leakproof and a guarded
+/// trial push brings it to rest in a `Filter` directly over a scan, `None` for any other (a stop
+/// part-way, above an inner aggregate or the mask projection, too).
+pub(crate) fn moved_into_barrier(
+    input: &Arc<LogicalPlan>,
+    c: &Arc<Expr>,
+) -> Option<Arc<LogicalPlan>> {
+    if !leakproof(c, true) {
+        return None;
+    }
+    let mut trial = Guard::trial(c);
+    let out = into(input, vec![Arc::clone(c)], &mut trial);
+    (!trial.residue).then_some(out)
+}
+
+/// `movable` at a security barrier: each conjunct moves into `input` if [`moved_into_barrier`]
+/// says so; any other stays above the barrier in its original form. Whether the push outside is
+/// guarded does not matter: the trial always is.
 fn barrier(
     plan: &Arc<LogicalPlan>,
     input: &Arc<LogicalPlan>,
@@ -587,16 +601,9 @@ fn barrier(
     let mut inner = Arc::clone(input);
     let mut stay = Vec::new();
     for c in movable {
-        if !leakproof(&c, true) {
-            stay.push(c);
-            continue;
-        }
-        let mut trial = Guard::trial(&c);
-        let out = into(&inner, vec![Arc::clone(&c)], &mut trial);
-        if trial.residue {
-            stay.push(c);
-        } else {
-            inner = out;
+        match moved_into_barrier(&inner, &c) {
+            Some(out) => inner = out,
+            None => stay.push(c),
         }
     }
     if Arc::ptr_eq(&inner, input) {

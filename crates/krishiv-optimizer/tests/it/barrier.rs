@@ -1051,3 +1051,68 @@ fn the_mask_of_a_masked_column_stays_whole_above_the_policy_filter() {
         );
     }
 }
+
+/// `p` behind a barrier.
+pub(crate) fn behind_barrier(p: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
+    Arc::new(Arc::unwrap_or_clone(p).security_barrier(policy()))
+}
+
+/// The expressions above a barrier are the same whatever the policy's own filter holds: one that
+/// already implies an inferred filter does not drop it there. `columns` are the barrier's.
+fn outside_of(columns: &str, filter: &str, on: &str, above: &str) -> Vec<String> {
+    let sql = format!(
+        "SELECT x.a, y.b FROM (SELECT {columns} FROM t WHERE {filter}) x JOIN t y ON {on} \
+         WHERE {above}"
+    );
+    let plan = resolve_in(&sql, &support::ctx());
+    let mut guarded = 0;
+    let root = Arc::clone(plan.root())
+        .transform_up(&mut |p| {
+            let policy = matches!(&p.node, PlanNode::Project { input, .. }
+                if matches!(&input.node, PlanNode::Filter { input, .. }
+                    if !matches!(input.node, PlanNode::Join { .. })));
+            guarded += usize::from(policy);
+            Ok::<_, std::convert::Infallible>(if policy { behind_barrier(p) } else { p })
+        })
+        .unwrap_or_else(|e| match e {});
+    assert_eq!(guarded, 1, "{sql}\n{root}");
+    let once = optimize(&Plan::try_new(root).unwrap()).unwrap();
+    let twice = optimize(&once).unwrap();
+    assert!(once.structurally_eq(&twice), "{sql}\n{once}\n{twice}");
+    let mut exprs = Vec::new();
+    outside_exprs(once.root(), &mut exprs);
+    let mut out: Vec<String> = exprs.iter().map(ToString::to_string).collect();
+    out.sort();
+    out
+}
+
+/// A filter inferred on a column the barrier computes stays above it, also when the policy's own
+/// filter is `false` or says the same of the computed value.
+#[test]
+fn a_filter_inferred_above_a_barrier_does_not_depend_on_the_policy_filter() {
+    let outside =
+        |filter: &str| outside_of("a, concat(b, '*') AS b", filter, "x.b = y.b", "y.b = 'k*'");
+    let plain = outside("a > 3");
+    assert!(
+        plain.iter().filter(|e| e.contains("k*")).count() == 2,
+        "{plain:?}"
+    );
+    for filter in [
+        "false",
+        "concat(b, '*') = 'k*'",
+        "concat(b, '*') IS NOT NULL",
+    ] {
+        assert_eq!(outside(filter), plain, "{filter}");
+    }
+}
+
+/// One that moves into the barrier is in no expression above it, whatever the policy's filter is,
+/// and a second run adds nothing.
+#[test]
+fn a_filter_that_moves_into_a_barrier_shows_nothing_above_it() {
+    let outside = |filter: &str| outside_of("a, b", filter, "x.a = y.a", "y.a > 0");
+    let plain = outside("b LIKE 'x%'");
+    for filter in ["a IS NOT NULL", "a > 0", "a = 7", "false"] {
+        assert_eq!(outside(filter), plain, "{filter}");
+    }
+}

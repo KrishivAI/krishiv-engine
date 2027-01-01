@@ -4,14 +4,15 @@
 #![expect(clippy::unwrap_used, reason = "test code")]
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::executor::block_on;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connector_sdk::{
     BoxFuture, BoxStream, CompareOp, Connector, ConnectorError, ConnectorVersion, Filter,
     FilterSupport, Literal, OpenRequest, Partition, PlanContext, PushdownResult, ReadContext,
@@ -599,6 +600,85 @@ fn the_key_gates_the_write() {
         "{e}"
     );
     assert!(j.events.lock().unwrap().is_empty());
+}
+
+/// Once on, `t` is read through a row filter; any other table as it is.
+#[derive(Default)]
+struct FilteredT(AtomicBool);
+
+impl krishiv_session::AccessPolicy for FilteredT {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>> {
+        use krishiv_session::{AccessDecision, Privilege, Securable};
+        let guarded = self.0.load(Ordering::Relaxed)
+            && privilege == Privilege::Select
+            && matches!(securable, Securable::Table(t) if t.name == "t");
+        let decision = if guarded {
+            let filter = krishiv_sql::parse_and_lower_named_expression(
+                "id > 1",
+                &krishiv_sql::ParserOptions::default(),
+                krishiv_plan::SourceId(0),
+            )
+            .unwrap();
+            AccessDecision::AllowWith(krishiv_plan::analyzer::RowColumnPolicy {
+                row_filter: Some(filter),
+                column_masks: BTreeMap::new(),
+            })
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(async move { Ok(decision) })
+    }
+}
+
+/// A query that reads a table through a row filter writes to no connector, as to no table.
+#[test]
+fn a_query_reading_a_filtered_table_writes_to_no_connector() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = dir.path().join("wh");
+    let j = Arc::new(Journal::default());
+    let policy = Arc::new(FilteredT::default());
+    let s = Session::builder()
+        .config("spark.sql.warehouse.dir", warehouse.to_str().unwrap())
+        .access_policy(Arc::<FilteredT>::clone(&policy))
+        .build()
+        .unwrap();
+    s.with_connector(Sink(Arc::clone(&j), true)).unwrap();
+    s.conf().set(KEY, "true").unwrap();
+    for name in ["t", "u"] {
+        let create = format!(
+            "CREATE TABLE {name} USING parquet AS SELECT id, id * 2 AS twice FROM range(5)"
+        );
+        block_on(async { s.sql(&create).await?.collect().await }).unwrap();
+    }
+    policy.0.store(true, Ordering::Relaxed);
+    let save = |sql: &str| {
+        let df = block_on(s.sql(sql)).unwrap();
+        block_on(df.write().format("sink").save("target-a"))
+    };
+    for sql in [
+        "SELECT id, twice FROM t",
+        "SELECT id, (SELECT max(twice) FROM t) AS twice FROM u",
+    ] {
+        let e = save(sql).unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            ErrorClass::KrishivInsufficientPermissions,
+            "{sql}: {e}"
+        );
+    }
+    assert!(j.events.lock().unwrap().is_empty());
+    assert_eq!(j.rows.load(Ordering::Relaxed), 0);
+    save("SELECT id, twice FROM u").unwrap();
+    assert_eq!(j.rows.load(Ordering::Relaxed), 5);
 }
 
 /// A read-only copy has the user's connectors, and writes through none of them.

@@ -46,3 +46,13 @@ fn a_filter_over_a_join_with_values_does_not_fold() {
         "SELECT * FROM orders JOIN VALUES (1) AS t(a) ON o_orderkey = a WHERE a = 1"
     ));
 }
+
+/// What is below a security barrier says nothing of the plan above it.
+#[test]
+fn a_filter_below_a_barrier_is_not_looked_at() {
+    let sql = "SELECT * FROM orders WHERE o_orderkey = 1";
+    let root = std::sync::Arc::clone(resolve(sql, &ctx()).root());
+    assert!(has_selective_predicate(&root));
+    let guarded = crate::barrier::behind_barrier(root);
+    assert!(!has_selective_predicate(&guarded));
+}

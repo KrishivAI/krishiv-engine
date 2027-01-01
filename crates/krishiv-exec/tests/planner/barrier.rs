@@ -689,3 +689,38 @@ fn a_chain_of_shared_plans_read_twice_keeps_its_scan_list_a_set() {
     );
     assert_eq!(plan.guarded(), lineitem.as_slice(), "{plan}");
 }
+
+/// The filters a guarded build gives another scan are the same whatever the policy's filter is:
+/// one the estimator models, one it guesses, none.
+#[test]
+fn the_runtime_filters_of_a_guarded_build_do_not_depend_on_the_policy_filter() {
+    let (mut tpch, _rt) = tpch();
+    super::runtime_filters::configured(
+        &mut tpch,
+        &[
+            ("krishiv.runtimeFilter.bloom.minApplicationRows", "0"),
+            ("krishiv.runtimeFilter.inList.maxValues", "0"),
+            ("krishiv.runtimeFilter.exactSet.maxValues", "0"),
+            ("krishiv.runtimeFilter.bloom.maxItems", "100"),
+        ],
+    );
+    let filters = |filter: &str| -> Vec<String> {
+        let sql = format!(
+            "SELECT /*+ BROADCAST(p) */ l_quantity FROM lineitem \
+             JOIN (SELECT * FROM part WHERE {filter}) p ON l_partkey = p_partkey"
+        );
+        let at = |p: &LogicalPlan| matches!(&p.node, PlanNode::Filter { .. });
+        let (plan, placed) = placed_at(&tpch, &sql, "part", usize::MAX, &at);
+        assert_eq!(placed, 1, "{plan}");
+        plan.to_string()
+            .lines()
+            .filter(|l| l.contains("RuntimeFilter"))
+            .map(|l| l.trim().to_owned())
+            .collect()
+    };
+    let guessed = filters("p_name LIKE '%a%b%'");
+    assert!(!guessed.is_empty());
+    for filter in ["p_size < 40", "p_partkey IS NOT NULL", "p_name <> 'x'"] {
+        assert_eq!(filters(filter), guessed, "{filter}");
+    }
+}

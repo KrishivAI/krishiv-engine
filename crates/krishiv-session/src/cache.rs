@@ -54,7 +54,7 @@
 //! drops its spill scope (the directory and its file) once no query reads it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -360,6 +360,32 @@ pub(crate) fn key_of(node: &Arc<LogicalPlan>, analyzed: &AnalyzedPlan) -> CacheK
         policy: analyzed.context.policy,
         conf: analyzed.context.conf,
     }
+}
+
+/// The nodes of `root` below a security barrier, by address (`root` keeps them alive). The cache
+/// looks at none of them: what a barrier guards is read as the policy left it, or cached whole
+/// with the barrier. A node also read outside a barrier is in the set too.
+fn below_barriers(root: &Arc<LogicalPlan>) -> HashSet<*const LogicalPlan> {
+    let mut below = HashSet::new();
+    if !root.reads_through_barrier() {
+        return below;
+    }
+    let mut seen = HashSet::new();
+    let mut stack = vec![(root, false)];
+    while let Some((node, inside)) = stack.pop() {
+        let at = Arc::as_ptr(node);
+        // A node first met outside a barrier is walked again when it is met inside one.
+        let new = if inside {
+            below.insert(at)
+        } else {
+            seen.insert(at)
+        };
+        if new {
+            let inside = inside || matches!(node.node, PlanNode::SecurityBarrier { .. });
+            node.for_each_child(&mut |c| stack.push((c, inside)));
+        }
+    }
+    below
 }
 
 impl CacheState {
@@ -807,9 +833,13 @@ impl RelationCache {
             return Vec::new();
         }
         let root = Arc::clone(analyzed.plan.root());
+        let below_barriers = below_barriers(&root);
         let mut found = Vec::new();
         let walked: Result<Arc<LogicalPlan>, Infallible> =
             Arc::clone(&root).transform_down(&mut |node| {
+                if below_barriers.contains(&Arc::as_ptr(&node)) {
+                    return Ok(node);
+                }
                 let key = key_of(&node, analyzed);
                 let reg_key = unpinned(&key);
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1286,7 +1316,8 @@ impl RelationCache {
     /// no data yet is replaced too, by an empty scan (Spark names the cache before its first
     /// action).
     ///
-    /// A cache without data reports the row estimate of its plan under `stats`.
+    /// A cache without data reports the row estimate of its plan under `stats`, unless the plan
+    /// reads through a security barrier.
     pub(crate) fn substitute_shown(
         &self,
         analyzed: &AnalyzedPlan,
@@ -1325,11 +1356,14 @@ impl RelationCache {
             }
         }
         let root = Arc::clone(analyzed.plan.root());
+        let below_barriers = below_barriers(&root);
         let mut tables: Vec<SubstitutedTable> = Vec::new();
         let mut scans = Vec::new();
         let out: Arc<LogicalPlan> = Arc::clone(&root)
             .transform_down(&mut |node| {
-                if below && Arc::ptr_eq(&node, &root) {
+                if (below && Arc::ptr_eq(&node, &root))
+                    || below_barriers.contains(&Arc::as_ptr(&node))
+                {
                     return Ok::<_, Infallible>(node);
                 }
                 let key = key_of(&node, analyzed);
@@ -1363,7 +1397,7 @@ impl RelationCache {
                         // Rows only when every table below reports statistics: a default guess is not
                         // a count (Spark's `statsOfPlanToCache` has no `rowCount` then).
                         let plan_stats = krishiv_optimizer::PlanStats::compute(&node, stats);
-                        if !plan_stats.has_statistics(&node) {
+                        if node.reads_through_barrier() || !plan_stats.has_statistics(&node) {
                             return None;
                         }
                         // `rows` is at least 1 (`rows_for_costing`'s floor): never claim a cache is empty.

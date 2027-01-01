@@ -70,6 +70,7 @@ impl Session {
             }
             .into());
         }
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let mode = match mode {
             SaveMode::Append | SaveMode::ErrorIfExists => WriteMode::Append,
             SaveMode::Overwrite => WriteMode::Truncate,

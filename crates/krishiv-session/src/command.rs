@@ -635,7 +635,8 @@ impl Session {
                     .into());
                 };
                 // A declared catalog's table (design P3-T067 §3.5): its metadata cache entry goes
-                // and the catalog's epoch moves, so frames and plans reading it analyze again.
+                // and the catalog's epoch moves, so frames and plans reading it analyze again. The
+                // cached relations reading it go too, as for the session's own tables below.
                 if let [catalog, _, _, ..] = parts.as_slice()
                     && let Some(built) = self.declared_catalogs().built(catalog)
                 {
@@ -648,6 +649,7 @@ impl Session {
                     if !built.refresh(&caller, &id).await? {
                         return Err(table_not_found(&parts, self.search_path()));
                     }
+                    self.refresh_table(&id.name);
                     return self.empty_frame().await;
                 }
                 if self.session_view(&parts).is_none() {

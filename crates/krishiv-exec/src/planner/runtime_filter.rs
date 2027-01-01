@@ -452,6 +452,13 @@ pub(crate) struct JoinFilters {
 }
 
 impl Planner<'_> {
+    /// Whether `node` reads a scan under a security barrier. A shared plan read through
+    /// `SharedRead` is not looked into.
+    fn reads_guarded(&self, node: &PhysNode) -> bool {
+        matches!(node, PhysNode::Scan(s) if self.guarded.contains(&s.id))
+            || node.children().into_iter().any(|c| self.reads_guarded(c))
+    }
+
     /// The runtime filters an inner or left semi hash join publishes for
     /// its probe keys (`probe_exprs`, of types `key_types`), given the
     /// build side's plan and estimated rows. A `partitioned` build (one
@@ -510,7 +517,10 @@ impl Planner<'_> {
                 // capped there for the scan-size test and the planned size.
                 // So is a build cut by a predicate the estimator cannot
                 // model (TPC-H q20's `LIKE`: estimated 16M, holds 869K).
-                let guessed = filtered_aggregate(build) || guessed_filter(build);
+                // And so is one that reads through a security barrier, whatever
+                // the policy's filter is.
+                let guessed =
+                    self.reads_guarded(build) || filtered_aggregate(build) || guessed_filter(build);
                 #[expect(clippy::cast_precision_loss, reason = "estimates")]
                 let rows = if s.bloom_max_items > 0 && guessed {
                     build_rows.min(s.bloom_max_items as f64)
