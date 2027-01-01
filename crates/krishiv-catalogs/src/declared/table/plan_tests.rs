@@ -12,7 +12,7 @@ use krishiv_connectors_iceberg::testing::{WrittenTable, write_table};
 use krishiv_session::catalog_decl::DeclMode;
 use serde_json::{Value, json};
 
-use super::super::super::read_tests::{rows, session, session_with};
+use super::super::super::read_tests::{rows, session, session_under, session_with};
 use super::super::super::vended_read_tests::{self, WRITER, ids, s3_table, signed_with, vended};
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3};
@@ -132,7 +132,89 @@ fn a_planned_table_reads_the_files_of_the_plan() {
     let body: Value = serde_json::from_str(&plan.body).unwrap();
     assert_eq!(body["snapshot-id"], json!(snapshot));
     assert_eq!(body["use-snapshot-schema"], json!(false));
-    assert!(body.get("filter").is_none() && body.get("select").is_none());
+    let sent = body["filter"].to_string();
+    assert!(
+        sent.contains(r#""type":"gt""#) && sent.contains(r#""term":"id""#),
+        "{sent}"
+    );
+    assert_eq!(body["select"], json!(["id", "name"]));
+}
+
+/// The bodies of the plan requests.
+fn plan_bodies(server: &Server) -> Vec<Value> {
+    let seen = server.seen();
+    let plans = seen.iter().filter(|r| r.target.ends_with("/plan"));
+    plans
+        .map(|r| serde_json::from_str(&r.body).unwrap())
+        .collect()
+}
+
+/// A column only the filter reads is in `select`, and what the catalog's language cannot say is not sent.
+#[test]
+fn the_request_names_every_column_read_and_only_the_filter_it_can_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog(&table, move |_| ok(&plan));
+    let s = session(&server, None);
+    assert_eq!(
+        rows(
+            &s,
+            "SELECT id, 'x' FROM lake.db.t WHERE name < 'c' AND length(name) + id = 3"
+        ),
+        named(&[(2, "x")])
+    );
+    let bodies = plan_bodies(&server);
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["select"], json!(["id", "name"]));
+    let sent = bodies[0]["filter"].to_string();
+    assert!(
+        sent.contains(r#""value":"c""#) && !sent.contains('3'),
+        "{sent}"
+    );
+}
+
+/// A catalog that lists fewer files because of the filter gives the same rows.
+#[test]
+fn a_file_the_catalog_leaves_out_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": [tasks[1]]});
+    let server = catalog(&table, move |_| ok(&plan));
+    let s = session(&server, None);
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t WHERE id = 3"),
+        named(&[(3, "c")])
+    );
+}
+
+/// `EXPLAIN` asks the catalog for nothing and shows what a run would send; each run asks again.
+#[test]
+fn explain_asks_for_no_plan_and_each_run_asks_for_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog(&table, move |_| ok(&plan));
+    let s = session(&server, None);
+    let text = block_on(async {
+        let batches = s
+            .sql("EXPLAIN SELECT id FROM lake.db.t WHERE id > 1")
+            .await?
+            .collect()
+            .await?;
+        Ok::<_, krishiv_common::error::KrishivError>(format!("{batches:?}"))
+    })
+    .unwrap();
+    assert!(
+        text.contains("PlannedBy: catalog, CatalogFilter: "),
+        "{text}"
+    );
+    assert!(calls(&server).is_empty(), "{:?}", calls(&server));
+    let frame = block_on(s.sql("SELECT id FROM lake.db.t WHERE id > 1")).unwrap();
+    for _ in 0..2 {
+        block_on(frame.collect()).unwrap();
+    }
+    assert_eq!(plan_bodies(&server).len(), 2);
 }
 
 #[test]
@@ -251,6 +333,66 @@ fn a_tables_own_token_authorizes_its_planning() {
         ("tasks", false),
     ];
     assert_eq!(sent, expected.map(|(t, own)| (t.to_owned(), own)));
+}
+
+/// Every privilege allowed; `t` only without the rows its filter hides.
+struct HidesARow;
+
+impl krishiv_session::AccessPolicy for HidesARow {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        use krishiv_session::{AccessDecision, Securable};
+        let decision = match securable {
+            Securable::Table(t) if t.name == "t" => {
+                let hides = krishiv_sql::parse_and_lower_named_expression(
+                    "name <> 'b'",
+                    &krishiv_sql::ParserOptions::default(),
+                    krishiv_plan::SourceId(0),
+                );
+                AccessDecision::AllowWith(krishiv_plan::analyzer::RowColumnPolicy {
+                    row_filter: Some(hides.unwrap()),
+                    column_masks: std::collections::BTreeMap::new(),
+                })
+            }
+            _ => AccessDecision::Allow,
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The catalog learns neither a policy's filter nor, over one, the query's: which files it then leaves out could
+/// show what the policy hides.
+#[test]
+fn no_filter_is_sent_for_a_table_with_a_row_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (table, tasks) = table(dir.path());
+    let plan = json!({"status": "completed", "file-scan-tasks": tasks});
+    let server = catalog(&table, move |_| ok(&plan));
+    let pairs = [
+        ("krishiv.catalog.lake.type", "iceberg-rest"),
+        ("krishiv.catalog.lake.uri", server.base.as_str()),
+        ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+    ];
+    let policy = std::sync::Arc::new(HidesARow);
+    let s = session_under(Some(policy), DeclMode::Embedded, &pairs, &[]);
+    assert_eq!(
+        rows(&s, "SELECT id, name FROM lake.db.t WHERE id > 1"),
+        named(&[(3, "c")])
+    );
+    let bodies = plan_bodies(&server);
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].get("filter").is_none(), "{}", bodies[0]);
 }
 
 /// The answers of the tasks never come: the plan is cancelled when the read is dropped.

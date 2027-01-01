@@ -34,6 +34,7 @@ struct Log {
 struct Table {
     inner: Arc<MemoryTable>,
     log: Arc<Log>,
+    always: bool,
 }
 
 impl TableProvider for Table {
@@ -41,6 +42,7 @@ impl TableProvider for Table {
         Ok(Arc::new(Deciding {
             inner: self.inner.scan()?,
             log: Arc::clone(&self.log),
+            always: self.always,
         }))
     }
 }
@@ -48,6 +50,7 @@ impl TableProvider for Table {
 struct Deciding {
     inner: Arc<dyn ScanPushdown>,
     log: Arc<Log>,
+    always: bool,
 }
 
 impl ScanPushdown for Deciding {
@@ -62,6 +65,9 @@ impl ScanPushdown for Deciding {
     }
     fn decides_once(&self) -> bool {
         true
+    }
+    fn decides_without_filter(&self) -> bool {
+        self.always
     }
     fn decide(
         &self,
@@ -136,6 +142,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with(false)
+}
+
+/// The same table; with `always` the source is asked without a filter too.
+fn fixture_with(always: bool) -> Fixture {
     let env = env();
     let inner = env.tables.provider(&scan_of_t()).unwrap();
     let log = Arc::new(Log::default());
@@ -148,6 +159,7 @@ fn fixture() -> Fixture {
         table: Arc::new(Table {
             inner: memory,
             log: Arc::clone(&log),
+            always,
         }),
         bound: Mutex::new(Vec::new()),
     });
@@ -393,4 +405,41 @@ fn under_a_barrier_the_source_is_not_asked_and_the_policy_filter_stays() {
     // `a` is 0..9 with 3 and 7 NULL: 6, 8 and 9 pass.
     assert_eq!(first_column(&plan), [60, 80, 90]);
     assert!(f.log.decides.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_scan_that_always_decides_is_bound_without_a_filter_and_read_once() {
+    let f = fixture_with(true);
+    let plan = f.plan("SELECT b FROM t", true);
+    assert!(decided(&plan), "{plan}");
+    assert_eq!(f.rows(&plan), 10);
+    assert_eq!(*f.log.reads.lock().unwrap(), 1);
+    let decides = f.log.decides.lock().unwrap();
+    assert_eq!(decides.len(), 1);
+    assert!(decides[0].is_empty(), "{decides:?}");
+}
+
+#[test]
+fn a_scan_that_always_decides_gets_no_conjunct_of_a_policy() {
+    let f = fixture_with(true);
+    let plan = f.plan_guarded("SELECT b FROM t WHERE a > 5");
+    assert!(decided(&plan), "{plan}");
+    // The engine applies the whole policy filter over the bound read.
+    assert_eq!(first_column(&plan), [60, 80, 90]);
+    assert_eq!(*f.log.reads.lock().unwrap(), 1);
+    let decides = f.log.decides.lock().unwrap();
+    assert_eq!(decides.len(), 1);
+    assert!(decides[0].is_empty(), "{decides:?}");
+}
+
+#[test]
+fn a_scan_that_always_decides_does_not_run_undecided() {
+    for sql in ["SELECT b FROM t", "SELECT b FROM t WHERE a > 5"] {
+        let f = fixture_with(true);
+        let plan = f.plan(sql, false);
+        assert!(f.log.decides.lock().unwrap().is_empty());
+        let err = run(&plan).unwrap_err();
+        assert!(err.to_string().contains("without its decision"), "{err}");
+        assert_eq!(*f.log.reads.lock().unwrap(), 0);
+    }
 }

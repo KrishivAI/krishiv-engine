@@ -81,7 +81,7 @@ fn task(file: &Value, deletes: &[u64]) -> Value {
 }
 
 fn plan(answers: &[Value]) -> Result<(ScanPlan, DeleteIndex), String> {
-    let mut builder = PlanBuilder::new(&snapshot());
+    let mut builder = PlanBuilder::new(&snapshot(), false);
     for answer in answers {
         let tasks: ScanTasks = serde_json::from_value(answer.clone()).map_err(|e| e.to_string())?;
         builder.add(
@@ -209,6 +209,24 @@ fn only_a_residual_filter_that_is_true_is_taken() {
     ] {
         refused(&with_filter(&filter), "residual filter");
     }
+}
+
+#[test]
+fn with_a_filter_sent_a_residual_filter_is_what_is_left_of_it() {
+    let add = |filter: Value| {
+        let mut task = task(&data("a"), &[]);
+        task["residual-filter"] = filter;
+        let tasks: ScanTasks = serde_json::from_value(answer(&[], &[task])).unwrap();
+        let mut builder = PlanBuilder::new(&snapshot(), true);
+        builder
+            .add(Vec::new(), tasks.file_scan_tasks.unwrap())
+            .map(|()| builder.finish().0.tasks.len())
+    };
+    let left = json!({ "type": "eq", "term": "id", "value": 1 });
+    for filter in [json!(true), json!(false), left] {
+        assert_eq!(add(filter), Ok(1));
+    }
+    assert!(add(json!(null)).unwrap_err().contains("null"));
 }
 
 /// Answers arrive in any order, so the first description of a delete file must not win over another.

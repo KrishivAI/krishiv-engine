@@ -9,13 +9,15 @@
 //! tuple that does not fit its spec, a delete reference outside its answer, a
 //! data file named twice, a deletion vector that is incomplete or named by two
 //! data files, a delete file described in two ways, an encrypted file, a
-//! residual filter that is not `true`. An answer that says less than a manifest is
+//! residual filter without a filter sent. An answer that says less than a manifest is
 //! taken for what it says: there are no sequence numbers and no snapshot id of
 //! a file, and column bounds that could be read two ways are dropped.
 //!
-//! No filter is sent with a plan, so no rows of a file can be left to filter. A
-//! residual filter other than `true` names rows the catalog wants removed;
-//! Krishiv does not read such expressions, so the task is refused.
+//! With a filter sent, the residual filter of a task is what is left of it for
+//! that file. It is not read: Krishiv's own filter, which is never wider than
+//! the one sent, stays above the scan. With no filter sent, nothing can be left,
+//! so a residual filter other than `true` names rows the catalog wants removed,
+//! and the task is refused.
 //!
 //! Two forms are read where the spec and Java's client library differ: a
 //! partition tuple as an array in spec order or an object keyed by partition
@@ -136,12 +138,15 @@ pub(crate) struct PlanBuilder {
     by_path: HashMap<String, Arc<TaskDeletes>>,
     deletes: HashMap<DeleteKey, Arc<DeleteFileEntry>>,
     equality: bool,
+    /// Whether the request held a filter.
+    filtered: bool,
 }
 
 impl PlanBuilder {
-    /// A builder for a scan of `snapshot`.
-    pub(crate) fn new(snapshot: &TableSnapshot) -> Self {
+    /// A builder for a scan of `snapshot`; `filtered` says whether a filter was sent.
+    pub(crate) fn new(snapshot: &TableSnapshot, filtered: bool) -> Self {
         Self {
+            filtered,
             snapshot_id: snapshot.snapshot_id,
             specs: snapshot.partition_specs.clone(),
             types: snapshot
@@ -174,7 +179,13 @@ impl PlanBuilder {
                     file_name(&file.path)
                 ));
             }
-            if task.residual_filter.is_some_and(|f| !always_true(&f)) {
+            if task.residual_filter.as_ref().is_some_and(Value::is_null) {
+                return Err(format!(
+                    "the scan task of {} has a residual filter that is null",
+                    file_name(&file.path)
+                ));
+            }
+            if !self.filtered && task.residual_filter.is_some_and(|f| !always_true(&f)) {
                 return Err(format!(
                     "the scan task of {} has a residual filter, and no filter was sent",
                     file_name(&file.path)

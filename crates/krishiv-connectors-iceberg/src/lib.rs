@@ -21,6 +21,7 @@ pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};
 pub use iceberg_v0::metadata_tables::MetadataTableKind;
 pub use iceberg_v0::mv::IcebergMvTable;
 pub use iceberg_v0::provider::{IcebergTableProvider, WriteBranch};
+pub use iceberg_v0::server_read::{ServerPlannedProvider, ServerReads};
 pub use iceberg_v0::storage::StorageRegistration;
 pub use iceberg_v0::stream_source::{
     IcebergOffset, IcebergStreamOptions, IcebergStreamSource, ScanRunner, TableLoader,
@@ -30,7 +31,7 @@ pub use iceberg_v0::view::IcebergViewMetadata;
 pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
-pub use rest_plan::{PlanLimits, RestPlanTransport, ServerPlan};
+pub use rest_plan::{PlanLimits, PlanRequest, RestPlanTransport, ServerPlan};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).
 #[cfg(feature = "testing")]

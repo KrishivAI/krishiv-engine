@@ -5,15 +5,17 @@
 //! catalog client gives the connector, as [`rest_commit`](crate::rest_commit)
 //! does for commits.
 //!
-//! [`ServerPlan::fetch`] asks for the whole snapshot, with no filter and no
-//! column list: the plan is made when the table is opened, before the query's
-//! filter is known, and Krishiv applies its whole filter itself. The plan is
-//! read by [`IcebergTableProvider::open_planned`](crate::IcebergTableProvider::open_planned).
+//! [`ServerPlan::fetch`] asks for one snapshot with a [`PlanRequest`]: the part
+//! of the query's filter the spec can express (`plan/rest_filter.rs`), so that
+//! the catalog lists only files that can match, and the columns the scan reads.
+//! The filter only leaves out files: Krishiv applies its whole filter itself.
+//! The plan is read by
+//! [`IcebergTableProvider::open_planned`](crate::IcebergTableProvider::open_planned).
 //!
 //! A plan the caller stops waiting for (the future is dropped) or that fails
 //! half-way is cancelled at the catalog, best effort.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,10 +25,12 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::wipe_bytes;
+use krishiv_io::{ColumnPath, PushdownExpr};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::plan::rest_filter::{field_name, rest_filter};
 use crate::plan::server_plan::{PlanBuilder, ScanTasks};
 use crate::plan::{DeleteIndex, ScanPlan, TableSnapshot};
 
@@ -98,6 +102,71 @@ impl PlanLimits {
     }
 }
 
+/// What one scan asks a catalog to plan, next to the snapshot.
+///
+/// The filter holds constants of the query's text, so this has no `Debug`.
+#[derive(Clone, Default)]
+pub struct PlanRequest {
+    use_snapshot_schema: bool,
+    filter: Option<Value>,
+    select: Option<Vec<String>>,
+}
+
+impl PlanRequest {
+    /// A request for every file of the snapshot and all its columns. `use_snapshot_schema` is for a
+    /// snapshot read by its id, a time or a tag (REST spec: a branch is read with the table's
+    /// current schema).
+    #[must_use]
+    pub fn new(use_snapshot_schema: bool) -> Self {
+        Self {
+            use_snapshot_schema,
+            filter: None,
+            select: None,
+        }
+    }
+
+    /// Asks only for files that can hold rows of `filters`, all of which must hold. What the spec
+    /// cannot express is left out, so the plan can hold more files than match, never fewer.
+    #[must_use]
+    pub fn with_filters(mut self, snapshot: &TableSnapshot, filters: &[PushdownExpr]) -> Self {
+        self.filter = rest_filter(filters, &snapshot.fields);
+        self
+    }
+
+    /// Names the columns the scan reads: `columns`, which must hold those that only the query's
+    /// filter needs. Equality deletes name their own columns. Nothing is named, which asks for all
+    /// columns, when `columns` is empty or one of them has a dot in a name.
+    #[must_use]
+    pub fn with_columns(mut self, columns: &[ColumnPath]) -> Self {
+        let names: Option<BTreeSet<String>> = columns.iter().map(field_name).collect();
+        self.select = names
+            .filter(|n| !n.is_empty())
+            .map(|n| n.into_iter().collect());
+        self
+    }
+
+    /// The filter as the spec's `Expression` in JSON text, for `EXPLAIN`.
+    #[must_use]
+    pub fn filter_text(&self) -> Option<String> {
+        self.filter.as_ref().map(Value::to_string)
+    }
+
+    fn body(self, snapshot_id: i64) -> Value {
+        let mut body = json!({
+            "snapshot-id": snapshot_id,
+            "case-sensitive": true,
+            "use-snapshot-schema": self.use_snapshot_schema,
+        });
+        if let Some(filter) = self.filter {
+            body["filter"] = filter;
+        }
+        if let Some(select) = self.select {
+            body["select"] = Value::from(select);
+        }
+        body
+    }
+}
+
 /// A finished plan of a catalog for one snapshot of a table.
 pub struct ServerPlan {
     pub(crate) snapshot_id: Option<i64>,
@@ -137,10 +206,19 @@ struct PlanError {
 }
 
 impl ServerPlan {
-    /// The catalog's plan of `snapshot`. `use_snapshot_schema` is for a
-    /// snapshot read by its id, a time or a tag (REST spec: a branch is read
-    /// with the table's current schema). A table without a snapshot has no
-    /// rows, and nothing is asked.
+    /// A plan of `snapshot` that lists no file, for the schemas of a scan the catalog has not planned yet.
+    pub(crate) fn without_files(snapshot: &TableSnapshot) -> Self {
+        Self {
+            snapshot_id: snapshot.snapshot_id,
+            plan: ScanPlan::default(),
+            index: DeleteIndex::default(),
+            plan_id: None,
+            credentials: Vec::new(),
+        }
+    }
+
+    /// The catalog's plan of `request` for `snapshot`. A table without a
+    /// snapshot has no rows, and nothing is asked.
     ///
     /// # Errors
     /// The transport's; [`RestPlanTransport::refuse`] for a plan the catalog
@@ -149,10 +227,10 @@ impl ServerPlan {
     pub async fn fetch(
         transport: Arc<dyn RestPlanTransport>,
         snapshot: &TableSnapshot,
-        use_snapshot_schema: bool,
+        request: PlanRequest,
         limits: &PlanLimits,
     ) -> Result<Self, KrishivError> {
-        let mut builder = PlanBuilder::new(snapshot);
+        let mut builder = PlanBuilder::new(snapshot, request.filter.is_some());
         let Some(snapshot_id) = snapshot.snapshot_id else {
             let (plan, index) = builder.finish();
             return Ok(Self {
@@ -171,12 +249,7 @@ impl ServerPlan {
             limits,
             bytes: 0,
         };
-        let request = json!({
-            "snapshot-id": snapshot_id,
-            "case-sensitive": true,
-            "use-snapshot-schema": use_snapshot_schema,
-        });
-        let planned = fetch.planned(request).await?;
+        let planned = fetch.planned(request.body(snapshot_id)).await?;
         let plan_id = fetch.running.plan_id.clone();
         let mut asked = HashSet::new();
         let mut waiting = fetch.take(planned.tasks, &mut builder, &mut asked)?;
