@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The canonical encoding of a scan's `APPROX_NEAREST` hint (version 17).
+//! The canonical encoding of a scan's `APPROX_NEAREST` hint (version 18).
 
 use super::Encoder;
 use crate::plan::ApproxNearest;

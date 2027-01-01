@@ -285,6 +285,19 @@ fn a_registered_table_is_changed_by_name() {
         ErrorClass::UnsupportedFeatureTableOperation,
         "{e}"
     );
+    let e = error(
+        &s,
+        &format!(
+            "MERGE INTO lance.`{}` t USING (SELECT 4 AS id) s ON t.id = s.id \
+             WHEN NOT MATCHED THEN INSERT *",
+            text(&table)
+        ),
+    );
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::UnsupportedFeatureTableOperation,
+        "{e}"
+    );
     assert_eq!(ok(&s, "SELECT * FROM t"), [["3"]]);
     block_on(async {
         s.sql("SELECT id + 1 AS id FROM t")

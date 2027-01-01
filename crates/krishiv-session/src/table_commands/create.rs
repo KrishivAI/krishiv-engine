@@ -1480,6 +1480,14 @@ impl Session {
             {
                 // The path as written: a table name is case-folded, a path is not.
                 let format = format.to_ascii_lowercase();
+                // SQL MERGE into a Lance table is not supported, by path as by name.
+                #[cfg(feature = "lance")]
+                if format == "lance" && operation == "MERGE INTO TABLE" {
+                    let quoted = format!("lance.`{}`", path.replace('`', "``"));
+                    return Ok(Err(crate::table_commands::lance_write_refused(
+                        quoted, operation,
+                    )));
+                }
                 Some((
                     path.clone(),
                     format!("{format}.`{}`", path.replace('`', "``")),

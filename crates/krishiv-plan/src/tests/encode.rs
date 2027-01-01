@@ -449,7 +449,7 @@ fn keys_are_stable() {
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
     assert_eq!(encoding.len(), 517, "{encoding:?}");
-    assert_eq!(hash.to_string(), "c0b8fabc41fdb005d889e1613a018435");
+    assert_eq!(hash.to_string(), "e8f4eeaef836a8f12d0a010c6c0061e2");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -462,13 +462,13 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "c515a8de8f2031071628270dde242a88");
+    assert_eq!(hash.to_string(), "851c243c06d69e6b409089525a829396");
     // An aggregate, whose record carries the map-order boundary.
     let agg =
         LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
     let (hash, encoding) = key(agg);
     assert_eq!(encoding.len(), 140, "{encoding:?}");
-    assert_eq!(hash.to_string(), "ccf9a2a469be9bce3b4e605620e79668");
+    assert_eq!(hash.to_string(), "9f0eef8ed0178b3540e7717da8fe2d9c");
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in
