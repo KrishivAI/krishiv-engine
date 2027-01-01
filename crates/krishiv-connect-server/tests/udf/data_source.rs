@@ -561,12 +561,14 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     }
     policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    // The same worker again, or a new one if the pool replaced it.
-    let reads = json_rows(&rows).1;
-    assert!(
-        reads == [r#"["2"]"#] || reads == [r#"["1"]"#],
-        "a refused read ran the source: {reads:?}"
+    // The pool kept the one worker of the first read, so its count holds every read that ran: a refused
+    // read on it gives 3, and one that lost it or started another gives another count or a second worker.
+    assert_eq!(
+        json_rows(&rows).1,
+        [r#"["2"]"#],
+        "a refused read ran the source"
     );
+    assert_eq!(run.pool.live_workers(), 1);
 }
 
 /// Interrupts a read whose reader is `read`, a Python function `endless`, once its first batch arrived: the call ends

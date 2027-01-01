@@ -3163,6 +3163,7 @@ impl core::marker::StructuralPartialEq for krishiv_session::pipelines::PipelineS
 pub struct krishiv_session::pipelines::Pipelines<'s>
 impl krishiv_session::pipelines::Pipelines<'_>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::deploy(&self, krishiv_session::pipelines::DeployRequest) -> core::result::Result<krishiv_session::pipelines::DeployPlan, krishiv_common::error::KrishivError>
+pub async fn krishiv_session::pipelines::Pipelines<'_>::is_owner(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<bool, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::list(&self) -> core::result::Result<alloc::vec::Vec<krishiv_session::pipelines::PipelineStatus>, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::pause(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
 pub async fn krishiv_session::pipelines::Pipelines<'_>::resume(&self, &krishiv_session::pipelines::PipelineKey) -> core::result::Result<krishiv_session::pipelines::PipelineStatus, krishiv_common::error::KrishivError>
@@ -4548,6 +4549,7 @@ pub fn krishiv_session::Session::register_batch_source(&self, &str, &str, arrow_
 pub fn krishiv_session::Session::register_planned_source(&self, &str, &str, arrow_schema::schema::SchemaRef, impl core::convert::Into<krishiv_session::SourceRead>, core::option::Option<alloc::sync::Arc<dyn krishiv_session::SourcePlanner>>) -> core::result::Result<(), krishiv_common::error::KrishivError>
 impl krishiv_session::Session
 pub fn krishiv_session::Session::set_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>)
+pub fn krishiv_session::Session::with_inbound_credential(&self, krishiv_session::auth::Method, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 impl krishiv_session::Session
 pub async fn krishiv_session::Session::statement_info(&self, &str) -> core::result::Result<krishiv_session::StatementInfo, krishiv_common::error::KrishivError>
 impl krishiv_session::Session

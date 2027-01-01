@@ -1387,6 +1387,31 @@
         },
         "type": "object"
       },
+      "TransferPipelineRequest": {
+        "properties": {
+          "ownerKind": {
+            "type": "string"
+          },
+          "ownerName": {
+            "type": "string"
+          },
+          "pipelineId": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TransferPipelineResponse": {
+        "properties": {
+          "pipeline": {
+            "$ref": "#/components/schemas/Pipeline"
+          }
+        },
+        "type": "object"
+      },
       "ValidateResourceGroupConfigRequest": {
         "properties": {
           "document": {
@@ -1413,7 +1438,7 @@
   },
   "info": {
     "title": "krishiv.admin.v1",
-    "version": "10"
+    "version": "11"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2108,6 +2133,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StopPipelineResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "the error envelope"
+          }
+        },
+        "x-privilege": "authenticated"
+      }
+    },
+    "/api/admin/v1/pipelines/{pipeline_id}:transfer": {
+      "post": {
+        "operationId": "TransferPipeline",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pipeline_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferPipelineRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferPipelineResponse"
                 }
               }
             },

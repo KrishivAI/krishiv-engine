@@ -238,6 +238,23 @@ impl PipelineCatalog {
         versions.remove(&version).unwrap();
     }
 
+    /// Records on every member of the current version that `by` deployed client code with it. No
+    /// deploy can do that yet.
+    #[cfg(test)]
+    pub(crate) fn add_client_code_for_test(&mut self, pipeline_id: &str, by: &OwnerIdentity) {
+        use super::record::{ClientCode, ClientCodeKind, Sha256};
+        let version = self.rows[pipeline_id].current_version;
+        let versions = self.deployments.get_mut(pipeline_id).unwrap();
+        for member in &mut Arc::make_mut(versions.get_mut(&version).unwrap()).members {
+            member.code_set_by = Some(by.clone());
+            member.client_code = vec![ClientCode {
+                kind: ClientCodeKind::Inline,
+                ident: "mine".to_owned(),
+                sha256: Sha256([8; 32]),
+            }];
+        }
+    }
+
     /// The explicit name of a pipeline keyed by one.
     pub(crate) fn name_of(&self, pipeline_id: &str) -> Option<&str> {
         self.names

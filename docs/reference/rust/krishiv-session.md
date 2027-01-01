@@ -13527,6 +13527,12 @@ pub struct Pipelines<'s> {
   The state of one pipeline.
 
 - ```rust
+  pub async fn is_owner(self: &Self, key: &PipelineKey) -> Result<bool, KrishivError> { /* ... */ }
+  ```
+  Whether the caller is the pipeline's owner: the same name, kind and tenant. The name in
+  [`PipelineStatus::owner`] alone does not tell a user from a service of that name.
+
+- ```rust
   pub async fn list(self: &Self) -> Result<Vec<PipelineStatus>, KrishivError> { /* ... */ }
   ```
   The pipelines the caller owns or manages.

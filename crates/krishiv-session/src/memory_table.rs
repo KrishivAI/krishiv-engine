@@ -19,7 +19,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 
-use crate::catalog::TempTable;
+use crate::catalog::{SourceCode, TempTable};
 use crate::partitioned_source::{self, PartitionedSource, PlannedPartitions, SourceRead};
 use crate::session::{Session, internal};
 
@@ -497,20 +497,23 @@ impl Session {
         if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
-        let table = self.source_table(label, schema, source.into(), planner)?;
+        let table =
+            self.source_table(label, schema, source.into(), planner, SourceCode::Embedder)?;
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(name, table, case_sensitive);
         self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 
-    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan.
+    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan. `code` is whose
+    /// code `source` is, which decides the right a read of the table needs.
     pub(crate) fn source_table(
         &self,
         label: &str,
         schema: SchemaRef,
         source: SourceRead,
         planner: Option<Arc<dyn SourcePlanner>>,
+        code: SourceCode,
     ) -> Result<TempTable, KrishivError> {
         let columns = schema
             .fields()
@@ -537,7 +540,7 @@ impl Session {
                 planner,
                 planned: PlanSlot::default(),
             }),
-            user_code: true,
+            code,
         })
     }
 }
