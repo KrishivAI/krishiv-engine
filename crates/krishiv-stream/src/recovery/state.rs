@@ -925,7 +925,7 @@ impl OpenState {
 }
 
 /// Whether `a` and `b` are the same snapshots, in any order. Each operator has one per key-group range.
-fn same_snapshots(mut a: Vec<&StateSnapshot>, mut b: Vec<&StateSnapshot>) -> bool {
+fn same_snapshots<'a>(mut a: Vec<&'a StateSnapshot>, mut b: Vec<&'a StateSnapshot>) -> bool {
     for list in [&mut a, &mut b] {
         list.sort_unstable_by_key(|s| (s.namespace.operator, s.groups.start));
     }
