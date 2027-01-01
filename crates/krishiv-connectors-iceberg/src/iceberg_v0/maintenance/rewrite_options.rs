@@ -100,7 +100,7 @@ fn taken(strategy: RewriteStrategy, key: &str) -> bool {
 pub(crate) fn curve_widths(map: &BTreeMap<String, String>) -> (usize, usize) {
     let read = |name: &str, default: usize| {
         map.get(name)
-            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(|v| java_int(v).ok())
             .and_then(|v| usize::try_from(v).ok())
             .filter(|v| *v > 0)
             .unwrap_or(default)
@@ -491,6 +491,13 @@ fn job_order(v: Option<&str>) -> Result<JobOrder, KrishivError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The widths are read as the options are parsed: Java's integers, in any BMP digits.
+    #[test]
+    fn curve_widths_read_the_digits_the_parser_takes() {
+        let map = [(MAX_OUTPUT_SIZE.to_owned(), "\u{ff12}".to_owned())].into();
+        assert_eq!(curve_widths(&map), (2, 2));
+    }
 
     fn opts(pairs: &[(&str, &str)]) -> Result<RewriteOptions, KrishivError> {
         let m = pairs

@@ -17,11 +17,12 @@ the entries hold rules and limits that the lines here leave out. Add or change a
 One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 
 - Paths are relative to this crate
-- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes
+- `src/plan.rs` relation nodes; `src/expr.rs` expression nodes (`ColumnRef::metadata`: `Dataset.metadataColumn`, hidden columns only)
 - `src/plan/source.rs` `ReadSource`, `Scan` and `StreamScan`; `LogicalPlan::is_streaming`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
 - `src/encode.rs` canonical encoding and `StructuralHash`
@@ -51,7 +52,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/ivm/node.rs` `IvmPlan`, ΔQ as its own tree
 - `src/fingerprint.rs` `plan_fingerprint` (`plan_fp`) and `key_fingerprint`; a new `ResolutionConf` field must be written into it
 - `src/cache/stable.rs` the spelled, versioned tags of types, literals and enums in the normalized encoding (never `Debug` text)
-- `src/analyzer/resolve.rs` Resolve stage; `src/analyzer/builtins.rs` `BuiltinFunctions`
+- `src/analyzer/resolve.rs` Resolve stage (`free_ids.rs`: the first free attribute id; `src/plan/keep.rs`: plan keep-alive handles); `src/analyzer/builtins.rs` `BuiltinFunctions`
 - `src/ai.rs`, `src/analyzer/exprs/ai.rs`, `src/analyzer/exprs/ai_tasks.rs` AI calls: the call identity, the analysis of the AI functions, and the task functions rendered to a system prompt
 - `src/tests/inventory.rs` node inventory checked by the tests
 

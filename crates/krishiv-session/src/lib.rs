@@ -77,6 +77,9 @@ mod explain_graph;
 mod function_commands;
 pub mod functions;
 pub mod grants;
+#[cfg(test)]
+#[cfg(feature = "hdfs")]
+mod hdfs_tests;
 mod history;
 mod identifier_clause;
 mod introspection;
@@ -87,6 +90,7 @@ mod jdbc_read;
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
 mod js_udfs;
+mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -132,6 +136,7 @@ mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod read_files_call;
 mod records;
 mod recursion;
 pub mod resource_groups;
@@ -164,6 +169,7 @@ mod system_groups;
 mod system_mvs;
 mod system_pipelines;
 mod table_commands;
+mod table_functions;
 mod telemetry;
 mod trace_context;
 pub use trace_context::trace_id_of;
@@ -197,6 +203,8 @@ pub use sessions::Transport;
 pub use streaming::{DataStreamReader, DataStreamWriter};
 pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
 pub use system::{capabilities, register_build_features, register_format, register_surface};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 
@@ -205,7 +213,8 @@ pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
-    JoinType, ObservedSink, StorageLevel,
+    JoinType, MergeIntoWriter, ObservedSink, StorageLevel, WhenMatched, WhenNotMatched,
+    WhenNotMatchedBySource,
 };
 pub use explain::Estimate;
 pub use explain_graph::{
