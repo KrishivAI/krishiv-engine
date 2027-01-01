@@ -17,12 +17,11 @@ use krishiv_exec::Result;
 use krishiv_exec::physical::{
     OperatorId, PhysNode, PhysicalPlan, StreamDeltaScanPlan, WorkerContext,
 };
-use krishiv_plan::ReadSource;
 use krishiv_state::{MemoryBackend, StateBackend, StateOperatorId};
 use krishiv_types::stream::QueryId;
 
-use super::lower::{ChangeBinding, LoweredRefresh, RefreshState, lower_refresh, unsupported};
-use super::state::with_state_ids;
+use super::lower::{ChangeBinding, LoweredRefresh, RefreshState, lower_refresh};
+use super::state::{table_name, with_state_ids};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::ivm_state::internal;
 use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor};
@@ -38,7 +37,8 @@ mod tests;
 /// version, so it does not matter which is which.
 ///
 /// # Errors
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a scan of something that is not a table.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a scan the refresh cannot follow: of something that is not a table, of an older
+/// version, or with read options. The lowering refuses the same ones.
 pub fn source_names(plan: &PhysicalPlan) -> Result<PlanSources> {
     fn visit<'p>(node: &'p PhysNode, scans: &mut Vec<&'p StreamDeltaScanPlan>) {
         if let PhysNode::StreamDeltaScan(scan) = node {
@@ -52,12 +52,7 @@ pub fn source_names(plan: &PhysicalPlan) -> Result<PlanSources> {
     visit(plan.root(), &mut scans);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let names = scans.into_iter().map(|scan| {
-        let ReadSource::Table { name, .. } = &scan.scan.scan.source else {
-            return Err(unsupported(
-                "an incremental refresh from a source that is not a table",
-            ));
-        };
-        let name = quote_parts(name);
+        let name = quote_parts(table_name(&scan.scan.scan.source)?);
         let nth = seen.entry(name.clone()).or_default();
         *nth += 1;
         Ok(match *nth {
@@ -160,8 +155,27 @@ fn check_complete(operators: &[AssignedState], partitions: u32) -> Result<()> {
     Ok(())
 }
 
-/// The error of the plan check for operators that do not pair, whose parameters are Spark's.
+/// The error of a refresh that reads changes over a checkpoint without any epoch.
+pub(super) fn lost_checkpoint(operators: &[AssignedState]) -> KrishivError {
+    does_not_pair(
+        operators,
+        "the refresh reads only the changes of its tables, and the checkpoint that says what the view already holds \
+         is gone"
+            .to_owned(),
+    )
+}
+
 fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) -> KrishivError {
+    let why = format!(
+        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
+         operator for the rows before them",
+        of.descriptor.kind.spark_name()
+    );
+    does_not_pair(operators, why)
+}
+
+/// The error of the plan check for operators that do not pair, whose parameters are Spark's.
+fn does_not_pair(operators: &[AssignedState], why: String) -> KrishivError {
     let render = |operators: &mut dyn Iterator<Item = (usize, &OperatorDescriptor)>| {
         operators
             .map(|(at, op)| {
@@ -180,11 +194,7 @@ fn missing_state(operators: &[AssignedState], of: &AssignedState, name: &str) ->
         ops_in_metadata_seq: render(&mut stored),
         ops_in_cur_batch_seq: render(&mut plan),
     })
-    .with_cause(internal(format!(
-        "the refresh reads only the changes of its tables, and the checkpoint does not have state `{name}` of the `{}` \
-         operator for the rows before them",
-        of.descriptor.kind.spark_name()
-    )))
+    .with_cause(internal(why))
 }
 
 /// Whether `error` says that the checkpoint's state is not that of the plan: a full refresh, which starts with none,

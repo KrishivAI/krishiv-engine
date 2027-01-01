@@ -66,7 +66,8 @@ fn is_event_time(t: &DataType) -> bool {
         DataType::Struct(s) => s
             .fields()
             .iter()
-            .any(|f| f.name() == "end" && *f.data_type() == DataType::Timestamp),
+            .find(|f| f.name() == "end")
+            .is_some_and(|f| *f.data_type() == DataType::Timestamp),
         _ => false,
     }
 }

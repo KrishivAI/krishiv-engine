@@ -32,7 +32,7 @@ use krishiv_exec::python_relation::{
 };
 use krishiv_exec::{LocalState, OperatorOutput, TaskContext};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
-use krishiv_memory::Reservation;
+use krishiv_memory::{MemoryPool, Reservation};
 use krishiv_plan::StatefulKind;
 use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
@@ -207,9 +207,12 @@ impl PreparedRelationUdf for BatchCall {
 
     fn open_in(
         &self,
+        pool: &Arc<dyn MemoryPool>,
         slot: Option<RelationSlot>,
-        context: &dyn Fn() -> Arc<TaskContext>,
+        context: Option<&dyn Fn() -> Arc<TaskContext>>,
     ) -> Result<Box<dyn UdfTask>> {
+        let context =
+            context.ok_or_else(|| internal("a stateful Python task was opened outside a query"))?;
         let slot = task_slot(&self.factory.pool, &self.factory.owner, slot)?;
         let (ended, end) = oneshot::channel();
         let exec = context();
@@ -218,7 +221,7 @@ impl PreparedRelationUdf for BatchCall {
             ended: Mutex::new(Some(ended)),
             end: AsyncMutex::new(Some(end)),
             epoch: AsyncMutex::new(Epoch {
-                operator: self.operator(slot)?,
+                operator: self.operator(slot, pool)?,
                 input: Arc::clone(&self.processor.input_schema),
                 initial: self.processor.initial_state_schema.clone(),
                 keys: self.key_types.len(),
@@ -237,8 +240,9 @@ impl PreparedRelationUdf for BatchCall {
 }
 
 impl BatchCall {
-    /// The operator of one task, whose caller holds `slot`.
-    fn operator(&self, slot: TaskSlot) -> Result<StatefulOperator> {
+    /// The operator of one task, whose caller holds `slot` and charges its worker to `pool`.
+    fn operator(&self, slot: TaskSlot, pool: &Arc<dyn MemoryPool>) -> Result<StatefulOperator> {
+        let memory = Arc::clone(pool);
         let factory = Arc::clone(&self.factory);
         let slot = Mutex::new(Some(slot));
         let keys = self.key_types.len();
@@ -248,7 +252,11 @@ impl BatchCall {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
                 .ok_or_else(|| internal("a stateful Python task asked for a second caller"))?;
-            Ok(Box::new(factory.caller_in(slot, true)?))
+            Ok(Box::new(factory.caller_in(
+                slot,
+                true,
+                Some(Arc::clone(&memory)),
+            )?))
         };
         let ordinals: Vec<usize> = (0..keys).collect();
         // The state lives for this query only, so its slot is the first one.

@@ -1551,6 +1551,7 @@ impl Sink for RelationSink {
             driver: Driver {
                 lanes: Lane::at_home(
                     Lane::group(
+                        ctx.query().python_pool(),
                         self.lanes.iter().map(|_| consumer.reservation()),
                         self.shape.paired(),
                     ),

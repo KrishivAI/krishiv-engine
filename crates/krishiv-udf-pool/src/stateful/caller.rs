@@ -24,6 +24,7 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonWorkerExited, OperationCanceled,
 };
 use krishiv_exec::python_relation::{Frame, RunnerConf};
+use krishiv_memory::MemoryPool;
 use krishiv_stream::stateful::{
     Call, CallStep, GroupStateChange, GroupStateTimeout, KeyRows, KeyedStateServer,
     ProcessorCaller, ProcessorCallerFactory, ProcessorKind, ProcessorSpec, StateKey, TimeMode,
@@ -168,13 +169,19 @@ impl ProcessorCallerFactory for CallerFactory {
                 &self.owner,
             )
         })?;
-        Ok(Box::new(self.caller_in(slot, false)?))
+        Ok(Box::new(self.caller_in(slot, false, None)?))
     }
 }
 
 impl CallerFactory {
     /// A caller that holds `slot`, for a task of a `batch` query (one epoch without a watermark) or of a stream.
-    pub(crate) fn caller_in(&self, slot: TaskSlot, batch: bool) -> Result<Caller> {
+    /// Its worker's memory is charged to `memory`, its query's pool.
+    pub(crate) fn caller_in(
+        &self,
+        slot: TaskSlot,
+        batch: bool,
+        memory: Option<Arc<dyn MemoryPool>>,
+    ) -> Result<Caller> {
         let as_bytes = self
             .spec
             .conf
@@ -196,6 +203,7 @@ impl CallerFactory {
             artifacts: Arc::clone(&self.artifacts),
             spec: self.spec.clone(),
             slot: Some(slot),
+            memory,
             state,
             processor: None,
             pending: None,
@@ -289,6 +297,8 @@ pub(crate) struct Caller {
     spec: StatefulCallSpec,
     /// Until [`ProcessorCaller::open`], which gives it to the job.
     slot: Option<TaskSlot>,
+    /// The query's pool, which the worker's memory is charged to; a stream's operator hands over none.
+    memory: Option<Arc<dyn MemoryPool>>,
     state: StateAccess,
     processor: Option<ProcessorSpec>,
     /// A started call, sent by the first step (which has the epoch's clocks).
@@ -359,6 +369,7 @@ impl Caller {
             .slot
             .take()
             .ok_or_else(|| internal("a stateful Python caller was opened twice"))?;
+        let memory = self.memory.clone();
         let (server, worker_end) =
             socket::pair().map_err(|e| internal(format!("cannot make a state socket: {e}")))?;
         let (requests, thread) = match &self.state {
@@ -401,10 +412,15 @@ impl Caller {
             &self.owner,
             Box::new(move || {
                 let mut job = job;
-                let outcome =
-                    with_worker(&pool, &owner, &registered, &artifacts, &call, |worker| {
-                        drive(worker, &mut job, worker_end)
-                    });
+                let outcome = with_worker(
+                    &pool,
+                    &owner,
+                    &registered,
+                    &artifacts,
+                    &call,
+                    memory.as_ref(),
+                    |worker| drive(worker, &mut job, worker_end),
+                );
                 drop(slot);
                 match outcome {
                     // Last of all: the operator may start another task of the session now.

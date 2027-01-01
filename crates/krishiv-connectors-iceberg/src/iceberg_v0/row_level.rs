@@ -245,7 +245,7 @@ impl RowLevelTable for IcebergRowLevel {
         let found = self
             .provider
             .write_target()
-            .is_some_and(|t| super::append::records_idempotency_key(&t.base, key));
+            .is_some_and(|t| super::append::records_idempotency_key(&t.base, key, &t.branch));
         Box::pin(std::future::ready(Ok(found)))
     }
 

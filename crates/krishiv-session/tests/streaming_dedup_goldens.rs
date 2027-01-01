@@ -162,6 +162,8 @@ fn shaped(shape: &str, s: &DataFrame) -> Result<Option<DataFrame>, KrishivError>
             (s.with_watermark("t", "0 seconds")?).drop_duplicates_within_watermark(["k"])
         }
         "ww_window_wm" => windowed()?.drop_duplicates_within_watermark(["k"]),
+        "dd_empty_list" => s.drop_duplicates_by_nothing(false),
+        "ww_empty_list_wm" => wm()?.drop_duplicates_by_nothing(true),
         "dd_then_dd" => wm()?.drop_duplicates(["k", "t"]).drop_duplicates(["t"]),
         _ => return Ok(None),
     }))
@@ -371,8 +373,75 @@ fn a_query_restarted_before_every_step_emits_what_spark_emitted() {
             }
             Ok(())
         })
-        .unwrap_or_else(|e: KrishivError| panic!("{id}: {e}"));
+        .unwrap_or_else(|e: KrishivError| panic!("{id}: {e:?}"));
     }
+}
+
+/// `dropDuplicates([])` and `dropDuplicatesWithinWatermark([])`: the query starts, and ends in its first batch.
+#[test]
+fn a_deduplication_by_an_empty_list_fails_as_spark_fails() {
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    for id in ["dd_empty_list-basic", "ww_empty_list_wm-basic"] {
+        let run = (golden["runs"].as_array().unwrap().iter())
+            .find(|run| run["id"] == id)
+            .unwrap();
+        let replay = Run::new(run);
+        replay.steps.add(run["steps"][0][0].as_array().unwrap());
+        let error = block_on(async {
+            let query = replay.start(Trigger::default(), None).await.unwrap();
+            query.await_termination().await.unwrap_err()
+        });
+        let seen = &run["observed"];
+        assert_eq!(error.error_class().name(), seen["condition"], "{id}");
+        assert_eq!(error.sql_state().unwrap(), seen["sqlstate"], "{id}");
+        let message = seen["parameters"]["message"].as_str().unwrap();
+        let ends = format!("terminated with exception: {message}");
+        assert!(error.message().ends_with(&ends), "{id}: {error}");
+        assert_eq!(replay.take(), [], "{id}");
+    }
+}
+
+/// One row dated 2099 moves the watermark past every later row; `krishiv.stream.futureRows.maxAhead` keeps it out.
+#[test]
+fn a_row_far_in_the_future_does_not_move_the_watermark_past_the_limit() {
+    let replay = |conf: Value| {
+        let run = serde_json::json!({"shape": "dd_key_time_wm", "conf": conf});
+        let replay = Run::new(&run);
+        replay.steps.add(&[
+            serde_json::json!({"k": "a", "t": "2099-01-01 00:00:00", "v": "far"}),
+            serde_json::json!({"k": "b", "t": "2026-01-01 00:01:00", "v": "b1"}),
+        ]);
+        replay
+    };
+    let last = |conf: Value| {
+        let replay = replay(conf);
+        block_on(async {
+            let query = replay.start(Trigger::default(), None).await?;
+            query.process_all_available().await?;
+            let first: Vec<_> = replay.take().into_iter().flat_map(|b| b.1).collect();
+            assert_eq!(first.len(), 2);
+            let next = serde_json::json!({"k": "c", "t": "2026-01-01 00:01:05", "v": "c1"});
+            replay.steps.add(&[next]);
+            query.process_all_available().await?;
+            query.stop().await?;
+            Ok::<_, KrishivError>(replay.take().into_iter().flat_map(|b| b.1).count())
+        })
+        .unwrap()
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    // As in Spark without the limit: the third row is late.
+    assert_eq!(last(serde_json::json!({})), 0);
+    assert_eq!(last(serde_json::json!({ahead: "1h"})), 1);
+
+    // No query writes the table the rows would go to.
+    let side = replay(serde_json::json!({ahead: "1h", action: "side_output"}));
+    let error = block_on(side.start(Trigger::default(), None)).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    // Without a limit the action has no effect.
+    assert_eq!(last(serde_json::json!({action: "side_output"})), 0);
 }
 
 /// The three recorded chains with a windowed count: in append mode the count waits for S4. When it runs, move

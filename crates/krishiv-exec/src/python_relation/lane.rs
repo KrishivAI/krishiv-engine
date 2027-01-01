@@ -49,7 +49,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use arrow_array::RecordBatch;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
-use krishiv_memory::Reservation;
+use krishiv_memory::{MemoryPool, Reservation};
 
 use super::{Frame, PreparedRelationUdf, RelationSlot, UdfTask};
 use crate::context::{OperatorId, QueryContext, TaskContext};
@@ -166,6 +166,8 @@ pub(super) struct Lane {
     /// Where the lane's task runs, for a runtime that drives an operator in
     /// it ([`PreparedRelationUdf::open_in`]).
     home: Option<Home>,
+    /// The query's pool, which the UDF runtime reserves its worker in.
+    pool: Arc<dyn MemoryPool>,
 }
 
 /// The query, the executor and the operator a lane's task belongs to.
@@ -192,15 +194,17 @@ impl Lane {
     /// The lanes of one driver, one per reservation, whose results reserve
     /// in that reservation's consumer. With `peered` (an aggregate's lanes)
     /// each reads no result while it holds more rows than a peer still
-    /// running that has frames to take; else every lane is alone.
+    /// running that has frames to take; else every lane is alone. `pool` is
+    /// the query's ([`PreparedRelationUdf::open_in`]).
     pub(super) fn group(
+        pool: &Arc<dyn MemoryPool>,
         memories: impl IntoIterator<Item = Reservation>,
         peered: bool,
     ) -> Vec<Self> {
         if !peered {
             return memories
                 .into_iter()
-                .flat_map(|memory| Self::group([memory], true))
+                .flat_map(|memory| Self::group(pool, [memory], true))
                 .collect();
         }
         let peers: Peers = memories
@@ -232,6 +236,7 @@ impl Lane {
                     peers: Arc::clone(&peers),
                     index,
                     home: None,
+                    pool: Arc::clone(pool),
                 }
             })
             .collect()
@@ -277,17 +282,20 @@ impl Lane {
         {
             let mut p = lock(&self.pump);
             if matches!(*p, Pump::Idle) {
-                let task = match &self.home {
-                    None => udf.open(slot)?,
-                    Some(home) => udf.open_in(slot, &|| {
+                let context = self.home.as_ref().map(|home| {
+                    || {
                         Arc::new(TaskContext::for_stream(
                             Arc::clone(&home.query),
                             Arc::clone(&home.executor),
                             home.op,
                             "PythonStateful",
                         ))
-                    })?,
-                };
+                    }
+                });
+                let context = context
+                    .as_ref()
+                    .map(|context| context as &dyn Fn() -> Arc<TaskContext>);
+                let task = udf.open_in(&self.pool, slot, context)?;
                 *p = Pump::Running(pump(task, Arc::clone(&self.peers), self.index));
             }
         }
