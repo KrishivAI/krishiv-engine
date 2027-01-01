@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``transformWithState`` of an embedded session over batch data: the processor runs in this process."""
+"""``transformWithState`` and ``applyInPandasWithState`` of an embedded session: the processor runs in this process."""
 
 from __future__ import annotations
 
 import struct
+import threading
+import time
+from collections.abc import Callable
 from importlib.util import find_spec
 from typing import Any
 
@@ -11,11 +14,12 @@ import pyarrow as pa
 import pytest
 
 from krishiv import _native
-from krishiv.errors import PySparkNotImplementedError
+from krishiv.errors import PySparkNotImplementedError, StreamingQueryException
 from krishiv.sql import Row
 from krishiv.sql.session import SparkSession
 from krishiv.sql.streaming import StatefulProcessor, StatefulProcessorHandle
 from krishiv.sql.streaming import _state_messages as messages
+from krishiv.sql.streaming.state import GroupStateTimeout
 from krishiv.sql.streaming.stateful_processor_util import TransformWithStateInPandasUdfUtils
 from krishiv.sql.types import StructType
 
@@ -166,6 +170,101 @@ def test_an_event_time_column_is_refused() -> None:
     grouped = _spark().createDataFrame([("a", 1)], KEYS).groupBy("k")
     with pytest.raises(PySparkNotImplementedError, match="eventTimeColumnName"):
         grouped.transformWithState(_Totals(), OUTPUT, "Update", "EventTime", eventTimeColumnName="ts")
+
+
+# --- streaming queries ---
+
+
+class _CountsWithTimers(StatefulProcessor):
+    """Counts the rows of a key, and returns the count again when the timer of the batch before is due."""
+
+    def init(self, handle: StatefulProcessorHandle) -> None:
+        self.handle = handle
+        self.rows = handle.getValueState("rows", "n long")
+
+    def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+        before = self.rows.get()
+        n = (0 if before is None else before[0]) + len(list(rows))
+        self.rows.update((n,))
+        self.handle.registerTimer(timerValues.getCurrentProcessingTimeInMs() + 1)
+        yield Row(k=key[0], n=n, timer=False)
+
+    def handleExpiredTimer(self, key: Any, timerValues: Any, expiredTimerInfo: Any) -> Any:
+        yield Row(k=key[0], n=_first(self.rows.get()), timer=True)
+
+
+def _batches(build: Callable[[Any], Any], count: int) -> list[list[tuple[Any, ...]]]:
+    """The first ``count`` micro-batches of ``build`` over groups of the numbers 0, 1, 2, ... (five per batch)."""
+    ticks = _spark().readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
+    out = build(ticks.selectExpr("if(value % 2 = 0, 'even', 'odd') k", "value v").groupBy("k"))
+    batches: list[list[tuple[Any, ...]]] = []
+    enough = threading.Event()
+
+    def keep(batch: Any, _epoch: int) -> None:
+        batches.append(_sorted(batch))
+        if len(batches) >= count:
+            enough.set()
+
+    query = out.writeStream.outputMode("update").foreachBatch(keep).start()
+    try:
+        deadline = time.monotonic() + 60
+        while not enough.wait(0.05) and query.isActive and time.monotonic() < deadline:
+            pass
+        if (error := query.exception()) is not None:
+            raise error
+    finally:
+        query.stop()
+    return batches[:count]
+
+
+@needs_pandas
+def test_a_stream_keeps_the_state_of_a_processor_between_batches() -> None:
+    batches = _batches(lambda grouped: grouped.transformWithState(_Totals(), OUTPUT, "Update", "None"), 3)
+    assert batches == [
+        [("even", 6, 3, 0), ("odd", 4, 2, 2)],
+        [("even", 20, 5, 0), ("odd", 25, 5, 5)],
+        [("even", 56, 8, 0), ("odd", 49, 7, 7)],
+    ]
+
+
+@needs_pandas
+def test_a_timer_of_a_stream_fires_in_a_later_batch() -> None:
+    schema = "k string, n long, timer boolean"
+    batches = _batches(
+        lambda grouped: grouped.transformWithState(_CountsWithTimers(), schema, "Update", "ProcessingTime"), 3
+    )
+    assert batches == [
+        [("even", 3, False), ("odd", 2, False)],
+        [("even", 5, False), ("even", 5, True), ("odd", 5, False), ("odd", 5, True)],
+        [("even", 8, False), ("even", 8, True), ("odd", 7, False), ("odd", 7, True)],
+    ]
+
+
+def test_apply_in_pandas_with_state_over_a_stream() -> None:
+    pd = pytest.importorskip("pandas")
+
+    def count(key: Any, frames: Any, state: Any) -> Any:
+        n = (state.get[0] if state.exists else 0) + sum(len(frame) for frame in frames)
+        state.update((n,))
+        yield pd.DataFrame({"k": [key[0]], "n": [n]})
+
+    batches = _batches(
+        lambda grouped: grouped.applyInPandasWithState(
+            count, "k string, n long", "n long", "update", GroupStateTimeout.NoTimeout
+        ),
+        3,
+    )
+    assert batches == [[("even", 3), ("odd", 2)], [("even", 5), ("odd", 5)], [("even", 8), ("odd", 7)]]
+
+
+@needs_pandas
+def test_an_error_of_the_processor_ends_the_stream() -> None:
+    class Fails(_Totals):
+        def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+            raise ValueError("no such key")
+
+    with pytest.raises(StreamingQueryException, match="no such key"):
+        _batches(lambda grouped: grouped.transformWithState(Fails(), OUTPUT, "Update", "None"), 1)
 
 
 # --- the runner over epochs, without an engine ---
