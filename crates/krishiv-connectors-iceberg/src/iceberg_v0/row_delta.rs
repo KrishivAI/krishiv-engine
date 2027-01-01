@@ -105,9 +105,6 @@ pub(crate) const UPDATE_MODE: &str = "write.update.mode";
 /// `write.merge.mode`.
 pub(crate) const MERGE_MODE: &str = "write.merge.mode";
 
-/// The branch a row delta commits to.
-const BRANCH: &str = "main";
-
 /// Bytes charged per deleted position (uncompressed).
 const POSITION_BYTES: usize = 8;
 
@@ -386,7 +383,7 @@ impl MergeOnReadWrite {
         // E34: the statement committed before (a retry opens the table anew): nothing is committed
         // and this attempt's files are orphans, deleted here (not left to `Written`'s best-effort drop).
         let mv = self.mv.as_ref();
-        let branch = mv.map_or(BRANCH, |m| m.branch.as_str());
+        let branch = mv.map_or(t.branch.as_str(), |m| m.branch.as_str());
         let key = self.idempotency_key.as_deref();
         if let Some(found) = write_outcome::deduplicated(base, branch, key) {
             written.delete().await;
