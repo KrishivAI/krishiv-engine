@@ -84,6 +84,19 @@ You need `MODIFY` on it. The deploy leaves the table as it is, and the plan says
 its rows**. A view, or a table of another pipeline, is refused with `KRISHIV_PIPELINE_TARGET_EXISTS` or
 `KRISHIV_PIPELINE_DATASET_OWNED`.
 
+The plan also says what a dataset runs and uses, so that a tool can decide on a deploy before it happens:
+
+| Field | Says |
+|---|---|
+| `user_code` | It runs a function or a data source a user wrote, directly or in a view it reads |
+| `auto_cdc` | An AUTO CDC flow writes it |
+| `check_actions` | The actions of the checks it declares: `warn`, `drop`, `fail`, `quarantine` |
+| `connections` | What it uses outside the catalog: the format of files read by path, the format of a sink, the scopes of secrets |
+
+A check is a pair of table properties, `krishiv.check.<name>.expr` and `krishiv.check.<name>.action`. A deploy refuses a
+check with a missing half or an unknown action. **Checks are not evaluated yet**: the plan lists them, a lint says so,
+and no row is tested.
+
 A pipeline can also be defined in code:
 
 ```python
