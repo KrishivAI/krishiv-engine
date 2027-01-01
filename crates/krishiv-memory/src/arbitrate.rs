@@ -68,6 +68,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
 
+use crate::consumer::Mark;
 use crate::pool::{Class, Consumer, DEFAULT_PRIORITY, Denied, Group, GroupKind, Node};
 use crate::spill::{OwnerId, SpillTicket};
 use std::time::Instant;
@@ -199,7 +200,7 @@ struct Waiting(Arc<Consumer>);
 
 impl Waiting {
     fn enter(consumer: Arc<Consumer>, shared: &crate::pool::Shared) -> Self {
-        consumer.waiting.store(true, Ordering::Release);
+        consumer.credit.mark(Mark::Waiting);
         // Unconditional: another consumer of this driver may hold a seat.
         shared.release.released();
         Self(consumer)
@@ -208,7 +209,7 @@ impl Waiting {
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        self.0.waiting.store(false, Ordering::Release);
+        self.0.credit.unmark(Mark::Waiting);
     }
 }
 
@@ -390,16 +391,17 @@ impl Round {
         let mut held = String::new();
         for (c, _) in self.consumers_within(binding) {
             let spillable = c.spillable().map(|s| s.spillable_bytes());
+            let marks = c.marks();
             let _ = write!(
                 held,
                 "[{} used={} spillable={spillable:?} unsettled={} waiting={} writing={} holding={} finishing={}] ",
                 c.name(),
                 c.used(),
                 c.unsettled(),
-                c.waiting.load(Ordering::Acquire),
-                c.writing(),
-                c.cohort_holding(),
-                c.finishing(),
+                marks.has(Mark::Waiting),
+                marks.has(Mark::Writing),
+                marks.has(Mark::Holding),
+                marks.has(Mark::Finishing),
             );
         }
         tracing::debug!(
@@ -451,76 +453,56 @@ impl Round {
             .count()
             .max(1);
         let me = &self.consumer;
-        let credit = consumers
+        let own_query = me.owner.zip(self.node.group_node());
+        // Drivers waiting anywhere, not only in `binding`: a member's driver
+        // may wait in a round for a consumer of a sibling pool.
+        let waiting: Vec<OwnerId> = own_query
             .iter()
-            .filter(|(c, n)| {
-                c.id != me.id
-                    && !(c.owner.is_some() && c.owner == me.owner)
-                    && !c.waiting.load(Ordering::Acquire)
-                    && !aborted(n)
-            })
-            .map(|(c, _)| c.unsettled())
-            .sum();
-        // A write ends without help, even one its driver started while it
-        // waits in a round of its own (a self-spill).
-        let writing: usize = consumers
-            .iter()
-            .filter(|(c, n)| {
-                c.id != me.id
-                    && !(c.owner.is_some() && c.owner == me.owner)
-                    && c.writing()
-                    && !aborted(n)
-            })
-            .map(|(c, _)| c.used())
-            .sum();
-        // A cohort member frees its memory on its own, unless its driver
-        // waits in a round (which may be this round's wait, the other way)
-        // or is the requester's (which pulls it). Both drivers must be
-        // known: a consumer registered without one could be either. Cohorts
-        // are per query: only the requester's query's members count.
-        let holding: usize = match (me.owner, self.node.group_node()) {
-            (Some(own), Some(query)) => {
-                // Drivers waiting anywhere, not only in `binding`: a member's
-                // driver may wait in a round for a consumer of a sibling pool.
-                let waiting: Vec<OwnerId> = self
-                    .node
-                    .shared
-                    .consumers()
-                    .into_iter()
-                    .filter(|c| c.waiting.load(Ordering::Acquire))
-                    .filter_map(|c| c.owner)
-                    .collect();
-                consumers
-                    .iter()
-                    .filter(|(c, n)| {
-                        c.owner.is_some_and(|o| o != own && !waiting.contains(&o))
-                            && c.cohort_holding()
-                            // Counted as a write already.
-                            && !c.writing()
-                            && !aborted(n)
-                            && n.group_node().is_some_and(|g| Arc::ptr_eq(&g, &query))
-                    })
-                    .map(|(c, _)| c.used())
-                    .sum()
+            .flat_map(|_| self.node.shared.consumers())
+            .filter(|c| c.marks().has(Mark::Waiting))
+            .filter_map(|c| c.owner)
+            .collect();
+        let (mut credit, mut writing, mut holding, mut finishing) = (0usize, 0, 0, 0);
+        // One visit per consumer, which counts its bytes once or not at all,
+        // from marks read at one moment: a consumer that goes from a finalize
+        // to the write of its rows meanwhile is seen in the one or the other,
+        // never in neither. Its grant is read before its marks and its bytes
+        // after them: what it used or released in between is then in its
+        // marks, or back in the pool when the caller reads the shortfall.
+        for (c, n) in consumers {
+            if c.id == me.id || (c.owner.is_some() && c.owner == me.owner) || aborted(n) {
+                continue;
             }
-            _ => 0,
-        };
-        // A finalize ends without help, unless its driver waits in a round
-        // (it may need that round's memory first). Counted once: not as a
-        // write or a holding seat too.
-        let finishing: usize = consumers
-            .iter()
-            .filter(|(c, n)| {
-                c.id != me.id
-                    && !(c.owner.is_some() && c.owner == me.owner)
-                    && c.finishing()
-                    && !c.writing()
-                    && !c.cohort_holding()
-                    && !c.waiting.load(Ordering::Acquire)
-                    && !aborted(n)
-            })
-            .map(|(c, _)| c.used())
-            .sum();
+            let unsettled = c.unsettled();
+            let marks = c.marks();
+            // A cohort member frees its memory on its own, unless its driver
+            // waits in a round (which may be this round's wait, the other
+            // way) or is the requester's (which pulls it). Both drivers must
+            // be known: a consumer registered without one could be either.
+            // Cohorts are per query: only the requester's query's count.
+            let holds = || {
+                marks.has(Mark::Holding)
+                    && c.owner.is_some_and(|o| !waiting.contains(&o))
+                    && own_query.as_ref().is_some_and(|(_, query)| {
+                        n.group_node().is_some_and(|g| Arc::ptr_eq(&g, query))
+                    })
+            };
+            let (sum, bytes) = if marks.has(Mark::Writing) {
+                // A write ends without help, even one its driver started
+                // while it waits in a round of its own (a self-spill).
+                (&mut writing, c.used())
+            } else if holds() {
+                (&mut holding, c.used())
+            } else if marks.has(Mark::Waiting) {
+                // A finalize or a retry may need its round's memory first.
+                continue;
+            } else if marks.has(Mark::Finishing) && !marks.has(Mark::Holding) {
+                (&mut finishing, c.used())
+            } else {
+                (&mut credit, unsettled)
+            };
+            *sum = sum.saturating_add(bytes);
+        }
         Plan {
             credit,
             writing,

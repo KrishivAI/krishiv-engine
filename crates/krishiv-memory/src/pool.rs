@@ -36,6 +36,7 @@ use krishiv_common::config::{
 use crate::arbitrate::Escalation;
 use crate::clock::{Clock, SystemClock};
 use crate::cohort::Cohort;
+use crate::consumer::Marks;
 use crate::event::Event;
 use crate::rounds::Rounds;
 use crate::spill::{OwnerId, Spillable};
@@ -341,11 +342,9 @@ pub(crate) struct Consumer {
     pub(crate) quantum: usize,
     pub(crate) usage: Mutex<Usage>,
     pub(crate) node: Weak<Node>,
-    /// The handle's grant credit, when registered through one.
-    credit: Option<Arc<GrantCredit>>,
-    /// Inside an arbitration round of its own (or queued for one): its
-    /// credit then waits on that round and is not counted as in flight.
-    pub(crate) waiting: AtomicBool,
+    /// The handle's grant credit and marks; its own when registered without
+    /// a handle.
+    pub(crate) credit: Arc<GrantCredit>,
 }
 
 impl fmt::Debug for Consumer {
@@ -369,22 +368,9 @@ impl Consumer {
         lock(&self.usage).used
     }
 
-    /// Whether a spill write of the consumer is in progress
-    /// ([`crate::ConsumerHandle::spilling`]).
-    pub(crate) fn writing(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.writing())
-    }
-
-    /// Whether a cohort seat of the consumer holds memory it frees on its
-    /// own ([`crate::ConsumerHandle::join_cohort`]).
-    pub(crate) fn cohort_holding(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.holding())
-    }
-
-    /// Whether a finalize of the consumer is in progress
-    /// ([`crate::ConsumerHandle::finishing`]).
-    pub(crate) fn finishing(&self) -> bool {
-        self.credit.as_ref().is_some_and(|c| c.finishing())
+    /// What the consumer is marked as doing, read at one moment.
+    pub(crate) fn marks(&self) -> Marks {
+        self.credit.marks()
     }
 
     /// The name the consumer registered with.
@@ -395,9 +381,7 @@ impl Consumer {
     /// Bytes granted to the consumer's driver for a retry still running:
     /// about to be used or returned ([`GrantCredit::unsettled`]).
     pub(crate) fn unsettled(&self) -> usize {
-        self.credit
-            .as_ref()
-            .map_or(0, |c| c.unsettled().min(self.used()))
+        self.credit.unsettled().min(self.used())
     }
 
     /// Returns the quantisation slack (`granted - used`) to the pools.
@@ -924,8 +908,7 @@ impl TreePool {
             quantum: self.node.consumer_quantum(),
             usage: Mutex::new(Usage::default()),
             node: Arc::downgrade(&self.node),
-            credit,
-            waiting: AtomicBool::new(false),
+            credit: credit.unwrap_or_default(),
         });
         lock(&shared.registry).insert(id, Arc::downgrade(&consumer));
         lock(&self.node.consumers).insert(id, consumer);
