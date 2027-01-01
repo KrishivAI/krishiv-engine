@@ -404,8 +404,8 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan, StreamDeltaJoinPlan,
         StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinKey,
         StreamJoinRange, StreamJoinSide, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan,
-        StreamMatchJoinPlan, StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput,
-        StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
+        StreamMatchJoinPlan, StreamSourcePlan, StreamStaticJoinPlan, StreamSymmetricJoinPlan,
+        StreamTopNOutput, StreamTopNPlan, StreamWindowOutput, StreamWindowPlan,
     };
     use krishiv_common::error::ErrorClass;
     use krishiv_plan::{ReadSource, Scan};
@@ -505,6 +505,25 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
             vec![0, 1],
         ),
         (PhysNode::StreamSymmetricJoin(Box::new(join)), vec![0, 1]),
+        (
+            PhysNode::StreamStaticJoin(Box::new(StreamStaticJoinPlan {
+                join: crate::physical::HashJoinPlan {
+                    probe: Box::new(feed(0)),
+                    build: Box::new(feed(1)),
+                    join_type: crate::join::JoinType::Inner,
+                    probe_keys: vec![0],
+                    build_keys: vec![0],
+                    null_safe: vec![false],
+                    residual: None,
+                    single_match: false,
+                    distinct_build: false,
+                    runtime_filters: Vec::new(),
+                    distribution: crate::physical::JoinDistribution::Broadcast,
+                    select: None,
+                },
+            })),
+            vec![0, 1],
+        ),
         (
             PhysNode::StreamLimit(StreamLimitPlan {
                 operator_id: OperatorId(1),

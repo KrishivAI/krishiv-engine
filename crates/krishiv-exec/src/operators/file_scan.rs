@@ -334,6 +334,16 @@ impl FileScan {
         &self.files
     }
 
+    /// The columns read as partition columns.
+    pub(crate) fn partition_fields(&self) -> &[FieldRef] {
+        &self.partition_columns
+    }
+
+    /// The roots `_metadata.file_path` prints files under.
+    pub(crate) fn path_roots(&self) -> &PathRoots {
+        &self.roots
+    }
+
     /// The format the files are read with.
     #[must_use]
     pub fn format(&self) -> &Arc<dyn FileFormat> {

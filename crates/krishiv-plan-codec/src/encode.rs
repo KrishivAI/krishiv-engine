@@ -502,6 +502,14 @@ impl Encoder {
             PhysNode::StreamSymmetricJoin(j) => {
                 Kind::StreamSymmetricJoin(self.stream_symmetric_join(j)?)
             }
+            PhysNode::StreamStaticJoin(j) => {
+                if let Some(fault) = j.fault() {
+                    return Err(CodecError::Unsupported(fault.to_owned()));
+                }
+                Kind::StreamStaticJoin(pb::StreamStaticJoinNode {
+                    join: Some(self.hash_join(&j.join)?),
+                })
+            }
             PhysNode::StreamIncAggregate(a) => Kind::StreamIncAggregate(self.stream_aggregate(a)?),
             PhysNode::StreamRecomputeGroups(a) => {
                 Kind::StreamRecomputeGroups(self.stream_aggregate(a)?)

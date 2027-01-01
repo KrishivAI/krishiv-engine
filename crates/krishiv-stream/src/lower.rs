@@ -52,6 +52,9 @@ use crate::source::StreamSource;
 use crate::task::{EpochContexts, Stage};
 
 mod join;
+mod static_join;
+
+use static_join::StaticStage;
 
 /// The source a plan's leaf reads.
 #[derive(Debug, Clone)]
@@ -104,6 +107,8 @@ impl fmt::Debug for StatefulStage {
 enum StagePlan {
     Stateless(Arc<dyn Operator>),
     Stateful(StatefulStage),
+    /// A join with a table, which keeps no state.
+    Static(StaticStage),
 }
 
 impl StagePlan {
@@ -111,6 +116,7 @@ impl StagePlan {
         match self {
             Self::Stateless(op) => op.name(),
             Self::Stateful(stage) => stage.name,
+            Self::Static(_) => "StreamStaticJoin",
         }
     }
 }
@@ -243,6 +249,9 @@ fn lower_chain(
                 lower_chain(plan, &watermark.input, worker, mode, bind)?.watermark(watermark)?
             }
             (PhysNode::StreamSymmetricJoin(join), _) => join::lower_join(plan, join, worker, bind)?,
+            (PhysNode::StreamStaticJoin(join), _) => {
+                static_join::lower_static(plan, join, worker, mode, bind)?
+            }
             (node, _) => lower_source(node, bind)?,
         };
         let schema = Arc::clone(&lowered.schema);
@@ -522,7 +531,7 @@ impl LoweredQuery {
         let below = self.feeds.iter().rev().flat_map(|f| f.stages.iter().rev());
         (self.stages.iter().rev().chain(below))
             .filter_map(|stage| match stage {
-                StagePlan::Stateless(_) => None,
+                StagePlan::Stateless(_) | StagePlan::Static(_) => None,
                 StagePlan::Stateful(stage) => Some(stage.descriptor.clone()),
             })
             .collect()
@@ -586,6 +595,7 @@ impl LoweredQuery {
         let mut assigned = state.operators.iter().rev();
         let mut build = |stage: &StagePlan| match stage {
             StagePlan::Stateless(op) => Ok(Stage::Stateless(Arc::clone(op))),
+            StagePlan::Static(join) => Ok(Stage::Stateful(join.operator())),
             StagePlan::Stateful(stage) => {
                 let given = assigned.next().filter(|a| a.descriptor == stage.descriptor);
                 let (Some(given), Some(backend)) = (given, &state.backend) else {
@@ -622,7 +632,7 @@ fn fragment_tasks(
 ) -> Vec<LocalTask> {
     let (input, plans, guards) = parts;
     // A task without state owns no key group; the one task with state owns them all.
-    let stateful = stages.iter().any(|s| matches!(s, Stage::Stateful(_)));
+    let stateful = plans.iter().any(|s| matches!(s, StagePlan::Stateful(_)));
     let key_groups = if stateful { 0..KEY_GROUPS } else { 0..0 };
     let task = |partition| {
         let (query, executor) = (Arc::clone(&run.query), Arc::clone(&run.executor));

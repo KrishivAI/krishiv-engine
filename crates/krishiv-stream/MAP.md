@@ -198,6 +198,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`Feed`) whose rows reach the join's one task over an exchange edge each; the edge has the number of the fragment that
   writes it, so a fragment's own edges move up when it is added. Two watermarks with one id are an error. The descriptor
   names both row states and `join_meta`, because a restart restores declared states only.
+- `static_join.rs` (+ `static_join/tests.rs`, S13 part B): `StreamStaticJoinOp`, the join of a stream with a table. It keeps
+  the build of the static side from one epoch to the next and asks its `StaticSide` at the start of each: `Unchanged` keeps
+  the build, `Changed` gives a `StaticQuery` to build again. All tasks of an epoch probe one build. `EveryEpoch` is the
+  side without a follower: it is read in every epoch.
+- `lower/static_join.rs` (+ `lower/static_join/tests.rs`, S13 part B): `lower_static`, the join as a stage of the stream's fragment;
+  it keeps no state. `LoweredQuery::follow_static` gives each such join its `StaticSide`.
 - `definition/join.rs` (+ `definition/join/tests.rs`, S13): `Definition::join`. The inputs and the keys are the lineage; the
   join type, the bound, the one-sided conditions and the residual are the detail. The values are stored and pinned by a test.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their

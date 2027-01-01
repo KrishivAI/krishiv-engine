@@ -104,6 +104,7 @@ impl PhysNode {
             | Self::StreamDistinct(_)
             | Self::StreamRecomputeGroups(_)
             | Self::StreamSymmetricJoin(_)
+            | Self::StreamStaticJoin(_)
             | Self::StreamDedup(_)
             | Self::StreamLimit(_)
             | Self::StreamWatermark(_)

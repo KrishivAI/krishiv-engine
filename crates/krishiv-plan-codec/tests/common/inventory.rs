@@ -25,8 +25,8 @@ use krishiv_exec::physical::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamSourcePlan, StreamStaticJoinPlan, StreamSymmetricJoinPlan, StreamTopNOutput,
+    StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_exec::planner::{
     ExplainNode, Isolation, ReadContext, ReadFiles, RowLevelOperation, RowLevelWrite, TableBase,
@@ -1310,6 +1310,18 @@ pub(crate) fn residual() -> Residual {
     }
 }
 
+/// The join of a stream with a table.
+pub(crate) fn stream_static_join(join_type: JoinType) -> StreamStaticJoinPlan {
+    StreamStaticJoinPlan {
+        join: HashJoinPlan {
+            runtime_filters: Vec::new(),
+            distribution: JoinDistribution::Broadcast,
+            select: None,
+            ..join_plan(join_type)
+        },
+    }
+}
+
 pub(crate) fn join_plan(join_type: JoinType) -> HashJoinPlan {
     HashJoinPlan {
         probe: boxed(scan()),
@@ -1936,6 +1948,20 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
             PhysNode::StreamSymmetricJoin(Box::new(stream_join_unbounded(
                 StreamJoinType::LeftSemi,
             ))),
+        ),
+        (
+            "stream_static_join",
+            PhysNode::StreamStaticJoin(Box::new(stream_static_join(JoinType::Inner))),
+        ),
+        (
+            "stream_static_join_single",
+            PhysNode::StreamStaticJoin(Box::new(StreamStaticJoinPlan {
+                join: HashJoinPlan {
+                    single_match: true,
+                    residual: None,
+                    ..stream_static_join(JoinType::LeftOuter).join
+                },
+            })),
         ),
         (
             "ivm_inc_aggregate",

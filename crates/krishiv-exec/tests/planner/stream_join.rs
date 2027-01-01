@@ -103,6 +103,80 @@ fn a_comparison_without_equality_is_a_strict_end() {
     assert_eq!(residual, 0);
 }
 
+/// Whole seconds are up to a second off, so the range is wider by that and the seconds are checked per pair.
+#[test]
+fn event_times_compared_as_seconds_are_a_wider_range_and_still_checked() {
+    for (condition, lower, upper) in [
+        (
+            "CAST(l.ts AS LONG) >= CAST(r.ts AS LONG) - 5",
+            end(-6, true),
+            None,
+        ),
+        (
+            "CAST(l.ts AS LONG) > CAST(r.ts AS LONG) - 5",
+            end(-5, true),
+            None,
+        ),
+        (
+            "CAST(l.ts AS LONG) <= 15 + CAST(r.ts AS LONG)",
+            None,
+            end(16, true),
+        ),
+        (
+            "CAST(l.ts AS LONG) < CAST(r.ts AS LONG) + 15L",
+            None,
+            end(15, true),
+        ),
+        (
+            "CAST(r.ts AS LONG) - 15 <= CAST(l.ts AS LONG)",
+            end(-16, true),
+            None,
+        ),
+        (
+            "CAST(r.ts AS LONG) + 3 > CAST(l.ts AS LONG) + 1",
+            None,
+            end(2, true),
+        ),
+    ] {
+        assert_eq!(
+            range(condition),
+            (StreamJoinRange { lower, upper }, 1),
+            "{condition}"
+        );
+    }
+}
+
+/// Spark bounds the state of the value's side only; here such a `BETWEEN` is its two comparisons.
+#[test]
+fn a_between_over_an_expression_bounds_the_state_of_both_sides() {
+    for (condition, lower, upper, residual) in [
+        (
+            "CAST(l.ts AS LONG) BETWEEN CAST(r.ts AS LONG) - 5 AND CAST(r.ts AS LONG) + 15",
+            end(-6, true),
+            end(16, true),
+            2,
+        ),
+        (
+            "CAST(r.ts AS LONG) BETWEEN CAST(l.ts AS LONG) - 15 AND CAST(l.ts AS LONG) + 5",
+            end(-6, true),
+            end(16, true),
+            2,
+        ),
+        (
+            "l.ts + INTERVAL 2 SECONDS BETWEEN r.ts AND r.ts + INTERVAL 9 SECONDS",
+            end(-2, false),
+            end(7, false),
+            0,
+        ),
+    ] {
+        assert_eq!(
+            range(condition),
+            (StreamJoinRange { lower, upper }, residual),
+            "{condition}"
+        );
+    }
+}
+
 /// Spark's state watermark is the least of what its conjuncts give, so the state is kept for the loosest one.
 #[test]
 fn of_two_ends_the_loosest_is_the_range_and_the_other_is_still_checked() {
@@ -122,7 +196,8 @@ fn what_is_no_range_is_checked_per_pair() {
     for condition in [
         "lv < rv",
         "l.ts <> r.ts",
-        "CAST(l.ts AS LONG) > CAST(r.ts AS LONG) - 5",
+        "CAST(l.ts AS DOUBLE) > CAST(r.ts AS DOUBLE) - 5",
+        "CAST(l.ts AS LONG) > rv - 5",
         "l.ts > r.ts - INTERVAL 1 MONTH",
     ] {
         assert_eq!(range(condition), (none, 1), "{condition}");

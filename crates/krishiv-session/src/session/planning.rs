@@ -224,27 +224,25 @@ impl Session {
         })
     }
 
-    /// The physical plan of a streaming query, whose leaf is its source. Nothing is read to make it:
-    /// no file is listed, no key counted and no scalar function of the user run ahead.
+    /// What plans the streaming query `analyzed`, now and when a table it is joined with changed.
     #[cfg(feature = "streaming")]
-    pub(crate) fn physical_stream(
+    pub(crate) fn stream_planner(
         &self,
         analyzed: &AnalyzedPlan,
         env: &QueryEnv,
-    ) -> Result<PhysicalPlan, KrishivError> {
+    ) -> Result<StreamPlanner, KrishivError> {
         krishiv_plan::analyzer::refuse_unplannable(analyzed.plan.root())?;
         krishiv_plan::analyzer::refuse_kept_for_stream(analyzed.plan.root())?;
-        let optimized = krishiv_optimizer::optimize_stream(&analyzed.plan)?;
-        let tables =
-            Arc::clone(&env.catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
-        let cx = PlanningContext::new(tables, Arc::clone(&env.config))
-            .with_query_start(self.query_start.unwrap_or_else(query_start_micros))
-            .with_sample_salt(env.sample_salt)
-            .with_user(self.state.principal.name.as_str())
-            .with_udfs(Arc::clone(&self.state.udfs))
-            .with_inspection(false)
-            .with_spark_version(self.state.profile.kernel_version());
-        self.state.planner.plan(&optimized, &cx)
+        Ok(StreamPlanner {
+            planner: Arc::clone(&self.state.planner),
+            optimized: krishiv_optimizer::optimize_stream(&analyzed.plan)?,
+            config: Arc::clone(&env.config),
+            sample_salt: env.sample_salt,
+            user: Arc::from(self.state.principal.name.as_str()),
+            udfs: Arc::clone(&self.state.udfs),
+            version: self.state.profile.kernel_version(),
+            start: self.query_start.unwrap_or_else(query_start_micros),
+        })
     }
 
     /// A plan made to run adds its planning time to the query's clock (`system.queries.planning_ns`,
@@ -488,8 +486,49 @@ impl std::ops::Deref for Planned {
     }
 }
 
+/// The physical planning of one streaming query. It holds no reference to the session, whose last handle going away
+/// must stop the query.
+#[cfg(feature = "streaming")]
+pub(crate) struct StreamPlanner {
+    planner: Arc<dyn krishiv_exec::planner::PhysicalPlanner>,
+    optimized: Plan,
+    config: Arc<krishiv_common::config::Config>,
+    sample_salt: u64,
+    user: Arc<str>,
+    udfs: Arc<krishiv_udf_sdk::UdfLibrary>,
+    version: krishiv_kernels::SparkVersion,
+    /// When the query started, in microseconds.
+    pub(crate) start: i64,
+}
+
+#[cfg(feature = "streaming")]
+impl StreamPlanner {
+    /// The optimized plan.
+    pub(crate) fn logical(&self) -> &Plan {
+        &self.optimized
+    }
+
+    /// The physical plan over the tables of `catalog`, which opened their files; `current_timestamp()` of its static
+    /// parts is `now`. Nothing is read to make it: no key is counted and no scalar function of the user run ahead.
+    pub(crate) fn plan(
+        &self,
+        catalog: &Arc<crate::catalog::QueryCatalog>,
+        now: i64,
+    ) -> Result<PhysicalPlan, KrishivError> {
+        let tables = Arc::clone(catalog) as Arc<dyn krishiv_exec::planner::TableProviderResolver>;
+        let cx = PlanningContext::new(tables, Arc::clone(&self.config))
+            .with_query_start(now)
+            .with_sample_salt(self.sample_salt)
+            .with_user(Arc::clone(&self.user))
+            .with_udfs(Arc::clone(&self.udfs))
+            .with_inspection(false)
+            .with_spark_version(self.version);
+        self.planner.plan(&self.optimized, &cx)
+    }
+}
+
 /// Drops the footers the catalog's tables still own: none after a planning that succeeded.
-struct ReleaseFooters<'a>(&'a crate::catalog::QueryCatalog);
+pub(crate) struct ReleaseFooters<'a>(pub(crate) &'a crate::catalog::QueryCatalog);
 
 impl Drop for ReleaseFooters<'_> {
     fn drop(&mut self) {

@@ -14,7 +14,6 @@ use std::sync::Arc;
 use krishiv_plan::{Builtin, Expr, ExprNode, FunctionId, Literal, ResolvedExpr, ResolvedFunction};
 use krishiv_types::DataType;
 
-use super::classify::is_clock;
 use crate::expr;
 
 const DAY_US: i64 = 86_400_000_000;
@@ -114,7 +113,8 @@ fn reads_clock(e: &Expr) -> Option<bool> {
     }
     let mut stack = vec![e];
     while let Some(x) = stack.pop() {
-        if matches!(&x.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if is_clock(f)) {
+        if matches!(&x.node, ExprNode::Resolved(ResolvedExpr::Function(f)) if krishiv_plan::reads_clock(f))
+        {
             return Some(true);
         }
         x.for_each_child(&mut |c| stack.push(c));

@@ -440,7 +440,7 @@ impl Session {
 
     /// What a streaming query's operators are instantiated with. It holds no reference to the
     /// session, whose last handle going away must stop the query, so there is no spill scope here:
-    /// the operators a streaming plan is lowered to (projections and filters) never spill.
+    /// projections and filters never spill, and the static side of a stream-static join must fit in memory.
     #[cfg(feature = "streaming")]
     pub(crate) fn stream_worker(&self, env: &QueryEnv) -> WorkerContext {
         let worker = WorkerContext::new(

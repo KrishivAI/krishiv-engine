@@ -106,9 +106,11 @@ pub use stream_ops::{
 mod compile;
 mod observe;
 mod stream_join;
+mod stream_static;
 pub use stream_join::{
     StreamJoinPredicates, delta_join_residual, match_join_residual, stream_join_predicates,
 };
+pub use stream_static::{StreamStaticJoin, stream_static_join};
 
 use bad_records::{bad_rows, item_exprs};
 pub(crate) use compile::{
@@ -265,6 +267,13 @@ impl WorkerContext {
             execution_reads: None,
             fuse_aggregates: true,
         }
+    }
+
+    /// The same context reading `tables` instead: a plan made again over newer versions of its tables.
+    #[must_use]
+    pub fn with_tables(mut self, tables: Arc<dyn TableProviderResolver>) -> Self {
+        self.tables = tables;
+        self
     }
 
     /// The same context invoking session UDFs from `udfs`. A plan calling
@@ -528,6 +537,18 @@ fn instantiate_with_schemas(
     worker: &WorkerContext,
     task: &TaskSpec,
 ) -> Result<(Arc<dyn ExecNode>, PlanSchemas)> {
+    let (built, schemas) = instantiate_root(plan, worker, task, true)?;
+    Ok((built.node, schemas))
+}
+
+/// [`instantiate_with_schemas`], with the columns of the root. They must be the plan's if `planned`: a part of a plan
+/// does not know its own.
+fn instantiate_root(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    task: &TaskSpec,
+    planned: bool,
+) -> Result<(Built, PlanSchemas)> {
     let run = || {
         let spill = worker.spill_scope_if_available();
         let mut env = EvalEnv::from_plan(plan.env());
@@ -579,7 +600,7 @@ fn instantiate_with_schemas(
             }
             (None, root) => cx.node(root)?,
         };
-        if built.schema.fields() != plan.schema().fields() {
+        if planned && built.schema.fields() != plan.schema().fields() {
             return Err(internal(format!(
                 "the plan instantiates to {:?} where it planned {:?}",
                 built.schema.fields(),
@@ -597,7 +618,10 @@ fn instantiate_with_schemas(
         };
         let node = cx.after_transfers(plan.transfers(), node)?;
         Ok((
-            node,
+            Built {
+                node,
+                schema: built.schema,
+            },
             PlanSchemas {
                 exchanges: cx.schemas,
                 nested_loop_probes: cx.probes,
@@ -1098,6 +1122,7 @@ impl Instantiation<'_> {
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamMatchJoin(_)
             | PhysNode::StreamSymmetricJoin(_)
+            | PhysNode::StreamStaticJoin(_)
             | PhysNode::StreamDedup(_)
             | PhysNode::StreamLimit(_)
             | PhysNode::StreamTopN(_)

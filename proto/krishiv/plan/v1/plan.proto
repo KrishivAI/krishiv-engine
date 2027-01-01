@@ -245,6 +245,8 @@ message Node {
     StreamSourceNode stream_source = 51;
     // feature: stream_watermark_v1
     StreamWatermarkNode stream_watermark = 53;
+    // feature: stream_static_join_v1
+    StreamStaticJoinNode stream_static_join = 54;
   }
 }
 
@@ -587,6 +589,15 @@ message StreamSymmetricJoinNode {
   }
   // Conjuncts over the left columns, then the right columns.
   Residual residual = 8;
+}
+
+// feature: stream_static_join_v1
+// The join of a stream with a batch plan (S13).
+message StreamStaticJoinNode {
+  // The stream is the probe and the batch plan the build: a broadcast join that
+  // returns no build row without a match and has at least one key, no runtime
+  // filter and no probe selection.
+  HashJoinNode join = 1;
 }
 
 // feature: stream_dedup_v1

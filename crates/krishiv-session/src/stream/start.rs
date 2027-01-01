@@ -33,6 +33,8 @@ use super::env::Reported;
 use super::registry::Launch;
 use super::rights::{Recheck, Rights};
 use super::run::{self, Checkpoint, SinkFactory, Starting};
+use super::statics;
+use crate::session::ReleaseFooters;
 use crate::streams::DeliveryGuarantee;
 use crate::{DataFrame, Session};
 
@@ -92,24 +94,31 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
 
-    let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
+    let planner = session.stream_planner(&analysis.analyzed, &analysis.env)?;
+    let catalog = &analysis.env.catalog;
+    catalog.refuse_unfollowed(analysis.analyzed.plan.root())?;
+    // The tables the streams are joined with; a stream is no scan.
+    let plan = {
+        let _release = ReleaseFooters(catalog);
+        catalog
+            .open_files_unsampled(analysis.analyzed.plan.root())
+            .await?;
+        planner.plan(catalog, planner.start)?
+    };
+    let worker = session.stream_worker(&analysis.env);
     let mut facts = Vec::new();
     let mut described = Vec::new();
-    let lowered = lower(
-        &plan,
-        &session.stream_worker(&analysis.env),
-        sink_mode(request.mode),
-        |scan| {
-            // As in Spark, a source's id is its place among the plan's sources.
-            let id = u32::try_from(facts.len()).map(SourceId).map_err(|_| {
-                crate::partitions::internal("a query has too many sources to number".into())
-            })?;
-            let (binding, found, description) = source(&session, id, scan)?;
-            facts.push(found);
-            described.push((id, description));
-            Ok(binding)
-        },
-    )?;
+    let mut lowered = lower(&plan, &worker, sink_mode(request.mode), |scan| {
+        // As in Spark, a source's id is its place among the plan's sources.
+        let id = u32::try_from(facts.len()).map(SourceId).map_err(|_| {
+            crate::partitions::internal("a query has too many sources to number".into())
+        })?;
+        let (binding, found, description) = source(&session, id, scan)?;
+        facts.push(found);
+        described.push((id, description));
+        Ok(binding)
+    })?;
+    statics::follow(&mut lowered, planner, worker, Arc::clone(catalog), &plan)?;
     let schema = Arc::clone(lowered.schema());
     let shown = matches!(request.target, Target::Memory)
         .then(|| request.name.clone())

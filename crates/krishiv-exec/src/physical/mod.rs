@@ -85,10 +85,11 @@ pub(crate) use instantiate::{
     sort_merge_join, sort_op, top_n_op,
 };
 pub use instantiate::{
-    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
-    WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
-    match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
-    stream_join_predicates, stream_operators, stream_operators_over,
+    ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators,
+    StreamStaticJoin, TaskSpec, WorkerContext, delta_join_residual, exchange_schemas, instantiate,
+    instantiate_task, match_join_residual, plan_schemas, planned_exchange_schemas,
+    stream_aggregate_rules, stream_join_predicates, stream_operators, stream_operators_over,
+    stream_static_join,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -101,8 +102,8 @@ pub use stream::{
     StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
+    StreamSourcePlan, StreamStaticJoinPlan, StreamSymmetricJoinPlan, StreamTopNOutput,
+    StreamTopNPlan, StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
@@ -890,6 +891,8 @@ pub enum PhysNode {
     StreamWatermark(StreamWatermarkPlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
+    /// The join of a stream with a batch plan (`stream_static_join_v1`).
+    StreamStaticJoin(Box<StreamStaticJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).
     StreamDedup(StreamDedupPlan),
     /// The first rows of an append-only stream over the query's life (`stream_limit_v1`).

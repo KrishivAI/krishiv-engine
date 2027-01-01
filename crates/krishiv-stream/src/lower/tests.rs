@@ -26,7 +26,7 @@ use crate::recovery::StateAssignment;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
-fn ints(names: &[&str]) -> SchemaRef {
+pub(crate) fn ints(names: &[&str]) -> SchemaRef {
     let fields: Vec<_> = (names.iter())
         .map(|n| Field::new(*n, ArrowType::Int64, false))
         .collect();
@@ -99,7 +99,7 @@ fn filter_and_project() -> PhysNode {
     }
 }
 
-fn plan(root: PhysNode) -> PhysicalPlan {
+pub(crate) fn plan(root: PhysNode) -> PhysicalPlan {
     PhysicalPlan::new(
         root,
         Arc::new(Schema::empty()),
@@ -152,7 +152,7 @@ fn abc() -> Arc<dyn StreamSource> {
     Arc::new(MemorySource::new(SourceId(0), ints(&["a", "b", "c"])))
 }
 
-fn task_run() -> TaskRun {
+pub(crate) fn task_run() -> TaskRun {
     let (query, executor) = runtime();
     TaskRun {
         released: Default::default(),

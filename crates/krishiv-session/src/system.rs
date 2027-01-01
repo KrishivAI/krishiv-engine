@@ -653,6 +653,7 @@ impl MetricRow {
 }
 
 /// What the tables read: the process's state.
+#[derive(Clone)]
 pub(crate) struct Sources {
     /// The session's memory pool tree.
     pub(crate) memory: Arc<dyn MemoryPool>,

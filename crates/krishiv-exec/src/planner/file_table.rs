@@ -365,6 +365,33 @@ impl FileTable {
         self
     }
 
+    /// The same table over `files`, opened again: their footers are read, and their statistics replace this table's.
+    /// Samples and proven keys are not kept, as they describe the old files. The caller gives the column widths again
+    /// ([`Self::with_column_widths`]).
+    ///
+    /// # Errors
+    /// Those of [`Self::open`].
+    pub async fn reopened(
+        &self,
+        files: Vec<FileRef>,
+        config: &Config,
+        worker_slots: u64,
+    ) -> Result<Self> {
+        let opened = Self::open(
+            self.format(),
+            self.io.clone(),
+            Arc::clone(&self.table),
+            files,
+            self.options(),
+            config,
+            worker_slots,
+        )
+        .await?;
+        Ok(opened
+            .with_partition_columns(self.scan.partition_fields().to_vec())
+            .with_path_roots(self.scan.path_roots().clone()))
+    }
+
     /// Takes the footers [`Self::open`] read. From now on the table does not keep them: its scans,
     /// those built later too, share them for as long as the caller or another scan holds them.
     /// A planner that keeps its tables (a session keeps them with a frame's analysis) gives the

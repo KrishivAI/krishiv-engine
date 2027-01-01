@@ -786,3 +786,67 @@ fn a_socket_stream_checks_its_options_and_schema_at_load() {
     let names: Vec<_> = schema.fields().iter().map(|f| f.name()).collect();
     assert_eq!(names, ["value", "timestamp"]);
 }
+
+/// Runs `joined` into the memory table `name` until it has `rows` rows.
+async fn joined_rows(
+    s: &Session,
+    joined: DataFrame,
+    name: &str,
+    rows: u64,
+) -> Result<(), KrishivError> {
+    let writer = joined.write_stream().format("memory").query_name(name);
+    let query = writer.start().await?;
+    filled(s, name, rows).await?;
+    query.stop().await?;
+    match query.exception() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// A table in memory, a range and a subquery over files are static sides too; the time of a static side is the batch's.
+#[test]
+fn a_stream_joins_what_a_batch_query_can_compute() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        for (n, (table, rows)) in [
+            (
+                "SELECT * FROM VALUES (1L, 'one'), (2L, 'two') AS t(id, word)",
+                2,
+            ),
+            (
+                "SELECT id, count(*) AS word FROM range(0, 4) GROUP BY id",
+                4,
+            ),
+            ("SELECT id, current_timestamp() AS word FROM range(0, 1)", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = s.expr("value = id")?;
+            let joined = ticks(&s).join(&s.sql(table).await?, on, krishiv_session::JoinType::Inner);
+            let name = format!("joined{n}");
+            joined_rows(&s, joined, &name, rows).await?;
+            let found = format!("SELECT * FROM {name} WHERE value = id AND word IS NOT NULL");
+            assert_eq!(s.sql(&found).await?.count().await?, rows, "{table}");
+        }
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}
+
+/// A table whose changes cannot be followed yet is refused at the start, not read once and for all.
+#[test]
+fn a_stream_joined_with_a_system_table_is_refused() {
+    let s = Session::new().unwrap();
+    block_on(async {
+        let table = s.sql("SELECT 1L AS id FROM system.queries").await?;
+        let on = s.expr("value = id")?;
+        let joined = ticks(&s).join(&table, on, krishiv_session::JoinType::Inner);
+        let error = joined_rows(&s, joined, "refused", 1).await.unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+        assert!(error.message().contains("system."), "{error}");
+        Ok::<_, KrishivError>(())
+    })
+    .unwrap();
+}

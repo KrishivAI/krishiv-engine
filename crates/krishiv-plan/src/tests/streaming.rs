@@ -13,7 +13,7 @@ use crate::analyzer::testing::{block_on, context};
 use crate::analyzer::{
     AnalysisError, AnalyzedPlan, Analyzer as _, DefaultAnalyzer, MemoryCatalog, OutputMode,
     ResolutionConf, StreamingRules, TableColumn, check_batch, check_streaming,
-    refuse_kept_for_stream,
+    refuse_kept_for_stream, static_rows_vary,
 };
 use crate::{
     AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, Literal, LogicalPlan, Origin,
@@ -512,4 +512,38 @@ fn a_relation_without_a_streaming_form_is_refused_by_name() {
     // A batch plan holds any of them.
     let mixed = union(vec![batch().offset(int(1)), rate()]);
     assert!(check_streaming(&mixed, OutputMode::Append, unchecked).is_ok());
+}
+
+/// The static rows of a join differ from one batch to the next without a change of the table when they, or the
+/// condition, hold a random value or the clock. What only the stream's side or the relations above hold does not count.
+#[test]
+fn static_rows_vary_with_the_clock_and_with_random_values() {
+    let on = |p: LogicalPlan| {
+        let condition = eq(c("s.value"), c("d.value"));
+        (rate().alias("s")).join(
+            p.alias("d"),
+            JoinKind::Inner,
+            JoinCondition::On(Arc::new(condition)),
+        )
+    };
+    let vary = |p: LogicalPlan| static_rows_vary(run(p).unwrap().plan.root());
+    assert!(!vary(on(batch())));
+    assert!(!vary(on(batch().filter(eq(c("value"), int(1))))));
+    for call in [
+        f("rand", vec![]),
+        f("current_timestamp", vec![]),
+        f("now", vec![]),
+    ] {
+        assert!(vary(on(
+            batch().project(vec![c("value"), call.clone().alias("x")])
+        )));
+        assert!(!vary(on(batch()).project(vec![call.alias("x")])));
+    }
+    let timed = batch().filter(eq(c("value"), f("unix_timestamp", vec![])));
+    assert!(vary(on(timed.clone())));
+    // In a subquery of the static side.
+    let inner = Expr::subquery(SubqueryKind::Exists, timed.clone());
+    assert!(vary(on(batch().filter(inner))));
+    // No stream is joined with it.
+    assert!(!vary(timed));
 }

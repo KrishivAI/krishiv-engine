@@ -122,7 +122,7 @@ impl Drop for FinishOnDrop {
 /// A finished shared build.
 pub(crate) struct SharedBuild {
     /// The build's state: what the probe reads.
-    build: Arc<BuildGlobal>,
+    pub(super) build: Arc<BuildGlobal>,
     /// The runtime filters it published.
     filters: Vec<(FilterId, FilterSnapshot)>,
 }
@@ -376,7 +376,7 @@ impl Decision {
 /// Without this the arbitrator would abort the query holding the build:
 /// the user's query, whose pool contains it.
 #[derive(Debug)]
-struct NoAbortPool(Arc<dyn MemoryPool>);
+pub(super) struct NoAbortPool(pub(super) Arc<dyn MemoryPool>);
 
 impl MemoryPool for NoAbortPool {
     fn child(&self, name: &str, limit: Option<usize>) -> Arc<dyn MemoryPool> {
@@ -479,7 +479,8 @@ impl BuildJob {
         Self { join, input }
     }
 
-    async fn run(
+    /// Runs the build as the query `query`, to its end.
+    pub(super) async fn run(
         self,
         runner: &QueryRunner,
         query: &Arc<QueryContext>,

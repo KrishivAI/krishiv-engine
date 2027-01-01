@@ -172,6 +172,7 @@ mod build;
 mod direct;
 mod fallback;
 mod grace;
+mod kept;
 mod keys;
 mod merge;
 mod nested;
@@ -232,6 +233,7 @@ use krishiv_types::batch::{Batch, Weights};
 
 pub use broadcast::{BroadcastKey, BroadcastTables, SharedBuildJoinNode};
 pub(crate) use broadcast::{BuildJob, Decision, PrebuiltSink, SharedOrOwnRows};
+pub use kept::{KeptBuild, KeptProbe};
 pub use merge::{
     AsOfChecks, AsOfDistance, AsOfMergeDirection, AsOfMergeSpec, AsOfSortColumns, SortMergeJoin,
     SortMergeJoinNode, merge_join_supported,

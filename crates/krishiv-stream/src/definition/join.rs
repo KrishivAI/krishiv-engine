@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The hashes of a stream-stream join.
+//! The hashes of a stream-stream join, and the rows of a stream-static one.
 
+use std::collections::HashMap;
+
+use arrow_schema::Schema;
 use krishiv_common::error::KrishivError;
+use krishiv_exec::JoinType;
 use krishiv_exec::physical::{
-    Residual, StreamJoinBound, StreamJoinColumn, StreamJoinRange, StreamJoinSide, StreamJoinType,
-    StreamSymmetricJoinPlan,
+    HashJoinPlan, Residual, StreamJoinBound, StreamJoinColumn, StreamJoinRange, StreamJoinSide,
+    StreamJoinType, StreamSymmetricJoinPlan,
 };
 use krishiv_plan::DefinitionHasher;
+use krishiv_types::DataType;
 
-use super::{Definition, expr_hash, low};
+use super::{Definition, expr_hash, internal, low};
 use crate::plan_check::OperatorHashes;
 
 #[cfg(test)]
@@ -71,6 +76,59 @@ impl Definition {
         Ok((hashes, Self { rows, columns }))
     }
 
+    /// The rows of the join `plan` of these, the rows of a stream, with a table whose columns are `table`. The table
+    /// goes by the names and types of its columns: a restart reads it again, and may find another one.
+    pub(crate) fn static_join(
+        &self,
+        plan: &HashJoinPlan,
+        table: &Schema,
+    ) -> Result<Self, KrishivError> {
+        let mut seen: HashMap<u128, u64> = HashMap::new();
+        let table = (table.fields().iter())
+            .map(|field| {
+                let column = DefinitionHasher::new("static-column")
+                    .bytes(field.name().as_bytes())
+                    .data_type(&DataType::from_arrow_field(field)?)
+                    .finish();
+                // Two columns of one name and type are told apart by their order.
+                let nth = seen.entry(column).or_default();
+                *nth += 1;
+                Ok(DefinitionHasher::new("static-nth")
+                    .hash(column)
+                    .number(*nth)
+                    .finish())
+            })
+            .collect::<Result<Vec<_>, KrishivError>>()?;
+        let mut rows = DefinitionHasher::new("static-join")
+            .hash(self.rows)
+            .number(static_join_number(plan.join_type)?)
+            .number(u64::from(plan.single_match))
+            .number(plan.probe_keys.len() as u64);
+        let keys = plan.probe_keys.iter().zip(&plan.build_keys);
+        for ((probe, build), null_safe) in keys.zip(&plan.null_safe) {
+            let build = table.get(*build).copied();
+            let build = build.ok_or_else(|| internal("a join key its static side lacks"))?;
+            rows = rows
+                .hash(self.column(*probe)?)
+                .hash(build)
+                .number(u64::from(*null_safe));
+        }
+        let both = Self {
+            rows: 0,
+            columns: self.columns.iter().copied().chain(table).collect(),
+        };
+        let rows = both.conjuncts(rows, plan.residual.as_ref())?.finish();
+        let columns = match plan.join_type {
+            JoinType::Inner | JoinType::LeftOuter => both.columns,
+            JoinType::Existence => {
+                let exists = DefinitionHasher::new("static-exists").hash(rows).finish();
+                self.columns.iter().copied().chain([exists]).collect()
+            }
+            _ => self.columns.clone(),
+        };
+        Ok(Self { rows, columns })
+    }
+
     fn side(
         &self,
         hasher: DefinitionHasher,
@@ -115,6 +173,19 @@ fn range(hasher: DefinitionHasher, range: StreamJoinRange) -> DefinitionHasher {
                 .number(end.offset_us.cast_unsigned())
                 .number(u64::from(end.strict)),
         })
+}
+
+/// The type of a stream-static join in the hashes, which are stored.
+fn static_join_number(join: JoinType) -> Result<u64, KrishivError> {
+    Ok(match join {
+        JoinType::Inner => 0,
+        JoinType::LeftOuter => 1,
+        JoinType::LeftSemi => 2,
+        JoinType::LeftAnti => 3,
+        JoinType::NullAwareAnti => 4,
+        JoinType::Existence => 5,
+        _ => return Err(internal("a stream-static join that returns static rows")),
+    })
 }
 
 /// The join type in the hashes, which are stored: never the enum's own order.

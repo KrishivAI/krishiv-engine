@@ -207,6 +207,7 @@ pub use metric_view::{is_unplannable, refuse_unplannable};
 pub use sqlfn::{SqlFunction, SqlParam};
 pub use streaming::{
     OutputMode, StreamingRules, check_batch, check_streaming, refuse_kept_for_stream,
+    static_rows_vary,
 };
 pub use table_change::{
     AlterInput, AlterRules, AlteredTable, CatalogCapabilities, ColumnPosition, NamespaceChange,

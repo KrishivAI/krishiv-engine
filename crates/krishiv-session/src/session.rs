@@ -1962,6 +1962,8 @@ mod ops;
 
 mod planning;
 pub(crate) use planning::Planned;
+#[cfg(feature = "streaming")]
+pub(crate) use planning::{ReleaseFooters, StreamPlanner};
 
 #[cfg(feature = "unstable-ir")]
 mod plan_frames;

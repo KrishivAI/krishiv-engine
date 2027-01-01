@@ -5,7 +5,11 @@
 //! depth limit), deterministic replay, cancellation, and TPC-H join shapes
 //! ([`tpch`]). Every test checks that the query's memory is released.
 #![cfg(not(loom))]
-#![expect(clippy::unwrap_used, reason = "test helpers sit outside #[test] fns")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers sit outside #[test] fns"
+)]
 
 mod asof;
 mod asof_descent;
@@ -14,6 +18,7 @@ mod direct;
 mod existence;
 mod fused_probe;
 mod idle;
+mod kept;
 mod merge;
 mod payload_rows;
 mod release;

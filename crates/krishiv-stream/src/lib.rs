@@ -61,6 +61,7 @@ pub mod source_ids;
 pub mod source_log;
 pub mod sources;
 pub mod stateful;
+pub mod static_join;
 mod tally;
 pub mod task;
 pub mod topn;

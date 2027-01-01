@@ -12,6 +12,7 @@ mod registry;
 mod rights;
 mod run;
 mod start;
+mod statics;
 #[cfg(test)]
 mod tests;
 

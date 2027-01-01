@@ -13,12 +13,12 @@ use krishiv_types::stream::WatermarkId;
 use super::stream_aggregate::planned_stream;
 use super::{Env, env};
 
-fn lowered(sql: &str) -> Plan {
+pub(super) fn lowered(sql: &str) -> Plan {
     krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0)).unwrap()
 }
 
 /// The table `t` read as a stream. Every read of it takes the attributes after those of the last one.
-fn stream(env: &Env, next: &mut u64) -> Arc<LogicalPlan> {
+pub(super) fn stream(env: &Env, next: &mut u64) -> Arc<LogicalPlan> {
     let table = block_on(DefaultAnalyzer.analyze(&lowered("SELECT * FROM t"), &env.ctx)).unwrap();
     let mut pending = vec![Arc::clone(table.plan.root())];
     while let Some(p) = pending.pop() {
