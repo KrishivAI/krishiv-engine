@@ -486,7 +486,7 @@ async fn the_partitions_of_a_rescaled_query_split_its_rows() {
         let operator = stored(shape.0, shape.1);
         StateRead::of_manifest(
             options.expect("options"),
-            manifest(1, operator, state, ranges),
+            &manifest(1, operator, state, ranges),
         )
         .expect("a plan")
     };
@@ -515,7 +515,7 @@ async fn the_partitions_of_a_rescaled_query_split_its_rows() {
 
     let options = GivenOptions::parse([]).and_then(|o| o.resolve("c", Some(1)));
     let lost = manifest(1, stored(shape.0, shape.1), state[..1].to_vec(), 2);
-    let error = StateRead::of_manifest(options.expect("options"), lost).expect_err("a refusal");
+    let error = StateRead::of_manifest(options.expect("options"), &lost).expect_err("a refusal");
     assert!(
         chain(&error).contains("key group 0 exactly once"),
         "{}",

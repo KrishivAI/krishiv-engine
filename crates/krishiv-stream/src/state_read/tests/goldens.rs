@@ -32,7 +32,9 @@ fn json_cell(array: &dyn Array, row: usize) -> Option<Value> {
         ArrowType::Int64 => array.as_primitive::<Int64Type>().value(row).into(),
         ArrowType::Timestamp(..) => {
             let times = array.as_primitive::<TimestampMicrosecondType>();
-            let time = times.value_as_datetime(row).expect("a time");
+            let Some(time) = times.value_as_datetime(row) else {
+                panic!("row {row} has no valid time");
+            };
             time.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string().into()
         }
         ArrowType::Null => return None,

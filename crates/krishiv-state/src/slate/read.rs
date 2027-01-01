@@ -77,7 +77,7 @@ struct Open {
 }
 
 enum State {
-    Start(Plan),
+    Start(Box<Plan>),
     Open(Box<Open>),
 }
 
@@ -89,7 +89,7 @@ impl SnapshotSource for SlateDbBackend {
             groups: overlap(&groups, &snapshot.groups),
             slot,
         };
-        stream::try_unfold(State::Start(plan), |state| async move {
+        stream::try_unfold(State::Start(Box::new(plan)), |state| async move {
             let mut open = match state {
                 State::Start(plan) => match plan.open().await? {
                     Some(open) => Box::new(open),
