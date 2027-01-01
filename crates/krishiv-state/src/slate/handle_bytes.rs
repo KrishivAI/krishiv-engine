@@ -8,7 +8,7 @@
 //! | 4 + 4 | key-group range `[start, end)` the instance owns |
 //! | 16 | SlateDB checkpoint id (UUID) |
 //! | 2 | ancestry depth: 0 when the instance reads no other instance's files, else one more than its deepest source's |
-//! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<name>/<start>-<end>/g<generation>-<uuid>`) |
+//! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<start>-<end>/g<generation>-<uuid>`) |
 //!
 //! The path is relative so a copied checkpoint root restores from its new place (relocation, T011).
 
@@ -17,8 +17,18 @@ use std::ops::Range;
 use krishiv_types::stream::EpochId;
 use uuid::Uuid;
 
-/// The format version of these handle bytes.
+/// The format version this build writes. It covers these handle bytes and everything the instance holds: the
+/// key layout, the values' encodings and SlateDB's own files.
 pub const SLATEDB_FORMAT_VERSION: u16 = 1;
+
+/// The oldest format version this build reads. A release reads what the one before it wrote (ADR 0026).
+pub const MIN_SLATEDB_FORMAT_VERSION: u16 = 1;
+
+/// Whether this build reads `version`. A version outside the range is the hard version error, never
+/// damage: an older checkpoint would not help and would hide the cause.
+pub(crate) fn reads_format(version: u16) -> bool {
+    (MIN_SLATEDB_FORMAT_VERSION..=SLATEDB_FORMAT_VERSION).contains(&version)
+}
 
 /// A decoded SlateDB snapshot handle.
 #[derive(Debug, Clone, PartialEq, Eq)]

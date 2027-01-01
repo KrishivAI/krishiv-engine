@@ -88,6 +88,8 @@ pub(super) enum Expr {
     },
     /// A primary expression with predicates (`(a|b)[1]`).
     Filter(Box<Expr>, Vec<Expr>),
+    /// An expression in parentheses: Xalan treats a predicate with one in it as maybe positional.
+    Group(Box<Expr>),
 }
 
 /// The functions Xalan's XPath 1.0 has, plus `current`.
@@ -415,8 +417,8 @@ pub(super) fn compile(src: &str) -> Result<Compiled, String> {
     Ok(Compiled { expr, namespaces })
 }
 
-/// Xalan folds `descendant-or-self::node()/child::name` (`//name`) into a descendant walk that compares the
-/// whole name.
+/// Marks the name tests Xalan compares whole, then folds `descendant-or-self::node()/child::name` into one
+/// descendant step.
 fn fold_descendants(e: &mut Expr) {
     match e {
         Expr::Num(_) | Expr::Str(_) => {}
@@ -424,15 +426,21 @@ fn fold_descendants(e: &mut Expr) {
             fold_descendants(a);
             fold_descendants(b);
         }
-        Expr::Neg(a) => fold_descendants(a),
+        Expr::Neg(a) | Expr::Group(a) => fold_descendants(a),
         Expr::Call(_, args) => args.iter_mut().for_each(fold_descendants),
         Expr::Filter(a, preds) => {
             fold_descendants(a);
             preds.iter_mut().for_each(fold_descendants);
         }
-        Expr::Path { base, steps, .. } => {
+        Expr::Path {
+            base,
+            absolute,
+            steps,
+        } => {
             if let Some(b) = base {
                 fold_descendants(b);
+            } else {
+                compare_whole_name(*absolute, steps);
             }
             for s in steps.iter_mut() {
                 s.preds.iter_mut().for_each(fold_descendants);
@@ -442,32 +450,84 @@ fn fold_descendants(e: &mut Expr) {
             let mut folded: Vec<Step> = Vec::with_capacity(old.len());
             let mut it = old.into_iter().peekable();
             while let Some(s) = it.next() {
-                let fold = s.axis == Axis::DescendantOrSelf
-                    && s.test == Test::Node
-                    && s.preds.is_empty()
+                let fold = is_any_descendant_or_self(&s)
                     && it.peek().is_some_and(|n| {
                         n.axis == Axis::Child
                             && n.preds.is_empty()
-                            && matches!(n.test, Test::Name(_))
+                            && matches!(n.test, Test::Name(_) | Test::Exact(_))
                     });
                 match it.next_if(|_| fold) {
                     Some(mut n) => {
                         n.axis = Axis::Descendant;
-                        if let Test::Name(name) = n.test.clone() {
-                            n.test = Test::Exact(name);
-                        }
                         folded.push(n);
                     }
                     None => folded.push(s),
                 }
             }
             *steps = folded;
-            for s in steps.iter_mut() {
-                if let (Axis::Descendant, Test::Name(n)) = (s.axis, s.test.clone()) {
-                    s.test = Test::Exact(n);
-                }
-            }
         }
+    }
+}
+
+/// `descendant-or-self::node()` without predicates, what `//` stands for.
+fn is_any_descendant_or_self(s: &Step) -> bool {
+    s.axis == Axis::DescendantOrSelf && s.test == Test::Node && s.preds.is_empty()
+}
+
+/// Xalan reads a path that is one descendant walk (`//x`, `/descendant::x`, `.//x`, `./descendant::x`) with a
+/// descendant iterator, which compares the whole name. Any other shape, a positional predicate, or a relative
+/// `descendant::x` on its own compares the local part. Spark 4.2.0 runs.
+fn compare_whole_name(absolute: bool, steps: &mut [Step]) {
+    let descends = |s: &Step| matches!(s.axis, Axis::Descendant | Axis::DescendantOrSelf);
+    let is_self = |s: &Step| s.axis == Axis::This && s.test == Test::Node && s.preds.is_empty();
+    let child = |s: &Step| s.axis == Axis::Child;
+    let one_walk = match &*steps {
+        [only] => absolute && descends(only),
+        [first, last] => {
+            (is_any_descendant_or_self(first) && child(last))
+                || (!absolute && is_self(first) && descends(last))
+        }
+        [first, second, last] => {
+            !absolute
+                && (is_self(first) || is_any_descendant_or_self(first))
+                && is_any_descendant_or_self(second)
+                && child(last)
+        }
+        _ => false,
+    };
+    let Some(last) = steps.last_mut() else { return };
+    if !one_walk || last.preds.iter().any(is_positional) {
+        return;
+    }
+    if let Test::Name(name) = &last.test {
+        last.test = Test::Exact(name.clone());
+    }
+}
+
+/// Whether Xalan may treat a predicate as selecting by position (`WalkerFactory.mightBeProximate`): anything
+/// but a location path (a filtered or continued one too), or a function or a `=`, `<`, `<=`, `>`, `>=` over operands that are not proximate.
+fn is_positional(e: &Expr) -> bool {
+    match e {
+        Expr::Path { .. }
+        | Expr::Filter(..)
+        | Expr::Call(..)
+        | Expr::Bin(Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge, _, _) => proximate_operand(e),
+        _ => true,
+    }
+}
+
+/// The same inside a function call or a comparison (`WalkerFactory.isProximateInnerExpr`), where a literal
+/// selects nothing by position.
+fn proximate_operand(e: &Expr) -> bool {
+    match e {
+        Expr::Num(_) | Expr::Str(_) | Expr::Path { .. } | Expr::Filter(..) => false,
+        Expr::Call(f, args) => {
+            matches!(f, Func::Position | Func::Last) || args.iter().any(proximate_operand)
+        }
+        Expr::Bin(Op::Eq | Op::Lt | Op::Le | Op::Gt | Op::Ge, a, b) => {
+            proximate_operand(a) || proximate_operand(b)
+        }
+        _ => true,
     }
 }
 
@@ -475,7 +535,7 @@ fn uses_namespaces(e: &Expr) -> bool {
     match e {
         Expr::Num(_) | Expr::Str(_) => false,
         Expr::Bin(_, a, b) | Expr::Union(a, b) => uses_namespaces(a) || uses_namespaces(b),
-        Expr::Neg(a) => uses_namespaces(a),
+        Expr::Neg(a) | Expr::Group(a) => uses_namespaces(a),
         Expr::Call(_, args) => args.iter().any(uses_namespaces),
         Expr::Path { base, steps, .. } => {
             base.as_deref().is_some_and(uses_namespaces)
@@ -792,7 +852,7 @@ impl Parser {
             Some(Tok::LParen) => {
                 let e = self.or()?;
                 self.expect(&Tok::RParen, "')'")?;
-                Ok(e)
+                Ok(Expr::Group(Box::new(e)))
             }
             Some(Tok::Name(name)) => {
                 self.expect(&Tok::LParen, "'('")?;

@@ -1761,6 +1761,7 @@ impl Lowerer {
                 name,
                 plan_id: None,
                 by_identifier: self.by_identifier(sp),
+                metadata: false,
             }),
             sp,
         )
