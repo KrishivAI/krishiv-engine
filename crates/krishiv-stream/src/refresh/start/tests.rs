@@ -325,3 +325,20 @@ fn a_scan_the_lowering_refuses_has_no_name() {
     let error = source_names(&physical(read)).unwrap_err();
     assert_eq!(error.error_class(), ErrorClass::KrishivUnsupportedFeature);
 }
+
+#[test]
+fn a_failed_request_is_not_damaged_state() {
+    let unreadable = |cause: KrishivError| {
+        KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(cause)
+    };
+    assert!(state_is_damaged(&unreadable(internal("a bad checksum"))));
+    let failed = KrishivError::from(krishiv_common::error::KrishivObjectStoreRequestFailed {
+        path: "state".to_owned(),
+        attempts: "1".to_owned(),
+        reason: "down".to_owned(),
+    });
+    assert!(!state_is_damaged(&unreadable(failed.clone())));
+    assert!(!state_is_damaged(&unreadable(
+        internal("read of state").with_cause(failed)
+    )));
+}

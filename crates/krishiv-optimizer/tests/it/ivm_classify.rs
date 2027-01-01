@@ -476,6 +476,15 @@ pub(crate) const CORPUS: &[(&str, &str)] = &[
         "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a <= u.a) ON t.b = u.d",
         "full: non_incremental_operator(asof_join)",
     ),
+    // A batch join evaluates a condition that is no key on every pair, the state only until the first match.
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d AND t.a <> u.a",
+        INCREMENTAL,
+    ),
+    (
+        "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d AND t.a / u.a > 0",
+        "full: non_incremental_operator(asof_join)",
+    ),
     (
         "SELECT a, row_number() OVER (ORDER BY c) FROM t",
         "incremental [recompute_touched_groups(window_partition)]",
@@ -752,7 +761,7 @@ fn unroutable_distinct() -> Plan {
     Plan::try_new(LogicalPlan::new(PlanNode::Distinct {
         input: Arc::clone(input.root()),
     }))
-    .expect("a plan")
+    .unwrap_or_else(|e| panic!("a plan: {e}"))
 }
 
 /// Design oracle item 6: every operator `classify` refuses by name is given by a query of the corpus, or by a plan SQL

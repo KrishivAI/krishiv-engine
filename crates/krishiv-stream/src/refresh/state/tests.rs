@@ -18,7 +18,7 @@ use crate::delta_scan::tests::MemoryChanges;
 use crate::plan_check::OperatorHashes;
 use crate::refresh::lower::tests::{
     DISTINCT, GROUPS, JOIN, Restore, TOTAL, aggregate, apply, backend, distinct, expand, joined,
-    largest, lower, physical, range, rows, run, scan, total, union, windowed,
+    largest, lower, physical, product, range, rows, run, scan, total, union, windowed,
 };
 
 fn bound(id: u64) -> BoundColumn {
@@ -566,4 +566,27 @@ fn a_window_and_a_top_n_are_known_by_their_order_and_what_they_compute() {
     assert_eq!(more.lineage, top.lineage);
     assert_ne!(more.detail, top.detail);
     assert_ne!(hashes(largest(table("b"), 2)).lineage, top.lineage);
+}
+
+/// Both keep whole rows by position: with two columns of one type in the other order, each would be read from the
+/// other.
+#[test]
+fn a_window_and_a_top_n_are_known_by_the_order_of_all_their_columns() {
+    let input = |order: [usize; 3]| PhysNode::Project {
+        input: Box::new(product((expand(scan()), 2), (scan(), 1))),
+        layout: vec![AttrId(1), AttrId(2), AttrId(3)],
+        items: (order.into_iter())
+            .map(|index| ProjectItemPlan::Column { index, name: None })
+            .collect(),
+        nullable: None,
+        subqueries: Vec::new(),
+    };
+    let window: fn(PhysNode) -> PhysNode = |input| windowed(input, false);
+    for keep in [window, |input| largest(input, 2)] {
+        let kept = hashes(keep(input([0, 1, 2])));
+        assert_eq!(hashes(keep(input([0, 1, 2]))), kept);
+        let moved = hashes(keep(input([0, 2, 1])));
+        assert_eq!(moved.lineage, kept.lineage);
+        assert_ne!(moved.detail, kept.detail);
+    }
 }

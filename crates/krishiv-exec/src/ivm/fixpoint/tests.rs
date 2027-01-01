@@ -338,7 +338,7 @@ fn more_rows_than_a_count_holds_hit_the_row_limit() {
 fn a_retraction_the_loop_never_had_is_an_error() {
     let (mut term, mut state) = (Paths::new(Shape::LoopThenBase), LoopState::new(1));
     let out = state.refresh(delta_of(&[((0, Some(0)), -1)]), &mut term, WIDE);
-    assert_eq!(class(out), ErrorClass::InternalError);
+    assert_eq!(class(out), ErrorClass::KrishivIvmLateRetraction);
     // The same number of rows, but another row: the join state sees it.
     let (mut term, mut state, out) = chain(1, WIDE);
     out.expect("a refresh");

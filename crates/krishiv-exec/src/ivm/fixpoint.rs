@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use arrow_array::ArrayRef;
 use arrow_schema::Fields;
 use krishiv_common::error::{
-    KrishivError, KrishivIvmWeightOverflow, RecursionLevelLimitExceeded, RecursionRowLimitExceeded,
+    KrishivError, KrishivIvmLateRetraction, KrishivIvmWeightOverflow, RecursionLevelLimitExceeded,
+    RecursionRowLimitExceeded,
 };
 use krishiv_types::DataType;
 
@@ -186,7 +187,7 @@ impl LoopState {
     ///
     /// # Errors
     /// `RECURSION_LEVEL_LIMIT_EXCEEDED` and `RECURSION_ROW_LIMIT_EXCEEDED` when the changed recursion passes
-    /// `bounds`; those of the term; `KRISHIV_IVM_WEIGHT_OVERFLOW`; `INTERNAL_ERROR` when a level would have
+    /// `bounds`; those of the term; `KRISHIV_IVM_WEIGHT_OVERFLOW`; `KRISHIV_IVM_LATE_RETRACTION` when a level would have
     /// fewer than no rows (a change of rows the loop never had).
     pub fn refresh(
         &mut self,
@@ -245,10 +246,12 @@ impl LoopEpoch<'_> {
         }
         let rows = i128::from(old) + delta.total();
         if rows < 0 {
-            return Err(internal(format!(
-                "loop {}: level {at} would have fewer than no rows",
-                self.state.operator_id
-            )));
+            // A level's count has no row that `warn_drop` could drop, so this is an error under every policy.
+            return Err(KrishivIvmLateRetraction {
+                operator_id: self.state.operator_id.to_string(),
+                state_name: LEVELS.to_owned(),
+            }
+            .into());
         }
         let rows = u64::try_from(rows).map_err(|_| too_many_rows(self.bounds))?;
         match self.state.levels.get_mut(at) {

@@ -151,7 +151,8 @@ A `NEAREST BY` join is ranked by such a window; the join it reads must itself be
 that looks backward (`>=` or `>`) on two values of one type updates the left rows whose match changed. One that looks
 forward (`<=` or `<`) does so on strings, binary and booleans; on numbers, dates and times it needs a full refresh.
 Right rows that tie on the compared value are ordered by the remaining columns of the right side: the last of them
-matches looking backward, the first looking forward, in every refresh.
+matches looking backward, the first looking forward, in every refresh. Comparisons of columns are fine in `ON`; a
+condition that can raise an error, such as one with arithmetic or a division, needs a full refresh.
 
 An inner join without an equality, a cross join, and an uncorrelated scalar subquery over an aggregate without
 `GROUP BY` keep both inputs. A change to one side reads every row of the other side, also with a range condition, and
@@ -184,7 +185,7 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
 | `sort_limit` | ORDER BY with TAIL, with a LIMIT or OFFSET that is not a literal, or over a column without a total order | accept a full refresh |
 | `window` | a window function (no longer reported) | accept a full refresh |
-| `asof_join` | an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, or reads a right side with a column without a total order | accept a full refresh |
+| `asof_join` | an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, has a condition besides its key equalities that may raise an error, or reads a right side with a column without a total order | accept a full refresh |
 | `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
 | `recursive_cte` | a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins | accept a full refresh |
 | `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |

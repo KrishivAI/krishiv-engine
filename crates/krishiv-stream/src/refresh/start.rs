@@ -193,10 +193,14 @@ pub(super) fn damaged_checkpoint(skipped: &[SkippedManifest]) -> KrishivError {
 }
 
 /// Whether `error` says that the saved state cannot be read: a file of it is damaged. A full refresh, which starts with
-/// none, can still be done.
+/// none, can still be done. A request the object store failed has the same class, but says nothing of the state: its
+/// cause is `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, and the next refresh can go on from the state.
 #[must_use]
 pub fn state_is_damaged(error: &KrishivError) -> bool {
     error.error_class() == ErrorClass::CannotLoadStateStoreUncategorized
+        && !error
+            .causes()
+            .any(|cause| cause.error_class() == ErrorClass::KrishivObjectStoreRequestFailed)
 }
 
 /// Whether `error` says that the checkpoint's state is not that of the plan: a full refresh, which starts with none,

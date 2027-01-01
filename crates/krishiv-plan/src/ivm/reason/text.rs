@@ -107,7 +107,7 @@ impl NonIncrementalOp {
             ),
             Self::Window => ("a window function (no longer reported)", ACCEPT),
             Self::AsOfJoin => (
-                "an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, or reads a right side with a column without a total order",
+                "an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, has a condition besides its key equalities that may raise an error, or reads a right side with a column without a total order",
                 ACCEPT,
             ),
             Self::NearestByJoin => ("NEAREST BY join (no longer reported)", ACCEPT),

@@ -722,6 +722,16 @@ fn ordered(
     })
 }
 
+/// The columns of the rows an ordered state keeps, in their order. A state holds whole rows by position, so without
+/// this a plan that gives two columns of one type in the other order would read them from each other.
+fn kept_columns(input: &Input) -> u128 {
+    all(
+        DefinitionHasher::new("kept-columns").number(input.rows.columns.len() as u64),
+        &input.rows.columns,
+    )
+    .finish()
+}
+
 /// Window functions, whose partitions are computed from the rows kept.
 fn window(plan: &StreamWindowPlan, input: &Input) -> Result<(OperatorDescriptor, Rows)> {
     let kept = ordered(
@@ -744,7 +754,9 @@ fn window(plan: &StreamWindowPlan, input: &Input) -> Result<(OperatorDescriptor,
         })
         .collect::<Result<Vec<_>>>()?;
     // The rows kept hold their last results, so a changed function needs new state.
-    let detail = all(DefinitionHasher::new("window-calls"), &calls).finish();
+    let detail = all(DefinitionHasher::new("window-calls"), &calls)
+        .hash(kept_columns(input))
+        .finish();
     let results = calls.iter().map(|call| {
         DefinitionHasher::new("window-result")
             .hash(kept.lineage)
@@ -771,15 +783,19 @@ fn top_n(plan: &StreamTopNPlan, input: &Input) -> Result<(OperatorDescriptor, Ro
         &plan.order_by,
         input,
     )?;
-    let detail = DefinitionHasher::new("top-n-rank")
+    let rank = DefinitionHasher::new("top-n-rank")
         .bytes(plan.function.name().as_bytes())
         .number(plan.limit)
         .hash(kept.order)
         .finish();
+    let detail = DefinitionHasher::new("top-n")
+        .hash(rank)
+        .hash(kept_columns(input))
+        .finish();
     let rows = Rows {
         rows: DefinitionHasher::new("top-n-rows")
             .hash(kept.lineage)
-            .hash(detail)
+            .hash(rank)
             .finish(),
         columns: input.rows.columns.clone(),
     };

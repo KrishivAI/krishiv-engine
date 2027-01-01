@@ -53,7 +53,7 @@ use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotWriteStateStoreCannotCommit, KrishivError, KrishivObjectStoreRequestFailed,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -414,18 +414,18 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
+                db_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
             })?;
         }
         let db = self
             .open_writer(&rel)
             .await
-            .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+            .map_err(|e| db_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
         if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
-                .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+                .map_err(|e| db_err(&format!("open of {ns:?}"), &e))?;
             snapshots.push_back((epoch, snap));
         }
         let admin = self.admin(self.full(&rel));
@@ -523,6 +523,27 @@ fn check_snapshot(ns: &StateNamespace, s: &StateSnapshot) -> Result<SlateHandle>
 fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
     KrishivError::from(CannotLoadStateStoreUncategorized {})
         .with_cause(internal(format!("SlateDB state {what}: {why}")))
+}
+
+/// [`load_err`] for a request the object store at `what` failed: nothing says that the state is damaged, and the next
+/// cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, tells so.
+fn store_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    let failed = KrishivError::from(KrishivObjectStoreRequestFailed {
+        path: format!("SlateDB state {what}"),
+        attempts: "1".to_owned(),
+        reason: why.to_string(),
+    });
+    KrishivError::from(CannotLoadStateStoreUncategorized {})
+        .with_cause(internal(format!("SlateDB state {what}: {why}")).with_cause(failed))
+}
+
+/// The error of a read SlateDB failed: [`store_err`] when it could not reach its data, else [`load_err`].
+fn db_err(what: &str, e: &::slatedb::Error) -> KrishivError {
+    if e.kind() == ErrorKind::Unavailable {
+        store_err(what, e)
+    } else {
+        load_err(what, e)
+    }
 }
 
 /// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
@@ -825,7 +846,7 @@ impl SlateDbHandle {
                 async move { snap.get(k).await }
             })
             .buffered(GET_CONCURRENCY)
-            .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
+            .map_err(|e| db_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
             .await
     }
@@ -930,7 +951,7 @@ impl StateHandle for SlateDbHandle {
             Bytes::copy_from_slice(to.0),
         );
         stream::try_unfold(start, move |state| async move {
-            let read = |e: ::slatedb::Error| load_err(&format!("scan of {ns:?}"), &e);
+            let read = |e: ::slatedb::Error| db_err(&format!("scan of {ns:?}"), &e);
             let mut it = match state {
                 Scan::Start(snap, from, to) => {
                     let Some(snap) = snap? else { return Ok(None) };

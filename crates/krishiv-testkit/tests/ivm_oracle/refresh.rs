@@ -123,17 +123,18 @@ impl World {
     }
 
     /// Runs `sql` and drops it after `limit`, as a stopped process would leave it: whatever it had written
-    /// stays, whatever it had not is lost.
-    fn stop_after(&mut self, sql: &str, limit: Duration) {
+    /// stays, whatever it had not is lost. Returns whether it was stopped before its end.
+    fn stop_after(&mut self, sql: &str, limit: Duration) -> bool {
         let session = &self.session;
         let run = async { session.sql(sql).await?.collect().await };
         let ended = self
             .executor
             .io_handle()
             .block_on(async { tokio::time::timeout(limit, run).await });
-        if let Ok(Err(e)) = ended {
+        if let Ok(Err(e)) = &ended {
             panic!("{sql}: {e}");
         }
+        ended.is_err()
     }
 
     fn sorted(&mut self, sql: &str) -> Vec<Vec<String>> {
@@ -239,6 +240,7 @@ fn a_long_run_with_stopped_refreshes_equals_a_full_refresh() {
         };
         follow(&sql, rng.next(), &tasks, true, &mut seen);
     }
+    assert!(seen.stopped > 0, "no refresh was stopped part way");
     seen.check();
 }
 
@@ -296,6 +298,8 @@ fn compare(tasks: &[usize]) {
 struct Seen {
     refreshes: usize,
     incremental: usize,
+    /// Refreshes stopped before their end.
+    stopped: usize,
     /// The reasons for a recompute, each with its view.
     recomputed: BTreeSet<String>,
 }
@@ -355,8 +359,11 @@ fn follow(sql: &str, seed: u64, tasks: &[usize], stops: bool, seen: &mut Seen) {
             world.commit(source, &epoch);
         }
         if stops && rng.chance(50) {
-            let limit = Duration::from_millis(rng.next() % 150);
-            world.stop_after("REFRESH MATERIALIZED VIEW by_changes", limit);
+            // One in four within its first milliseconds, which no refresh ends in.
+            let most = if rng.chance(25) { 3 } else { 150 };
+            let limit = Duration::from_millis(rng.next() % most);
+            let stopped = world.stop_after("REFRESH MATERIALIZED VIEW by_changes", limit);
+            seen.stopped += usize::from(stopped);
         }
         world.run("REFRESH MATERIALIZED VIEW by_changes");
         world.run("REFRESH MATERIALIZED VIEW in_full FULL");

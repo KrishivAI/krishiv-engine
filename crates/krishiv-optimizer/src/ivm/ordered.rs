@@ -15,11 +15,13 @@ use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
 use krishiv_plan::{
-    AsOfDirection, AsOfMatch, BoundColumn, Expr, ExprNode, FunctionId, FunctionKind, Literal,
-    LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction, SortOrder,
+    AsOfDirection, AsOfMatch, BoundColumn, Expr, ExprNode, FunctionId, FunctionKind, JoinCondition,
+    Literal, LogicalPlan, PlanNode, ResolvedExpr, ResolvedFunction, SortOrder, conjuncts,
+    decimal_never_raises, may_raise,
 };
 use krishiv_types::{DataType, StructField, StructType};
 
+use super::classify::{attrs, is_equi};
 use crate::collation_keys::registry;
 use crate::dag;
 use crate::expr::{column, data_type, nullable, output_of, same, strip_alias};
@@ -282,13 +284,41 @@ fn with_ties(join: &LogicalPlan) -> Result<Option<LogicalPlan>, KrishivError> {
     Ok(Some(out))
 }
 
+/// Whether every conjunct of `condition` that is no key of the join of `left` and `right` raises on no pair of rows.
+fn residual_never_raises(
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+    condition: &JoinCondition,
+) -> bool {
+    let on = match condition {
+        JoinCondition::On(on) => on,
+        JoinCondition::None => return true,
+        _ => return false,
+    };
+    let (Some(l), Some(r)) = (attrs(left), attrs(right)) else {
+        return false;
+    };
+    conjuncts(on)
+        .into_iter()
+        .all(|c| is_equi(c, &l, &r) || decimal_never_raises(c) || !may_raise(c, true))
+}
+
 /// Whether the as-of state maintains `node`, an as-of join: a backward or forward match on two values of one type
 /// that sort as they compare, over a right side whose tied rows have a total order. A nearest match, a tolerance and
 /// a distance (Spark evaluates it on the rows it passes, where it can raise) need the whole right side, so those
 /// joins are recomputed. SQL gives every forward match on values it subtracts (numbers, dates, times) a distance, so
 /// a forward match is maintained on strings, binary and booleans; on nested values the engine runs none.
+/// A condition besides the key equalities must raise on no row: a batch join evaluates it on every pair of a key, the
+/// state only until the first match, so an error of a later pair would be seen by one of them.
 pub(super) fn maintains_as_of(node: &PlanNode) -> bool {
-    let PlanNode::AsOfJoin { right, as_of, .. } = node else {
+    let PlanNode::AsOfJoin {
+        left,
+        right,
+        condition,
+        as_of,
+        ..
+    } = node
+    else {
         return false;
     };
     matches!(
@@ -298,6 +328,7 @@ pub(super) fn maintains_as_of(node: &PlanNode) -> bool {
         && as_of.distance.is_none()
         && !as_of.distance_on_every_pair
         && as_of_ties(as_of).is_some()
+        && residual_never_raises(left, right, condition)
         && right
             .resolved_output()
             .is_some_and(|columns| columns.iter().all(|c| keeps_order(&c.data_type)))
