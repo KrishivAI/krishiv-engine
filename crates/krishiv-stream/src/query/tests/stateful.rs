@@ -11,7 +11,7 @@ use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::encode_key;
 use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle, StateSlot};
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 use krishiv_state::{StateNamespace, StateSlots};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
@@ -150,7 +150,7 @@ impl Process {
     }
 
     /// Durable state over an in-memory object store, in a process that may hold `instances`.
-    #[cfg(feature = "test-store")]
+    #[cfg(all(feature = "slatedb", feature = "test-store"))]
     fn durable(instances: usize) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
         let backend = SlateDbBackend::new(
@@ -271,13 +271,13 @@ async fn a_restarted_query_continues_from_its_state() {
 }
 
 /// The budget has room for one claim, so the second run needs the first one's back.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_restarted_query_continues_from_its_durable_state_and_claims_it_again() {
     continues_from_its_state(Process::durable(1)).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_run_whose_state_exceeds_the_instance_limit_is_refused() {
     let query = Query::new();
@@ -308,7 +308,7 @@ async fn a_stateful_query_in_more_than_one_task_is_refused() {
 
 /// State of an older generation that no checkpoint names, as a killed attempt leaves it, is gone
 /// after the next run, however short that is.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_short_run_removes_the_state_of_a_dead_attempt() {
     use futures::TryStreamExt as _;

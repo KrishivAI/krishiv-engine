@@ -111,9 +111,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
-  feature; memory only without a location, never a silent fallback), `StateClaim` (instances and memory reserved before
-  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
+  `slatedb` and `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
+  feature; memory only without a location, never a silent fallback), `StateClaim` (instances, write buffers and the
+  engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
@@ -128,7 +128,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
 - Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
-  `test-store` is for tests only.
+  `test-store` is for tests only and turns no backend on.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
   `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens

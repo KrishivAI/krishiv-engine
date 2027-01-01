@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the state side of a start (design 0.4-DS, DS-1): the backend that follows from the
 //! checkpoint location, the claim on instances and memory, the partition count of a restart, and
-//! commit, close and restore over a real [`start`]. The durable ones need `test-store`.
+//! commit, close and restore over a real [`start`]. The durable ones need `slatedb` and
+//! `test-store`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 use krishiv_common::error::ErrorClass;
 use krishiv_exec::rows::norm_key::state_name;
 use krishiv_memory::{MemoryConfig, TreePool};
-use krishiv_state::{KeyGroup, KeyRef, StateSlot};
+use krishiv_state::{KeyGroup, KeyRef, StateCache, StateSlot};
 use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 use object_store::memory::InMemory;
@@ -299,7 +300,13 @@ fn starting(
 
 #[test]
 fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
-    let state = QueryState::choose(None, true, &Config::default()).unwrap();
+    let state = QueryState::choose(
+        None,
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    )
+    .unwrap();
     assert_eq!(state.names(), ["memory"]);
     assert!(state.backend().is_some());
 }
@@ -308,7 +315,13 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 fn a_stateless_query_has_no_backend_whatever_its_location() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
-        let state = QueryState::choose(location, false, &Config::default()).unwrap();
+        let state = QueryState::choose(
+            location,
+            false,
+            &Config::default(),
+            &StateCache::new(1 << 20, None),
+        )
+        .unwrap();
         assert!(state.names().is_empty());
         assert!(state.backend().is_none());
     }
@@ -319,7 +332,12 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
     let dir = CheckpointLocation::Directory(std::env::temp_dir());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(
+        Some(&dir),
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    );
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
     assert!(message.contains("`slatedb` feature"), "{message}");
@@ -329,7 +347,12 @@ fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(
+        Some(&dir),
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    );
     assert!(r.is_err());
 }
 
@@ -352,7 +375,13 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
 
 #[tokio::test]
 async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
-    let state = QueryState::choose(None, false, &Config::default()).unwrap();
+    let state = QueryState::choose(
+        None,
+        false,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    )
+    .unwrap();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
@@ -760,11 +789,11 @@ async fn a_dropped_state_is_deleted_and_comes_back_empty() {
     );
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod restart;
 
 /// Durable state, over an in-memory object store.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use futures::TryStreamExt as _;
     use object_store::ObjectStore as _;
@@ -782,6 +811,7 @@ mod durable {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: PER_INSTANCE as u64,
+                ..SlateDbOptions::default()
             },
         );
         (store, QueryState::slatedb(backend))
@@ -818,6 +848,42 @@ mod durable {
         assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         drop(checks);
         assert_eq!(state_files(&store).await, 0);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Two queries of one engine: each claims its write buffers, both together one cache.
+    #[tokio::test]
+    async fn queries_that_share_a_cache_reserve_it_once() {
+        let (budget, pool) = (InstanceBudget::new(8), pool(1024 * MIB));
+        let cache = StateCache::new(64 * MIB as u64, Some(Arc::clone(&pool)));
+        let state = || {
+            let backend = durable().1.slate().unwrap().clone();
+            QueryState::slatedb(backend.with_cache(Arc::clone(&cache)))
+        };
+        let (first, second) = (state(), state());
+        let m = manifest(1, 0, 4, made_up(4));
+        let one = starting(&first, plan(4), &budget, &pool);
+        one.check_plan(&m).unwrap();
+        assert_eq!(pool.reserved(), 64 * MIB + 4 * PER_INSTANCE);
+        let two = starting(&second, plan(4), &budget, &pool);
+        two.check_plan(&m).unwrap();
+        assert_eq!(pool.reserved(), 64 * MIB + 8 * PER_INSTANCE);
+        drop(one);
+        assert_eq!(pool.reserved(), 64 * MIB + 4 * PER_INSTANCE);
+        drop(two);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The write buffers fit, the cache does not: nothing stays claimed.
+    #[tokio::test]
+    async fn a_start_whose_cache_the_pool_cannot_hold_is_refused() {
+        let (budget, pool) = (InstanceBudget::new(8), pool(5 * PER_INSTANCE));
+        let cache = StateCache::new(64 * MIB as u64, Some(Arc::clone(&pool)));
+        let backend = durable().1.slate().unwrap().clone();
+        let state = QueryState::slatedb(backend.with_cache(cache));
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log().await.log, &config(&state), &checks).await;
+        assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 

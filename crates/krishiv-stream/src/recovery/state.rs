@@ -20,8 +20,9 @@ use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeatu
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use krishiv_state::{
-    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateHandle,
-    StateNamespace, StateOperatorId, StateSlots, StateSnapshot, VerifyDepth,
+    InstanceBudget, InstanceReservation, MemoryBackend, Restore, StateBackend, StateCache,
+    StateCacheClaim, StateHandle, StateNamespace, StateOperatorId, StateSlots, StateSnapshot,
+    VerifyDepth,
 };
 #[cfg(feature = "slatedb")]
 use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
@@ -93,7 +94,8 @@ impl fmt::Debug for QueryState {
 
 impl QueryState {
     /// The backend for a query: none when it is not `stateful`, memory when it has no checkpoint
-    /// `location`, durable state under the location otherwise.
+    /// `location`, durable state under the location otherwise, read through `cache`: the one cache of
+    /// the engine runtime, which all its queries share.
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when durable state is needed and this build lacks the
@@ -103,31 +105,41 @@ impl QueryState {
         location: Option<&CheckpointLocation>,
         stateful: bool,
         config: &Config,
+        cache: &Arc<StateCache>,
     ) -> Result<Self, KrishivError> {
         match location {
             _ if !stateful => Ok(Self {
                 inner: Inner::Stateless,
             }),
             None => Ok(Self::memory()),
-            Some(location) => Self::durable(location, config),
+            Some(location) => Self::durable(location, config, cache),
         }
     }
 
     #[cfg(feature = "slatedb")]
-    fn durable(location: &CheckpointLocation, config: &Config) -> Result<Self, KrishivError> {
+    fn durable(
+        location: &CheckpointLocation,
+        config: &Config,
+        cache: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         let options = SlateDbOptions::from_config(config);
-        Ok(Self::slatedb(match location {
+        let backend = match location {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
                 url.key.clone(),
                 &options,
             ),
-        }))
+        };
+        Ok(Self::slatedb(backend.with_cache(Arc::clone(cache))))
     }
 
     #[cfg(not(feature = "slatedb"))]
-    fn durable(_: &CheckpointLocation, _: &Config) -> Result<Self, KrishivError> {
+    fn durable(
+        _: &CheckpointLocation,
+        _: &Config,
+        _: &Arc<StateCache>,
+    ) -> Result<Self, KrishivError> {
         Err(KrishivUnsupportedFeature {
             feature: "durable state in a streaming query with a checkpoint location, in a build \
                       without the `slatedb` feature; use a build that has it, or run the query \
@@ -196,6 +208,15 @@ impl QueryState {
             Inner::Slate(slate) => Some(slate.max_unflushed_bytes()),
         }
     }
+
+    /// The block cache of a durable backend.
+    fn cache(&self) -> Option<&Arc<StateCache>> {
+        match &self.inner {
+            Inner::Stateless | Inner::Memory(_) => None,
+            #[cfg(feature = "slatedb")]
+            Inner::Slate(slate) => Some(slate.cache()),
+        }
+    }
 }
 
 /// What a plan says about running epochs again after a fall-back (S0 §5.4 step 3a). The default is
@@ -245,8 +266,10 @@ impl StatePlan {
 #[must_use = "dropping the claim gives the instances and the memory back"]
 pub struct StateClaim {
     instances: InstanceReservation,
-    /// Keeps its consumer registered.
+    /// The write buffers. Keeps its consumer registered.
     _bytes: Reservation,
+    /// Its part in the shared block cache.
+    _cache: Option<StateCacheClaim>,
 }
 
 impl fmt::Debug for StateClaim {
@@ -356,9 +379,11 @@ impl StateStart {
             ConsumerHandle::register(Arc::clone(&self.pool), "streaming state", None).reservation();
         let per_instance = usize::try_from(per_instance).unwrap_or(usize::MAX);
         bytes.try_grow(needed.saturating_mul(per_instance))?;
+        let cache = self.state.cache().map(StateCache::claim).transpose()?;
         *claim = Some(StateClaim {
             instances,
             _bytes: bytes,
+            _cache: cache,
         });
         Ok(())
     }
