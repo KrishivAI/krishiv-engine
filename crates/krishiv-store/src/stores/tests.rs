@@ -1071,12 +1071,19 @@ fn hf_parquet_branch_and_directories_parse() {
         assert_eq!(parsed.revision.as_deref(), Some("~parquet"), "{url}");
         assert_eq!(parsed.display, want, "{url}");
     }
-    parse_object_url("hf://datasets/acme/tiny").unwrap();
+    let root = parse_object_url("hf://datasets/acme/tiny").unwrap();
+    assert_eq!(root.bucket, "acme/tiny");
+    assert_eq!(root.revision.as_deref(), Some("main"));
+    assert_eq!(root.key.as_ref(), "");
     for bad in [
         "hf://datasets/acme/tiny@~other/f",
         "hf://datasets/acme/tiny@~/f",
     ] {
-        parse_object_url(bad).unwrap_err();
+        let message = parse_object_url(bad).unwrap_err().to_string();
+        assert!(
+            message.contains("hf://datasets/<org>/<name>[@revision]/<path>"),
+            "{message}"
+        );
     }
     // A refusal does not repeat a secret put where the revision goes.
     let err = parse_object_url("hf://datasets/acme/tiny@?token=hf_secret").unwrap_err();
