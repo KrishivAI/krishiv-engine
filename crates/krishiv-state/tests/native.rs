@@ -850,3 +850,58 @@ fn a_write_whose_answer_is_lost_counts() {
         paused(run_with_restarts(&store, 8));
     }
 }
+
+/// The first epoch is 0, which must not pass for "no cuts applied" or for "the cuts of epoch 0 applied".
+#[tokio::test]
+async fn rows_cut_between_two_spills_of_epoch_0_stay_deleted() {
+    let store = Arc::default();
+    let backend = process(&store, 1);
+    let mut h = (try_open(&backend, 1, 0, 0..1, &live(&[A]), None).await).unwrap();
+    for user in ["a", "m", "z"] {
+        h.put(key(0, A, user), value("first"));
+    }
+    h.flush().await.unwrap();
+    h.delete_range(KeyRef(&key(0, A, "m")), KeyRef(&key(0, A, "n")));
+    h.put(key(0, A, "q"), value("second"));
+    h.flush().await.unwrap();
+    let users = ["a", "q", "z"];
+    let mut expected: Rows = users
+        .map(|user| {
+            let written = if user == "q" { "second" } else { "first" };
+            (key(0, A, user), value(written))
+        })
+        .into();
+
+    let given = h.commit_epoch(EpochId(0)).await.unwrap();
+    assert_eq!(rows(&*h, 0..1, A, 0).await, expected, "before the seal");
+    let mut sealed = backend.seal(EpochId(0), vec![given]).await.unwrap();
+    assert_eq!(rows(&*h, 0..1, A, 0).await, expected, "after the seal");
+    let again = process(&store, ROOMY);
+    let restarted = try_open(&again, 2, 0, 0..1, &live(&[A]), Some((0, &sealed))).await;
+    let found = rows(&*restarted.unwrap(), 0..1, A, 0).await;
+    assert_eq!(found, expected, "after a restart");
+
+    // Enough files for merges, which the next seals take in.
+    for epoch in 1..=40 {
+        let user = format!("x{epoch}");
+        h.put(key(0, A, &user), value(epoch));
+        expected.insert(key(0, A, &user), value(epoch));
+        sealed = checkpoint(&backend, epoch, &mut [&mut h]).await;
+        h.release(EpochId(epoch - 1)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(rows(&*h, 0..1, A, epoch).await, expected, "epoch {epoch}");
+    }
+    let mut left = usize::MAX;
+    for _ in 0..200 {
+        left = paths(&store).await.len();
+        if left < 30 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(left < 30, "{left} files: nothing was merged");
+    let again = process(&store, ROOMY);
+    let restarted = try_open(&again, 3, 0, 0..1, &live(&[A]), Some((40, &sealed))).await;
+    let found = rows(&*restarted.unwrap(), 0..1, A, 40).await;
+    assert_eq!(found, expected, "after merges and a restart");
+}

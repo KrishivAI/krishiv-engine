@@ -408,6 +408,23 @@ fn one_run_alone_moves_up_unread() {
 }
 
 #[test]
+fn of_the_files_of_a_merge_only_what_every_read_needs_is_kept() {
+    let store = Store::new();
+    let rows = [("k1", Some("1")), ("k3", Some("3"))];
+    let files = [1, 2].map(|epoch| store.file(at(epoch, 0), &rows, vec![]));
+    let old = version(files.to_vec(), vec![]);
+    assert_eq!(store.scan(&old).len(), 2);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    let new = store.merge(&old, &files.each_ref());
+    store.files.reads.lock().unwrap().clear();
+    // Its index and its filter are there, the block is not.
+    assert_eq!(store.get(&new, "k2"), None);
+    assert!(store.files.reads.lock().unwrap().is_empty());
+    assert_eq!(store.get(&new, "k3"), Some(Bytes::from_static(b"3")));
+    assert_eq!(store.files.reads.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_file_that_is_cut_completely_is_not_opened() {
     let store = Store::new();
     let old = store.file(at(1, 0), &[("k", Some("1"))], vec![]);
@@ -585,6 +602,37 @@ fn cuts_newer_than_the_rows_of_a_job_still_reach_the_files_between() {
 }
 
 #[test]
+fn a_cut_of_epoch_0_reaches_the_rows_spilled_before_it() {
+    let store = Store::new();
+    let first = store.file(at(0, 0), &[("a", Some("1")), ("m", Some("1"))], vec![]);
+    let cuts = vec![cut("m", Some("n"), CutStamp::OfFile { part: 1 })];
+    let second = store.file(at(0, 1), &[("q", Some("2"))], cuts);
+    let other = store.file(at(0, 2), &[("z", Some("3"))], vec![]);
+    let of_epoch_0 = |files| Version {
+        epoch: EpochId(0),
+        ..version(files, vec![])
+    };
+    let files = [&first, &second, &other].map(Arc::clone);
+    let all = of_epoch_0(files.to_vec());
+    let before = store.scan(&all);
+    assert_eq!(before.len(), 3);
+
+    // A merge without the first file keeps the cut for it.
+    let merged = of_epoch_0(store.merge(&all, &[&second, &other]).files);
+    assert_eq!(store.cuts(&merged).len(), 1);
+    assert_eq!(store.scan(&merged), before);
+    // One of the first file alone applies it, and then it goes.
+    let job = job(&merged, vec![Arc::clone(&first)], 0).unwrap();
+    let applied = of_epoch_0(store.run(&merged, job).files);
+    let file = applied.files.iter().find(|f| f.at == at(0, 0)).unwrap();
+    assert_eq!((file.rows, file.cuts_applied), (1, Some(EpochId(0))));
+    let rest: Vec<_> = applied.files.iter().filter(|f| f.cuts > 0).collect();
+    let without = store.merge(&applied, &rest);
+    assert!(store.cuts(&without).is_empty());
+    assert_eq!(store.scan(&without), before);
+}
+
+#[test]
 fn a_join_leaves_out_what_no_file_needs_and_what_a_wider_cut_covers() {
     let store = Store::new();
     let old = store.file(
@@ -649,7 +697,7 @@ fn cut_files_without_use_go_unread() {
     let needing = store.file(at(2, 0), &[("a", Some("1"))], vec![]);
     let newer = store.file(at(4, 0), &[("a", Some("1"))], vec![]);
     let applied = Arc::new(FileEntry {
-        cuts_applied: EpochId(3),
+        cuts_applied: Some(EpochId(3)),
         ..FileEntry::clone(&needing)
     });
     let none = HashSet::new();
@@ -747,7 +795,7 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
         let file = all.files.iter().find(|f| f.at == at(n, 0)).unwrap();
         assert_eq!(
             (file.rows, file.level, file.cuts_applied),
-            (1, level, all.epoch)
+            (1, level, Some(all.epoch))
         );
     }
     // Now nobody needs them.
@@ -766,7 +814,7 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
     let mut all = all;
     for file in &mut all.files {
         *file = Arc::new(FileEntry {
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             ..FileEntry::clone(file)
         });
     }
@@ -775,6 +823,44 @@ fn many_cuts_are_applied_to_one_place_after_the_other() {
         pick(&all, &HashSet::new(), &Arc::default()).unwrap().inputs[0].at,
         at(1, 0)
     );
+}
+
+#[test]
+fn cuts_in_files_with_rows_are_applied_too() {
+    let store = Store::new();
+    let old = store.file(at(1, 0), &[("a", Some("1")), ("b", Some("1"))], vec![]);
+    let of = |n: u64, bytes| {
+        let cuts = vec![cut("b", Some("c"), CutStamp::OfFile { part: 0 })];
+        let user = format!("x{n}");
+        charged(&store.file(at(n, 0), &[(&user, Some("2"))], cuts), bytes)
+    };
+    let with = |files: u64, bytes| {
+        let newer = (2..2 + files).map(|n| of(n, bytes));
+        version(newer.chain([Arc::clone(&old)]).collect(), vec![])
+    };
+    // Too few places for a merge of a level, and too few cuts.
+    assert!(
+        pick(
+            &with(4, CUT_ROOM / 2),
+            &HashSet::new(),
+            &WindowSlots::default()
+        )
+        .is_none()
+    );
+    let late = with(5, CUT_ROOM * APPLIED_LATE);
+    assert!(behind(&late, &WindowSlots::default()));
+
+    let mut all = with(5, CUT_ROOM);
+    let before = store.scan(&all);
+    assert!(!behind(&all, &WindowSlots::default()));
+    let job = pick(&all, &HashSet::new(), &WindowSlots::default()).unwrap();
+    assert_eq!((job.inputs.len(), job.inputs[0].at), (1, at(1, 0)));
+    all = store.run(&all, job);
+    let file = all.files.iter().find(|f| f.at == at(1, 0)).unwrap();
+    assert_eq!((file.rows, file.cuts_applied), (1, Some(all.epoch)));
+    assert_eq!(store.scan(&all), before);
+    // The oldest of the others needs the cuts of the four after it, which take less than the limit.
+    assert!(pick(&all, &HashSet::new(), &WindowSlots::default()).is_none());
 }
 
 #[test]
@@ -907,7 +993,7 @@ fn a_merge_that_gets_no_memory_for_its_cuts_still_applies_them() {
     assert!(
         with_rows
             .iter()
-            .all(|f| f.cuts == 0 && f.cuts_applied == all.epoch)
+            .all(|f| f.cuts == 0 && f.cuts_applied == Some(all.epoch))
     );
     // The older file still needs those of the input.
     let cuts = store.cuts(&merged);

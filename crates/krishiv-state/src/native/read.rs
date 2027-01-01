@@ -8,6 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::future::{FutureExt, try_join_all};
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use tokio::sync::Semaphore;
 
@@ -23,6 +24,12 @@ use super::rows::Bounds;
 use super::types::{Cut, FileEntry, Stamp, Version};
 use crate::backend::internal;
 use crate::key::StateSlot;
+
+mod counts;
+mod flight;
+pub(super) use counts::Kind;
+use counts::{Counts, What};
+use flight::Flights;
 
 /// Requests at a time, for all stores of the process. A request holds at most [`JOINED_BYTES`] or one larger part.
 const MAX_REQUESTS: usize = 16;
@@ -46,8 +53,8 @@ pub(super) struct Want {
 pub(super) enum Got {
     /// From the cache.
     Kept(Part),
-    /// As stored.
-    Read(Bytes),
+    /// As stored. Who wants it while somebody has it gets the same one.
+    Read(Arc<Bytes>),
 }
 
 /// Files whose cuts are read at a time.
@@ -61,6 +68,12 @@ type FilterAsks = (Range<u64>, Vec<(usize, usize)>);
 pub(crate) struct Reader {
     files: Arc<dyn StateFiles>,
     budget: Arc<Budget>,
+    /// The files being opened, and the parts being read.
+    opening: Arc<Flights<DataFile>>,
+    reading: Arc<Flights<Bytes>>,
+    counts: Arc<Counts>,
+    /// Whether the reads are those of a merge, which are counted apart.
+    merge: bool,
 }
 
 fn wrong_part(file: &Arc<str>) -> StoreError {
@@ -72,10 +85,35 @@ fn wrong_part(file: &Arc<str>) -> StoreError {
 
 impl Reader {
     pub(crate) fn new(files: Arc<dyn StateFiles>, budget: Arc<Budget>) -> Self {
-        Self { files, budget }
+        Self {
+            files,
+            budget,
+            opening: Arc::default(),
+            reading: Arc::default(),
+            counts: Arc::default(),
+            merge: false,
+        }
     }
 
-    fn cache(&self) -> &Cache {
+    /// The same reader for a merge.
+    pub(super) fn for_merge(&self) -> Self {
+        Self {
+            merge: true,
+            ..self.clone()
+        }
+    }
+
+    fn count(&self, kind: Kind, what: What, n: usize) {
+        self.counts.add(self.merge, kind, what, n as u64);
+    }
+
+    /// The totals of all reads by name: see [`Counts::list`].
+    #[cfg(feature = "test-store")]
+    pub(super) fn counts(&self) -> Vec<(String, u64)> {
+        self.counts.list()
+    }
+
+    pub(super) fn cache(&self) -> &Cache {
         self.budget.cache()
     }
 
@@ -87,20 +125,49 @@ impl Reader {
         &*self.files
     }
 
-    /// The same, for tasks that outlive a borrow.
-    pub(crate) fn shared_files(&self) -> &Arc<dyn StateFiles> {
-        &self.files
-    }
-
     /// The open file of `entry`.
     pub(super) async fn open(&self, entry: &FileEntry) -> Result<Arc<DataFile>, StoreError> {
         match self.cache().get(&entry.name, OPEN_FILE) {
-            Some(Part::File(file)) => return Ok(file),
+            Some(Part::File(file)) => {
+                self.count(Kind::Open, What::Cached, 1);
+                return Ok(file);
+            }
             Some(_) => return Err(wrong_part(&entry.name)),
             None => {}
         }
-        let _permit = permit().await?;
-        self.load(entry).await
+        let (mut kept, mut own) = (None, false);
+        let place = (Arc::clone(&entry.name), OPEN_FILE..OPEN_FILE);
+        let seats = self.opening.board(
+            &[place],
+            |_| {
+                kept = self.cache().get(&entry.name, OPEN_FILE);
+                kept.is_some()
+            },
+            |_| {
+                own = true;
+                let (reader, entry) = (self.clone(), entry.clone());
+                let open = async move {
+                    let _permit = permit().await?;
+                    let file = reader.load(&entry).await?;
+                    let (requests, bytes) = file.opened_with(entry.size);
+                    reader.count(Kind::Open, What::Requests, requests);
+                    reader.count(Kind::Open, What::Bytes, bytes);
+                    Ok(vec![file])
+                };
+                open.boxed()
+            },
+        );
+        let how = match (own, &kept) {
+            (true, _) => What::Requested,
+            (false, Some(_)) => What::Cached,
+            (false, None) => What::Joined,
+        };
+        self.count(Kind::Open, how, 1);
+        match (seats.into_iter().flatten().next(), kept) {
+            (Some(seat), _) => seat.part().await,
+            (None, Some(Part::File(file))) => Ok(file),
+            (None, _) => Err(wrong_part(&entry.name)),
+        }
     }
 
     /// Opens the file of `entry` from the storage, also when the cache has it. The caller has a permit.
@@ -130,14 +197,24 @@ impl Reader {
         key: &[u8],
         keep: bool,
     ) -> Result<Option<Bytes>, StoreError> {
-        let block = match self.cache().get(&row.file, row.at.start) {
-            Some(Part::Block(block)) => block,
-            Some(_) => return Err(wrong_part(&row.file)),
+        let got = match self.cache().get(&row.file, row.at.start) {
+            Some(part) => {
+                self.count(Kind::Block, What::Cached, 1);
+                Some(Got::Kept(part))
+            }
             None => {
-                let stored = {
-                    let _permit = permit().await?;
-                    reader::read(self.files(), &row.file, row.at.clone()).await?
+                let want = Want {
+                    id: 0,
+                    file: Arc::clone(&row.file),
+                    at: row.at.clone(),
                 };
+                let mut got = self.request(vec![want], Kind::Block).await?;
+                got.pop().map(|(_, got)| got)
+            }
+        };
+        let block = match got {
+            Some(Got::Kept(Part::Block(block))) => block,
+            Some(Got::Read(stored)) => {
                 let block = row.open(&stored)?;
                 if keep {
                     let part = Part::Block(block.clone());
@@ -145,21 +222,36 @@ impl Reader {
                 }
                 block
             }
+            _ => return Err(wrong_part(&row.file)),
         };
         let value = row.value(&block, key)?;
         Ok(value.map(|v| compact(v, block.bytes())))
     }
 
-    /// The bytes `at` of `file`, a piece of a large row.
-    pub(super) async fn piece(&self, file: &Arc<str>, at: Range<u64>) -> Result<Bytes, StoreError> {
+    /// The bytes `at` of `file`: a piece of a large row, or pieces of a cut block that follow each other.
+    pub(super) async fn piece(
+        &self,
+        file: &Arc<str>,
+        at: Range<u64>,
+        kind: Kind,
+    ) -> Result<Bytes, StoreError> {
+        self.count(kind, What::Requested, 1);
+        self.count_request(kind, &at);
         let _permit = permit().await?;
         reader::read(self.files(), file, at).await
     }
 
-    /// Fetches `wants`, sorted by file and place, in no order: what the cache has first, then request by request.
+    fn count_request(&self, kind: Kind, at: &Range<u64>) {
+        let bytes = at.end.saturating_sub(at.start);
+        self.count(kind, What::Requests, 1);
+        self.counts.add(self.merge, kind, What::Bytes, bytes);
+    }
+
+    /// Fetches `wants`, all of one kind and sorted by file and place, in no order: what the cache has first, then request by request.
     pub(super) fn fetch(
         &self,
         wants: Vec<Want>,
+        kind: Kind,
     ) -> impl Stream<Item = Result<Vec<(usize, Got)>, StoreError>> + Send + '_ {
         let mut kept = Vec::new();
         let mut requests: Vec<Vec<Want>> = Vec::new();
@@ -173,39 +265,49 @@ impl Reader {
                 _ => requests.push(vec![want]),
             }
         }
+        self.count(kind, What::Cached, kept.len());
         let requests = stream::iter(requests)
-            .map(|request| self.request(request))
+            .map(move |request| self.request(request, kind))
             .buffer_unordered(MAX_REQUESTS);
         stream::iter([Ok(kept)]).chain(requests)
     }
 
-    async fn request(&self, wants: Vec<Want>) -> Result<Vec<(usize, Got)>, StoreError> {
-        let (Some(first), Some(last)) = (wants.first(), wants.last()) else {
-            return Ok(Vec::new());
-        };
-        let from = first.at.start;
-        let bytes = {
-            let _permit = permit().await?;
-            reader::read(self.files(), &first.file, from..last.at.end).await?
-        };
-        let alone = wants.len() == 1;
-        (wants.iter())
-            .map(|want| {
-                let part = want.at.start.checked_sub(from).and_then(|at| {
-                    reader::slice(&bytes, at, want.at.end.checked_sub(want.at.start)?)
-                });
-                let part = part.ok_or_else(|| {
-                    internal(format!("state file {}: parts out of order", want.file))
-                })?;
-                // A slice would keep the bytes of the whole request.
-                let part = if alone {
-                    part
-                } else {
-                    Bytes::copy_from_slice(&part)
-                };
-                Ok((want.id, Got::Read(part)))
-            })
-            .collect()
+    /// The parts `wants`, which are near each other: from the cache, from requests that are out, and the rest with one
+    /// new request.
+    async fn request(&self, wants: Vec<Want>, kind: Kind) -> Result<Vec<(usize, Got)>, StoreError> {
+        let places: Vec<_> = (wants.iter())
+            .map(|want| (Arc::clone(&want.file), want.at.clone()))
+            .collect();
+        let mut out = Vec::with_capacity(wants.len());
+        let mut own = 0;
+        let seats = self.reading.board(
+            &places,
+            |n| {
+                let part = (wants.get(n))
+                    .and_then(|want| Some((want.id, self.cache().get(&want.file, want.at.start)?)));
+                let kept = part.is_some();
+                out.extend(part.map(|(id, part)| (id, Got::Kept(part))));
+                kept
+            },
+            |mine| {
+                own = mine.len();
+                let places = mine.iter().filter_map(|n| places.get(*n)).cloned();
+                let places: Vec<_> = places.collect();
+                if let (Some((_, first)), Some((_, last))) = (places.first(), places.last()) {
+                    self.count_request(kind, &(first.start..last.end));
+                }
+                read_parts(Arc::clone(&self.files), places).boxed()
+            },
+        );
+        self.count(kind, What::Cached, out.len());
+        self.count(kind, What::Requested, own);
+        let joined = wants.len().saturating_sub(out.len() + own);
+        self.count(kind, What::Joined, joined);
+        let seats = (wants.iter().zip(seats)).filter_map(|(want, seat)| Some((want.id, seat?)));
+        let read = seats
+            .map(|(id, seat)| async move { seat.part().await.map(|part| (id, Got::Read(part))) });
+        out.extend(try_join_all(read).await?);
+        Ok(out)
     }
 
     /// The block `n` of `file`, which goes into the cache if `keep`.
@@ -282,7 +384,7 @@ impl Reader {
         let places: Vec<_> = file.cuts_at(wanted).collect();
         let wants = places.iter().map(|at| want(0, &file, at.clone()));
         let wants = wants.enumerate().map(|(id, want)| Want { id, ..want });
-        let mut parts = pin!(self.fetch(wants.collect()));
+        let mut parts = pin!(self.fetch(wants.collect(), Kind::Cuts));
         while let Some(batch) = parts.try_next().await? {
             for (id, got) in batch {
                 let Some(at) = places.get(id) else { continue };
@@ -376,7 +478,7 @@ impl Reader {
             let wants = (blocks.iter().enumerate())
                 .filter_map(|(id, ((_, n), (file, _)))| Some(want(id, file, file.block_at(*n)?)))
                 .collect();
-            let mut parts = pin!(self.fetch(wants));
+            let mut parts = pin!(self.fetch(wants, Kind::Block));
             while let Some(batch) = parts.try_next().await? {
                 for (id, got) in batch {
                     let Some(((_, n), (file, asked))) = blocks.get(id) else {
@@ -542,7 +644,7 @@ impl Reader {
             .collect();
         let hashes: Vec<u64> = keys.iter().map(|key| key_hash(key)).collect();
         let mut places = vec![Vec::new(); keys.len()];
-        let mut parts = pin!(self.fetch(wants));
+        let mut parts = pin!(self.fetch(wants, Kind::Filter));
         while let Some(batch) = parts.try_next().await? {
             for (id, got) in batch {
                 let Some(((f, at), (_, asks))) = filters.get(id) else {
@@ -589,6 +691,37 @@ fn want(id: usize, file: &DataFile, at: Range<u64>) -> Want {
         file: Arc::clone(file.name()),
         at,
     }
+}
+
+/// Reads `places`, sorted and of one file, with one request.
+async fn read_parts(
+    files: Arc<dyn StateFiles>,
+    places: Vec<flight::Place>,
+) -> Result<Vec<Arc<Bytes>>, StoreError> {
+    let (Some((file, first)), Some((_, last))) = (places.first(), places.last()) else {
+        return Ok(Vec::new());
+    };
+    let bytes = {
+        let _permit = permit().await?;
+        reader::read(&*files, file, first.start..last.end).await?
+    };
+    let alone = places.len() == 1;
+    (places.iter())
+        .map(|(_, at)| {
+            let part = at
+                .start
+                .checked_sub(first.start)
+                .and_then(|from| reader::slice(&bytes, from, at.end.checked_sub(at.start)?));
+            let part =
+                part.ok_or_else(|| internal(format!("state file {file}: parts out of order")))?;
+            // A slice would keep the bytes of the whole request.
+            Ok(Arc::new(if alone {
+                part
+            } else {
+                Bytes::copy_from_slice(&part)
+            }))
+        })
+        .collect()
 }
 
 /// Waits until a request may go out.

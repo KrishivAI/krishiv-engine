@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
+use krishiv_memory::{MemoryConfig, TreePool};
 use krishiv_types::stream::EpochId;
 
 use super::*;
 use crate::backend::{StateBackend as _, StateHandle, StateSlots};
 use crate::key::KeyRef;
-use crate::native::NativeBackend;
 use crate::native::release::delete_doomed;
 use crate::native::seal::tests::{SLOTS, all, count, get, k, key, ns, open, process, setup, v};
+use crate::native::{NativeBackend, NativeOptions};
 use crate::snapshot::{Restore, StateSnapshot};
 
 async fn seal(backend: &NativeBackend, h: &mut dyn StateHandle, epoch: u64) -> Vec<StateSnapshot> {
@@ -151,7 +152,14 @@ async fn rows_deleted_during_a_merge_stay_deleted() {
 
 #[tokio::test]
 async fn a_merge_that_fails_is_given_up_and_tried_again_after_the_next_seal() {
-    let (backend, files) = setup();
+    let (_, files) = setup();
+    // Nothing is cached, so the merge reads the storage.
+    let options = NativeOptions {
+        cache_bytes: 0,
+        ..NativeOptions::default()
+    };
+    let pool = TreePool::new(&MemoryConfig::default());
+    let backend = NativeBackend::new(Arc::clone(&files), pool, options).unwrap();
     let slots = RUNNING.acquire_many(2).await.unwrap();
     let (mut h, shared) = eight(&backend).await;
     let input = Arc::clone(&lock(&shared.inner).base.files[3].name);

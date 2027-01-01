@@ -107,6 +107,27 @@ impl DataFile {
         })
     }
 
+    /// The requests that [`open`](Self::open) makes for this file of `size` bytes, and their bytes.
+    pub(crate) fn opened_with(&self, size: u64) -> (usize, usize) {
+        let end = size.min(END_BYTES);
+        let (index_at, len) = self.footer.index;
+        let (requests, bytes) = if index_at < size - end {
+            (2, end.saturating_add(u64::from(len)))
+        } else {
+            (1, end)
+        };
+        (requests, usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
+
+    /// The file that was just written with `footer` and `index`.
+    pub(super) fn written(footer: Footer, index: Index) -> Self {
+        Self {
+            name: Arc::clone(&footer.name),
+            footer,
+            index,
+        }
+    }
+
     /// The name of the file.
     pub(crate) const fn name(&self) -> &Arc<str> {
         &self.name
@@ -164,6 +185,11 @@ impl DataFile {
     pub(crate) fn filter_at(&self, n: usize) -> Option<Range<u64>> {
         let part = self.index.filters.get(self.index.filter_of(n)?)?;
         Some(part.at.clone())
+    }
+
+    /// Where all filter parts are.
+    pub(crate) fn filters_at(&self) -> impl Iterator<Item = Range<u64>> {
+        self.index.filters.iter().map(|part| part.at.clone())
     }
 
     /// Where the pieces of the cut block are whose slots (first and last) and key groups are `wanted`.

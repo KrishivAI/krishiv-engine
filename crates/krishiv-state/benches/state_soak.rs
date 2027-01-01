@@ -782,6 +782,7 @@ async fn run(args: Args) -> Res<()> {
     let store = StateStore::for_tests(Arc::new(soak));
     let mut admin = None;
     let pool = TreePool::new(&MemoryConfig::default());
+    let mut natives: Vec<Arc<NativeBackend>> = Vec::new();
     // One backend for each query, as the native store wants it.
     let [q5, q8]: [Arc<dyn StateBackend>; 2] = match args.backend {
         Backend::Memory => [
@@ -800,12 +801,14 @@ async fn run(args: Args) -> Res<()> {
         Backend::Native => {
             let pool: Arc<dyn MemoryPool> = pool.clone();
             // The roots tell the requests of the queries apart (`Counters::counts_of`).
-            let open = |query: &str| -> Res<Arc<dyn StateBackend>> {
+            let mut open = |query: &str| -> Res<Arc<dyn StateBackend>> {
                 let root = Path::from_iter([ROOT, "state", query]);
                 let files = Arc::new(PlainFiles::new(store.clone(), root));
                 let options = NativeOptions::default();
                 let native = NativeBackend::new(files, Arc::clone(&pool), options);
-                Ok(Arc::new(native.map_err(text)?))
+                let native = Arc::new(native.map_err(text)?);
+                natives.push(Arc::clone(&native));
+                Ok(native)
             };
             [open("5")?, open("8")?]
         }
@@ -920,6 +923,16 @@ async fn run(args: Args) -> Res<()> {
             pool.stats(),
             counters.reads.table()
         );
+        let _ = write!(
+            report,
+            "\n### Parts by kind\n\n| part | q5 | q8 |\n|---|---:|---:|\n"
+        );
+        let counts: Vec<_> = natives.iter().map(|n| n.read_counts()).collect();
+        if let [q5, q8] = &counts[..] {
+            for ((name, a), (_, b)) in q5.iter().zip(q8) {
+                let _ = writeln!(report, "| {name} | {a} | {b} |");
+            }
+        }
     }
     fs::write(args.out.join("summary.md"), &report).map_err(text)?;
     println!("{report}");

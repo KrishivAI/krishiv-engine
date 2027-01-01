@@ -23,7 +23,7 @@ use super::cuts::{CutIndex, Head, Sweep, split};
 use super::file::block::BlockCursor;
 use super::file::reader::{DataFile, LargeRow};
 use super::files::StoreError;
-use super::read::{Got, Reader, Want};
+use super::read::{Got, Kind, Reader, Want};
 use super::types::{FileEntry, Valid};
 use crate::backend::internal;
 
@@ -429,7 +429,7 @@ impl Source {
         }
         let mut parts = Vec::new();
         {
-            let mut fetched = pin!(reader.fetch(wants));
+            let mut fetched = pin!(reader.fetch(wants, Kind::Block));
             while let Some(batch) = fetched.try_next().await? {
                 parts.extend(batch);
             }
@@ -555,7 +555,7 @@ impl SortedRows {
         let mut parts: Vec<Vec<(usize, Got)>> = Vec::new();
         parts.resize_with(self.sources.len(), Vec::new);
         {
-            let mut fetched = pin!(self.reader.fetch(wants));
+            let mut fetched = pin!(self.reader.fetch(wants, Kind::Block));
             while let Some(batch) = fetched.try_next().await? {
                 for (id, got) in batch {
                     let Some((n, block)) = owners.get(id) else {

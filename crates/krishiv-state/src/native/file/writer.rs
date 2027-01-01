@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use krishiv_types::stream::EpochId;
 
 use super::block::{self, BlockBuilder, MAX_COMPRESSED_BODY};
 use super::cuts::CutsBuilder;
 use super::index::{BlockAt, CutsAt, FilterAt, Index};
+use super::reader::DataFile;
 use super::wire::{add_crc, crc_of};
 use super::{
     CURRENT_VERSION, Footer, FormatError, KNOWN_FEATURES, MAX_NAME_BYTES, Sums, filter, header,
@@ -95,11 +95,17 @@ pub(crate) struct BuiltFile {
     first: Bytes,
     last: KeyEnd,
     footer: Footer,
+    index: Index,
     cut_bytes: u64,
     slots: Arc<[SlotBounds]>,
 }
 
 impl BuiltFile {
+    /// The file as [`DataFile::open`] would open it, without a request. It takes the index, so this works once.
+    pub(crate) fn take_file(&mut self) -> DataFile {
+        DataFile::written(self.footer.clone(), std::mem::take(&mut self.index))
+    }
+
     /// The entry of the file.
     pub(crate) fn entry(&self, at: Stamp, level: u8) -> FileEntry {
         FileEntry {
@@ -117,7 +123,7 @@ impl BuiltFile {
             features: self.footer.features,
             largest_block: self.footer.largest_block,
             valid: Valid::All,
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             cut_bytes: self.cut_bytes,
         }
     }
@@ -353,6 +359,7 @@ impl FileWriter {
             },
             slots: slot_bounds(&self.bounds),
             footer,
+            index: self.index,
             chunks: self.out.done,
         })
     }
@@ -485,6 +492,7 @@ mod tests {
         let file = whole(&built);
         let entry = built.entry(at(), 0);
         let (footer, crc, index) = parts(&file);
+        assert_eq!(built.index, index);
         assert_eq!((entry.size, entry.footer_crc), (file.len() as u64, crc));
         assert_eq!((entry.rows, entry.cuts), (rows.len() as u64, 1));
 

@@ -86,7 +86,7 @@ fn valid_meet(a: &Valid, b: &Valid) -> bool {
 fn reaches(cut: &Cut, file: &FileEntry) -> bool {
     let at = stamp(cut);
     file.at < at
-        && file.cuts_applied < at.epoch
+        && file.cuts_applied < Some(at.epoch)
         && ranges_meet(&groups_of(file), &cut.groups)
         && counts_in(&file.valid, (cut.slot, cut.slot), &cut.groups)
         && file.slots.iter().any(|bounds| bounds.may_overlap(cut))
@@ -454,7 +454,7 @@ async fn rewrite(
     };
     let charge = Charge::fixed(budget.sizes.inputs);
     let mut rows = Box::pin(Rows::new(reader.clone(), inputs, bounds, charge, memory)).await?;
-    let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
+    let mut out = Outputs::new(reader, names, at, job.level, limits);
     let written = async {
         for cut in &needed {
             out.cut(cut).await?;
@@ -504,7 +504,7 @@ fn finished(out: Outputs<'_>, part: &Part) -> Vec<FileEntry> {
         } else {
             Valid::All
         };
-        file.cuts_applied = part.job.epoch;
+        file.cuts_applied = Some(part.job.epoch);
     }
     files
 }

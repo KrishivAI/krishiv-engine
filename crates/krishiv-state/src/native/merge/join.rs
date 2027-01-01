@@ -14,7 +14,7 @@ use crate::native::cuts::{clip, stamp};
 use crate::native::file::reader::{DataFile, slice};
 use crate::native::files::StoreError;
 use crate::native::output::{OutputLimits, Outputs};
-use crate::native::read::Reader;
+use crate::native::read::{Kind, Reader};
 use crate::native::types::{Cut, FileEntry, MergeJob, Stamp, Valid};
 
 /// The most bytes that one request reads of a file.
@@ -107,7 +107,7 @@ impl Source {
             to = next.end;
             pieces.push(next);
         }
-        let bytes = reader.piece(&self.entry.name, from..to).await?;
+        let bytes = reader.piece(&self.entry.name, from..to, Kind::Cuts).await?;
         for at in pieces {
             let piece = slice(&bytes, at.start - from, at.end - at.start);
             // A short one fails its checksum.
@@ -164,7 +164,7 @@ pub(super) async fn join(
 
 /// Whether a cut that is not newer than `at` may hide rows of `file`.
 fn needs(file: &FileEntry, at: Stamp) -> bool {
-    file.at < at && file.cuts_applied < at.epoch
+    file.at < at && file.cuts_applied < Some(at.epoch)
 }
 
 /// Writes the cuts of the inputs of `job` that an older file still needs to files without rows. Their stamp is that of
@@ -196,7 +196,7 @@ pub(super) async fn write(
     for entry in &inputs {
         sources.push(Source::open(reader, entry, inputs.len(), |_, _| true).await?);
     }
-    let mut out = Outputs::new(reader.files(), names, at, job.level, limits);
+    let mut out = Outputs::new(reader, names, at, job.level, limits);
     let mut near: VecDeque<Cut> = VecDeque::with_capacity(NEAR + 1);
     loop {
         let mut next: Option<(usize, &Cut)> = None;

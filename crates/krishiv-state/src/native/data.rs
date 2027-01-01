@@ -47,6 +47,12 @@ impl Data {
         }
     }
 
+    /// What its reads came to: see [`NativeBackend::read_counts`](super::NativeBackend::read_counts).
+    #[cfg(feature = "test-store")]
+    pub(crate) fn read_counts(&self) -> Vec<(String, u64)> {
+        self.reader.counts()
+    }
+
     /// Checks the files of `entries`, each once; see [`verify::verify`].
     pub(crate) async fn verify(
         &self,
@@ -67,7 +73,7 @@ impl DataFiles for Data {
         async move {
             let windows = lock(&self.windows).slots();
             output::write(
-                self.reader.shared_files(),
+                &self.reader,
                 &names,
                 at,
                 part,
@@ -127,7 +133,8 @@ impl DataFiles for Data {
     ) -> BoxFuture<'_, Result<Vec<FileEntry>, StoreError>> {
         async move {
             let windows = lock(&self.windows).slots();
-            merge::merge(&self.reader, job, &windows, &names, self.limits).await
+            let reader = self.reader.for_merge();
+            merge::merge(&reader, job, &windows, &names, self.limits).await
         }
         .boxed()
     }

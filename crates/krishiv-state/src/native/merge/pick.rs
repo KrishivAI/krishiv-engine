@@ -30,7 +30,8 @@ const JOINED: usize = 8;
 pub(super) const CUT_FILE_BYTES: u32 = 16 << 20;
 /// What a cut file has for its cuts; the rest is for the header, the footer and the fixed parts of the index.
 pub(super) const CUT_ROOM: u64 = CUT_FILE_BYTES as u64 - (64 << 10);
-/// Cuts are applied to the older files once they take more than this, and more than a tenth of those files.
+/// Cuts are applied to the older files once those that such a file still needs take more than this, and more than a
+/// tenth of those files.
 const APPLIED_FROM: u64 = 64 << 20;
 const APPLIED_PART: u64 = 10;
 /// A seal waits once the cuts take this many times as much.
@@ -124,7 +125,29 @@ fn is_small(file: &FileEntry) -> bool {
 
 /// Whether `cuts` may have a cut that hides rows of `file`.
 fn needs(file: &FileEntry, cuts: &FileEntry) -> bool {
-    file.at < cuts.at && file.cuts_applied < cuts.at.epoch
+    file.at < cuts.at && file.cuts_applied < Some(cuts.at.epoch)
+}
+
+/// What the cuts in the files of `version` take, without those that no older file needs.
+fn needed_cut_bytes(version: &Version) -> u64 {
+    let mut rows: Vec<_> = (version.files.iter())
+        .filter(|f| f.rows > 0)
+        .map(|f| (f.at, f.cuts_applied))
+        .collect();
+    rows.sort_unstable();
+    // From here on the epoch is that of the file, or of an older one, that had cuts applied the longest time ago.
+    let mut least = None;
+    for (_, applied) in &mut rows {
+        let own = *applied;
+        *applied = least.map_or(own, |least| own.min(least));
+        least = Some(*applied);
+    }
+    let needed = version.files.iter().filter(|c| {
+        let older = rows.partition_point(|(at, _)| *at < c.at);
+        let last = older.checked_sub(1).and_then(|n| rows.get(n));
+        c.cuts > 0 && last.is_some_and(|(_, applied)| *applied < Some(c.at.epoch))
+    });
+    needed.map(|c| cut_size(c)).sum()
 }
 
 /// What a version has, sorted for the questions here.
@@ -138,9 +161,11 @@ struct Overview {
     /// The files with only cuts, oldest first.
     cut_files: Vec<Arc<FileEntry>>,
     small: usize,
-    /// The sizes of all cut files.
+    /// The newest file with cuts, with or without rows.
+    newest_cuts: Option<Arc<FileEntry>>,
+    /// What the cuts take that an older file may still need, also those in files with rows.
     cut_bytes: u64,
-    /// The bytes of the files that need a cut file.
+    /// The bytes of the files that may need a cut of another one.
     needing_bytes: u64,
 }
 
@@ -156,10 +181,11 @@ impl Overview {
             }
         }
         cut_files.sort_by_key(|f| f.at);
-        // A cut file needs to be asked only for the files that the newest one meets.
-        let newest = cut_files.last();
+        let newest_cuts = version.files.iter().filter(|f| f.cuts > 0);
+        let newest_cuts = newest_cuts.max_by_key(|f| f.at).cloned();
+        // A file that needs any cuts needs the newest.
         let needing = (version.files.iter()).filter(|f| f.rows > 0);
-        let needing = needing.filter(|f| newest.is_some_and(|c| needs(f, c)));
+        let needing = needing.filter(|f| newest_cuts.as_ref().is_some_and(|c| needs(f, c)));
         let needing_bytes = needing.map(|f| f.size).sum();
         let places: Vec<_> = (places.into_iter())
             .map(|(at, files)| {
@@ -185,15 +211,15 @@ impl Overview {
             runs,
             fresh_files,
             small: cut_files.iter().filter(|f| is_small(f)).count(),
-            cut_bytes: cut_files.iter().map(|f| cut_size(f)).sum(),
+            cut_bytes: needed_cut_bytes(version),
+            newest_cuts,
             cut_files,
             needing_bytes,
         }
     }
 
-    /// Whether the cut files take more than `times` what they may.
+    /// Whether the cuts take more than `times` what they may.
     fn many_cut_bytes(&self, times: u64) -> bool {
-        // Those that no file needs go without a rewrite.
         self.needing_bytes > 0
             && self.cut_bytes > times * APPLIED_FROM
             && self.cut_bytes / times > self.needing_bytes / APPLIED_PART
@@ -340,7 +366,7 @@ impl Picker<'_> {
 
     /// Rewrites the place whose cuts were applied the longest time ago.
     fn apply(&self) -> Option<MergeJob> {
-        let newest = self.all.cut_files.last()?;
+        let newest = self.all.newest_cuts.as_ref()?;
         let place = (self.all.places.iter())
             .filter(|(_, runs)| !runs.iter().any(|run| run.busy))
             .filter_map(|(at, runs)| {

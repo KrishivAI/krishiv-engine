@@ -276,7 +276,7 @@ mod tests {
             features: 0,
             largest_block: 0,
             valid: Valid::All,
-            cuts_applied: EpochId(0),
+            cuts_applied: None,
             cut_bytes: 0,
         };
         let clipped = |file: &FileEntry| {
