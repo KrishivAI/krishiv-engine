@@ -1,5 +1,19 @@
 {
  "schema": "krishiv.parity-capabilities.v1",
+ "counts": {
+  "functions": {
+   "pyspark": 552,
+   "python": 518,
+   "rust": 522,
+   "js": 521
+  },
+  "methods": {
+   "pyspark": 287,
+   "python": 281,
+   "rust": 222,
+   "js": 139
+  }
+ },
  "pyspark_version": "4.3.0",
  "states": [
   "yes",
