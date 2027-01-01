@@ -96,17 +96,24 @@ class _Snapshot:
     """A function with the objects it holds, as they were when this was made; :meth:`load` makes a new copy.
 
     What ``cloudpickle`` does for a worker, within one process: functions, classes and modules are shared rather than
-    copied, so a function's globals and closure are the session's own, unlike in Spark.
+    copied, so a function's globals and closure are the session's own, unlike in Spark. A method of an object, built in
+    or not (``self.items.append``), is no such function: it is copied with its object.
     """
 
-    _SHARED = (types.FunctionType, types.BuiltinFunctionType, types.ModuleType, type)
+    _SHARED = (types.FunctionType, types.ModuleType, type)
+
+    @staticmethod
+    def _is_shared(obj: Any) -> bool:
+        if isinstance(obj, types.BuiltinFunctionType):
+            return obj.__self__ is None or isinstance(obj.__self__, types.ModuleType)
+        return isinstance(obj, _Snapshot._SHARED)
 
     def __init__(self, value: Any) -> None:
         shared: list[Any] = []
 
         class Pickler(pickle.Pickler):
             def persistent_id(self, obj: Any) -> int | None:
-                if not isinstance(obj, _Snapshot._SHARED):
+                if not _Snapshot._is_shared(obj):
                     return None
                 shared.append(obj)
                 return len(shared) - 1

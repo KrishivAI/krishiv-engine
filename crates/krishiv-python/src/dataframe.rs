@@ -975,7 +975,11 @@ impl PyGroupedData {
             time_mode,
             initial_state.map(|i| &i.inner),
         );
-        self.applied(py, applied)
+        let mut out = self.applied(py, applied)?;
+        // The initial rows are read when the query runs, maybe after the caller dropped their DataFrame.
+        out.owned
+            .extend(initial_state.iter().flat_map(|i| i.owned.iter().cloned()));
+        Ok(out)
     }
 
     /// `applyInPandasWithState` with the function `udf` and a state row of the DDL type `state`.

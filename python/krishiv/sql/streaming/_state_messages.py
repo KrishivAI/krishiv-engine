@@ -9,13 +9,28 @@ is set, or once an attribute of it is (``command.ttl.durationMs = 5``).
 
 from __future__ import annotations
 
+import operator
 from typing import Any, ClassVar
 
-INT, TEXT, BYTES, MESSAGE = "int", "text", "bytes", "message"
-_DEFAULTS: dict[str, Any] = {INT: 0, TEXT: "", BYTES: b""}
+INT32, INT64, BOOL, TEXT, BYTES, MESSAGE = "int32", "int64", "bool", "text", "bytes", "message"
+_DEFAULTS: dict[str, Any] = {INT32: 0, INT64: 0, BOOL: 0, TEXT: "", BYTES: b""}
+#: The bits of each number kind; an enum is an ``int32``.
+_BITS = {INT32: 32, INT64: 64}
+
+
+def _number(name: str, kind: str, value: Any) -> int:
+    """``value`` as field ``name`` holds it; one outside the field's type is refused, as protobuf does."""
+    if kind == BOOL:
+        return int(bool(value))
+    number = operator.index(value)
+    limit = 1 << (_BITS[kind] - 1)
+    if not -limit <= number < limit:
+        raise ValueError(f"Value out of range: {number} does not fit field {name!r} ({kind})")
+    return number
 
 
 def _write_varint(out: bytearray, value: int) -> None:
+    """A number of at most 64 bits; a negative one in two's complement."""
     value &= (1 << 64) - 1
     while value > 0x7F:
         out.append(value & 0x7F | 0x80)
@@ -76,10 +91,10 @@ class Message:
                 continue
             value = self.__dict__[name]
             for item in value if field.repeated else (value,):
-                if field.kind == INT:
-                    if item:
+                if field.kind in (INT32, INT64, BOOL):
+                    if number := _number(name, field.kind, item):
                         _write_varint(out, field.number << 3)
-                        _write_varint(out, int(item))
+                        _write_varint(out, number)
                     continue
                 if field.kind == MESSAGE:
                     data = item.SerializeToString()
@@ -149,16 +164,16 @@ GetProcessingTime = _message("GetProcessingTime")
 GetWatermark = _message("GetWatermark")
 RemoveImplicitKey = _message("RemoveImplicitKey")
 SetImplicitKey = _message("SetImplicitKey", key=BYTES)
-SetHandleState = _message("SetHandleState", state=INT)
-TTLConfig = _message("TTLConfig", durationMs=INT)
-RegisterTimer = _message("RegisterTimer", expiryTimestampMs=INT)
-DeleteTimer = _message("DeleteTimer", expiryTimestampMs=INT)
+SetHandleState = _message("SetHandleState", state=INT32)
+TTLConfig = _message("TTLConfig", durationMs=INT64)
+RegisterTimer = _message("RegisterTimer", expiryTimestampMs=INT64)
+DeleteTimer = _message("DeleteTimer", expiryTimestampMs=INT64)
 ListTimers = _message("ListTimers", iteratorId=TEXT)
 ValueStateUpdate = _message("ValueStateUpdate", value=BYTES)
 ListStateGet = _message("ListStateGet", iteratorId=TEXT)
-ListStatePut = _message("ListStatePut", value=[BYTES], fetchWithArrow=INT)
+ListStatePut = _message("ListStatePut", value=[BYTES], fetchWithArrow=BOOL)
 AppendValue = _message("AppendValue", value=BYTES)
-AppendList = _message("AppendList", value=[BYTES], fetchWithArrow=INT)
+AppendList = _message("AppendList", value=[BYTES], fetchWithArrow=BOOL)
 GetValue = _message("GetValue", userKey=BYTES)
 ContainsKey = _message("ContainsKey", userKey=BYTES)
 UpdateValue = _message("UpdateValue", userKey=BYTES, value=BYTES)
@@ -167,9 +182,9 @@ Keys = _message("Keys", iteratorId=TEXT)
 Values = _message("Values", iteratorId=TEXT)
 RemoveKey = _message("RemoveKey", userKey=BYTES)
 ParseStringSchema = _message("ParseStringSchema", schema=TEXT)
-ExpiryTimerRequest = _message("ExpiryTimerRequest", iteratorId=TEXT, expiryTimestampMs=INT)
+ExpiryTimerRequest = _message("ExpiryTimerRequest", iteratorId=TEXT, expiryTimestampMs=INT64)
 KeyAndValuePair = _message("KeyAndValuePair", key=BYTES, value=BYTES)
-TimerInfo = _message("TimerInfo", key=BYTES, timestampMs=INT)
+TimerInfo = _message("TimerInfo", key=BYTES, timestampMs=INT64)
 
 StateCallCommand = _message("StateCallCommand", stateName=TEXT, schema=TEXT, mapStateValueSchema=TEXT, ttl=TTLConfig)
 TimerStateCallCommand = _message("TimerStateCallCommand", register=RegisterTimer, delete=DeleteTimer, list=ListTimers)
@@ -219,7 +234,7 @@ TimerRequest = _message("TimerRequest", timerValueRequest=TimerValueRequest, exp
 UtilsRequest = _message("UtilsRequest", parseStringSchema=ParseStringSchema)
 StateRequest = _message(
     "StateRequest",
-    version=INT,
+    version=INT32,
     statefulProcessorCall=StatefulProcessorCall,
     stateVariableRequest=StateVariableRequest,
     implicitGroupingKeyRequest=ImplicitGroupingKeyRequest,
@@ -227,20 +242,22 @@ StateRequest = _message(
     utilsRequest=UtilsRequest,
 )
 
-StateResponse = _message("StateResponse", statusCode=INT, errorMessage=TEXT, value=BYTES)
-StateResponseWithLongTypeVal = _message("StateResponseWithLongTypeVal", statusCode=INT, errorMessage=TEXT, value=INT)
+StateResponse = _message("StateResponse", statusCode=INT32, errorMessage=TEXT, value=BYTES)
+StateResponseWithLongTypeVal = _message(
+    "StateResponseWithLongTypeVal", statusCode=INT32, errorMessage=TEXT, value=INT64
+)
 StateResponseWithStringTypeVal = _message(
-    "StateResponseWithStringTypeVal", statusCode=INT, errorMessage=TEXT, value=TEXT
+    "StateResponseWithStringTypeVal", statusCode=INT32, errorMessage=TEXT, value=TEXT
 )
 StateResponseWithListGet = _message(
-    "StateResponseWithListGet", statusCode=INT, errorMessage=TEXT, value=[BYTES], requireNextFetch=INT
+    "StateResponseWithListGet", statusCode=INT32, errorMessage=TEXT, value=[BYTES], requireNextFetch=BOOL
 )
 StateResponseWithMapKeysOrValues = _message(
-    "StateResponseWithMapKeysOrValues", statusCode=INT, errorMessage=TEXT, value=[BYTES], requireNextFetch=INT
+    "StateResponseWithMapKeysOrValues", statusCode=INT32, errorMessage=TEXT, value=[BYTES], requireNextFetch=BOOL
 )
 StateResponseWithMapIterator = _message(
-    "StateResponseWithMapIterator", statusCode=INT, errorMessage=TEXT, kvPair=[KeyAndValuePair], requireNextFetch=INT
+    "StateResponseWithMapIterator", statusCode=INT32, errorMessage=TEXT, kvPair=[KeyAndValuePair], requireNextFetch=BOOL
 )
 StateResponseWithTimer = _message(
-    "StateResponseWithTimer", statusCode=INT, errorMessage=TEXT, timer=[TimerInfo], requireNextFetch=INT
+    "StateResponseWithTimer", statusCode=INT32, errorMessage=TEXT, timer=[TimerInfo], requireNextFetch=BOOL
 )

@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import gc
+import os
+import pathlib
 import struct
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +21,7 @@ import pytest
 from krishiv import _native
 from krishiv.errors import PySparkNotImplementedError, StreamingQueryException
 from krishiv.sql import Row
+from krishiv.sql.functions import expr, udf
 from krishiv.sql.session import SparkSession
 from krishiv.sql.streaming import StatefulProcessor, StatefulProcessorHandle
 from krishiv.sql.streaming import _state_messages as messages
@@ -29,10 +35,25 @@ KEYS = "k string, v long"
 needs_pandas = pytest.mark.skipif(find_spec("pandas") is None, reason="needs pandas")
 
 
-def _spark() -> Any:
-    """One UDF thread: a stateful task must not need it."""
-    config = [("krishiv.python.udf.threads", "1")]
-    return SparkSession(_native.Session(config), config)
+def _spark(*config: tuple[str, str]) -> Any:
+    return SparkSession(_native.Session(list(config)), list(config))
+
+
+def _in_a_process(case: str, **env: str) -> None:
+    """Runs the function ``case`` of this file in a process of its own. The pool of UDF threads and the time zone
+    belong to the process, and ``conftest.py`` has set up both for this one."""
+    here = pathlib.Path(__file__).parent
+    code = f"import sys; sys.path.insert(0, {str(here)!r}); import {__name__.rpartition('.')[2]} as t; t.{case}()"
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=here.parent,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
 
 
 def _first(value: Any) -> Any:
@@ -105,6 +126,38 @@ def test_initial_state_is_seen_before_the_rows() -> None:
     rows = _sorted(out)
     assert ("a", 101, 1, 1) in rows
     assert ("b", 2, 1, 0) in rows
+
+
+@needs_pandas
+def test_inline_initial_state_outlives_its_dataframe() -> None:
+    spark = _spark()
+
+    def build() -> Any:
+        table = pa.table({"k": ["a", "c"] * 5000, "start": pa.array(range(10000), pa.int64())})
+        initial = spark.createDataFrame(table).groupBy("k").max("start").toDF("k", "start").groupBy("k")
+        df = spark.createDataFrame([("a", 1), ("b", 2)], KEYS)
+        return df.groupBy("k").transformWithState(_Totals(), OUTPUT, "Update", "None", initial)
+
+    out = build()
+    gc.collect()
+    rows = _sorted(out)
+    assert ("a", 9999, 1, 1) in rows
+    assert ("b", 2, 1, 0) in rows
+
+
+def _one_udf_thread() -> None:
+    spark = _spark(("krishiv.python.udf.threads", "1"))
+    add = udf(lambda v: v + 1, "long")
+    df = spark.range(2000).repartition(3).select(expr("cast(id % 50 as string) k"), add("id").alias("v"))
+    out = df.groupBy("k").transformWithState(_Totals(), OUTPUT, "Update", "None")
+    rows = _rows(out.select("k", add("total"), "seen"))
+    assert sorted(rows) == sorted((str(k), sum(range(k + 1, 2001, 50)) + 1, 40) for k in range(50))
+
+
+@needs_pandas
+def test_a_stateful_task_needs_no_udf_thread() -> None:
+    # The one thread runs the scalar UDFs before and after the processor.
+    _in_a_process("_one_udf_thread")
 
 
 @needs_pandas
@@ -193,10 +246,15 @@ class _CountsWithTimers(StatefulProcessor):
         yield Row(k=key[0], n=_first(self.rows.get()), timer=True)
 
 
-def _batches(build: Callable[[Any], Any], count: int) -> list[list[tuple[Any, ...]]]:
+def _batches(
+    build: Callable[[Any], Any],
+    count: int,
+    key: str = "if(value % 2 = 0, 'even', 'odd')",
+    config: tuple[tuple[str, str], ...] = (),
+) -> list[list[tuple[Any, ...]]]:
     """The first ``count`` micro-batches of ``build`` over groups of the numbers 0, 1, 2, ... (five per batch)."""
-    ticks = _spark().readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
-    out = build(ticks.selectExpr("if(value % 2 = 0, 'even', 'odd') k", "value v").groupBy("k"))
+    ticks = _spark(*config).readStream.format("rate-micro-batch").option("rowsPerBatch", 5).load()
+    out = build(ticks.selectExpr(f"{key} k", "value v").groupBy("k"))
     batches: list[list[tuple[Any, ...]]] = []
     enough = threading.Event()
 
@@ -257,6 +315,92 @@ def test_apply_in_pandas_with_state_over_a_stream() -> None:
     assert batches == [[("even", 3), ("odd", 2)], [("even", 5), ("odd", 5)], [("even", 8), ("odd", 7)]]
 
 
+def test_a_group_state_function_starts_anew_in_each_batch() -> None:
+    pd = pytest.importorskip("pandas")
+
+    class Counting:
+        calls = 0
+
+        def __call__(self, key: Any, frames: Any, state: Any) -> Any:
+            self.calls += 1
+            n = (state.get[0] if state.exists else 0) + sum(len(frame) for frame in frames)
+            state.update((n,))
+            yield pd.DataFrame({"k": [key[0]], "n": [n], "call": [self.calls]})
+
+    count = Counting()
+
+    def run() -> list[list[tuple[Any, ...]]]:
+        return _batches(
+            lambda grouped: grouped.applyInPandasWithState(
+                count, "k string, n long, call long", "n long", "update", GroupStateTimeout.NoTimeout
+            ),
+            3,
+        )
+
+    batches = run()
+    assert [[row[:2] for row in batch] for batch in batches] == [
+        [("even", 3), ("odd", 2)],
+        [("even", 5), ("odd", 5)],
+        [("even", 8), ("odd", 7)],
+    ]
+    # Each batch has both keys, so a function kept from the batch before would count on.
+    assert all(row[2] <= 2 for batch in batches for row in batch)
+    assert run() == batches
+    assert count.calls == 0
+
+
+#: In Berlin the first two are the same local time, in New York the next two are, and the last is a local time that
+#: New York does not have.
+_CLOCK_CHANGES = (1729989000, 1729992600, 1730611800, 1730615400, 1710034200)
+
+
+class _CountsOnly(_CountsWithTimers):
+    """As its base, without the key in the result."""
+
+    def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+        for row in super().handleInputRows(key, rows, timerValues):
+            yield Row(n=row.n, timer=row.timer)
+
+    def handleExpiredTimer(self, key: Any, timerValues: Any, expiredTimerInfo: Any) -> Any:
+        yield Row(n=_first(self.rows.get()), timer=True)
+
+
+class _CountsOnlyInPandas(_CountsOnly):
+    def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+        import pandas as pd
+
+        for row in super().handleInputRows(key, rows, timerValues):
+            yield pd.DataFrame({"n": [row.n], "timer": [row.timer]})
+
+    def handleExpiredTimer(self, key: Any, timerValues: Any, expiredTimerInfo: Any) -> Any:
+        import pandas as pd
+
+        yield pd.DataFrame({"n": [_first(self.rows.get())], "timer": [True]})
+
+
+def _timestamp_keys() -> None:
+    assert time.tzname == ("EST", "EDT")
+    key = f"timestamp_seconds(element_at(array{_CLOCK_CHANGES}, cast(value % 5 as int) + 1))"
+    forms = {"transformWithState": _CountsOnly(), "transformWithStateInPandas": _CountsOnlyInPandas()}
+    for zone in ("Europe/Berlin", "America/New_York", "UTC"):
+        for method, processor in forms.items():
+            batches = _batches(
+                lambda grouped, method=method, processor=processor: getattr(grouped, method)(
+                    processor, "n long, timer boolean", "Update", "ProcessingTime"
+                ),
+                2,
+                key,
+                (("spark.sql.session.timeZone", zone),),
+            )
+            # Every batch has one row of each key, and the timers of the first batch are due in the second.
+            assert batches == [[(1, False)] * 5, [(2, False)] * 5 + [(2, True)] * 5], (zone, method)
+
+
+@needs_pandas
+def test_timestamp_keys_stay_apart_over_a_clock_change() -> None:
+    _in_a_process("_timestamp_keys", TZ="America/New_York")
+
+
 @needs_pandas
 def test_an_error_of_the_processor_ends_the_stream() -> None:
     class Fails(_Totals):
@@ -279,12 +423,21 @@ class _ScriptedCalls:
         self.results: list[dict[str, Any]] = []
         self.key = b""
         self.values: dict[bytes, bytes] = {}
+        self.epoch = 0
 
     def next_call(self) -> dict[str, Any] | None:
         if not self.calls:
             return None
         mode, keys, values = self.calls.pop(0)
-        call = {"mode": mode, "batch_ms": 1000, "watermark_ms": 0, "watermark_present": False, "keys": None}
+        call = {
+            "mode": mode,
+            "epoch": self.epoch,
+            "batch_ms": 1000,
+            "watermark_ms": 0,
+            "watermark_present": False,
+            "keys": None,
+        }
+        self.epoch += mode == "complete"
         if keys:
             counts = pa.array([1] * len(keys), pa.int64())
             call["keys"] = pa.record_batch([pa.array(keys), counts], names=["k", "count"])
@@ -358,3 +511,42 @@ def test_state_outlives_an_epoch_and_the_processor_does_not() -> None:
         {"k": "a", "in_state": 2, "on_self": 1},
         {"k": "b", "in_state": 2, "on_self": 2},
     ]
+
+
+def test_a_snapshot_copies_an_object_with_its_builtin_method() -> None:
+    from krishiv._udf.stateful import _Snapshot
+
+    class Holder:
+        def __init__(self) -> None:
+            self.items: list[int] = []
+            self.add = self.items.append
+            self.size = len
+
+    held = Holder()
+    snapshot = _Snapshot(held)
+    for _ in range(2):
+        copy = snapshot.load()
+        copy.add(1)
+        assert copy.items == [1]
+        assert copy.size is len
+    assert held.items == []
+
+
+@pytest.mark.parametrize(
+    ("message", "field", "limit"),
+    [
+        (messages.RegisterTimer, "expiryTimestampMs", 1 << 63),
+        (messages.TTLConfig, "durationMs", 1 << 63),
+        (messages.StateRequest, "version", 1 << 31),
+    ],
+)
+def test_a_number_outside_its_field_is_refused(message: Any, field: str, limit: int) -> None:
+    for good in (-limit, -1, 0, limit - 1):
+        back = message()
+        back.ParseFromString(message(**{field: good}).SerializeToString())
+        assert getattr(back, field) == good
+    for bad in (-limit - 1, limit, 2**64 + 1):
+        with pytest.raises(ValueError, match=field):
+            message(**{field: bad}).SerializeToString()
+    with pytest.raises(TypeError):
+        message(**{field: 1.5}).SerializeToString()
