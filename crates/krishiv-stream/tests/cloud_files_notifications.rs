@@ -448,23 +448,56 @@ fn a_forged_message_reaches_nothing_outside_the_input_path() -> TestResult {
     Ok(())
 }
 
-/// Messages that name many files cannot make one cut ask for files without end; the rest of the
-/// queue waits for the next cut.
+/// Messages that name many files cannot make one cut ask the store for more than 10,000 files. The
+/// next cut goes on with the messages already received, before it asks the queue for new ones.
 #[test]
 fn a_cut_counts_the_files_that_messages_name() -> TestResult {
     let query = Query::default();
     let mut running = query.started(&[])?;
-    let keys: Vec<String> = (0..3_000).map(|i| format!("elsewhere/{i}")).collect();
+    let keys: Vec<String> = (0..3_000).map(|i| format!("data/{i}")).collect();
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     for _ in 0..100 {
         query.queue.created(&keys);
     }
     running.cut()?;
-    let received = running.counts().received;
-    assert!((4..100).contains(&received), "{received}");
-    assert_eq!(query.queue.waiting() as u64, 100 - received);
+    assert_eq!(running.counts().received, 3);
+    assert_eq!(query.bucket.stats().len(), 9_000);
+    assert_eq!(query.queue.acknowledged(), ["r1", "r2", "r3"]);
+    let waiting = query.queue.waiting();
+    assert!(waiting < 97, "{waiting}");
+
     running.cut()?;
-    assert!(running.counts().received > received);
+    assert_eq!(running.counts().received, 6);
+    assert_eq!(query.bucket.stats().len(), 18_000);
+    assert_eq!(query.queue.acknowledged().len(), 6);
+    assert_eq!(query.queue.waiting(), waiting);
+    Ok(())
+}
+
+/// A restart forgets the messages that a cut had no room for; they come back from the queue.
+#[test]
+fn messages_left_over_by_a_cut_survive_a_restart() -> TestResult {
+    let query = Query::default();
+    let mut running = query.started(&[])?;
+    let keys: Vec<String> = (0..6_000).map(|i| format!("data/{i}")).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    query.queue.created(&keys);
+    query.bucket.put("data/new", 1);
+    let mut last = keys;
+    last.push("data/new");
+    let receipt = query.queue.created(&last);
+    running.cut()?;
+    assert!(running.loaded().is_empty());
+    assert!(!query.queue.acknowledged().contains(&receipt));
+    drop(running);
+
+    query.queue.end_visibility_timeout();
+    let mut running = query.start(&[], -1)?;
+    for _ in 0..3 {
+        running.cut()?;
+    }
+    assert_eq!(running.loaded(), [["data/new"]]);
+    assert!(query.queue.acknowledged().contains(&receipt));
     Ok(())
 }
 

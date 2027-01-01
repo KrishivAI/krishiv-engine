@@ -10,7 +10,7 @@
 //! The lock of the log is always taken before the one of the state, and neither is held across an
 //! await.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::try_join_all;
@@ -27,7 +27,8 @@ const NOTICES_PER_REQUEST: usize = 10;
 
 /// A cut stops asking for messages here, so that a queue full of messages about other files
 /// cannot hold it for ever. A message counts once for each file it names, as each can cost a
-/// request to the store.
+/// request to the store. What an answer of the queue has beyond it waits for the next cut; only a
+/// message that names more files than this by itself goes over it, alone in its cut.
 const NOTICES_PER_CUT: usize = 10_000;
 
 /// How many files the store is asked for at the same time.
@@ -62,7 +63,18 @@ struct State {
     files: BTreeMap<String, FileEntry>,
     /// Messages that wait for a file of `files`.
     held: Vec<Held>,
+    /// Messages received and not looked at, for which the last cut had no room. They come before
+    /// new ones: left to return to the queue, they would use up their deliveries.
+    deferred: VecDeque<Notice>,
     counts: NotificationCounts,
+}
+
+/// How much of [`NOTICES_PER_CUT`] a message takes.
+fn cost(notice: &Notice) -> usize {
+    match &notice.body {
+        NoticeBody::Files(files) => files.len().max(1),
+        NoticeBody::Nothing | NoticeBody::Malformed => 1,
+    }
 }
 
 #[derive(Debug)]
@@ -80,6 +92,24 @@ impl State {
         self.held = held;
         let settled: Vec<Held> = settled;
         settled.into_iter().map(|held| held.receipt).collect()
+    }
+
+    /// Takes out the next messages, at most `most` of them and with a cost of at most `left`, and
+    /// gives that cost too. The first message of a cut is taken whatever it costs.
+    fn draw(&mut self, most: usize, left: usize) -> (Vec<Notice>, usize) {
+        let (mut drawn, mut spent) = (Vec::new(), 0_usize);
+        while drawn.len() < most {
+            let Some(next) = self.deferred.front().map(cost) else {
+                break;
+            };
+            let first = left == NOTICES_PER_CUT && drawn.is_empty();
+            if !first && spent.saturating_add(next) > left {
+                break;
+            }
+            spent = spent.saturating_add(next);
+            drawn.extend(self.deferred.pop_front());
+        }
+        (drawn, spent)
     }
 
     fn bytes(&self) -> u64 {
@@ -180,15 +210,15 @@ impl Notified {
             if ask == 0 {
                 break;
             }
-            let notices = self.queue.receive(ask).await?;
+            if self.lock().deferred.is_empty() {
+                let received = self.queue.receive(ask).await?;
+                self.lock().deferred.extend(received);
+            }
+            let (notices, spent) = self.lock().draw(ask, left);
             if notices.is_empty() {
                 break;
             }
-            let cost = |notice: &Notice| match &notice.body {
-                NoticeBody::Files(files) => files.len().max(1),
-                NoticeBody::Nothing | NoticeBody::Malformed => 1,
-            };
-            left = left.saturating_sub(notices.iter().map(cost).sum());
+            left = left.saturating_sub(spent);
             self.take(source, notices).await?;
             self.acknowledge().await;
         }
