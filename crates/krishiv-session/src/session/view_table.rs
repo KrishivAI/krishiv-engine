@@ -35,7 +35,9 @@ pub(super) fn record_views(
 impl Session {
     /// `Usage` on `System("udf")` when the query `analyzed` reads a table over a user's data source: that
     /// source's code runs from physical planning on, also through a view made while the right still held.
-    /// The use joins the securables, so a running stream asks it again between its epochs.
+    /// The use joins the securables, so a running stream asks it again between its epochs. Not in a read-only
+    /// copy ([`Self::clone_read_only`]): it runs no stream, and a privilege that is no read in the list would
+    /// have the read-only check of its statements ([`crate::Analysis::check_read_only`]) refuse the table.
     pub(super) async fn authorize_user_sources(
         &self,
         env: &QueryEnv,
@@ -54,6 +56,9 @@ impl Session {
         )
         .await;
         crate::access::audit_read(self, env, r)?;
+        if self.state.mode.reads_only() && self.state.hides_history {
+            return Ok(());
+        }
         let used = SecurableUse {
             securable,
             privilege: Privilege::Usage,

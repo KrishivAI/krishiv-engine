@@ -468,25 +468,20 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
     let Some(py) = python() else { return };
     let policy = Arc::new(Revocable::default());
     let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
-    // Each read leaves one line in the file.
-    let dir = tempfile::tempdir().expect("tempdir");
-    let marks = dir.path().join("reads");
+    // Each read gives how many its worker ran so far: the sandbox lets a worker write no file the test sees.
     let marking = format!(
-        "{}\ninner = R.read\ndef marked(self, partition):\n\
-         \x20   open({:?}, 'a').write('read\\n')\n\
-         \x20   yield from inner(self, partition)\nR.read = marked",
-        plain("v1"),
-        marks.display().to_string()
+        "{}\ndef counted(self, partition):\n\
+         \x20   import sys\n\
+         \x20   sys.reads = getattr(sys, 'reads', 0) + 1\n\
+         \x20   yield (str(sys.reads), '', None)[:len(self.schema.fields)]\nR.read = counted",
+        plain("v1")
     );
     register_ok(&run, &py, "revoked", &marking).await;
     let view = view_over("revoked", "revoked_view");
     execute(&run.channel, view, ADMIN).await.expect("the view");
     let query = || sql("SELECT tag FROM revoked_view");
     let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
-    assert_eq!(json_rows(&rows).1, [r#"["v1"]"#]);
-    let reads = || std::fs::read_to_string(&marks).expect("the marks");
-    let before = reads();
-    assert!(!before.is_empty());
+    assert_eq!(json_rows(&rows).1, [r#"["1"]"#]);
 
     policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
     for plan in [
@@ -499,7 +494,14 @@ async fn a_view_over_a_source_is_refused_once_the_privilege_is_revoked() {
         assert_eq!(refused.code(), Code::PermissionDenied, "{refused:?}");
         assert_eq!(error_class(&refused), "KRISHIV_INSUFFICIENT_PERMISSIONS");
     }
-    assert_eq!(reads(), before, "a refused read ran the source");
+    policy.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let rows = execute(&run.channel, query(), ADMIN).await.expect("rows");
+    // The same worker again, or a new one if the pool replaced it.
+    let reads = json_rows(&rows).1;
+    assert!(
+        reads == [r#"["2"]"#] || reads == [r#"["1"]"#],
+        "a refused read ran the source: {reads:?}"
+    );
 }
 
 /// Interrupts a read whose reader is `read`, a Python function `endless`, once its first batch arrived: the call ends

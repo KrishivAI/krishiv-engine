@@ -762,8 +762,9 @@ impl Session {
     /// User code does not come along: the copy has no Rust UDF, no Python UDF or table function and no
     /// Python runtime, so a query, or a copied view, that calls one fails. Code the embedder gave the
     /// engine stays and runs in the copy: functions in the function registry, and temporary tables made
-    /// with [`Self::register_batch_source`]. A copied view of an observed frame does not complete this
-    /// session's [`Observation`](crate::Observation).
+    /// with [`Self::register_batch_source`], which the copy reads while this session's policy gives the
+    /// right to run client code. A copied view of an observed frame does not complete this session's
+    /// [`Observation`](crate::Observation).
     ///
     /// The query history, `system.queries`, is refused, by name and through a view: it holds the texts of
     /// the statements this session ran. A caller that wants the copy's reader to have one passes that

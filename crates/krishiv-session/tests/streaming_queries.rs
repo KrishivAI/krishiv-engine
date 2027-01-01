@@ -198,6 +198,54 @@ fn confined(root: &Path) -> Session {
         .unwrap()
 }
 
+/// Allows everything but `USAGE` on `System("udf")`, the right to run client code.
+#[derive(Debug)]
+struct NoClientCode;
+
+impl AccessPolicy for NoClientCode {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(0)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let client_code =
+            *securable == Securable::System("udf".to_owned()) && privilege == Privilege::Usage;
+        let decision = if client_code {
+            AccessDecision::Deny {
+                reason: "no client code".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// The rows of a memory query are the engine's own: a session that may not run client code reads them.
+#[test]
+fn a_memory_query_is_read_without_the_right_to_run_client_code() {
+    let s = Session::builder()
+        .access_policy(Arc::new(NoClientCode))
+        .build()
+        .unwrap();
+    block_on(async {
+        let query = ticks(&s)
+            .write_stream()
+            .format("memory")
+            .query_name("plain")
+            .start()
+            .await?;
+        filled(&s, "plain", 5).await?;
+        query.stop().await
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_restart_from_a_checkpoint_location_goes_on_as_the_same_query() {
     let dir = tempfile::tempdir().unwrap();

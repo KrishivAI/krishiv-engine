@@ -159,7 +159,7 @@ impl Session {
                 "`{name}` is not a Python data source's derived name"
             )));
         }
-        let table = self.source_table(label, schema, source.into(), planner)?;
+        let table = self.source_table(label, schema, source.into(), planner, true)?;
         self.state.catalog.hold_source(name, table);
         Ok(SourceGuard {
             catalog: Arc::clone(&self.state.catalog),

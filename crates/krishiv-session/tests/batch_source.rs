@@ -852,3 +852,50 @@ fn a_view_over_a_source_is_refused_once_the_right_is_revoked() {
     policy.0.store(false, Ordering::SeqCst);
     assert_eq!(count(&session, "SELECT count(*) FROM v"), 2);
 }
+
+/// A read-only copy reads the sources registered on its session, by name and through a view, while the
+/// session's own policy gives the right to run their code, and not after.
+#[test]
+fn a_read_only_copy_reads_a_source_while_the_right_holds() {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int32, true)]));
+    let runs = Arc::new(AtomicI32::new(0));
+    let (s, c) = (Arc::clone(&schema), Arc::clone(&runs));
+    let source: BatchSource = Arc::new(move || {
+        c.fetch_add(1, Ordering::SeqCst);
+        let ks = Arc::new(Int32Array::from(vec![1, 2]));
+        Ok(vec![
+            RecordBatch::try_new(Arc::clone(&s), vec![ks]).unwrap(),
+        ])
+    });
+    session
+        .register_batch_source("src", "src", schema, source)
+        .unwrap();
+    let view = "CREATE TEMPORARY VIEW v AS SELECT k FROM src";
+    block_on(async { session.sql(view).await?.collect().await }).unwrap();
+    let copy = session.clone_read_only().unwrap();
+    for sql in ["SELECT count(*) FROM src", "SELECT count(*) FROM v"] {
+        assert_eq!(count(&copy, sql), 2, "{sql}");
+        let analysis = block_on(copy.analyze(sql)).unwrap();
+        analysis
+            .check_read_only()
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let before = runs.load(Ordering::SeqCst);
+
+    policy.0.store(true, Ordering::SeqCst);
+    for sql in ["SELECT * FROM src", "SELECT * FROM v"] {
+        let e = block_on(async { copy.sql(sql).await?.collect().await }).unwrap_err();
+        // What a read-only session answers for a privilege that is no read.
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_MCP_STATEMENT_NOT_ALLOWED",
+            "{sql}: {e}"
+        );
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), before);
+}

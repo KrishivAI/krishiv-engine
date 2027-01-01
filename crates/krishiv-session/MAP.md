@@ -134,7 +134,9 @@ query; `IdentityKey::limit_key` is the principal without groups, for per-princip
   `Catalog::drop_global_temp_view` before its existence check (`Session::drop_temp_view` and `Catalog::drop_temp_view` answer `false`, audited; Connect refuses
   it), `register_udf`, `register_udaf` and `register_python_udtf` every function (`register_python_udf` has no error to
   give: the transports refuse client code first), `register_batches` and `register_batch_source` /
-  `register_planned_source` every temporary table; each of these refusals, made before any policy is asked, leaves one
+  `register_planned_source` every temporary table (the tables over a source that a `clone_read_only` copy takes along are
+  read there while the session's own policy gives `Usage` on `System("udf")`: `ReadOnlyPolicy::for_copy` `keeps_sources`,
+  and the use is not in the copy's securables, so `Analysis::check_read_only` allows the table); each of these refusals, made before any policy is asked, leaves one
   `krishiv::audit` record with provider `read_only` (`access.rs` `audit_read_only`, `Session::refuse_read_only`, also what
   Connect's `read_only::allows` refuses with; not counted: no privilege was asked; `tests/access_audit.rs`);
   `Session::read_only_refusal` maps the read-only rule's own 42501s (a privilege outside `READ_ONLY_PRIVILEGES`, any
