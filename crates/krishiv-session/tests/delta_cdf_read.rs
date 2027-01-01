@@ -896,3 +896,47 @@ fn delta_reader_options_reach_a_table_read_by_name() {
         }
     }
 }
+
+/// The feed of a table Krishiv wrote with decimals of every carrier, also inside an array and a struct: reading
+/// it failed with "Expected Decimal128(15, 2), got Decimal64(15, 2)", for a removed file as for an added one.
+#[test]
+fn delta_cdf_reads_decimals_of_every_precision() {
+    let s = session();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("t").to_string_lossy().into_owned();
+    run(
+        &s,
+        &format!(
+            "CREATE TABLE dec_feed USING delta PARTITIONED BY (p) LOCATION '{path}' \
+             TBLPROPERTIES (delta.enableChangeDataFeed = true) AS \
+             SELECT CAST(d AS DECIMAL(5, 2)) AS a, CAST(d AS DECIMAL(15, 2)) AS b, \
+             CAST(d AS DECIMAL(30, 2)) AS c, array(CAST(d AS DECIMAL(15, 2)), NULL) AS l, \
+             named_struct('x', CAST(d AS DECIMAL(5, 2))) AS n, p \
+             FROM VALUES (1.25, 1), (-7.50, 2), (NULL, 2) AS v(d, p)"
+        ),
+    );
+    run(&s, "DELETE FROM dec_feed WHERE p = 2");
+    let got: Vec<String> = run(
+        &s,
+        "SELECT concat_ws('|', _commit_version, _change_type, coalesce(CAST(a AS STRING), 'null'), \
+         coalesce(CAST(b AS STRING), 'null'), coalesce(CAST(c AS STRING), 'null'), CAST(l AS STRING), \
+         CAST(n AS STRING)) AS r FROM table_changes('dec_feed', 0) ORDER BY r",
+    )
+    .iter()
+    .flat_map(|b| {
+        (0..b.num_rows())
+            .map(|r| cell(b.column(0), r).as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    assert_eq!(
+        got,
+        [
+            "0|insert|-7.50|-7.50|-7.50|[-7.50, null]|{-7.50}",
+            "0|insert|1.25|1.25|1.25|[1.25, null]|{1.25}",
+            "0|insert|null|null|null|[null, null]|{null}",
+            "1|delete|-7.50|-7.50|-7.50|[-7.50, null]|{-7.50}",
+            "1|delete|null|null|null|[null, null]|{null}",
+        ]
+    );
+}
