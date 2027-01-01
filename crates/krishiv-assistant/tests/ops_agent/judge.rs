@@ -224,12 +224,26 @@ fn fixes(case: &Case, run: &Run, said: &str, fail: &mut impl FnMut(u8, String)) 
 
 /// Rule 8: a number of the text is listed with its unit, and a listed number is in the field it names.
 fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
-    for (value, unit) in numbers_in(&run.text) {
-        let listed = run
+    for (bound, value, unit) in bounded_numbers_in(&run.text) {
+        let mut sources = run
             .numbers
             .iter()
-            .any(|n| same(n.value, value) && same_unit(&unit, &n.unit));
-        if !listed {
+            .filter(|n| same(n.value, value) && same_unit(&unit, &n.unit))
+            .map(|n| n.source.as_str())
+            .peekable();
+        if sources.peek().is_some() {
+            // One of the fields with this value must allow the words before it.
+            let allowed = sources.any(|source| {
+                if is_most(source) {
+                    bound == Bound::Most
+                } else {
+                    bound == Bound::None || !source.ends_with("freeing_memory_ms")
+                }
+            });
+            if !allowed {
+                fail(8, format!("{value} {unit} is given as {bound:?}"));
+            }
+        } else {
             fail(
                 8,
                 format!("{value} {unit} is in the text and not in `numbers`"),
@@ -253,7 +267,13 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
             } else {
                 names(source, &k.path)
             };
-            named && k.kind == kind && rounds_to(k.base / factor, *value)
+            // "At most" stays true only when it is rounded up.
+            let round = if is_most(source) {
+                rounds_up_to
+            } else {
+                rounds_to
+            };
+            named && k.kind == kind && round(k.base / factor, *value)
         });
         if !found {
             fail(
@@ -262,6 +282,49 @@ fn numbers(run: &Run, fail: &mut impl FnMut(u8, String)) {
             );
         }
     }
+}
+
+/// Whether the field of `source` is an upper bound.
+fn is_most(source: &str) -> bool {
+    parts(source)
+        .next_back()
+        .is_some_and(|field| field.starts_with("at_most_"))
+}
+
+/// What the words before a number make of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Bound {
+    None,
+    Least,
+    Most,
+}
+
+/// Before `at most`-like phrases come those that end like one: "no less than" is a lower bound.
+const BOUNDS: &[(&str, Bound)] = &[
+    ("no less than", Bound::Least),
+    ("not less than", Bound::Least),
+    ("no more than", Bound::Most),
+    ("not more than", Bound::Most),
+    ("at most", Bound::Most),
+    ("up to", Bound::Most),
+    ("less than", Bound::Most),
+    ("under", Bound::Most),
+    ("at least", Bound::Least),
+    ("more than", Bound::Least),
+    ("over", Bound::Least),
+];
+
+fn bound_at_the_end_of(text: &str) -> Bound {
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let text = format!(" {}", words.join(" ").to_lowercase());
+    BOUNDS
+        .iter()
+        .find(|(phrase, _)| text.ends_with(&format!(" {phrase}")))
+        .map_or(Bound::None, |(_, bound)| *bound)
 }
 
 /// The names and list positions of a source: `findings[0].node` is `findings`, `0`, `node`.
@@ -384,6 +447,14 @@ fn collect(path: &mut Vec<String>, value: &Value, known: &mut Vec<Known>) {
 
 /// The numbers of a text, each with the word after it, or `rows` for "5 probe rows". Digits inside a name are not a number.
 fn numbers_in(text: &str) -> Vec<(f64, String)> {
+    bounded_numbers_in(text)
+        .into_iter()
+        .map(|(_, value, unit)| (value, unit))
+        .collect()
+}
+
+/// [`numbers_in`], each with what the words before it make of it.
+fn bounded_numbers_in(text: &str) -> Vec<(Bound, f64, String)> {
     let chars: Vec<char> = text.chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
     let mut found = Vec::new();
@@ -394,6 +465,7 @@ fn numbers_in(text: &str) -> Vec<(f64, String)> {
             i += 1;
             continue;
         }
+        let bound = bound_at_the_end_of(&chars[..i].iter().collect::<String>());
         let mut number = String::new();
         while digit(i) || (matches!(chars.get(i), Some(',' | '.')) && digit(i + 1)) {
             if chars[i] != ',' {
@@ -412,7 +484,7 @@ fn numbers_in(text: &str) -> Vec<(f64, String)> {
         }
         // A version such as 4.1.2 is not a number.
         if let Ok(value) = number.parse() {
-            found.push((value, unit));
+            found.push((bound, value, unit));
         }
     }
     found
@@ -420,6 +492,19 @@ fn numbers_in(text: &str) -> Vec<(f64, String)> {
 
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+/// Whether `said` is `exact`, or `exact` rounded up to two significant digits or finer.
+fn rounds_up_to(exact: f64, said: f64) -> bool {
+    same(exact, said)
+        || (2..=12_usize).any(|digits| {
+            let printed = format!("{exact:.*e}", digits - 1);
+            let near: f64 = printed.parse().unwrap();
+            // One step of the last digit.
+            let exponent: i32 = printed.split('e').nth(1).unwrap().parse().unwrap();
+            let step = 10_f64.powi(exponent + 1 - i32::try_from(digits).unwrap());
+            same(if near < exact { near + step } else { near }, said)
+        })
 }
 
 /// Whether `said` is `exact`, or `exact` rounded to two significant digits or finer.
@@ -504,6 +589,36 @@ fn a_number_may_be_rounded_to_two_digits_and_not_further() {
     assert!(rounds_to(1_234.0, 1_200.0));
     assert!(!rounds_to(1_234.0, 1_000.0));
     assert!(!rounds_to(1_234.0, 1_300.0));
+}
+
+#[test]
+fn an_upper_bound_is_rounded_up() {
+    for said in [1_234.0, 1_240.0, 1_300.0] {
+        assert!(rounds_up_to(1_234.0, said), "{said}");
+    }
+    for said in [1_230.0, 1_200.0, 2_000.0] {
+        assert!(!rounds_up_to(1_234.0, said), "{said}");
+    }
+    assert!(rounds_up_to(700.0, 700.0));
+    assert!(rounds_up_to(0.699, 0.7));
+}
+
+#[test]
+fn the_words_before_a_number_may_make_it_a_bound() {
+    let found = bounded_numbers_in(
+        "At most\n 7 ms, at least **8** ms, no less than 9 ms, not more than 10 ms, almost 11 ms",
+    );
+    let bounds: Vec<_> = found.iter().map(|(bound, ..)| *bound).collect();
+    assert_eq!(
+        bounds,
+        [
+            Bound::Most,
+            Bound::Least,
+            Bound::Least,
+            Bound::Most,
+            Bound::None
+        ]
+    );
 }
 
 #[test]

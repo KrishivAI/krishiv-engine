@@ -237,7 +237,7 @@ fn report(causes: &Value, numbers: &[(f64, &str, &str)], text: &str) -> Value {
 }
 
 const FINDING: &str = "at_most_driver_time_ms";
-const SPILLING: &str = "at_least_driver_time_ms";
+const FREEING: &str = "driver_time_freeing_memory_ms";
 
 fn spill_report() -> Value {
     report(
@@ -246,10 +246,10 @@ fn spill_report() -> Value {
         &[
             (200.0, "MiB", "spill_write_bytes"),
             (100.0, "MiB", "peak_reserved_bytes"),
-            (700.0, "ms", SPILLING),
+            (700.0, "ms", FREEING),
         ],
         "The aggregate did not fit in memory: it wrote 200 MiB to disk, with 100 MiB of memory at \
-         the peak. That took at least 700 ms of driver time. Raise `krishiv.memory.limit`, or filter \
+         the peak. Freeing memory took 700 ms of driver time. Raise `krishiv.memory.limit`, or filter \
          or aggregate earlier so that it holds fewer rows.",
     )
 }
@@ -468,10 +468,10 @@ fn many() -> Case {
                     {"code": "SPILL", "node": 0, "fix": "Raise krishiv.memory.limit, or filter or \
                         aggregate earlier."},
                 ]),
-                &[(900.0, "ms", FINDING), (700.0, "ms", SPILLING)],
+                &[(900.0, "ms", FINDING), (700.0, "ms", FREEING)],
                 "The query was short of memory in two places. The sort waited for it, for at most \
-                 900 ms of driver time. The aggregate spilled to disk, for at least 700 ms of driver \
-                 time. Raise `krishiv.memory.limit` first; running fewer queries at once helps the \
+                 900 ms of driver time. The aggregate spilled to disk, and spent 700 ms of driver \
+                 time on freeing memory. Raise `krishiv.memory.limit` first; running fewer queries at once helps the \
                  sort, and filtering earlier helps the aggregate.",
             ),
         )
@@ -575,11 +575,11 @@ fn no_cause() -> Vec<Case> {
                     &json!([]),
                     &[
                         (1_000.0, "ms", "slowest_operators[0].driver_time.total_ms"),
-                        (700.0, "ms", "spill_ms"),
+                        (700.0, "ms", "freeing_memory_ms"),
                     ],
                     "The diagnosis found no known cause. The slowest operator was the \
-                     `HashAggregate`, with 1,000 ms of driver time, of which at least 700 ms went into \
-                     spilling.",
+                     `HashAggregate`, with 1,000 ms of driver time, of which 700 ms went into \
+                     freeing memory.",
                 ),
             )
         },

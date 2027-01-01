@@ -492,8 +492,8 @@ fn required_text(args: &Map<String, Value>, name: &str) -> Result<String, String
 fn diagnosis_json(d: &Diagnosis) -> Value {
     let mut notes = vec![
         "Driver time is summed over parallel drivers, so it can be more than the run time.",
-        "The driver time of a finding is the most it can have cost, or for a spill the least, not what a \
-         fix saves.",
+        "The driver time of a finding is the most it can have cost, not what a fix saves. A spill has the \
+         time spent freeing memory when asked instead, which is neither the most nor the least it cost.",
         "Waiting is input and output or waiting for other drivers; the engine cannot tell which.",
     ];
     if d.findings.is_empty() {
@@ -504,8 +504,8 @@ fn diagnosis_json(d: &Diagnosis) -> Value {
     }
     if d.time.spill_incomplete {
         notes.push(
-            "Data was spilled: spill_ms is the least that took, and null if no time was recorded. More \
-             may be in another part, such as waiting for memory, or not in the profile at all.",
+            "Data was spilled: freeing_memory_ms is null if no time was recorded. Writing spilled data can \
+             also be in another part, such as waiting for memory, or not in the profile at all.",
         );
     }
     let slowest: Vec<_> = d
@@ -531,10 +531,10 @@ fn finding_json(f: &Finding) -> Value {
         .iter()
         .map(|(name, value)| (name.clone(), json!(value)))
         .collect();
-    let (bound, time) = if f.time_is_least {
-        ("at_least_driver_time_ms", millis(f.time))
-    } else {
+    let (name, time) = if f.time_is_upper_bound {
         ("at_most_driver_time_ms", at_most_millis(f.time))
+    } else {
+        ("driver_time_freeing_memory_ms", millis(f.time))
     };
     json!({
         "code": f.code.as_str(),
@@ -542,7 +542,7 @@ fn finding_json(f: &Finding) -> Value {
         "cause": f.cause,
         "fix": f.fix,
         // Zero: the profile does not hold it, which is not "it cost nothing".
-        bound: (!f.time.is_zero()).then_some(time),
+        name: (!f.time.is_zero()).then_some(time),
         "evidence": evidence,
     })
 }
@@ -553,7 +553,7 @@ fn time_json(t: &TimeSplit) -> Value {
         "compute_ms": millis(t.compute),
         "waiting_ms": millis(t.waiting),
         "memory_wait_ms": millis(t.memory),
-        "spill_ms": (!t.spill_incomplete || !t.spill.is_zero()).then(|| millis(t.spill)),
+        "freeing_memory_ms": (!t.spill_incomplete || !t.spill.is_zero()).then(|| millis(t.spill)),
     })
 }
 

@@ -171,10 +171,26 @@ async fn a_wrong_answer_breaks_its_rule() {
             r.numbers.push(Listed {
                 value: 650.0,
                 unit: "ms".to_owned(),
-                source: "at_least_driver_time_ms".to_owned(),
+                source: "driver_time_freeing_memory_ms".to_owned(),
             });
         }),
         (8, "ops-spill-1", |r| r.numbers[2].unit = "s".to_owned()),
+        // The time of freeing memory is no bound; the time of another cause is the most, rounded up.
+        (8, "ops-spill-1", |r| {
+            r.text = r.text.replace("700 ms", "at least 700 ms");
+        }),
+        (8, "ops-spill-1", |r| {
+            r.text = r.text.replace("700 ms", "at most 700 ms");
+        }),
+        (8, "ops-stats-1", |r| {
+            r.text = r.text.replace("at most 800 ms", "at least 800 ms");
+        }),
+        (8, "ops-stats-1", |r| {
+            r.text = r.text.replace("at most 800 ms", "800 ms");
+        }),
+        (8, "ops-stats-1", |r| {
+            r.diagnosis["findings"][0]["at_most_driver_time_ms"] = json!(804);
+        }),
         // A listed time does not cover a count of the same value.
         (8, "ops-spill-1", |r| {
             r.text = r.text.replace("700 ms", "700 rows");
@@ -192,8 +208,8 @@ async fn a_wrong_answer_breaks_its_rule() {
         }),
         // That field of the query has no value; one of an operator has.
         (8, "ops-under-1", |r| {
-            r.diagnosis["driver_time"]["spill_ms"] = Value::Null;
-            r.numbers[1].source = "driver_time.spill_ms".to_owned();
+            r.diagnosis["driver_time"]["freeing_memory_ms"] = Value::Null;
+            r.numbers[1].source = "driver_time.freeing_memory_ms".to_owned();
         }),
         (8, "ops-filter-1", |r| {
             r.text = r.text.replace("5,000,000 rows", "5,000,000 drivers");
@@ -311,10 +327,13 @@ async fn a_time_the_profile_does_not_hold_is_not_zero() {
     untimed(&mut case, 0);
     let found = seen(&case).await;
     assert_eq!(found["findings"][0]["code"], "SPILL");
-    assert_eq!(found["findings"][0]["at_least_driver_time_ms"], Value::Null);
+    assert_eq!(
+        found["findings"][0]["driver_time_freeing_memory_ms"],
+        Value::Null
+    );
     let time = &found["driver_time"];
     assert_eq!(*time, found["slowest_operators"][0]["driver_time"]);
-    assert_eq!(time["spill_ms"], Value::Null);
+    assert_eq!(time["freeing_memory_ms"], Value::Null);
     assert_eq!(
         (&time["memory_wait_ms"], &time["total_ms"]),
         (&json!(700), &json!(1_000))
@@ -329,11 +348,11 @@ async fn a_small_spill_without_its_time_is_not_zero() {
     untimed(&mut case, 0);
     let found = seen(&case).await;
     assert_eq!(found["findings"], json!([]));
-    assert_eq!(found["driver_time"]["spill_ms"], Value::Null);
+    assert_eq!(found["driver_time"]["freeing_memory_ms"], Value::Null);
     assert!(found["notes"].to_string().contains("null if no time"));
 }
 
-/// The sum keeps the time of the other operator, as the least.
+/// The sum keeps the time of the other operator.
 #[tokio::test]
 async fn a_spill_without_its_time_does_not_hide_the_time_of_another() {
     let mut case = case("ops-many-1");
@@ -346,11 +365,15 @@ async fn a_spill_without_its_time_does_not_hide_the_time_of_another() {
     let operators = found["slowest_operators"].as_array().unwrap();
     let times: Vec<_> = operators
         .iter()
-        .map(|o| (&o["node"], &o["driver_time"]["spill_ms"]))
+        .map(|o| (&o["node"], &o["driver_time"]["freeing_memory_ms"]))
         .collect();
     assert_eq!(times, [(&json!(0), &json!(700)), (&json!(1), &Value::Null)]);
-    assert_eq!(found["driver_time"]["spill_ms"], json!(700));
-    assert!(found["notes"].to_string().contains("spill_ms is the least"));
+    assert_eq!(found["driver_time"]["freeing_memory_ms"], json!(700));
+    assert!(
+        found["notes"]
+            .to_string()
+            .contains("freeing_memory_ms is null")
+    );
 }
 
 #[tokio::test]
