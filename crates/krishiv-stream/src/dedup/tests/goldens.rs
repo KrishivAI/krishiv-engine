@@ -86,6 +86,7 @@ fn spec(shape: &str, float: bool) -> StreamDedupSpec {
     };
     StreamDedupSpec {
         schema: Arc::new(Schema::new(fields)),
+        layout: layout_of(&keys, kind),
         keys,
         time: watermark.then_some(DedupTime {
             ordinal: time,

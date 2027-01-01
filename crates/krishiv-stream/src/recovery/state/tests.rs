@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the state side of a start (design 0.4-DS, DS-1): the backend that follows from the
 //! checkpoint location, the claim on instances and memory, the partition count of a restart, and
-//! commit, close and restore over a real [`start`]. The durable ones need `test-store`.
+//! commit, close and restore over a real [`start`]. The durable ones need `slatedb` and
+//! `test-store`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::rows::norm_key::state_name;
 use krishiv_memory::{MemoryConfig, TreePool};
-use krishiv_state::{KeyGroup, KeyRef};
+use krishiv_state::{KeyGroup, KeyRef, StateCache, StateSlot};
 use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
 use object_store::memory::InMemory;
@@ -20,7 +22,7 @@ use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
-use crate::manifest::tests::sample;
+use crate::manifest::tests::{place, sample};
 use crate::plan_check::{LINEAGE_VERSION, OperatorKind, StoredOperator};
 use crate::record::tests::one_source_record;
 use crate::record::{RecordHeader, encode_record, record_path};
@@ -173,6 +175,7 @@ fn manifest(
     m.operators = BTreeMap::new();
     m.state = BTreeMap::new();
     m.next_operator_id = 0;
+    m.next_state_slot = 0;
     if !snapshots.is_empty() {
         m.operators.insert(
             StateOperatorId(0),
@@ -180,11 +183,13 @@ fn manifest(
                 ordinal: 0,
                 lineage_version: LINEAGE_VERSION,
                 descriptor: aggregate(),
+                places: BTreeMap::from([(OperatorDescriptor::DEFAULT_STATE.to_owned(), place(0))]),
                 ttl: None,
             },
         );
         m.state.insert(StateOperatorId(0), snapshots);
         m.next_operator_id = 1;
+        m.next_state_slot = 1;
     }
     m
 }
@@ -196,9 +201,15 @@ fn made_up(partitions: u32) -> Vec<StateSnapshot> {
             let ns = StateNamespace {
                 query: sample().query_id,
                 operator: StateOperatorId(0),
-                name: Arc::from(OperatorDescriptor::DEFAULT_STATE),
             };
-            StateSnapshot::new(ns, key_group_range(p, partitions), "memory", 1, b"h")
+            StateSnapshot::new(
+                ns,
+                key_group_range(p, partitions),
+                EpochId(1),
+                "memory",
+                1,
+                b"h",
+            )
         })
         .collect()
 }
@@ -211,43 +222,55 @@ fn message<T>(r: Result<T, KrishivError>) -> String {
     r.err().map(|e| e.to_string()).unwrap_or_default()
 }
 
-/// The key each partition of `open` writes: one in its first key group.
-fn key_of(p: u32, partitions: u32) -> bytes::Bytes {
+/// The key each partition of `open` writes in the state at `slot`: one in its first key group.
+fn key_of(p: u32, partitions: u32, slot: StateSlot) -> bytes::Bytes {
     let first = KeyGroup::new(key_group_range(p, partitions).start).unwrap();
-    krishiv_state::key::encode_key(first, b"k")
+    krishiv_state::key::encode_key(first, slot, b"k")
 }
 
-/// Writes one row per partition, commits `epoch` and returns the snapshots.
+/// The slots of the states of operator `id`, in the order of their names.
+fn slots_of(open: &OpenState, id: StateOperatorId) -> Vec<StateSlot> {
+    let at = open.operators.iter().position(|o| *o == id).unwrap();
+    open.layouts[at].states.values().map(|p| p.slot).collect()
+}
+
+/// Writes one row per partition and state, commits `epoch` and returns the snapshots.
 async fn commit(open: &mut OpenState, epoch: u64) -> Vec<StateSnapshot> {
     let partitions = open.partitions;
+    let slots: BTreeMap<_, _> =
+        (open.operators.iter().map(|id| (*id, slots_of(open, *id)))).collect();
     let mut snapshots = Vec::new();
-    for handles in open.handles.values_mut() {
+    for (id, handles) in &mut open.handles {
         for (p, handle) in handles.iter_mut().enumerate() {
             let p = u32::try_from(p).unwrap();
-            handle.put(
-                key_of(p, partitions),
-                bytes::Bytes::from(format!("v{p}@{epoch}")),
-            );
+            for slot in &slots[id] {
+                handle.put(
+                    key_of(p, partitions, *slot),
+                    bytes::Bytes::from(format!("v{p}@{epoch}")),
+                );
+            }
             snapshots.push(handle.commit_epoch(EpochId(epoch)).await.unwrap());
         }
     }
     snapshots
 }
 
-/// Every partition's row at `epoch`.
+/// Every partition's row at `epoch`, one state after the other.
 async fn rows(open: &OpenState, epoch: u64) -> Vec<Option<String>> {
     let mut rows = Vec::new();
-    for handles in open.handles.values() {
-        for (p, handle) in handles.iter().enumerate() {
-            let key = key_of(u32::try_from(p).unwrap(), open.partitions);
-            let got = handle
-                .multi_get(&[KeyRef(&key)], EpochId(epoch))
-                .await
-                .unwrap();
-            rows.extend(
-                got.into_iter()
-                    .map(|v| v.map(|v| String::from_utf8_lossy(&v).into_owned())),
-            );
+    for (id, handles) in &open.handles {
+        for slot in slots_of(open, *id) {
+            for (p, handle) in handles.iter().enumerate() {
+                let key = key_of(u32::try_from(p).unwrap(), open.partitions, slot);
+                let got = handle
+                    .multi_get(&[KeyRef(&key)], EpochId(epoch))
+                    .await
+                    .unwrap();
+                rows.extend(
+                    got.into_iter()
+                        .map(|v| v.map(|v| String::from_utf8_lossy(&v).into_owned())),
+                );
+            }
         }
     }
     rows
@@ -277,7 +300,13 @@ fn starting(
 
 #[test]
 fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
-    let state = QueryState::choose(None, true, &Config::default()).unwrap();
+    let state = QueryState::choose(
+        None,
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    )
+    .unwrap();
     assert_eq!(state.names(), ["memory"]);
     assert!(state.backend().is_some());
 }
@@ -286,7 +315,13 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 fn a_stateless_query_has_no_backend_whatever_its_location() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
-        let state = QueryState::choose(location, false, &Config::default()).unwrap();
+        let state = QueryState::choose(
+            location,
+            false,
+            &Config::default(),
+            &StateCache::new(1 << 20, None),
+        )
+        .unwrap();
         assert!(state.names().is_empty());
         assert!(state.backend().is_none());
     }
@@ -297,7 +332,12 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
     let dir = CheckpointLocation::Directory(std::env::temp_dir());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(
+        Some(&dir),
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    );
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
     assert!(message.contains("`slatedb` feature"), "{message}");
@@ -307,7 +347,12 @@ fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
-    let r = QueryState::choose(Some(&dir), true, &Config::default());
+    let r = QueryState::choose(
+        Some(&dir),
+        true,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    );
     assert!(r.is_err());
 }
 
@@ -330,7 +375,13 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
 
 #[tokio::test]
 async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
-    let state = QueryState::choose(None, false, &Config::default()).unwrap();
+    let state = QueryState::choose(
+        None,
+        false,
+        &Config::default(),
+        &StateCache::new(1 << 20, None),
+    )
+    .unwrap();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
@@ -537,8 +588,15 @@ async fn a_first_start_assigns_ids_and_no_snapshots() {
     let assigned = checks.assign(&started).unwrap();
     assert_eq!(assigned.operators.len(), 1);
     assert_eq!(assigned.operators[0].id.0, 0);
-    assert!(assigned.operators[0].restore.is_empty());
+    assert!(assigned.operators[0].restore.is_none());
     assert_eq!(assigned.next_operator_id, 1);
+    let default = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(assigned.operators[0].new_states, [default]);
+    assert_eq!(
+        assigned.operators[0].layout.place(default).unwrap(),
+        place(0)
+    );
+    assert_eq!(assigned.next_state_slot, 1);
     assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
     assert!(assigned.backend.is_some());
     // State in memory has no instances to claim.
@@ -561,7 +619,16 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
     let checks = starting(&state, plan(5), &budget, &pool);
     let started = start(&log, &config(&state), &checks).await.unwrap();
     let assigned = checks.assign(&started).unwrap();
-    assert_eq!(assigned.operators[0].restore, snapshots);
+    let operator = &assigned.operators[0];
+    let restore = operator.restore.as_ref().unwrap();
+    assert_eq!(
+        (restore.epoch, &restore.snapshots),
+        (EpochId(1), &snapshots)
+    );
+    assert!(operator.new_states.is_empty());
+    let state = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(operator.layout.place(state).unwrap(), place(0));
+    assert_eq!(assigned.next_state_slot, 1);
     assert_eq!(assigned.next_operator_id, 1);
     let kept = PartitionsKept {
         configured: 5,
@@ -586,7 +653,7 @@ fn a_manifest_without_a_partitions_snapshot_is_refused_by_name() {
     let message = message(r);
     let groups = format!("key groups {}..{}", gone.start, gone.end);
     assert!(
-        message.contains("has no snapshot of state `default`") && message.contains(&groups),
+        message.contains("has no state snapshot of operator 0") && message.contains(&groups),
         "{message}"
     );
     // The ranges of another count do not stand in for the missing ones.
@@ -594,37 +661,139 @@ fn a_manifest_without_a_partitions_snapshot_is_refused_by_name() {
     assert_eq!(class(&r), Some(ErrorClass::InternalError));
 }
 
-/// Codex on #1631: the plan check takes a state the stored operator has not as new, so it needs no
-/// snapshot; the stored operator's own states still do.
+/// Codex on #1631: the plan check takes a state the stored operator has not as new, so it gets a new
+/// slot in the operator's snapshots; those must all be there.
 #[test]
-fn a_state_added_to_a_stored_operator_needs_no_snapshot() {
+fn a_state_added_to_a_stored_operator_gets_a_new_slot_in_its_snapshots() {
     let state = QueryState::memory();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
     let m = manifest(3, 0, 4, made_up(4));
     checks.check_plan(&m).unwrap();
-    let openings = checks
-        .openings(&[(StateOperatorId(0), true)], 4, Some(&m))
+    let ids = [(StateOperatorId(0), true)];
+    let openings = checks.openings(&ids, 4, Some(&m)).unwrap();
+    assert_eq!(openings.len(), 4);
+    assert!(openings.iter().all(|o| o.from.is_some()));
+    let (layouts, next) = checks
+        .layouts(&[Some(StateOperatorId(0))], Some(&m))
         .unwrap();
-    assert_eq!(openings.len(), 8);
-    for o in &openings {
-        let stored = &*o.ns.name == OperatorDescriptor::DEFAULT_STATE;
-        assert_eq!(o.from.is_some(), stored, "{}", o.ns.name);
-    }
+    assert_eq!(layouts[0].states["added"], place(1));
+    assert_eq!(
+        layouts[0].states[OperatorDescriptor::DEFAULT_STATE],
+        place(0)
+    );
+    assert_eq!(next, 2);
     let mut short = made_up(4);
     short.remove(2);
     let message = message(checks.check_plan(&manifest(3, 0, 4, short)));
     assert!(
-        message.contains("has no snapshot of state `default`"),
+        message.contains("has no state snapshot of operator 0"),
         "{message}"
     );
 }
 
-#[cfg(feature = "test-store")]
+/// The key of a deduplication becomes collated, or stops being it: the start is refused before a state is
+/// opened, also with the schema check off; it does not go on with every key forgotten.
+#[test]
+fn a_state_under_another_key_format_is_refused() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(4), pool(MIB));
+    let named = |collated: bool, schema_check: bool| {
+        let mut plan = plan(4);
+        plan.schema_check = schema_check;
+        let states = &mut plan.operators[0].states;
+        let schemas = states.remove(OperatorDescriptor::DEFAULT_STATE).unwrap();
+        states.insert(state_name("dedup_keys", collated), schemas);
+        plan
+    };
+    for (was, is) in [(false, true), (true, false)] {
+        let mut m = manifest(3, 0, 4, made_up(4));
+        let stored = m.operators.get_mut(&StateOperatorId(0)).unwrap();
+        stored.descriptor = named(was, true).operators.remove(0);
+        stored.places = [(state_name("dedup_keys", was), place(0))].into();
+        for schema_check in [true, false] {
+            let same = starting(&state, named(was, schema_check), &budget, &pool);
+            same.check_plan(&m).unwrap();
+            let changed = starting(&state, named(is, schema_check), &budget, &pool);
+            assert_eq!(
+                class(&changed.check_plan(&m)),
+                Some(ErrorClass::StateStoreKeySchemaNotCompatible)
+            );
+        }
+    }
+}
+
+/// A query that has used every slot starts again, but takes no further state; nothing is opened.
+#[test]
+fn a_state_past_the_last_slot_is_refused_by_the_checks() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let mut m = manifest(3, 0, 4, made_up(4));
+    m.next_state_slot = crate::state_layout::STATE_SLOTS;
+    let same = starting(&state, plan(4), &budget, &pool);
+    assert!(same.check_plan(&m).is_ok());
+    let more = starting(&state, plan_with_added_state(4), &budget, &pool);
+    let r = more.check_plan(&m);
+    assert_eq!(class(&r), Some(ErrorClass::KrishivStateSlotsExhausted));
+}
+
+/// A state the plan drops loses its rows, also when the first start without it ended before its
+/// first commit; added again, it is empty at a slot no state has had.
+#[tokio::test]
+async fn a_dropped_state_is_deleted_and_comes_back_empty() {
+    let state = QueryState::memory();
+    let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
+    let log = log().await;
+    let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let mut open = checks.open(&started).await.unwrap();
+    let slot = open.layouts[0].states["added"].slot;
+    let mut m = manifest(1, started.generation, 4, commit(&mut open, 1).await);
+    let places = &mut m.operators.get_mut(&StateOperatorId(0)).unwrap().places;
+    *places = open.layouts[0].states.clone();
+    m.next_state_slot = open.next_state_slot;
+    let stored = &mut m.operators.get_mut(&StateOperatorId(0)).unwrap().descriptor;
+    *stored = plan_with_added_state(4).operators.remove(0);
+    append(&log, &m).await;
+    drop(open.close().await);
+
+    // Twice: the first of these starts ends before it commits.
+    for commits in [false, true] {
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let started = start(&log, &config(&state), &checks).await.unwrap();
+        let mut open = checks.open(&started).await.unwrap();
+        assert_eq!(open.layouts[0].retired, [slot]);
+        if commits {
+            let snapshots = commit(&mut open, 2).await;
+            for (p, handle) in open.handles[&StateOperatorId(0)].iter().enumerate() {
+                let key = key_of(u32::try_from(p).unwrap(), 4, slot);
+                let got = handle.multi_get(&[KeyRef(&key)], EpochId(2)).await.unwrap();
+                assert_eq!(got, [None]);
+            }
+            let mut m = manifest(2, started.generation, 4, snapshots);
+            let stored = m.operators.get_mut(&StateOperatorId(0)).unwrap();
+            stored.places = open.layouts[0].states.clone();
+            m.next_state_slot = open.next_state_slot;
+            append(&log, &m).await;
+        }
+        drop(open.close().await);
+    }
+
+    let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
+    let started = start(&log, &config(&state), &checks).await.unwrap();
+    let open = checks.open(&started).await.unwrap();
+    assert_eq!(open.layouts[0].states["added"].slot, StateSlot(2));
+    assert_eq!(
+        rows(&open, 2).await,
+        [vec![None; 4], expected(4, 2)].concat()
+    );
+}
+
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod restart;
 
 /// Durable state, over an in-memory object store.
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 mod durable {
     use futures::TryStreamExt as _;
     use object_store::ObjectStore as _;
@@ -642,6 +811,7 @@ mod durable {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: PER_INSTANCE as u64,
+                ..SlateDbOptions::default()
             },
         );
         (store, QueryState::slatedb(backend))
@@ -678,6 +848,42 @@ mod durable {
         assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         drop(checks);
         assert_eq!(state_files(&store).await, 0);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// Two queries of one engine: each claims its write buffers, both together one cache.
+    #[tokio::test]
+    async fn queries_that_share_a_cache_reserve_it_once() {
+        let (budget, pool) = (InstanceBudget::new(8), pool(1024 * MIB));
+        let cache = StateCache::new(64 * MIB as u64, Some(Arc::clone(&pool)));
+        let state = || {
+            let backend = durable().1.slate().unwrap().clone();
+            QueryState::slatedb(backend.with_cache(Arc::clone(&cache)))
+        };
+        let (first, second) = (state(), state());
+        let m = manifest(1, 0, 4, made_up(4));
+        let one = starting(&first, plan(4), &budget, &pool);
+        one.check_plan(&m).unwrap();
+        assert_eq!(pool.reserved(), 64 * MIB + 4 * PER_INSTANCE);
+        let two = starting(&second, plan(4), &budget, &pool);
+        two.check_plan(&m).unwrap();
+        assert_eq!(pool.reserved(), 64 * MIB + 8 * PER_INSTANCE);
+        drop(one);
+        assert_eq!(pool.reserved(), 64 * MIB + 4 * PER_INSTANCE);
+        drop(two);
+        assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
+    }
+
+    /// The write buffers fit, the cache does not: nothing stays claimed.
+    #[tokio::test]
+    async fn a_start_whose_cache_the_pool_cannot_hold_is_refused() {
+        let (budget, pool) = (InstanceBudget::new(8), pool(5 * PER_INSTANCE));
+        let cache = StateCache::new(64 * MIB as u64, Some(Arc::clone(&pool)));
+        let backend = durable().1.slate().unwrap().clone();
+        let state = QueryState::slatedb(backend.with_cache(cache));
+        let checks = starting(&state, plan(4), &budget, &pool);
+        let r = start(&log().await.log, &config(&state), &checks).await;
+        assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
         assert_eq!((budget.reserved(), pool.reserved()), (0, 0));
     }
 
@@ -745,7 +951,7 @@ mod durable {
     #[tokio::test]
     async fn a_restart_with_an_added_state_opens_it_empty() {
         let (_, state) = durable();
-        let (budget, pool) = (InstanceBudget::new(8), pool(1024 * MIB));
+        let (budget, pool) = (InstanceBudget::new(4), pool(1024 * MIB));
         let log = log().await;
         let checks = starting(&state, plan(4), &budget, &pool);
         let started = start(&log, &config(&state), &checks).await.unwrap();
@@ -757,10 +963,10 @@ mod durable {
         let checks = starting(&state, plan_with_added_state(4), &budget, &pool);
         let started = start(&log, &config(&state), &checks).await.unwrap();
         let mut open = checks.open(&started).await.unwrap();
-        // The handles are in name order: `added`, then `default`.
+        // The states are in name order: `added`, then `default`.
         let empty = vec![None; 4];
         assert_eq!(rows(&open, 1).await, [empty, expected(4, 1)].concat());
-        assert_eq!(commit(&mut open, 2).await.len(), 8);
+        assert_eq!(commit(&mut open, 2).await.len(), 4);
         assert_eq!(
             rows(&open, 2).await,
             [expected(4, 2), expected(4, 2)].concat()
@@ -852,6 +1058,7 @@ mod durable {
                 StateSnapshot::new(
                     s.namespace,
                     s.groups,
+                    s.epoch,
                     krishiv_state::SLATEDB_BACKEND,
                     1,
                     b"h",

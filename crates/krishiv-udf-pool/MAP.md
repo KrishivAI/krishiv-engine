@@ -15,6 +15,7 @@ Paths are relative to this crate.
   error mapping (`PYTHON_EXCEPTION`, `KRISHIV_PYTHON_WORKER_EXITED`, `KRISHIV_UDF_SANDBOX_UNAVAILABLE` for a trampoline
   that exits 125 before the worker greets the server; afterwards, or with the sandbox off, 125 is an ordinary exit) and the validating result readers `decode_result` (scalar) and `decode_batch` (a relation task's result, given the declared schema); `refuse_variant` refuses a VARIANT at any depth in a relation task's batches and in an `analyze` call
   that exits 125 before the worker greets the server; afterwards, or with the sandbox off, 125 is an ordinary exit) and the validating result readers `decode_result` (scalar) and `decode_batch` (a relation task's result, given the declared schema); `refuse_variant` refuses a VARIANT at any depth in every batch sent to a worker
+  (a frame refused this way abandons the worker, which still waits for it)
 - `src/worker/stateful.rs` the worker's side of a stateful streaming task (G19): `start_stateful` (the `stateful`
   message with two descriptors: the spec, sealed, then the state socket), `send_call`, `send_states` and
   `stateful_event`. The host writes only after the worker's `want` or `want_state`; an event out of turn is
@@ -114,7 +115,12 @@ Paths are relative to this crate.
   dropped when it stops waiting; no grant passes a waiter ahead of the same owner, or one waiting for room in
   all; with `maxTotal` 1 no task is granted while another owner's scalar call that arrived before it waits for the
   thread: tickets and queued calls share one arrival sequence, so neither kind starves the other).
-  `try_take_now` is the no-wait form (no ticket, no waker)
+  While a `foreachBatch` callback of an owner runs, the owner's requests (any may come from inside it) pass the
+  other owners' waiters ahead: those may wait for the callback's own slot. Waiters of the same owner keep their
+  turn, so later requests never starve the callback's, except one that callbacks and streaming queries leave no
+  room for (`served_by_waiting`) and the owner's next callbacks (they may wait behind an owner that waits for the
+  running one). The callback's slot itself is taken in arrival order, so the passed waiters get
+  their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
   (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Epochs without data that the query's own operators ask for (S0 R8).
+
+//! Epochs without data that the query's own operators ask for.
 
 use super::*;
 

@@ -273,6 +273,8 @@ pub(crate) fn exception_classes(
         // throws, each seen on a Spark 4.3.0 server.
         ("INVALID_INTERVAL_FORMAT", SPARK_ILLEGAL_ARGUMENT_EXCEPTION),
         ("INVALID_TIMEZONE", SPARK_DATE_TIME_EXCEPTION),
+        // `QueryCompilationErrors.cannotParseIntervalError`: the delay of `withWatermark`, the durations of `window`.
+        ("CANNOT_PARSE_INTERVAL", ANALYSIS_EXCEPTION),
         // A file that cannot be read is a `SparkException`
         // (`QueryExecutionErrors.cannotReadFilesError`, v4.3.0); so is
         // Krishiv's own class for a store that refused the read.

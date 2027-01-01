@@ -33,7 +33,8 @@ use super::{
     ResumeServingRequest, ResumeServingResponse, RevokeCredentialsRequest,
     RevokeCredentialsResponse, RunPipelineRequest, RunPipelineResponse, SetConfigDefaultsRequest,
     SetConfigDefaultsResponse, SetLogLevelRequest, SetLogLevelResponse, StopPipelineRequest,
-    StopPipelineResponse, ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
+    StopPipelineResponse, TransferPipelineRequest, TransferPipelineResponse,
+    ValidateResourceGroupConfigRequest, ValidateResourceGroupConfigResponse,
 };
 use super::{GRPC_PREFIX, Privilege, routes};
 use crate::guard::{Access, Caller, Guard, GuardRequest, GuardSurface, peer_leaf_of, peer_of};
@@ -315,6 +316,13 @@ impl AdminService for Service {
         request: tonic::Request<ResumePipelineRequest>,
     ) -> Result<tonic::Response<ResumePipelineResponse>, Status> {
         self.run("ResumePipeline", request).await
+    }
+
+    async fn transfer_pipeline(
+        &self,
+        request: tonic::Request<TransferPipelineRequest>,
+    ) -> Result<tonic::Response<TransferPipelineResponse>, Status> {
+        self.run("TransferPipeline", request).await
     }
 }
 
