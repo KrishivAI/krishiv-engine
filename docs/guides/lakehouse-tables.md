@@ -84,6 +84,12 @@ schema, with or without `CASCADE`, as Iceberg's Spark catalog does.
 These statements work on the Iceberg tables of `sql`, `hive` and `glue` catalogs too, as do `INSERT`, `DELETE`, `UPDATE`
 and `MERGE INTO`.
 
+`DESCRIBE [EXTENDED]` (of a table or a column), `SHOW TBLPROPERTIES`, `SHOW CREATE TABLE`, `SHOW COLUMNS` and `SHOW TABLE
+EXTENDED` describe the tables of an Iceberg REST catalog, without `option.write`; other declared catalogs refuse them.
+They are also refused for a table with a write order or identifier fields, and `DESCRIBE ... EXTENDED` also for a table
+whose partitioning changed.
+`DESCRIBE NAMESPACE` is not yet available on a declared catalog.
+
 `CREATE TABLE ... AS SELECT` stages the table, writes the query's rows and creates the table with them in one commit,
 so a failed query leaves no table.
 

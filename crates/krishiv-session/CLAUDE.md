@@ -83,10 +83,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps` (`catalog_registry/deps.rs`), `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
 - `src/catalog_registry/server_identity.rs` `ServerIdentity`.
+- `src/catalog_registry/description.rs` `TableDescription`, what a declared table tells DESCRIBE and SHOW
 - `src/catalog_registry/views.rs` `CallerViews`, the view half of a declared catalog
 - `src/table_commands/declared_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
 - `src/catalog/expand/catalog_views.rs`, `src/session/expansion.rs` reads of views a declared catalog stores: loaded in rounds, each once per query; a Hive metastore's (`StoredView::metastore`) by column name, under equal settings only
 - `src/introspection/catalog_views.rs` SHOW / DESCRIBE of a catalog's view; `src/command/drop_view.rs` `DROP VIEW` of one
+- `src/introspection/declared_table.rs` DESCRIBE / SHOW of a declared catalog's table that gives a `TableDescription`
 - `src/system_catalogs.rs` `system.catalogs`: visible catalogs only, never a URI or credential
 - `src/analyze.rs` `Session::analyze` / `analyze_plan` and `Analysis::to_json`, the `krishiv.analyze.v1` document
 - `src/auth/` server authentication: `Role`, `Credentials` / `Authenticated` / `AuthFailure`, `basic.rs` `basic_header`

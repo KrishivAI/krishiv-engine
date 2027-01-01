@@ -23,7 +23,7 @@ use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
 use crate::plan::{
-    ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, VersionSpec, WriterMetrics,
+    ManifestFilter, PruneOptions, ScanPlan, TableSnapshot, Transform, VersionSpec, WriterMetrics,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
@@ -168,6 +168,68 @@ impl IcebergMetadata {
     #[must_use]
     pub fn properties(&self) -> &std::collections::HashMap<String, String> {
         self.0.properties()
+    }
+
+    /// The metadata's format version.
+    #[must_use]
+    pub fn format_version(&self) -> u8 {
+        self.0.format_version() as u8
+    }
+
+    /// The default partition spec's fields as a transform, the column it reads and the field's
+    /// name, in order.
+    /// `None` for a spec `DESCRIBE` cannot show yet: a `void` or unknown transform, or a nested
+    /// source column.
+    #[must_use]
+    pub fn partition_columns(&self) -> Option<Vec<(Transform, String, String)>> {
+        let schema = self.0.current_schema();
+        self.0
+            .default_partition_spec()
+            .fields()
+            .iter()
+            .map(|f| {
+                let transform = scan::plan_transform(f.transform);
+                if matches!(transform, Transform::Void | Transform::Unknown) {
+                    return None;
+                }
+                let column = schema
+                    .as_struct()
+                    .fields()
+                    .iter()
+                    .find(|c| c.id == f.source_id)?;
+                Some((transform, column.name.clone(), f.name.clone()))
+            })
+            .collect()
+    }
+
+    /// How many partition specs the table has had.
+    #[must_use]
+    pub fn partition_spec_count(&self) -> usize {
+        self.0.partition_specs_iter().count()
+    }
+
+    /// Whether the table has a sort order or identifier fields, which Iceberg's Spark catalog
+    /// lists as table properties.
+    #[must_use]
+    pub fn has_sort_order_or_identifiers(&self) -> bool {
+        !self.0.default_sort_order().is_unsorted()
+            || self
+                .0
+                .current_schema()
+                .identifier_field_ids()
+                .next()
+                .is_some()
+    }
+
+    /// The current snapshot's `total-records`: 0 for a table without a snapshot or a summary
+    /// that does not say.
+    #[must_use]
+    pub fn total_records(&self) -> u64 {
+        self.0
+            .current_snapshot()
+            .and_then(|s| s.summary().additional_properties.get("total-records"))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
     }
 }
 

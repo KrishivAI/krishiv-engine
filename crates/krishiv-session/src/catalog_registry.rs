@@ -55,9 +55,11 @@ use crate::catalog_decl::{
 };
 
 mod deps;
+mod description;
 mod server_identity;
 
 pub use deps::CatalogDeps;
+pub use description::{PartitionField, PartitionTransform, TableDescription};
 pub use server_identity::ServerIdentity;
 
 /// Who a declared catalog answers: for a `delegated` catalog, and for an `auth = token` catalog with
@@ -336,6 +338,12 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
     fn check_write_target(&self) -> Result<(), KrishivError> {
         Ok(())
     }
+
+    /// What `DESCRIBE` and `SHOW` print of the table beyond its columns. `None` (the default)
+    /// for a table these commands do not reach yet.
+    fn description(&self) -> Option<TableDescription> {
+        None
+    }
 }
 
 /// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
@@ -507,6 +515,12 @@ pub trait CallerCatalog: fmt::Debug + Send + Sync {
     /// [`Self::as_write`]: a catalog can store views and still not create tables. The default follows `as_write`.
     fn writes_views(&self) -> bool {
         self.as_write().is_some()
+    }
+
+    /// Whether the catalog's tables give a [`TableDescription`], so that `DESCRIBE` and `SHOW` of a
+    /// missing one are `TABLE_OR_VIEW_NOT_FOUND`, not the refusal of the statement. The default is no.
+    fn describes_tables(&self) -> bool {
+        false
     }
 
     /// The metric views, when the catalog keeps them. The default keeps none.
