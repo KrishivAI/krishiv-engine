@@ -22,7 +22,7 @@ use krishiv_exec::physical::{PhysicalPlan, WorkerContext};
 use krishiv_exec::{Executor, QueryContext, Result};
 use krishiv_memory::{Clock, MemoryPool};
 use krishiv_plan::TableVersion;
-use krishiv_state::{InstanceBudget, MemoryBackend};
+use krishiv_state::{InstanceBudget, MemoryBackend, StateBackend};
 use krishiv_types::stream::{EpochId, SinkId, SourceId};
 
 use super::constant::{Constant, VERSION, leaves};
@@ -34,11 +34,14 @@ use super::start::{damaged_checkpoint, lower_assigned, source_names, state_plan}
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
+use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
+use crate::coordinator::retention::min_epochs_to_retain;
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
+use crate::coordinator::sweep::{SweepOutcome, Sweeper};
 use crate::delta_scan::Position;
 use crate::generation::{EndReason, FallBack};
 use crate::ivm_state::internal;
@@ -61,6 +64,10 @@ use krishiv_exec::ivm::weighted::LateRetraction;
 
 #[cfg(test)]
 mod tests;
+
+/// The most checkpoints a view keeps. A refresh goes on from the newest only; the one before it tells a damaged
+/// newest checkpoint from a view that never had one.
+const KEPT_CHECKPOINTS: u32 = 2;
 
 /// A table a refresh reads, for one scan of the plan.
 #[derive(Debug, Clone)]
@@ -163,7 +170,8 @@ pub async fn run_refresh(
 ) -> Result<Option<RefreshEnd>> {
     run.start.sources = source_names(&run.plan)?;
     let tables = with_constants(&mut run)?;
-    let log = CheckpointLog::new(run.sink.root.clone(), WriterId::random());
+    let root = run.sink.root.clone();
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
     let metadata = log.open_metadata(run.metadata).await?;
     let state = state_plan(
         metadata.query_id,
@@ -182,9 +190,11 @@ pub async fn run_refresh(
     // A start refused or failed in here has written its own end record.
     let started = start(&log, &run.start, &checks).await?;
     let mut stateful = false;
+    let mut backend = None;
     let result = match checks.assign(&started) {
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
+            backend.clone_from(&assignment.backend);
             // Held until the tasks have ended.
             let _claim = assignment.claim.take();
             if let Some(warning) = checks.definition_warning(&started) {
@@ -221,7 +231,35 @@ pub async fn run_refresh(
     }
     let end = result?;
     written?;
+    if let Some(backend) = backend.filter(|_| stateful) {
+        sweep(root, backend, started.generation, env).await;
+    }
     Ok(end)
+}
+
+/// Removes the state of older refreshes that no kept checkpoint names. Every refresh opens its state anew, so without
+/// this each would leave one more copy. What fails is a warning, and the next refresh tries it again.
+async fn sweep(
+    root: CheckpointRoot,
+    backend: Arc<dyn StateBackend>,
+    generation: u32,
+    env: &dyn DriverEnv,
+) {
+    let failed = match Sweeper::new(Arc::new(root), backend, generation)
+        .sweep()
+        .await
+    {
+        SweepOutcome::Swept(report) => report.first_failure,
+        SweepOutcome::UnreadableManifest(path) => Some(format!("{path} cannot be read")),
+        SweepOutcome::Failed(e) => Some(e.to_string()),
+        // No epoch ran, or another refresh has taken over.
+        SweepOutcome::NoManifestYet | SweepOutcome::Superseded => None,
+    };
+    if let Some(failed) = failed {
+        env.warn(&format!(
+            "the saved state of older refreshes was not deleted: {failed}"
+        ));
+    }
 }
 
 /// Puts the constant relations of the plan among its sources, in the plan's order. The answer says which sources are
@@ -585,7 +623,9 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(Profile::Triggered(TriggeredKind::Once).kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_retention(
+            retention(log, min_epochs_to_retain(&settings)?.min(KEPT_CHECKPOINTS)).await?,
+        )
         .resume(stored.resume(&io.inner, restored, &started.replay).await?)?;
         let result = finish(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;

@@ -227,7 +227,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `record.rs` (+ `record/tests.rs`): the epoch record file `epochs/<e>.json` (`encode_record` / `decode_record`, S0 §2.1, R1, R2; `RecordHeader`: `start_slot`, `record_id`, `prev_epoch`) and the continuous cut file `epochs/<e>.cut.json` (`EpochCut`, R10: positions and the splits ended in the epoch); `PINNED_SPARK_CONFS` / `pinned_conf` (Spark 4.2.0 `relevantSQLConfs`, the line's defaults, keys a line lacks left out); T18 against `tests/fixtures/spark-4.2.0/stream-offset-log.json` (generator `tests/scripts/gen_stream_offset_log.py`).
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
-  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. No product code spawns `run` yet
+  then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. A view's refresh makes one `sweep` at its end; no product code spawns `run` yet
   (the run driver will); krishiv-sim's kill test makes one pass per process.
 - `released.rs` (+ `released/tests.rs`): `ReleasedThrough`, the newest epoch the coordinator released, shared with the
   tasks; `commit` commits an epoch of a state handle, then releases its departed snapshots.
@@ -351,7 +351,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   bounds are no part. The joins of the term have no id of their own in a checkpoint.
   `refresh/state.rs`: the descriptor of each stateful operator (`LoweredRefresh::operators`, the one nearest the view
   first). Its hashes follow a column from its table's name, never from a source id or an attribute id, because the next
-  plan may order a join's inputs in another way; the hashes are stored, so a change of what is hashed needs a new
+  plan may order a join's inputs in another way. A window and a top-N keep whole rows by position, so their detail also
+  covers every column of their input in order; the hashes are stored, so a change of what is hashed needs a new
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
@@ -360,7 +361,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
-  full refresh solves, from other errors; `state_is_damaged` tells an unreadable file of the state, and a start that had
+  full refresh solves, from other errors; `state_is_damaged` tells an unreadable file of the state (not a request the object
+  store failed: its cause is `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, and the refresh fails and may be repeated), and a start that had
   to pass a damaged checkpoint (`run_refresh` never goes on from an older one). `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
   `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
   older copy put back) a saved state must not be run on.
@@ -371,6 +373,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
   commits them with its own, in one table commit. A failure to delete old staged files is a warning.
+  A view keeps its newest two checkpoints (`KEPT_CHECKPOINTS`, fewer with `krishiv.stream.minEpochsToRetain = 1`), and a refresh that
+  succeeded sweeps the state instances no kept checkpoint names: every refresh opens new ones. A sweep that fails is a warning.
   `snapshot_bytes` bounds what one epoch of the first refresh reads of each table. Such a refresh runs epochs until every
   table is read to its end; they move the state and stage rows, and one table commit writes them all. The first epoch fixes
   the versions, and what a crash left is read on at those (`Work::FinishSnapshot`). Limit: that one commit still reads

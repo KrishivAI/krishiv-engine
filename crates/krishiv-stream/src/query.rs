@@ -427,7 +427,7 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(profile.kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_retention(retention(log, min_epochs_to_retain(&settings)?).await?)
         .resume(stored.resume(&io, restored, &started.replay).await?)?;
 
         let result = run_epochs(&mut epochs, &io, run, profile, &settings, env).await;
@@ -731,11 +731,8 @@ pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {
         .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
 }
 
-/// The retained manifests, from the ones found in the checkpoint.
-pub(crate) async fn retention(
-    log: &CheckpointLog,
-    settings: &BTreeMap<String, String>,
-) -> Result<Retention, KrishivError> {
+/// The retained manifests, at most `keep` usable ones, from the ones found in the checkpoint.
+pub(crate) async fn retention(log: &CheckpointLog, keep: u32) -> Result<Retention, KrishivError> {
     let mut view = log.view().await?;
     log.extend(&mut view).await?;
     while log.read_next(&mut view).await? {}
@@ -757,7 +754,7 @@ pub(crate) async fn retention(
             ))
         })
         .collect();
-    Ok(Retention::new(min_epochs_to_retain(settings)?, found))
+    Ok(Retention::new(keep, found))
 }
 
 /// Refuses a restart on a source that holds other data than the checkpoint's; with

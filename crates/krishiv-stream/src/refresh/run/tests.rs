@@ -24,7 +24,6 @@ use object_store::memory::InMemory;
 use object_store::path::Path;
 
 use super::*;
-use crate::checkpoint_root::CheckpointRoot;
 use crate::coordinator::cut::OperatorNoData;
 use crate::coordinator::drive::Progress;
 use crate::coordinator::store::CheckpointStore;
@@ -425,6 +424,72 @@ async fn a_refresh_reads_what_changed_since_the_one_before() {
 
 /// Version 1 takes back a 9 that no version added.
 const TAKES_BACK_TOO_MUCH: [&[(i64, i64)]; 3] = [&[(1, 1), (2, 1)], &[(9, -1), (4, 1)], &[(2, -1)]];
+
+#[tokio::test]
+async fn only_the_last_two_checkpoints_are_kept() {
+    let versions: [&[(i64, i64)]; 6] = [
+        &[(1, 1)],
+        &[(2, 1)],
+        &[(3, 1)],
+        &[(4, 1)],
+        &[(5, 1)],
+        &[(6, 1)],
+    ];
+    let mv = Mv::over(distinct_values, 1, &versions);
+    mv.refresh(Ask::Overwrite, 0).await;
+    for to in 1..6 {
+        mv.refresh(Ask::Delta, to).await;
+    }
+    let log = CheckpointLog::new(mv.root.clone(), WriterId::random());
+    let mut view = log.view().await.unwrap();
+    log.extend(&mut view).await.unwrap();
+    while log.read_next(&mut view).await.unwrap() {}
+    assert_eq!(view.candidates().count(), 2);
+    assert_eq!(mv.view.rows(), values(&[1, 2, 3, 4, 5, 6]));
+}
+
+/// The state instances under `dir`, each with a file in it.
+#[cfg(feature = "slatedb")]
+fn instances(dir: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let mut level = vec![dir.to_path_buf()];
+    // state / operator / state name / key groups / instance
+    for _ in 0..5 {
+        level = (level.iter())
+            .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+    }
+    // A local store leaves the empty folders of deleted files.
+    let has_files = |path: &std::path::PathBuf| {
+        (std::fs::read_dir(path.join("manifest"))).is_ok_and(|mut files| files.next().is_some())
+    };
+    level.into_iter().filter(has_files).collect()
+}
+
+/// Each refresh opens its state anew, so a failed one leaves state that nothing reads: the next one deletes it.
+#[cfg(feature = "slatedb")]
+#[tokio::test]
+async fn the_state_of_a_failed_refresh_is_deleted_by_the_next_one() {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let options = SlateDbOptions::default();
+    let mut mv = Mv::over(distinct_values, 1, &TAKES_BACK_TOO_MUCH);
+    mv.state = QueryState::slatedb(SlateDbBackend::local(dir.path(), &options).unwrap());
+    mv.refresh(Ask::Overwrite, 0).await;
+    let first = instances(dir.path());
+    mv.try_refresh(Ask::Delta, 1).await.unwrap_err();
+    let after_failure = instances(dir.path());
+    let failed: Vec<_> = after_failure.difference(&first).collect();
+    assert!(!failed.is_empty(), "the failed refresh opened its state");
+
+    mv.late = LateRetraction::WarnDrop;
+    mv.refresh(Ask::Delta, 1).await;
+    let now = instances(dir.path());
+    assert!(failed.iter().all(|path| !now.contains(*path)), "{now:?}");
+    assert!(first.is_subset(&now), "the kept checkpoint still needs it");
+    assert_eq!(mv.view.rows(), values(&[1, 2, 4]));
+}
 
 #[tokio::test]
 async fn a_late_retraction_fails_the_refresh_unless_it_may_be_dropped() {
