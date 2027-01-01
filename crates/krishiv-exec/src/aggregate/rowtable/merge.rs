@@ -11,7 +11,7 @@ impl RowTable {
     }
 
     /// The references of the rows at positions `range` (see [`ids`](Self::ids)), cut where their partial states
-    /// pass [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one row.
+    /// pass [`batch_cap`](super::super::accumulator::batch_cap): at least one row.
     pub(crate) fn state_ids(&self, range: Range<usize>) -> Vec<u32> {
         let mut ids = self.ids(range);
         let n = self.state_cut(&ids);
@@ -19,25 +19,40 @@ impl RowTable {
         ids
     }
 
-    /// The summed bound bytes of the partial states of rows `ids` (0 when no accumulator holds a large state).
-    pub(crate) fn state_bound(&self, ids: &[u32]) -> usize {
+    /// The summed [`Accumulator::build_bound`] of rows `ids` (0 when no accumulator holds a large state).
+    pub(crate) fn build_bound(&self, ids: &[u32]) -> usize {
         ids.iter()
             .map(|&r| {
                 self.parts.get(self.refs.part(r)).map_or(0, |part| {
                     let row = self.refs.row(r);
                     part.accs
                         .iter()
-                        .map(|a| a.state_bound(row))
+                        .map(|a| a.build_bound(row))
                         .fold(0, usize::saturating_add)
                 })
             })
             .fold(0, usize::saturating_add)
     }
 
+    /// The bytes that writing rows `ids` takes beside the table: see [`AggTable::copy_bound`].
+    ///
+    /// [`AggTable::copy_bound`]: super::super::table::AggTable::copy_bound
+    pub(crate) fn copy_bound(&self, ids: &[u32]) -> usize {
+        ids.chunk_by(|a, b| self.same_part(*a, *b))
+            .map(|run| {
+                let part = run.first().and_then(|&r| self.parts.get(self.refs.part(r)));
+                part.map_or(0, |p| {
+                    let rows = run.iter().map(|&r| self.refs.row(r));
+                    super::super::accumulator::copy_bound(&p.accs, rows)
+                })
+            })
+            .fold(0, usize::saturating_add)
+    }
+
     /// How many of the row references `ids`, from the front, one batch of partial states takes, cut by
-    /// [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one when `ids` is not empty.
+    /// [`batch_cap`](super::super::accumulator::batch_cap): at least one when `ids` is not empty.
     pub(crate) fn state_cut(&self, ids: &[u32]) -> usize {
-        use super::super::accumulator::{STATE_BATCH_BYTES, state_prefix};
+        use super::super::accumulator::{batch_cap, state_prefix};
         let (mut used, mut taken) = (0, 0);
         while let Some(&first) = ids.get(taken) {
             let p = self.refs.part(first);
@@ -51,7 +66,7 @@ impl RowTable {
                 return ids.len();
             };
             let local: Vec<u32> = rest[..run].iter().map(|&r| self.refs.row(r)).collect();
-            let n = state_prefix(&part.accs, &local, &mut used, STATE_BATCH_BYTES);
+            let n = state_prefix(&part.accs, &local, &mut used, batch_cap(&part.accs));
             taken += n;
             if n < run {
                 break;
@@ -61,14 +76,26 @@ impl RowTable {
     }
 
     /// How many rows of partition `p` from `rows.start` (at most `rows`) one batch of partial states takes, cut by
-    /// [`STATE_BATCH_BYTES`](super::super::accumulator::STATE_BATCH_BYTES): at least one row.
+    /// [`batch_cap`](super::super::accumulator::batch_cap): at least one row.
     pub(crate) fn state_rows(&self, p: usize, rows: Range<usize>) -> usize {
-        use super::super::accumulator::{STATE_BATCH_BYTES, state_prefix};
+        use super::super::accumulator::{batch_cap, state_prefix};
         let Some(part) = self.parts.get(p) else {
             return rows.len();
         };
         let ids: Vec<u32> = rows.map(|i| u32::try_from(i).unwrap_or(u32::MAX)).collect();
-        state_prefix(&part.accs, &ids, &mut 0, STATE_BATCH_BYTES)
+        state_prefix(&part.accs, &ids, &mut 0, batch_cap(&part.accs))
+    }
+
+    /// The bytes [`merge_chunk`](Self::merge_chunk) builds for the states of rows `rows` of partition `p`
+    /// ([`build_bound`](Self::build_bound)). 0 when no accumulator holds a large state.
+    pub(crate) fn chunk_bound(&self, p: usize, rows: Range<usize>) -> usize {
+        use super::super::accumulator::holds_large_states;
+        match self.parts.get(p) {
+            Some(part) if holds_large_states(&part.accs) => {
+                self.build_bound(&self.part_ids(p, rows))
+            }
+            _ => 0,
+        }
     }
 
     /// Rows `rows` of partition `p` of this table, with their states, to
