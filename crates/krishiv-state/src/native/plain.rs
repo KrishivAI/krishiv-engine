@@ -9,13 +9,11 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures::future::{self, BoxFuture, FutureExt as _};
 use futures::stream::{BoxStream, StreamExt as _};
-use krishiv_common::error::KrishivUnsupportedFeature;
 use object_store::path::Path;
 use object_store::{MultipartUpload, ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 
 use super::files::{Doomed, ListedFile, StateFiles, StoreError, Upload};
 use super::retry::repeated;
-use crate::backend::load_err;
 use crate::store::StateStore;
 
 /// How much of an object is read at once to compare it.
@@ -58,7 +56,8 @@ impl PlainFiles {
         let done = (self.store)
             .put_opts(&self.path(name), payload, PutMode::Create.into())
             .await;
-        done.map(|_| ()).map_err(|e| failed(name, e))
+        done.map(|_| ())
+            .map_err(|e| StoreError::from_storage(name, e))
     }
 
     /// Whether the object `name` consists of `payload`.
@@ -88,21 +87,6 @@ impl PlainFiles {
     }
 }
 
-fn failed(name: &str, e: object_store::Error) -> StoreError {
-    let file = Arc::from(name);
-    match e {
-        object_store::Error::NotFound { .. } => StoreError::Missing { file },
-        object_store::Error::AlreadyExists { .. } => StoreError::Exists { file },
-        e @ (object_store::Error::NotSupported { .. }
-        | object_store::Error::NotImplemented { .. }) => {
-            let feature = format!("state file {name}: {e}");
-            let cause = KrishivUnsupportedFeature { feature }.into();
-            StoreError::Store(load_err(name, &e).with_cause(cause))
-        }
-        e => StoreError::Store(load_err(&format!("state file {name}"), &e)),
-    }
-}
-
 /// A multipart upload. The parts of one that a killed process left are never visible; a lifecycle rule of the bucket
 /// deletes them.
 struct PlainUpload {
@@ -113,13 +97,18 @@ struct PlainUpload {
 impl Upload for PlainUpload {
     fn part(&mut self, chunks: Vec<Bytes>) -> BoxFuture<'_, Result<(), StoreError>> {
         let part = self.parts.put_part(PutPayload::from_iter(chunks));
-        async move { part.await.map_err(|e| failed(&self.name, e)) }.boxed()
+        async move {
+            part.await
+                .map_err(|e| StoreError::from_storage(&self.name, e))
+        }
+        .boxed()
     }
 
     fn finish(mut self: Box<Self>) -> BoxFuture<'static, Result<(), StoreError>> {
         async move {
             let done = self.parts.complete().await;
-            done.map(|_| ()).map_err(|e| failed(&self.name, e))
+            done.map(|_| ())
+                .map_err(|e| StoreError::from_storage(&self.name, e))
         }
         .boxed()
     }
@@ -161,7 +150,7 @@ impl StateFiles for PlainFiles {
             let path = &self.path(name);
             let start = || async move {
                 let parts = self.store.put_multipart(path).await;
-                parts.map_err(|e| failed(name, e))
+                parts.map_err(|e| StoreError::from_storage(name, e))
             };
             // A start whose answer was lost leaves an upload without parts, which nobody can see.
             let parts = if self.local {
@@ -196,11 +185,13 @@ impl StateFiles for PlainFiles {
             match self.store.get_range(&path, range.clone()).await {
                 Ok(bytes) if bytes.len() as u64 == want => Ok(bytes),
                 Ok(bytes) => Err(short(range.start + bytes.len() as u64)),
-                Err(e @ object_store::Error::NotFound { .. }) => Err(failed(name, e)),
+                Err(e @ object_store::Error::NotFound { .. }) => {
+                    Err(StoreError::from_storage(name, e))
+                }
                 // A range that starts behind the end is an error of its own in every store: ask for the size.
                 Err(e) => match self.store.head(&path).await {
                     Ok(meta) if meta.size < range.end => Err(short(meta.size)),
-                    _ => Err(failed(name, e)),
+                    _ => Err(StoreError::from_storage(name, e)),
                 },
             }
         }
@@ -210,7 +201,7 @@ impl StateFiles for PlainFiles {
     fn size<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<u64, StoreError>> {
         async move {
             let meta = self.store.head(&self.path(name)).await;
-            Ok(meta.map_err(|e| failed(name, e))?.size)
+            Ok(meta.map_err(|e| StoreError::from_storage(name, e))?.size)
         }
         .boxed()
     }
@@ -227,7 +218,7 @@ impl StateFiles for PlainFiles {
                         })
                     }),
                     Err(object_store::Error::NotFound { .. }) => None,
-                    Err(e) => Some(Err(failed(dir, e))),
+                    Err(e) => Some(Err(StoreError::from_storage(dir, e))),
                 })
             })
             .boxed()
@@ -237,7 +228,7 @@ impl StateFiles for PlainFiles {
         async move {
             match self.store.delete(&self.path(name)).await {
                 Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-                Err(e) => Err(failed(name, e)),
+                Err(e) => Err(StoreError::from_storage(name, e)),
             }
         }
         .boxed()

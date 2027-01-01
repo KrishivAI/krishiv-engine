@@ -3,15 +3,18 @@
 //! implementation (locally the anchored store of the checkpoint root, which follows no link below it); the store
 //! itself never opens a path.
 
-use std::fmt;
+use std::error::Error;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::SystemTime;
+use std::{fmt, io};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+
+use crate::backend::load_err;
 
 /// Why a call on a stored object failed. Damage, an unknown version and a missing object stay apart, because
 /// `verify` and the choice of an older checkpoint treat them differently.
@@ -67,7 +70,44 @@ impl fmt::Display for StoreError {
     }
 }
 
-impl std::error::Error for StoreError {}
+impl Error for StoreError {}
+
+impl StoreError {
+    /// What the storage said about the object `name`. Every [`StateFiles`] over an object store passes its errors
+    /// through here: a full disk is named as "no storage space", whatever the system calls it, and a request that
+    /// the storage does not know is told apart from one that may succeed later.
+    #[must_use]
+    pub fn from_storage(name: &str, e: object_store::Error) -> Self {
+        let file = Arc::from(name);
+        match e {
+            object_store::Error::NotFound { .. } => Self::Missing { file },
+            object_store::Error::AlreadyExists { .. } => Self::Exists { file },
+            e @ (object_store::Error::NotSupported { .. }
+            | object_store::Error::NotImplemented { .. }) => {
+                let feature = format!("state file {name}: {e}");
+                let cause = KrishivUnsupportedFeature { feature }.into();
+                Self::Store(load_err(name, &e).with_cause(cause))
+            }
+            e if no_space(&e) => Self::Store(load_err(
+                &format!("no storage space for state file {name}"),
+                &e,
+            )),
+            e => Self::Store(load_err(&format!("state file {name}"), &e)),
+        }
+    }
+}
+
+/// Whether `e` comes from a full disk or a used-up quota.
+fn no_space(e: &(dyn Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        e.downcast_ref::<io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+            )
+        })
+    })
+}
 
 impl From<KrishivError> for StoreError {
     fn from(e: KrishivError) -> Self {
@@ -132,6 +172,9 @@ pub trait StateFiles: Send + Sync + fmt::Debug {
     /// [`Upload::finish`]. Unlike [`create`](Self::create) this may replace an object of the same name, so the name
     /// must be one that was never used.
     ///
+    /// A failed part or `finish` is not repeated here: the client of an object service has done that by then. The
+    /// seal fails, and the query goes on from its last checkpoint.
+    ///
     /// # Errors
     /// The storage refused it.
     fn upload<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Box<dyn Upload>, StoreError>>;
@@ -170,4 +213,27 @@ pub trait StateFiles: Send + Sync + fmt::Debug {
         dir: &'a str,
         doomed: Doomed,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_named_whatever_the_system_calls_it() {
+        // ENOSPC and EDQUOT, as Linux words them.
+        for (code, full) in [(28, true), (122, true), (5, false)] {
+            let e = object_store::Error::Generic {
+                store: "LocalFileSystem",
+                source: Box::new(io::Error::from_raw_os_error(code)),
+            };
+            let StoreError::Store(e) = StoreError::from_storage("g1/f/7", e) else {
+                panic!("another kind of error");
+            };
+            let causes: Vec<_> = e.causes().map(ToString::to_string).collect();
+            let named =
+                (causes.iter()).any(|c| c.contains("no storage space") && c.contains("g1/f/7"));
+            assert_eq!(named, full, "{causes:?}");
+        }
+    }
 }
