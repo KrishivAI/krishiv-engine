@@ -336,6 +336,16 @@ fn the_factory_refuses_what_it_cannot_serve() {
         ErrorClass::KrishivInvalidConfigValue,
         "{e}"
     );
+    for owner in ["catalog", "off"] {
+        with(("krishiv.catalog.hms.option.maintenance.compaction", owner)).unwrap();
+    }
+    // Checked whether or not the catalog writes.
+    let e = with((
+        "krishiv.catalog.hms.option.maintenance.compaction",
+        "engine",
+    ))
+    .unwrap_err();
+    assert!(e.to_string().contains("expected catalog or off"), "{e}");
     with(("krishiv.catalog.hms.option.requestTimeout", "5s")).unwrap();
     let e = with(("krishiv.catalog.hms.option.requestTimeout", "soon")).unwrap_err();
     assert_eq!(

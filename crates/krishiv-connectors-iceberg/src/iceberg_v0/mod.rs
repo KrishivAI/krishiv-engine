@@ -78,6 +78,8 @@ mod alter_tests;
 #[cfg(test)]
 mod append_tests;
 #[cfg(test)]
+mod auto_compact_tests;
+#[cfg(test)]
 #[cfg(feature = "cloud")]
 mod azure_tests;
 #[cfg(test)]

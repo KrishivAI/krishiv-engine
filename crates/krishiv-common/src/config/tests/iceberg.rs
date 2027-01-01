@@ -42,3 +42,31 @@ fn iceberg_commit_max_intervening_parses_and_defaults() {
     );
     assert_eq!(ICEBERG_COMMIT_MAX_INTERVENING.scope, Scope::Session);
 }
+
+/// I5a: automatic compaction is off, and what it does when on.
+#[test]
+fn iceberg_auto_compact_parses_and_defaults() {
+    let mut c = Config::new();
+    assert_eq!(
+        c.get(&ICEBERG_AUTO_COMPACT_ENABLED)
+            .and_then(ConfigValue::as_bool),
+        Some(false)
+    );
+    let min_files = |c: &Config| {
+        c.get(&ICEBERG_AUTO_COMPACT_MIN_FILES)
+            .and_then(ConfigValue::as_int)
+    };
+    assert_eq!(min_files(&c), Some(50));
+    c.set("krishiv.iceberg.autoCompact.minFiles", "5").unwrap();
+    assert_eq!(min_files(&c), Some(5));
+    assert!(c.set("krishiv.iceberg.autoCompact.minFiles", "4").is_err());
+    for (entry, default) in [
+        (&ICEBERG_AUTO_COMPACT_TARGET_FILE_BYTES, 128 << 20),
+        (&ICEBERG_AUTO_COMPACT_MAX_BYTES_PER_RUN, 2 << 30),
+    ] {
+        assert_eq!(c.get(entry).and_then(ConfigValue::as_size), Some(default));
+        c.set(entry.key, "64m").unwrap();
+        assert_eq!(c.get(entry).and_then(ConfigValue::as_size), Some(64 << 20));
+        assert!(c.set(entry.key, "many").is_err());
+    }
+}

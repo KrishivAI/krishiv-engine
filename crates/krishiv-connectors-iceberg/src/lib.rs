@@ -9,11 +9,13 @@
 
 #![forbid(unsafe_code)]
 
+mod compaction_owner;
 mod iceberg_v0;
 pub mod plan;
 pub mod pointer_store;
 pub mod rest_commit;
 
+pub use compaction_owner::CompactionOwner;
 pub use iceberg_v0::maintenance::add_files::SourceTable;
 pub use iceberg_v0::maintenance::snapshot::NewTable;
 pub use iceberg_v0::maintenance::{ProcedureTables, SiblingLocations, procedure};

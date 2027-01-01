@@ -63,6 +63,7 @@ pub(crate) fn landed(
         rows: None,
         files_added: count("added-data-files").saturating_add(count("added-delete-files")),
         files_removed: count("deleted-data-files").saturating_add(count("removed-delete-files")),
+        bytes_added: props.get("added-files-size").and_then(|v| v.parse().ok()),
     })
 }
 

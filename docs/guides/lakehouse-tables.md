@@ -377,6 +377,37 @@ not exist with `KRISHIV_ICEBERG_PROCEDURE_TABLE_NOT_FOUND`, and `expire_snapshot
 On a table that has a tag named `krishiv_cdc_*`, `expire_snapshots` also keeps the snapshots of `main` down to the oldest
 such tag, however old they are: an ingest stream finds the place to resume from in them.
 
+### Compact after writes
+
+A table that gets many small `INSERT`s collects many small files, and every read has to open them. Set
+`krishiv.iceberg.autoCompact.enabled` to `true` and Krishiv packs them for you:
+
+```sql
+SET krishiv.iceberg.autoCompact.enabled = true;
+```
+
+It is off by default. When it is on, a statement that writes a table of a declared catalog looks after its commit at
+how many small files this process has added to the table. At 50 (`krishiv.iceberg.autoCompact.minFiles`) the statement
+also compacts the partitions the process wrote, to files of 128 MiB (`krishiv.iceberg.autoCompact.targetFileBytes`),
+and reads at most 2 GiB for it (`krishiv.iceberg.autoCompact.maxBytesPerRun`).
+
+- That one statement takes longer. If the compaction fails, the statement still succeeds, and the server log has a
+  warning.
+- The count is kept in memory. Files that other programs wrote, or that were there before a restart, are not counted;
+  run `rewrite_data_files` for those.
+- Branches and tables with a sort order are left alone, and so are tables you may write but not read.
+- A table that somebody else compacts is left alone. The catalog says so in the table's `config` of its `loadTable`
+  answer: `krishiv.maintenance.compaction` is `catalog` when the catalog compacts the table, or `off` when nobody
+  should. For a catalog that cannot send it, set `krishiv.catalog.<name>.option.maintenance.compaction` to `catalog` or
+  `off` (types `iceberg-rest`, `hive` and `glue`). Either wins over `krishiv.iceberg.autoCompact.enabled`; the table's
+  own `config` wins over the option. `CALL system.rewrite_data_files` works in every case.
+- A compaction does not start while a `DELETE`, `UPDATE` or `MERGE` of the same process runs on the table, and gives
+  up when one starts.
+- Old snapshots keep the small files until you run `expire_snapshots`.
+
+The commit has `krishiv.auto-compact` set to `true` in its snapshot summary. `system.queries` lists the compaction as
+`automatic compaction of <table> after query <id>`.
+
 ## Make a retried write safe
 
 A job that retries a statement after a timeout can append the same rows twice. Give the logical write a key and the

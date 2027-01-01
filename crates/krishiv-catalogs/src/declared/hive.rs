@@ -24,7 +24,7 @@ use super::file_scan::refused;
 use super::hive_commit::{HmsPointerStore, HmsWriteSettings};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{bool_option, key_of, quoted, unsupported, writes};
+use super::{bool_option, compaction_owner, key_of, quoted, unsupported, writes};
 use crate::hive::catalog::{HiveCatalog, HiveTable};
 use crate::hive::client::HmsConfig;
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations, check_location};
@@ -88,12 +88,14 @@ impl HiveFactory {
     fn write_settings(decl: &CatalogDecl) -> Result<Option<Arc<HmsWriteSettings>>, KrishivError> {
         let lock_enabled = bool_option(decl, "lock-enabled", true)?;
         let engine_hive_enabled = bool_option(decl, "engine.hive.enabled", false)?;
+        let compaction = compaction_owner(decl)?;
         if !writes(decl)? {
             return Ok(None);
         }
         Ok(Some(Arc::new(HmsWriteSettings {
             lock_enabled,
             engine_hive_enabled,
+            compaction,
             ..HmsWriteSettings::default()
         })))
     }

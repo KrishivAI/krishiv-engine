@@ -552,7 +552,6 @@ impl IcebergTableProvider {
         default_spec: i32,
         filter: Option<&PushdownExpr>,
     ) -> Result<Vec<(super::maintenance::rewrite_plan::CandidateFile, Vec<u8>)>, KrishivError> {
-        use crate::plan::PartitionValue;
         let mut out = Vec::with_capacity(self.scan.entries.len());
         let pruner = filter.map(|expr| {
             Pruner::new(
@@ -578,21 +577,11 @@ impl IcebergTableProvider {
                 .chain(d.position_deletes.iter().filter(|x| file_scoped(x)))
                 .map(|x| x.entry.file.record_count)
                 .sum();
-            let partition = e
-                .file
-                .partition
-                .iter()
-                .map(|v| match v {
-                    PartitionValue::Null => "null".to_owned(),
-                    PartitionValue::Value(b) => format!("v{b:?}"),
-                    PartitionValue::Unreadable => "unreadable".to_owned(),
-                })
-                .collect();
             let saturate = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
             out.push((
                 super::maintenance::rewrite_plan::CandidateFile {
                     path: e.file.path.clone(),
-                    partition,
+                    partition: partition_key(e),
                     default_spec: e.file.spec_id == default_spec,
                     length: saturate(e.file.size),
                     record_count: saturate(e.file.record_count),
@@ -605,6 +594,27 @@ impl IcebergTableProvider {
             ));
         }
         Ok(out)
+    }
+
+    /// The partitions of the spec `spec` the commits `snapshots` added live data files to, as
+    /// [`Self::rewrite_candidates`] names them: each once, those of the first commit first.
+    pub(super) fn partitions_added_by(&self, snapshots: &[i64], spec: i32) -> Vec<Vec<String>> {
+        let place: std::collections::HashMap<i64, usize> =
+            snapshots.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+        let mut first: std::collections::BTreeMap<Vec<String>, usize> =
+            std::collections::BTreeMap::new();
+        for e in self.scan.entries.iter() {
+            if e.file.spec_id != spec {
+                continue;
+            }
+            if let Some(&i) = place.get(&e.snapshot_id) {
+                let at = first.entry(partition_key(e)).or_insert(i);
+                *at = i.min(*at);
+            }
+        }
+        let mut out: Vec<_> = first.into_iter().collect();
+        out.sort_by_key(|(_, i)| *i);
+        out.into_iter().map(|(partition, _)| partition).collect()
     }
 
     /// The scan's ordinals of `files`, sorted, each once.
@@ -1632,6 +1642,20 @@ fn constants(
         out.insert(f.store.clone(), f.path.clone(), values);
     }
     Ok((fields, out))
+}
+
+/// The partition of a data file as a comparable key of its own spec's values.
+fn partition_key(e: &DataFileEntry) -> Vec<String> {
+    use crate::plan::PartitionValue;
+    e.file
+        .partition
+        .iter()
+        .map(|v| match v {
+            PartitionValue::Null => "null".to_owned(),
+            PartitionValue::Value(b) => format!("v{b:?}"),
+            PartitionValue::Unreadable => "unreadable".to_owned(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

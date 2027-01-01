@@ -32,6 +32,7 @@ use super::write::DEFAULT_MAX_OPEN_FILES;
 
 pub(crate) mod add_files;
 pub(crate) mod alter;
+pub(crate) mod auto_plan;
 pub(crate) mod cherrypick;
 pub(crate) mod convert_deletes;
 pub(crate) mod curve;

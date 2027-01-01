@@ -56,6 +56,8 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// The `config` of a `loadTable` answer.
+    pub(super) config: serde_json::Value,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -65,6 +67,11 @@ impl Lake {
     /// The table moves to `other`'s state just before the next commit is checked.
     pub(super) fn overtake(&mut self, other: &Lake) {
         self.overtaking = Some((other.metadata.clone(), other.location.clone()));
+    }
+
+    /// Answers the next commits with `script`.
+    pub(super) fn answer_with(&mut self, script: &[Fault]) {
+        self.script = script.iter().copied().collect();
     }
 
     /// Whether a commit has arrived since [`Lake::overtake`].
@@ -88,7 +95,7 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
-            "config": {},
+            "config": self.config,
         })
         .to_string()
     }
@@ -141,6 +148,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        config: serde_json::json!({}),
     })
 }
 
@@ -156,6 +164,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        config: serde_json::json!({}),
     })
 }
 

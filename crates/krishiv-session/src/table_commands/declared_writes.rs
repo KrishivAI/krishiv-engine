@@ -837,6 +837,7 @@ impl Session {
         }
         // A cached relation of the table is stale now, as after the other write paths.
         self.state.cache.invalidate_table(&target.parts.join("."));
+        self.compact_after_write(&quoted, provider.identity()).await;
         Ok(())
     }
 

@@ -75,6 +75,11 @@ pub trait RestCommitTransport: Send + Sync {
     /// The table's name, for messages (`catalog.ns.table`).
     fn name(&self) -> String;
 
+    /// Who compacts the table without being asked. The default leaves it to the engine.
+    fn compaction_owner(&self) -> crate::compaction_owner::CompactionOwner {
+        crate::compaction_owner::CompactionOwner::Engine
+    }
+
     /// Sends `body` (a `CommitTableRequest`, JSON) once; never retried blind: only a 401 may be
     /// resent once after a token refresh.
     ///

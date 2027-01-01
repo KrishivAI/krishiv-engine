@@ -257,6 +257,10 @@ impl CommitTable for RestCommitTable {
         self.transport.name()
     }
 
+    fn compaction_owner(&self) -> crate::compaction_owner::CompactionOwner {
+        self.transport.compaction_owner()
+    }
+
     async fn commit(
         &self,
         requirements: Vec<TableRequirement>,

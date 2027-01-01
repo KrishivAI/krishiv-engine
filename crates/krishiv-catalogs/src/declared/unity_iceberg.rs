@@ -71,7 +71,7 @@ pub(super) fn catalog(
         ),
         Arc::new(client),
         METADATA_TTL,
-        false,
+        (false, krishiv_connectors_iceberg::CompactionOwner::Engine),
         vended,
     ))
 }

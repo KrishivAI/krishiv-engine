@@ -272,6 +272,8 @@ impl Session {
             return Ok(None);
         };
         note_target_read(&*provider);
+        // Holds automatic compaction of the table back while the statement runs.
+        let _changing = self.changing_guard(&*provider);
         // A table whose commit records the key takes it; any other refuses it here, before any scan or
         // path split (E34).
         let caps = table.capabilities();

@@ -353,7 +353,10 @@ fn rig(skip_archive: bool) -> Rig {
         "db".to_owned(),
         "t".to_owned(),
         "`glue`.`db`.`t`".to_owned(),
-        Arc::new(GlueWriteSettings { skip_archive }),
+        Arc::new(GlueWriteSettings {
+            skip_archive,
+            ..GlueWriteSettings::default()
+        }),
         Arc::new(EmbeddedLocations::default()),
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);

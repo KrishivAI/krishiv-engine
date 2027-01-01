@@ -93,6 +93,11 @@ impl Table {
 
     /// The table after `statements`.
     pub(super) fn after(statements: &[impl AsRef<str>]) -> Self {
+        Self::declared_with(&[], statements)
+    }
+
+    /// The table after `statements`, in a catalog declared with `options` too.
+    pub(super) fn declared_with(options: &[(&str, &str)], statements: &[impl AsRef<str>]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut table = write_table(dir.path()).unwrap();
         table.metadata = metadata(&table.location);
@@ -100,11 +105,15 @@ impl Table {
         let s = super::read_tests::session_with(
             DeclMode::Embedded,
             &[
-                ("krishiv.catalog.lake.type", "iceberg-rest"),
-                ("krishiv.catalog.lake.uri", server.base.as_str()),
-                ("krishiv.catalog.lake.storage", "allowed-prefixes"),
-                ("krishiv.catalog.lake.option.write", "true"),
-            ],
+                &[
+                    ("krishiv.catalog.lake.type", "iceberg-rest"),
+                    ("krishiv.catalog.lake.uri", server.base.as_str()),
+                    ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+                    ("krishiv.catalog.lake.option.write", "true"),
+                ],
+                options,
+            ]
+            .concat(),
             &[],
         );
         for statement in statements {

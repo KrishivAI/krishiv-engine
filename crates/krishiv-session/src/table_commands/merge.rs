@@ -288,6 +288,8 @@ impl Session {
             return Ok(None);
         };
         super::row_level::note_target_read(&*provider);
+        // Holds automatic compaction of the table back while the statement runs.
+        let _changing = self.changing_guard(&*provider);
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
@@ -1298,6 +1300,7 @@ impl Session {
                         .await?;
                 }
             }
+            self.compact_after_change(&quoted).await;
             return Ok(done);
         }
         // No MERGE-capable row-level table: the refusal path, on the target already checked.

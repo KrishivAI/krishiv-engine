@@ -174,6 +174,8 @@ pub enum TableWriteOutcome {
         files_added: u64,
         /// Data and delete files the commit removed.
         files_removed: u64,
+        /// The bytes of the files the commit added; `None` when not known.
+        bytes_added: Option<u64>,
     },
     /// The user key or the streaming mark found the write already landed.
     Deduplicated {
@@ -201,6 +203,7 @@ impl TableWriteOutcome {
                 rows,
                 files_added,
                 files_removed,
+                bytes_added,
             } => {
                 s.push_str(r#"{"kind":"committed","version":"#);
                 version_json(version, &mut s);
@@ -217,8 +220,13 @@ impl TableWriteOutcome {
                 }
                 let _ = write!(
                     s,
-                    r#","files_added":{files_added},"files_removed":{files_removed}}}"#
+                    r#","files_added":{files_added},"files_removed":{files_removed}"#
                 );
+                // Left out when not known, as the writers before it did.
+                if let Some(bytes) = bytes_added {
+                    let _ = write!(s, r#","bytes_added":{bytes}"#);
+                }
+                s.push('}');
             }
             Self::Deduplicated { version } => {
                 s.push_str(r#"{"kind":"deduplicated","version":"#);
@@ -255,6 +263,7 @@ impl TableWriteOutcome {
                 },
                 files_added: v.get("files_added")?.as_u64()?,
                 files_removed: v.get("files_removed")?.as_u64()?,
+                bytes_added: v.get("bytes_added").and_then(Value::as_u64),
             }),
             "deduplicated" => Some(Self::Deduplicated {
                 version: version_of(v.get("version")?)?,
@@ -376,6 +385,7 @@ mod tests {
             rows: Some(WriteRows::new(3, 1, 2)),
             files_added: 2,
             files_removed: 1,
+            bytes_added: None,
         };
         assert_eq!(
             o.to_metric_json(),
@@ -390,6 +400,7 @@ mod tests {
             rows: None,
             files_added: 0,
             files_removed: 0,
+            bytes_added: None,
         };
         let j = o.to_metric_json();
         assert!(j.contains(r#""snapshot_id":null"#), "{j}");
@@ -435,12 +446,14 @@ mod tests {
                 rows: Some(WriteRows::new(3, 1, 2)),
                 files_added: 2,
                 files_removed: 1,
+                bytes_added: None,
             },
             TableWriteOutcome::Committed {
                 version: TableVersion::Delta { version: 0 },
                 rows: None,
                 files_added: 0,
                 files_removed: 0,
+                bytes_added: Some(4096),
             },
             TableWriteOutcome::Deduplicated {
                 version: TableVersion::Iceberg {

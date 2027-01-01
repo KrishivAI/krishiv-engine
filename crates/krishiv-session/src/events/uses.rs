@@ -259,7 +259,8 @@ impl StatementUses {
         used
     }
 
-    fn target(&self) -> Option<TableIdentity> {
+    /// The table a row-level statement changes, at the version it read.
+    pub(crate) fn target(&self) -> Option<TableIdentity> {
         self.inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

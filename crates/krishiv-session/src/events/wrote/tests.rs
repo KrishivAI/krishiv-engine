@@ -47,6 +47,7 @@ fn committed(version: TableVersion) -> TableWriteOutcome {
         rows: None,
         files_added: 1,
         files_removed: 0,
+        bytes_added: None,
     }
 }
 

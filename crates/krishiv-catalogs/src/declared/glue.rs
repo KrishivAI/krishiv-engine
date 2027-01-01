@@ -28,7 +28,7 @@ use url::Url;
 use super::glue_commit::{GluePointerStore, GlueWriteSettings};
 use super::metastore::{Metastore, MetastoreDeclared, MetastoreFormat, MetastoreTable};
 use super::table::{EmbeddedLocations, METADATA_TTL};
-use super::{bool_option, key_of, unsupported, writes};
+use super::{bool_option, compaction_owner, key_of, unsupported, writes};
 use crate::glue::{GlueCatalog, GlueConfig, GlueFormat};
 use crate::location::{LocationPolicy, RemoteLocationPolicy, ServerLocations};
 
@@ -134,10 +134,14 @@ impl GlueFactory {
     /// `option.glue.skip-archive` is Java's `glue.skip-archive` (default true).
     fn write_settings(decl: &CatalogDecl) -> Result<Option<Arc<GlueWriteSettings>>, KrishivError> {
         let skip_archive = bool_option(decl, "glue.skip-archive", true)?;
+        let compaction = compaction_owner(decl)?;
         if !writes(decl)? {
             return Ok(None);
         }
-        Ok(Some(Arc::new(GlueWriteSettings { skip_archive })))
+        Ok(Some(Arc::new(GlueWriteSettings {
+            skip_archive,
+            compaction,
+        })))
     }
 
     /// [`CatalogFactory::build`] with `ttl` as the table cache lifetime.

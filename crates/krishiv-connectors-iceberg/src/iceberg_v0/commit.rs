@@ -207,6 +207,11 @@ pub(crate) trait CommitTable: Send + Sync {
     /// The table's name, for messages.
     fn name(&self) -> String;
 
+    /// Who compacts the table without being asked. The default leaves it to the engine.
+    fn compaction_owner(&self) -> crate::compaction_owner::CompactionOwner {
+        crate::compaction_owner::CompactionOwner::Engine
+    }
+
     /// Sends one request: `requirements` checked and `updates` applied
     /// atomically ([`CommitOutcome`] has the status mapping).
     async fn commit(

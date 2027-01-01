@@ -64,7 +64,12 @@ pub(crate) struct IcebergRewriteBatch {
     attempted: AtomicBool,
     /// What the last commit that landed made ([`RewriteBatch::committed_outcome`]).
     committed: Mutex<Option<TableWriteOutcome>>,
+    /// Snapshot summary entries that say what ran the rewrite.
+    marks: Vec<(&'static str, String)>,
 }
+
+/// The snapshot summary entry of a compaction no user asked for.
+const AUTO_COMPACT_PROP: &str = "krishiv.auto-compact";
 
 impl fmt::Debug for IcebergRewriteBatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -119,6 +124,32 @@ impl IcebergRewriteBatch {
                 remove_dangling_deletes: false,
             }
         };
+        Self::with_cadence(level, target, isolation, cadence, Vec::new())
+    }
+
+    /// The batch of an automatic compaction: one group at a time, all in one commit, which says
+    /// in its summary that no user asked for it.
+    pub(super) fn automatic(
+        level: IcebergRowLevel,
+        target: Arc<WriteTarget>,
+        isolation: Isolation,
+    ) -> Result<Self> {
+        let cadence = RewriteCadence {
+            max_concurrent: 1,
+            partial: None,
+            remove_dangling_deletes: false,
+        };
+        let marks = vec![(AUTO_COMPACT_PROP, "true".to_owned())];
+        Self::with_cadence(level, target, isolation, cadence, marks)
+    }
+
+    fn with_cadence(
+        level: IcebergRowLevel,
+        target: Arc<WriteTarget>,
+        isolation: Isolation,
+        cadence: RewriteCadence,
+        marks: Vec<(&'static str, String)>,
+    ) -> Result<Self> {
         let clock = io_clock(&target.registered)?;
         Ok(Self {
             level,
@@ -129,6 +160,7 @@ impl IcebergRewriteBatch {
             staged: Mutex::new(HashMap::new()),
             attempted: AtomicBool::new(false),
             committed: Mutex::new(None),
+            marks,
         })
     }
 
@@ -230,7 +262,7 @@ impl IcebergRewriteBatch {
             write_id: &write_id,
             query_id,
             idempotency_key: None,
-            extra: &[],
+            extra: &self.marks,
         };
         let outcome = commit_overwrite(
             &self.target,
