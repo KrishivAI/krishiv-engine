@@ -13,11 +13,15 @@ use tokio::sync::Semaphore;
 #[path = "run_durable_tests.rs"]
 mod durable;
 
-use super::{Events, RefreshJob, RefreshKind, Refresher, execute, run_with};
+use super::{
+    Events, Found, RefreshJob, RefreshKind, Refresher, Taken, execute, find, queue, run_with, take,
+};
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
+use crate::pipelines::lifecycle;
 use crate::pipelines::record::Member;
 use crate::pipelines::refresh;
+use crate::pipelines::store::runs::StateChange;
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -1061,6 +1065,45 @@ async fn admin_cannot_resume_after_transfer() {
     assert!(!resumed.awaiting_owner);
     start(&admin, everything(&key), &recorder).await.unwrap();
     assert_eq!(recorder.jobs.lock().unwrap()[0].2, "heir");
+}
+
+/// The pipeline changes hands and is resumed after the caller's right was looked up and before the write.
+#[tokio::test]
+async fn a_right_that_a_transfer_took_is_checked_again_in_the_write() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let owner = f.as_user("owner", &[("cluster", Privilege::Manage)]);
+    let request = everything(&key);
+    let mut target = lifecycle::resolve(&owner, &key).await.unwrap();
+    let Ok(Found::New(deployment, awaited)) = find(&owner, &request, &target) else {
+        panic!("the request is new");
+    };
+    transfer(&f, &key, "heir").await;
+    let heir = f.as_user("heir", &[]);
+    heir.pipelines().resume(&key).await.unwrap();
+
+    let class = "KRISHIV_PIPELINE_NOT_FOUND";
+    let queued = queue(&owner, &request, &target, &deployment, awaited).await;
+    fails_with(queued.map(|_| ()), class);
+    fails_with(take(&owner, &request, &target).await.map(|_| ()), class);
+    let stopped = lifecycle::apply(&owner, &target, StateChange::Stop).await;
+    let error = stopped.unwrap_err();
+    assert_eq!(error.error_class().name(), class);
+    assert!(!target.manages_instead(&owner, &error).await);
+    let status = heir.pipelines().status(&key).await.unwrap();
+    assert_eq!(status.state, LifecycleState::Active);
+    assert!(heir.pipelines().runs(&key, 10).await.unwrap().is_empty());
+
+    // A holder of `MANAGE` goes on by that right, and the run is the new owner's.
+    target.owned = true;
+    let admin = f.as_user("owner", &[]);
+    assert!(target.manages_instead(&admin, &error).await);
+    let Taken::Waiting(waiter) = take(&admin, &request, &target).await.unwrap() else {
+        panic!("the request is new");
+    };
+    let store = &f.session.state.runtime.catalog_store;
+    let run_as = store.pipelines(|c| c.run(&target.id, &waiter.run).unwrap().run_as.clone());
+    assert_eq!(run_as.name, "heir");
 }
 
 #[tokio::test]

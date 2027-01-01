@@ -96,6 +96,43 @@ async fn a_restart_keeps_ids_versions_and_request_ids_and_stops_the_older_server
     );
 }
 
+/// The older server changes nothing, so only its own look at the store tells it.
+#[tokio::test]
+async fn an_idle_server_notices_that_another_one_took_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = build(dir.path()).unwrap();
+    let plan = deploy(&old, request(dir.path(), "p", 0, "a"))
+        .await
+        .unwrap();
+    let key = PipelineKey::Id(plan.pipeline_id.unwrap());
+    assert!(old.pipelines().is_owner(&key).await.unwrap());
+    let shown = async |session: &Session| {
+        let frame = session.sql("SELECT * FROM system.pipelines").await.unwrap();
+        let batches = frame.collect().await.unwrap();
+        batches.iter().map(|batch| batch.num_rows()).sum::<usize>()
+    };
+    assert_eq!(shown(&old).await, 1);
+
+    let new = build(dir.path()).unwrap();
+    let store = &old.state.runtime.catalog_store;
+    let refused = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Err(error) = store.check_pipelines() {
+                return error;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the older server looks at the store");
+    assert_eq!(class(&refused), REPLACED);
+    let refused = old.pipelines().is_owner(&key).await.unwrap_err();
+    assert_eq!(class(&refused), REPLACED);
+    assert_eq!(shown(&old).await, 0);
+    new.runtime().catalog_store.check_pipelines().unwrap();
+    assert_eq!(shown(&new).await, 1);
+}
+
 #[tokio::test]
 async fn a_restart_keeps_every_display_name() {
     let dir = tempfile::tempdir().unwrap();
@@ -170,6 +207,91 @@ async fn no_session_reaches_the_files_and_no_pipeline_is_stored_among_them() {
     }
 }
 
+/// A link to the catalog is the catalog: named, matched by a glob, or met by the listing of a folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_session_reaches_the_files_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let data = dir.join("data");
+    let folders = ["named", "folder", "file", "deep/below", "plain"];
+    for folder in folders {
+        std::fs::create_dir_all(data.join(folder)).unwrap();
+        std::fs::write(data.join(folder).join("a.txt"), "own").unwrap();
+    }
+    // With roots that hold the catalog, and with none.
+    for roots in [None, Some(dir.to_string_lossy().into_owned())] {
+        let location = format!("file://{}/catalog", dir.display());
+        let mut builder = Session::builder()
+            .principal(Principal::new("owner", PrincipalKind::User))
+            .config("spark.sql.warehouse.dir", warehouse(&dir))
+            .config("krishiv.pipeline.catalogLocation", location);
+        if let Some(roots) = &roots {
+            builder = builder.config("krishiv.io.local.allowedRoots", roots.clone());
+        }
+        let session = builder.build().unwrap();
+        deploy(&session, request(&dir, "p", 0, "a")).await.unwrap();
+        let head = std::fs::read_dir(dir.join("catalog/heads")).unwrap();
+        let head = head.map(|entry| entry.unwrap().path()).next().unwrap();
+        if roots.is_none() {
+            symlink(dir.join("catalog/heads"), data.join("named/link")).unwrap();
+            symlink(&head, data.join("named/link.txt")).unwrap();
+            symlink(dir.join("catalog/heads"), data.join("folder/k=1")).unwrap();
+            symlink(&head, data.join("file/b.txt")).unwrap();
+            symlink(dir.join("catalog"), data.join("deep/below/link")).unwrap();
+            symlink(data.join("plain"), data.join("link")).unwrap();
+        }
+        let read = async |path: &str| {
+            let text = format!("SELECT * FROM text.`{}/{path}`", data.display());
+            let rows = session.sql(&text).await?.collect().await?;
+            Ok::<_, KrishivError>(rows.iter().map(|batch| batch.num_rows()).sum::<usize>())
+        };
+        for path in [
+            "named/link",
+            "named/link.txt",
+            "named/link/*",
+            "named/li*",
+            "named/*/*",
+            "folder",
+            "file",
+            "file/*.txt",
+            "deep/*/link/heads",
+            // The listing for a glob meets every link below its folder.
+            "lin*/a.txt",
+        ] {
+            let error = read(path).await.expect_err(path);
+            let state = error.error_class().sql_state();
+            assert_eq!(state, Some("42501"), "{path}, {roots:?}: {error}");
+        }
+        for path in ["plain", "link", "link/*", "link/a*.txt"] {
+            assert_eq!(read(path).await.unwrap(), 1, "{path}, {roots:?}");
+        }
+    }
+}
+
+/// A glob lists the whole folder it starts in, the catalog's too.
+#[tokio::test]
+async fn a_glob_reads_what_lies_beside_the_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(dir.join("logs-1")).unwrap();
+    std::fs::write(dir.join("logs-1/a.txt"), "own").unwrap();
+    let session = Session::builder()
+        .config("spark.sql.warehouse.dir", warehouse(&dir))
+        .config(
+            "krishiv.pipeline.catalogLocation",
+            format!("file://{}/catalog", dir.display()),
+        )
+        .build()
+        .unwrap();
+    deploy(&session, request(&dir, "p", 0, "a")).await.unwrap();
+    assert!(heads(&dir) > 0);
+    let text = format!("SELECT * FROM text.`{}/logs-*`", dir.display());
+    let rows = session.sql(&text).await.unwrap().collect().await.unwrap();
+    assert_eq!(rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 1);
+}
+
 /// The parts of one server, over files whose creates can be made to fail.
 struct Parts {
     store: Arc<InMemoryCatalogStore>,
@@ -183,7 +305,6 @@ async fn parts(dir: &Path, instance: &str) -> Parts {
     let files = Files::local(dir.join("catalog"));
     let (file, files, catalog) = open_files(files, instance.to_owned()).await.unwrap();
     let opened = Opened {
-        location: format!("file://{}/catalog", dir.display()),
         file,
         files: files.clone(),
         catalog,

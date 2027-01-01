@@ -2,7 +2,7 @@
 //! [`KeepsPipelineCatalog`]: no session reads or writes the files of the server's durable pipeline catalog, whatever
 //! its rights. They hold every pipeline's definition, and who can write them can change any pipeline.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -21,17 +21,20 @@ pub(crate) struct CatalogPlace {
     /// `file:`, or the canonical scheme and bucket (`s3://bucket`).
     store: String,
     segments: Vec<String>,
+    /// The folder of a catalog on the local file system.
+    folder: Option<PathBuf>,
 }
 
 impl CatalogPlace {
-    /// The place of `location`, a canonical storage location that exists: the links on a local path are resolved.
+    /// The place of `location`, a canonical storage location: the links on a local path are resolved.
     pub(crate) fn of(location: &str) -> Option<Self> {
         let place = located(location);
         if let Some(local) = place.strip_prefix("file://") {
             let resolved = resolve_links(Path::new(local))?;
             return Some(Self {
                 store: "file:".to_owned(),
-                segments: segments(&resolved.to_string_lossy()),
+                segments: names_of(&resolved),
+                folder: Some(resolved),
             });
         }
         let (scheme, rest) = place.split_once("://")?;
@@ -39,7 +42,13 @@ impl CatalogPlace {
         Some(Self {
             store: format!("{scheme}://{authority}"),
             segments: segments(key),
+            folder: None,
         })
+    }
+
+    /// The folder of a local catalog, which the local store keeps out of: a listing follows links that no policy sees.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     /// Whether the path or glob `text` can reach a file of the catalog: it lies in the catalog, or above it.
@@ -48,7 +57,7 @@ impl CatalogPlace {
             return false;
         };
         if scheme.eq_ignore_ascii_case("file") {
-            return self.store == "file:" && self.holds(rest);
+            return self.store == "file:" && (self.holds(rest) || self.holds_resolved(rest));
         }
         let Some(rest) = rest.strip_prefix("//") else {
             return false;
@@ -75,9 +84,30 @@ impl CatalogPlace {
         self.overlaps(path) || (path.contains('%') && self.overlaps(&located(path)))
     }
 
+    /// [`Self::holds`] of the local path that `path` leads to. What the links below a glob's folder lead to is for
+    /// the store to refuse.
+    fn holds_resolved(&self, path: &str) -> bool {
+        self.resolves_into(path) || (path.contains('%') && self.resolves_into(&located(path)))
+    }
+
+    fn resolves_into(&self, path: &str) -> bool {
+        let literal = literal_of(path);
+        let (folder, started) = if literal.len() < path.len() {
+            let (folder, started) = literal.rsplit_once('/').unwrap_or(("", literal));
+            (
+                format!("{folder}/"),
+                Some(started).filter(|s| !s.is_empty()),
+            )
+        } else {
+            (path.to_owned(), None)
+        };
+        let folder = krishiv_exec::files::native_path(&format!("file:{folder}"));
+        // A path whose links cannot be followed may lead anywhere.
+        resolve_links(&folder).is_none_or(|at| self.meets(&names_of(&at), started))
+    }
+
     fn overlaps(&self, path: &str) -> bool {
-        // What a glob can match starts with the text before its first special character.
-        let literal = path.split(['*', '?', '[', '{', '\\']).next().unwrap_or("");
+        let literal = literal_of(path);
         let is_glob = literal.len() < path.len();
         let mut asked = segments(literal);
         // The last name of a glob's text is only the start of a name.
@@ -86,14 +116,37 @@ impl CatalogPlace {
         } else {
             None
         };
+        self.meets(&asked, started.as_deref())
+    }
+
+    /// Whether the names `asked`, and below them a name that starts with `started`, lead into the catalog or above it.
+    fn meets(&self, asked: &[String], started: Option<&str>) -> bool {
         if !asked.iter().zip(&self.segments).all(|(a, b)| a == b) {
             return false;
         }
         match (started, self.segments.get(asked.len())) {
-            (Some(start), Some(next)) => next.starts_with(&start),
+            (Some(start), Some(next)) => next.starts_with(start),
             _ => true,
         }
     }
+}
+
+/// What every match of a glob starts with: the text before its first special character.
+fn literal_of(path: &str) -> &str {
+    path.split(['*', '?', '[', '{', '\\']).next().unwrap_or("")
+}
+
+/// The names of a resolved local path, as [`segments`] gives them for a location: a drive is its first name.
+fn names_of(path: &Path) -> Vec<String> {
+    let name = |part: Component<'_>| match part {
+        Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+        Component::Prefix(drive) => {
+            let drive = drive.as_os_str().to_string_lossy();
+            Some(drive.trim_start_matches(r"\\?\").to_owned())
+        }
+        _ => None,
+    };
+    path.components().filter_map(name).collect()
 }
 
 /// The names of a path, with `.`, `..` and empty ones folded as a URL parser folds them.
@@ -252,5 +305,47 @@ mod tests {
         assert!(catalog.reached_by(&format!("file:{}/cat/heads", root.display())));
         assert!(catalog.reached_by(&format!("file:{}", root.display())));
         assert!(!catalog.reached_by(&format!("file:{}/data", root.display())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_a_local_catalog_reaches_it() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("cat/heads")).unwrap();
+        std::fs::write(root.join("cat/heads/1.json"), "{}").unwrap();
+        std::fs::create_dir(root.join("data")).unwrap();
+        symlink(root.join("cat"), root.join("data/folder")).unwrap();
+        symlink(root.join("cat/heads/1.json"), root.join("data/file.json")).unwrap();
+        symlink(&root, root.join("data/above")).unwrap();
+        symlink(root.join("nothing"), root.join("data/broken")).unwrap();
+        symlink(root.join("data"), root.join("plain")).unwrap();
+        let at = root.display();
+        // The place itself may be given through a link.
+        for catalog in [
+            place(&format!("file://{at}/cat")),
+            place(&format!("file://{at}/data/folder")),
+        ] {
+            assert_eq!(catalog.folder(), Some(&*root.join("cat")));
+            for path in [
+                "data/folder",
+                "data/folder/heads/1.json",
+                "data/folder/new",
+                "data/folder/he*",
+                "data/f%6Flder/heads",
+                "data/file.json",
+                "data/above",
+                "data/above/c*",
+                "plain/folder/heads",
+                "data/broken",
+            ] {
+                assert!(catalog.reached_by(&format!("file:{at}/{path}")), "{path}");
+                assert!(catalog.reached_by(&format!("file://{at}/{path}")), "{path}");
+            }
+            for path in ["data/x", "plain/x", "data/above/d*", "plain/*", "plain/f*"] {
+                assert!(!catalog.reached_by(&format!("file:{at}/{path}")), "{path}");
+            }
+        }
     }
 }

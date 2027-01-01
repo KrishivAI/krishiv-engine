@@ -32,6 +32,7 @@ fn query(id: &str, name: Option<&str>) -> NewQuery {
         run_id: unique(),
         name: name.map(str::to_owned),
         guarantee: DeliveryGuarantee::AtLeastOnce,
+        admitted: Box::pin(std::future::ready(Ok(()))),
     }
 }
 

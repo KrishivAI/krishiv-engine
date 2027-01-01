@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
 use krishiv_common::config::{
     STREAM_MAX_ACTIVE_QUERIES, STREAM_MAX_ACTIVE_QUERIES_PER_PRINCIPAL,
     STREAM_RECOVERY_CLOSE_TIMEOUT,
@@ -162,6 +163,9 @@ pub(super) struct NewQuery {
     pub(super) run_id: String,
     pub(super) name: Option<String>,
     pub(super) guarantee: DeliveryGuarantee,
+    /// Whether the checkpoint would take this start. Asked only before an active run of the same id is stopped for it:
+    /// a start that is refused leaves that run as it is.
+    pub(super) admitted: BoxFuture<'static, Result<(), KrishivError>>,
 }
 
 /// What a query's thread tells the query's handles.
@@ -355,6 +359,7 @@ where
     });
     let operates = operates_sessions(state).await;
     if let Some(old) = admit(state, &q, Some(operates))? {
+        new.admitted.await?;
         tracing::warn!(
             "Stopping existing streaming query [id={}, runId={}], as a new run is being started.",
             old.id,

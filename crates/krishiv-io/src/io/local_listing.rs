@@ -80,6 +80,17 @@ impl SettledLocalFileSystem {
             roots: Some(Roots::new(roots)),
         }
     }
+
+    /// The same store without the directory `dir` (canonical), which holds files of the server itself: confined as
+    /// [`Self::confined`] says, to its roots or else to the whole file system, and `dir` counts as outside. A
+    /// listing passes over `dir` itself and refuses a link into it.
+    #[must_use]
+    pub fn keeping_out(mut self, dir: PathBuf) -> Self {
+        let roots = self.roots.take();
+        let roots = roots.unwrap_or_else(|| Roots::new(vec![PathBuf::from("/")]));
+        self.roots = Some(roots.keeping_out(dir));
+        self
+    }
 }
 
 impl fmt::Display for SettledLocalFileSystem {
@@ -1444,6 +1455,18 @@ mod range_read_tests {
             walk(&root.join("inner")).is_err(),
             "met below the listed directory too"
         );
+        std::fs::remove_file(root.join("inner/s.csv")).unwrap();
+
+        // A directory kept out is outside, wherever it is and whatever leads to it.
+        let kept = Roots::new(vec![PathBuf::from("/")]).keeping_out(outside.clone());
+        let walk = |dir: &FsPath| kept.list(dir, &AtomicBool::new(false), &mut || {});
+        assert_eq!(walk(&root).unwrap().len(), 2);
+        assert!(walk(&outside.join("k=1")).is_err());
+        assert!(walk(&outside).is_err());
+        let beside = walk(&base).unwrap();
+        assert_eq!(beside.len(), 2, "passed over by its own name: {beside:?}");
+        std::os::unix::fs::symlink(outside.join("k=1/s.csv"), root.join("inner/s.csv")).unwrap();
+        assert!(walk(&root).is_err(), "a file link into it");
         // Unconfined, the same tree lists the linked file.
         let all = walk_with(&root, &AtomicBool::new(false), || {}).unwrap();
         assert_eq!(all.len(), 4);
