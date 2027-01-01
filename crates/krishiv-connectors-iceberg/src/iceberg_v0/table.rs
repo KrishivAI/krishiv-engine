@@ -14,7 +14,9 @@ use iceberg::table::Table;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::StructType;
 
+use super::append::WRITE_METADATA_PATH;
 use super::commit::{CommitClock, CommitTable};
+use super::data_file::OBJECT_STORE_ENABLED;
 use super::metastore_commit::MetastoreCommit;
 use super::rest_commit::RestCommitTable;
 use super::scan;
@@ -119,6 +121,21 @@ impl IcebergMetadata {
     #[must_use]
     pub fn location(&self) -> &str {
         self.0.location()
+    }
+
+    /// The directories a write puts files in that the table's properties set (`write.metadata.path`, and for data
+    /// files the first of `write.data.path`, `write.object-storage.path` when object storage layout is on, and
+    /// `write.folder-storage.path`); a directory no property sets is under [`location`](Self::location).
+    #[must_use]
+    pub fn write_paths(&self) -> Vec<&str> {
+        let properties = self.0.properties();
+        let get = |key: &str| properties.get(key).map(String::as_str);
+        let object_store =
+            get(OBJECT_STORE_ENABLED).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let data = get("write.data.path")
+            .or_else(|| get("write.object-storage.path").filter(|_| object_store))
+            .or_else(|| get("write.folder-storage.path"));
+        data.into_iter().chain(get(WRITE_METADATA_PATH)).collect()
     }
 }
 
