@@ -180,20 +180,28 @@ fn a_definer_view_opens_only_for_a_reader_of_its_sources() {
         "INSERT INTO t VALUES (1)",
         "CREATE VIEW dv SQL SECURITY DEFINER AS SELECT id FROM t",
         "GRANT SELECT ON VIEW dv TO user:bob",
+        "CREATE TABLE n (s STRUCT<inner_name: BIGINT>) USING parquet",
+        "CREATE VIEW unread SQL SECURITY DEFINER AS SELECT CAST(s AS STRING) AS c FROM n",
+        "GRANT SELECT ON VIEW unread TO user:bob",
         "GRANT USAGE ON SCHEMA default TO user:bob",
     ] {
         block_on(async { root.sql(sql).await?.collect().await }).unwrap();
     }
     let view = || block_on(bob.sql("SELECT id FROM dv")).unwrap();
+    // A query the loader does not read: the refusal describes the view's text.
+    let unread = || block_on(bob.sql("SELECT c FROM unread")).unwrap();
     assert_eq!(refusal(&view()).0, "KRISHIV_INSUFFICIENT_PERMISSIONS");
-    block_on(async {
-        root.sql("GRANT SELECT ON TABLE t TO user:bob")
-            .await?
-            .collect()
-            .await
-    })
-    .unwrap();
+    let (class, text) = refusal(&unread());
+    assert_eq!(class, "KRISHIV_INSUFFICIENT_PERMISSIONS", "{text}");
+    assert!(!text.contains("inner_name"), "{text}");
+    for table in ["t", "n"] {
+        let sql = format!("GRANT SELECT ON TABLE {table} TO user:bob");
+        block_on(async { root.sql(&sql).await?.collect().await }).unwrap();
+    }
     assert_eq!(refusal(&view()).0, "OK");
+    let (class, text) = refusal(&unread());
+    assert_eq!(class, UNSUPPORTED, "{text}");
+    assert!(text.contains("inner_name"), "{text}");
 }
 
 #[test]

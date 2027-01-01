@@ -387,8 +387,9 @@ fn memory_bound_counts_its_parts() {
     assert_eq!(bound.windows, 4 * 2 * (2_100 + 840));
     assert_eq!(bound.decode, 12_000);
     assert_eq!(bound.prefetch, 3 * 40 * 10);
+    assert_eq!(bound.places, 40 * 16);
     assert_eq!(bound.first_batch, 4 * 8_100);
-    assert_eq!(bound.total(), 23_520 + 12_000 + 1_200);
+    assert_eq!(bound.total(), 23_520 + 12_000 + 1_200 + 640);
     let mut in_order = settings(80, 8, 2);
     in_order.shuffle = false;
     let bound = MemoryBound::new(&even_units(40), &in_order, &rank).unwrap();
@@ -423,10 +424,10 @@ fn a_limit_takes_threads_first_and_never_the_window() {
         prefetch_batches: 2,
     };
     let fit = |limit| MemoryBound::fit(&units, &s, &rank, limit).map(|(t, b)| (t, b.total()));
-    assert_eq!(fit(36_720).unwrap(), (3, 36_720));
-    assert_eq!(fit(36_719).unwrap(), (2, 32_720));
-    assert_eq!(fit(28_720).unwrap(), (1, 28_720));
-    let error = fit(28_719).unwrap_err();
+    assert_eq!(fit(37_360).unwrap(), (3, 37_360));
+    assert_eq!(fit(37_359).unwrap(), (2, 33_360));
+    assert_eq!(fit(29_360).unwrap(), (1, 29_360));
+    let error = fit(29_359).unwrap_err();
     assert_eq!(class(&error), ErrorClass::KrishivMlLoaderMemory);
     assert!(error.to_string().contains("window_units=1"), "{error}");
     let error = fit(100).unwrap_err();

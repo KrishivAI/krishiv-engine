@@ -139,11 +139,12 @@ impl DataFrame {
             .clone()
             .on_executor(async move {
                 let analysis = df.action_analysis().await?;
-                check_query(analysis.analyzed.plan.root())?;
-                // The files and the saved plan show a definer view's sources.
+                // First: the files, the saved plan and the text of a refusal below show a
+                // definer view's sources.
                 session
                     .authorize_shown_definer_reads(&analysis.analyzed)
                     .await?;
+                check_query(analysis.analyzed.plan.root())?;
                 session.open_loader_frame(&analysis).await
             })
             .await

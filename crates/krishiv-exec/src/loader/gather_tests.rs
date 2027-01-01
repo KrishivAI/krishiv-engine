@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Int64Array, RecordBatch, StringViewArray};
+use arrow_array::{BooleanArray, Int64Array, RecordBatch, StringViewArray};
 use futures::StreamExt;
 use futures::stream::{self, BoxStream};
 use krishiv_common::error::ErrorClass;
@@ -253,6 +253,76 @@ async fn an_epoch_stays_within_the_memory_bound() {
             );
         }
     }
+}
+
+/// Units of one flag a row, each given as one batch.
+#[derive(Debug)]
+struct FlagReader;
+
+impl UnitReader for FlagReader {
+    fn read(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
+        let flags: BooleanArray = (0..unit.size.rows).map(|r| Some(r % 3 == 0)).collect();
+        let batch = RecordBatch::try_from_iter([("flag", Arc::new(flags) as _)]).unwrap();
+        stream::iter([Ok(batch)]).boxed()
+    }
+}
+
+/// Of rows narrower than the 16 bytes that say where a row is, the list of
+/// places is the larger part.
+#[tokio::test]
+async fn narrow_rows_stay_within_the_memory_bound() {
+    const ROWS: u64 = 8_192;
+    let mut units = units()[..8].to_vec();
+    for unit in &mut units {
+        unit.group_rows = ROWS;
+        unit.size.rows = ROWS;
+    }
+    count_units(&FlagReader, &mut units, true, 1, pool(None))
+        .await
+        .unwrap();
+    let sizes: Vec<UnitSize> = units.iter().map(|u| u.size).collect();
+    let settings = OrderSettings {
+        global_batch: ROWS,
+        lanes: 1,
+        window_units: 1,
+        seed: 42,
+        shuffle: false,
+        epoch_end: EpochEnd::Drop,
+    };
+    let shape = RankShape {
+        ranks: 1,
+        decode_threads: 1,
+        prefetch_batches: 1,
+    };
+    let bound = MemoryBound::new(&sizes, &settings, &shape).unwrap();
+    let order = Arc::new(EpochOrder::new(&[ROWS; 8], &settings, 1).unwrap());
+    let pool = pool(None);
+    let executor = TokioExecutor::new(&ExecutorConfig {
+        compute_threads: 1,
+        ..ExecutorConfig::default()
+    })
+    .unwrap();
+    let loader = RankLoader::new(
+        units.into(),
+        1,
+        0,
+        shape,
+        Arc::new(FlagReader),
+        executor,
+        Arc::clone(&pool),
+    )
+    .unwrap();
+    let mut steps = loader.steps(Arc::clone(&order), 0);
+    let mut rows = 0;
+    while let Some(step) = steps.next().await.unwrap() {
+        rows += step.batch.num_rows() as u64;
+    }
+    assert_eq!(rows, 8 * ROWS);
+    let peak = pool.peak_reserved() as u64;
+    assert!(
+        peak > bound.total() - bound.places && peak <= bound.total(),
+        "{peak} bytes, {bound:?}"
+    );
 }
 
 #[tokio::test]

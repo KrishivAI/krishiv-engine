@@ -32,6 +32,13 @@ use super::{EpochOrder, RankShape};
 use crate::error::{Result, internal};
 use crate::executor::{Executor, TaskHandle, WorkloadClass, run_blocking};
 
+/// Where a row of a step is: its batch, and its row there.
+type Place = (usize, usize);
+
+/// What `gather` holds for a row of the batch it makes, beside the batch; the
+/// memory bound counts it.
+pub(super) const PLACE_BYTES: u64 = size_of::<Place>() as u64;
+
 /// The batch of one step on one rank.
 #[derive(Debug)]
 pub struct Step {
@@ -173,7 +180,7 @@ impl RankLoader {
             // `gather` lists every row's place before it copies.
             let places: usize = picks.iter().map(|(_, places)| places.len()).sum();
             let mut scratch = self.memory.reservation();
-            scratch.try_grow(places.saturating_mul(size_of::<(usize, usize)>()))?;
+            scratch.try_grow(places.saturating_mul(size_of::<Place>()))?;
             // Taken before the batch is built, at the mean row of its windows.
             let mut reservation = self.memory.reservation();
             reservation.try_grow(estimate(&picks))?;
@@ -360,7 +367,9 @@ fn estimate(picks: &[(Arc<WindowRows>, std::ops::Range<u32>)]) -> usize {
 /// Picks the rows of a step.
 fn gather(picks: &[(Arc<WindowRows>, std::ops::Range<u32>)]) -> Result<RecordBatch> {
     let mut sources: Vec<&RecordBatch> = Vec::new();
-    let mut rows: Vec<(usize, usize)> = Vec::new();
+    // Its exact size: a list that grows would hold more than was reserved.
+    let places: usize = picks.iter().map(|(_, places)| places.len()).sum();
+    let mut rows: Vec<Place> = Vec::with_capacity(places);
     for (window, places) in picks {
         let base = sources.len();
         sources.extend(&window.batches);

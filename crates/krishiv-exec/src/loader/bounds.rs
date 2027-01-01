@@ -6,6 +6,8 @@
 //! + decode threads × largest unit         units being decoded, before the filter
 //! + (prefetched batches + 1) × batch     one more: the tensor copy of the batch
 //!                                       being handed out
+//! + G / N × 16 bytes                     the places of the one batch being
+//!                                       gathered: a window and a row each
 //! ```
 //!
 //! A window is its rows' bytes and, when shuffled, 4 bytes a row for their
@@ -18,6 +20,7 @@
 use krishiv_common::error::{KrishivMlLoaderMemory, KrishivMlLoaderRanksNotDividingLanes};
 
 use super::defaults::{FIRST_BATCH_BYTES, WindowCap};
+use super::gather::PLACE_BYTES;
 use super::{OrderSettings, UnitSize};
 use crate::error::Result;
 
@@ -42,6 +45,8 @@ pub struct MemoryBound {
     pub decode: u64,
     /// Batches kept ready.
     pub prefetch: u64,
+    /// Where the rows of the batch being gathered are.
+    pub places: u64,
     /// Decoded bytes read before the first batch: one window per lane.
     pub first_batch: u64,
 }
@@ -64,6 +69,7 @@ impl MemoryBound {
         self.windows
             .saturating_add(self.decode)
             .saturating_add(self.prefetch)
+            .saturating_add(self.places)
     }
 
     /// The most decode threads, up to `rank.decode_threads`, with which the
@@ -254,8 +260,8 @@ impl Sizes {
         } else {
             0
         };
-        let batch =
-            (self.global_batch / u64::from(rank.ranks.max(1))).saturating_mul(self.row_bytes);
+        let batch_rows = self.global_batch / u64::from(rank.ranks.max(1));
+        let batch = batch_rows.saturating_mul(self.row_bytes);
         // A window also stays open until it has `G/C` rows: after a filter that can take many
         // more units than `window_units`, and a short rest of the lane joins it.
         let units = (window_units as usize)
@@ -270,6 +276,7 @@ impl Sizes {
                 .largest_decoded
                 .saturating_mul(u64::from(rank.decode_threads)),
             prefetch: batch.saturating_mul(u64::from(rank.prefetch_batches).saturating_add(1)),
+            places: batch_rows.saturating_mul(PLACE_BYTES),
             first_batch: window(&self.decoded)
                 .max(top(&self.decoded, units))
                 .saturating_mul(lanes),
