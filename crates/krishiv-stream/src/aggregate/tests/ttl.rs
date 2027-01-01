@@ -361,7 +361,7 @@ async fn another_clock_is_refused_at_the_start() {
     };
     let op = StreamAggregate::new(ttl_spec(&backend, true, start)).expect("an operator");
     let started = op.local_state(&context(None, 0..KEY_GROUPS)).await;
-    let error = started.err().expect("a refusal");
+    let error = started.expect_err("a refusal");
     assert_eq!(
         error.error_class().name(),
         "KRISHIV_STATE_TTL_CLOCK_CHANGED"
@@ -372,7 +372,7 @@ async fn another_clock_is_refused_at_the_start() {
 fn a_ttl_that_cannot_work_is_refused() {
     let backend = Arc::new(MemoryBackend::new());
     let refused = |spec| {
-        let error = StreamAggregate::new(spec).err().expect("a refusal");
+        let error = StreamAggregate::new(spec).expect_err("a refusal");
         error.error_class().name().to_owned()
     };
     for clock in CLOCKS {

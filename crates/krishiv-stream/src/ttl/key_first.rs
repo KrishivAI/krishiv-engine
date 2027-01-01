@@ -365,9 +365,12 @@ fn index_rest(escaped_key: &[u8], row: &Row) -> Vec<u8> {
     [escaped_key, &row.sort, &row.seq.to_be_bytes()].concat()
 }
 
+/// The rows of one join key that index entries name: its group, and the `sort` and `seq` of each row.
+type NamedRows = (KeyGroup, Vec<(Bytes, u64)>);
+
 /// The rows that index entries name, by key and in the order the key has them.
 fn by_key(taken: &[Expired]) -> Result<VecDeque<ExpiredRows>, KrishivError> {
-    let mut keys: BTreeMap<(u32, Vec<u8>), (KeyGroup, Vec<(Bytes, u64)>)> = BTreeMap::new();
+    let mut keys: BTreeMap<(u32, Vec<u8>), NamedRows> = BTreeMap::new();
     for Expired { group, rest, .. } in taken {
         let bad = || corrupt("a TTL index entry of a join side is cut");
         let (key, used) = take_escaped(rest).ok_or_else(bad)?;
