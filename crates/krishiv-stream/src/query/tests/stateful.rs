@@ -164,6 +164,7 @@ impl Process {
             &SlateDbOptions {
                 block_cache_bytes: 1 << 20,
                 max_unflushed_bytes: 1 << 23,
+                ..SlateDbOptions::default()
             },
         );
         Self::with(QueryState::slatedb(backend), instances)

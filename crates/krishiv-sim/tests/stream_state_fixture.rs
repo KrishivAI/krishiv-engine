@@ -803,6 +803,8 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
     let options = SlateDbOptions {
         block_cache_bytes: 1 << 20,
         max_unflushed_bytes: 8 << 20,
+        // So that the checkpoint of the fixture has a deleted range that is not finished.
+        range_deletes_per_commit: 1,
     };
     let state = QueryState::slatedb(SlateDbBackend::new(
         StateStore::for_tests(store),
@@ -947,8 +949,13 @@ fn run_on(dir: &DirPath) -> (Vec<String>, Vec<String>) {
     let snapshots: Vec<_> = restored.state.values().flatten().collect();
     assert_eq!(snapshots.len(), 8, "two operators in four ranges");
     assert!(
-        snapshots.iter().all(|s| s.epoch < restored.epoch),
-        "the last epoch of the fixture is idle: {snapshots:?}"
+        snapshots.iter().any(|s| s.epoch < restored.epoch),
+        "the last epoch of the fixture is idle in some ranges: {snapshots:?}"
+    );
+    // The handle bytes end with the pending ranges: without one, with a count of 0.
+    assert!(
+        snapshots.iter().any(|s| !s.handle.ends_with(&[0; 4])),
+        "a deleted range of the fixture is not finished: {snapshots:?}"
     );
     let last = process(dir, 4, LAST, true);
     assert_eq!(last.restored.unwrap().epoch, EpochId(NEXT));

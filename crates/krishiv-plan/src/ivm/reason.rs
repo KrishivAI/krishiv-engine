@@ -184,6 +184,11 @@ pub enum RefreshReason {
     TimeDependentProjection,
     /// The cost model (P4-T041) chose to recompute (`AUTO` only).
     CostModelFull,
+    /// Building the incremental plan failed, before the refresh wrote anything (ADR 0018 update 2026-12-30).
+    /// Never a cancellation, a permission error, a memory limit, a missing source or an I/O error, and never an
+    /// error of a refresh that already runs: those fail the refresh under every mode. Under `ALWAYS` the refresh
+    /// fails with the planning error itself.
+    IncrementalPlanFailed,
     /// A recorded source version can no longer be read (P4-T048).
     ExpiredSourceSnapshot,
     /// A source's versions can be read, but what changed between them cannot be told.
@@ -221,7 +226,7 @@ impl UnknownReason {
 }
 
 /// The precedence order of ADR 0018 update item 3, highest first.
-const PRECEDENCE: [&str; 15] = [
+const PRECEDENCE: [&str; 16] = [
     "initial_refresh",
     "full_requested",
     "incremental_never",
@@ -236,6 +241,7 @@ const PRECEDENCE: [&str; 15] = [
     "expired_source_snapshot",
     "source_changes_unavailable",
     "late_retraction_full_refresh",
+    "incremental_plan_failed",
     "cost_model_full",
 ];
 
@@ -251,6 +257,7 @@ impl RefreshReason {
             Self::NonDeterministicExpression => "non_deterministic_expression",
             Self::TimeDependentProjection => "time_dependent_projection",
             Self::CostModelFull => "cost_model_full",
+            Self::IncrementalPlanFailed => "incremental_plan_failed",
             Self::ExpiredSourceSnapshot => "expired_source_snapshot",
             Self::SourceChangesUnavailable => "source_changes_unavailable",
             Self::SourceSchemaChanged => "source_schema_changed",
@@ -292,6 +299,7 @@ impl RefreshReason {
             "non_deterministic_expression" => Self::NonDeterministicExpression,
             "time_dependent_projection" => Self::TimeDependentProjection,
             "cost_model_full" => Self::CostModelFull,
+            "incremental_plan_failed" => Self::IncrementalPlanFailed,
             "expired_source_snapshot" => Self::ExpiredSourceSnapshot,
             "source_changes_unavailable" => Self::SourceChangesUnavailable,
             "source_schema_changed" => Self::SourceSchemaChanged,
@@ -323,6 +331,7 @@ impl RefreshReason {
             )
             | (
                 Self::CostModelFull
+                | Self::IncrementalPlanFailed
                 | Self::ExpiredSourceSnapshot
                 | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
@@ -339,7 +348,8 @@ impl RefreshReason {
                 Always,
             ) => ErrorAtCreate,
             (
-                Self::ExpiredSourceSnapshot
+                Self::IncrementalPlanFailed
+                | Self::ExpiredSourceSnapshot
                 | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
                 | Self::MissingOperatorState
@@ -350,7 +360,8 @@ impl RefreshReason {
             (Self::IncrementalNever, Auto | Always)
             | (Self::CostModelFull, Always | Never)
             | (
-                Self::ExpiredSourceSnapshot
+                Self::IncrementalPlanFailed
+                | Self::ExpiredSourceSnapshot
                 | Self::SourceChangesUnavailable
                 | Self::SourceSchemaChanged
                 | Self::LateRetractionFullRefresh

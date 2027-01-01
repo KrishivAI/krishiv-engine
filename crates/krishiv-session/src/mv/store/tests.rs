@@ -42,6 +42,7 @@ fn entry_with_roots() -> MvEntry {
         location: "file:///state/a".to_owned(),
         query_id: "q-a".to_owned(),
         epoch: 4,
+        source_rows: BTreeMap::new(),
     });
     e.state.pending_root = Some(PendingRoot {
         location: "file:///state/b".to_owned(),
@@ -50,6 +51,7 @@ fn entry_with_roots() -> MvEntry {
         deployment_version: Some(6),
         reasons: vec!["definition_changed".to_owned()],
         overwrite: true,
+        source_rows: BTreeMap::new(),
         source_reads: BTreeMap::new(),
     });
     e.state.abandoned_roots = vec![AbandonedRoot {
@@ -108,6 +110,8 @@ fn record(started_us: i64) -> RefreshRecord {
         outcome: RefreshOutcome::Skipped,
         data_time_before_us: None,
         data_time_after_us: None,
+        plan_error: None,
+        cost: None,
     }
 }
 
@@ -195,9 +199,14 @@ fn data_times_round_trip_and_are_absent_in_older_bytes() {
     let mut r = record(1);
     let old = r.encode().expect("encode");
     assert!(!String::from_utf8_lossy(&old).contains("data_time"));
+    assert!(!String::from_utf8_lossy(&old).contains("plan_error"));
     assert_eq!(RefreshRecord::decode(&old).expect("decode"), r);
     r.data_time_before_us = Some(8);
     r.data_time_after_us = Some(9);
+    r.plan_error = Some(PlanError {
+        class: "INTERNAL_ERROR".to_owned(),
+        message: "no plan".to_owned(),
+    });
     let bytes = r.encode().expect("encode");
     assert_eq!(RefreshRecord::decode(&bytes).expect("decode"), r);
 }

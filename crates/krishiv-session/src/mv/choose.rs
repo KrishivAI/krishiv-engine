@@ -4,9 +4,10 @@
 use krishiv_common::error::KrishivError;
 use krishiv_plan::ivm::reason::{IncrementalMode, ModeAction, RefreshReason, RefreshReasons};
 
-use crate::mv::refresh::SinkState;
+use crate::mv::refresh::{SinkState, quoted};
 use crate::mv::refresher::RefreshMode;
 use crate::mv::store::{MvDefinition, MvEntry};
+use crate::mv::upkeep::planning_failed;
 
 /// What a refresh does.
 #[derive(Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub(super) struct Found<'a> {
 }
 
 /// Decides. `plan_reasons` gives the reasons in the query itself, and is not called for a refresh that is
-/// skipped. A reason that the view's mode does not have is left out.
+/// skipped; when it fails, [`planning_failed`] decides. A reason that the view's mode does not have is left out.
 ///
 /// The choice does not say whether the mode allows it: [`RefreshReasons::mode_error`] does.
 pub(super) fn choose(
@@ -50,7 +51,10 @@ pub(super) fn choose(
     if mode == IncrementalMode::Never {
         reasons.push(RefreshReason::IncrementalNever);
     }
-    reasons.extend(plan_reasons()?);
+    match plan_reasons() {
+        Ok(found) => reasons.extend(found),
+        Err(e) => reasons.push(planning_failed(mode, &quoted(&found.entry.name), e)?),
+    }
     // An entry without a fingerprint does not tell whether the plan changed.
     let another_query = state
         .refreshed_def

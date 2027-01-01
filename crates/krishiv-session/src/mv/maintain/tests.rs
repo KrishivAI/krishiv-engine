@@ -7,7 +7,7 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
 use crate::mv::refresh::tests::sql;
-use crate::mv::store::{MvEntry, MvState, PendingRoot, RootRef};
+use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshRecord, RootRef};
 use crate::session::Session;
 
 /// The rows as text, so that the batch layout and nullability of the schema do not count.
@@ -27,15 +27,17 @@ fn texts(batches: &[RecordBatch]) -> Vec<Vec<String>> {
     rows
 }
 
-struct World {
-    dir: tempfile::TempDir,
+mod upkeep;
+
+pub(in crate::mv) struct World {
+    pub(in crate::mv) dir: tempfile::TempDir,
     session: Session,
 }
 
 impl World {
     /// Two tables, `s (k, v)` and `d (k, name)`, with a change data feed: a view follows
     /// removed rows through it. Krishiv removes only whole partitions of such a table.
-    fn new() -> Self {
+    pub(in crate::mv) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let runtime = crate::EngineRuntime::builder()
             .config(
@@ -57,24 +59,29 @@ impl World {
         w
     }
 
-    fn ok(&self, text: &str) -> Vec<RecordBatch> {
+    pub(in crate::mv) fn ok(&self, text: &str) -> Vec<RecordBatch> {
         sql(&self.session, text).unwrap_or_else(|e| panic!("{text}: {e}"))
     }
 
-    fn create(&self, clauses: &str, query: &str) {
+    pub(in crate::mv) fn create(&self, clauses: &str, query: &str) {
         self.ok(&format!("CREATE MATERIALIZED VIEW v {clauses} AS {query}"));
     }
 
     /// Refreshes `v`, compares it with `query`, and returns the reasons in the history: none is incremental.
-    fn refresh(&self, query: &str) -> Vec<String> {
+    pub(in crate::mv) fn refresh(&self, query: &str) -> Vec<String> {
         self.ok("REFRESH MATERIALIZED VIEW v");
         self.assert_holds(query);
-        let store = &self.session.runtime().mvs.store;
-        let name = self.session.mv_name(&["v".to_owned()]);
-        store.history(&name).unwrap().pop().unwrap().reasons
+        self.last().reasons
     }
 
-    fn assert_holds(&self, query: &str) {
+    /// The newest refresh in the history.
+    pub(in crate::mv) fn last(&self) -> RefreshRecord {
+        let store = &self.session.runtime().mvs.store;
+        let name = self.session.mv_name(&["v".to_owned()]);
+        store.history(&name).unwrap().pop().unwrap()
+    }
+
+    pub(in crate::mv) fn assert_holds(&self, query: &str) {
         let sorted = |query: &str| {
             let rows = self.ok(&format!("SELECT * FROM ({query}) ORDER BY ALL"));
             texts(&rows)
@@ -82,13 +89,13 @@ impl World {
         assert_eq!(sorted("SELECT * FROM v"), sorted(query));
     }
 
-    fn state(&self) -> MvState {
+    pub(in crate::mv) fn state(&self) -> MvState {
         let mut state = None;
         self.edit(|entry| state = Some(entry.state.clone()));
         state.unwrap()
     }
 
-    fn edit(&self, edit: impl FnOnce(&mut MvEntry)) {
+    pub(in crate::mv) fn edit(&self, edit: impl FnOnce(&mut MvEntry)) {
         let store = &self.session.runtime().mvs.store;
         let name = self.session.mv_name(&["v".to_owned()]);
         let mut stored = store.get(&name).unwrap().unwrap();
@@ -98,12 +105,15 @@ impl World {
     }
 }
 
-fn root(state: &MvState) -> &RootRef {
+pub(in crate::mv) fn root(state: &MvState) -> &RootRef {
     state.root.as_ref().expect("the refresh saved its state")
 }
 
-const FEED: &str = "TBLPROPERTIES (delta.enableChangeDataFeed = true)";
-const GROUPED: &str = "SELECT k, count(*) AS n, sum(v) AS total FROM s GROUP BY k";
+pub(in crate::mv) const FEED: &str = "TBLPROPERTIES (delta.enableChangeDataFeed = true)";
+pub(in crate::mv) const GROUPED: &str =
+    "SELECT k, count(*) AS n, sum(v) AS total FROM s GROUP BY k";
+/// These tables are so small that a change of a few rows would make a recompute cheaper.
+const NO_COST_RULE: &str = "SET krishiv.ivm.recomputeThreshold.mixedPercent = 100";
 
 #[test]
 fn a_grouped_view_follows_its_source() {
@@ -171,6 +181,7 @@ fn other_shapes_follow_their_sources() {
         "SELECT s.k, d.name, s.v FROM s JOIN d ON s.k = d.k",
     ] {
         let w = World::new();
+        w.ok(NO_COST_RULE);
         w.create("INCREMENTAL AUTO", query);
         w.assert_holds(query);
         for change in [
@@ -191,6 +202,7 @@ fn other_shapes_follow_their_sources() {
 #[test]
 fn rows_removed_without_a_change_data_feed_are_recomputed() {
     let w = World::new();
+    w.ok(NO_COST_RULE);
     let query = "SELECT k, count(*) AS n, sum(v) AS total FROM p GROUP BY k";
     w.ok("CREATE TABLE p (k INT, v INT) USING delta");
     w.ok("INSERT INTO p VALUES (1, 10), (1, 11), (2, 20)");
@@ -268,6 +280,7 @@ fn a_root_without_a_commit_is_taken_over() {
         location: folder.to_str().unwrap().to_owned(),
         query_id,
         epoch: 0,
+        source_rows: std::collections::BTreeMap::new(),
     };
     w.edit(|entry| {
         entry.state.root = None;
@@ -416,6 +429,151 @@ fn a_failed_refresh_does_not_block_the_view() {
     assert_eq!(w.refresh(query), [""; 0]);
 }
 
+/// `c (k, v, w)` maps its columns by name, so that they can be dropped; no view reads `w`.
+fn mapped() -> World {
+    let w = World::new();
+    w.ok("CREATE TABLE c (k INT, v INT, w INT) USING delta");
+    w.ok("ALTER TABLE c SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')");
+    w.ok("INSERT INTO c VALUES (1, 10, 5), (1, 11, 6), (2, 20, 7)");
+    w
+}
+
+const MAPPED: &str = "SELECT k, count(*) AS n, sum(v) AS total FROM c GROUP BY k";
+
+/// The plan is the same after each of these, but the saved sums are of other values.
+#[test]
+fn a_column_that_is_not_the_one_read_before_recomputes_the_view() {
+    for change in [
+        &[
+            "ALTER TABLE c DROP COLUMN v",
+            "ALTER TABLE c ADD COLUMN v INT",
+        ][..],
+        &[
+            "ALTER TABLE c RENAME COLUMN v TO x",
+            "ALTER TABLE c RENAME COLUMN w TO v",
+            "ALTER TABLE c RENAME COLUMN x TO w",
+        ],
+    ] {
+        let w = mapped();
+        w.create("INCREMENTAL AUTO", MAPPED);
+        change.iter().for_each(|text| drop(w.ok(text)));
+        assert_eq!(w.refresh(MAPPED), ["source_schema_changed"], "{change:?}");
+        w.ok("INSERT INTO c (k, v) VALUES (1, 12)");
+        assert_eq!(w.refresh(MAPPED), [""; 0], "{change:?}");
+    }
+}
+
+#[test]
+fn a_column_that_the_view_does_not_read_may_change() {
+    let w = mapped();
+    w.create("INCREMENTAL ALWAYS", MAPPED);
+    w.ok("ALTER TABLE c DROP COLUMN w");
+    w.ok("ALTER TABLE c ADD COLUMN extra INT");
+    w.ok("INSERT INTO c (k, v) VALUES (1, 12)");
+    assert_eq!(w.refresh(MAPPED), [""; 0]);
+}
+
+#[test]
+fn an_always_view_fails_when_its_source_has_another_column() {
+    let w = mapped();
+    w.create("INCREMENTAL ALWAYS", MAPPED);
+    let before = w.state();
+    w.ok("ALTER TABLE c DROP COLUMN v");
+    w.ok("ALTER TABLE c ADD COLUMN v INT");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert!(e.to_string().contains("source_schema_changed"), "{e}");
+    assert_eq!(w.state().root, before.root);
+}
+
+/// The files of the saved state, without the checkpoint's own.
+fn state_files(w: &World) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![std::path::PathBuf::from(&root(&w.state()).location)];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "sst") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(!files.is_empty(), "no state files");
+    files
+}
+
+#[test]
+fn a_view_whose_state_is_gone_is_recomputed() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let first = w.state();
+    for file in state_files(&w) {
+        std::fs::remove_file(file).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    assert_eq!(w.refresh(GROUPED), ["missing_operator_state"]);
+    assert_ne!(root(&w.state()).query_id, root(&first).query_id);
+    w.ok("INSERT INTO s VALUES (2, 22)");
+    assert_eq!(w.refresh(GROUPED), [""; 0]);
+}
+
+#[test]
+fn an_always_view_fails_when_its_state_is_gone() {
+    let w = World::new();
+    w.create("INCREMENTAL ALWAYS", GROUPED);
+    for file in state_files(&w) {
+        std::fs::remove_file(file).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert!(e.to_string().contains("missing_operator_state"), "{e}");
+}
+
+/// A recompute would hide the damage: the refresh fails with it.
+#[test]
+fn corrupt_state_is_not_rebuilt() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    for file in state_files(&w) {
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes.iter_mut().for_each(|b| *b ^= 0x5a);
+        std::fs::write(&file, bytes).unwrap();
+    }
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let e = sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    let class = e.error_class().name();
+    assert_eq!(class, "CANNOT_LOAD_STATE_STORE.UNCATEGORIZED", "{e}");
+}
+
+/// No operator of a refresh counts distinct values yet: the plan of the changes cannot be built.
+const UNPLANNED: &str = "SELECT k, count(DISTINCT v) AS n FROM s GROUP BY k";
+
+#[test]
+fn the_error_that_stopped_the_planning_is_in_the_history() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", UNPLANNED);
+    w.ok("INSERT INTO s VALUES (2, 21)");
+    let reasons = w.refresh(UNPLANNED);
+    assert!(
+        reasons.contains(&"incremental_plan_failed".to_owned()),
+        "{reasons:?}"
+    );
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let error = store.history(&name).unwrap().pop().unwrap().plan_error;
+    let error = error.expect("the record has the error");
+    assert!(error.message.contains("DISTINCT"), "{error:?}");
+}
+
+#[test]
+fn an_always_view_that_cannot_be_planned_fails_with_the_error() {
+    let w = World::new();
+    let text = format!("CREATE MATERIALIZED VIEW v INCREMENTAL ALWAYS AS {UNPLANNED}");
+    let e = sql(&w.session, &text).unwrap_err();
+    assert!(e.to_string().contains("DISTINCT"), "{e}");
+}
+
 fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
     PendingRoot {
         location: root.location.clone(),
@@ -424,6 +582,7 @@ fn pending(root: &RootRef, state: &MvState) -> PendingRoot {
         deployment_version: None,
         reasons: vec!["initial_refresh".to_owned()],
         overwrite: true,
+        source_rows: root.source_rows.clone(),
         source_reads: state.source_reads.clone(),
     }
 }

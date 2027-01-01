@@ -108,11 +108,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   other data refuses the start (`KRISHIV_STREAM_SOURCE_CHANGED`), or with `may_lose()` gives the text of
   `StateStart::source_warning`, for the run driver to log.
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
-  `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
+  `slatedb` and `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
   directory, for a caller that checked the path: a link put in it later is refused; the backend's root is empty, so
-  the folder may have any name and may move), `StateClaim` (instances and memory reserved before
-  anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
+  the folder may have any name and may move), `StateClaim` (instances, write buffers and the
+  engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
@@ -127,7 +127,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   restored epoch after `open`.
   `recovery/slate.rs` (feature `slatedb`): `FullCheckFiles` for `SlateDbBackend`.
 - Features: `slatedb` adds the durable backend (off: a stateful query with a checkpoint location is refused);
-  `test-store` is for tests only.
+  `test-store` is for tests only and turns no backend on.
 - `plan_check.rs` (+ `plan_check/tests.rs`): D1/D2, `OperatorKind` (Spark's short names), `OperatorDescriptor`,
   `Matching::{Ordinal, Lineage}`, `match_operators` / `check_operators`, `StoredOperator` and
   `check_manifest_operators` (the manifest's operators in ordinal order); Spark 4.2.0 goldens
@@ -200,7 +200,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   code. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
-  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. A failed task sends `TaskLost` before it is
+  dropped: the drop closes its exchanges, and a peer's "sender is gone" must not reach the coordinator first. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   A batch-scoped sink's epoch is committed before the manifest with the transactions of that epoch's acks
@@ -356,6 +357,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
   commits them with its own, in one table commit. A failure to delete old staged files is a warning. It ends only after
   the state its tasks dropped is closed (`StateBackend::settled`): the caller may delete the view's folder right away.
+  `refresh/lost.rs`: `lost_operators`, asked after a start that could not load its state: the operators of the newest
+  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
+  lost state only, and a recompute would hide the damage. `has_checkpoint_of`:
+  whether a root still has the checkpoint of an epoch; without it (gone, or an older copy put back) a saved state must
+  not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files.
   `refresh/io.rs`: `RefreshIo` over `LocalIo` with its own `CheckpointWriter`: the manifest lists what no table commit
   holds yet, `open` while held and as a group once it is to be committed.
   `refresh/run/tests.rs`: refreshes one after the other and after a crash at each point, over tables, a checkpoint and a

@@ -54,6 +54,8 @@ fn record(started_us: i64) -> RefreshRecord {
         outcome: RefreshOutcome::Skipped,
         data_time_before_us: None,
         data_time_after_us: None,
+        plan_error: None,
+        cost: None,
     }
 }
 

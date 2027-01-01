@@ -29,9 +29,11 @@ slatedb = [
     "dep:tokio",
     "dep:uuid",
 ]
-# `StateStore::for_tests` (a backend over any object store: in-memory, fault-injecting) and
-# `SlateDbBackend::with_simulation` (its clock and seed). Never on in a product build.
-test-store = ["slatedb", "dep:chrono", "tokio/time"]
+# Test support is split so that a test of one backend does not link another; neither is ever on in a product build.
+# `StateStore::for_tests`: a backend over any object store (in-memory, fault-injecting). Turns no backend on.
+test-store = []
+# `SlateDbBackend::with_simulation`: SlateDB's clock and seed (krishiv-sim).
+test-slatedb = ["slatedb", "test-store", "dep:chrono", "tokio/time"]
 
 [dependencies]
 arrow-array.workspace = true
@@ -70,30 +72,36 @@ krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 mimalloc.workspace = true
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [[bench]]
 name = "state_get"
 harness = false
 # Not under CodSpeed (excluded by name in .github/scripts/codspeed-plan.py): SlateDB reads run background tasks that an
 # instruction count does not measure well. Numbers come from a quiet box, `cargo bench -p krishiv-state`.
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_idle"
 harness = false
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_join"
 harness = false
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
 
 [[bench]]
 name = "state_soak"
 harness = false
 # The DS-3 soak (P4-E05-01 step B): hours long, run by hand with `--out`.
-required-features = ["test-store"]
+required-features = ["slatedb", "test-store"]
+
+[[bench]]
+name = "state_recovery"
+harness = false
+# Recovery at a large state: run by hand with `--out`.
+required-features = ["slatedb", "test-store"]
 
 [[test]]
 name = "soak_support"
