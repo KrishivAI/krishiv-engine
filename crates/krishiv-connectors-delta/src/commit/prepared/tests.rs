@@ -192,6 +192,7 @@ pub(crate) fn staged(write_id: &str, path: &str, rows: u64) -> StagedCommit {
         table: "delta.`t`".to_owned(),
         write_id: write_id.to_owned(),
         idempotency_key: None,
+        ingest_marks: krishiv_exec::planner::IngestMarks::default(),
         operation: CommitOperation::Write,
         operation_parameters: pairs(&[("mode", "Append")]),
         operation_metrics: pairs(&[("numFiles", "1"), ("numOutputRows", &rows.to_string())]),

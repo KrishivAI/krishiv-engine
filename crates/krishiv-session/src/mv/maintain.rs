@@ -334,7 +334,12 @@ impl Session {
 
         let config = state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
-        let query_state = QueryState::choose(Some(&location), true, &config)?;
+        let query_state = QueryState::choose(
+            Some(&location),
+            true,
+            &config,
+            &self.state.runtime.state_cache,
+        )?;
         let now_ms = crate::system::now_ms();
         let mut start = start_config(&config, now_ms);
         start.state_backends = query_state.names();
@@ -436,7 +441,12 @@ impl Session {
         let folder = Path::new(folder);
         let config = self.state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
-        let state = QueryState::choose(Some(&location), true, &config)?;
+        let state = QueryState::choose(
+            Some(&location),
+            true,
+            &config,
+            &self.state.runtime.state_cache,
+        )?;
         let depth = start_config(&config, 0).verify_state;
         let lost = lost_operators(&checkpoint_root(folder)?, &state, depth).await?;
         if !lost.is_empty() {
