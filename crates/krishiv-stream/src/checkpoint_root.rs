@@ -188,6 +188,22 @@ impl CheckpointRoot {
         Ok(again)
     }
 
+    /// For a further attempt of a start, after [`Self::sync_all_found`]: makes the files `added` to
+    /// the root since durable, and from now on [`Self::get`] syncs every file it reads, also one
+    /// that was known: a run of a build that does not sync its files may have written it again.
+    /// Nothing to do on an object store.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
+        if self.sync.is_none() {
+            return Ok(());
+        }
+        self.sync_all_found(added, true).await?;
+        self.durable().get_or_insert_default().clear();
+        Ok(())
+    }
+
     fn durable(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
         // Every change is one insert or remove, so a panic elsewhere leaves nothing half done.
         self.durable.lock().unwrap_or_else(PoisonError::into_inner)
@@ -338,7 +354,14 @@ impl CheckpointRoot {
         if found.is_none() || !self.needs_sync(rel) {
             return Ok(found);
         }
-        self.sync_found(rel).await?;
+        if let Some(sync) = &self.sync {
+            match sync.sync_found(&self.path(rel)).await {
+                Ok(()) => {}
+                // The retention of a run that still writes deleted it since.
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(e) => return Err(store_error("sync", rel, &e)),
+            }
+        }
         // Again: only what is read after the sync is known to be on disk.
         let found = self.read_file(rel).await?;
         if found.is_some() {

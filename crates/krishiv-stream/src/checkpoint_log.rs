@@ -134,6 +134,14 @@ impl CheckpointLog {
         self.root.sync_all_found(found, !synced).await
     }
 
+    /// For a further attempt of a start ([`CheckpointRoot::sync_added`]).
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn sync_added(&self, added: Vec<String>) -> Result<(), KrishivError> {
+        self.root.sync_added(added).await
+    }
+
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
     /// are ignored. Listed until two lists agree on the newest one: a local directory's listing
     /// is not one moment's.
