@@ -2,10 +2,11 @@
 //! Whole runs of a real-time trigger: epochs and their progress, a stop, a restart, the replay of a
 //! stored cut, the open group of a cancelled run, and what such a run refuses.
 
-use krishiv_types::stream::SourceSplit;
+use krishiv_exec::physical::PhysNode;
+use krishiv_types::stream::{SourceSplit, WatermarkId};
 
-use super::stateful::with_sum;
-use super::watermark::timed;
+use super::stateful::{Process, newest_manifest, with_sum};
+use super::watermark::{SECOND_US, timed};
 use super::*;
 use crate::local::tests::until;
 use crate::lower::tests::watermark;
@@ -123,6 +124,32 @@ async fn run_until(
         end(canceller.lock().unwrap().as_ref().expect("started"));
     });
     ended
+}
+
+/// Takes rows of any type and keeps none.
+struct Drop;
+
+impl ForeachWriter for Drop {
+    fn open(&mut self, _partition: u32, _epoch: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn process(&mut self, _batch: &RecordBatch, _row: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn close(&mut self, _error: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A real-time run of `plan` over the query's source, whose rows are dropped.
+fn with_plan(query: &Query, plan: PhysNode) -> QueryRun {
+    let sink = ForeachSink::new(sink_id(), Arc::new(|| Box::new(Drop)));
+    let mut run = real_time(query, Arc::new(sink));
+    let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
+    run.lowered = lowered(plan, source, vec![0]).unwrap();
+    run
 }
 
 /// The epoch of the manifest that `generation` ended with.
@@ -260,17 +287,15 @@ async fn a_real_time_run_refuses_what_it_cannot_do_before_anything_is_written() 
     let query = Query::new();
     let error = refusal(real_time(&query, Arc::new(Calls::default()).sink())).await;
     assert!(error.contains("foreachBatch"), "{error}");
-    let stateful = with_sum(real_time(&query, keep(&Seen::default())));
-    let error = refusal(stateful).await;
-    assert!(error.contains("a stateful operator"), "{error}");
     assert!(query.names("").await.is_empty());
 
     let query = timed();
-    let mut run = real_time(&query, keep(&Seen::default()));
-    let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&query.source);
-    run.lowered = lowered(watermark(0, leaf(), 1_000), source, vec![0]).unwrap();
-    let error = refusal(run).await;
-    assert!(error.contains("an event-time watermark"), "{error}");
+    let two = watermark(0, watermark(1, leaf(), 1_000), 1_000);
+    let error = refusal(with_plan(&query, two)).await;
+    assert!(
+        error.contains("more than one event-time watermark"),
+        "{error}"
+    );
     assert!(query.names("").await.is_empty());
 }
 
@@ -293,4 +318,60 @@ async fn a_restart_does_not_change_to_or_from_a_real_time_trigger() {
     let error = query.available_now(keep(&seen)).await.unwrap_err();
     let error = error.to_string();
     assert!(error.contains("a real-time trigger wrote"), "{error}");
+}
+
+/// The second run reads a row that is older than those before it. Its split goes on from the value
+/// in the manifest, so neither the split's watermark nor the query's goes back.
+#[tokio::test]
+async fn a_restart_goes_on_from_the_watermark_of_each_split() {
+    let query = timed();
+    let value = 90 * SECOND_US;
+    let mut epochs = 0;
+    for seconds in [&[100, 40][..], &[50]] {
+        query.add_seconds(seconds);
+        let env = Reports::default();
+        let run = with_plan(&query, watermark(0, leaf(), 10_000));
+        let done = || env.rows_read() == seconds.len() as u64;
+        run_until(run, &env, "the rows", done, LocalCancel::stop)
+            .await
+            .unwrap();
+        let manifest = newest_manifest(&query).await;
+        assert_eq!(manifest.watermarks[&WatermarkId(0)], value, "{seconds:?}");
+        let splits: Vec<i64> = (manifest.split_watermarks.values())
+            .map(|(split, _)| *split)
+            .collect();
+        assert_eq!(splits, [value], "{seconds:?}");
+
+        let views = query.views().await;
+        // The rows of the first run are read under the start value, those of the second are not.
+        let first = views[epochs].for_eviction_us;
+        assert_eq!(first, if epochs == 0 { 0 } else { value });
+        epochs = usize::try_from(manifest.epoch.0).unwrap() + 1;
+    }
+}
+
+#[tokio::test]
+async fn a_restarted_real_time_run_goes_on_from_its_state() {
+    let query = Query::new();
+    let process = Process::new();
+    // The second total is the sum over both runs; lost state would give 10.
+    for (new, total) in [(&[1, 2, 3][..], 6), (&[10], 16)] {
+        query.source.add(rows(new)).unwrap();
+        let seen = Seen::default();
+        let mut run = with_sum(real_time(&query, keep(&seen)));
+        run.parallelism = 1;
+        run.key_group_ranges = 1;
+        run.start.state_backends = process.state.names();
+        let env = Reports::default();
+        let canceller = Mutex::new(None);
+        let started = |cancel| *canceller.lock().unwrap() = Some(cancel);
+        let checks = process.checks();
+        let (ended, ()) = tokio::join!(run_query(run, &checks, &env, started), async {
+            let last = || seen.lock().unwrap().last().map(|(_, total)| *total);
+            until("the total", || last() == Some(total)).await;
+            canceller.lock().unwrap().as_ref().unwrap().stop();
+        });
+        assert_eq!(ended.unwrap(), DriveEnd::Stopped);
+        assert_eq!(newest_manifest(&query).await.state.len(), 1);
+    }
 }

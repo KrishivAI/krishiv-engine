@@ -275,11 +275,7 @@ async fn refresh(
     let mut rows = Rows::new();
     loop {
         let (edge, frame) = input.next().await.unwrap().expect("a barrier");
-        let cut = StepInput {
-            source_positions: &[],
-            ended_splits: &[],
-            source_gaps: &[],
-        };
+        let cut = StepInput::default();
         step.accept(edge, frame, &cut).await.unwrap();
         let mut ended = false;
         while let Some(output) = step.next_output().await.unwrap() {

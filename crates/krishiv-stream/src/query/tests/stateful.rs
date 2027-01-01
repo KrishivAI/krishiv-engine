@@ -138,14 +138,14 @@ fn descriptor() -> OperatorDescriptor {
 }
 
 /// What outlives one run: the state backend and what a start reserves from.
-struct Process {
-    state: QueryState,
+pub(super) struct Process {
+    pub(super) state: QueryState,
     budget: Arc<InstanceBudget>,
     pool: Arc<dyn MemoryPool>,
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(QueryState::memory(), 1)
     }
 
@@ -176,7 +176,7 @@ impl Process {
         }
     }
 
-    fn checks(&self) -> StateStart {
+    pub(super) fn checks(&self) -> StateStart {
         let plan = StatePlan {
             query: QueryId(7),
             operators: vec![descriptor()],
@@ -234,7 +234,7 @@ pub(super) fn with_sum(mut run: QueryRun) -> QueryRun {
     run
 }
 
-async fn newest_manifest(query: &Query) -> Manifest {
+pub(super) async fn newest_manifest(query: &Query) -> Manifest {
     let log = CheckpointLog::new(query.root.clone(), WriterId::random());
     let view = log.view().await.unwrap();
     view.entries()

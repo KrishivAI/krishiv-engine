@@ -34,12 +34,10 @@ pub(super) fn check_run(run: &QueryRun, profile: Profile) -> Result<(), KrishivE
     if spark == ContinuousParity::LegacyContinuous {
         return Err(unsupported("a continuous trigger"));
     }
-    if !run.lowered.stateful().is_empty() {
-        return Err(unsupported("a real-time trigger with a stateful operator"));
-    }
-    if !run.lowered.delays_ms().is_empty() {
+    if !run.lowered.delays_ms().is_empty() && run.lowered.source_watermark().is_none() {
         return Err(unsupported(
-            "a real-time trigger with an event-time watermark",
+            "a real-time trigger with more than one event-time watermark or with one that is not \
+             directly on a column of the source",
         ));
     }
     if !run.sink.delivery().allowed_in_continuous() {
@@ -105,6 +103,8 @@ pub(super) struct Epochs<'a> {
     pub(super) retention: Retention,
     pub(super) resume: Resume,
     pub(super) restored: Option<&'a Manifest>,
+    /// The continuous tracker, at the restored watermark.
+    pub(super) watermarks: WatermarkTracker,
 }
 
 /// Closes the restored group, starts the tasks with the loop's plan and runs until the query is
@@ -120,22 +120,16 @@ pub(super) async fn run_epochs(
         retention,
         resume,
         restored,
+        watermarks,
     } = epochs;
     let hooks = Hooks {
         env,
         started: Mutex::default(),
     };
-    let mut run = ContinuousLoop::new(
-        io,
-        io,
-        config,
-        &cadence,
-        WatermarkTracker::continuous([]),
-        EpochId::FIRST,
-    )
-    .with_hooks(&hooks)
-    .with_retention(retention)
-    .resume(resume)?;
+    let mut run = ContinuousLoop::new(io, io, config, &cadence, watermarks, EpochId::FIRST)
+        .with_hooks(&hooks)
+        .with_retention(retention)
+        .resume(resume)?;
     // S0 §5.4 step 4: the manifest's open epochs are committed before any new epoch.
     if run.commit_restored().await?.is_none() {
         return Ok(DriveEnd::Cancelled);

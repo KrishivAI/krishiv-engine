@@ -374,6 +374,31 @@ fn a_watermark_on_a_window_reads_its_end() {
     assert_eq!(guards(&query), [(1, 0, EventTimeColumn::WindowEnd(0))]);
 }
 
+/// The source tasks of a continuous run read the event times from the source's batches, where the
+/// leaf's column has another place.
+#[test]
+fn a_watermark_on_the_source_is_read_from_the_sources_own_column() {
+    let schema = Schema::new(vec![
+        Field::new("v", ArrowType::Int64, true),
+        Field::new("t", micros(), true),
+    ]);
+    let source = || Arc::new(MemorySource::new(SourceId(0), Arc::new(schema.clone())));
+    let query = lowered(watermark(0, leaf(), 5), source(), vec![1]).unwrap();
+    let made = query.source_watermark().unwrap();
+    assert_eq!(made.guard.column, EventTimeColumn::Timestamp(1));
+    assert_eq!((made.guard.watermark, made.delay_ms), (WatermarkId(0), 5));
+
+    assert!(
+        lowered(leaf(), source(), vec![1])
+            .unwrap()
+            .source_watermark()
+            .is_none()
+    );
+    let both = watermark(0, watermark(1, leaf(), 7), 5);
+    let query = lowered(both, source(), vec![1]).unwrap();
+    assert!(query.source_watermark().is_none());
+}
+
 /// A stage reads one watermark's event times, so the outer one gets the next stage.
 #[test]
 fn two_watermarks_on_the_same_rows_are_read_by_two_stages() {

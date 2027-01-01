@@ -192,7 +192,7 @@ fn cut_for(epoch: u64) -> SourceCut {
             source: SourceId(1),
             split: SplitId(Arc::from(format!("s{epoch}"))),
         }],
-        gaps: Vec::new(),
+        ..SourceCut::default()
     }
 }
 

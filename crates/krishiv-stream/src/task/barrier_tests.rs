@@ -101,6 +101,8 @@ const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
     source_gaps: &[],
+    watermarks: &[],
+    split_watermarks: &[],
 };
 
 /// Accepts `frame` and collects every output.
@@ -338,6 +340,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
             source_positions: &at,
             ended_splits: &ended,
             source_gaps: &gaps,
+            ..NONE
         },
     )
     .await

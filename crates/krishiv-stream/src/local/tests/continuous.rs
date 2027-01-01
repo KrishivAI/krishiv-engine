@@ -20,19 +20,16 @@ fn cadence() -> Cadence {
     }
 }
 
+pub(super) fn loop_of(io: &LocalIo, config: LoopConfig) -> ContinuousLoop<'_> {
+    let watermarks = WatermarkTracker::continuous([]);
+    ContinuousLoop::new(io, io, config, &cadence(), watermarks, EpochId::FIRST)
+}
+
 fn continuous_loop(io: &LocalIo) -> ContinuousLoop<'_> {
-    ContinuousLoop::new(
+    let tasks = vec![task_id(0), task_id(1)];
+    loop_of(
         io,
-        io,
-        loop_config(
-            &[SourceId(0)],
-            vec![task_id(0), task_id(1)],
-            Vec::new(),
-            BTreeMap::new(),
-        ),
-        &cadence(),
-        WatermarkTracker::continuous([]),
-        EpochId::FIRST,
+        loop_config(&[SourceId(0)], tasks, Vec::new(), BTreeMap::new()),
     )
 }
 

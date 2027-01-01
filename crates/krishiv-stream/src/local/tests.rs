@@ -148,6 +148,7 @@ impl Setup {
                     panics: self.panics,
                 }))],
                 guards: Vec::new(),
+                watermark: None,
                 contexts: Box::new(move |_, stage| {
                     Ok(context(&q, &e, u32::try_from(stage).unwrap()))
                 }),
@@ -879,7 +880,13 @@ fn empty_ack() -> BarrierAck {
 #[test]
 fn an_ack_with_watermarks_the_manifest_would_lose_is_refused() {
     let mut ack = empty_ack();
-    assert!(check_ack(&ack, None).is_ok());
+    assert!(check_ack(&ack, None, false).is_ok());
+    // Only the manifest of a continuous run has the watermarks of its tasks.
+    ack.watermarks.push((WatermarkId(0), 1, InputState::Active));
+    assert!(check_ack(&ack, None, true).is_ok());
+    let error = check_ack(&ack, None, false).unwrap_err().to_string();
+    assert!(error.contains("watermarks"), "{error}");
+    ack.watermarks.clear();
     ack.prepared.push(PreparedTxn {
         sink_id: sink_id(),
         epoch: EpochId(0),
@@ -888,12 +895,12 @@ fn an_ack_with_watermarks_the_manifest_would_lose_is_refused() {
         has_file_actions: false,
         payload: TxnPayload::Staged(Arc::from("staged/0")),
     });
-    let error = check_ack(&ack, None).unwrap_err().to_string();
+    let error = check_ack(&ack, None, false).unwrap_err().to_string();
     assert!(error.contains("staged sink transaction"), "{error}");
     // A batch-scoped sink committed its own before the manifest, not what another sink staged.
-    assert!(check_ack(&ack, Some(&sink_id())).is_ok());
+    assert!(check_ack(&ack, Some(&sink_id()), false).is_ok());
     ack.prepared[0].sink_id = SinkId::parse("side").unwrap();
-    assert!(check_ack(&ack, Some(&sink_id())).is_err());
+    assert!(check_ack(&ack, Some(&sink_id()), false).is_err());
 }
 
 #[test]

@@ -27,10 +27,13 @@
 //! is held: the control input is not read again and the units are read until every one reported
 //! `End` or `SplitEnd`; then its `Barrier` is returned, and after that barrier's cut every unit
 //! that ended is dropped.
+//!
+//! With a [`WatermarkAssigner`] the input also sends the task's watermark, and its cuts hold the
+//! watermark of each split.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, pending, select, select_all};
@@ -45,6 +48,7 @@ use super::source::{
     ContinuousControl, ControlInput, DEFAULT_IDLE_BACKOFF, WATERMARK_RUN, check_units, idle_sleep,
     yield_once,
 };
+use super::watermark_assigner::WatermarkAssigner;
 use crate::source::{ReadUnit, SplitEvent, SplitReader, StreamSource};
 
 /// One unit the task reads.
@@ -58,6 +62,8 @@ struct OpenUnit {
     split_ended: bool,
     /// The backoff after an `Idle`, kept so a dropped read keeps its deadline.
     idle: Option<BoxFuture<'static, ()>>,
+    /// The first `Idle` since the unit's last rows.
+    idle_since: Option<Instant>,
     watermark_hint_us: Option<i64>,
 }
 
@@ -90,6 +96,8 @@ pub struct ContinuousSourceInput<C> {
     held: Option<StreamFrame>,
     /// The next cut drops every unit that ended (it closes a held barrier's epoch).
     drop_ended: bool,
+    /// The task's watermark, if it assigns one.
+    watermark: Option<WatermarkAssigner>,
 }
 
 impl<C> std::fmt::Debug for ContinuousSourceInput<C> {
@@ -130,6 +138,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             first: 0,
             held: None,
             drop_ended: false,
+            watermark: None,
         })
     }
 
@@ -140,13 +149,21 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         self
     }
 
+    /// The same input, which sends the watermark `assigner` makes of its rows: the frame that
+    /// carries a new value follows the frame that changed it.
+    #[must_use]
+    pub fn with_watermark(mut self, assigner: WatermarkAssigner) -> Self {
+        self.watermark = Some(assigner);
+        self
+    }
+
     /// The splits of the units the task reads now, in the order they were opened.
     pub fn splits(&self) -> Vec<SourceSplit> {
         self.units.iter().map(|u| u.split.clone()).collect()
     }
 
-    /// The lowest latest watermark hint over the units that gave one, microseconds (S5 turns
-    /// it into frames).
+    /// The lowest latest watermark hint over the units that gave one, microseconds. The
+    /// [`WatermarkAssigner`] does not use it.
     pub fn watermark_hint_us(&self) -> Option<i64> {
         self.units.iter().filter_map(|u| u.watermark_hint_us).min()
     }
@@ -197,10 +214,14 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
     ) -> Result<Option<Option<StreamFrame>>, KrishivError> {
         let frame = next?.map(|(_, frame)| frame);
         match &frame {
-            Some(StreamFrame::EpochStart(_)) => {
+            Some(StreamFrame::EpochStart(context)) => {
                 let assigned = self.control.take_assigned();
                 check_units(self.source.id(), &assigned)?;
                 self.to_open.extend(assigned);
+                if let Some(watermark) = &mut self.watermark {
+                    let assigned = self.to_open.iter().map(|(split, _)| split);
+                    watermark.start_epoch(context.batch_timestamp_us, assigned);
+                }
                 self.started = true;
             }
             Some(StreamFrame::Barrier(_)) if self.control.at_units_end() => {
@@ -219,9 +240,42 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         Ok(Some(frame))
     }
 
+    /// Tells the assigner that the unit `index` had nothing to read. Its split may be idle only
+    /// when none of the split's units has rows or waits for its reader.
+    fn found_nothing(&mut self, index: usize) {
+        let now = self.clock.now();
+        let Some(open) = self.units.get_mut(index) else {
+            return;
+        };
+        open.idle_since.get_or_insert(now);
+        let split = &self.units[index].split;
+        let opening = self.opening.iter().map(|(split, _, _)| split);
+        let waiting = self.to_open.iter().map(|(split, _)| split);
+        if opening.chain(waiting).any(|s| s == split) {
+            return;
+        }
+        let since = self
+            .units
+            .iter()
+            .filter(|u| !u.done && u.split == *split)
+            .try_fold(None, |latest, u| Some(latest.max(Some(u.idle_since?))));
+        if let (Some(watermark), Some(Some(since))) = (&mut self.watermark, since) {
+            watermark.found_nothing(split, since, now);
+        }
+    }
+
     async fn next_frame(&mut self) -> Result<Option<StreamFrame>, KrishivError> {
         let mut hints = 0usize;
         loop {
+            // First of all, so the new value is in the epoch of the rows that made it, before the
+            // barrier whose cut holds it.
+            if let Some(frame) = self
+                .watermark
+                .as_mut()
+                .and_then(WatermarkAssigner::take_frame)
+            {
+                return Ok(Some(StreamFrame::Watermark(frame)));
+            }
             if !self.started {
                 let next = self.control.next().await;
                 match self.control_frame(next)? {
@@ -287,6 +341,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                             done: false,
                             split_ended: false,
                             idle: None,
+                            idle_since: None,
                             watermark_hint_us: None,
                         });
                     }
@@ -297,7 +352,13 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             // `index` is one of `live`, so in range.
             let open = &mut self.units[index];
             match event? {
-                SplitEvent::Data(batch) => return Ok(Some(StreamFrame::Data(batch))),
+                SplitEvent::Data(batch) => {
+                    open.idle_since = None;
+                    if let Some(watermark) = &mut self.watermark {
+                        watermark.observe(&open.split, &batch)?;
+                    }
+                    return Ok(Some(StreamFrame::Data(batch)));
+                }
                 SplitEvent::Watermark(us) => {
                     open.watermark_hint_us = Some(us);
                     hints += 1;
@@ -310,9 +371,13 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                 SplitEvent::SplitEnd => {
                     open.done = true;
                     open.split_ended = true;
+                    if let Some(watermark) = &mut self.watermark {
+                        watermark.end_split(&open.split);
+                    }
                 }
                 SplitEvent::Idle => {
                     open.idle = Some(idle_sleep(self.clock.as_ref(), self.idle_backoff)?);
+                    self.found_nothing(index);
                 }
             }
         }
@@ -335,6 +400,10 @@ impl<C: ControlInput> FrameInput for ContinuousSourceInput<C> {
 
     fn barrier_cut(&mut self) -> SourceCut {
         let mut cut = SourceCut::default();
+        if let Some(watermark) = &self.watermark {
+            cut.watermarks.push(watermark.watermark());
+            cut.split_watermarks = watermark.split_watermarks();
+        }
         for open in &mut self.units {
             cut.gaps.extend(open.reader.take_gaps());
             cut.positions.push((

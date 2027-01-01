@@ -192,9 +192,9 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous trigger, a real-time trigger with state, an
-/// event-time watermark, `foreachBatch` or the checkpoint of another kind of trigger, a bounded
-/// trigger with a source that refuses it, a start that would fall back past a damaged checkpoint, or
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a legacy continuous trigger, a real-time trigger with
+/// `foreachBatch`, with a watermark that is not on the source's own column or with the checkpoint
+/// of another kind of trigger, a bounded trigger with a source that refuses it, a start that would fall back past a damaged checkpoint, or
 /// state in more than one task or partition.
 pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
@@ -451,12 +451,15 @@ async fn run_generation(
             cancel_grace_period: cadence.cancel_grace_period,
         };
         let retention = retention(log, &settings).await?;
-        let watermarks = watermarks(
-            &settings,
-            run.lowered.delays_ms(),
-            stored.newest(),
-            restored,
-        )?;
+        let delays_ms = run.lowered.delays_ms();
+        let newest = stored.newest();
+        let watermarks = if matches!(profile, Profile::Continuous { .. }) {
+            // One watermark at most (`continuous::check_run`), so the policy makes no difference.
+            let tracker = WatermarkTracker::continuous(delays_ms.keys().copied());
+            restore_watermarks(tracker, newest, restored)
+        } else {
+            watermarks(&settings, delays_ms, newest, restored)?
+        };
         let resume = stored.resume(&io, restored, &started.replay).await?;
         if matches!(profile, Profile::Continuous { .. }) {
             let epochs = continuous::Epochs {
@@ -468,6 +471,7 @@ async fn run_generation(
                     ..resume
                 },
                 restored,
+                watermarks,
             };
             return continuous::run_epochs(epochs, &io, env).await;
         }
@@ -753,6 +757,7 @@ pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> Loca
             .get(sink_id)
             .and_then(|sink| sink.committed_through),
         restored: Some(manifest.epoch),
+        split_watermarks: manifest.split_watermarks.clone(),
     }
 }
 
@@ -783,14 +788,23 @@ pub(crate) fn watermarks(
     let policy = MultipleWatermarkPolicy::from_conf(name).ok_or_else(|| InternalError {
         message: format!("the watermark policy '{name}' passed the settings check"),
     })?;
-    let mut tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
+    let tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
+    Ok(restore_watermarks(tracker, newest, restored))
+}
+
+/// `tracker` at the later of the newest record's watermark and the restored manifest's.
+fn restore_watermarks(
+    mut tracker: WatermarkTracker,
+    newest: Option<&EpochRecord>,
+    restored: Option<&Manifest>,
+) -> WatermarkTracker {
     if let Some(record) = newest {
         let global_ms = restored
             .and_then(|m| m.watermarks.values().max())
             .map_or(i64::MIN, |us| us.div_euclid(1000));
         tracker.restore(record.context.watermark, global_ms);
     }
-    Ok(tracker)
+    tracker
 }
 
 pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {

@@ -38,7 +38,7 @@ use crate::dedup::lower::{dedup_spec, dedup_state_names};
 use crate::definition::Definition;
 use crate::future_rows::EventTimeGuard;
 use crate::late::EventTimeColumn;
-use crate::local::{LocalInput, LocalOutput, LocalTask};
+use crate::local::{LocalInput, LocalOutput, LocalTask, SourceWatermark};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
 use crate::recovery::StateAssignment;
@@ -114,6 +114,8 @@ impl StagePlan {
 #[derive(Clone)]
 pub struct LoweredQuery {
     source: Arc<dyn StreamSource>,
+    /// The leaf's columns, as positions in the source's schema.
+    columns: Vec<usize>,
     /// Source side first; never empty.
     stages: Vec<StagePlan>,
     schema: SchemaRef,
@@ -272,11 +274,12 @@ fn lower_source(
         )));
     };
     let SourceBinding { source, columns } = bind(leaf)?;
-    let select = Select::new(&source.schema(), columns)?;
+    let select = Select::new(&source.schema(), columns.clone())?;
     let schema = Arc::clone(&select.schema);
     let definition = Definition::source(source.id(), &schema)?;
     Ok(LoweredQuery {
         source,
+        columns,
         stages: vec![StagePlan::Stateless(Arc::new(select))],
         schema,
         definition: Some(definition),
@@ -437,6 +440,26 @@ impl LoweredQuery {
         &self.delays_ms
     }
 
+    /// The query's watermark as its source tasks can make it, from the source's own batches; `None`
+    /// without a watermark, with more than one, and with one above any operator. An operator may
+    /// drop rows, which then do not count for the watermark, or compute the event time.
+    #[must_use]
+    pub fn source_watermark(&self) -> Option<SourceWatermark> {
+        // Stage 0 picks the leaf's columns, so its rows are all of the source's.
+        let [(1, guard)] = self.guards.as_slice() else {
+            return None;
+        };
+        let in_source = |column: usize| self.columns.get(column).copied();
+        let column = match guard.column {
+            EventTimeColumn::Timestamp(at) => EventTimeColumn::Timestamp(in_source(at)?),
+            EventTimeColumn::WindowEnd(at) => EventTimeColumn::WindowEnd(in_source(at)?),
+        };
+        Some(SourceWatermark {
+            guard: EventTimeGuard { column, ..*guard },
+            delay_ms: *self.delays_ms.get(&guard.watermark)?,
+        })
+    }
+
     /// The query with the watermark `node` on its rows: the next stage reads the event times.
     fn watermark(mut self, node: &StreamWatermarkPlan) -> Result<Self, KrishivError> {
         if self.guards.iter().any(|(at, _)| *at == self.stages.len()) {
@@ -554,6 +577,7 @@ impl LoweredQuery {
                 output: LocalOutput::Sink,
                 stages: stages.clone(),
                 guards: self.guards.clone(),
+                watermark: self.source_watermark(),
                 contexts: stage_contexts(
                     self.stages.iter().map(StagePlan::name).collect(),
                     run.clone(),
