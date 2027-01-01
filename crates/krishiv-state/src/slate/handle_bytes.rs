@@ -9,6 +9,7 @@
 //! | 16 | SlateDB checkpoint id (UUID) |
 //! | 2 | ancestry depth: 0 when the instance reads no other instance's files, else one more than its deepest source's |
 //! | 2 + n | instance path relative to the backend root, UTF-8 (`state/<op>/<start>-<end>/g<generation>-<uuid>`) |
+//! | rest | the deleted ranges whose rows the checkpoint still holds (`pending.rs`): a restore hides them |
 //!
 //! The path is relative so a copied checkpoint root restores from its new place (relocation, T011).
 
@@ -17,8 +18,13 @@ use std::ops::Range;
 use krishiv_types::stream::EpochId;
 use uuid::Uuid;
 
+use super::pending::Pending;
+
 /// The format version this build writes. It covers these handle bytes and everything the instance holds: the
 /// key layout, the values' encodings and SlateDB's own files.
+///
+/// Version 1 is first released with 0.4; no release before it has a state store. It may change until then, without a
+/// reader for checkpoints of development builds.
 pub const SLATEDB_FORMAT_VERSION: u16 = 1;
 
 /// The oldest format version this build reads. A release reads what the one before it wrote (ADR 0026).
@@ -39,10 +45,12 @@ pub(crate) struct SlateHandle {
     /// The longest chain of instances whose files this one still reads (design D3: the restart limit counts it).
     pub(crate) depth: u16,
     pub(crate) path: String,
+    /// Deleted ranges whose rows the checkpoint still holds.
+    pub(crate) pending: Pending,
 }
 
 impl SlateHandle {
-    /// The handle bytes, or `None` when the path is longer than `u16::MAX` bytes.
+    /// The handle bytes, or `None` when the path or a key of a pending range is longer than `u16::MAX` bytes.
     pub(crate) fn encode(&self) -> Option<Vec<u8>> {
         let path_len = u16::try_from(self.path.len()).ok()?;
         let mut h = Vec::with_capacity(36 + self.path.len());
@@ -53,6 +61,7 @@ impl SlateHandle {
         h.extend_from_slice(&self.depth.to_be_bytes());
         h.extend_from_slice(&path_len.to_be_bytes());
         h.extend_from_slice(self.path.as_bytes());
+        h.extend_from_slice(&self.pending.encode()?);
         Some(h)
     }
 
@@ -65,12 +74,15 @@ impl SlateHandle {
         let depth = u16::from_be_bytes(h.get(32..34)?.try_into().ok()?);
         let path_len = usize::from(u16::from_be_bytes(h.get(34..36)?.try_into().ok()?));
         let path = std::str::from_utf8(h.get(36..36 + path_len)?).ok()?;
-        (h.len() == 36 + path_len).then(|| Self {
+        let groups = start..end;
+        let pending = Pending::decode(h.get(36 + path_len..)?, &groups)?;
+        Some(Self {
             epoch: EpochId(epoch),
-            groups: start..end,
+            groups,
             checkpoint,
             depth,
             path: path.to_owned(),
+            pending,
         })
     }
 }
@@ -81,12 +93,15 @@ mod tests {
 
     #[test]
     fn handle_round_trips_and_rejects_damage() {
+        let mut pending = Pending::default();
+        pending.insert(vec![4, 1, 0, 7].into(), vec![4, 1, 0, 7, 9].into());
         let h = SlateHandle {
             epoch: EpochId(42),
             groups: 1024..1536,
             checkpoint: Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef),
             depth: 3,
-            path: "state/3/agg/1024-1536/5f0c".to_owned(),
+            path: "state/3/1024-1536/5f0c".to_owned(),
+            pending,
         };
         let bytes = h.encode().unwrap_or_default();
         assert_eq!(SlateHandle::decode(&bytes), Some(h));

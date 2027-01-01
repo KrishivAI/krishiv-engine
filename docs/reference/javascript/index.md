@@ -4600,6 +4600,10 @@ refreshReasons: string[]
 lints: string[]
 schema: unknown
 downstream: boolean
+userCode: boolean
+autoCdc: boolean
+checkActions: string[]
+connections: string[]
 ```
 
 - `change`: How the dataset differs from the deployed version.
@@ -4608,6 +4612,10 @@ downstream: boolean
 - `refreshReasons`: Why the next refresh is expected to recompute the dataset, if it is.
 - `schema`: The schema as Spark's schema JSON, `null` for a removed dataset.
 - `downstream`: Whether it is refreshed only because it reads a selected dataset.
+- `userCode`: Whether it runs a function or a data source a user wrote, directly or in a view it reads.
+- `autoCdc`: Whether an AUTO CDC flow writes it.
+- `checkActions`: The actions of the checks its table properties declare. The checks are not evaluated yet.
+- `connections`: What it uses outside the catalog: formats read by path, the format of a sink, scopes of secrets.
 
 ### `MemberRun`
 
@@ -4617,9 +4625,14 @@ What a run did to one dataset.
 member: string
 status: string
 refreshId: string | null
+refreshKind: string | null
+refreshReasons: string[]
 errorClass: string | null
 downstream: boolean
 ```
+
+- `refreshKind`: What the refresh was: `initial`, `incremental` or `full`; `null` when the record does not say.
+- `refreshReasons`: Why, when it was not the first or an ordinary refresh, such as `full_refresh_requested`.
 
 ### `MemoryUsage`
 
