@@ -270,16 +270,18 @@ impl CheckpointWriter for Sealer {
     }
 }
 
-/// Checkpoint `epoch` at the path `<epoch>`, whose two handles acked the snapshots `acked`.
+/// Checkpoint `epoch` at the path `<epoch>`, whose two handles acked the snapshots `acked`. The
+/// number in a name is the epoch of its snapshot: an ended task's last ack keeps its own.
 fn checkpoint<'s>(sealer: &'s Sealer, epoch: u64, acked: [&str; 2]) -> CheckpointWrite<'s> {
     let mut manifest = sample();
     manifest.epoch = EpochId(epoch);
     for (s, handle) in manifest.state.values_mut().flatten().zip(acked) {
         let (namespace, groups) = (s.namespace.clone(), s.groups.clone());
+        let taken = handle.trim_start_matches(char::is_alphabetic).parse();
         *s = StateSnapshot::new(
             namespace,
             groups,
-            manifest.epoch,
+            EpochId(taken.unwrap()),
             "memory",
             1,
             handle.as_bytes(),
