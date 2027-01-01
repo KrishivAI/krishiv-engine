@@ -468,7 +468,7 @@ fn an_aggregate_by_event_time_runs_in_append_mode() {
         window: false,
     });
     let append = states(time, OutputMode::Append);
-    assert_eq!(append, ["wagg.k1"]);
+    assert_eq!(append, ["wagg0.k1"]);
     assert_eq!(states(time, OutputMode::Update), append);
     assert_eq!(states(time, OutputMode::Complete), append);
     assert_eq!(states(None, OutputMode::Update), ["agg.k1"]);
