@@ -9,14 +9,19 @@
 
 use std::sync::Arc;
 
+use arrow_array::builder::BinaryViewBuilder;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int8Type, Int16Type, Int32Type, Int64Type};
-use arrow_array::{Array, ArrayRef, BinaryArray, BinaryViewArray};
+use arrow_array::{Array, ArrayRef, BinaryArray};
+use arrow_buffer::{Buffer, OffsetBuffer};
 use arrow_schema::DataType;
 use krishiv_functions::sketch::count_min::{MAX_COEFFICIENT_BYTES, Shape};
 
 use super::unsupported;
 use crate::error::{Result, internal};
+
+/// The bytes of sketches one data block of a result column holds, unless one sketch alone is larger.
+const BLOCK_BYTES: usize = 2 << 20;
 
 /// The per-group count-min sketches of one aggregate.
 #[derive(Debug)]
@@ -82,7 +87,9 @@ impl CountMinAcc {
     }
 
     /// Bytes to charge: those held, and every group's whole matrix. A group that no value reaches (empty or all-NULL
-    /// input) has no counters yet, but its output builds them, so they are reserved like any other group's.
+    /// input) has no counters, but its output is as large as they would be: the matrix charged for it pays for that.
+    /// The output of a group that has counters comes on top, where it is built ([`output_bound`](Self::output_bound)):
+    /// charged here, every driver's table would pay for an output that only the last one writes.
     pub(crate) fn size(&self) -> usize {
         let matrices = self.groups.saturating_mul(self.shape.cells());
         self.totals
@@ -90,6 +97,17 @@ impl CountMinAcc {
             .saturating_add(self.counters.capacity().max(matrices))
             .saturating_mul(size_of::<i64>())
             .saturating_add(self.coefficient_bytes())
+    }
+
+    /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size): a second copy of its counters, or
+    /// nothing for a group without counters.
+    pub(crate) fn output_bound(&self, g: u32) -> usize {
+        let start = (g as usize).saturating_mul(self.shape.cells());
+        if start < self.counters.len() {
+            self.state_bound()
+        } else {
+            0
+        }
     }
 
     /// The size after adding `new` groups, counting the capacity `Vec::reserve` may grow to (twice the current
@@ -219,7 +237,8 @@ impl CountMinAcc {
         }
     }
 
-    /// Merges the partial-state sketches into `groups`.
+    /// Merges the partial-state sketches into `groups`. The state of a partition without a value gives its group no
+    /// counters.
     pub(crate) fn merge(&mut self, groups: &[u32], states: &BinaryArray) -> Result<()> {
         if states.len() != groups.len() {
             return Err(internal(
@@ -230,23 +249,25 @@ impl CountMinAcc {
             if states.is_null(row) {
                 continue;
             }
-            let (shape, total, counters) = self.group(g as usize)?;
-            if !shape.merge(total, counters, states.value(row)) {
+            let Some(state) = self.shape.read(states.value(row)) else {
                 return Err(internal(
                     "a count-min state of another shape than its aggregate".to_owned(),
                 ));
+            };
+            if state.is_empty() && (g as usize) < self.groups {
+                continue;
             }
+            let (_, total, counters) = self.group(g as usize)?;
+            state.add_to(total, counters);
         }
         Ok(())
     }
 
-    /// The serialized sketches of groups `ids`.
-    ///
-    /// `binary` is whether the rows go to a `binary` column, whose 32-bit offsets bound them to 2 GiB.
-    fn rows(&self, ids: &[u32], binary: bool) -> Result<Vec<Vec<u8>>> {
+    /// The serialized sketches of groups `ids`, one after the other, each [`Shape::serialized_bytes`] long. They are
+    /// written once, into the buffer the output column keeps: a sketch can be as large as the query's memory.
+    fn serialized(&self, ids: &[u32]) -> Result<Vec<u8>> {
         let cells = self.shape.cells();
-        let mut rows = Vec::with_capacity(ids.len());
-        let mut bytes = 0_usize;
+        let mut out = Vec::with_capacity(ids.len().saturating_mul(self.shape.serialized_bytes()));
         for &i in ids {
             let at = i as usize;
             let Some(&total) = self.totals.get(at) else {
@@ -254,36 +275,49 @@ impl CountMinAcc {
                     "a count-min group past the accumulator's groups".to_owned(),
                 ));
             };
-            let row = match self
+            // A group never touched has only zeros.
+            let counters = self
                 .counters
-                .get(at.saturating_mul(cells)..at.saturating_add(1).saturating_mul(cells))
-            {
-                Some(counters) => self.shape.serialize(total, counters),
-                // A group never touched has only zeros.
-                None => self.shape.serialize(total, &vec![0; cells]),
-            };
-            // A `binary` column's offsets are 32-bit, and `from_iter_values` does not check them.
-            bytes = bytes.saturating_add(row.len());
-            if binary && i32::try_from(bytes).is_err() {
-                return Err(unsupported(
-                    "count_min_sketch results of more than 2 GiB in one batch".to_owned(),
-                ));
-            }
-            rows.push(row);
+                .get(at.saturating_mul(cells)..at.saturating_add(1).saturating_mul(cells));
+            self.shape.serialize_into(total, counters, &mut out);
         }
-        Ok(rows)
+        Ok(out)
     }
 
     /// The partial state of groups `ids`: the sketches as `binary`.
     pub(crate) fn state(&self, ids: &[u32]) -> Result<Vec<ArrayRef>> {
-        Ok(vec![
-            Arc::new(BinaryArray::from_iter_values(self.rows(ids, true)?)) as ArrayRef,
-        ])
+        let len = self.shape.serialized_bytes();
+        // A `binary` column's offsets are 32-bit.
+        if i32::try_from(ids.len().saturating_mul(len)).is_err() {
+            return Err(unsupported(
+                "count_min_sketch results of more than 2 GiB in one batch".to_owned(),
+            ));
+        }
+        let offsets = OffsetBuffer::from_lengths(std::iter::repeat_n(len, ids.len()));
+        let states = BinaryArray::try_new(offsets, Buffer::from_vec(self.serialized(ids)?), None)
+            .map_err(|e| internal(e.to_string()))?;
+        Ok(vec![Arc::new(states) as ArrayRef])
     }
 
     /// The result of groups `ids`: the sketches on the `binary` view carrier.
     pub(crate) fn evaluate(&self, ids: &[u32]) -> Result<ArrayRef> {
-        Ok(Arc::new(BinaryViewArray::from_iter_values(self.rows(ids, false)?)) as ArrayRef)
+        let len = self.shape.serialized_bytes();
+        let Some(view) = i32::try_from(len).ok().and_then(|n| u32::try_from(n).ok()) else {
+            return Err(unsupported(
+                "a count_min_sketch result of more than 2 GiB".to_owned(),
+            ));
+        };
+        let mut out = BinaryViewBuilder::with_capacity(ids.len());
+        for ids in ids.chunks((BLOCK_BYTES / len.max(1)).max(1)) {
+            let block = out.append_block(Buffer::from_vec(self.serialized(ids)?));
+            let mut at = 0_u32;
+            for _ in ids {
+                out.try_append_view(block, at, view)
+                    .map_err(|e| internal(e.to_string()))?;
+                at = at.saturating_add(view);
+            }
+        }
+        Ok(Arc::new(out.finish()) as ArrayRef)
     }
 }
 
