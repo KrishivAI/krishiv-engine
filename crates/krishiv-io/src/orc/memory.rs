@@ -18,7 +18,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Memory estimate trait for the encoders (kept for the test-only encoders).
+//! Memory estimate trait for the encoders.
 
 /// Estimating memory usage is important when writing files, as we finish
 /// writing a stripe according to a set size threshold.
