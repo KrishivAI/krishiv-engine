@@ -14,9 +14,9 @@ use super::{Events, Found, RefreshJob, RefreshKind, Refresher, execute, find, qu
 use crate::Session;
 use crate::pipelines::deploy::tests::{Fixture, dataset, deploy, mv, table, view};
 use crate::pipelines::lifecycle::Target;
-use crate::pipelines::record::Member;
+use crate::pipelines::record::{Member, PipelineDeployment};
 use crate::pipelines::refresh;
-use crate::pipelines::store::{DeployNames, runs::tests as runs};
+use crate::pipelines::store::{DeployNames, runs::StateChange, runs::tests as runs};
 use crate::pipelines::{
     Decision, Definition, DeployRequest, FlowSpec, LifecycleState, MemberKind, MemberSpec,
     OwnerIdentity, PipelineKey, PipelineRun, RunEvent, RunRequest, RunStatus, RunTrigger,
@@ -1430,6 +1430,52 @@ async fn a_run_refused_when_it_is_queued_does_not_accept_a_transfer() {
 
     // A request without a graph of its own runs the current one, and accepts the transfer.
     request.writer = runs::written("none", 1, "q2").writer;
-    queue(&f.session, &request, &target, &deployment, true).unwrap();
+    let queued = queue(&f.session, &request, &target, &deployment, true).unwrap();
+    assert!(queued.is_some());
     assert!(!waits());
+}
+
+/// The pipeline goes to another owner, who resumes it, between the look-up of the former owner's run and its queueing.
+#[tokio::test]
+async fn a_former_owners_run_is_not_queued_under_the_next_owner() {
+    let bob = runs::bob();
+    let eve = OwnerIdentity {
+        name: "eve".to_owned(),
+        ..bob.clone()
+    };
+    for awaited in [true, false] {
+        let f = Fixture::new().await;
+        let store = &f.session.state.runtime.catalog_store;
+        store.change_pipelines(|catalog| {
+            runs::deploy(catalog, 1);
+            catalog.transfer("p", bob.clone(), &eve, 5).unwrap();
+            if !awaited {
+                let none = |_: &PipelineDeployment, _: &OwnerIdentity| Vec::new();
+                catalog
+                    .change_state("p", &bob, StateChange::Resume, none, 5)
+                    .unwrap();
+            }
+        });
+        let request = RunRequest::new(PipelineKey::Id("p".to_owned()), RunTrigger::Manual);
+        let target = Target {
+            id: "p".to_owned(),
+            shown: "p".to_owned(),
+            caller: bob.clone(),
+            owned: true,
+        };
+        let Ok(Found::New(deployment, found)) = find(&f.session, &request, &target) else {
+            panic!("a new request of the owner");
+        };
+        assert_eq!(found, awaited);
+        store.change_pipelines(|catalog| {
+            catalog.transfer("p", eve.clone(), &bob, 6).unwrap();
+            let none = |_: &PipelineDeployment, _: &OwnerIdentity| Vec::new();
+            catalog
+                .change_state("p", &eve, StateChange::Resume, none, 7)
+                .unwrap();
+        });
+        let queued = queue(&f.session, &request, &target, &deployment, found).unwrap();
+        assert_eq!(queued, None);
+        store.pipelines(|catalog| assert!(catalog.runs_of("p").is_empty()));
+    }
 }

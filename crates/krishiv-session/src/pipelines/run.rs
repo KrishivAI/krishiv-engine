@@ -422,7 +422,8 @@ fn find(
     })
 }
 
-/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns its id.
+/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns its id;
+/// `None` when the caller was the owner and is not any more, so that whether they may run it has to be asked again.
 /// `deployment` and `awaited` are what [`find`] read.
 fn queue(
     session: &Session,
@@ -430,7 +431,7 @@ fn queue(
     target: &lifecycle::Target,
     deployment: &PipelineDeployment,
     awaited: bool,
-) -> Result<String, KrishivError> {
+) -> Result<Option<String>, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
@@ -464,6 +465,10 @@ fn queue(
                     .is_some(),
                 None => false,
             };
+            let owner = catalog.row(&target.id).map(|row| &row.owner);
+            if target.owned && owner.is_some_and(|owner| *owner != target.caller) {
+                return Ok(None);
+            }
             if awaited && !repeated {
                 // The new owner's first run accepts the transfer, in the write that queues it: a run that is refused
                 // accepts nothing.
@@ -476,9 +481,33 @@ fn queue(
                 waiters.contains_key(id) || locks.work.is_open(id)
             })?;
             *waiters.entry(id.clone()).or_default() += 1;
-            Ok(id)
+            Ok(Some(id))
         })
         .map_err(refused)
+}
+
+/// The run of `request` and its pipeline, and whether it still goes on: an earlier send's, or one queued here. Waits
+/// for the policy's answer, so the pipeline can change hands meanwhile; the caller's right is then asked for again.
+async fn admit(
+    session: &Session,
+    request: &RunRequest,
+) -> Result<(lifecycle::Target, String, bool), KrishivError> {
+    loop {
+        let target = lifecycle::resolve(session, &request.key).await?;
+        if let Some(writer) = &request.writer {
+            writer.check_scope(&target.id, &target.shown)?;
+        }
+        let found = find(session, request, &target)
+            .map_err(|why| lifecycle::refusal(why, &target.shown))?;
+        match found {
+            Found::Repeated(run_id, open) => return Ok((target, run_id, open)),
+            Found::New(deployment, awaited) => {
+                if let Some(run_id) = queue(session, request, &target, &deployment, awaited)? {
+                    return Ok((target, run_id, true));
+                }
+            }
+        }
+    }
 }
 
 async fn execute(
@@ -489,26 +518,19 @@ async fn execute(
     refresher: &dyn Refresher,
 ) -> Result<Ran, KrishivError> {
     lifecycle::writable(session)?;
-    let target = lifecycle::resolve(session, &request.key).await?;
+    let (target, run_id, open) = admit(session, &request).await?;
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
-    if let Some(writer) = &request.writer {
-        writer.check_scope(&target.id, &target.shown)?;
-    }
-    let run_id = match find(session, &request, &target).map_err(refused)? {
-        Found::Repeated(run_id, true) => run_id,
+    if !open {
         // A run that ended needs no wait for the pipeline.
-        Found::Repeated(run_id, false) => {
-            if let Some(queued_id) = queued_id {
-                let _ = queued_id.send(run_id.clone());
-            }
-            let run = outcome(session, &target.id, run_id)
-                .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
-            return Ok(Ran { run, failed: None });
+        if let Some(queued_id) = queued_id {
+            let _ = queued_id.send(run_id.clone());
         }
-        Found::New(deployment, awaited) => queue(session, &request, &target, &deployment, awaited)?,
-    };
+        let run = outcome(session, &target.id, run_id)
+            .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+        return Ok(Ran { run, failed: None });
+    }
     let queued = Waiter {
         session: session.clone(),
         pipeline: target.id.clone(),

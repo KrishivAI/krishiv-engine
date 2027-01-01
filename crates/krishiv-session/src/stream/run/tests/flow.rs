@@ -9,7 +9,7 @@ use crate::pipelines::RunWriter;
 use crate::pipelines::run_record::{EntryWrite, FlowRun};
 use crate::pipelines::store::runs::tests::{finish_in, run_in, run_now};
 use crate::pipelines::{RunStatus, flow_start::FlowStart};
-use crate::stream::registry::run_elsewhere;
+use crate::stream::registry::{run_elsewhere, waiting_for};
 use crate::stream::within;
 
 /// Far more than any wait here needs: a test that would wait for ever fails instead.
@@ -268,8 +268,13 @@ fn a_lower_token_leaves_a_query_that_is_still_starting() {
         let first = threads.spawn(|| newer.start_here(new));
         inside.recv_timeout(LIMIT).unwrap();
         let second = threads.spawn(|| older.start_here(stale));
-        // Long enough for the second start to ask the log and stop the first, if it did not wait.
-        std::thread::sleep(Duration::from_millis(300));
+        // The first start waits for its query. Once the second one waits for it too, it either let the first go on, or
+        // asked it to stop, which fails below.
+        let late = std::time::Instant::now() + LIMIT;
+        while waiting_for(&newer.session.state) < 2 {
+            assert!(std::time::Instant::now() < late, "the second did not wait");
+            std::thread::yield_now();
+        }
         go.send(()).unwrap();
         let first = first.join().unwrap().unwrap();
         fenced(&second.join().unwrap().unwrap_err());
