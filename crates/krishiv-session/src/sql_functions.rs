@@ -328,6 +328,8 @@ pub(crate) struct QueryFunctions {
     /// declared one): a two-part call is no stored function, and a stored body's calls are
     /// `spark_catalog`'s.
     outside_session: bool,
+    /// The session's time zone (`None`: UTC), for the `timestampAsOf` options of the reads in a body.
+    zone: Option<krishiv_plan::analyzer::SessionZone>,
     /// The functions stored in the catalog's namespaces, as of the start of
     /// the query, and the namespace a bare name resolves in.
     stored: Arc<StoredFunctions>,
@@ -473,6 +475,7 @@ impl QueryFunctions {
             .eq_ignore_ascii_case(crate::catalog::CATALOG);
         Self {
             outside_session,
+            zone: None,
             path,
             base,
             map,
@@ -497,6 +500,7 @@ impl QueryFunctions {
             catalog: Arc::clone(&self.catalog),
             case_sensitive: self.case_sensitive,
             outside_session: self.outside_session,
+            zone: self.zone,
             stored: Arc::clone(&self.stored),
             path: self.path.clone(),
             views: self.views.clone(),
@@ -735,6 +739,12 @@ impl QueryFunctions {
         self
     }
 
+    /// This registry casting the timestamps of read options in `zone`.
+    pub(crate) fn in_zone(mut self, zone: Option<krishiv_plan::analyzer::SessionZone>) -> Self {
+        self.zone = zone;
+        self
+    }
+
     /// This registry resolving bare names through `path`.
     pub(crate) fn with_path(mut self, path: Vec<Vec<String>>) -> Self {
         self.path = path;
@@ -964,6 +974,7 @@ impl QueryFunctions {
             CallRule::Bound(bound) => return bound.names.get(name).cloned(),
             CallRule::View | CallRule::TempView(_) => true,
             CallRule::Body | CallRule::Source(_) => false,
+            CallRule::Catalog => return None,
         };
         let name = fold(name, self.case_sensitive);
         let from_path = path.iter().find_map(|entry| match entry.as_slice() {
@@ -1057,6 +1068,8 @@ pub(crate) enum CallRule<'a> {
     /// else in the catalog and namespace it was created in (ADR 0008, Update 2026-12-23). No
     /// temporary function or session UDF of the reader answers a bare call.
     Source(&'a krishiv_plan::analyzer::ResolvedIn),
+    /// A catalog view's text: no stored or temporary function answers a bare call.
+    Catalog,
 }
 
 impl QueryFunctions {
