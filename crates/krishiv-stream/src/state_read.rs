@@ -146,11 +146,11 @@ impl StateRead {
             Some(manifest) => manifest,
             None => batch(&root, &log, &options).await?,
         };
-        Self::of_manifest(options, manifest)
+        Self::of_manifest(options, &manifest)
     }
 
-    fn of_manifest(mut options: StateReadOptions, manifest: Manifest) -> Result<Self> {
-        check_readable(&manifest)?;
+    fn of_manifest(mut options: StateReadOptions, manifest: &Manifest) -> Result<Self> {
+        check_readable(manifest)?;
         let (id, operator) = (manifest.operators.iter())
             .find(|(_, op)| i64::from(op.ordinal) == i64::from(options.operator_id))
             .ok_or_else(|| {
@@ -204,7 +204,6 @@ impl StateRead {
     /// # Errors
     /// In the stream: a state file that is damaged, missing or removed by the query's retention, and the store's
     /// errors. The rows before an error are not the whole state.
-    #[must_use]
     pub fn open(
         &self,
         partition: u32,

@@ -44,9 +44,12 @@ fn names_are_case_insensitive_and_values_are_trimmed_where_spark_does() {
     assert!(!options.flatten_collection_types);
 }
 
+/// Options of a read, and what the error for them names.
+type BadCase<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+
 #[test]
 fn each_bad_option_has_sparks_error() {
-    let cases: &[(&[(&str, &str)], &[&str])] = &[
+    let cases: &[BadCase<'_>] = &[
         (&[("operatorId", "-1")], &["IS_NEGATIVE", "operatorId"]),
         (
             &[("operatorId", "a")],

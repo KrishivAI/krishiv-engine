@@ -59,7 +59,7 @@ impl SessionCatalog {
         let entry = Arc::new(TempTable::Provider {
             columns,
             table,
-            user_code: false,
+            code: super::SourceCode::Engine,
         });
         let mut tables = self.tables.write().unwrap_or_else(PoisonError::into_inner);
         tables.insert(
