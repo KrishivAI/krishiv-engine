@@ -428,7 +428,8 @@ impl Memory {
         Ok(meter)
     }
 
-    /// Closes an account: the readings stop. Its bytes go back to the query when the last reference is dropped.
+    /// Closes an account: the readings stop. Its bytes go back to the query when the worker is charged as idle
+    /// ([`Memory::idle`]) or the last reference is dropped.
     pub(crate) fn end(&self, meter: &Arc<Meter>) {
         lock(&self.meters).retain(|m| !Arc::ptr_eq(m, meter));
         let _holding = lock(&meter.holding);
@@ -436,9 +437,14 @@ impl Memory {
     }
 
     /// The account of the worker of `meter` as an idle one; `None` when the process has no room for it, and the
-    /// worker must be stopped. Never waits (the caller holds the pool's lock).
+    /// worker must be stopped. The query's bytes go back first: both pools are under the process's, which need not
+    /// have room for the worker twice. Never waits.
     pub(crate) fn idle(&self, meter: &Meter) -> Option<IdleBytes> {
         let bytes = meter.resident.load(Ordering::Relaxed);
+        drop(std::mem::replace(
+            &mut *lock(&meter.holding),
+            Holding::Unbilled,
+        ));
         let reservation = match self.idle.get() {
             None => None,
             Some(idle) => {

@@ -765,17 +765,18 @@ impl Pool {
         }
     }
 
-    /// Charges what `worker` holds to the query of `memory`, then gives back its charge as an idle worker.
+    /// Charges what `worker` holds to the query of `memory` instead of to the process as an idle worker. The idle
+    /// charge goes back first: the process need not have room for the worker twice.
     fn account(
         &self,
         worker: &mut Worker,
         memory: Option<&Arc<dyn MemoryPool>>,
     ) -> Result<Arc<Meter>, KrishivError> {
+        worker.idle_memory = None;
         let meter = self
             .inner
             .memory
             .lease(worker.raw_pid(), worker.pidfd(), memory)?;
-        worker.idle_memory = None;
         worker.charge = meter.charge().cloned();
         Ok(meter)
     }
@@ -1273,8 +1274,8 @@ pub(crate) struct Lease {
     pool: Arc<Inner>,
     key: Key,
     worker: Option<Worker>,
-    /// The worker's account with its query. Dropped with the lease, so the query's bytes go back only once the
-    /// worker is charged as idle or stopped.
+    /// The worker's account with its query. The query's bytes go back when the worker is charged as idle, else with
+    /// the lease, once the worker is stopped.
     meter: Arc<Meter>,
     reusable: bool,
 }

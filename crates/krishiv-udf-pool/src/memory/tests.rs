@@ -223,3 +223,36 @@ fn idle_bytes_are_the_process_pools_until_dropped() {
     child.kill().expect("kill");
     child.wait().expect("wait");
 }
+
+/// The query's pool is under the process's: a worker that takes more than half of it still goes from the one account
+/// to the other.
+#[test]
+fn a_worker_becomes_idle_without_room_for_it_twice() {
+    let (mut child, fd) = victim();
+    let now = resident_bytes(own_pid(), false).expect("own");
+    let root = root(now + now / 2 + SLACK);
+    let memory = Memory::new(false);
+    memory
+        .thread
+        .set(std::thread::current())
+        .expect("not started");
+    memory.attach(Arc::clone(&root) as Arc<dyn MemoryPool>);
+    let query = Arc::clone(&root) as Arc<dyn MemoryPool>;
+    let meter = memory.lease(own_pid(), fd, Some(&query)).expect("lease");
+    let bytes = meter.resident.load(Ordering::Relaxed);
+    assert_eq!(root.reserved(), bytes);
+    memory.end(&meter);
+
+    let idle = memory
+        .idle(&meter)
+        .expect("the worker's own bytes are free");
+    assert_eq!(idle.bytes(), bytes);
+    assert_eq!(root.reserved(), bytes, "charged once");
+    drop(meter);
+    assert_eq!(root.reserved(), bytes, "and the query gave its bytes back");
+
+    drop(idle);
+    assert_eq!(root.reserved(), 0);
+    child.kill().expect("kill");
+    child.wait().expect("wait");
+}
