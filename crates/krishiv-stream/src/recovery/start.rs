@@ -9,9 +9,9 @@
 //!    plan (D1, D2), `maxAncestors` (D3), the fall-back conditions and the replay. A start refused
 //!    here writes nothing. Then, on a local disk, the names of all files found are synced, and
 //!    the bytes of those of a build that did not sync them, after which the checks run again. That
-//!    happens once: each further attempt syncs only the files added since and those it reads, so
-//!    that a run that still writes cannot hold the start up with the size of its checkpoint. A store
-//!    that does not refuse a second create is refused.
+//!    happens once: after it only files that came since are synced, before the checks and again
+//!    between them and step 2, so that a run that still writes cannot hold the start up with the
+//!    size of its checkpoint. A store that does not refuse a second create is refused.
 //! 2. It creates the next log slot as a `start` entry. A slot already taken starts over; another
 //!    start above it means this one was replaced.
 //! 3. It writes `generations/<g>` with the verify depth it owes (D4), chooses again on the final
@@ -360,21 +360,18 @@ async fn attempt<C: StartChecks + Sync>(
     wrote: &mut bool,
 ) -> Result<Attempt, KrishivError> {
     let claim = &config.claim;
-    // The files this start has synced or found synced, once it has.
-    let mut listed: Option<HashSet<String>> = None;
+    // Whether this start has synced what it found.
+    let mut synced = false;
     let mut exclusive = false;
     loop {
         // Listed before the look, which then sees the run behind each of these. A file that comes
-        // later is not in the list, so it is synced as it is read.
+        // later is not in the list, so its bytes are synced below.
         let found = log.found().await?;
-        if let Some(listed) = &mut listed {
+        if synced {
             // Another run took the slot, or may have while the files were synced, and it can be of a
-            // build that does not sync them. Before the look and not after it, so that every further
-            // attempt gets as far as its own entry.
-            let added = found.iter().filter(|f| !listed.contains(*f));
-            let added: Vec<String> = added.cloned().collect();
-            listed.extend(added.iter().cloned());
-            log.sync_added(added).await?;
+            // build that does not sync them. Before the look, which reads the log: from there on
+            // little is left to sync, and the entry is written before the other run's next one.
+            log.sync_added(&found).await?;
         }
         let look = match look(log, config, checks).await {
             Ok(look) => look,
@@ -386,12 +383,15 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
         // The start entry must not outlive a power failure that takes back a file it rests on.
-        if listed.is_none() {
-            listed = Some(found.iter().cloned().collect());
+        if !synced {
+            synced = true;
             if log.sync_all_found(found, look.synced).await? {
                 continue;
             }
         }
+        // Nor one that came since and that the look had no need to read, as the restored epoch's
+        // record: a run writes it before the checkpoint, so it is in this list.
+        log.sync_added(&log.found().await?).await?;
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
             expected_checkpoint: claim.expected_checkpoint,

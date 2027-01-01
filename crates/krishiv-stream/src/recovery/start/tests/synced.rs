@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::operator::{entry, on_disk};
+use super::operator::{Written, entry, on_disk};
 use super::*;
 use crate::checkpoint_level::SYNCED_LEVEL;
 
@@ -113,24 +113,33 @@ async fn a_run_of_an_older_build_that_starts_meanwhile_is_noticed() {
     }
 }
 
-/// A live run of an older build that writes a checkpoint in the time a sync of all files takes: the
+/// The entry of `slot`, which is the checkpoint of the epoch with its number, and the epoch's record, by
+/// the live run that started at slot 0.
+fn live_checkpoint(store: &Arc<InMemory>, slot: u64) -> Vec<Written> {
+    let epochs: Vec<u64> = (1..=slot).collect();
+    let body = EntryBody::Checkpoint(Box::new(manifest(slot, 0)));
+    let entry = encode_entry(headers(&epochs).last().unwrap(), &body, W).unwrap();
+    vec![
+        live_record(store, slot),
+        (Arc::clone(store), entry_path(slot), entry),
+    ]
+}
+
+fn live_record(store: &Arc<InMemory>, epoch: u64) -> Written {
+    let header = RecordHeader::new(0, Some(EpochId(epoch - 1)));
+    let record = encode_record(&one_source_record(epoch), &header, W).unwrap();
+    (Arc::clone(store), record_path(EpochId(epoch)), record)
+}
+
+/// A live run of an older build that writes a checkpoint in the time it takes to sync a few files: the
 /// start syncs them all once, and then only what was added.
 #[tokio::test]
 async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     let store = ran_at(SYNCED_LEVEL - 1).await;
     let (synced, log) = on_disk(&store);
-    let epochs: Vec<u64> = (1..=6).collect();
-    let headers = headers(&epochs);
-    for (slot, header) in (0..).zip(&headers).skip(2) {
-        let body = EntryBody::Checkpoint(Box::new(manifest(slot, 0)));
-        let record = RecordHeader::new(0, Some(EpochId(slot - 1)));
-        let record = encode_record(&one_source_record(slot), &record, W).unwrap();
-        let files = [
-            (entry_path(slot), encode_entry(header, &body, W).unwrap()),
-            (record_path(EpochId(slot)), record),
-        ];
-        let files = files.map(|(rel, bytes)| (Arc::clone(&store), rel, bytes));
-        synced.live.lock().unwrap().push_back(files.to_vec());
+    for slot in 2..=6 {
+        let files = live_checkpoint(&store, slot);
+        synced.live.lock().unwrap().push_back(files);
     }
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
     assert_eq!((s.generation, s.start_slot), (1, 3));
@@ -143,6 +152,31 @@ async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     let got = synced.take();
     for file in [entry(2), format!("q/{}", record_path(EpochId(2)))] {
         assert!(got.contains(&file), "{file}: {got:?}");
+    }
+}
+
+/// A checkpoint and the record after it that come while the start syncs the files added before: the
+/// start does not read the checkpoint's own record, and still the run after it rests on it.
+#[tokio::test]
+async fn a_record_that_the_start_does_not_read_is_synced_before_its_entry() {
+    let store = ran_at(SYNCED_LEVEL - 1).await;
+    let (synced, log) = on_disk(&store);
+    // Enough files that syncing them leaves the time for the next checkpoint.
+    let mut first = live_checkpoint(&store, 2);
+    for n in 0..3 {
+        first.push((Arc::clone(&store), format!("sources/0/{n}"), b"x".to_vec()));
+    }
+    let mut second = live_checkpoint(&store, 3);
+    second.push(live_record(&store, 4));
+    synced.live.lock().unwrap().extend([first, second]);
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.start_slot), (1, 4));
+    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(3)));
+    let got = synced.take();
+    for epoch in [3, 4] {
+        let file = format!("q/{}", record_path(EpochId(epoch)));
+        let times = got.iter().filter(|f| **f == file).count();
+        assert_eq!(times, 1, "{file}: {got:?}");
     }
 }
 
@@ -247,6 +281,6 @@ async fn before_a_start_and_on_an_object_store_a_read_syncs_nothing() {
     assert_eq!(synced.take(), [""; 0]);
     let root = CheckpointRoot::new(Arc::clone(&store) as _, Path::from("q"));
     let found = root.found().await.unwrap();
-    assert_eq!(found, [""; 0]);
+    assert!(found.is_empty());
     assert!(!root.sync_all_found(found, true).await.unwrap());
 }

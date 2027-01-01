@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use krishiv_types::stream::SinkId;
@@ -127,7 +127,7 @@ async fn a_fence_over_a_broken_head_rebuilds_its_bounds() {
     unchanged(&log, &[0, 1, 2, 3]).await;
 }
 
-/// A sync of this many files takes as long as a live run takes for a checkpoint.
+/// Syncing this many files, together or one by one, takes as long as a live run takes for a checkpoint.
 const MANY: usize = 5;
 
 /// A file another run writes.
@@ -140,8 +140,9 @@ pub(super) struct Synced {
     pub(super) fails: AtomicBool,
     /// The next sync of one file finds it deleted.
     pub(super) gone: AtomicBool,
-    /// The checkpoints of a live run, each written during one sync of [`MANY`] files.
+    /// The checkpoints of a live run, each written when [`MANY`] files were synced since the last one.
     pub(super) live: Mutex<VecDeque<Vec<Written>>>,
+    since: AtomicUsize,
 }
 
 impl Synced {
@@ -151,6 +152,18 @@ impl Synced {
 }
 
 impl Synced {
+    /// Lets the live run write its next checkpoint if it has had the time.
+    async fn pass_time(&self, files: usize) {
+        if self.since.fetch_add(files, Ordering::Relaxed) + files < MANY {
+            return;
+        }
+        self.since.store(0, Ordering::Relaxed);
+        let next = self.live.lock().ok().and_then(|mut l| l.pop_front());
+        for (store, rel, bytes) in next.into_iter().flatten() {
+            put_raw(&store, &rel, bytes).await;
+        }
+    }
+
     fn sync(&self, what: impl IntoIterator<Item = String>) -> object_store::Result<()> {
         if self.fails.swap(false, Ordering::Relaxed) {
             return Err(object_store::Error::Generic {
@@ -177,6 +190,7 @@ impl SyncFound for Synced {
                     source: "deleted".into(),
                 });
             }
+            self.pass_time(1).await;
             self.sync([path.to_string()])
         })
     }
@@ -188,12 +202,7 @@ impl SyncFound for Synced {
         dirs: Vec<Path>,
     ) -> BoxFuture<'_, object_store::Result<()>> {
         Box::pin(async move {
-            if files.len() >= MANY {
-                let next = self.live.lock().ok().and_then(|mut l| l.pop_front());
-                for (store, rel, bytes) in next.into_iter().flatten() {
-                    put_raw(&store, &rel, bytes).await;
-                }
-            }
+            self.pass_time(files.len()).await;
             self.sync(files.iter().map(Path::to_string))?;
             self.sync(dirs.iter().map(|d| format!("{d}/")))
         })
