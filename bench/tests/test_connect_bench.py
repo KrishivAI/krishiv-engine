@@ -591,3 +591,20 @@ def test_a_session_that_does_not_stop_does_not_hold_the_teardown(monkeypatch):
     connect_bench.teardown(SimpleNamespace(engine=engine, teardown=lambda: done.append(engine.spark)))
     release.set()
     assert done == [None]
+
+
+def test_a_server_that_stops_answering_in_the_window_ends_the_case(servers, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(connect_bench, "CASE_LIMIT", 0.5)
+    monkeypatch.setattr(connect_bench, "check_running", lambda _: release.wait())
+    spark = FakeSpark()
+    with pytest.raises(TimeoutError, match="the case did not end"):
+        connect_bench.kafka_case(driver(spark=spark), "delay", 20, 10, 0.01, "t")
+    release.set()
+    assert servers[-2:] == ["drop bench-t", f"remove {connect_bench.SINK}/t"]
+
+
+def test_catching_up_counts_only_the_rows_of_the_completed_batches():
+    spark = FakeSpark()
+    connect_bench.committed(spark, "/x", 2.0, 30)
+    assert spark.selected[-1] == "at <= 2000000 AND id < 30"

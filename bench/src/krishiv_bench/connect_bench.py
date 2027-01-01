@@ -55,6 +55,7 @@ SPARK_KAFKA = "kafka:29092"
 # The Krishiv server runs on the host, and by default reaches no loopback address.
 KRISHIV_CONF = [("krishiv.io.egress.allowedCidrs", "127.0.0.0/8")]
 SINK = "/tmp/spark/connect-bench"  # in the compose volume, so it survives a kill of the container
+CASE_LIMIT = 3600.0  # of a stream case, beside the time of its windows: its own waits are shorter
 
 
 def expected(rows: int) -> list:
@@ -168,11 +169,13 @@ def stamped(rows: Any) -> Any:
 
 
 def repeated(sent: Any, got: Any) -> int:
-    """The ids that are there more often than one replay explains: the producer may send a row twice, and the query
-    may write each of those records twice."""
-    topic = sent.selectExpr("id", "count(*) OVER (PARTITION BY id) AS t").distinct()
-    sink = got.selectExpr("id", "count(*) OVER (PARTITION BY id) AS n").distinct()
-    return sink.join(topic, "id").where("n > 2 * t OR t > 2").count()
+    """The records that are there more often than one replay explains: the producer may send an id twice, and the
+    query may write each of those records, which the send time tells apart, twice."""
+    of_id = "count(*) OVER (PARTITION BY id) AS ids"
+    of_record = "count(*) OVER (PARTITION BY id, sent)"
+    topic = sent.selectExpr("id", "sent", of_id, f"{of_record} AS t").distinct()
+    sink = got.selectExpr("id", "sent", f"{of_record} AS n").distinct()
+    return sink.join(topic, ["id", "sent"]).where("n > 2 * t OR ids > 2").count()
 
 
 def differing(a: Any, b: Any) -> int:
@@ -269,11 +272,20 @@ def wait_for(done, seconds: float, what: str, pause: float = 0.2) -> None:
         time.sleep(pause)
 
 
-def committed(spark: Any, sink: str, until: float) -> int:
+def bounded(call, seconds: float, what: str) -> Any:
+    """What ``call`` returns; a TimeoutError when it does not return in ``seconds``."""
+    found: list[Any] = []
+    wait_for(lambda: found.append(call()) or True, seconds, what)
+    return found[0]
+
+
+def committed(spark: Any, sink: str, until: float, below: int | None = None) -> int:
     """Different rows in the files of the sink written up to ``until``: a row written again is no progress. The count
-    may run later than ``until``. A read that fails raises: a count of 0 would pass old rows off as new ones."""
+    may run later than ``until``. With ``below`` only ids under it count. A read that fails raises: a count of 0 would
+    pass old rows off as new ones."""
     rows = spark.read.parquet(f"{sink}/out").selectExpr("id", "unix_micros(_metadata.file_modification_time) AS at")
-    return rows.where(f"at <= {int(until * 1e6)}").select("id").distinct().count()
+    wanted = f"at <= {int(until * 1e6)}" + ("" if below is None else f" AND id < {below}")
+    return rows.where(wanted).select("id").distinct().count()
 
 
 def has_output(spark: Any, sink: str) -> bool:
@@ -334,9 +346,14 @@ def kafka_case(driver: SparkDriver, op: str, rows: int, rate: int, seconds: floa
     make_topic(topic)
     queries: list[Any] = []
     try:
+        # a server that stops answering must not hold the run, and the bench lock, at whatever call it happens
         if op == "drain":
-            return drain_case(driver, rows, topic, sink, queries)
-        return stream_case(driver, op, rate, seconds, topic, sink, queries)
+            return bounded(lambda: drain_case(driver, rows, topic, sink, queries), CASE_LIMIT, "the case did not end")
+        return bounded(
+            lambda: stream_case(driver, op, rate, seconds, topic, sink, queries),
+            CASE_LIMIT + 2 * seconds,
+            "the case did not end",
+        )
     finally:
         for query in queries:
             with contextlib.suppress(Exception):  # stopped already, or gone with the server
@@ -413,7 +430,7 @@ def stream_case(
     completed = produced(queries[0], rate)
     if op == "delay" and moving:  # the running query writes the rows of the window: the drain's delays are not its
         spark = driver.engine.spark
-        wait_for(lambda: committed(spark, sink, time.time()) >= completed, 120, "the sink did not catch up")
+        wait_for(lambda: committed(spark, sink, time.time(), completed) >= completed, 120, "the sink did not catch up")
     stop(queries[1])
     check_failed(queries)
     spark = driver.engine.spark
