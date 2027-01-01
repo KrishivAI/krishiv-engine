@@ -31,7 +31,8 @@ plan.save("/shared/run-1.plan")
 ```
 
 `global_batch_size` is the number of rows in one step over **all** ranks. `describe()` shows the order settings, the
-rows an epoch leaves out, and for each number of ranks the peak memory and the bytes read before the first batch.
+rows an epoch leaves out, and for each number of ranks the memory limit Krishiv calculates and the bytes read before
+the first batch. Both numbers are calculated from the files' row groups; see [Not measured yet](#not-measured-yet).
 
 Make the plan once, save it where every rank can read it, and open the same file everywhere. The file holds the names
 of the table's files and the query with its literals, so protect it as you protect the table.
@@ -141,6 +142,17 @@ plan = loader_plan(df, like=LoaderPlan.load(spark, "/shared/run-1.plan"))
 ```
 
 A state of the old plan does not fit the new one, so the run starts at the beginning of an epoch.
+
+## Not measured yet
+
+The loader is new, and these have not been measured:
+
+- its speed, also compared with other loaders;
+- the time to the first batch after a run continues;
+- the real peak memory of a rank against the calculated limit.
+
+The measurements are planned for January 2027. Until then, leave room above the calculated memory and try the loader
+with your own data first.
 
 ## MLlib
 

@@ -60,8 +60,8 @@ class LoaderPlan:
             raise
 
     def describe(self) -> str:
-        """The order settings, the rows an epoch leaves out or repeats, and per rank count the peak memory and the
-        bytes read before the first batch."""
+        """The order settings, the rows an epoch leaves out or repeats, and per rank count the calculated memory limit
+        and the bytes read before the first batch. Both are calculated from the row groups, not measured."""
         return self._native.describe()
 
     @property

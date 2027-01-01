@@ -426,7 +426,7 @@ fn describe(plan: &LoaderPlan) -> Result<String> {
     }
     let _ = writeln!(
         out,
-        "  per rank, all ranks on this machine, {DEFAULT_PREFETCH} batches read ahead:"
+        "  calculated, not measured; per rank, all ranks on this machine, {DEFAULT_PREFETCH} batches read ahead:"
     );
     for ranks in (1..=order.lanes).filter(|n| order.lanes.is_multiple_of(*n)) {
         let shape = RankShape {
