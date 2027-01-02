@@ -171,7 +171,8 @@ def test_a_saved_plan_gives_the_same_order(spark, table, tmp_path):
     assert isinstance(plan._native.to_bytes(), bytes)
     file = tmp_path / "run.plan"
     plan.save(file)
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # Windows has no POSIX permission bits
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
     loaded = LoaderPlan.load(spark, file)
     assert loaded.plan_hash == plan.plan_hash
