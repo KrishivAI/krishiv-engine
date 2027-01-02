@@ -291,6 +291,33 @@ fn a_long_text_does_not_count_as_elements_of_a_list_beside_it() {
     }
 }
 
+/// A list is decoded from a copy of its encoded elements, and a list in a list from one more.
+#[test]
+fn the_bytes_of_a_cut_cover_the_copies_a_list_is_decoded_from() {
+    const LONG: usize = 1 << 20;
+    let long = Arc::new(BinaryArray::from_iter_values([vec![1_u8; LONG]])) as ArrayRef;
+    let list = |values: ArrayRef| {
+        let item = Arc::new(Field::new("element", values.data_type().clone(), true));
+        Arc::new(ListArray::new(
+            item,
+            OffsetBuffer::from_lengths([1]),
+            values,
+            None,
+        )) as ArrayRef
+    };
+    let once = list(long);
+    for (key, copies) in [(Arc::clone(&once), 2), (list(once), 3)] {
+        let batch = batch_of(vec![Arc::new(Int64Array::from(vec![1])), key]);
+        let aggregate = call(&batch, F::Sum, 0);
+        let agg = KeyedAggregate::new(spec_of(&batch, aggregate, vec![1], None)).unwrap();
+        let mut groups = agg.groups().unwrap();
+        assert!(groups.add(&batch, &mut |_| true).unwrap());
+        let (_, bytes) = groups.cut(0..1).unwrap();
+        assert!(bytes > copies * LONG, "{bytes} of {copies} copies");
+        assert!(bytes < (copies + 1) * LONG, "{bytes} of {copies} copies");
+    }
+}
+
 /// Groups without a vector hold nothing, and each takes the width of one in the column.
 #[test]
 fn the_bytes_of_a_cut_cover_null_vectors() {
@@ -335,6 +362,21 @@ fn the_bytes_of_a_cut_cover_null_vectors() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A boolean takes two bits, its value and its validity, also in a NULL vector of them.
+#[test]
+fn the_bytes_of_a_cut_count_booleans_in_bits() {
+    let element = Arc::new(Field::new("element", DataType::Boolean, true));
+    let vector = DataType::FixedSizeList(element, 2 << 20);
+    let batch = batch_of(vec![arrow_array::new_null_array(&vector, 1)]);
+    let ignore_nulls = false;
+    let aggregate = call(&batch, F::First { ignore_nulls }, 0);
+    let agg = KeyedAggregate::new(spec_of(&batch, aggregate, vec![], None)).unwrap();
+    let mut groups = agg.groups().unwrap();
+    assert!(groups.add(&batch, &mut |_| true).unwrap());
+    let (_, bytes) = groups.cut(0..1).unwrap();
+    assert!((512 << 10..4 << 20).contains(&bytes), "{bytes}");
 }
 
 /// `keep(x)`: a state of eight bytes for every row of its group.

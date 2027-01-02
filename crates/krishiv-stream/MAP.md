@@ -42,7 +42,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   and keeps state of the same layout as without it, so a restart may change between the two forms. It has no state of
   its own. A task has one running state for a group's rows of an epoch, as Spark's partial aggregate, so a sum can
   overflow on the way where the one-step form does not. Groups leave before the barrier when memory is short; the room
-  for their rows (`KeyedGroups::{room, cut}`) is held before they are built. No plan uses it yet: a stateful chain still runs as one task.
+  for their rows (`KeyedGroups::{room, cut}`) is held before they are built. No plan uses it yet: a planned aggregate reads the rows themselves.
 - `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
   that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
   yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not

@@ -25,8 +25,7 @@ impl ListKeys {
         let mut most = Vec::new();
         for (ty, key) in types.iter().zip(keys) {
             if lists(ty) > 0 {
-                let rows: Vec<_> = (0..key.len()).map(|i| (i, i + 1)).collect();
-                measure(ty, key, &rows, &mut most);
+                measure(ty, key, key.len(), &|i| (i, i + 1), &mut most);
             }
         }
         Self(most)
@@ -85,6 +84,23 @@ impl Count<'_> {
     }
 }
 
+/// How many lists and maps lie inside each other in `ty`, at most. A list is decoded from a copy of its encoded
+/// elements, which stays until they are decoded, so that many copies of a key are held at once.
+pub(super) fn depth(ty: &DataType) -> usize {
+    match ty {
+        DataType::List(f)
+        | DataType::LargeList(f)
+        | DataType::ListView(f)
+        | DataType::LargeListView(f)
+        | DataType::Map(f, _) => 1 + depth(f.data_type()),
+        DataType::FixedSizeList(f, _) => depth(f.data_type()),
+        DataType::Struct(fields) => {
+            (fields.iter().map(|f| depth(f.data_type())).max()).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
 /// The lists and maps in `ty`.
 fn lists(ty: &DataType) -> usize {
     match ty {
@@ -99,39 +115,40 @@ fn lists(ty: &DataType) -> usize {
     }
 }
 
-/// Adds the most elements one key has in each list of `array`, of type `ty`; `keys` are the rows of `array` that belong
-/// to each key. A list this cannot read has no limit, so that only the encoded bytes bound it.
-fn measure(ty: &DataType, array: &dyn Array, keys: &[(usize, usize)], most: &mut Vec<usize>) {
+/// The rows of an array that belong to a key, from its first to the one behind its last.
+type Rows<'a> = &'a dyn Fn(usize) -> (usize, usize);
+
+/// Adds the most elements one of the `n` keys has in each list of `array`, of type `ty`; `rows` gives the rows of
+/// `array` that belong to a key. This runs before the memory of the batch is held, so it looks the rows up through the
+/// offsets and keeps none. A list this cannot read has no limit, so that only the encoded bytes bound it: the two list
+/// views, which no column has (`krishiv_types` refuses them).
+fn measure(ty: &DataType, array: &dyn Array, n: usize, rows: Rows<'_>, most: &mut Vec<usize>) {
     match (ty, array.data_type()) {
         (DataType::List(f), DataType::List(_)) => {
             let a = array.as_list::<i32>();
-            let keys = elements(a.offsets(), keys, most);
-            measure(f.data_type(), a.values(), &keys, most);
+            elements(f.data_type(), a.offsets(), a.values(), n, rows, most);
         }
         (DataType::LargeList(f), DataType::LargeList(_)) => {
             let a = array.as_list::<i64>();
-            let keys = elements(a.offsets(), keys, most);
-            measure(f.data_type(), a.values(), &keys, most);
+            elements(f.data_type(), a.offsets(), a.values(), n, rows, most);
         }
         (DataType::Map(f, _), DataType::Map(..)) => {
             let a = array.as_map();
-            let keys = elements(a.offsets(), keys, most);
-            measure(f.data_type(), a.entries(), &keys, most);
+            elements(f.data_type(), a.offsets(), a.entries(), n, rows, most);
         }
-        (DataType::FixedSizeList(f, n), DataType::FixedSizeList(_, m)) if n == m => {
-            let n = usize::try_from(*n).unwrap_or(0);
-            let keys: Vec<_> = keys.iter().map(|&(from, to)| (from * n, to * n)).collect();
-            measure(
-                f.data_type(),
-                array.as_fixed_size_list().values(),
-                &keys,
-                most,
-            );
+        (DataType::FixedSizeList(f, size), DataType::FixedSizeList(_, m)) if size == m => {
+            let size = usize::try_from(*size).unwrap_or(0);
+            let inner = |key| {
+                let (from, to) = rows(key);
+                (from * size, to * size)
+            };
+            let values = array.as_fixed_size_list().values();
+            measure(f.data_type(), values, n, &inner, most);
         }
         (DataType::Struct(fields), DataType::Struct(given)) if fields.len() == given.len() => {
             for (f, column) in fields.iter().zip(array.as_struct().columns()) {
                 if lists(f.data_type()) > 0 {
-                    measure(f.data_type(), column, keys, most);
+                    measure(f.data_type(), column, n, rows, most);
                 }
             }
         }
@@ -139,15 +156,25 @@ fn measure(ty: &DataType, array: &dyn Array, keys: &[(usize, usize)], most: &mut
     }
 }
 
-/// The elements that belong to each key, whose lists are at `keys`; adds the most of one key.
+/// [`measure`] of a list with these `offsets` into `values`, of type `ty`.
 fn elements<O: OffsetSizeTrait>(
+    ty: &DataType,
     offsets: &OffsetBuffer<O>,
-    keys: &[(usize, usize)],
+    values: &dyn Array,
+    n: usize,
+    rows: Rows<'_>,
     most: &mut Vec<usize>,
-) -> Vec<(usize, usize)> {
-    let keys: Vec<_> = (keys.iter())
-        .map(|&(from, to)| (offsets[from].as_usize(), offsets[to].as_usize()))
-        .collect();
-    most.push(keys.iter().map(|(from, to)| to - from).max().unwrap_or(0));
-    keys
+) {
+    let inner = |key| {
+        let (from, to) = rows(key);
+        (offsets[from].as_usize(), offsets[to].as_usize())
+    };
+    let count = |key| {
+        let (from, to) = inner(key);
+        to - from
+    };
+    most.push((0..n).map(count).max().unwrap_or(0));
+    if lists(ty) > 0 {
+        measure(ty, values, n, &inner, most);
+    }
 }

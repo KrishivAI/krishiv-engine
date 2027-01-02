@@ -24,19 +24,26 @@ pub(crate) fn column_bound(bytes: usize, rows: usize) -> usize {
 /// The bytes that one row of type `ty` takes where it is NULL: its columns have a place for it all the same, and a
 /// vector one for each of its elements.
 fn null_row(ty: &DataType) -> usize {
+    null_bits(ty).div_ceil(8)
+}
+
+/// [`null_row`] in bits, as the values and the validity of booleans are.
+fn null_bits(ty: &DataType) -> usize {
     /// A view, or the offset of a list or a text.
     const PLACE: usize = 16;
-    let value = match ty {
+    let bytes = match ty {
+        DataType::Boolean => return 2,
         DataType::Struct(fields) => (fields.iter())
-            .map(|f| null_row(f.data_type()))
-            .fold(0, usize::saturating_add),
-        DataType::FixedSizeList(f, n) => {
-            null_row(f.data_type()).saturating_mul(usize::try_from(*n).unwrap_or(0))
-        }
+            .map(|f| null_bits(f.data_type()))
+            .fold(0, usize::saturating_add)
+            .div_ceil(8),
+        DataType::FixedSizeList(f, n) => (null_bits(f.data_type()))
+            .saturating_mul(usize::try_from(*n).unwrap_or(0))
+            .div_ceil(8),
         DataType::FixedSizeBinary(n) => usize::try_from(*n).unwrap_or(0),
         _ => ty.primitive_width().unwrap_or(PLACE),
     };
-    value.saturating_add(1)
+    bytes.saturating_add(1).saturating_mul(8)
 }
 
 impl Accumulator {

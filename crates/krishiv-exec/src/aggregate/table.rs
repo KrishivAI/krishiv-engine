@@ -319,17 +319,21 @@ impl AggTable {
     /// The bytes that [`state_batch`](Self::state_batch) of groups `ids` takes at its peak, beside the table: an upper
     /// bound, if an aggregate UDF's state takes at most two copies of what it holds ([`Accumulator::copies_whole`]).
     pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
-        /// A view, an offset and a validity byte of one value, or the slice a list is decoded from.
-        const VALUE: usize = 32;
+        /// A view, an offset and a validity byte of one value, and the slice of its encoded bytes where it is the
+        /// element of a list.
+        const VALUE: usize = 48;
         let keys = match self.core.keys() {
             0 => 0,
             _ => {
                 let encoded = (ids.iter())
                     .map(|&g| self.keys.row(g as usize).len())
                     .fold(0, usize::saturating_add);
-                let values = (self.lists).values(self.core.encoder.types(), ids.len(), encoded);
+                let types = self.core.encoder.types();
+                let values = self.lists.values(types, ids.len(), encoded);
+                let copies = types.iter().map(super::key_lists::depth).max().unwrap_or(0);
                 super::accumulator::column_bound(encoded, ids.len())
                     .saturating_add(values.saturating_mul(VALUE))
+                    .saturating_add(encoded.saturating_mul(copies))
             }
         };
         (self.accs.iter()).map(|a| a.states_bound(ids)).fold(
