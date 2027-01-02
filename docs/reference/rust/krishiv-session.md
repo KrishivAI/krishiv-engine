@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
 #### Re-export `ScopeCheck`
 
 ```rust
@@ -7876,6 +7882,7 @@ What the last refresh that wrote the table recorded.
 ```rust
 pub struct MvState {
     pub source_versions: std::collections::BTreeMap<String, String>,
+    pub source_tables: std::collections::BTreeMap<String, String>,
     pub table_version: Option<i64>,
     pub refreshed_def: Option<String>,
     pub epoch: u64,
@@ -7895,6 +7902,7 @@ pub struct MvState {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `source_versions` | `std::collections::BTreeMap<String, String>` | The version each source was read at, by source name. |
+| `source_tables` | `std::collections::BTreeMap<String, String>` | Every Delta table that refresh read, in `source_versions`' shape. Kept also when the<br>versions are not (a clock function, a source that is not Delta): it is the view's lineage. |
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
@@ -9022,6 +9030,7 @@ pub struct RefreshRecord {
     pub outcome: RefreshOutcome,
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
+    pub rows_are_a_sum: bool,
 }
 ```
 
@@ -9037,6 +9046,7 @@ pub struct RefreshRecord {
 | `outcome` | `RefreshOutcome` | How it ended. |
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
+| `rows_are_a_sum` | `bool` | The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its<br>outcome are those of all its commits, not the rows of the view. |
 
 ##### Implementations
 
@@ -17099,6 +17109,12 @@ pub use sessions::Transport;
 pub use streams::DeliveryGuarantee;
 ```
 
+### Re-export `StateSample`
+
+```rust
+pub use streams::StateSample;
+```
+
 ### Re-export `StreamInfo`
 
 ```rust
@@ -17675,6 +17691,12 @@ pub use python_udfs::python_source_call;
 pub use python_udfs::run_python_source_call;
 ```
 
+### Re-export `wait_for_source_call`
+
+```rust
+pub use python_udfs::wait_for_source_call;
+```
+
 ### Re-export `EngineRuntime`
 
 ```rust
@@ -17691,6 +17713,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

@@ -60,7 +60,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::exchange::stream::BarrierKind;
-use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceSplit, TaskId};
+use krishiv_types::stream::{EpochContext, EpochId, EpochRecord, SourceId, SourceSplit, TaskId};
 
 use super::cadence::{BarrierKinds, Cadence, CommitGroups};
 use super::commit_retry::GroupCommit;
@@ -131,6 +131,11 @@ struct Goal {
     call: u64,
     /// The sources' latest offsets, asked after the call was made.
     offsets: Offsets,
+    /// The splits that were cut back below their position when the offsets were asked
+    /// ([`CoordinatorIo::cut_back`]): a position in the old log says nothing about the rows of the
+    /// new one, so these are not reached. The offsets are asked again at each aligned epoch until
+    /// the readers went back.
+    cut_back: BTreeSet<SourceSplit>,
     /// The newest aligned epoch when the positions reached `offsets`: once the rows up to it are
     /// committed, the call is answered.
     met: Option<EpochId>,
@@ -229,8 +234,9 @@ pub struct ContinuousLoop<'a> {
     aligned: Option<EpochId>,
     /// What the calls not answered yet wait for.
     goal: Option<Goal>,
-    /// An epoch without rows did not reach `goal`: its offsets are asked again. Opaque offsets
-    /// only compare as equal, and a position may have passed such a goal between two cuts.
+    /// An epoch without rows did not reach `goal`, or a split of it was cut back: its offsets are
+    /// asked again. Opaque offsets only compare as equal, and a position may have passed such a
+    /// goal between two cuts.
     goal_stale: bool,
     /// The newest call answered ([`EpochHooks::processed`]).
     answered: u64,
@@ -548,6 +554,48 @@ impl<'a> ContinuousLoop<'a> {
         }
     }
 
+    /// Whether `split` has an owner or a start: it is not one to open from its initial offset.
+    fn knows(&self, split: &SourceSplit) -> bool {
+        self.positions.contains_key(split)
+            || self.core.ended_splits.contains(split)
+            || self.moved.contains_key(split)
+            || self.core.assignment.owner(split).is_some()
+            || (self.stored.values()).any(|r| r.start_offsets.contains_key(split))
+    }
+
+    /// Where `source`'s splits stand: each one's newest position, and for a split that has none
+    /// yet where its first reader will start. The source is listed, so a split added while the
+    /// query runs is in the answer before a record starts it. `None` on `Cancel`.
+    async fn standing(&mut self, source: SourceId) -> Result<Option<Offsets>, KrishivError> {
+        let io = self.core.io;
+        let mut at: Offsets = (self.positions.iter())
+            .filter(|(split, _)| split.source == source)
+            .map(|(split, at)| (split.clone(), at.clone()))
+            .collect();
+        let mut listed = raced!(self.core, io.splits(source), Ok(None));
+        let found = self.core.found.iter().filter(|s| s.source == source);
+        listed.extend(found.cloned());
+        for split in listed {
+            if at.contains_key(&split) || self.core.ended_splits.contains(&split) {
+                continue;
+            }
+            let start = if self.knows(&split) {
+                let stored =
+                    || (self.stored.values()).find_map(|r| r.start_offsets.get(&split).cloned());
+                self.moved.get(&split).cloned().or_else(stored)
+            } else if let Some(start) = self.starts.get(&split) {
+                Some(start.clone())
+            } else {
+                let initial = io.initial_offset(&split, false);
+                Some(raced!(self.core, initial, Ok(None)))
+            };
+            if let Some(start) = start {
+                let _new = at.insert(split, start);
+            }
+        }
+        Ok(Some(at))
+    }
+
     /// Asks the sources for their latest offsets when a call waits for them, and only then. An
     /// epoch without rows says nothing by itself: it may be a replayed one, or its barrier came
     /// before a slow fetch.
@@ -566,18 +614,24 @@ impl<'a> ContinuousLoop<'a> {
         }
         let io = self.core.io;
         let mut offsets = Offsets::new();
+        let mut cut_back = BTreeSet::new();
         for source in self.core.config.sources.clone() {
-            let at: Offsets = (self.positions.iter())
-                .filter(|(split, _)| split.source == source.id)
-                .map(|(split, at)| (split.clone(), at.clone()))
-                .collect();
+            let Some(at) = self.standing(source.id).await? else {
+                return Ok(());
+            };
             let latest = io.latest_offset(source.id, &at, &ReadLimit::All);
-            offsets.extend(raced!(self.core, latest, Ok(())));
+            for (split, latest) in raced!(self.core, latest, Ok(())) {
+                if (at.get(&split)).is_some_and(|at| io.cut_back(&split, at, &latest)) {
+                    let _new = cut_back.insert(split.clone());
+                }
+                let _old = offsets.insert(split, latest);
+            }
         }
         self.goal_stale = false;
         self.goal = Some(Goal {
             call,
             offsets,
+            cut_back,
             met: None,
         });
         self.settle_goal();
@@ -596,7 +650,9 @@ impl<'a> ContinuousLoop<'a> {
             let positions = &self.positions;
             let reached = goal.offsets.iter().all(|(split, latest)| {
                 core.ended_splits.contains(split)
-                    || (positions.get(split)).is_some_and(|at| core.io.reached(split, at, latest))
+                    || (!goal.cut_back.contains(split)
+                        && (positions.get(split))
+                            .is_some_and(|at| core.io.reached(split, at, latest)))
             });
             if !reached {
                 return;
@@ -1067,15 +1123,7 @@ impl<'a> ContinuousLoop<'a> {
         // only; after a failure `begin` lists them again, as no record holds their start.
         for source in self.core.config.sources.clone() {
             for split in raced!(self.core, io.splits(source.id), Ok(None)) {
-                let known = self.positions.contains_key(&split)
-                    || self.core.ended_splits.contains(&split)
-                    || self.moved.contains_key(&split)
-                    || self.core.assignment.owner(&split).is_some()
-                    || self
-                        .stored
-                        .values()
-                        .any(|r| r.start_offsets.contains_key(&split));
-                if !known {
+                if !self.knows(&split) {
                     let _new = self.core.found.insert(split);
                 }
             }
@@ -1299,7 +1347,8 @@ impl<'a> ContinuousLoop<'a> {
         }
         self.aligned = Some(epoch);
         self.settle_goal();
-        self.goal_stale |= rows.rows_in == 0 && self.goal.is_some();
+        self.goal_stale |=
+            (self.goal.as_ref()).is_some_and(|goal| rows.rows_in == 0 || !goal.cut_back.is_empty());
         let checkpoint = self.core.tracker.is_checkpoint(epoch) == Some(true);
         if checkpoint {
             self.core.source_commits.note(epoch, positions.clone());

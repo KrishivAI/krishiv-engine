@@ -2015,6 +2015,8 @@ Krishiv raises.
 | [`KRISHIV_ROW_TOO_LARGE_TO_READ`](krishiv.md#krishiv_row_too_large_to_read) | `54000` |
 | [`KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`](krishiv.md#krishiv_sample_fraction_out_of_range) | `22023` |
 | [`KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD`](krishiv.md#krishiv_schema_only_corrupt_record) | `0A000` |
+| [`KRISHIV_SECRET_NOT_FOUND`](krishiv.md#krishiv_secret_not_found) | `42704` |
+| [`KRISHIV_SECRET_UNAVAILABLE`](krishiv.md#krishiv_secret_unavailable) | `08000` |
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |

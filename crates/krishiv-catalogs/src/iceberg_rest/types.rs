@@ -319,6 +319,13 @@ fn restricts(v: Option<&Value>) -> bool {
 }
 
 impl LoadedTable {
+    /// Whether the catalog wants to plan this table's scans itself (`scan-planning-mode = server`).
+    pub(crate) fn planned_by_server(&self) -> bool {
+        self.config
+            .get("scan-planning-mode")
+            .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
+    }
+
     pub(crate) fn from_json(v: Value) -> Result<Self, RestError> {
         let mut m = object(v, "the load-table result")?;
         let restricted = restricts(m.get("read-restrictions"));

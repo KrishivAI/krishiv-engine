@@ -891,6 +891,10 @@ impl StreamSource for KafkaSource {
         matches!((decode_offset(at), decode_offset(head)), (Ok(at), Ok(head)) if at >= head)
     }
 
+    fn cut_back(&self, _split: &SplitId, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        matches!((decode_offset(at), decode_offset(latest)), (Ok(at), Ok(latest)) if at > latest)
+    }
+
     fn supports_available_now(&self) -> bool {
         true
     }

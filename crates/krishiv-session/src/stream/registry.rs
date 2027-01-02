@@ -283,7 +283,10 @@ impl Launch {
             .map_or_else(crate::system::TextPolicy::default, |rt| {
                 crate::system::TextPolicy::from_config(&rt.config)
             });
-        policy.apply_message_with(&super::cause_text(e), e.message_parameters())
+        match e.text_for_others() {
+            Some(text) => policy.apply_message_with(&text, &[]),
+            None => policy.apply_message_with(&super::cause_text(e), e.message_parameters()),
+        }
     }
 
     /// Changes this query's row of `system.streams`.

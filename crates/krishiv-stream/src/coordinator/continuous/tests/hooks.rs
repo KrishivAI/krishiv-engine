@@ -218,6 +218,86 @@ async fn epochs_without_rows_do_not_answer_a_call_while_the_source_holds_more() 
     assert!(io.latest_asked.load(Ordering::SeqCst) > 1, "asked again");
 }
 
+/// A split added while the query runs, with rows in it before the call: the call waits for them,
+/// though no record starts the split yet when the sources are asked.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_waits_for_the_rows_of_a_split_not_opened_yet() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    let new = split(7);
+    *io.latest.lock().unwrap() = [
+        (split(0), off(0)),
+        (split(1), off(0)),
+        (new.clone(), off(1)),
+    ]
+    .into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    acked_later(&io, &start, &[(0, 0), (0, 0), (0, 0)]);
+    let call = async {
+        // After the record of e1 was opened, which is the last one before the split is listed.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        io.added.lock().unwrap().push((0, new.clone()));
+        hooks.wanted.store(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(3_200)).await;
+        assert!(io.latest_asked.load(Ordering::SeqCst) > 0);
+        let assigned = io.assigned.lock().unwrap().clone();
+        assert_eq!(assigned.len(), 1, "{assigned:?}");
+        let (opened_by, owner, _) = assigned[0].clone();
+        assert!(opened_by < 3, "{assigned:?}");
+        assert!(starting(&lines(&log), "processed").is_empty());
+
+        // Its rows are in e3, the next epoch to be acked.
+        for (task, units) in &start.units {
+            let mut positions: Vec<_> = (units.iter())
+                .map(|(split, unit)| (split.clone(), unit.clone(), off(0)))
+                .collect();
+            if task.partition == owner {
+                positions.push((new.clone(), unit(&new, 0), off(1)));
+            }
+            let acked = BarrierAck {
+                rows_in: 1,
+                ..ack(EpochId(3), *task, positions)
+            };
+            io.tx.send(CoordinatorEvent::Ack(acked)).unwrap();
+        }
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_millis(5_300)), call);
+    let log = lines(&log);
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 3") < index_of(&log, "processed 1"));
+}
+
+/// A log cut below the position (a topic created again with fewer records): the old position is
+/// past the new end, and that answers nothing. The call waits until the reader went back and read.
+#[tokio::test(start_paused = true)]
+async fn a_position_past_a_cut_log_does_not_answer_a_call() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    io.ordered.store(true, Ordering::SeqCst);
+    *io.latest.lock().unwrap() = [(split(0), off(5)), (split(1), off(5))].into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    // At 100 in the old log, then once more with rows; back at 3, then at the new end.
+    acked_later(&io, &start, &[(1, 100), (0, 100), (1, 100), (1, 3), (1, 5)]);
+    let call = async {
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        hooks.wanted.store(1, Ordering::SeqCst);
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_secs(8)), call);
+    let log = lines(&log);
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 4") < index_of(&log, "processed 1"));
+}
+
 /// Nobody waits: the sources are not asked.
 #[tokio::test(start_paused = true)]
 async fn the_latest_offsets_are_asked_for_a_waiting_call_only() {

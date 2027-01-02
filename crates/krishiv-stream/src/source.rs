@@ -126,6 +126,15 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
         at == head
     }
 
+    /// Whether `split`'s log was cut back: a reader stands at `at`, past `latest`, the newest
+    /// offset [`StreamSource::latest_offset`] just gave. `at` is then a place in a log that is
+    /// gone (a truncated Kafka partition, a topic created again), and the rows up to `latest` may
+    /// all be unread, though [`StreamSource::reached`] compares the numbers only. Default: no; a
+    /// source whose positions may run ahead of its latest offset (`rate`) keeps it.
+    fn cut_back(&self, _split: &SplitId, _at: &SourceOffset, _latest: &SourceOffset) -> bool {
+        false
+    }
+
     /// Whether `AvailableNow` reads this source by its read limit up to targets fixed at the
     /// run's start (Spark's `SupportsTriggerAvailableNow`, S4 §3.2). Default: no (`rate`, `socket`).
     fn supports_available_now(&self) -> bool {

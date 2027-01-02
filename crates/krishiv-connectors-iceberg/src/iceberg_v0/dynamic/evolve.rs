@@ -432,6 +432,12 @@ fn leaf(table: &PrimitiveType, rows: &DataType) -> Leaf {
                 std::cmp::Ordering::Greater => Leaf::Widen,
             }
         }
+        // The types iceberg-rust 0.11.0 has no variants for (`types.rs`).
+        (table, DataType::Null | DataType::Geometry { .. } | DataType::Geography { .. })
+            if spark_type(&Type::Primitive(table.clone())).is_ok_and(|t| t == *rows) =>
+        {
+            Leaf::Keep
+        }
         _ => Leaf::Differs,
     }
 }

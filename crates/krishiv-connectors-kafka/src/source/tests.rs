@@ -196,6 +196,11 @@ fn a_position_at_or_past_an_offset_has_reached_it() {
         ..encode_offset(5)
     };
     assert!(!source.reached(&split, &other, &encode_offset(5)));
+    // Past the newest offset there is: the log was cut, or the topic created again.
+    let cut_back = |at, latest| source.cut_back(&split, &encode_offset(at), &encode_offset(latest));
+    assert!(cut_back(6, 5));
+    assert!(!cut_back(5, 5) && !cut_back(4, 5));
+    assert!(!source.cut_back(&split, &other, &encode_offset(5)));
 }
 
 #[test]

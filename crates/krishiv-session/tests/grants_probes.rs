@@ -1012,29 +1012,44 @@ fn q2_twins_after_grant_across_namespaces_and_views() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
-/// The saved state of a view holds rows of its sources: `SELECT` on the view does not open it, by any spelling of the
-/// path.
+/// The saved state of a view holds rows of its sources: no grant on the view opens it, by any spelling of the path. Its
+/// owner reads it.
 #[test]
 fn the_saved_state_of_a_view_is_closed_to_its_readers() {
     let w = World::new();
     table(&w, "t");
     let (root, ana) = (w.admin(), w.user("ana"));
     ok(&root, "GRANT SELECT ON TABLE t TO user:ana");
-    let t = w.dir.path().join("wh").join("t");
-    let part = std::fs::read_dir(&t)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
-        .unwrap();
-    for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
-        let folder = t.join(folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
-    }
-    let t = t.display();
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    ok(&ana, "CREATE TABLE own (a INT, b INT) USING parquet");
+    ok(&ana, "INSERT INTO own VALUES (1, 2)");
+    let with_state = |name: &str| {
+        let table = w.dir.path().join("wh").join(name);
+        let part = std::fs::read_dir(&table)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .unwrap();
+        for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
+            let folder = table.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
+        }
+        table.display().to_string()
+    };
+    let (t, own) = (with_state("t"), with_state("own"));
     let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
     assert_eq!(ok(&ana, &read("")), 1);
     assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
+    let writers = [
+        ("bob", "MODIFY"),
+        ("eve", "DROP"),
+        ("kim", "SELECT, MODIFY"),
+    ]
+    .map(|(name, held)| {
+        ok(&root, &format!("GRANT {held} ON TABLE t TO user:{name}"));
+        w.user(name)
+    });
     let mut bad = Vec::new();
     for path in [
         "/_krishiv_state",
@@ -1053,9 +1068,14 @@ fn the_saved_state_of_a_view_is_closed_to_its_readers() {
         "/_krishiv_stat[e]/q",
         "/{_krishiv_state,x}/q",
     ] {
-        expect(&ana, &read(path), true, &mut bad);
+        for reader in std::iter::once(&ana).chain(&writers) {
+            expect(reader, &read(path), true, &mut bad);
+        }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+    let state = format!("SELECT * FROM parquet.`{own}/_krishiv_state/q/rows.parquet`");
+    assert_eq!(ok(&ana, &state), 1, "the owner");
+    denied(&writers[0], &state);
 }
 
 /// `#` and `?` are part of a local name: a grant on `p` is not one on its neighbour `p#1`.

@@ -247,6 +247,12 @@ pub trait CoordinatorIo: Send + Sync {
         at == head
     }
 
+    /// Whether `split`'s log no longer holds what was read up to `at`, as it ends at `latest`
+    /// ([`StreamSource::cut_back`](crate::source::StreamSource::cut_back)).
+    fn cut_back(&self, _split: &SourceSplit, _at: &SourceOffset, _latest: &SourceOffset) -> bool {
+        false
+    }
+
     /// `epoch`'s facts, given just before [`CheckpointWriter::manifest`] builds its manifest.
     fn epoch_facts(&self, _epoch: EpochId, _facts: &EpochFacts) {}
 

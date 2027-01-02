@@ -284,6 +284,10 @@ impl CoordinatorIo for RefreshIo {
         self.inner.reached(split, at, head)
     }
 
+    fn cut_back(&self, split: &SourceSplit, at: &SourceOffset, latest: &SourceOffset) -> bool {
+        self.inner.cut_back(split, at, latest)
+    }
+
     fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
         self.inner.epoch_facts(epoch, facts);
     }

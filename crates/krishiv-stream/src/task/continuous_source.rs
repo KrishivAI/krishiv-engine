@@ -8,7 +8,8 @@
 //! `EpochStart(e+1)`, so the unit's rows all fall in `e+1` or later. The open races the other
 //! readers and the control input, so a slow one stops neither; a `Barrier` or `End` that comes
 //! meanwhile is held until the unit is open, so its cut holds the unit's position (from the
-//! record's start on, R2).
+//! record's start on, R2). The control input is read on while a frame is held, and the frames that
+//! follow it wait behind it, in order.
 //!
 //! Its readers race each other and the control input, the control input first (as in
 //! [`SourceInput`](super::SourceInput)), so a barrier request is never starved; the readers are
@@ -24,16 +25,20 @@
 //! cut.
 //!
 //! A request with `at_units_end` (R10 replay: the epoch's units are bounded, ending at its cut)
-//! is held: the control input is not read again and the units are read until every one reported
-//! `End` or `SplitEnd`; then its `Barrier` is returned, and after that barrier's cut every unit
-//! that ended is dropped.
+//! is held: the units are read until every one reported `End` or `SplitEnd`; then its `Barrier` is
+//! returned, and after that barrier's cut every unit that ended is dropped.
 //!
 //! With a [`WatermarkAssigner`] the input also sends the task's watermark, and its cuts hold the
 //! watermark of each split.
 //!
-//! After a [`SourceControl::Halt`](super::SourceControl::Halt) the input opens and reads nothing and
-//! waits for `End`: no barrier follows, so no cut could hold a further row. A batch handed on before
-//! it is still written.
+//! A [`SourceControl::Halt`](super::SourceControl::Halt) works at once, also while a frame is held:
+//! no unit is read again, so no further row leaves the input. A batch handed on before it is still
+//! written. What the barriers requested before it then get:
+//! - A held barrier still needs each unit's position, so the units left are opened, but not read.
+//! - A held `at_units_end` barrier whose units did not end can no longer come: its cut is the epoch's
+//!   recorded end, and the rows up to there are not read. The input fails, which ends the run with the
+//!   refusal that halted it; the epoch is replayed again at the next start.
+//! - Without a barrier held, the units left are not opened, and the input waits for `End`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -41,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, pending, select, select_all};
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::StreamFrame;
 use krishiv_memory::Clock;
 use krishiv_types::stream::{EpochId, SourceSplit};
@@ -49,8 +54,8 @@ use krishiv_types::stream::{EpochId, SourceSplit};
 use super::FrameInput;
 use super::run::SourceCut;
 use super::source::{
-    ContinuousControl, ControlInput, DEFAULT_IDLE_BACKOFF, WATERMARK_RUN, check_units, idle_sleep,
-    yield_once,
+    ContinuousControl, ControlInput, ControlStep, DEFAULT_IDLE_BACKOFF, WATERMARK_RUN, check_units,
+    idle_sleep, yield_once,
 };
 use super::watermark_assigner::WatermarkAssigner;
 use crate::source::{ReadUnit, SplitEvent, SplitReader, StreamSource};
@@ -78,9 +83,18 @@ type Opening = (
     BoxFuture<'static, krishiv_exec::Result<Box<dyn SplitReader>>>,
 );
 
+/// A control frame that waits for its turn, with what its request said.
+struct Queued {
+    frame: StreamFrame,
+    /// An `EpochStart`'s: the units read from it on.
+    units: Vec<(SourceSplit, ReadUnit)>,
+    /// A `Barrier`'s: it waits for the epoch's units to end.
+    at_units_end: bool,
+}
+
 /// What a turn of the input's race gave.
 enum Turn {
-    Control(Result<Option<(usize, StreamFrame)>, KrishivError>),
+    Control(Result<ControlStep, KrishivError>),
     Opened(krishiv_exec::Result<Box<dyn SplitReader>>),
     Read(usize, krishiv_exec::Result<SplitEvent>),
 }
@@ -96,8 +110,10 @@ pub struct ContinuousSourceInput<C> {
     opening: Option<Opening>,
     started: bool,
     first: usize,
-    /// A frame with a cut, waiting for the units to open or (`at_units_end`) to end.
-    held: Option<StreamFrame>,
+    /// The control frames not returned yet, in order: the first waits for the units to open or
+    /// (`at_units_end`) to end, the others for the first. At most the coordinator's barriers in
+    /// flight.
+    queue: VecDeque<Queued>,
     /// The next cut drops every unit that ended (it closes a held barrier's epoch).
     drop_ended: bool,
     /// The task's watermark, if it assigns one.
@@ -112,7 +128,7 @@ impl<C> std::fmt::Debug for ContinuousSourceInput<C> {
             .field("units", &units)
             .field("to_open", &self.to_open.len())
             .field("started", &self.started)
-            .field("held", &self.held.is_some())
+            .field("queued", &self.queue.len())
             .finish_non_exhaustive()
     }
 }
@@ -140,7 +156,7 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             opening: None,
             started: false,
             first: 0,
-            held: None,
+            queue: VecDeque::new(),
             drop_ended: false,
             watermark: None,
         })
@@ -200,48 +216,84 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
         self.opening.is_some() || !self.to_open.is_empty()
     }
 
-    /// The held frame, once what it waits for is over: every unit is open and, for an
-    /// `at_units_end` barrier, ended.
-    fn take_held(&mut self) -> Option<StreamFrame> {
-        if self.units_opening() || (self.drop_ended && self.units.iter().any(|u| !u.done)) {
-            return None;
-        }
-        self.held.take()
-    }
-
-    /// Takes the control input's frame: an `EpochStart` queues the units its request assigned;
-    /// an `at_units_end` barrier is held (`None`) until the epoch's units ended, and a frame
-    /// with a cut until every unit has a reader to give its position.
-    fn control_frame(
-        &mut self,
-        next: Result<Option<(usize, StreamFrame)>, KrishivError>,
-    ) -> Result<Option<Option<StreamFrame>>, KrishivError> {
-        let frame = next?.map(|(_, frame)| frame);
-        match &frame {
-            Some(StreamFrame::EpochStart(context)) => {
-                let assigned = self.control.take_assigned();
-                check_units(self.source.id(), &assigned)?;
-                self.to_open.extend(assigned);
-                if let Some(watermark) = &mut self.watermark {
-                    let assigned = self.to_open.iter().map(|(split, _)| split);
-                    watermark.start_epoch(context.batch_timestamp_us, assigned);
-                }
-                self.started = true;
+    /// Queues what the control input gave, with the units its request assigned; `false` once
+    /// nothing follows.
+    fn queue_control(&mut self, step: ControlStep) -> Result<bool, KrishivError> {
+        let frame = match step {
+            ControlStep::Frame(frame) => frame,
+            ControlStep::Halted => return Ok(true),
+            ControlStep::Ended => return Ok(false),
+        };
+        let mut queued = Queued {
+            units: Vec::new(),
+            at_units_end: false,
+            frame,
+        };
+        match &queued.frame {
+            StreamFrame::EpochStart(_) => {
+                queued.units = self.control.take_assigned();
+                check_units(self.source.id(), &queued.units)?;
             }
-            Some(StreamFrame::Barrier(_)) if self.control.at_units_end() => {
-                self.held = frame;
-                self.drop_ended = true;
-                return Ok(None);
-            }
-            Some(StreamFrame::Barrier(_) | StreamFrame::End)
-                if self.started && self.units_opening() =>
-            {
-                self.held = frame;
-                return Ok(None);
-            }
+            StreamFrame::Barrier(_) => queued.at_units_end = self.control.at_units_end(),
             _ => {}
         }
-        Ok(Some(frame))
+        self.queue.push_back(queued);
+        Ok(true)
+    }
+
+    /// The first queued frame, once what it waits for is over: for a frame with a cut every unit
+    /// is open and, for an `at_units_end` barrier, ended. An `EpochStart` hands over its units.
+    fn take_queued(&mut self) -> Option<StreamFrame> {
+        let first = self.queue.front()?;
+        let waits = match &first.frame {
+            StreamFrame::Barrier(_) | StreamFrame::End => {
+                (self.started && self.units_opening())
+                    || (first.at_units_end && self.units.iter().any(|u| !u.done))
+            }
+            _ => false,
+        };
+        if waits {
+            return None;
+        }
+        let first = self.queue.pop_front()?;
+        if let StreamFrame::EpochStart(context) = &first.frame {
+            self.to_open.extend(first.units);
+            if let Some(watermark) = &mut self.watermark {
+                let assigned = self.to_open.iter().map(|(split, _)| split);
+                watermark.start_epoch(context.batch_timestamp_us, assigned);
+            }
+            self.started = true;
+        }
+        self.drop_ended |= first.at_units_end;
+        Some(first.frame)
+    }
+
+    /// What a halt leaves to do (see the module docs): the units left are opened only for a
+    /// barrier that is held.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the first held barrier waits for units that are not read any more.
+    fn after_halt(&mut self) -> Result<(), KrishivError> {
+        if let Some(Queued {
+            frame: StreamFrame::Barrier(barrier),
+            at_units_end: true,
+            ..
+        }) = self.queue.front()
+        {
+            return Err(InternalError {
+                message: format!(
+                    "stream source: the run was halted before epoch {} was read again to its end",
+                    barrier.epoch.0
+                ),
+            }
+            .into());
+        }
+        let barrier = |q: &Queued| matches!(q.frame, StreamFrame::Barrier(_));
+        if !self.queue.iter().any(barrier) {
+            self.to_open.clear();
+            self.opening = None;
+        }
+        Ok(())
     }
 
     /// Tells the assigner that the unit `index` had nothing to read. Its split may be idle only
@@ -280,22 +332,25 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
             {
                 return Ok(Some(StreamFrame::Watermark(frame)));
             }
+            if let Some(frame) = self.take_queued() {
+                return Ok(Some(frame));
+            }
             if !self.started {
-                let next = self.control.next().await;
-                match self.control_frame(next)? {
-                    Some(frame) => return Ok(frame),
-                    None => continue,
+                let step = self.control.step().await?;
+                if !self.queue_control(step)? {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let halted = self.control.halted();
+            if halted {
+                self.after_halt()?;
+                // An `End` that waited for the units dropped just now.
+                if let Some(frame) = self.take_queued() {
+                    return Ok(Some(frame));
                 }
             }
-            if let Some(held) = self.take_held() {
-                return Ok(Some(held));
-            }
-            // After a halt only the control input is read. No barrier is held then: while one is,
-            // the control input waits.
-            let halted = self.control.halted();
-            if !halted {
-                self.start_opening();
-            }
+            self.start_opening();
             let live: Vec<usize> = (0..self.units.len())
                 .map(|i| (self.first + i) % self.units.len())
                 .filter(|&i| !halted && !self.units[i].done)
@@ -308,12 +363,13 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                     .iter()
                     .filter_map(|&i| slots.get_mut(i)?.take().map(|open| Box::pin(read(i, open))))
                     .collect();
-                // While a frame is held the control input waits.
-                let control = self.held.is_none().then_some(&mut self.control);
+                // Nothing follows a queued `End`.
+                let last = (self.queue.back()).is_some_and(|q| matches!(q.frame, StreamFrame::End));
+                let control = (!last).then_some(&mut self.control);
                 let opening = self.opening.as_mut();
                 let control = std::pin::pin!(async {
                     match control {
-                        Some(control) => Turn::Control(control.next().await),
+                        Some(control) => Turn::Control(control.step().await),
                         None => pending().await,
                     }
                 });
@@ -330,17 +386,21 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                     let (index, event) = select_all(reads).await.0;
                     Turn::Read(index, event)
                 });
-                // The control input first, so a pending barrier is not starved.
+                // The control input first, so a pending barrier is not starved and no reader is
+                // polled in the turn that reads a halt: a row read then would be dropped, with its
+                // position in the cut of a barrier that is held.
                 select(control, select(opened, read).map(|e| e.factor_first().0))
                     .await
                     .factor_first()
                     .0
             };
             let (index, event) = match turn {
-                Turn::Control(control) => match self.control_frame(control)? {
-                    Some(frame) => return Ok(frame),
-                    None => continue,
-                },
+                Turn::Control(step) => {
+                    if !self.queue_control(step?)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 Turn::Opened(reader) => {
                     if let Some((split, unit, _)) = self.opening.take() {
                         self.units.push(OpenUnit {
@@ -356,9 +416,6 @@ impl<C: ControlInput> ContinuousSourceInput<C> {
                     }
                     continue;
                 }
-                // The halt was read in this very turn: the row is not handed on, and no cut follows
-                // that could hold its position.
-                Turn::Read(..) if self.control.halted() => continue,
                 Turn::Read(index, event) => (index, event),
             };
             // `index` is one of `live`, so in range.
