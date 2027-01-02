@@ -89,7 +89,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   skips views and is written `TABLE`; both sources cited), `uri.rs` `sqlite_path` (SQLAlchemy's `sqlite:///path`; memory, drivers, query, fragment and
   `%` refused), `tests.rs` (a PyIceberg-made file, two writers and eight racing threads, odd names, missing and read-only files).
 - `src/sqlite/` (feature `sqlite`; PB-07, ADR 0014 item 6, ADR 0037 `per_query`; `rusqlite` with the bundled C amalgamation, default features off) the embedded catalog:
-  `mvs.rs` (feature `mv-store`) `MvStore` for `SqliteCatalog`: view entries, refresh history and drift checks and a revision that two writers check.
+  `mvs.rs` (feature `mv-store`) `MvStore` for `SqliteCatalog`: view entries, refresh history and drift checks and a revision that two writers check. An entry replaced under another id is another view: its history and checks go in the same transaction.
   `mod.rs` `SqliteCatalog` (`Catalog` + `CatalogWrite`, `open` / `open_in_memory`, `table_details`, `list_namespaces`, `list_tables`; one connection behind a
   mutex, WAL, `synchronous=FULL`, a 10 s busy timeout; one `BEGIN IMMEDIATE` transaction per change, which bumps the epoch only when it changes
   something, so a killed process leaves the catalog as it was and two processes take turns; `epoch()` reads the file, so another process's change moves
@@ -180,7 +180,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `src/declared/unity.rs` (features `session` + `unity`, together `unity-session`; design `0.4-unity.md` §2, §3, UC-1) `UnityFactory`, the
   registry's `unity` factory (`krishiv-cli` feature `catalog-unity`): the UC catalog is the declared name, `warehouse` is ignored (as Spark), `storage = vended` (UC-3) builds a
   `VendedRead` per loaded table (keyed as Iceberg REST's, with the catalog's `Instance`) whose first answer is fetched at the first open, auth as `iceberg-rest` (`rest_auth`), `load_table` and the schema/table listings per caller with
-  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through
+  no cache, time travel refused by name. `declared/unity_scan.rs` `UnityScan` (the `DeclaredTable`): `DELTA` through A load inside a query (inputs present) also reads the Delta log, so the plan carries the table's version and identity (best-effort: a failed read never fails the load, so `DESCRIBE` still works).
   `krishiv-connectors-delta` at the latest version (no snapshot cache; log columns other than UC's are refused; catalog-managed tables by
   the connector's gate), unpartitioned `PARQUET` as a `FileTable`; CSV, partitioned Parquet and locations with glob characters are
   `UNSUPPORTED_FEATURE.TABLE_OPERATION`. Locations are placed by the query's (confined) paths, or with `storage = vended` by the vended paths (kept on the scan while the query holds it: they own the query's store registry). A scan's provider is read-only (`unity_scan.rs` `ReadOnly`: a `READ` answer never serves a write; it passes on what the table changed, for materialized views). Writes (UC-6,

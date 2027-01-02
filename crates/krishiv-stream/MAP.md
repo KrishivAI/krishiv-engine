@@ -146,13 +146,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `recovery/state.rs` (+ `recovery/state/tests.rs`, `state/tests/restart.rs` the kill and damage matrix, feature
   `slatedb` and `test-store`): `QueryState` (the backend follows from the checkpoint location: SlateDB, or refused without the
   feature; memory only without a location, never a silent fallback; `CheckpointLocation::Anchored` writes below an open
-  directory, for a caller that checked the path: a link put in it later is refused), `StateClaim` (instances, write buffers and the
+  directory, for a caller that checked the path: a link put in it later is refused; the backend's root is empty, so
+  the folder may have any name and may move), `StateClaim` (instances, write buffers and the
   engine's shared `StateCache` reserved before anything is opened, kept across in-run retries), `StateStart` (the caller's `StartChecks`; `check_fresh` is the check
   of a start that restores nothing; `definition_warning` the text a Spark-API restart warns with when an operator's
   definition changed, for the run driver to log) and `open` -> `OpenState` (one handle per operator and partition;
   `layouts` and `next_state_slot` are what this run's manifests store); the checkpoint's partition count wins on a
-  restart. `StateStart::assign` -> `StateAssignment` (operator ids, each operator's layout and what it restores, the
-  claim) is for operators that open their own state; `give_back` returns the claim.
+  restart. `StateStart::assign` -> `StateAssignment` (per operator its id, state slots, the states the checkpoint does not
+  hold and the snapshots it restores; the claim) is for operators that open their own state; `give_back` returns the claim.
   `recovery/sinks.rs` (+ `recovery/sinks/tests.rs`): `SinkLedger`, the sink side of a start and of each commit: `open`
   is S0 §5.4 step 4 (commits the unmarked groups again with `recovered = true`, the restored manifest's open one too,
   and writes their markers; at-least-once sinks left out; a damaged marker counts as absent and is not rewritten), the
@@ -250,7 +251,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   event time or a filter below), not in the `lineage`: Spark restarts with another one, so it warns or is refused under `error`; a sliding window's sizes count in both. A stage added with `LoweredQuery::then` ends it. The values are stored: the pinned test fails when they change, and then
   `LINEAGE_VERSION` must rise.
 - `local.rs` (+ `local/tests.rs`, DS-2b): `LocalQuery` runs a lowered query's tasks in this process, `LocalIo` is their
-  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. Its manifests
+  `CoordinatorIo` and `CheckpointStore`, `LocalCancel` stops it; epoch-batched and triggered profiles only. A failed task sends `TaskLost` before it is
+  dropped: the drop closes its exchanges, and a peer's "sender is gone" must not reach the coordinator first. Its manifests
   name the plan's operators (an ack with other state is refused) and carry the source's `source_identities` and `high_water`, and the loop's `EpochFacts` (`epoch_facts`, told just before
   the manifest): the life-long late, future, bad and lost counts, which `query.rs` gives back to the loop at a start.
   `LocalTask::guards` are the event-time guards of the task's stages (from `LoweredQuery::tasks`); the manifest's
@@ -395,7 +397,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   plan (`krishiv_exec::planner::plan_incremental`) to a `LoweredRefresh`: cut below every stateful operator, one edge per
   input, rows routed by the hash of the operator's keys, fragments numbered by position with the root last (`Sink`).
   `ChangeBinding` gives each scan its `ChangeSource` and `SourceRange` (`from: None` reads the whole table at `to`);
-  `RefreshState` the backend and each operator's layout and snapshots; `LoweredRefresh::tasks` gives a stateful task its key-group
+  `RefreshState` the backend, and the snapshots and state slots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
   range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
   keys over several refreshes and task counts, against the rows' summed weights.
   `refresh/state.rs`: the descriptor of each stateful operator (`LoweredRefresh::operators`, the one nearest the view
@@ -403,12 +405,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   plan may order a join's inputs in another way; the hashes are stored, so a change of what is hashed needs a new
   `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
-  changes change a hash, that `lower_refresh` finds every state named that an operator writes, and a refresh under an earlier plan's ids.
+  changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
   `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one; a
   scan the lowering refuses, with read options or time travel, is refused here first, while the view can be recomputed),
   `state_plan` (what `StateStart` compares, by lineage) and `lower_assigned` (the plan over a `StateAssignment`). A stream
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
-  view would be wrong with no error, so `lower_assigned` refuses it. `state_does_not_fit` tells such refusals, which a
+  view would be wrong with no error, so `lower_assigned` refuses it, and an operator with a state the checkpoint does
+  not hold (`new_states`). `state_does_not_fit` tells such refusals, which a
   full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
   `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
   older copy put back) a saved state must not be run on.
@@ -418,7 +421,13 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   goes on where the checkpoint is, whatever `range.from` says; `to` below that is an internal error. With no newer version
   no epoch runs, decided here from the versions: the coordinator's cut takes every split for a new one when the records it
   resumed from do not name the split's start. `hold` leaves the changes in the checkpoint; the next refresh without it
-  commits them with its own, in one table commit. A failure to delete old staged files is a warning. A write of changes
+  commits them with its own, in one table commit. A failure to delete old staged files is a warning. It ends only after
+  the state its tasks dropped is closed (`StateBackend::settled`): the caller may delete the view's folder right away.
+  `refresh/lost.rs`: `lost_operators`, asked after a start that could not load its state: the operators of the newest
+  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
+  lost state only, and a recompute would hide the damage. `has_checkpoint_of`:
+  whether a root still has the checkpoint of an epoch; without it (gone, or an older copy put back) a saved state must
+  not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files. A write of changes
   over a checkpoint with no manifest is refused (`start::lost_checkpoint`): only a full refresh starts one, and reading the
   tables from nothing would add all their rows to the view again. `RunSweep` removes the state of older generations
   beside the epoch, and once more after a refresh too short for that.
@@ -428,7 +437,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   view table in memory.
 - `ivm_state.rs`: what these share: `Table` (a state's place and its overlay, entries whose value is a weight), and the changes of
   an epoch as one set of columns (`concat`). The task owns the state handle and lends it to its tables: at a checkpoint
-  every table stages its writes, then one commit takes them all.
+  every table stages its writes, then one commit takes them all. `held_batch_bytes` is what an operator charges for a
+  batch it holds: the bytes of its rows, not of the buffers they are slices of, which every task of an exchange shares,
+  and the array objects at every depth, which every slice has for itself.
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).

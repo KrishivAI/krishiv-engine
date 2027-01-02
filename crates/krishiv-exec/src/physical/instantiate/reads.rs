@@ -53,6 +53,14 @@ impl Instantiation<'_> {
         &self,
         s: &ScanNode,
     ) -> Result<Arc<dyn crate::operators::ScanPushdown>> {
+        // Dealt partitions carry the driver's decision, so the task binds the table itself: a decided
+        // scan's id names a read in the driver's process.
+        if matches!(
+            self.task.scans.get(&s.id),
+            Some(crate::physical::ScanSplits::Connector(_))
+        ) {
+            return self.worker.tables.provider(&s.scan)?.scan();
+        }
         match &s.decided {
             Some(decided) if decided.is_undecided() => Err(internal(
                 "a deciding scan planned without its decision".to_owned(),

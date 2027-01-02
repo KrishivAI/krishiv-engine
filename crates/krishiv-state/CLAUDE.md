@@ -22,7 +22,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   and slot, made as it is deleted, never buffered);
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
-  `sweep(generation, retained)` -> `SweepReport`) and `StateHandle` (sorted
+  `sweep(generation, retained)` -> `SweepReport`; `settled()` waits for the closes of dropped handles) and
+  `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->
   `StateSnapshot`, `release(through)`: drops its own snapshots of departed epochs, in the background for
   SlateDB, never fails) (S0 §4).
@@ -49,7 +50,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   a quarter of its limit), the last gives it back and empties the cache, which
   with a pool then keeps nothing until the next claim (databases may still be closing). `stats()` counts hits and misses.
 - `verify.rs`: `VerifyDepth` and `VerifyError`, what `StateBackend::verify` checks before a restore and why it refuses.
-- `StateHandle::close` waits until the handle's background work has stopped; a drop closes without waiting.
+- `StateHandle::close` waits until the handle's background work has stopped; a drop, also of a close that was cancelled,
+  closes without waiting, and `settled` waits for it.
 - `slate/` (feature `slatedb`, default on; dependents take it off until a binary needs durable state):
   `SlateDbBackend` over SlateDB 0.18.1, WAL off (ADR 0019 update 2026-12-10). One instance per open handle at a new
   path `state/<op>/<start>-<end>/g<generation>-<uuid>` under the backend root (a clone into an existing clone's path returns
@@ -79,10 +81,12 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   options (never a lower minimum age); one whose parent lies outside this root (a copied root) is never deleted. Fencing and durability
   tests: `slate/tests.rs`.
   `slate/store.rs`: `StateStore`, the object store a backend may write to (a directory always gets fsync; `anchored`
-  takes krishiv-io's `BeneathStore`, which stays below one open directory, also with fsync; any other
+  takes krishiv-io's `BeneathStore`, which stays below one open directory, also with fsync, and the root in it, so the
+  backend's own root is empty for both and a directory can be moved; any other
   store must come from the store registry for a remote scheme). `slate/local_store.rs`: in a directory a refused access
   fails at once; SlateDB repeats every other failed operation without end. `slate/verify.rs` (+ `slate/verify/`): the read-only
-  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage).
+  snapshot check (`VerifyError::Store`: unreadable object, other backend or newer format; anything else is damage; `Missing` only when every
+  other file is good).
   `slate/simulation.rs` (feature `test-slatedb`): `with_simulation`, the clock on tokio's time and the random seed that
   make a krishiv-sim run repeat.
 - Test features (tests, benches and krishiv-sim only), one per backend: `test-store` is `StateStore::for_tests` over any
