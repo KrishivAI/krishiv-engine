@@ -116,7 +116,8 @@ impl Tables {
     /// The rows of `table` as JSON texts, sorted.
     async fn rows(&self, table: &[String]) -> Vec<String> {
         let query = format!(
-            "SELECT to_json(struct(*), map('ignoreNullFields', 'false')) FROM {}",
+            "SELECT to_json(struct(*), map('ignoreNullFields', 'false', \
+             'timestampNTZFormat', \"yyyy-MM-dd'T'HH:mm:ss.SSSSSS\")) FROM {}",
             quote_parts(table)
         );
         let found = self.session.sql(&query).await.unwrap();
