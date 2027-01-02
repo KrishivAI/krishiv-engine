@@ -180,6 +180,64 @@ async fn a_member_whose_end_was_not_written_still_puts_its_readers_out_of_step()
     }
 }
 
+/// A member is refreshed, and the server goes away before it could say so: the next server refreshes that member and its
+/// readers with a run of another member.
+#[tokio::test]
+async fn what_an_abandoned_run_may_have_refreshed_is_refreshed_by_the_next_run() {
+    // The store is down when the server ends, or another server takes over from one that still runs.
+    for taken_over in [false, true] {
+        // A run of everything, or of `p`, which `q` reads.
+        for selected in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = build(dir.path()).unwrap();
+            let mut graph = request(dir.path(), "p", 0, "a");
+            graph.graph.members.push(mv("q", "SELECT k FROM p"));
+            let more = mv("r", "SELECT k FROM range(3) AS t(k)");
+            graph.graph.members.push(more);
+            let key = graph.key.clone();
+            deploy(&old, graph).await;
+            let only = |name: &str| {
+                let mut run = everything(&key);
+                run.refresh_selection = vec![vec![name.to_owned()]];
+                run
+            };
+            let done = Arc::new(Recorder::default());
+            start(&old, everything(&key), &done).await.unwrap();
+
+            let recorder = Arc::new(Recorder::gated());
+            let asked = if selected {
+                only("p")
+            } else {
+                everything(&key)
+            };
+            let running = spawn(&old, asked, &recorder);
+            recorder.began().await;
+            let new = if taken_over {
+                let new = build(dir.path()).unwrap();
+                recorder.release(8);
+                fails_with(running.await.unwrap(), "KRISHIV_PIPELINE_CATALOG_REPLACED");
+                new
+            } else {
+                faults(&old).down();
+                recorder.release(1);
+                recorder.began().await;
+                running.abort();
+                assert!(running.await.unwrap_err().is_cancelled());
+                drop(old);
+                build(dir.path()).unwrap()
+            };
+            assert_eq!(runs(&new, &key).await[0].status, RunStatus::Failed);
+
+            let next = Arc::new(Recorder::default());
+            start(&new, only("r"), &next).await.unwrap();
+            assert_eq!(sorted(&next), [again("p"), again("q"), again("r")]);
+            // Once only.
+            start(&new, only("r"), &next).await.unwrap();
+            assert_eq!(sorted(&next), [again("r")]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_run_dropped_while_the_store_is_down_is_cancelled_later() {
     let dir = tempfile::tempdir().unwrap();

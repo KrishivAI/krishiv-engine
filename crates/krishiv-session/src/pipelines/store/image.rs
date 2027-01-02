@@ -105,6 +105,19 @@ impl PipelineImage {
             .collect()
     }
 
+    /// Whether a deploy after `version` took `member` out: one of that name is a new member.
+    pub(super) fn removed_since(&self, member: &DatasetName, version: u64) -> bool {
+        self.removed_at.get(member).is_some_and(|at| *at > version)
+    }
+
+    /// Whether the dataset `member` of `version` is still one of the pipeline's.
+    pub(super) fn still_has(&self, member: &DatasetName, version: u64) -> bool {
+        let current = self.deployments.get(&self.row.current_version);
+        let mut members = current.into_iter().flat_map(|current| &current.members);
+        members.any(|now| now.ident == *member && now.kind != StoredKind::TemporaryView)
+            && !self.removed_since(member, version)
+    }
+
     /// Drops the refresh state of the members `deployment` no longer has (a temporary view has
     /// none): a member added again is a new one, refreshed from the start.
     pub(super) fn forget_removed(&mut self, deployment: &PipelineDeployment) {

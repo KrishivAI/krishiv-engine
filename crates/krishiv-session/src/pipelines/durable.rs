@@ -12,7 +12,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::future::{Either, select};
-use krishiv_common::config::Config;
+use krishiv_common::config::{Config, PIPELINE_CATALOG_LOCATION};
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivPipelineCatalogUnavailable, KrishivPipelineRunAbandoned,
 };
@@ -142,12 +142,28 @@ pub(crate) struct Opened {
 /// Where the pipeline catalog of `config` is, if it has one. The folder need not exist yet.
 ///
 /// # Errors
-/// Those of [`catalog_location`]; `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` for a local folder whose links cannot be
-/// followed.
+/// Those of [`catalog_location`]; `KRISHIV_INVALID_CONFIG_VALUE` for a local folder on a system where sessions cannot be
+/// kept out of it; `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` for a local folder whose links cannot be followed.
 pub(crate) fn place(config: &Config) -> Result<Option<CatalogPlace>, KrishivError> {
+    // The store that follows no link into the folder exists on Unix only.
+    place_where(config, cfg!(unix))
+}
+
+/// [`place`] on a system whose local file store `keeps_out` of the folder, or does not.
+pub(super) fn place_where(
+    config: &Config,
+    keeps_out: bool,
+) -> Result<Option<CatalogPlace>, KrishivError> {
     let Some(location) = catalog_location(config)? else {
         return Ok(None);
     };
+    if !keeps_out && located(&location).starts_with("file:") {
+        return Err(crate::egress::invalid(
+            PIPELINE_CATALOG_LOCATION.key,
+            "(redacted)",
+            "a local folder is supported on Unix only; use an object store, such as s3://bucket/pipelines",
+        ));
+    }
     let place = CatalogPlace::of(&location).ok_or_else(|| KrishivPipelineCatalogUnavailable {
         reason: "its folder cannot be resolved".to_owned(),
     })?;
@@ -173,7 +189,8 @@ pub(crate) fn open(
     let stores = Arc::new(krishiv_io::query_registry(Arc::clone(config), io));
     let files = files_at(&location, io, &stores)?;
     let handle = executor.io_handle();
-    let opening = open_files(files, instance.to_owned());
+    let server = Arc::clone(config);
+    let opening = open_files(files, instance.to_owned(), server);
     // `block_on` panics on a thread that runs async code, which the caller's may.
     let opened = std::thread::scope(|scope| scope.spawn(|| handle.block_on(opening)).join());
     let (file, files, catalog) = opened.unwrap_or_else(|_| {
@@ -212,13 +229,17 @@ fn files_at(
 async fn open_files(
     files: Files,
     instance: String,
+    config: Arc<Config>,
 ) -> Result<(CatalogFile, Files, PipelineCatalog), KrishivError> {
     let (mut file, loaded) = CatalogFile::open(files.clone(), instance.clone()).await?;
     let mut catalog = loaded.clone();
     let now = crate::table_commands::now_ms();
+    let reached = |pipeline: &PipelineImage, run: &RunRecord| {
+        super::run::may_have_refreshed(&config, pipeline, run)
+    };
     let gone: BTreeSet<String> = catalog.instances_at_work();
     for other in gone.iter().filter(|other| **other != instance) {
-        let runs = catalog.abandon_runs(other, abandoned, now);
+        let runs = catalog.abandon_runs(other, abandoned, reached, now);
         tracing::warn!("{runs} pipeline runs of a server that is gone were closed as failed");
     }
     file.commit(&catalog.changed_since(&loaded)).await?;

@@ -19,7 +19,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::future::{BoxFuture, Either, select};
-use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
+use krishiv_common::config::{Config, PIPELINE_HISTORY_RETENTION};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::error::{
     KrishivPipelineDefinitionChanged, KrishivPipelineSelectionInvalid,
@@ -39,6 +39,7 @@ use super::record::{DefFp, Member, PipelineDeployment, StoredDecision, StoredKin
 use super::run_record::{MemberOutcome, RunError, RunRecord, Selections};
 use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
+use super::store::image::PipelineImage;
 use super::store::runs::{LifecycleRefused, RunEnd};
 use super::work::RunWork;
 use super::{
@@ -422,8 +423,8 @@ pub(super) async fn repeated(
 enum Found {
     /// The run that an earlier send of it started, and whether it still goes on: the caller then waits for it.
     Repeated(String, bool),
-    /// It is new: the deployment it selects from, and whether the pipeline waits for the caller to accept it.
-    New(Arc<PipelineDeployment>, bool),
+    /// It is new: the deployment it selects from.
+    New(Arc<PipelineDeployment>),
 }
 
 /// Looks the request up and reads the current deployment under one lock: between two, its first send could be queued and
@@ -455,19 +456,17 @@ fn find(
         let deployment = catalog
             .deployment(&target.id, row.current_version)
             .ok_or(LifecycleRefused::NotFound)?;
-        let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
-        Ok(Found::New(Arc::clone(deployment), awaited))
+        Ok(Found::New(Arc::clone(deployment)))
     })
 }
 
 /// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns that hold on
-/// the run. `deployment` and `awaited` are what [`find`] read.
+/// the run. `deployment` is what [`find`] read.
 async fn queue(
     session: &Session,
     request: &RunRequest,
     target: &lifecycle::Target,
     deployment: &PipelineDeployment,
-    awaited: bool,
 ) -> Result<Waiter, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
@@ -507,9 +506,12 @@ async fn queue(
                     .is_some(),
                 None => false,
             };
+            let row = catalog.row(&record.pipeline_id);
+            let awaited =
+                row.is_some_and(|row| row.awaiting_owner.as_ref() == Some(&record.triggered_by));
             if awaited && !repeated {
                 // The new owner's first run accepts the transfer, in the write that queues it: a run that is refused
-                // accepts nothing.
+                // accepts nothing. Once accepted, a pause or stop is the owner's own, and `queue_run` refuses the run.
                 catalog.accept_transfer(
                     &record.pipeline_id,
                     &record.triggered_by,
@@ -562,9 +564,7 @@ async fn take(
             driving: false,
         },
         Found::Repeated(run, false) => return Ok(Taken::Ended(run)),
-        Found::New(deployment, awaited) => {
-            queue(session, request, target, &deployment, awaited).await?
-        }
+        Found::New(deployment) => queue(session, request, target, &deployment).await?,
     };
     Ok(Taken::Waiting(waiter))
 }
@@ -1193,12 +1193,7 @@ fn is_dataset(kind: StoredKind) -> bool {
 /// The members the run's selections name: all without one; otherwise the named members, those left
 /// out of step by an earlier run, and everything that reads any of them.
 fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet<usize> {
-    let members: Vec<&DatasetName> = snapshot
-        .deployment
-        .members
-        .iter()
-        .map(|member| &member.ident)
-        .collect();
+    let members = member_names(&snapshot.deployment);
     let selections = &snapshot.run.selections;
     if !selections.some() {
         return (0..members.len()).collect();
@@ -1206,6 +1201,48 @@ fn run_set(snapshot: &Snapshot, graph: &Graph, case_sensitive: bool) -> BTreeSet
     with_readers(graph, &members, case_sensitive, |member| {
         selections.names(member) || snapshot.out_of_step.contains(member)
     })
+}
+
+fn member_names(deployment: &PipelineDeployment) -> Vec<&DatasetName> {
+    let members = deployment.members.iter();
+    members.map(|member| &member.ident).collect()
+}
+
+/// The members a run that was running when its server went away may have refreshed, by the rule of [`run_set`] for the
+/// run's own version. All of them when that version is gone or cannot be read: too many only cost a refresh, a missing
+/// one leaves its readers behind.
+pub(super) fn may_have_refreshed(
+    config: &Config,
+    pipeline: &PipelineImage,
+    run: &RunRecord,
+) -> BTreeSet<DatasetName> {
+    let all = || -> BTreeSet<DatasetName> {
+        let versions = pipeline.deployments.values();
+        versions
+            .flat_map(|deployment| &deployment.members)
+            .map(|member| member.ident.clone())
+            .collect()
+    };
+    let Some(deployment) = pipeline.deployments.get(&run.version) else {
+        return all();
+    };
+    let members = member_names(deployment);
+    if !run.selections.some() {
+        return members.into_iter().cloned().collect();
+    }
+    let sensitive = analysis::case_sensitivity(&deployment.analysis.conf)
+        .unwrap_or_else(|| analysis::configured_case(config));
+    let graph = stored_request(deployment)
+        .and_then(|request| analysis::stored_graph(config, &request, sensitive));
+    let Ok(graph) = graph else {
+        return all();
+    };
+    with_readers(&graph, &members, sensitive, |member| {
+        run.selections.names(member) || pipeline.out_of_step.contains(member)
+    })
+    .into_iter()
+    .filter_map(|index| members.get(index).map(|name| (*name).clone()))
+    .collect()
 }
 
 /// The members `named` holds for and everything that reads one of them, directly or not.

@@ -143,9 +143,9 @@ pub(crate) fn finish_in(session: &crate::Session, status: RunStatus) {
 pub(crate) fn abandon_in(session: &crate::Session) {
     let runtime = &session.state.runtime;
     let instance = &runtime.pipeline_runs.instance;
-    let closed = runtime
-        .catalog_store
-        .change_pipelines(|catalog| catalog.abandon_runs(instance, |_, _| abandoned(), 9));
+    let closed = runtime.catalog_store.change_pipelines(|catalog| {
+        catalog.abandon_runs(instance, |_, _| abandoned(), |_, _| BTreeSet::new(), 9)
+    });
     assert_eq!(closed, 1);
 }
 
@@ -301,6 +301,9 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
     running(&mut catalog, "ended");
     catalog.finish_run("p", "ended", end(RunStatus::Succeeded));
     running(&mut catalog, "left");
+    catalog
+        .queue_run(request("waits", &[]), 100, |_| false)
+        .unwrap();
     let elsewhere = RunRecord {
         instance: "i-2".to_owned(),
         ..request("live", &[])
@@ -308,7 +311,19 @@ fn only_the_open_runs_of_a_gone_instance_are_abandoned() {
     catalog.queue_run(elsewhere, 100, |_| false).unwrap();
     catalog.start_run("p", "live", 5).unwrap().unwrap();
 
-    assert_eq!(catalog.abandon_runs("i-1", |_, _| abandoned(), 8), 1);
+    // What the running one may have refreshed and did not say; a name the pipeline does not have is left out.
+    let [member, ..] = catalog.deployment("p", 1).unwrap().members.as_slice() else {
+        panic!("the pipeline has a member");
+    };
+    let member = member.ident.clone();
+    let reached = |_: &PipelineImage, run: &RunRecord| {
+        assert_eq!(run.run_id, "left");
+        BTreeSet::from([member.clone(), vec!["gone".to_owned()]])
+    };
+    let closed = catalog.abandon_runs("i-1", |_, _| abandoned(), reached, 8);
+    assert_eq!(closed, 2);
+    assert_eq!(catalog.out_of_step("p"), BTreeSet::from([member]));
+    assert_eq!(status(&catalog, "waits"), RunStatus::Failed);
     let left = catalog.run("p", "left").unwrap();
     assert_eq!(
         (left.status, left.ended_at, &left.error),

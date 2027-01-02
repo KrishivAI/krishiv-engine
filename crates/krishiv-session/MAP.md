@@ -20,7 +20,9 @@ Paths are relative to this crate.
   `PipelineImage`: one pipeline's whole state as the catalog in memory gives it to the file and takes it back at start
 - `src/pipelines/durable.rs` the server's use of `CatalogFile` when `krishiv.pipeline.catalogLocation` is set. `open`, the last
   step of a runtime's start, loads the catalog, takes it over and closes the open runs of the servers before it
-  (`KRISHIV_PIPELINE_RUN_ABANDONED`); a catalog that cannot be read fails the start. `Writer` is the one task that changes it:
+  (`KRISHIV_PIPELINE_RUN_ABANDONED`); a catalog that cannot be read fails the start. What such a
+  run may have refreshed (`run.rs` `may_have_refreshed`, by the graph of the run's own version) is out of step from then on.
+  `place` refuses a local folder where the local store cannot keep sessions out of it (not Unix). `Writer` is the one task that changes it:
   a change is made on a copy, written, and only then shown to readers (`InMemoryCatalogStore::show_pipelines`); the changes that
   arrive during a write share the next head; one that changes nothing writes nothing. A failed write changes nothing and is
   `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE`. A server that lost its place (its next commit fails, or

@@ -303,7 +303,9 @@ async fn parts(dir: &Path, instance: &str) -> Parts {
     let session = Session::builder().build().unwrap();
     let runtime = session.runtime();
     let files = Files::local(dir.join("catalog"));
-    let (file, files, catalog) = open_files(files, instance.to_owned()).await.unwrap();
+    let (file, files, catalog) = open_files(files, instance.to_owned(), Arc::new(Config::new()))
+        .await
+        .unwrap();
     let opened = Opened {
         file,
         files: files.clone(),

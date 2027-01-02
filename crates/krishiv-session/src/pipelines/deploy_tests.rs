@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use krishiv_common::config::Config;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AllowAll, DenyAll, PolicyVersion, Principal, PrincipalKind,
@@ -16,6 +17,7 @@ use crate::Session;
 use crate::catalog::CATALOG;
 use crate::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use crate::pipelines::deploy::{GATE, Gate, Point};
+use crate::pipelines::durable;
 use crate::pipelines::store::DeployNames;
 use crate::pipelines::{
     DatasetName, Decision, Definition, DeployPlan, DeployRequest, Effect, FlowSpec, MemberClass,
@@ -1207,6 +1209,41 @@ fn a_catalog_location_that_cannot_be_used_stops_the_start() {
         );
         assert!(!error.to_string().contains(location), "{error}");
     }
+}
+
+/// Where the local file store cannot keep sessions out of a folder, the catalog has to be in an object store.
+#[test]
+fn a_local_catalog_needs_a_store_that_keeps_sessions_out() {
+    let config = |location: &str| {
+        let mut config = Config::new();
+        config
+            .set("krishiv.pipeline.catalogLocation", location)
+            .unwrap();
+        config
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap().join("catalog");
+    let local = config(&format!("file://{}", folder.display()));
+    assert!(durable::place_where(&local, true).unwrap().is_some());
+    let error = durable::place_where(&local, false).err().unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_INVALID_CONFIG_VALUE",
+        "{error}"
+    );
+    let error = error.to_string();
+    assert!(error.contains("object store"), "{error}");
+    assert!(!error.contains(folder.to_str().unwrap()), "{error}");
+
+    let remote = config("s3://bucket/krishiv/pipelines");
+    for keeps_out in [true, false] {
+        assert!(durable::place_where(&remote, keeps_out).unwrap().is_some());
+    }
+    assert!(
+        durable::place_where(&Config::new(), false)
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// A request for one materialized view filtered by `filter`, with the deploy keys of the graph.
