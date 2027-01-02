@@ -26,8 +26,8 @@ use super::own_spelling::keep_own_spelling;
 use super::retention::{self, RETENTION_PROPERTY, RetentionConf};
 use super::valid::{valid_rows_to, valid_set_within};
 use super::{
-    DeleteSet, Doomed, HiddenNames, Inventory, ListedEntry, Origin, StartInfo, delete_set_of,
-    valid_set,
+    DeleteSet, Doomed, HiddenNames, HistoryFloor, Horizon, Inventory, ListedEntry, Origin,
+    StartInfo, delete_set_of, valid_set,
 };
 use crate::commit::{RetryLimits, commit, latest_snapshot};
 use crate::engine::DeltaEngine;
@@ -55,6 +55,9 @@ pub struct VacuumRequest {
     pub lite: bool,
     /// `USING INVENTORY`: the candidates, instead of a listing or a LITE run's log actions.
     pub inventory: Option<Inventory>,
+    /// The readers whose history stays, each at its own version (`vacuum::floor`); no `RETAIN`
+    /// value overrides them. Empty: delta-spark's run.
+    pub floors: Vec<HistoryFloor>,
     /// The two retention settings.
     pub retention: RetentionConf,
     /// `spark.databricks.delta.vacuum.logging.enabled` (unset: by the store, [`super::logs_vacuum`]).
@@ -155,17 +158,30 @@ pub async fn vacuum(
         .is_some_and(|f| f.split(',').any(|x| x.trim() == "iceberg"));
     let hidden = HiddenNames::new(&table.partition_columns(), iceberg);
 
+    let keep = if request.floors.is_empty() {
+        Horizon::at(cut)
+    } else {
+        let snapshot = Arc::clone(&snapshot);
+        let floors = request.floors.clone();
+        let name = name.clone();
+        engine
+            .delta_blocking(move |e| super::horizon(e, &snapshot, cut, &floors, &name))
+            .await??
+    };
+
     let mut listing = Listing::of(engine, !request.lite && request.inventory.is_none()).await?;
     let sorter = request.sorter.as_ref();
     let (set, recorded) = if let Some(inventory) = &request.inventory {
         inventory.check()?;
         // delta-spark records it for an inventory run too (golden `lite_conf`; `all` records `{}`).
         let recorded = if request.lite {
+            let last = super::read_last_info(engine).await?;
             let snapshot = Arc::clone(&snapshot);
             let name = name.clone();
-            engine
+            let end = engine
                 .delta_blocking(move |e| super::newest_before(e, &snapshot, cut, &name))
-                .await??
+                .await??;
+            keep.lite_end(end, last)
         } else {
             None
         };
@@ -177,7 +193,7 @@ pub async fn vacuum(
         let set = compare(
             engine,
             &snapshot,
-            cut,
+            &keep,
             &name,
             sorter,
             (Origin::Inventory, entries),
@@ -197,19 +213,19 @@ pub async fn vacuum(
         let set = compare(
             engine,
             &snapshot,
-            cut,
+            &keep,
             &name,
             sorter,
             (Origin::Listing, scan.entries),
             &HiddenNames::none(),
         )
         .await?;
-        (set, scan.end)
+        (set, keep.lite_end(scan.end, last))
     } else {
         let set = compare(
             engine,
             &snapshot,
-            cut,
+            &keep,
             &name,
             sorter,
             (Origin::Listing, listing.take_entries()),
@@ -384,7 +400,7 @@ where
 async fn compare(
     engine: &DeltaEngine,
     snapshot: &Arc<Snapshot>,
-    cut: i64,
+    keep: &Horizon,
     name: &str,
     sorter: Option<&Sorter>,
     (origin, entries): (Origin, Vec<ListedEntry>),
@@ -398,17 +414,18 @@ async fn compare(
     let hashed = {
         let snapshot = Arc::clone(snapshot);
         let name = name.to_owned();
+        let keep = keep.clone();
         match sorter {
             None => Some(
                 engine
-                    .delta_blocking(move |e| valid_set(e, &snapshot, cut, &name))
+                    .delta_blocking(move |e| valid_set(e, &snapshot, &keep, &name))
                     .await??,
             )
             .map(|v| (v, None)),
             Some(sorter) => {
                 let budget = sorter.budget("VacuumValidSet");
                 engine
-                    .delta_blocking(move |e| valid_set_within(e, &snapshot, cut, &name, budget))
+                    .delta_blocking(move |e| valid_set_within(e, &snapshot, &keep, &name, budget))
                     .await??
                     .map(|(v, r)| (v, Some(r)))
             }
@@ -420,7 +437,7 @@ async fn compare(
             .as_mut()
             .is_none_or(|r| r.try_grow(listing_bytes.saturating_mul(2)).is_ok());
         if fits {
-            return Ok(delete_set_of(origin, entries, hidden, cut, &valid));
+            return Ok(delete_set_of(origin, entries, hidden, keep.cut_ms, &valid));
         }
     }
     let Some(sorter) = sorter else {
@@ -432,10 +449,12 @@ async fn compare(
     let feed_engine = engine.clone();
     let snapshot = Arc::clone(snapshot);
     let name = name.to_owned();
+    let cut = keep.cut_ms;
+    let keep = keep.clone();
     delete_set_sorted(sorter, origin, entries, hidden, cut, move |tx, stop| {
         Box::pin(async move {
             feed_engine
-                .delta_blocking(move |e| valid_rows_to(e, &snapshot, cut, &name, tx, &stop))
+                .delta_blocking(move |e| valid_rows_to(e, &snapshot, &keep, &name, tx, &stop))
                 .await?
         })
     })

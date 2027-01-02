@@ -4,6 +4,8 @@
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
 pub(crate) mod choose;
+#[cfg(all(feature = "delta", feature = "streaming-state"))]
+mod cost;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]
@@ -23,6 +25,8 @@ mod refresh;
 #[cfg(feature = "delta")]
 mod refresher;
 pub mod store;
+#[cfg(feature = "delta")]
+pub(crate) mod upkeep;
 
 /// The folder in a view's directory that holds its saved state. Always known: the grants close it to readers of the view,
 /// also in a build that writes none. Its name starts with `_`, so neither a reader nor `VACUUM` of the table takes the
@@ -103,20 +107,23 @@ impl crate::session::Session {
         Ok(views)
     }
 
-    /// Removes the records of the views whose table `table` was, so a later table of the name is not taken for one.
+    /// Removes the records of `views`, whose tables were dropped, so a later table of the name is not taken for one.
+    /// [`Self::views_of`] finds them before the drop: a store that cannot be read then refuses the drop, and does not
+    /// fail it halfway.
     ///
     /// # Errors
-    /// The store of the views cannot be read or written.
-    pub(crate) fn forget_views_of(
+    /// The store of the views cannot be written. Every view was tried.
+    pub(crate) fn forget_views(
         &self,
-        table: &crate::store::CatalogTable,
+        views: &[Vec<String>],
     ) -> Result<(), krishiv_common::error::KrishivError> {
-        for name in self.views_of(table)? {
-            if let Some(store) = self.runtime().mv_store() {
-                store.remove(&name)?;
+        let mut forgotten = Ok(());
+        if let Some(store) = self.runtime().mv_store() {
+            for name in views {
+                forgotten = forgotten.and(store.remove(name).map(|_| ()));
             }
         }
-        Ok(())
+        forgotten
     }
 }
 
