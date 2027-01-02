@@ -185,7 +185,7 @@ async fn rows_that_come_in_after_the_spill_phase_are_asked_for() {
 /// consumer registered without a handle): the pool gives it back when it is
 /// dropped, so the round that waits for it must not keep the pool alive.
 #[tokio::test(start_paused = true)]
-async fn a_waiting_round_does_not_keep_an_aborted_querys_pool() {
+async fn a_waiting_round_does_not_keep_the_pool_of_an_aborted_query() {
     let root = root(Some(4 * Q), Q);
     let (q1, q2) = (root.child_pool("q1", None), root.child_pool("q2", None));
     let task = q2.child_pool("task", None);
