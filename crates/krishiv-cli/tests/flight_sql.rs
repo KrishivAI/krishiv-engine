@@ -70,7 +70,11 @@ fn start_inner(spill: &std::path::Path, conf: &[&str], want_token: bool) -> (Run
             connect = Some(a.to_owned());
         }
         flight |= line == "krishiv server: Arrow Flight SQL on the same port";
-        if let Some(a) = line.strip_prefix("krishiv server: admin on http://") {
+        // `https` with `krishiv.server.tls.*`.
+        if let Some(a) = line
+            .strip_prefix("krishiv server: admin on http://")
+            .or_else(|| line.strip_prefix("krishiv server: admin on https://"))
+        {
             admin = true;
             a.clone_into(&mut admin_addr);
         }
