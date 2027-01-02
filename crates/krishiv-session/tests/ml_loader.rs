@@ -149,6 +149,52 @@ fn a_session_confined_to_allowed_roots_opens_its_folder() {
 }
 
 #[test]
+fn a_marker_above_a_refused_folder_is_still_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let table = tmp.path().join("t");
+    let (data, metadata) = (table.join("data/partition"), table.join("metadata"));
+    write(&session(), &data);
+    touch(&table, "metadata/v1.metadata.json");
+    // Neither `t/data` nor `t` is allowed, only a folder under each.
+    let roots = format!("{},{}", data.display(), metadata.display());
+    let s = Session::builder()
+        .config("krishiv.io.local.allowedRoots", &roots)
+        .build()
+        .unwrap();
+    let file = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .unwrap();
+    let (class, message) = refusal(&read(&s, &file));
+    assert_eq!(class, UNSUPPORTED, "{message}");
+    assert!(message.contains("Iceberg"), "{message}");
+}
+
+#[test]
+fn a_table_whose_data_and_metadata_are_allowed_one_by_one_is_still_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let table = tmp.path().join("t");
+    let (data, metadata) = (table.join("data"), table.join("metadata"));
+    write(&session(), &data);
+    touch(&table, "metadata/v1.metadata.json");
+    let roots = format!("{},{}", data.display(), metadata.display());
+    let s = Session::builder()
+        .config("krishiv.io.local.allowedRoots", &roots)
+        .build()
+        .unwrap();
+    // One data file: a read of the folder is already refused, for the folder above it.
+    let file = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "parquet"))
+        .unwrap();
+    let (class, message) = refusal(&read(&s, &file));
+    assert_eq!(class, UNSUPPORTED, "{message}");
+    assert!(message.contains("Iceberg"), "{message}");
+}
+
+#[test]
 fn a_folder_that_only_looks_like_a_lake_table_opens() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("t");

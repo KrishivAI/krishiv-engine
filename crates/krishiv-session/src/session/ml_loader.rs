@@ -278,12 +278,8 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
             if !seen.insert((file.store.clone(), folder.clone())) {
                 break;
             }
-            let lake = match lake_of(io, file, &folder).await {
-                Ok(Some(lake)) => lake,
-                Ok(None) => continue,
-                // Above the allowed roots nothing is the session's to list, a marker or not.
-                Err(e) if denied(&e) && outside_roots(io, file, &folder).await => break,
-                Err(e) => return Err(e),
+            let Some(lake) = lake_of(io, file, &folder).await? else {
+                continue;
             };
             return Err(KrishivUnsupportedFeature {
                 feature: format!(
@@ -297,17 +293,25 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
     Ok(())
 }
 
-/// The kind of lake table whose marker `folder` holds.
+/// The kind of lake table whose marker `folder` holds. A marker in a folder that the allowed roots
+/// refuse is passed over, and the search goes on upwards: a root may hold a marker higher up.
 async fn lake_of(
     io: &IoContext,
     file: &SplitFileRef,
     folder: &Path,
 ) -> Result<Option<&'static str>, KrishivError> {
-    if holds(io, file, &folder.clone().join("_delta_log"), ".json").await? {
-        return Ok(Some("Delta"));
+    for (lake, marker, suffix) in [
+        ("Delta", "_delta_log", ".json"),
+        ("Iceberg", "metadata", ".metadata.json"),
+    ] {
+        match holds(io, file, &folder.clone().join(marker), suffix).await {
+            Ok(true) => return Ok(Some(lake)),
+            Ok(false) => {}
+            Err(e) if denied(&e) && outside_roots(io, file, folder).await => {}
+            Err(e) => return Err(e),
+        }
     }
-    let iceberg = holds(io, file, &folder.clone().join("metadata"), ".metadata.json").await?;
-    Ok(iceberg.then_some("Iceberg"))
+    Ok(None)
 }
 
 /// Whether the store refuses `folder` itself, and not only a marker in it that links out: a name

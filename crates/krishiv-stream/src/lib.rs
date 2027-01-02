@@ -56,6 +56,7 @@ pub mod recompute;
 pub mod record;
 pub mod recovery;
 pub mod released;
+pub mod session;
 pub mod sink;
 pub mod sinks;
 pub mod source;

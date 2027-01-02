@@ -465,13 +465,17 @@ impl std::fmt::Debug for ExtraProvider {
 /// The policy of one caller's session, by its role: `PathPrefixPolicy` over the role matrix, joined
 /// with the extra provider when there is one.
 fn caller_policy(
+    base: &Session,
     config: &Config,
     extra: Option<ExtraProvider>,
 ) -> impl Fn(Option<Role>) -> Result<PathPrefixPolicy, KrishivError> + Send + Sync + use<> {
     let config = config.clone();
+    let operator_scopes = base.runtime().operator_secret_scopes();
     move |role: Option<Role>| {
-        let roles: Arc<dyn AccessPolicy> =
-            Arc::new(RolePolicy::new(role, Role::Admin, PolicyVersion(0)));
+        let roles: Arc<dyn AccessPolicy> = Arc::new(
+            RolePolicy::new(role, Role::Admin, PolicyVersion(0))
+                .with_operator_scopes(Arc::clone(&operator_scopes)),
+        );
         let inner = match &extra {
             None => roles,
             Some(extra) => {
@@ -542,7 +546,7 @@ fn mcp_factory(
     extra: Option<ExtraProvider>,
     open: fn(&Session, Principal, Arc<dyn AccessPolicy>, SparkProfile) -> Session,
 ) -> Result<Box<McpSessionFactory>, KrishivError> {
-    let policy = caller_policy(config, extra);
+    let policy = caller_policy(&base, config, extra);
     policy(None)?;
     Ok(Box::new(move |principal: Principal, role: Role| {
         let policy: Arc<dyn AccessPolicy> = Arc::new(policy(Some(role))?);
@@ -564,7 +568,7 @@ pub fn provider_sessions(
     denials: Arc<DeniedCounts>,
     extra: Option<ExtraProvider>,
 ) -> Result<Box<SessionFactory>, KrishivError> {
-    let policy = caller_policy(config, extra);
+    let policy = caller_policy(&base, config, extra);
     policy(None)?;
     Ok(Box::new(
         move |caller: &Authenticated, transport: Transport, profile: Option<SparkProfile>| {

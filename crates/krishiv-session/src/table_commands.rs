@@ -1091,6 +1091,7 @@ impl Session {
                 }
                 self.refuse_session_objects(&name.quoted(), plan.root(), &env)
                     .await?;
+                crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
                 changed.columns = crate::char_write::output_columns(&analysis.analyzed, None);
                 let query_columns = analysis

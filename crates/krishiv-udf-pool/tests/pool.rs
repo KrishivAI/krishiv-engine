@@ -299,6 +299,22 @@ fn a_python_error_is_python_exception_and_the_worker_stays() {
 }
 
 #[test]
+fn what_a_raising_udf_keeps_is_charged_to_the_idle_worker() {
+    let Some(py) = python() else { return };
+    let pool = Pool::new(config(&py)).expect("pool");
+    let root = memory_root(2 << 30);
+    pool.attach_memory(Arc::clone(&root) as Arc<dyn MemoryPool>);
+    let udfs = SessionUdfs::new(pool.clone(), owner("s1"));
+    let query = root.child("q", None);
+    let body = "kept = []\ndef f(x):\n    kept.append(b'x' * (300 << 20))\n    raise ValueError()";
+    let err =
+        call_charged(&udfs, "f", command(&py, body, "LongType()"), &query).expect_err("raises");
+    assert_eq!(err.error_class(), ErrorClass::PythonException);
+    assert_eq!(pool.live_workers(), 1);
+    assert!(root.reserved() >= 300 * MIB, "{}", root.reserved());
+}
+
+#[test]
 fn python_version_mismatch_is_reported() {
     let Some(py) = python() else { return };
     let pool = Pool::new(config(&py)).expect("pool");
