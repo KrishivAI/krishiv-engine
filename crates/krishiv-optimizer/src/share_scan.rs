@@ -28,7 +28,8 @@
 //!   or more distinct parents (subquery plans included), every one of them a
 //!   [`PlanNode::Filter`] directly over it, with at least two distinct
 //!   predicates among them (equal ones are one chain read twice, which
-//!   `ShareCte` leaves to rescanning);
+//!   `ShareCte` leaves to rescanning; one that is `false` reads nothing and
+//!   does not count);
 //! - each predicate runs on any row (`runs_on_any_row`, ANSI): the
 //!   disjunction evaluates every reader's predicate on every row, where the
 //!   plan as written may never evaluate one (an inner join that skips its
@@ -62,7 +63,10 @@ use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
-use krishiv_plan::{AttrId, Cte, CteRef, Expr, LogicalPlan, PlanNode, ReadSource, runs_on_any_row};
+use krishiv_plan::{
+    AttrId, Cte, CteRef, Expr, ExprNode, Literal, LogicalPlan, PlanNode, ReadSource,
+    runs_on_any_row,
+};
 
 use crate::estimate::Estimator;
 use crate::expr::{has_outer_reference, or_all};
@@ -132,10 +136,15 @@ pub(crate) fn share(
         }
         // Readers with equal predicates are one chain read twice, which
         // rescanning serves as well (`ShareCte` leaves it, keeping its
-        // runtime filters): only distinct predicates make the store pay.
+        // runtime filters): only distinct predicates make the store pay. A
+        // reader that keeps nothing (`Filter false`) asks for no row, and the
+        // `false` must not reach the disjunction: it is folded away after
+        // common-subexpression elimination, which would then find more in
+        // what is left on a second optimization.
         let mut distinct: Vec<Arc<Expr>> = Vec::new();
         for p in &predicates {
-            if !distinct.iter().any(|d| d == p) {
+            let none = matches!(p.node, ExprNode::Literal(Literal::Boolean(false)));
+            if !none && !distinct.iter().any(|d| d == p) {
                 distinct.push(Arc::clone(p));
             }
         }
