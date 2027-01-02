@@ -350,6 +350,7 @@ fn start_config(state: &QueryState) -> StartConfig {
         sources: PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
+        txn_ids: Vec::new(),
     }
 }
 
@@ -462,6 +463,7 @@ pub(crate) async fn run(dir: &DirPath, job: Job) {
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
         previous: None,
+        replay: None,
         cancel_grace_period: Duration::from_secs(30),
         released: ReleasedThrough::default(),
         destructive_hold_back: false,
