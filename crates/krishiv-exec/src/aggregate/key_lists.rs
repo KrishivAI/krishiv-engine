@@ -25,8 +25,8 @@ impl ListKeys {
         let mut most = Vec::new();
         for (ty, key) in types.iter().zip(keys) {
             if lists(ty) > 0 {
-                let rows = (0..key.len()).map(|i| (i, i + 1)).collect();
-                measure(ty, key, rows, &mut most);
+                let rows: Vec<_> = (0..key.len()).map(|i| (i, i + 1)).collect();
+                measure(ty, key, &rows, &mut most);
             }
         }
         Self(most)
@@ -101,37 +101,37 @@ fn lists(ty: &DataType) -> usize {
 
 /// Adds the most elements one key has in each list of `array`, of type `ty`; `keys` are the rows of `array` that belong
 /// to each key. A list this cannot read has no limit, so that only the encoded bytes bound it.
-fn measure(ty: &DataType, array: &dyn Array, keys: Vec<(usize, usize)>, most: &mut Vec<usize>) {
+fn measure(ty: &DataType, array: &dyn Array, keys: &[(usize, usize)], most: &mut Vec<usize>) {
     match (ty, array.data_type()) {
         (DataType::List(f), DataType::List(_)) => {
             let a = array.as_list::<i32>();
-            let keys = elements(a.offsets(), &keys, most);
-            measure(f.data_type(), a.values(), keys, most);
+            let keys = elements(a.offsets(), keys, most);
+            measure(f.data_type(), a.values(), &keys, most);
         }
         (DataType::LargeList(f), DataType::LargeList(_)) => {
             let a = array.as_list::<i64>();
-            let keys = elements(a.offsets(), &keys, most);
-            measure(f.data_type(), a.values(), keys, most);
+            let keys = elements(a.offsets(), keys, most);
+            measure(f.data_type(), a.values(), &keys, most);
         }
         (DataType::Map(f, _), DataType::Map(..)) => {
             let a = array.as_map();
-            let keys = elements(a.offsets(), &keys, most);
-            measure(f.data_type(), a.entries(), keys, most);
+            let keys = elements(a.offsets(), keys, most);
+            measure(f.data_type(), a.entries(), &keys, most);
         }
         (DataType::FixedSizeList(f, n), DataType::FixedSizeList(_, m)) if n == m => {
             let n = usize::try_from(*n).unwrap_or(0);
-            let keys = keys.iter().map(|&(from, to)| (from * n, to * n)).collect();
+            let keys: Vec<_> = keys.iter().map(|&(from, to)| (from * n, to * n)).collect();
             measure(
                 f.data_type(),
                 array.as_fixed_size_list().values(),
-                keys,
+                &keys,
                 most,
             );
         }
         (DataType::Struct(fields), DataType::Struct(given)) if fields.len() == given.len() => {
             for (f, column) in fields.iter().zip(array.as_struct().columns()) {
                 if lists(f.data_type()) > 0 {
-                    measure(f.data_type(), column, keys.clone(), most);
+                    measure(f.data_type(), column, keys, most);
                 }
             }
         }

@@ -59,10 +59,11 @@ use krishiv_common::error::{
 use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
-use krishiv_connectors_iceberg::rest_plan::ServerPlan;
+use krishiv_connectors_iceberg::rest_plan::{PlanRequest, ServerPlan};
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
-    RestCommitTransport, StorageRegistration, TransportFailure, TransportReply, WriteBranch,
+    RestCommitTransport, ServerPlannedProvider, StorageRegistration, TransportFailure,
+    TransportReply, WriteBranch,
 };
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
@@ -158,8 +159,9 @@ mod create;
 mod ddl;
 mod plan;
 
-/// A `loadTable` cache key: the identity, the namespace and the table as asked.
-type Key = (IdentityKey, Vec<String>, String);
+/// A `loadTable` cache key: the identity, the namespace and the table as asked, and whether only
+/// metadata was asked for (such an answer has no vended part, so a query never takes it).
+type Key = (IdentityKey, Vec<String>, String, bool);
 
 /// The `loadTable` cache, shared with the commit endpoints of the tables it served.
 type SharedCache = Arc<Mutex<HashMap<Key, (Instant, Arc<Loaded>)>>>;
@@ -215,7 +217,12 @@ impl RestCatalog {
     /// catalog, per catalog otherwise (§3.5).
     fn key(&self, caller: &CatalogCaller, namespace: &[String], name: &str) -> Key {
         let identity = cache_identity(&caller.identity, &self.name, self.delegated);
-        (identity, namespace.to_vec(), name.to_owned())
+        (
+            identity,
+            namespace.to_vec(),
+            name.to_owned(),
+            caller.metadata_only,
+        )
     }
 
     /// The table `parent.table` read through the last part of a longer name: `t.branch_x` and the other selectors
@@ -365,7 +372,7 @@ impl RestCatalog {
         else {
             return Ok(None);
         };
-        let loaded = Arc::new(self.keep(namespace, name, found, drops)?);
+        let loaded = Arc::new(self.keep(namespace, name, found, drops, caller.metadata_only)?);
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         // A `REFRESH TABLE` since the request (any table's, as in the vended cache), or a commit or refresh that
         // moved the epoch while this load ran: this answer serves its own query only, so no later query reuses
@@ -397,6 +404,7 @@ impl RestCatalog {
         name: &str,
         found: LoadedTable,
         drops: u64,
+        metadata_only: bool,
     ) -> Result<Loaded, KrishivError> {
         let what = self.relation(namespace, name);
         let Some(metadata_location) = found.metadata_location.clone() else {
@@ -415,7 +423,7 @@ impl RestCatalog {
             config: found.remote_signing.clone().unwrap_or_default(),
         };
         let store_endpoint = named_store_endpoint(&found);
-        let vended = (self.storage == CatalogStorage::Vended)
+        let vended = (self.storage == CatalogStorage::Vended && !metadata_only)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
         // A format version Krishiv does not read keeps its own error, which names the version.
         let metadata =
@@ -449,7 +457,7 @@ impl RestCatalog {
         (self.storage == CatalogStorage::Vended).then(|| VendedRead {
             cache: Arc::clone(&self.vended),
             key: {
-                let (identity, namespace, name) = self.key(caller, namespace, name);
+                let (identity, namespace, name, _) = self.key(caller, namespace, name);
                 (self.instance, identity, namespace, name, op)
             },
             identity: caller.identity.clone(),
@@ -796,7 +804,7 @@ impl CallerCatalog for RestCatalog {
         self.cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(_, ns, name), _| !(ns == &id.namespace && name == &id.name));
+            .retain(|(_, ns, name, _), _| !(ns == &id.namespace && name == &id.name));
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -1316,17 +1324,75 @@ impl RestTable {
                      never from the catalog"
                 );
             }
+            if self.planner.is_some() {
+                return self.planned_by_catalog(inputs);
+            }
+            let (provider, registration) = self.open_files(&inputs, write, None).await?;
+            self.keep(registration);
+            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
+        })
+    }
+
+    /// The provider of a table whose scans the catalog plans: the catalog is asked when a scan runs.
+    fn planned_by_catalog(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let metadata = &self.loaded.metadata;
+        let snapshot = metadata.snapshot(&self.spec)?;
+        let request = metadata.plan_request(&snapshot);
+        // For the schemas only: no file is read through it.
+        let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+        let table = IcebergTable::from_metadata(
+            &registration,
+            metadata,
+            &self.loaded.metadata_location,
+            &self.namespace,
+            &self.name,
+            &inputs.config,
+        )?;
+        let (config, slots) = (Arc::clone(&inputs.config), inputs.worker_slots);
+        let reads = Arc::new(plan::PlannedReads {
+            table: Arc::clone(&self),
+            inputs,
+        });
+        let provider =
+            ServerPlannedProvider::open(&table, &self.spec, request, reads, &config, slots)?;
+        self.keep(registration);
+        Ok(Arc::new(provider))
+    }
+
+    /// Keeps `registration` while the query holds the table.
+    fn keep(&self, registration: StorageRegistration) {
+        self.registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(registration);
+    }
+
+    /// The provider over the table's files: those of the catalog's answer to `request`, or those of the manifests.
+    /// With the storage registration it was opened through: manifests are read through it later, so a caller that
+    /// reads them keeps it. A scan the catalog planned reads none, and its I/O keeps the paths by itself.
+    fn open_files<'a>(
+        &'a self,
+        inputs: &'a ScanInputs,
+        write: bool,
+        request: Option<PlanRequest>,
+    ) -> BoxFuture<'a, Result<(IcebergTableProvider, StorageRegistration), KrishivError>> {
+        Box::pin(async move {
             // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
             // storage request otherwise; never the server's own or ambient credentials.
             let access = self.vended_write.as_ref().filter(|_| write);
             // The catalog's plan first: it may bring the credentials the files are read with.
-            let mut planned = match &self.planner {
-                Some(p) => Some(p.plan(&self.loaded, &self.spec, &inputs.config).await?),
-                None => None,
+            let mut planned = match (&self.planner, request) {
+                (Some(p), Some(r)) => {
+                    Some(p.plan(&self.loaded, &self.spec, r, &inputs.config).await?)
+                }
+                _ => None,
             };
             let own_paths = match (&self.planner, &mut planned, &self.vended) {
                 (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
-                    p.paths(plan, v, &self.loaded, &inputs).await?
+                    p.paths(plan, v, &self.loaded, inputs).await?
                 }
                 _ => None,
             };
@@ -1338,9 +1404,9 @@ impl RestTable {
                         check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
                     }
                     let signer = self.signer.clone();
-                    signed_paths(v, signer, &self.loaded, &inputs, &self.relation)?
+                    signed_paths(v, signer, &self.loaded, inputs, &self.relation)?
                 }
-                (None, Some(v)) => vended_paths(v, &self.loaded, &inputs, &self.relation).await?,
+                (None, Some(v)) => vended_paths(v, &self.loaded, inputs, &self.relation).await?,
                 (None, None) => Arc::clone(&inputs.paths),
             };
             let registration = StorageRegistration::new(inputs.io.clone(), paths);
@@ -1357,13 +1423,7 @@ impl RestTable {
                     .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
                 planned,
             };
-            let (provider, registration) =
-                open_iceberg(table, registration, &inputs, "the Iceberg REST table").await?;
-            self.registrations
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(registration);
-            Ok(Arc::new(provider) as Arc<dyn TableProvider>)
+            open_iceberg(table, registration, inputs, "the Iceberg REST table").await
         })
     }
 }
@@ -1498,7 +1558,7 @@ fn may_have_landed(out: &Result<CommitReply, CommitFailure>) -> bool {
 /// (`RestCatalog::loaded` compares the epoch under the same lock).
 fn invalidate_table(cache: &SharedCache, epoch: &AtomicU64, namespace: &[String], table: &str) {
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    cache.retain(|(_, ns, name), _| !(ns.as_slice() == namespace && name == table));
+    cache.retain(|(_, ns, name, _), _| !(ns.as_slice() == namespace && name == table));
     epoch.fetch_add(1, Ordering::SeqCst);
 }
 

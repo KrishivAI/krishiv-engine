@@ -26,6 +26,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/interrupt.rs` `Interrupt`: `ALL` and `OPERATION_ID` through the session's operations and `Session::cancel` per reported id
 - `src/auth.rs` `ConnectAuth`; `src/auth/layer.rs` `AuthLayer`, the tower layer in front of the router
 - `src/auth/session_open.rs` the platform's session-open check
+- `src/auth/app.rs` the Connect commands and catalog calls an app session may not send; tests `src/auth/app_tests.rs`
+- `src/auth/session_grant.rs` the tasks that renew and close the grants of admitted sessions
 - `src/cors.rs` `AllowedOrigins` and `CorsLayer`, the tower layer the statement router is wrapped in, keyed by a path prefix
 - `src/operation.rs` `Operation` and `Operations`, the per-session map in `SessionEntry`
 - `src/operation/replay.rs` `Replay`: responses numbered from 1, the retry-buffer eviction, `release_until`, every response id kept, attach generations

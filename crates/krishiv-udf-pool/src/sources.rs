@@ -408,6 +408,7 @@ impl SourceInstance {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| {
                         worker.start_source_read(&host.registered, step, &blob, &request)?;
                         while let Some(batch) = worker.source_batch(max)? {
@@ -495,6 +496,7 @@ impl Host {
                     &host.registered,
                     &host.artifacts,
                     &call,
+                    None,
                     |worker| body(worker, &host, &request),
                 );
                 let _ = done.send(answer);
