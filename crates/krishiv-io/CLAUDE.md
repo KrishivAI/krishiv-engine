@@ -35,7 +35,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - nanosecond timestamps: written `INT64 TIMESTAMP(NANOS)` with the precision in the footer's Spark schema (`tests/fixtures/parquet/nanos/`, `intervals.rs`, `schema_map.rs`)
 - `write/int96.rs` INT96 timestamps: marked 12-byte columns, the footer rewritten to INT96
 - `parquet/lzo.rs` reads LZO chunks, which arrow-rs refuses (no LZO write)
-- `geo.rs` top-level GEOMETRY/GEOGRAPHY columns
+- `geo.rs` GEOMETRY/GEOGRAPHY values, top level and nested
 - `tests.rs`
 - `protobuf/` Spark's `from_protobuf`/`to_protobuf` outside a file
 - `options.rs` `ProtoOptions`
@@ -56,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/key_bounds.rs` `key_bounds`: units' integer key ranges when exact statistics prove them disjoint but for shared ends
 - `src/scan.rs` `ScanStream`; `src/write.rs` `FileWriter`
 - `src/io/mod.rs` `IoContext` and `IoScheduler`, the only path to object stores; `src/io/listing.rs` listings, counted in the query's memory; `src/io/held.rs` `Held<T>`, a value with its reservation
+- `src/io/cached_secrets.rs` `CachedSecrets`, the secrets one query resolved, and `SecretRefresh`, when it asks again
 - `src/io/retry.rs` the retry policy of one store request
 - `src/io/location.rs` `LocationBytes`, a query's bytes per store with its cloud and region
 - `src/io/inferred.rs` `InferredSchemas`: the schemas formats inferred, per format, parsed options and file keys, next to the metadata cache
@@ -64,6 +65,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/schema_map.rs` `SchemaMapper`; `src/options.rs` typed format options
 - `src/partition/user_value.rs` a partition value read as a user schema's type, as Spark 4.2.0's `PartitioningUtils` converts it
 - `src/runtime_filter/mod.rs` runtime filters and their key normalization
+- `src/row_match.rs` a pushed predicate evaluated on a batch (`RowMatcher`, a superset of the rows), used by the Parquet row filter and by readers of other formats
 - `src/parquet/mod.rs` `ParquetFormat`; `src/parquet/decode.rs` and `write.rs` the reader and writer
 - `src/scan_gate.rs` `ScanGate`, admission of the decode working sets of a query's scan streams; `ScanShare`, the same for a scan that decodes with a table format's own reader
 - `src/parquet/thrift_guard.rs` structural check of a footer before arrow-rs decodes it

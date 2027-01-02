@@ -59,6 +59,7 @@ mod held_reads;
 pub mod key_bounds;
 pub mod partition;
 mod request;
+mod row_match;
 pub mod runtime_filter;
 mod scan;
 mod scan_gate;
@@ -98,8 +99,8 @@ pub use io::{
     FileRef, Held, HeldIntoIter, HeldUntilBound, InferKey, InferredSchemas, IoConfig, IoContext,
     IoCounters, IoScheduler, KeyFact, KeyFactKey, KeyFacts, LATENCY_BUCKETS, LatencyHistogram,
     LocationBytes, MAX_LOCATIONS, MetadataPins, ObjectScheme, OnExceeded, OpenedStore, ParsedUrl,
-    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretResolver, SmallFile,
-    StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
+    PinnedStore, PutIfAbsent, QueryIoMemory, ReadBudget, SampleKey, SecretRefresh, SecretResolver,
+    SmallFile, StoreId, StorePlace, StorePolicy, StoreRegistry, StoreSettings, Tail, VersionToken,
     infer_schema_cached, is_server_scoped_option, parse_object_url, query_registry, register,
     register_with_options,
 };
@@ -151,6 +152,7 @@ pub use request::{
     VARIANT_PLACEHOLDER_FIELD, VariantField, VariantFieldKind, VariantRequest, WithoutFieldIds,
     project_batch, project_schema,
 };
+pub use row_match::RowMatcher;
 pub use runtime_filter::{
     DisabledReason, FilterCounts, FilterForm, FilterId, FilterSnapshot, KeyFilter,
     KeyFilterBuilder, KeyFilterOptions, Published, RangeSide, RowHash, RuntimeFilter, ScanFilter,

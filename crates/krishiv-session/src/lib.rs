@@ -40,6 +40,8 @@
 //!   outside the semver promise.
 
 #![forbid(unsafe_code)]
+// A statement check runs a whole analysis as one task: its future nests deeper than the default limit.
+#![recursion_limit = "256"]
 
 mod access;
 mod action;
@@ -58,6 +60,7 @@ pub mod catalog_decl;
 pub mod catalog_registry;
 pub mod catalog_stores;
 mod char_write;
+mod check_statement;
 mod collation_defaults;
 mod column;
 mod column_stats;
@@ -149,6 +152,7 @@ mod runtime;
 mod scripting;
 mod secrets;
 mod session;
+pub mod session_grant;
 mod sessions;
 pub mod spark_catalog;
 mod sql_functions;
@@ -212,6 +216,8 @@ pub use table_commands::{ChangeCommit, TableSubscription};
 pub mod agent;
 
 pub use cancel::CancelReason;
+#[doc(hidden)]
+pub use check_statement::{CheckRefused, CheckedObject, StatementCheck, StatementCheckAnswer};
 pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
@@ -228,6 +234,8 @@ pub use krishiv_exec::profile::{QueryProfile, TextOptions};
 pub use krishiv_exec::{
     CounterSample, GaugeSample, HistogramBucket, HistogramSample, MetricDict, MetricsSnapshot,
 };
+#[doc(hidden)]
+pub use krishiv_plan::analyzer::SparkProfile;
 pub use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, AllowAll, BoxFuture, DenyAll, PolicyVersion, Principal,
     PrincipalKind, Privilege, Securable, SecurableUse,
@@ -254,10 +262,14 @@ pub use python_udfs::{
     ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdfEntry, PythonUdfLibrary, PythonUdtfDef,
     PythonUdtfEntry,
 };
-pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
+pub use python_udfs::{
+    MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call, wait_for_source_call,
+};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
+pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+pub use secrets::{check_server_secrets, is_secret_declaration_key};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};

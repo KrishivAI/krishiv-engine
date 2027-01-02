@@ -64,6 +64,31 @@ pub enum CardinalityRule {
     SparkMergeCardinality,
 }
 
+/// The two row lineage columns of a table that keeps row ids (Iceberg format version 3): nullable
+/// `LONG`s the scan offers by name and a rewrite carries right after the table's columns.
+///
+/// A row the statement only moves keeps both values as read. An updated row keeps its row id and
+/// has a NULL sequence number (the commit's own); an inserted row has both NULL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RowLineage {
+    /// The column with the row's id.
+    pub row_id: &'static str,
+    /// The column with the sequence number of the row's last change.
+    pub last_updated: &'static str,
+}
+
+impl RowLineage {
+    /// The lineage columns named `row_id` and `last_updated`.
+    #[must_use]
+    pub const fn new(row_id: &'static str, last_updated: &'static str) -> Self {
+        Self {
+            row_id,
+            last_updated,
+        }
+    }
+}
+
 /// What a [`RowLevelTable`] can do. Copy-on-write is always offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -81,6 +106,9 @@ pub struct RowLevelCapabilities {
     pub run_time_store_casts: bool,
     /// `MERGE`'s multiple-match check.
     pub cardinality: CardinalityRule,
+    /// The row lineage columns every rewrite of the table carries; `None`: it keeps no row ids.
+    /// An insert-only `MERGE` ([`INSERT_ONLY_OPTION`]) is an append and carries none.
+    pub row_lineage: Option<RowLineage>,
 }
 
 impl RowLevelCapabilities {
@@ -92,6 +120,7 @@ impl RowLevelCapabilities {
             idempotent_commit: false,
             run_time_store_casts: false,
             cardinality,
+            row_lineage: None,
         }
     }
 }

@@ -1317,6 +1317,18 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
+#### Re-export `ScopeCheck`
+
+```rust
+pub use scope::ScopeCheck;
+```
+
 #### Re-export `SecretRef`
 
 ```rust
@@ -1373,9 +1385,11 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | lance | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
+                                         (lance: a Lance Namespace server, https://ns.example.com, or the root of a
+                                         directory of Lance tables, s3://bucket/lance or /data/lance)
 krishiv.catalog.<name>.warehouse       = analytics
 krishiv.catalog.<name>.auth            = none | token | client-credentials | delegated (default none)
 krishiv.catalog.<name>.token           = env:NAME | file:/path               (auth=token)
@@ -1390,7 +1404,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, lance: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1401,6 +1415,7 @@ krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (
 krishiv.catalog.<name>.option.region / .endpoint / .catalogId                  (glue)
 krishiv.catalog.<name>.option.accessKeyId / .secretAccessKey / .sessionToken  (glue, and iceberg-rest with option.signingName for SigV4; the secrets env:NAME | file:/path)
 krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue with option.write; UpdateTable SkipArchive, default true)
+krishiv.catalog.<name>.option.apiKey = true | false                             (lance, a server with auth=token; send the token as x-api-key; default false)
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
@@ -1559,6 +1574,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Lance,
     Memory,
 }
 ```
@@ -1585,6 +1601,10 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Lance`
+
+A Lance Namespace: a server (an `http(s)` uri), or a directory of Lance tables (a storage uri or local path).
 
 ###### `Memory`
 
@@ -2559,6 +2579,18 @@ startup and never stores them as configuration; a session in server mode cannot 
 pub fn is_declaration_key(key: &str) -> bool { /* ... */ }
 ```
 
+#### Function `is_http`
+
+**Attributes:**
+
+- `MustUse { reason: None }`
+
+Whether `uri` is an `http://` or `https://` one, in any letter case.
+
+```rust
+pub fn is_http(uri: &str) -> bool { /* ... */ }
+```
+
 ### Constants and Statics
 
 #### Constant `CATALOG_PREFIX`
@@ -2630,6 +2662,8 @@ Who a declared catalog answers: for a `delegated` catalog, and for an `auth = to
 the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 acting for it; for every other mode the catalog alone (every caller is the server). No token,
 token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+app.
 
 ```rust
 pub struct IdentityKey {
@@ -2797,6 +2831,7 @@ pub struct CatalogCaller {
     pub identity: IdentityKey,
     pub credential: Option<crate::auth::InboundCredential>,
     pub method: Option<crate::auth::Method>,
+    pub metadata_only: bool,
     pub profile: krishiv_plan::analyzer::SparkProfile,
 }
 ```
@@ -2808,6 +2843,7 @@ pub struct CatalogCaller {
 | `identity` | `IdentityKey` | The identity key. |
 | `credential` | `Option<crate::auth::InboundCredential>` | The user token (OIDC or a signed assertion), when the session has one. |
 | `method` | `Option<crate::auth::Method>` | How the session's latest RPC authenticated; `None` for an embedded session. |
+| `metadata_only` | `bool` | The call reads metadata only, to answer a `CheckStatement`: the catalog is not<br>asked for storage credentials, and none is kept from its answer. |
 | `profile` | `krishiv_plan::analyzer::SparkProfile` | The Spark version the session answers as: a catalog reads what differs between versions<br>(how Iceberg's time travel resolves a name) as that version does. |
 
 ##### Implementations
@@ -2823,6 +2859,11 @@ pub struct CatalogCaller {
   pub fn new(identity: IdentityKey, method: Option<Method>, credential: Option<InboundCredential>) -> Self { /* ... */ }
   ```
   A user caller.
+
+- ```rust
+  pub fn with_metadata_only(self: Self, on: bool) -> Self { /* ... */ }
+  ```
+  The same caller, reading metadata only (`on`).
 
 - ```rust
   pub fn with_profile(self: Self, profile: SparkProfile) -> Self { /* ... */ }
@@ -3158,6 +3199,7 @@ can read the table, the [`DeclaredTable`] its scans open.
 pub struct LoadedDeclared {
     pub meta: krishiv_plan::analyzer::TableMeta,
     pub table: Option<std::sync::Arc<dyn DeclaredTable>>,
+    pub lance: Option<String>,
 }
 ```
 
@@ -3167,6 +3209,7 @@ pub struct LoadedDeclared {
 |------|------|---------------|
 | `meta` | `krishiv_plan::analyzer::TableMeta` | The table's metadata. |
 | `table` | `Option<std::sync::Arc<dyn DeclaredTable>>` | What a scan opens; `None` for a catalog that resolves names only. |
+| `lance` | `Option<String>` | The location of a Lance table: the session reads its columns and rows from there, since the<br>catalog has no Lance reader. `table` is `None` then. |
 
 ##### Implementations
 
@@ -3176,6 +3219,12 @@ pub struct LoadedDeclared {
   pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self { /* ... */ }
   ```
   `meta`, read through `table`.
+
+- ```rust
+  pub fn lance(meta: TableMeta, location: String) -> Self { /* ... */ }
+  ```
+  The Lance table at `location`, which the session reads. The location already passed the
+  catalog's own location rules; `meta`'s columns are replaced by the dataset's.
 
 ###### Trait Implementations
 
@@ -3274,6 +3323,7 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     pub max_distinct_exchanges_per_minute: usize,
     pub local_roots: Vec<std::path::PathBuf>,
+    pub stores: Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>,
 }
 ```
 
@@ -3289,6 +3339,7 @@ pub struct CatalogDeps {
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
 | `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
+| `stores` | `Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>` | The storage a catalog that is a directory opens its root in; `None` without a runtime. |
 
 ##### Implementations
 
@@ -3305,13 +3356,17 @@ pub struct CatalogDeps {
   The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
 
 - ```rust
+  pub fn with_stores(self: Self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self { /* ... */ }
+  ```
+  The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+
+- ```rust
   pub fn with_proxy(self: Self, proxy: Option<String>) -> Self { /* ... */ }
   ```
   The same with the admin's egress proxy.
 
 ###### Trait Implementations
 
-- **Allocation**
 - **Any**
   - ```rust
     fn type_id(self: &Self) -> TypeId { /* ... */ }
@@ -3843,6 +3898,205 @@ pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 ```
 
+## Module `catalog_stores`
+
+Storage a declared catalog reads directly: the root of a catalog that is a directory, not a server.
+
+In server mode a root must lie under `krishiv.io.local.allowedRoots` or
+`krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows.
+
+```rust
+pub mod catalog_stores { /* ... */ }
+```
+
+### Types
+
+#### Struct `CatalogStores`
+
+The stores a runtime's declared catalogs may open: the runtime's settings, HTTP clients and path rules.
+
+```rust
+pub struct CatalogStores {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(mode: DeclMode, config: &Config, io: &Arc<IoScheduler>) -> Result<Self, KrishivError> { /* ... */ }
+  ```
+  The stores of a runtime with `config`, whose cloud stores share `io`'s HTTP clients.
+
+- ```rust
+  pub fn open(self: &Self, key: &str, uri: &str) -> Result<CatalogRoot, KrishivError> { /* ... */ }
+  ```
+  Opens `uri`, the value of the setting `key`: an absolute local path, a `file:` URI or an object-store URL.
+  Does not connect.
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `CatalogRoot`
+
+A catalog's root, opened. Nothing has been read yet.
+
+```rust
+pub struct CatalogRoot {
+    pub store: std::sync::Arc<dyn ObjectStore>,
+    pub path: object_store::path::Path,
+    pub display: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `store` | `std::sync::Arc<dyn ObjectStore>` | The store. |
+| `path` | `object_store::path::Path` | The root within it. |
+| `display` | `String` | The root as a URL, safe to print. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> CatalogRoot { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 ## Module `egress`
 
 The server's egress policy from its startup configuration:
@@ -4059,6 +4313,7 @@ pub struct QueryRef {
     pub principal: String,
     pub delegated_by: Option<String>,
     pub actor: Option<String>,
+    pub acting_app: Option<String>,
     pub compute_id: String,
     pub trace_id: Option<String>,
     pub client_trace_id: Option<String>,
@@ -4081,6 +4336,7 @@ pub struct QueryRef {
 | `principal` | `String` | The principal that ran it. |
 | `delegated_by` | `Option<String>` | The service principal acting for `principal`, if any. |
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
+| `acting_app` | `Option<String>` | The app whose session it is, if any (DP-E1). |
 | `compute_id` | `String` | `krishiv.compute.id`: what the usage is billed to. |
 | `trace_id` | `Option<String>` | The W3C trace id, if the request carried one. |
 | `client_trace_id` | `Option<String>` | The caller's own W3C trace id, from the `traceparent` of the request or the session; kept<br>beside `trace_id` so a client's spans can be joined to this query. |
@@ -4897,6 +5153,7 @@ pub struct UsageRecord {
     pub principal: String,
     pub delegated_by: Option<String>,
     pub actor: Option<String>,
+    pub acting_app: Option<String>,
     pub session_id: String,
     pub compute_id: String,
     pub workload_class: Option<String>,
@@ -4931,6 +5188,7 @@ pub struct UsageRecord {
 | `principal` | `String` | The principal charged. |
 | `delegated_by` | `Option<String>` | The service acting for it. |
 | `actor` | `Option<String>` | The agent or token that acted for the principal, as the platform named it, if any (MCP-E3). |
+| `acting_app` | `Option<String>` | The app whose session it is, if any (DP-E1). |
 | `session_id` | `String` | The session. |
 | `compute_id` | `String` | What the usage is billed to. |
 | `workload_class` | `Option<String>` | `interactive`, `batch` and so on, once the query ran. |
@@ -13757,6 +14015,860 @@ pub use tree::GroupRow;
 pub use tree::GroupSlot;
 ```
 
+## Module `session_grant`
+
+The platform's grant for a session.
+
+A platform that runs this compute answers the session-open check with a *grant*: a short-lived
+credential the engine later exchanges for a token of the AI gateway, as the person who opened the
+session. This module holds what belongs to the session:
+
+- [`SessionGrant`]: the credential. No `Display`, no comparison, no serialisation; `Debug` prints
+  `<grant>`, and its memory is cleared on drop.
+- [`GrantSchedule`]: when to renew or to ask the open check again, and what each answer does. Pure:
+  the caller passes the time and the jitter.
+- [`GrantGuard`]: the owner. Dropping it, or ending its session, ends the grant; the task that
+  renews it waits on the [`GrantSlot`] behind it and reports the close to the platform.
+- [`GrantKeeper`]: the platform's renew and close routes.
+
+The task itself is in `krishiv-connect-server`, with the gate that runs the open check. A session the
+engine makes without that check (a clone, a child session, a streaming batch) has no guard.
+
+```rust
+pub mod session_grant { /* ... */ }
+```
+
+### Types
+
+#### Struct `SessionGrant`
+
+A grant: a credential, never written anywhere but into a request to the platform.
+
+```rust
+pub struct SessionGrant {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(id: SecretString, lifetime_secs: u64, asked_at: Instant) -> Option<Self> { /* ... */ }
+  ```
+  The grant `id`, which lasts `lifetime_secs` from `asked_at`: the time **before** the request that
+  brought it was sent, so the engine never holds it for longer than the platform does.
+
+- ```rust
+  pub fn expose_secret(self: &Self) -> &str { /* ... */ }
+  ```
+  The id, for the request that sends it to the platform.
+
+- ```rust
+  pub fn is_live(self: &Self, now: Instant) -> bool { /* ... */ }
+  ```
+  Whether the grant can still be exchanged at `now`. An expired one may still be renewed
+  ([`GrantSchedule`]).
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantRef`
+
+The grant a renewal is for.
+
+```rust
+pub struct GrantRef<'a> {
+    pub session: &'a str,
+    pub grant: &'a SessionGrant,
+    pub principal: &'a krishiv_common::principal::Principal,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `session` | `&'a str` | The id the **server** made for the session, never the client's. |
+| `grant` | `&'a SessionGrant` | The current grant. |
+| `principal` | `&'a krishiv_common::principal::Principal` | Whom the session belongs to. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantRef<'a> { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `GrantDenial`
+
+Why the platform ended a grant.
+
+```rust
+pub enum GrantDenial {
+    NotAllowed,
+    Unknown,
+}
+```
+
+##### Variants
+
+###### `NotAllowed`
+
+The person may not use this compute any more: deactivated, no longer a member, or without `RUN`.
+The session ends too.
+
+###### `Unknown`
+
+The platform does not know the grant, or it was closed. Says nothing about the person.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantDenial { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GrantDenial) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `GrantError`
+
+A renewal or a repeated open check that brought no grant.
+
+```rust
+pub enum GrantError {
+    Denied(GrantDenial),
+    Away,
+}
+```
+
+##### Variants
+
+###### `Denied`
+
+The platform refused.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `GrantDenial` |  |
+
+###### `Away`
+
+No usable answer: a timeout, a status but 200, or a body the engine cannot read or that names
+someone else.
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> GrantError { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Copy**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &GrantError) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantSlot`
+
+A session's current grant, shared by the session (through its [`GrantGuard`]) and the task that
+renews it.
+
+```rust
+pub struct GrantSlot {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn store(self: &Self, grant: Arc<SessionGrant>) -> bool { /* ... */ }
+  ```
+  Stores `grant` as the current one. `false`, and nothing stored, when the session ended meanwhile:
+  the caller then closes it. The flag is read under the lock that stores.
+
+- ```rust
+  pub fn forget(self: &Self) { /* ... */ }
+  ```
+  Forgets the current grant: the platform ended it.
+
+- ```rust
+  pub fn current(self: &Self) -> Option<Arc<SessionGrant>> { /* ... */ }
+  ```
+  The grant held now, live or expired.
+
+- ```rust
+  pub fn has_ended(self: &Self) -> bool { /* ... */ }
+  ```
+  Whether the session ended or its guard was dropped.
+
+- ```rust
+  pub async fn wait_ended(self: &Self) { /* ... */ }
+  ```
+  Waits until the session ended or its guard was dropped. For the one task that renews the grant.
+
+- ```rust
+  pub fn refuse(self: &Self) { /* ... */ }
+  ```
+  Ends the grant and the session that holds it: the platform refused the person.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **Default**
+  - ```rust
+    fn default() -> GrantSlot { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `GrantGuard`
+
+Owns a session's grant from the open check on. Dropping it ends the grant, so a session that loses a
+create race, hits a cap or is never stored leaves none alive.
+
+```rust
+pub struct GrantGuard {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(grant: Option<Arc<SessionGrant>>) -> Self { /* ... */ }
+  ```
+  A guard for a session that was just admitted, with the grant the platform gave it, if any.
+
+- ```rust
+  pub fn slot(self: &Self) -> Arc<GrantSlot> { /* ... */ }
+  ```
+  The slot, for the task that renews the grant.
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Drop**
+  - ```rust
+    fn drop(self: &mut Self) { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Enum `HeldGrant`
+
+What a session can say about its grant.
+
+```rust
+pub enum HeldGrant {
+    Never,
+    NotNow,
+    Live(std::sync::Arc<SessionGrant>),
+}
+```
+
+##### Variants
+
+###### `Never`
+
+The session was not opened through the platform's check, so it never has a grant.
+
+###### `NotNow`
+
+It was, but holds no grant that can be exchanged now: the platform is away, or was when the session
+opened.
+
+###### `Live`
+
+The grant to exchange.
+
+Fields:
+
+| Index | Type | Documentation |
+|-------|------|---------------|
+| 0 | `std::sync::Arc<SessionGrant>` |  |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> HeldGrant { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Traits
+
+#### Trait `GrantKeeper`
+
+The platform's renew and close routes: one attempt each, with their own timeout.
+
+```rust
+pub trait GrantKeeper: Send + Sync + fmt::Debug {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `renew`: Asks for the lifetime of `of` to start again. The answer is the same grant, or a newer one of the session.
+- `close`: Reports that `session` ended, which ends **every** grant of that id: also one whose answer was
+
+### Constants and Statics
+
+#### Constant `MIN_GRANT_ID`
+
+The shortest grant id the engine takes: 128 bits in base64 without padding.
+
+```rust
+pub const MIN_GRANT_ID: usize = 22;
+```
+
+#### Constant `MAX_GRANT_ID`
+
+The longest grant id the engine takes.
+
+```rust
+pub const MAX_GRANT_ID: usize = 256;
+```
+
+#### Constant `MAX_GRANT_LIFETIME`
+
+The longest lifetime the engine gives a grant; a longer one is cut to it.
+
+```rust
+pub const MAX_GRANT_LIFETIME: std::time::Duration = _;
+```
+
+### Re-exports
+
+#### Re-export `Ask`
+
+```rust
+pub use schedule::Ask;
+```
+
+#### Re-export `EndReason`
+
+```rust
+pub use schedule::EndReason;
+```
+
+#### Re-export `GrantSchedule`
+
+```rust
+pub use schedule::GrantSchedule;
+```
+
+#### Re-export `Next`
+
+```rust
+pub use schedule::Next;
+```
+
 ## Module `spark_catalog`
 
 `spark.catalog` (Spark's `org.apache.spark.sql.catalog.Catalog`, plan row PR-46, T082): the embedded
@@ -16263,6 +17375,12 @@ pub use python_udfs::python_source_call;
 pub use python_udfs::run_python_source_call;
 ```
 
+### Re-export `wait_for_source_call`
+
+```rust
+pub use python_udfs::wait_for_source_call;
+```
+
 ### Re-export `EngineRuntime`
 
 ```rust
@@ -16279,6 +17397,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

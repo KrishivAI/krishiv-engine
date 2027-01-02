@@ -339,10 +339,11 @@ impl Session {
 
 /// One value as text (`NULL` for null).
 pub(super) fn cell(a: &dyn Array, row: usize) -> String {
-    if a.is_null(row) {
+    if a.is_null(row) || *a.data_type() == A::Null {
         return "NULL".to_owned();
     }
     match a.data_type() {
+        A::Boolean => a.as_boolean().value(row).to_string(),
         A::Int32 => a.as_primitive::<Int32Type>().value(row).to_string(),
         A::Int64 => a.as_primitive::<Int64Type>().value(row).to_string(),
         A::Date32 => a.as_primitive::<Date32Type>().value(row).to_string(),

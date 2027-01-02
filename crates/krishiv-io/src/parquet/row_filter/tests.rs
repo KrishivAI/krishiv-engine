@@ -7,9 +7,12 @@ use arrow_array::{
     Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, LargeBinaryArray,
     LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray,
 };
-use arrow_schema::{Field, Schema};
+use arrow_schema::{DataType, Field, Schema};
 
 use super::*;
+use crate::RowMatcher;
+use crate::request::Collation;
+use crate::row_match::{compare, eval};
 use crate::runtime_filter::{KeyFilterBuilder, KeyFilterOptions};
 
 fn batch(cols: Vec<(&str, ArrayRef)>) -> RecordBatch {

@@ -32,6 +32,7 @@ mod views;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -70,6 +71,8 @@ pub use sql_views::CallerSqlViews;
 /// the principal id ([`Principal::id`]: kind, tenant, name, groups), its tenant and the service
 /// acting for it; for every other mode the catalog alone (every caller is the server). No token,
 /// token hash or scope is part of it: a refreshed token of the same identity keeps its caches.
+/// Nor is `Principal::acting_app`: what a query may read is the person's right, with or without an
+/// app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct IdentityKey {
@@ -140,6 +143,9 @@ pub struct CatalogCaller {
     pub credential: Option<InboundCredential>,
     /// How the session's latest RPC authenticated; `None` for an embedded session.
     pub method: Option<Method>,
+    /// The call reads metadata only, to answer a `CheckStatement`: the catalog is not
+    /// asked for storage credentials, and none is kept from its answer.
+    pub metadata_only: bool,
     /// The Spark version the session answers as: a catalog reads what differs between versions
     /// (how Iceberg's time travel resolves a name) as that version does.
     pub profile: SparkProfile,
@@ -153,6 +159,7 @@ impl CatalogCaller {
             identity: IdentityKey::server(catalog),
             credential: None,
             method: None,
+            metadata_only: false,
             profile: SparkProfile::default(),
         }
     }
@@ -168,8 +175,16 @@ impl CatalogCaller {
             identity,
             credential,
             method,
+            metadata_only: false,
             profile: SparkProfile::default(),
         }
+    }
+
+    /// The same caller, reading metadata only (`on`).
+    #[must_use]
+    pub fn with_metadata_only(mut self, on: bool) -> Self {
+        self.metadata_only = on;
+        self
     }
 
     /// This caller in a session that answers as Spark `profile`.
@@ -879,6 +894,11 @@ impl CatalogSetup {
         self
     }
 
+    /// The declaration settings, which may name a credential's variable or file.
+    pub(crate) fn settings(&self) -> &[(String, String)] {
+        &self.settings
+    }
+
     /// The `warehouse` settings of the declared catalogs, as written: the key and its last value.
     pub fn warehouses(&self) -> impl Iterator<Item = (&str, &str)> {
         self.settings
@@ -1525,18 +1545,24 @@ impl CatalogRegistry {
             tenant,
             None,
             None,
+            None,
             SparkProfile::default(),
             &Arc::default(),
         )
     }
 
     /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one private lookup; each argument is one field of the calling view"
+    )]
     fn catalog_for(
         &self,
         name: &str,
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
         profile: SparkProfile,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
@@ -1544,7 +1570,12 @@ impl CatalogRegistry {
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller = caller_of(&declared.decl, principal, inbound)
+            .with_metadata_only(check.is_some())
+            .with_profile(profile);
         Some(Arc::new(DeclaredCatalog(
             Arc::clone(declared),
             caller,
@@ -1562,14 +1593,44 @@ impl CatalogRegistry {
         tenant: Option<&str>,
         principal: Option<&Principal>,
         inbound: Option<&Inbound>,
+        check: Option<&CheckNotes>,
         profile: SparkProfile,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
+        if check.is_some_and(|c| c.refuses(&declared.decl)) {
+            return None;
+        }
+        let caller = caller_of(&declared.decl, principal, inbound)
+            .with_metadata_only(check.is_some())
+            .with_profile(profile);
         Some(declared.catalog().map(|c| (c, caller)))
+    }
+}
+
+/// What the declared catalogs tell the `CheckStatement` call they answer (ADR 0077 §4.3).
+#[derive(Debug, Default)]
+pub(crate) struct CheckNotes {
+    /// The statement named a `delegated` catalog, which answers only a user's own token.
+    delegated: AtomicBool,
+}
+
+impl CheckNotes {
+    /// Whether `decl` is a `delegated` catalog, which a check never asks: the calling service has
+    /// no user token for it, and the server's own rights are no substitute. Notes that it was named.
+    fn refuses(&self, decl: &CatalogDecl) -> bool {
+        let refused = matches!(decl.auth, CatalogAuth::Delegated { .. });
+        if refused {
+            self.delegated.store(true, Ordering::SeqCst);
+        }
+        refused
+    }
+
+    /// Whether the statement named a `delegated` catalog.
+    pub(crate) fn named_delegated(&self) -> bool {
+        self.delegated.load(Ordering::SeqCst)
     }
 }
 
@@ -1638,6 +1699,8 @@ pub(crate) struct DeclaredView {
     principal: Option<Arc<Principal>>,
     /// The session's latest authentication, snapshotted for this view's query.
     inbound: Option<Inbound>,
+    /// Set when the view answers a `CheckStatement` call.
+    check: Option<Arc<CheckNotes>>,
     /// The Spark version the session answers as.
     profile: SparkProfile,
     /// The declared tables this view's query loaded.
@@ -1653,6 +1716,7 @@ impl Default for DeclaredView {
             tenant: None,
             principal: None,
             inbound: None,
+            check: None,
             profile: SparkProfile::default(),
             loads: Arc::default(),
             records: None,
@@ -1683,10 +1747,17 @@ impl DeclaredView {
             tenant: principal.tenant.clone(),
             principal: Some(principal),
             inbound,
+            check: None,
             profile,
             loads: Arc::default(),
             records: None,
         }
+    }
+
+    /// This view for the `CheckStatement` call `check` belongs to, if any.
+    pub(crate) fn for_check(mut self, check: Option<Arc<CheckNotes>>) -> Self {
+        self.check = check;
+        self
     }
 
     /// This view with `name` as the catalog behind the `system.jobs` names (E10).
@@ -1736,6 +1807,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
             self.profile,
             &self.loads,
         )
@@ -1748,6 +1820,7 @@ impl DeclaredView {
             self.tenant.as_deref(),
             self.principal.as_deref(),
             self.inbound.as_ref(),
+            self.check.as_deref(),
             self.profile,
         )
     }
@@ -1796,26 +1869,4 @@ pub(crate) fn schema_not_found(catalog: &str, namespace: &[String]) -> KrishivEr
             .join("."),
     }
     .into()
-}
-
-/// `e` naming `catalog` when it is the refusal of a catalog that lists nothing.
-fn names_catalog(e: KrishivError, catalog: &str) -> KrishivError {
-    if e.error_class().name() == "KRISHIV_UNSUPPORTED_FEATURE" {
-        return krishiv_common::error::KrishivUnsupportedFeature {
-            feature: format!(
-                "listing the namespaces and tables of the declared catalog `{}`",
-                catalog.replace('`', "``")
-            ),
-        }
-        .into();
-    }
-    e
-}
-
-/// The securable of the namespace `namespace` of the catalog `catalog`.
-fn declared_namespace(catalog: &str, namespace: &[String]) -> Securable {
-    let mut parts = Vec::with_capacity(namespace.len() + 1);
-    parts.push(catalog.to_owned());
-    parts.extend_from_slice(namespace);
-    Securable::Namespace(parts)
 }
