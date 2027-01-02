@@ -175,6 +175,7 @@ Each row is in the table once, also after a crash or a lost answer from the cata
 query and its batch, and a batch whose mark is in the table is not written again. Each batch with rows is one snapshot,
 so a short trigger makes many small files.
 
+- Only the `append` output mode is written, so an aggregation in `update` or `complete` mode is refused.
 - The table must exist. Spark creates a missing one; Krishiv answers `TABLE_OR_VIEW_NOT_FOUND`.
 - Columns are matched by name, in any order. Each table column needs one of the query, with exactly its type: nothing is
   cast, so write the cast in the query. A column that may be null does not go into a `NOT NULL` one; use `coalesce`.

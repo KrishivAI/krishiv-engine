@@ -91,8 +91,8 @@ fn choice(
 ///
 /// # Errors
 /// `42501` without `MODIFY`, or for rows read through a row filter or a column mask; `TABLE_OR_VIEW_NOT_FOUND`;
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a table no streaming query can write; Spark's `INCOMPATIBLE_DATA_FOR_TABLE`
-/// for columns that do not fit.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a table no streaming query can write; Spark's `INCOMPATIBLE_DATA_FOR_TABLE` for
+/// columns that do not fit. The writer has refused every output mode but append before.
 pub(super) async fn open(
     session: &Session,
     df: &DataFrame,

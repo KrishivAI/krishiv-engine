@@ -43,15 +43,14 @@ The `memory` table grows for as long as the query runs, so use it for tests and 
 | Part | Runs | Refused at `start()` |
 |---|---|---|
 | Source | `rate`, `rate-micro-batch`, `socket` (for tests only: its lines cannot be read again); a table of a declared `iceberg-rest` catalog ([options and limits](streaming-queries-rust.md#read-an-iceberg-table)) | every other source and table; `socket` where an egress policy is enforced (`krishiv.io.egress.privateAddresses` = `deny`, the server's default) |
-| Between them | projections and filters | every other operator (aggregations, joins, deduplication); subqueries; functions such as `rand()` whose result changes on each call |
+| Between them | projections, filters, `withWatermark`, `dropDuplicates`, `dropDuplicatesWithinWatermark`, `distinct`, and aggregations in `update` and `complete` mode | aggregations in `append` mode, aggregations in `update` mode grouped by an event time with a watermark, joins and every other operator; subqueries; functions such as `rand()` whose result changes on each call |
 | Sink | `memory`, `console`, `noop`, `foreach`, `foreachBatch`; `toTable` into [an Iceberg table](#write-an-iceberg-table); in a build with the feature `jdbc` also [`postgresql`](../connectors/postgresql-streaming-sink.md) | files, every other table, and any sink with `partitionBy` |
 | Trigger | `processingTime`, `once`, `availableNow` | `continuous`, `realTime` |
 | Checkpoint | a temporary one, or a folder you name | a location with credentials in its URL; a `memory` query started again from its location, unless its output mode is complete |
 
 A query that Spark also refuses gives Spark's error. One that only Krishiv cannot run yet gives
 `KRISHIV_UNSUPPORTED_FEATURE`, which names the missing part. These methods raise `NOT_IMPLEMENTED` when you call them:
-`readStream.name`, `readStream.changes`, `writeStream.clusterBy`, `streams.addListener`, `streams.removeListener`,
-`df.withWatermark` and `df.dropDuplicatesWithinWatermark`.
+`readStream.name`, `readStream.changes`, `writeStream.clusterBy`, `streams.addListener` and `streams.removeListener`.
 
 ## Your own code as the sink
 
@@ -96,7 +95,7 @@ every start. The [Rust guide](streaming-queries-rust.md#go-on-after-a-restart) h
 
 ## Write an Iceberg table
 
-`toTable` appends to an existing table of a declared Iceberg catalog, each row once:
+`toTable` appends to an existing table of a declared Iceberg catalog, each row once. It runs in `append` mode only:
 
 <!-- no-run: needs a declared Iceberg catalog with the table -->
 ```python

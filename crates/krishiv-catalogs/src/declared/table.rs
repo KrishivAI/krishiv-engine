@@ -59,10 +59,11 @@ use krishiv_common::error::{
 use krishiv_common::secret::SecretString;
 use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
-use krishiv_connectors_iceberg::rest_plan::ServerPlan;
+use krishiv_connectors_iceberg::rest_plan::{PlanRequest, ServerPlan};
 use krishiv_connectors_iceberg::{
     IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
-    RestCommitTransport, StorageRegistration, TransportFailure, TransportReply, WriteBranch,
+    RestCommitTransport, ServerPlannedProvider, StorageRegistration, TransportFailure,
+    TransportReply, WriteBranch,
 };
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
@@ -1309,7 +1310,9 @@ impl DeclaredTable for RestTable {
     ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
         Box::pin(async move {
             // Without a committer the provider refuses every write; say so before a query starts.
-            let provider = self.open_provider(&inputs, true).await?;
+            self.check_open(&inputs, true)?;
+            let (provider, registration) = self.open_files(&inputs, true, None).await?;
+            self.keep(registration);
             Ok(Some(super::stream_target::open(self, provider)))
         })
     }
@@ -1336,16 +1339,18 @@ impl RestTable {
         write: bool,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            let provider = self.open_provider(&inputs, write).await?;
+            self.check_open(&inputs, write)?;
+            if self.planner.is_some() {
+                return self.planned_by_catalog(inputs);
+            }
+            let (provider, registration) = self.open_files(&inputs, write, None).await?;
+            self.keep(registration);
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
     }
 
-    async fn open_provider(
-        &self,
-        inputs: &ScanInputs,
-        write: bool,
-    ) -> Result<IcebergTableProvider, KrishivError> {
+    /// What is refused or warned about before the table is opened, for a statement and a stream alike.
+    fn check_open(&self, inputs: &ScanInputs, write: bool) -> Result<(), KrishivError> {
         if self.loaded.signing && self.signer.is_none() {
             return Err(no_signer(&self.relation));
         }
@@ -1372,54 +1377,101 @@ impl RestTable {
                  never from the catalog"
             );
         }
-        // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
-        // storage request otherwise; never the server's own or ambient credentials.
-        let access = self.vended_write.as_ref().filter(|_| write);
-        // The catalog's plan first: it may bring the credentials the files are read with.
-        let mut planned = match &self.planner {
-            Some(p) => Some(p.plan(&self.loaded, &self.spec, &inputs.config).await?),
-            None => None,
-        };
-        let own_paths = match (&self.planner, &mut planned, &self.vended) {
-            (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
-                p.paths(plan, v, &self.loaded, inputs).await?
-            }
-            _ => None,
-        };
-        let paths = match (own_paths, access.or(self.vended.as_ref())) {
-            (Some(paths), _) => paths,
-            (None, Some(v)) if self.loaded.signing => {
-                if write {
-                    let catalog = v.refetch.catalog();
-                    check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
-                }
-                let signer = self.signer.clone();
-                signed_paths(v, signer, &self.loaded, inputs, &self.relation)?
-            }
-            (None, Some(v)) => vended_paths(v, &self.loaded, inputs, &self.relation).await?,
-            (None, None) => Arc::clone(&inputs.paths),
-        };
-        let registration = StorageRegistration::new(inputs.io.clone(), paths);
-        let table = OpenTable {
-            metadata: self.loaded.metadata.clone(),
-            metadata_location: self.loaded.metadata_location.clone(),
-            namespace: self.namespace.clone(),
-            name: self.name.clone(),
-            spec: self.spec.clone(),
-            branch: self.branch.clone(),
-            committer: self
-                .committer
-                .as_ref()
-                .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
-            planned,
-        };
-        let (provider, registration) =
-            open_iceberg(table, registration, inputs, "the Iceberg REST table").await?;
+        Ok(())
+    }
+
+    /// The provider of a table whose scans the catalog plans: the catalog is asked when a scan runs.
+    fn planned_by_catalog(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let metadata = &self.loaded.metadata;
+        let snapshot = metadata.snapshot(&self.spec)?;
+        let request = metadata.plan_request(&snapshot);
+        // For the schemas only: no file is read through it.
+        let registration = StorageRegistration::new(inputs.io.clone(), Arc::clone(&inputs.paths));
+        let table = IcebergTable::from_metadata(
+            &registration,
+            metadata,
+            &self.loaded.metadata_location,
+            &self.namespace,
+            &self.name,
+            &inputs.config,
+        )?;
+        let (config, slots) = (Arc::clone(&inputs.config), inputs.worker_slots);
+        let reads = Arc::new(plan::PlannedReads {
+            table: Arc::clone(&self),
+            inputs,
+        });
+        let provider =
+            ServerPlannedProvider::open(&table, &self.spec, request, reads, &config, slots)?;
+        self.keep(registration);
+        Ok(Arc::new(provider))
+    }
+
+    /// Keeps `registration` while the query holds the table.
+    fn keep(&self, registration: StorageRegistration) {
         self.registrations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(registration);
-        Ok(provider)
+    }
+
+    /// The provider over the table's files: those of the catalog's answer to `request`, or those of the manifests.
+    /// With the storage registration it was opened through: manifests are read through it later, so a caller that
+    /// reads them keeps it. A scan the catalog planned reads none, and its I/O keeps the paths by itself.
+    fn open_files<'a>(
+        &'a self,
+        inputs: &'a ScanInputs,
+        write: bool,
+        request: Option<PlanRequest>,
+    ) -> BoxFuture<'a, Result<(IcebergTableProvider, StorageRegistration), KrishivError>> {
+        Box::pin(async move {
+            // `storage = vended`: only the vended credentials, only under their prefixes, refused before any
+            // storage request otherwise; never the server's own or ambient credentials.
+            let access = self.vended_write.as_ref().filter(|_| write);
+            // The catalog's plan first: it may bring the credentials the files are read with.
+            let mut planned = match (&self.planner, request) {
+                (Some(p), Some(r)) => {
+                    Some(p.plan(&self.loaded, &self.spec, r, &inputs.config).await?)
+                }
+                _ => None,
+            };
+            let own_paths = match (&self.planner, &mut planned, &self.vended) {
+                (Some(p), Some(plan), Some(v)) if !self.loaded.signing => {
+                    p.paths(plan, v, &self.loaded, inputs).await?
+                }
+                _ => None,
+            };
+            let paths = match (own_paths, access.or(self.vended.as_ref())) {
+                (Some(paths), _) => paths,
+                (None, Some(v)) if self.loaded.signing => {
+                    if write {
+                        let catalog = v.refetch.catalog();
+                        check_signed_write(catalog, &self.relation, &self.loaded.metadata)?;
+                    }
+                    let signer = self.signer.clone();
+                    signed_paths(v, signer, &self.loaded, inputs, &self.relation)?
+                }
+                (None, Some(v)) => vended_paths(v, &self.loaded, inputs, &self.relation).await?,
+                (None, None) => Arc::clone(&inputs.paths),
+            };
+            let registration = StorageRegistration::new(inputs.io.clone(), paths);
+            let table = OpenTable {
+                metadata: self.loaded.metadata.clone(),
+                metadata_location: self.loaded.metadata_location.clone(),
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                spec: self.spec.clone(),
+                branch: self.branch.clone(),
+                committer: self
+                    .committer
+                    .as_ref()
+                    .map(|c| Arc::clone(c) as Arc<dyn RestCommitTransport>),
+                planned,
+            };
+            open_iceberg(table, registration, inputs, "the Iceberg REST table").await
+        })
     }
 }
 

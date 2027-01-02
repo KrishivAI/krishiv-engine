@@ -370,6 +370,20 @@ def test_failed_foreach_batch_ends_the_query(spark: SparkSession, ticks: DataFra
     assert spark.streams.awaitAnyTermination(0) is False
 
 
+@pytest.mark.parametrize("within_watermark", [False, True])
+def test_drop_duplicates_by_an_empty_list_fails_the_first_batch(ticks: DataFrame, within_watermark: bool) -> None:
+    marked = ticks.withWatermark("timestamp", "10 seconds")
+    frame = marked.dropDuplicatesWithinWatermark([]) if within_watermark else marked.dropDuplicates([])
+    query = frame.writeStream.format("noop").start()
+    with pytest.raises(StreamingQueryException, match="should not be Nil") as caught:
+        query.awaitTermination(WAIT)
+    assert condition(caught) == "STREAM_FAILED"
+    # No argument compares whole rows.
+    whole = marked.dropDuplicatesWithinWatermark() if within_watermark else marked.dropDuplicates()
+    query = whole.writeStream.format("noop").trigger(availableNow=True).start()
+    assert query.awaitTermination(WAIT) is True
+
+
 def test_the_last_of_foreach_and_foreach_batch_wins(ticks: DataFrame) -> None:
     rows: list[Row] = []
     batch = threading.Event()

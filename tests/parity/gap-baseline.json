@@ -33,9 +33,7 @@
   "years"
  ],
  "python.methods": [
-  "DataFrame.asTable",
-  "DataFrame.dropDuplicatesWithinWatermark",
-  "DataFrame.withWatermark"
+  "DataFrame.asTable"
  ],
  "rust.functions": [
   "arrow_udtf",
@@ -73,7 +71,6 @@
   "DataFrame.asTable",
   "DataFrame.coalesce",
   "DataFrame.colRegex",
-  "DataFrame.dropDuplicatesWithinWatermark",
   "DataFrame.executionInfo",
   "DataFrame.foreach",
   "DataFrame.foreachPartition",
@@ -96,7 +93,6 @@
   "DataFrame.toLocalIterator",
   "DataFrame.toPandas",
   "DataFrame.transpose",
-  "DataFrame.withWatermark",
   "DataFrame.writeStream",
   "DataFrame.zipWithIndex",
   "DataFrameReader.orc",
@@ -296,7 +292,6 @@
   "SparkSession.streams",
   "SparkSession.table",
   "SparkSession.tvf",
-  "SparkSession.udf",
   "SparkSession.udtf",
   "SparkSession.version"
  ]

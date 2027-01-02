@@ -237,7 +237,7 @@ async fn refresh(
     restore: &[StateSnapshot],
 ) -> (Rows, Vec<StateSnapshot>) {
     let id = SourceId(4);
-    let changes = Arc::clone(source) as Arc<dyn crate::delta_scan::ChangeSource>;
+    let changes = Arc::clone(source) as Arc<dyn krishiv_exec::change_source::ChangeSource>;
     let scan = delta_scan(&plan(from, Some(to)), id, changes).unwrap();
     let units = planned(&scan)
         .await

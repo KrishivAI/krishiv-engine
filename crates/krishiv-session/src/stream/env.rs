@@ -100,7 +100,7 @@ impl DriverEnv for Env {
     }
 
     fn operators(&self) -> Vec<OperatorNoData> {
-        // Only stateless plans run here, and those have nothing to do without data.
+        // `run_query` asks the query's own operators; nothing else here wants an epoch without data.
         Vec::new()
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
@@ -12,7 +12,8 @@ use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, Lega
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize_use};
-use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
+use krishiv_plan::event_time::EventTimes;
+use krishiv_plan::{Grouping, LogicalPlan, Plan, PlanNode, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -113,7 +114,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if request.checkpoint.is_some() {
         session.refuse_app(
             krishiv_sql::StatementClass::Write,
-            "a checkpoint to a directory",
+            "a checkpoint to a directory (`checkpointLocation`)",
         )?;
     }
     session.refuse_app_schema_options(&request.options)?;
@@ -132,6 +133,13 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if let Some(table) = &mut table {
         uses.append(&mut table.uses);
     }
+    if request.mode == OutputMode::Update && groups_by_event_time(analysis.analyzed.plan.root()) {
+        return Err(crate::streaming::unsupported(
+            "a streaming aggregation in update output mode grouped by an event time with a watermark (drop the \
+             watermark, which keeps every group, or use the complete output mode)"
+                .to_owned(),
+        ));
+    }
 
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let (requested, asked_by) = requested(&session, &request.options)?;
@@ -144,12 +152,17 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         table_source::open(&session, SourceId(0), &plan, &analysis.env, &scans).await?;
     let mut facts = None;
     let mut source_facts = guarantee::SourceFacts::default();
-    let lowered = lower(&plan, &session.stream_worker(&analysis.env), |scan| {
-        let (binding, found, description) = source(&session, scan, streamed.take())?;
-        facts = Some((found, description));
-        source_facts = guarantee::SourceFacts::of(&*binding.source);
-        Ok(binding)
-    })?;
+    let lowered = lower(
+        &plan,
+        &session.stream_worker(&analysis.env),
+        sink_mode(request.mode),
+        |scan| {
+            let (binding, found, description) = source(&session, scan, streamed.take())?;
+            facts = Some((found, description));
+            source_facts = guarantee::SourceFacts::of(&*binding.source);
+            Ok(binding)
+        },
+    )?;
     let (facts, described) =
         facts.ok_or_else(|| crate::partitions::internal("a lowered query has no source".into()))?;
     let schema = Arc::clone(lowered.schema());
@@ -164,19 +177,20 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let checkpoint = match &request.checkpoint {
         Some(text) => {
             let also = checkpoint_reads(&request.target);
-            let (root, location) = session.checkpoint_root(text, also, &analysis.env).await?;
+            let (root, location, place) =
+                session.checkpoint_root(text, also, &analysis.env).await?;
             uses.extend(location_uses(&location, also));
             if matches!(request.target, Target::Memory) {
                 restoring = memory_restart(&session, &root, &location, request.mode).await?;
             }
-            Checkpoint::At(root)
+            Checkpoint::At(root, place)
         }
         None => Checkpoint::Temporary,
     };
     #[cfg(feature = "jdbc")]
     if matches!(request.target, Target::Postgres) {
         let root = match &checkpoint {
-            Checkpoint::At(root) => Some(root),
+            Checkpoint::At(root, _) => Some(root),
             Checkpoint::Temporary => None,
         };
         let (target, used) =
@@ -291,6 +305,31 @@ fn check_exactly_once(
         fix: format!("Change the query, or set `{asked_by}` to `at_least_once`."),
     }
     .into())
+}
+
+/// Whether an aggregation of `root` groups by an event time with a watermark, or by a window of one. In update mode
+/// Spark then drops late rows and removes the groups the watermark has passed, which the aggregate does not do yet: it
+/// would update a group from a late row and keep every group for ever. In complete mode Spark does neither.
+fn groups_by_event_time(root: &LogicalPlan) -> bool {
+    let times = EventTimes::of(root);
+    let mut seen = HashSet::new();
+    let mut left = vec![root];
+    while let Some(p) = left.pop() {
+        if !seen.insert(std::ptr::from_ref(p)) {
+            continue;
+        }
+        if let PlanNode::Aggregate {
+            input,
+            grouping: Grouping::GroupBy(keys),
+            ..
+        } = &p.node
+            && keys.iter().any(|key| times.marks_expr(input, key))
+        {
+            return true;
+        }
+        p.for_each_child(&mut |child| left.push(&**child));
+    }
+    false
 }
 
 /// The temporary view a memory query's rows are read by, with every refusal
@@ -526,6 +565,15 @@ fn described_sink(target: &Target) -> (&str, bool) {
     }
 }
 
+/// The output mode as the runtime names it.
+fn sink_mode(mode: OutputMode) -> MemoryMode {
+    match mode {
+        OutputMode::Append => MemoryMode::Append,
+        OutputMode::Update => MemoryMode::Update,
+        OutputMode::Complete => MemoryMode::Complete,
+    }
+}
+
 /// The sink of a request, made when the query has its id: a fresh memory sink replaces the table of its name.
 fn sink(
     session: &Session,
@@ -541,11 +589,7 @@ fn sink(
         Target::Memory => {
             let tables = Arc::clone(&session.state.streams.tables);
             let name = request.name.clone().unwrap_or_default();
-            let mode = match request.mode {
-                OutputMode::Append => MemoryMode::Append,
-                OutputMode::Update => MemoryMode::Update,
-                OutputMode::Complete => MemoryMode::Complete,
-            };
+            let mode = sink_mode(request.mode);
             Box::new(move |_, _| {
                 let sink = MemorySink::open(&tables, &name, id, mode, restoring.as_deref())?;
                 Ok(Arc::new(sink) as Arc<dyn StreamSink>)

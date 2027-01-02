@@ -312,6 +312,13 @@ For `ALTER TABLE ... ADD ... CHECK` Spark 4.1 fails without an error class. Kris
   no error class or SQLSTATE.
 - With ANSI on, a cast of binary that is not UTF-8 to string fails with `INVALID_UTF8_STRING`; Spark returns the
   bytes. Arrow strings, which Krishiv's columns are, must be UTF-8.
+- With ANSI off, the same cast replaces each invalid sequence with U+FFFD; Spark keeps the bytes. Functions of such a
+  string (`length`, `hex`, `hash`, `md5`, `concat`, `reverse` and others) therefore give other results than Spark.
+- `element_at(array, -2147483648)` fails before Spark 4.3, as in Spark, but with
+  `INVALID_ARRAY_INDEX_IN_ELEMENT_AT` instead of Spark's unclassified Java exception.
+- On Spark 3.5, comparing an extreme `DECIMAL(38,0)` with a fraction (also through `BETWEEN`) overflows in
+  Spark: NULL, or `NUMERIC_VALUE_OUT_OF_RANGE` with ANSI on. Krishiv returns the result of the comparison.
+- `skewness`, `kurtosis` and the `regr_*` aggregates can differ from Spark in the last digits of a `DOUBLE`.
 
 ## Spark internal errors, reproduced by class
 
@@ -1098,6 +1105,11 @@ differences from Spark.
   `krishiv.connect.maxOperationsPerSession`; Spark has no such cap.
 - **An invalid operation tag** fails with `KRISHIV_INVALID_OPERATION_TAG` (SQLSTATE 22023) and Spark's message; Spark
   sends an `INTERNAL` status without an error class.
+- **A negative `withWatermark` delay** fails with `KRISHIV_WATERMARK_DELAY_NEGATIVE` (SQLSTATE 22023) and Spark's text
+  (`requirement failed: delay threshold (-1 minutes) should not be negative.`); Spark raises a classless
+  `IllegalArgumentException`.
+- **A watermark does not travel through a struct a query builds.** In Spark, `select(struct(ts) AS st).select(st.ts)`
+  still carries the watermark of `ts`; here that column has none, so an `append` aggregate over it is refused.
 - **A Connect `Sample` whose bounds span more than `[0, 1]`** (or NaN) fails with `KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`
   (SQLSTATE 22023) and Spark's text (`requirement failed: Sampling fraction (1.5) must be on interval [0, 1] without
   replacement`); Spark raises a classless `IllegalArgumentException` from the `Sample` constructor. PySpark raises
@@ -1805,10 +1817,10 @@ Each line names what does not work and what to use instead.
 - **Streaming** in Python runs what the engine's runtime runs: the `rate`, `rate-micro-batch` and `socket` (for tests)
   sources and the tables of a declared `iceberg-rest` catalog into `memory`, `console`, `noop`, `foreach`,
   `foreachBatch` and existing Iceberg tables of a declared catalog (`toTable`), through projections and filters, with a
-  temporary checkpoint or a `checkpointLocation`. `toTable` does not
-  create a missing table and casts nothing. Other sources and sinks, the `continuous` and `realTime` triggers,
+  temporary checkpoint or a `checkpointLocation`. `toTable` does not create a missing table, casts nothing and writes in
+  append mode only. Other sources and sinks, the `continuous` and `realTime` triggers,
   `toTable` into any other table and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
-  checks. `withWatermark`, `dropDuplicatesWithinWatermark`, `DataStreamReader.name` and `changes`,
+  checks. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
   [Streaming queries in Python](../guides/streaming-queries-python.md).

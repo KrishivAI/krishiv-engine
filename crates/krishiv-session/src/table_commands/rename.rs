@@ -166,6 +166,10 @@ impl Session {
         to: &TableName,
     ) -> Result<DataFrame, KrishivError> {
         let to = &self.rename_target(table, to)?;
+        if !self.views_of(table)?.is_empty() {
+            // The view's record names the table and its directory.
+            return Err(super::unsupported("renaming a materialized view"));
+        }
         let store = &self.state.catalog.store;
         let mut renamed = (**table).clone();
         renamed.namespace.clone_from(&to.namespace);
