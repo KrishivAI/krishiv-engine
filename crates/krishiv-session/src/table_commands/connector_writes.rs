@@ -181,7 +181,10 @@ mod tests {
         ScanPlan, ScanRequest, Table, TaskWriter, Write, WriteCapabilities, WriteContext,
         WriteHandle, WriteRequest,
     };
+    use krishiv_exec::physical::{PhysNode, PhysicalPlan};
+    use krishiv_exec::planner::TableProviderResolver;
     use krishiv_io::SaveMode;
+    use krishiv_plan::{LogicalPlan, PlanNode, Scan};
 
     use super::{SDK_KEY, open_arguments, path_option};
     use crate::secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
@@ -364,6 +367,66 @@ mod tests {
         // The connector does look at the value.
         write(OptionValue::from_user("password", "another")).unwrap_err();
         assert_eq!(counts(), (10, 1));
+    }
+
+    fn scan_of(node: &PhysNode) -> Option<&Scan> {
+        match node {
+            PhysNode::Scan(s) => Some(&s.scan),
+            other => other.children().into_iter().find_map(scan_of),
+        }
+    }
+
+    /// As a worker does: the session has the connector and the scope, and never opened this table.
+    #[test]
+    fn a_session_opens_a_table_it_has_only_from_a_decoded_plan() {
+        let session = || {
+            let runtime = EngineRuntime::builder()
+                .secret_provider(Arc::new(Vault))
+                .config("krishiv.secrets.prod.provider", "vault")
+                .build()
+                .unwrap();
+            let s = Session::builder().runtime(runtime).build().unwrap();
+            s.with_connector(Guarded::default()).unwrap();
+            s.conf().set(SDK_KEY, "true").unwrap();
+            s
+        };
+        let bytes = futures::executor::block_on(async {
+            let driver = session();
+            let df = driver
+                .read()
+                .format("guarded")
+                .option_secret("password", "prod", "password")
+                .load(Vec::<String>::new());
+            let analysis = df.action_analysis().await.unwrap();
+            let (_, planned) = driver
+                .physical(&analysis.analyzed, &analysis.env)
+                .await
+                .unwrap();
+            let mut sent = PhysicalPlan::clone(&planned)
+                .without_transfers()
+                .without_guarded();
+            sent.take_connector_decisions();
+            krishiv_plan_codec::encode(&sent).unwrap()
+        });
+        assert!(
+            !bytes
+                .windows(VALUE.len())
+                .any(|part| part == VALUE.as_bytes())
+        );
+
+        let plan = krishiv_plan_codec::decode(&bytes).unwrap();
+        let scan = plan.roots().find_map(scan_of).unwrap();
+        let worker = session();
+        let env = worker.query_env();
+        assert!(env.catalog.provider(scan).is_err(), "not opened yet");
+        let read = LogicalPlan::new(PlanNode::Scan(scan.clone()));
+        futures::executor::block_on(env.catalog.open_connectors(
+            &read,
+            &worker.state.connectors,
+            true,
+        ))
+        .unwrap();
+        assert!(env.catalog.provider(scan).is_ok());
     }
 
     #[test]

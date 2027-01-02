@@ -1390,6 +1390,7 @@ pub(crate) fn stream_aggregate(operator_id: OperatorId) -> StreamAggregatePlan {
             sorted_key: None,
             unsorted_map_keys_from: None,
         },
+        time: None,
     }
 }
 
@@ -2132,6 +2133,16 @@ pub(crate) fn nodes() -> Vec<(&'static str, PhysNode)> {
         (
             "ivm_inc_aggregate",
             PhysNode::StreamIncAggregate(stream_aggregate(OperatorId(2))),
+        ),
+        (
+            "stream_aggregate_time",
+            PhysNode::StreamIncAggregate(StreamAggregatePlan {
+                time: Some(StreamDedupTime {
+                    column: 2,
+                    window: true,
+                }),
+                ..stream_aggregate(OperatorId(2))
+            }),
         ),
         (
             "ivm_recompute_groups",

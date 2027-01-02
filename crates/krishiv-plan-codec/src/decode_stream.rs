@@ -216,11 +216,16 @@ impl Decoder<'_> {
         if let Some(setting) = batch_only_setting(&aggregate) {
             return Err(corrupt(format!("a stream aggregate with {setting}")));
         }
-        Ok(StreamAggregatePlan {
+        let plan = StreamAggregatePlan {
             input: self.boxed(node.input)?,
             operator_id,
             aggregate,
-        })
+            time: stream_time(a.time.as_ref())?,
+        };
+        match plan.fault() {
+            Some(fault) => Err(corrupt(fault.to_owned())),
+            None => Ok(plan),
+        }
     }
 
     /// A distinct weight counter.

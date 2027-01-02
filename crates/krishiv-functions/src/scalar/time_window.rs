@@ -54,10 +54,11 @@ pub(super) fn bind(name: &str, args: &[BindArg], _opts: &BindOptions) -> FamilyR
         Field::new("start", ty.clone(), true),
         Field::new("end", ty.clone(), true),
     ]);
+    // Never NULL; nullable for sliding windows as the signature says (`registry/time_window.rs`).
     let element = Arc::new(Field::new(
         "element",
         DataType::Struct(fields.clone()),
-        false,
+        w != s,
     ));
     let ret = DataType::List(Arc::clone(&element));
     Some((

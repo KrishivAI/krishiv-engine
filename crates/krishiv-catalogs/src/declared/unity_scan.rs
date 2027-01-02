@@ -446,6 +446,7 @@ mod tests {
                 output: Vec::new(),
                 version: None,
                 variant_requests: Vec::new(),
+                identity: None,
             },
             projection: Vec::new(),
             filter: None,
