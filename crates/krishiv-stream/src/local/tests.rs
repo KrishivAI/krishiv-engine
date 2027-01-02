@@ -906,6 +906,7 @@ fn empty_ack() -> BarrierAck {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
+        source_requests: Vec::new(),
     }
 }
 

@@ -70,6 +70,7 @@ fn ack(partition: u32, positions: Vec<(SourceSplit, ReadUnit, SourceOffset)>) ->
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
+        source_requests: Vec::new(),
     }
 }
 

@@ -228,6 +228,7 @@ pub struct BarrierStep {
     source_gaps: Vec<SourceGap>,
     watermarks: Vec<(WatermarkId, i64, InputState)>,
     split_watermarks: Vec<(SourceSplit, i64, InputState)>,
+    source_requests: Vec<(SourceSplit, u64)>,
     snapshots: Vec<StateSnapshot>,
     rows_in: u64,
     rows_out: u64,
@@ -325,6 +326,7 @@ impl BarrierStep {
             source_gaps: Vec::new(),
             watermarks: Vec::new(),
             split_watermarks: Vec::new(),
+            source_requests: Vec::new(),
             snapshots: Vec::new(),
             rows_in: 0,
             rows_out: 0,
@@ -629,6 +631,7 @@ impl BarrierStep {
                 self.source_gaps = at.source_gaps.to_vec();
                 self.watermarks = at.watermarks.to_vec();
                 self.split_watermarks = at.split_watermarks.to_vec();
+                self.source_requests = at.source_requests.to_vec();
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Barrier(b),
                     ack: Some(b),
@@ -649,6 +652,7 @@ impl BarrierStep {
                         self.source_gaps = at.source_gaps.to_vec();
                         self.watermarks = at.watermarks.to_vec();
                         self.split_watermarks = at.split_watermarks.to_vec();
+                        self.source_requests = at.source_requests.to_vec();
                         Some(b)
                     }
                     None => None,
@@ -913,6 +917,7 @@ impl BarrierStep {
             future_rows,
             bad_records: std::mem::take(&mut self.bad_records),
             source_gaps: std::mem::take(&mut self.source_gaps),
+            source_requests: std::mem::take(&mut self.source_requests),
         }
     }
 

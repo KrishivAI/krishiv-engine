@@ -191,6 +191,7 @@ fn ack(epoch: u64, prepared: Vec<PreparedTxn>) -> BarrierAck {
         future_rows: Vec::new(),
         bad_records: 0,
         source_gaps: Vec::new(),
+        source_requests: Vec::new(),
     }
 }
 
@@ -628,4 +629,5 @@ async fn the_start_report_has_a_flag_per_sink() {
     assert!(report.checkpoint_enforced && !report.is_enforced());
     assert_eq!(report.sinks, BTreeMap::from([(id(), false)]));
     assert!(fresh().report(&sinks(true)).is_enforced());
+    assert!(!fresh().report(&PlanSinks::new()).is_enforced());
 }

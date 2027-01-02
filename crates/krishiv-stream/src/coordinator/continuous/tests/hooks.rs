@@ -381,6 +381,125 @@ async fn a_reported_gap_ends_the_wait_at_the_same_position() {
     assert!(index_of(&log, "commit end 2") < index_of(&log, "processed 1"));
 }
 
+/// Acks from the source tasks, one epoch a second: the position, the requests sent, and the rows.
+fn counted_later(io: &FakeIo, start: &ContinuousStart, epochs: &[(u64, u8, u64)]) {
+    for (epoch, (rows_in, at, sent)) in (0..).zip(epochs) {
+        for (task, units) in &start.units {
+            let positions = (units.iter())
+                .map(|(split, unit)| (split.clone(), unit.clone(), off(*at)))
+                .collect();
+            let acked = BarrierAck {
+                rows_in: *rows_in,
+                source_requests: (units.iter())
+                    .map(|(split, _)| (split.clone(), *sent))
+                    .collect(),
+                ..ack(EpochId(epoch), *task, positions)
+            };
+            let after = Duration::from_millis(1_500 + 1_000 * epoch);
+            send_after(io, after, CoordinatorEvent::Ack(acked));
+        }
+    }
+}
+
+/// Runs a call made at 1.7 s against a log cut to `cut` that holds `refilled` from 2.7 s on, and
+/// returns the log of the run.
+async fn run_cut_log(epochs: &[(u64, u8, u64)], cut: u8, refilled: u8) -> Vec<String> {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    io.ordered.store(true, Ordering::SeqCst);
+    *io.latest.lock().unwrap() = [(split(0), off(cut)), (split(1), off(cut))].into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    counted_later(&io, &start, epochs);
+    let call = async {
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        hooks.wanted.store(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(io.latest_asked.load(Ordering::SeqCst) > 0);
+        *io.latest.lock().unwrap() = [(split(0), off(refilled)), (split(1), off(refilled))].into();
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_secs(12)), call);
+    lines(&log)
+}
+
+/// A barrier still under way when the log was cut brings a higher position of the old log: the
+/// call goes on waiting, until the reader went back and read the new log.
+#[tokio::test(start_paused = true)]
+async fn an_old_barrier_past_a_cut_log_does_not_answer_a_call() {
+    let old = [(1, 100, 1), (1, 110, 2), (1, 110, 3)];
+    let log = run_cut_log(&old, 5, 5).await;
+    assert!(index_of(&log, "commit end 2") > 0);
+    assert!(starting(&log, "processed").is_empty(), "{log:?}");
+    let back = [(1, 100, 1), (1, 110, 2), (1, 110, 3), (1, 3, 5), (1, 5, 6)];
+    let log = run_cut_log(&back, 5, 5).await;
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 4") < index_of(&log, "processed 1"));
+}
+
+/// The new log ends exactly at the old position and the reader never notices the cut. The call
+/// ends once the reader has an answer it asked for after that, and not before: a fetch may be
+/// slow.
+#[tokio::test(start_paused = true)]
+async fn a_refilled_log_answers_a_call_once_its_reader_asked_again() {
+    // One request is under way for epochs. The fifth may have been sent when it was answered, and
+    // says nothing of its own answer.
+    let slow = [
+        (1, 100, 4),
+        (0, 100, 4),
+        (0, 100, 4),
+        (0, 100, 4),
+        (0, 100, 4),
+        (0, 100, 5),
+        (0, 100, 5),
+    ];
+    let log = run_cut_log(&slow, 5, 100).await;
+    assert!(index_of(&log, "commit end 6") > 0);
+    assert!(starting(&log, "processed").is_empty(), "{log:?}");
+    let mut asked = slow.to_vec();
+    asked.push((0, 100, 6));
+    let log = run_cut_log(&asked, 5, 100).await;
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 6") < index_of(&log, "processed 1"));
+}
+
+/// The same with a log that grew past the old position: the reader reads on from there.
+#[tokio::test(start_paused = true)]
+async fn a_log_refilled_past_the_position_answers_a_call() {
+    let epochs = [
+        (1, 100, 4),
+        (0, 100, 4),
+        (0, 100, 4),
+        (1, 120, 6),
+        (1, 120, 8),
+        (0, 120, 10),
+    ];
+    let log = run_cut_log(&epochs, 5, 120).await;
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+}
+
+/// A reader opened again counts from the start: its count is taken anew.
+#[tokio::test(start_paused = true)]
+async fn a_new_reader_of_a_refilled_log_is_counted_anew() {
+    let mut epochs = vec![
+        (1, 100, 40),
+        (0, 100, 40),
+        (0, 100, 40),
+        (0, 100, 40),
+        (0, 100, 40),
+        (0, 100, 1),
+        (0, 100, 2),
+    ];
+    let log = run_cut_log(&epochs, 5, 100).await;
+    assert!(starting(&log, "processed").is_empty(), "{log:?}");
+    epochs.push((0, 100, 3));
+    let log = run_cut_log(&epochs, 5, 100).await;
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+}
+
 /// The source's own listing is cached (Kafka's `partition.metadata.cache.ttl.ms`) and leaves out a
 /// new split with rows: the call asks past the cache, and waits for them.
 #[tokio::test(start_paused = true)]

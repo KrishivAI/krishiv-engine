@@ -39,7 +39,7 @@ use krishiv_session::pipeline_graph::{
     GraphTableKind, GraphView, NameScope, PipelineGraphBuilder, PipelineStart, RunSelection,
     ScdType, SourceLocation, parse_name, register_sql,
 };
-use krishiv_session::pipelines::RunEvent;
+use krishiv_session::pipelines::{RunEvent, RunWriter};
 use prost::Message;
 use tokio::sync::mpsc;
 
@@ -314,8 +314,13 @@ fn start_run(
         builder.scope(),
         &session.parser_options(),
     )?;
-    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?;
-    if !graph.start() {
+    let writer = RunWriter::of_session(session)?;
+    // A dry run records no run that a repeat could join.
+    let repeatable = writer.clone().filter(|_| !run.dry);
+    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?
+        .written_by(writer)
+        .sent_again(&graph.first_sent);
+    if !graph.start(repeatable.as_ref()) {
         return Err(
             SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph {
                 graph_id: run.graph_id,

@@ -138,14 +138,62 @@ struct Goal {
     /// The sources' latest offsets, asked after the call was made.
     offsets: Offsets,
     /// The splits whose log was cut back below their position when the offsets were asked
-    /// ([`CoordinatorIo::cut_back`]), with that position: it is a place in the old log and says
-    /// nothing about the rows of the new one, so these are not reached. A split leaves when its
-    /// position moved or its reader reported the gap. Not when the offsets are asked again: the
-    /// new log may have grown to the old position by then, with its rows unread.
-    cut_back: Offsets,
+    /// ([`CoordinatorIo::cut_back`]): these are not reached, whatever the numbers say.
+    cut_back: BTreeMap<SourceSplit, CutBack>,
     /// The newest aligned epoch when the positions reached `offsets`: once the rows up to it are
     /// committed, the call is answered.
     met: Option<EpochId>,
+}
+
+/// A split whose log was cut back below its position, which is a place in the old log and says
+/// nothing about the rows of the new one. It is over when the reader went back (it reported the
+/// gap, or its position is lower), or when it asked the new log and found nothing wrong.
+struct CutBack {
+    /// The newest position. A higher one may still come from the old log: an older barrier's.
+    at: SourceOffset,
+    /// The log had grown to the position again when the offsets were asked once more, its new rows
+    /// perhaps unread: the reader may notice the cut with its next answer, or never.
+    refilled: Option<Refilled>,
+}
+
+/// Waits for an answer that a reader asked for after the log had grown again.
+struct Refilled {
+    /// The newest epoch whose barrier may have been sent by then.
+    asked: Option<EpochId>,
+    /// The reader's [`requests`](crate::SplitReader::requests) at the first cut after that.
+    requests: Option<u64>,
+}
+
+impl CutBack {
+    /// Takes the split's position `at` in the cut of `epoch`, and the least and the most requests
+    /// its readers had sent; whether the split still waits.
+    fn waits(
+        &mut self,
+        epoch: EpochId,
+        at: &SourceOffset,
+        sent: Option<(u64, u64)>,
+        lower: bool,
+    ) -> bool {
+        if lower {
+            return false;
+        }
+        self.at = at.clone();
+        let (Some(refilled), Some((least, most))) = (&mut self.refilled, sent) else {
+            return true;
+        };
+        if refilled.asked >= Some(epoch) {
+            return true;
+        }
+        match refilled.requests {
+            // One request may have been under way at that cut; the one after it was sent later,
+            // and is answered once another one is sent.
+            Some(before) if least >= before.saturating_add(2) => return false,
+            // Fewer: a new reader, or the request under way failed.
+            Some(before) if most >= before => {}
+            _ => refilled.requests = Some(most),
+        }
+        true
+    }
 }
 
 /// What one turn of the loop's `select` yielded.
@@ -614,7 +662,7 @@ impl<'a> ContinuousLoop<'a> {
 
     /// Asks the sources for their latest offsets when a call waits for them, and only then. An
     /// epoch without rows says nothing by itself: it may be a replayed one, or its barrier came
-    /// before a slow fetch.
+    /// before a slow fetch. A split cut back before stays so ([`CutBack`]).
     async fn take_goal(&mut self) -> Result<(), KrishivError> {
         let Some(hooks) = self.hooks else {
             return Ok(());
@@ -630,20 +678,30 @@ impl<'a> ContinuousLoop<'a> {
         }
         let io = self.core.io;
         let mut offsets = Offsets::new();
-        let mut cut_back =
-            (self.goal.as_ref()).map_or_else(Offsets::new, |goal| goal.cut_back.clone());
+        // What this round finds: the goal keeps its own if the round is given up below.
+        let mut cut = BTreeMap::new();
         for source in self.core.config.sources.clone() {
             let Some(at) = self.standing(source.id).await? else {
                 return Ok(());
             };
             let latest = io.latest_offset(source.id, &at, &ReadLimit::All);
             for (split, latest) in raced!(self.core, latest, Ok(())) {
-                if let Some(at) = at.get(&split)
-                    && io.cut_back(&split, at, &latest)
-                {
-                    let _old = cut_back.insert(split.clone(), at.clone());
+                if let Some(at) = at.get(&split) {
+                    let is_cut = io.cut_back(&split, at, &latest);
+                    let _new = cut.insert(split.clone(), is_cut.then(|| at.clone()));
                 }
                 let _old = offsets.insert(split, latest);
+            }
+        }
+        let mut cut_back = (self.goal.take()).map_or_else(BTreeMap::new, |goal| goal.cut_back);
+        for (split, at) in cut {
+            if let Some(at) = at {
+                let _old = cut_back.insert(split, CutBack { at, refilled: None });
+            } else if let Some(entry) = cut_back.get_mut(&split) {
+                let _since = entry.refilled.get_or_insert(Refilled {
+                    asked: self.asked,
+                    requests: None,
+                });
             }
         }
         self.goal_stale = false;
@@ -1394,8 +1452,21 @@ impl<'a> ContinuousLoop<'a> {
             for gap in (self.core.tracker.acks(epoch)).flat_map(|ack| &ack.source_gaps) {
                 let _went_back = goal.cut_back.remove(&gap.split);
             }
-            let positions = &self.positions;
-            (goal.cut_back).retain(|split, was| positions.get(split).is_none_or(|at| at == was));
+            let (io, positions) = (self.core.io, &self.positions);
+            let tracker = &self.core.tracker;
+            goal.cut_back.retain(|split, entry| {
+                let Some(at) = positions.get(split) else {
+                    return true;
+                };
+                let sent = (tracker.acks(epoch))
+                    .flat_map(|ack| &ack.source_requests)
+                    .filter(|(of, _)| of == split)
+                    .map(|(_, sent)| (*sent, *sent))
+                    .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+                // The old position lies past the new one.
+                let lower = io.cut_back(split, &entry.at, at);
+                entry.waits(epoch, at, sent, lower)
+            });
         }
         self.settle_goal();
         self.goal_stale |= self.goal.is_some() && rows.rows_in == 0;

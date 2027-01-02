@@ -175,6 +175,10 @@ impl SplitReader for UnitReader {
     fn take_gaps(&mut self) -> Vec<crate::SourceGap> {
         std::mem::take(&mut self.gaps)
     }
+
+    fn requests(&self) -> Option<u64> {
+        (self.index == AFTER_A_GAP).then_some(3)
+    }
 }
 
 pub(super) fn split(name: &str) -> SourceSplit {
@@ -275,6 +279,7 @@ async fn a_readers_gap_is_in_its_epochs_cut() {
         SourceControl::End,
     ]);
     let (_, cuts) = drain(&mut input).await.unwrap();
+    assert_eq!(cuts[0].requests, [(split("a"), 3)]);
     let gaps: Vec<_> = cuts.into_iter().map(|cut| cut.gaps).collect();
     assert_eq!(gaps, [vec![gap_before(split("a"))], vec![], vec![]]);
 }

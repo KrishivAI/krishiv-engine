@@ -82,6 +82,36 @@ pub(crate) struct KafkaReader {
     /// [`SplitReader::take_gaps`]: the coordinator cannot tell it from the position, which may have
     /// reached the same number again.
     gaps: Vec<SourceGap>,
+    /// What [`SplitReader::requests`] returns.
+    requests: Requests,
+}
+
+/// Counts the fetches of a consumer with one partition, which has one under way at most.
+///
+/// The client reports a fetch that failed (a lost connection, a leader that moved) only in its log,
+/// but it then waits before the next one, for at least as long as a poll takes ([`POLL`]): a poll
+/// without records that ends with no fetch under way had one that failed. Two cases still count as
+/// good: a leader that moved and named the new one, and a failure in a poll that a barrier dropped.
+#[derive(Debug, Default)]
+struct Requests {
+    sent: u64,
+    failed: u64,
+    /// The `sent` that the last failure was counted at, so that a long wait counts once.
+    failed_at: u64,
+}
+
+impl Requests {
+    fn sent(&mut self, sent: u64, failed: bool) {
+        self.sent = sent;
+        if failed && self.failed_at != sent {
+            self.failed_at = sent;
+            self.failed += 1;
+        }
+    }
+
+    fn good(&self) -> u64 {
+        self.sent.saturating_sub(self.failed)
+    }
 }
 
 impl KafkaReader {
@@ -146,6 +176,7 @@ impl KafkaReader {
             refused: false,
             truncated: false,
             gaps: Vec::new(),
+            requests: Requests::default(),
         })
     }
 
@@ -190,6 +221,13 @@ impl KafkaReader {
             self.truncated = true;
             self.restart_truncated().await?;
             return Ok(self.nothing());
+        }
+        // Counted here only: a poll that was dropped, refused or sent back may have an answer this
+        // reader has not dealt with.
+        if self.is_open_ended() {
+            let client = self.consumer.metrics().consumer;
+            let failed = records.is_empty() && client.fetching.active == 0;
+            self.requests.sent(client.fetches, failed);
         }
         let mut position = start;
         let mut kept = Vec::with_capacity(records.len());
@@ -623,5 +661,9 @@ impl SplitReader for KafkaReader {
 
     fn take_gaps(&mut self) -> Vec<SourceGap> {
         std::mem::take(&mut self.gaps)
+    }
+
+    fn requests(&self) -> Option<u64> {
+        self.is_open_ended().then(|| self.requests.good())
     }
 }

@@ -27,6 +27,8 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`, `WriteBranchRequest`: what a query pins of a table and asks a catalog for
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
+- `src/plan/source.rs` `ReadSource`, where a `Scan` reads
+- `src/plan/identity.rs` `TableIdentity`, which table a `Scan` reads for a process without its catalog
 - `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values

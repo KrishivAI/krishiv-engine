@@ -119,6 +119,9 @@ pub struct SourceCut {
     pub watermarks: Vec<(WatermarkId, i64, InputState)>,
     /// The watermark of each of the task's splits that has not ended, if it assigns one (F24).
     pub split_watermarks: Vec<(SourceSplit, i64, InputState)>,
+    /// Per read unit whose reader counts them, the requests it has sent
+    /// ([`SplitReader::requests`](crate::SplitReader::requests)).
+    pub requests: Vec<(SourceSplit, u64)>,
 }
 
 /// Where a task's frames go: the next stage's stream exchange, or (S6) a sink.
@@ -145,6 +148,8 @@ pub struct StepInput<'a> {
     pub watermarks: &'a [(WatermarkId, i64, InputState)],
     /// At a barrier or `End`: the split watermarks of the cut. Empty otherwise.
     pub split_watermarks: &'a [(SourceSplit, i64, InputState)],
+    /// At a barrier or `End`: the request counts of the cut. Empty otherwise.
+    pub source_requests: &'a [(SourceSplit, u64)],
 }
 
 /// What a task does with each frame: the seam S2's barrier step and the stateful operators
@@ -472,6 +477,7 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 source_gaps: &cut.gaps,
                 watermarks: &cut.watermarks,
                 split_watermarks: &cut.split_watermarks,
+                source_requests: &cut.requests,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;
             self.busy(t1, self.clock.now(), barrier);

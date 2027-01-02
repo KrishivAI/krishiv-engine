@@ -191,7 +191,7 @@ impl<'a> Mor<'a> {
             let mut out = Vec::new();
             for (i, t) in tasks.into_iter().enumerate() {
                 let mut task = w.task(
-                    u32::try_from(i).unwrap(),
+                    u64::try_from(i).unwrap(),
                     ConsumerHandle::register(Arc::clone(pool), "mor", None),
                 );
                 for (f, p) in &t.deletes {

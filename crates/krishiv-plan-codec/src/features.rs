@@ -26,6 +26,10 @@
 //! 3. A golden directory `tests/golden/<id>/` with the cases that use it.
 //! 4. A `// feature: <id>` annotation on each new proto element
 //!    (`tools/plan-protogen --check` enforces it).
+//! 5. An [`Optimization`](FeatureKind::Optimization) feature names the
+//!    planner setting that avoids it in [`mask_of`](crate::mask_of) (a test
+//!    fails until it does), so a cluster with an older worker plans
+//!    without it (`masked_config`).
 //!
 //! A new feature's legacy level is [`POST_MIGRATION_READER_VERSION`].
 //!
@@ -138,6 +142,8 @@ registry! {
     (collated_min_max, CollatedMinMax, POST_MIGRATION_READER_VERSION, Semantic, "`max` and `min` of a collated string (`MAX_BY_KEY_FIRST`, `MIN_BY_KEY_FIRST`): the value of the largest or smallest collation key, the first of equal keys kept."),
     (collated_strings, CollatedStrings, POST_MIGRATION_READER_VERSION, Semantic, "STRING types with a collation other than UTF8_BINARY, by canonical name."),
     (collect_aggregates, CollectAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The collect and vector aggregates (`collect_list`, `collect_set`, `vector_sum`, `vector_avg`)."),
+    (connector_scan, ConnectorScan, POST_MIGRATION_READER_VERSION, Semantic, "A scan of an SDK connector's table (`ReadSource.connector`, design 0.4-gap13-connector-plans): the connector's registered name and version, its options, the schema the user declared and the pinned snapshot. A reader without it has no source to open."),
+    (connector_write, ConnectorWrite, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` into an SDK connector's table (`TableRef.source` is a `ReadSource.connector`). A reader without it has no table to write to."),
     (count_min_sketch_aggregate, CountMinSketchAggregate, POST_MIGRATION_READER_VERSION, Semantic, "The `count_min_sketch` aggregate with its folded depth, width and seed: a count-min sketch per group."),
     (distinct_map_order, DistinctMapOrder, POST_MIGRATION_READER_VERSION, Semantic, "The map-order boundary of a `DISTINCT` aggregate's phases (`AggregatePlan.unsorted_map_keys_from`): the distinct arguments keep their map entry order, so `map('a',1,'b',2)` and `map('b',2,'a',1)` are two values. A reader without it would sort them and count one."),
     (exception_time_parser, ExceptionTimeParser, POST_MIGRATION_READER_VERSION, Semantic, "A call of `from_json`, `from_csv` or `from_xml`, or a scan of JSON or CSV files or of a catalog table, under `spark.sql.legacy.timeParserPolicy = EXCEPTION` (the 3.5 profile default): a datetime text the new parser refuses and the legacy one reads fails the query with `INCONSISTENT_BEHAVIOR_CROSS_VERSION.PARSE_DATETIME_BY_NEW_PARSER`. A reader without the feature would read NULL there."),
@@ -203,6 +209,7 @@ registry! {
     (sort_merge_join, SortMergeJoin, POST_MIGRATION_READER_VERSION, Semantic, "The `SortMergeJoin` node: a join of its inputs sorted on the keys (a `MERGE` hint or `krishiv.exec.join.strategy`)."),
     (spark_dpp_filter, SparkDppFilter, POST_MIGRATION_READER_VERSION, Semantic, "A scan's runtime filter marked as Spark's dynamic partition pruning filter (`ScanRuntimeFilter.spark_dpp`, VS-1 note §4 item 2): under a read prefix that may raise, the scan skips the partitions it drops, as Spark never reads them; a reader without it would read them and could raise where Spark does not."),
     (spark_version, SparkVersion, POST_MIGRATION_READER_VERSION, Semantic, "The `spark_version` expression environment setting (the session's Spark profile when it is not 4.2, which every default 0.3 session sets as 4.3; absent is 4.2, what plans written before the feature ran, so a 0.2 writer's plan keeps its meaning on a 0.3 reader): the kernels and function bindings reproduce that release, e.g. a Spark 4.2 `from_json`/`from_csv`/`from_xml` `TIME(p)` read keeps six fraction digits whatever `p`, and Spark 4.3 cuts a string cast to `TIME(p)` to `p` digits."),
+    (stream_aggregate_time_v1, StreamAggregateTimeV1, POST_MIGRATION_READER_VERSION, Semantic, "The event time among the grouping keys of a `StreamIncAggregate` node (`StreamAggregateNode.time`): the watermark drops its late rows and closes its groups (0.4 S4). A reader without it would keep every group for ever and count late rows."),
     (stream_dedup_v1, StreamDedupV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamDedup` node: the first row of each key of an append-only stream, the keys kept in state (0.4 P4-T032)."),
     (stream_exchange, StreamExchange, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamExchange` and `StreamExchangeSource` nodes: a stream plan's exchange over a stream edge, routed by key group (0.4 S1)."),
     (stream_join_v1, StreamJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamSymmetricJoin` node: the join of two append-only streams, each kept in state for the other (0.4 S13)."),
@@ -213,11 +220,13 @@ registry! {
     (stream_window_v1, StreamWindowV1, POST_MIGRATION_READER_VERSION, Semantic, "The `StreamWindow` node: window functions over the partitions of a stream, whose rows are kept in state until the watermark closes them (0.4 P4-T034)."),
     (struct_field, StructField, POST_MIGRATION_READER_VERSION, Semantic, "A struct field access (`GetStructField`: the analyzer-resolved field of a struct)."),
     (table_delete_where, TableDeleteWhere, POST_MIGRATION_READER_VERSION, Semantic, "A metadata-only `DELETE` (`RowLevelWrite` with the `__krishiv_delete_where` option, Spark's `SupportsDeleteV2.deleteWhere`, design 0.4-commit-protocol §3): the table removes the whole files its exactly translated read filter selects, with no input rows. A reader without it would run the table's rewriter over no rows and delete nothing."),
+    (table_identity, TableIdentity, POST_MIGRATION_READER_VERSION, Semantic, "Which Iceberg or Delta table a scan reads or a `TableWrite` changes (`ScanNode.identity`, `TableRef.identity`, design 0.4-scan-version): the table's UUID or metadata id, the ref, the metadata file or root, and whether its files need credentials the catalog hands out. A reader without it would open the table by its name, which may be another table by then."),
     (table_write, TableWrite, POST_MIGRATION_READER_VERSION, Semantic, "The `TableWrite` node: rows written into a table provider's sink (its writer, or the rewriter of its row-level table), resolved at instantiation; design P3-PR-DML §7."),
     (table_write_base, TableWriteBase, POST_MIGRATION_READER_VERSION, Semantic, "A `TableWrite` request's pinned table state and read context (`WriteRequest`/`RowLevelWrite` `base` and `read`, design 0.4-commit-protocol §4): the version, ids and isolation level the write was planned against, and what the statement read of its own target, for the commit's conflict check. A reader without it would commit against the table's head with no validation; a sink must read them in the same step that has the session pin a base."),
     (table_write_branch, TableWriteBranch, POST_MIGRATION_READER_VERSION, Semantic, "The branch a `TableWrite` commits to (`TableRef.branch`, design 0.4-iceberg-branches-tags §2.4), where it is not the table's main branch. A reader without it would commit the rows to main."),
     (table_write_conflict, TableWriteConflict, POST_MIGRATION_READER_VERSION, Optimization, "A row-level rewrite's resolved conflict filter and the target's columns it reads (`RowLevelWrite` `conflict_filter` and `conflict_columns`, design 0.4-iceberg-merge-on-read §4): the commit's conflict check looks only at files that may hold a row the filter keeps. The equivalent plan without them has neither, and the check takes every row as read."),
     (tail, Tail, POST_MIGRATION_READER_VERSION, Semantic, "The `Tail` node (the last rows of the input in plan order, Spark's `Dataset.tail`)."),
+    (task_secret, TaskSecret, POST_MIGRATION_READER_VERSION, Semantic, "An option value that is a slot (`OptionValue.task_secret`): an inline secret or a URL with credentials, sent beside the plan and never in it (ADR 0038). A reader without it would open the source without the option."),
     (theta_sketch_aggregates, ThetaSketchAggregates, POST_MIGRATION_READER_VERSION, Semantic, "The DataSketches Theta aggregates (`theta_sketch_agg` and `theta_union_agg` with their folded lgNomEntries, `theta_intersection_agg`): a sketch per group."),
     (time_precision_nanos, TimePrecisionNanos, POST_MIGRATION_READER_VERSION, Semantic, "A `TIME(p)` type with p in 7..9 (Spark 4.3's nanosecond `TIME`), alone or inside an array, map, struct or user-defined type: a reader that knows only `time_type` (p <= 6) would refuse it as corrupt. Such a type contributes this feature alone, not `time_type`; a `TIME(p <= 6)` elsewhere in the plan still adds `time_type` beside it."),
     (time_type, TimeType, POST_MIGRATION_READER_VERSION, Semantic, "The `TIME` type, with its precision."),
@@ -326,6 +335,14 @@ pub enum Construct<'a> {
     FileSourceSchema,
     /// A metadata-only `DELETE` (`DELETE_WHERE_OPTION` on a row-level write).
     TableDeleteWhere,
+    /// Which Iceberg or Delta table a scan reads or a write changes (`Scan.identity`).
+    TableIdentity,
+    /// A scan of an SDK connector's table.
+    ConnectorScan,
+    /// A table write into an SDK connector's table.
+    ConnectorWrite,
+    /// An option value that is written as a slot, not in the plan.
+    TaskSecret,
     /// An append that carries the mark of a push ingest stream (`INGEST_MARK_OPTION`).
     IngestMark,
     /// A table write's pinned base (a version other than absent, or any id) or read context.
@@ -469,19 +486,19 @@ fn indeterminate_field(field: &arrow_schema::Field) -> bool {
         || tag_type(field).is_some_and(|t| indeterminate(&t))
 }
 
-/// The constructs of a source a plan reads or writes: a declared file schema, or the stored
-/// batches of a local relation. Inferred file reads and table reads need nothing here (the
-/// encoder refuses a table read it cannot write).
 /// What a scan node names: its source, a Spark DPP mark, pushed variant
 /// extractions and a pinned schema (the scan of a change feed too: its encoding writes the whole
 /// scan).
 fn visit_scan<'a>(scan: &'a krishiv_exec::physical::ScanNode, f: &mut impl FnMut(Construct<'a>)) {
-    visit_read_source(&scan.scan.source, f);
+    visit_read_source(&scan.scan.source, Construct::ConnectorScan, f);
     if scan.runtime_filters.iter().any(|r| r.spark_dpp) {
         f(Construct::SparkDppFilter);
     }
     if !scan.scan.variant_requests.is_empty() {
         f(Construct::VariantScanRequest);
+    }
+    if scan.scan.identity.is_some() {
+        f(Construct::TableIdentity);
     }
     visit_pin(&scan.scan, f);
 }
@@ -493,29 +510,68 @@ fn visit_pin<'a>(table: &krishiv_plan::Scan, f: &mut impl FnMut(Construct<'a>)) 
     }
 }
 
-fn visit_read_source<'a>(source: &'a krishiv_plan::ReadSource, f: &mut impl FnMut(Construct<'a>)) {
-    match source {
-        krishiv_plan::ReadSource::Files {
-            schema: Some(schema),
+/// The constructs of a source a plan reads or writes: a declared schema, the stored batches of a
+/// local relation, an SDK connector (`connector` says whether it is read or written) and option
+/// values that only a slot can carry.
+fn visit_read_source<'a>(
+    source: &'a krishiv_plan::ReadSource,
+    connector: Construct<'a>,
+    f: &mut impl FnMut(Construct<'a>),
+) {
+    use krishiv_plan::ReadSource;
+    let schema = match source {
+        ReadSource::Table { options, .. } => {
+            visit_options(options.values(), f);
+            None
+        }
+        ReadSource::Files {
+            paths,
+            options,
+            schema,
             ..
         } => {
-            f(Construct::FileSourceSchema);
-            f(Construct::SchemaType);
-            schema
-                .fields()
-                .iter()
-                .for_each(|x| visit_type(x.data_type(), f));
+            visit_options(paths.iter().chain(options.values()), f);
+            if schema.is_some() {
+                f(Construct::FileSourceSchema);
+            }
+            schema.as_ref()
         }
         // The stored batches' Arrow schema travels in the plan, so its fields are classified like
         // any schema the plan writes.
-        krishiv_plan::ReadSource::Local(l) => {
+        ReadSource::Local(l) => {
             f(Construct::LocalRelationSource);
             l.schema()
                 .fields()
                 .iter()
                 .for_each(|field| visit_arrow_field(field, f));
+            None
         }
-        _ => {}
+        ReadSource::Connector {
+            options,
+            user_schema,
+            ..
+        } => {
+            f(connector);
+            visit_options(options.values(), f);
+            user_schema.as_ref()
+        }
+        _ => None,
+    };
+    if let Some(schema) = schema {
+        f(Construct::SchemaType);
+        schema
+            .fields()
+            .iter()
+            .for_each(|x| visit_type(x.data_type(), f));
+    }
+}
+
+fn visit_options<'a, 'o>(
+    values: impl IntoIterator<Item = &'o krishiv_common::secret::OptionValue>,
+    f: &mut impl FnMut(Construct<'a>),
+) {
+    if values.into_iter().any(crate::source::is_task_secret) {
+        f(Construct::TaskSecret);
     }
 }
 
@@ -649,6 +705,11 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             PhysNode::PythonEval { .. } => Some(Feature::PythonUdf),
             PhysNode::Sample { .. } => Some(Feature::Sample),
             PhysNode::Tail { .. } => Some(Feature::Tail),
+            PhysNode::StreamIncAggregate(a) | PhysNode::StreamRecomputeGroups(a)
+                if a.time.is_some() =>
+            {
+                Some(Feature::StreamAggregateTimeV1)
+            }
             PhysNode::StreamDeltaScan(_)
             | PhysNode::StreamDeltaJoin(_)
             | PhysNode::StreamIncAggregate(_)
@@ -756,6 +817,10 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
         Construct::NestedLiteralType | Construct::SchemaType => Some(Feature::NestedTypes),
         Construct::FileSourceSchema => Some(Feature::FileSourceSchema),
         Construct::TableDeleteWhere => Some(Feature::TableDeleteWhere),
+        Construct::TableIdentity => Some(Feature::TableIdentity),
+        Construct::ConnectorScan => Some(Feature::ConnectorScan),
+        Construct::ConnectorWrite => Some(Feature::ConnectorWrite),
+        Construct::TaskSecret => Some(Feature::TaskSecret),
         Construct::IngestMark => Some(Feature::IngestMark),
         Construct::TableWriteBase => Some(Feature::TableWriteBase),
         Construct::TableWriteBranch => Some(Feature::TableWriteBranch),
@@ -1066,8 +1131,11 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         // The target's source is written too (`TableRef.source`), so it is classified as a
         // scan's is.
         PhysNode::TableWrite { request, table, .. } => {
-            visit_read_source(&table.source, f);
+            visit_read_source(&table.source, Construct::ConnectorWrite, f);
             visit_pin(table, f);
+            if table.identity.is_some() {
+                f(Construct::TableIdentity);
+            }
             if crate::encode_source::names_branch(&table.source) {
                 f(Construct::TableWriteBranch);
             }
@@ -1130,7 +1198,7 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             .for_each(|field| visit_arrow_field(field, f)),
         PhysNode::Scan(scan) | PhysNode::LateFetch { scan, .. } => visit_scan(scan, f),
         PhysNode::StreamDeltaScan(s) => visit_scan(&s.scan, f),
-        PhysNode::StreamSource(s) => visit_read_source(&s.source, f),
+        PhysNode::StreamSource(s) => visit_read_source(&s.source, Construct::ConnectorScan, f),
         PhysNode::OneRow
         | PhysNode::SharedRead { .. }
         | PhysNode::UnionLoop { .. }
@@ -1163,6 +1231,9 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
             f(Construct::PythonEvalType(udf.udf.eval_type));
         }
         PhysNode::WriteFiles { write, .. } => {
+            if let Some(w) = write {
+                visit_options(w.options.values(), f);
+            }
             if write.as_ref().is_some_and(|w| !w.column_types.is_empty()) {
                 f(Construct::WriteColumnTypes);
             }
@@ -1658,7 +1729,9 @@ pub fn plan_features(plan: &PhysicalPlan) -> BTreeSet<Feature> {
     out
 }
 
-/// Whether a partial aggregate runs below a join under `root`.
+/// Whether a partial aggregate runs anywhere under a join of `root`. Released
+/// readers (0.2 on) compare the header with this rule, so it cannot narrow to
+/// the partials eager aggregation adds without breaking rolling upgrades.
 fn partial_below_join(root: &PhysNode) -> bool {
     let mut stack = vec![(root, false)];
     while let Some((node, below)) = stack.pop() {

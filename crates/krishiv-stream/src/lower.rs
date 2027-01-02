@@ -32,7 +32,7 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
-use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts};
+use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts, aggregate_time};
 use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
@@ -308,9 +308,11 @@ fn aggregate_stage(
     input: &LoweredQuery,
 ) -> Result<(StatefulStage, SchemaRef, Definition), KrishivError> {
     let (hashes, definition) = input.defined()?.aggregate(&node.aggregate)?;
+    let time = aggregate_time(node)?;
     let output = match mode {
         OutputMode::Update => StreamAggregateOutput::Update,
         OutputMode::Complete => StreamAggregateOutput::Complete,
+        OutputMode::Append if time.is_some() => StreamAggregateOutput::Append,
         OutputMode::Append => {
             return Err(unsupported(
                 "a streaming aggregate without a watermark in append output mode".to_owned(),
@@ -337,7 +339,7 @@ fn aggregate_stage(
         }
     }
     let schema = Arc::clone(keyed.output_schema());
-    let state_name = StreamAggregate::state_name(&key_types)?;
+    let state_name = StreamAggregate::state_name(&key_types, time)?;
     let stage = StatefulStage {
         name: "StreamIncAggregate",
         descriptor: OperatorDescriptor::new(OperatorKind::StateStoreSave, key, value)
@@ -349,6 +351,7 @@ fn aggregate_stage(
                 operator: state.operator,
                 aggregate: aggregate.clone(),
                 key_types: key_types.clone(),
+                time,
                 output,
                 backend: state.backend,
                 layout: state.layout,
