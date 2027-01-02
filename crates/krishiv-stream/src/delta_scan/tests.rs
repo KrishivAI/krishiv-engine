@@ -115,6 +115,7 @@ pub(crate) fn plan(from: Option<i64>, to: Option<i64>) -> StreamDeltaScanPlan {
                     time_travel: None,
                 },
                 output: Vec::new(),
+                identity: None,
                 version: None,
                 variant_requests: Vec::new(),
             },
