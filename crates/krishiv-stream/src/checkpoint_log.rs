@@ -236,7 +236,7 @@ impl CheckpointLog {
     /// entries that came after it. An entry that is gone again still stood above the start.
     ///
     /// A query that retains one checkpoint may replace it during each listing, so that none shows
-    /// it. When both show nothing, the slots of the hints and [`NAMED`] more are looked up by name
+    /// it. When both show nothing, the slots of the hints and those after each are looked up by name
     /// ([`above_by_name`](Self::above_by_name)).
     ///
     /// # Errors
@@ -276,19 +276,25 @@ impl CheckpointLog {
     ///
     /// Retention deletes an entry only once a hint to a newer one is there. So when `slot` was free because its
     /// entry was deleted, the running query has a hint above `slot` before this is called, and the entry of its
-    /// newest hint is there until a still newer hint is. Every hint above `slot` is looked up, as a copied root can
-    /// have a higher one without its entry. The lowest goes first: when the query moves on from it, the next one is
-    /// either in the list, and is looked up later, or only the second listing of the hints shows it.
+    /// newest hint is there until a still newer hint is. [`NAMED`] slots from every hint above `slot` on are
+    /// looked up, as any hint can be without its entry: a copied root can have a higher one, and a clean-up that failed
+    /// leaves lower ones. The lowest goes first: when the query moves on from it, the next slots are looked up later,
+    /// or only the second listing of the hints shows where it is.
     ///
-    /// The newest two hints are kept, so a listing misses them only when the query writes two checkpoints while
-    /// it runs; a query that does so during both listings stays unseen, unless one of the [`NAMED`] slots from the
-    /// lowest hint on, or from right above `slot`, has its entry. Those also find a query of an older version, which
-    /// deletes entries without a hint. Where no query writes, all of them find nothing: that usual case costs two
-    /// listings of the hints and [`NAMED`] reads, and one more for each hint above `slot`.
+    /// The newest two hints are kept, so a listing misses them only when the query writes two checkpoints while it
+    /// runs. A query stays unseen when it does so during the second listing and the look-ups missed it too: it did the
+    /// same during the first listing, or was more than [`NAMED`] slots past its hints by then.
+    ///
+    /// Without a hint the slots right above `slot` are looked up, which also finds a
+    /// query of an older version: it deletes entries without a hint. Where no query writes, all of them find nothing:
+    /// that usual case costs two listings of the hints and [`NAMED`] reads, and up to as many for each further hint.
     async fn above_by_name(&self, slot: u64) -> Result<Option<(u64, Option<Bytes>)>, KrishivError> {
         let hints = self.hints_above(slot).await?;
-        let from = hints.first().copied().unwrap_or(slot.saturating_add(1));
-        for at in (hints.iter().copied()).chain(from..from.saturating_add(NAMED)) {
+        let first = hints.is_empty().then(|| slot.saturating_add(1));
+        let named: BTreeSet<u64> = (hints.iter().copied().chain(first))
+            .flat_map(|from| from..from.saturating_add(NAMED))
+            .collect();
+        for at in named {
             if let Some(bytes) = self.root.get(&entry_path(at)).await? {
                 return Ok(Some((at, Some(bytes))));
             }

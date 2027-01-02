@@ -675,6 +675,24 @@ async fn a_copied_hint_does_not_hide_the_running_querys_hints() {
     assert_eq!(above, Some(Above::Other { slot: slot + 21 }));
 }
 
+/// A low hint whose clean-up failed does not draw the look-ups away from a query that moved on from its newest hint.
+#[tokio::test]
+async fn a_left_over_hint_does_not_hide_the_running_querys_next_checkpoint() {
+    let (store, log, slot, head) = fenced_log().await;
+    for hint in [1, 12, 13] {
+        log.create_hint(slot + hint).await.unwrap();
+    }
+    assert_eq!(log.above(slot, None).await.unwrap(), None);
+    // No listing shows this one, nor a hint to it.
+    for (path, bytes) in checkpoints_above(slot + 13, head, 1) {
+        store.put(&path, bytes.into()).await.unwrap();
+    }
+    let (busy, log) = busy(store, VecDeque::new(), false, []);
+    busy.blind.store(true, Ordering::Relaxed);
+    let above = log.above(slot, None).await.unwrap();
+    assert_eq!(above, Some(Above::Other { slot: slot + 14 }));
+}
+
 /// A fence whose every look at the log misses the checkpoint above it ends in an error, not in an endless loop.
 #[tokio::test]
 async fn a_fence_that_never_sees_the_newest_checkpoint_gives_up() {
