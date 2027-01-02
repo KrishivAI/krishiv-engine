@@ -22,9 +22,11 @@ use crate::functions::{col, lit};
 use crate::session::{QueryEnv, Session};
 use crate::store::{CatalogPartition, CatalogStore, CatalogTable, NamespaceMeta};
 use crate::table_commands::TableName;
+use describe_declared::TableDescribe;
 use describe_json::describe_json;
 
 mod catalog_views;
+mod describe_declared;
 mod describe_json;
 mod show_json;
 
@@ -1257,6 +1259,25 @@ impl Session {
                 as_json,
                 ..
             } => {
+                // A temporary view wins over a name of a declared catalog, as in the analyzer.
+                let temporary = self.describes_temp_view(table, &env)?;
+                // A table of a declared Iceberg catalog: answered from the catalog itself.
+                let mut no_table = None;
+                if !temporary
+                    && partition.is_none()
+                    && column.is_empty()
+                    && !*as_json
+                    && let Some(parts) = self.declared_write_parts(table, &env)?
+                {
+                    match self
+                        .describe_declared_table(&parts, mode.is_some(), &env)
+                        .await
+                    {
+                        Some(TableDescribe::Done(done)) => return done,
+                        Some(other) => no_table = Some(other),
+                        None => {}
+                    }
+                }
                 // A table of the read-only `system` catalog: its columns, nothing stored.
                 let system_table = self.system_table_of(table, &env)?;
                 if let Some(table) = system_table {
@@ -1272,18 +1293,23 @@ impl Session {
                         .await;
                 }
                 let partitioned = partition.is_some();
-                if let Some(done) = self
-                    .declared_view_describe(
-                        table,
-                        mode.as_ref(),
-                        partitioned,
-                        column,
-                        *as_json,
-                        &env,
-                    )
-                    .await?
-                {
-                    return Ok(done);
+                if !temporary {
+                    let view = self
+                        .declared_view_describe(
+                            table,
+                            mode.as_ref(),
+                            partitioned,
+                            column,
+                            *as_json,
+                            &env,
+                        )
+                        .await;
+                    match (view, no_table) {
+                        (Ok(Some(done)), _) => return Ok(done),
+                        (Err(e), _) => return Err(e),
+                        (Ok(None), Some(TableDescribe::Missing(e))) => return Err(e),
+                        (Ok(None), _) => {}
+                    }
                 }
                 let name = self.table_or_session_view(table, &env)?;
                 let privilege = if mode.is_some() || partitioned {

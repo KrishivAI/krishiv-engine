@@ -67,6 +67,20 @@ select 1 as id, {{ var('n', 1) }} as v
 {% endsnapshot %}
 """
 
+MERGE = """
+{{ config(materialized='incremental', file_format='iceberg', incremental_strategy='merge', unique_key='id') }}
+select 1 as id, {{ var('n', 1) }} as v
+"""
+
+OVERWRITE = """
+{{ config(materialized='incremental', file_format='iceberg', incremental_strategy='insert_overwrite') }}
+select {{ var('n', 1) }} as id
+"""
+
+SEED = """id,name
+1,a
+"""
+
 
 def test_the_profile_catalog_is_current(dbt_profile_target):
     target = {**dbt_profile_target, "schema": "default", "catalog": "dbt_lake"}
@@ -95,7 +109,15 @@ class TestSecondRunInACatalog:
 
     @pytest.fixture(scope="class")
     def models(self):
-        return {"events.sql": MODEL}
+        return {"events.sql": MODEL, "latest.sql": MERGE, "current.sql": OVERWRITE}
+
+    @pytest.fixture(scope="class")
+    def seeds(self):
+        return {"names.csv": SEED}
+
+    @pytest.fixture(scope="class")
+    def project_config_update(self):
+        return {"seeds": {"+file_format": "iceberg"}}
 
     @pytest.fixture(scope="class")
     def snapshots(self):
@@ -103,11 +125,20 @@ class TestSecondRunInACatalog:
 
     def test_earlier_rows_are_kept(self, project):
         for n in (1, 2):
+            run_dbt(["seed"])
             run_dbt(["run", "--vars", f"{{n: {n}}}"])
             run_dbt(["snapshot", "--vars", f"{{n: {n}}}"])
-        for name in ("events", "history"):
+
+        def row(columns, name):
             table = f"`dbt_lake`.{project.test_schema}.{name}"
-            assert project.run_sql(f"select count(*) from {table}", fetch="one")[0] == 2
+            return tuple(project.run_sql(f"select {columns} from {table}", fetch="one"))
+
+        # Appended and snapshotted: both runs' rows. Merged, overwritten and seeded again: one row.
+        assert row("count(*)", "events") == (2,)
+        assert row("count(*)", "history") == (2,)
+        assert row("count(*), max(v)", "latest") == (1, 2)
+        assert row("count(*), max(id)", "current") == (1, 2)
+        assert row("count(*)", "names") == (1,)
 
 
 PYTHON_TABLE = """

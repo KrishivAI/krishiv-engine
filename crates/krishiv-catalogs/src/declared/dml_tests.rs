@@ -5,6 +5,7 @@
 //! Iceberg's `delete` (Spark's `canDeleteWhere`); one that matches part of a file rewrites the
 //! files it touches.
 
+use arrow_array::cast::AsArray as _;
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
@@ -776,4 +777,134 @@ fn an_insert_refused_with_a_class_names_it_after_one_request() {
     // One commit request reached the catalog.
     assert_eq!(operations(&server), ["append"]);
     assert_eq!(read_back(&s), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
+}
+
+/// `DESCRIBE TABLE` of a declared table gives its columns, and `EXTENDED` names its provider, which is what
+/// `dbt` reads a relation from.
+#[test]
+fn describe_of_a_declared_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let s = writable(&server);
+    let names = |sql: &str| -> Vec<String> {
+        let batches = block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        let mut out = Vec::new();
+        for b in batches {
+            let text = |column: usize, row: usize| -> String {
+                let array = b.column(column);
+                array
+                    .as_string_view_opt()
+                    .map(|v| v.value(row).to_owned())
+                    .or_else(|| {
+                        array
+                            .as_string_opt::<i32>()
+                            .map(|v| v.value(row).to_owned())
+                    })
+                    .unwrap_or_default()
+            };
+            for row in 0..b.num_rows() {
+                out.push(format!("{}={}", text(0, row), text(1, row)));
+            }
+        }
+        out
+    };
+    let plain = names("DESCRIBE TABLE lake.db.t");
+    assert_eq!(plain, ["id=bigint", "name=string"]);
+    let extended = names("DESCRIBE TABLE EXTENDED lake.db.t");
+    assert!(
+        extended.contains(&"Name=lake.db.t".to_owned()),
+        "{extended:?}"
+    );
+    assert!(
+        extended.contains(&"Provider=iceberg".to_owned()),
+        "{extended:?}"
+    );
+    let e = run(&s, "DESCRIBE TABLE lake.db.missing").unwrap_err();
+    assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
+}
+
+/// The tables the policy refuses: every privilege but the ones `allows` names.
+pub(super) struct DeniesTables(
+    pub(super) fn(&krishiv_session::Securable, krishiv_session::Privilege) -> bool,
+);
+
+impl krishiv_session::AccessPolicy for DeniesTables {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>>
+    {
+        use krishiv_session::AccessDecision;
+        let decision = if (self.0)(securable, privilege) {
+            AccessDecision::Deny {
+                reason: "test".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A name that selects a branch is described under the base table's rights: a principal refused
+/// there learns nothing of the branch or the table, whatever it may do on the longer name.
+#[test]
+fn describe_of_a_branch_asks_the_rights_of_its_base_table() {
+    use krishiv_session::Securable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    let first = table.snapshots[0];
+    table.metadata["refs"]["b"] = serde_json::json!({"snapshot-id": first, "type": "branch"});
+    let (server, _lake) = catalog(&table, &[]);
+    let open = writable(&server);
+    run(&open, "DESCRIBE TABLE lake.db.t.branch_b").unwrap();
+    let e = run(&open, "DESCRIBE TABLE lake.db.t.branch_nope").unwrap_err();
+    assert_ne!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{e}"
+    );
+
+    // Every table of `db` refused; names below it (`db.t.*`) allowed.
+    let policy = DeniesTables(|on, _| matches!(on, Securable::Table(t) if t.namespace == ["db"]));
+    let s = writable_under(&server, Some(std::sync::Arc::new(policy)));
+    for name in [
+        "lake.db.t.branch_b",
+        "lake.db.t.branch_nope",
+        "lake.db.nope.branch_b",
+    ] {
+        let e = run(&s, &format!("DESCRIBE TABLE {name}")).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{name}: {e}"
+        );
+    }
+}
+
+/// `DESCRIBE EXTENDED` asks for `Select`, as for a table of the session catalog.
+#[test]
+fn describe_extended_of_a_declared_table_asks_for_select() {
+    use krishiv_session::{Privilege, Securable};
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let policy = DeniesTables(|on, privilege| {
+        privilege == Privilege::Select && matches!(on, Securable::Table(t) if t.name == "t")
+    });
+    let s = writable_under(&server, Some(std::sync::Arc::new(policy)));
+    run(&s, "DESCRIBE TABLE lake.db.t").unwrap();
+    let e = run(&s, "DESCRIBE TABLE EXTENDED lake.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{e}"
+    );
 }

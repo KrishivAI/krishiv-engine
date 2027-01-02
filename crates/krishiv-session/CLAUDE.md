@@ -91,6 +91,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/introspection/describe_declared.rs` `DESCRIBE TABLE` of a declared catalog's table
 - `src/secrets.rs` + `src/secrets/` the secret scopes behind `secret('<scope>', '<key>')`: declarations, providers, `SessionSecrets`, `check_server_secrets`
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`

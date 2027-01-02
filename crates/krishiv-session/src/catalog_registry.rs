@@ -1790,6 +1790,14 @@ impl DeclaredView {
         )
     }
 
+    /// The type of the visible catalog `name` (any letter case).
+    pub(crate) fn kind(&self, name: &str) -> Option<CatalogType> {
+        self.registry
+            .visible(self.tenant.as_deref())
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+            .map(|d| d.kind)
+    }
+
     /// The canonical name of the visible catalog `name` (any letter case).
     pub(crate) fn canonical(&self, name: &str) -> Option<String> {
         self.registry
