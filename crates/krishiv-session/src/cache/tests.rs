@@ -180,8 +180,10 @@ fn an_entry_answers_the_token_it_was_filled_under() {
         assert!(cache.lookup(&other).is_none());
     }
     // On disk too.
-    assert!(block_on(cache.spill_for(1)) > 0);
+    // (`fill` reserves no bytes, so the spill counts none as freed.)
+    block_on(cache.spill_for(1));
     assert_eq!(cache.stats().spills, 1);
+    assert!(cache.is_on_disk(&cache.lookup(&of(1)).unwrap().name));
     assert!(cache.lookup(&of(2)).is_none());
     assert!(cache.lookup(&of(1)).is_some());
     // The next action of another token refills it.

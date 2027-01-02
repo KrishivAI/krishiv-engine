@@ -1700,7 +1700,7 @@ impl Session {
     /// Runs, as queries of their own, the registered proper subtrees of `analyzed` that hold no
     /// data, so the plan reads their snapshots (Spark's "first use materializes"). A subtree whose
     /// fill is refused stays registered and runs inside the plan; one that fails is left to fail
-    /// there. A query at recorded table versions ([`reads_pinned`]) fills nothing.
+    /// there; one whose plan no longer analyzes to the registered one runs inside the plan. A query at recorded table versions ([`reads_pinned`]) fills nothing.
     pub(crate) fn fill_registered_subtrees<'a>(
         &'a self,
         analyzed: &'a AnalyzedPlan,
@@ -1715,8 +1715,17 @@ impl Session {
                 let Some((plan, keep)) = self.state.cache.fill_source(&key) else {
                     continue;
                 };
-                let frame = DataFrame::over_plan(self.clone(), plan, keep);
-                let Ok(mut stream) = frame.internal().execute_stream().await else {
+                let frame = DataFrame::over_plan(self.clone(), plan, keep).internal();
+                // The registered plan may analyze to another one now (the catalog restricts the
+                // reads of this user's token), with the registered plan as a part of it. Its run
+                // would store nothing and would ask for this same fill again, without end.
+                let Ok(now) = frame.analysis().await else {
+                    continue;
+                };
+                if unpinned(&key_of(now.analyzed.plan.root(), &now.analyzed)) != unpinned(&key) {
+                    continue;
+                }
+                let Ok(mut stream) = frame.execute_stream().await else {
                     continue;
                 };
                 while let Some(Ok(_)) = futures::StreamExt::next(&mut stream).await {}

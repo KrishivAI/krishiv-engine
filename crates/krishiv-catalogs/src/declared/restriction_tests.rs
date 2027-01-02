@@ -569,6 +569,13 @@ fn a_kept_frame_follows_a_changed_restriction() {
     assert_eq!(count(), 1);
     limited.store(false, Ordering::SeqCst);
     assert_eq!(count(), 3);
+    // Registered without restrictions, and without rows yet when the first restricted read comes.
+    block_on(s.sql("CACHE LAZY TABLE lake.db.t")).unwrap();
+    assert_eq!(rows(&s, "SELECT 1").len(), 1);
+    for (restricted, seen) in [(true, 1), (false, 3), (true, 1)] {
+        limited.store(restricted, Ordering::SeqCst);
+        assert_eq!(count(), seen, "restricted: {restricted}");
+    }
 }
 
 /// Two tokens of one user with the same claims, and a catalog that restricts by the token: neither the kept metadata
