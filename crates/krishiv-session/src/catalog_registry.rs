@@ -675,6 +675,14 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
         Ok(())
     }
 
+    /// Whether the catalog `decl` declares looks names up without regard to letter case whatever the
+    /// session says ([`Catalog::folds_names`]). Asked of the declaration alone, so that an access check
+    /// has the answer before the catalog is built, and when its build fails. The default is `false`.
+    fn folds_names(&self, decl: &CatalogDecl) -> bool {
+        let _ = decl;
+        false
+    }
+
     /// The catalog `decl` declares, on its first use. It must not connect to validate itself:
     /// the first request fails the query that made it, and the next query builds again.
     ///
@@ -1097,6 +1105,10 @@ impl Catalog for DeclaredCatalog {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map_or(0, |c| c.epoch())
+    }
+
+    fn folds_names(&self) -> bool {
+        self.0.factory.folds_names(&self.0.decl)
     }
 
     fn base_table(&self, id: &TableIdent) -> Option<TableIdent> {

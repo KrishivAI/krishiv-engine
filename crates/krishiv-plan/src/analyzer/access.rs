@@ -375,12 +375,14 @@ pub async fn authorize_secret_refs<'a>(
 
 /// The table the name `parts` names, as analysis locates it: a first part
 /// naming a catalog qualifies it; otherwise the current catalog, and the
-/// current namespace for a one-part name.
+/// current namespace for a one-part name. The catalog is the one the resolver
+/// finds, under that catalog's own name, whatever letter case `parts` has.
 #[must_use]
 pub fn table_ident(catalogs: &dyn CatalogResolver, parts: &[String]) -> Option<TableIdent> {
     let (last, init) = parts.split_last()?;
-    let (catalog, namespace) = if !init.is_empty() && catalogs.catalog(&init[0]).is_some() {
-        (init[0].clone(), init[1..].to_vec())
+    let named = init.first().and_then(|first| catalogs.catalog(first));
+    let (catalog, namespace) = if let Some(named) = named {
+        (named.name().to_owned(), init[1..].to_vec())
     } else {
         let namespace = if init.is_empty() {
             catalogs.current_namespace().to_vec()
@@ -396,17 +398,32 @@ pub fn table_ident(catalogs: &dyn CatalogResolver, parts: &[String]) -> Option<T
     })
 }
 
+/// Whether access to a name of the catalog `catalog` is asked for its folded form besides the form
+/// written: the session folds names (`case_sensitive` is `false`), or the catalog does whatever the
+/// session says ([`Catalog::folds_names`](super::Catalog::folds_names)). Otherwise `T` and `t` are
+/// two objects, and a right on one says nothing of the other.
+#[must_use]
+pub fn folds_names(catalogs: &dyn CatalogResolver, catalog: &str, case_sensitive: bool) -> bool {
+    !case_sensitive || catalogs.catalog(catalog).is_some_and(|c| c.folds_names())
+}
+
 /// The namespace the name `parts` names, as [`Securable::Namespace`]
 /// parts: the catalog, then the namespace (a first part naming a catalog
-/// qualifies it, otherwise the current catalog).
+/// qualifies it, under that catalog's own name, otherwise the current
+/// catalog).
 #[must_use]
 pub fn namespace_parts(catalogs: &dyn CatalogResolver, parts: &[String]) -> Vec<String> {
-    match parts.first() {
-        Some(first) if parts.len() > 1 && catalogs.catalog(first).is_some() => parts.to_vec(),
-        _ => std::iter::once(catalogs.current_catalog().to_owned())
-            .chain(parts.iter().cloned())
-            .collect(),
-    }
+    let named = match parts {
+        [first, _, ..] => catalogs.catalog(first),
+        _ => None,
+    };
+    let (catalog, namespace) = match &named {
+        Some(named) => (named.name(), &parts[1..]),
+        None => (catalogs.current_catalog(), parts),
+    };
+    std::iter::once(catalog.to_owned())
+        .chain(namespace.iter().cloned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -764,5 +781,88 @@ mod tests {
                 false, true, true, true, false, false, false, false, false, false
             ]
         );
+    }
+
+    #[test]
+    fn names_take_the_catalogs_own_name() {
+        let catalogs = crate::analyzer::testing::OneCatalog(
+            std::sync::Arc::new(crate::analyzer::MemoryCatalog::new("lake")),
+            vec!["cur".to_owned()],
+        );
+        let parts = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        for (written, full) in [
+            (&["lake", "db", "t"][..], &["lake", "db", "t"][..]),
+            (&["LAKE", "db", "t"], &["lake", "db", "t"]),
+            (&["Lake", "Db", "T"], &["lake", "Db", "T"]),
+            (&["db", "t"], &["lake", "db", "t"]),
+            (&["t"], &["lake", "cur", "t"]),
+        ] {
+            let ident = table_ident(&catalogs, &parts(written)).unwrap();
+            assert_eq!(ident.parts(), parts(full), "{written:?}");
+        }
+        for (written, full) in [
+            (&["LAKE", "db"][..], &["lake", "db"][..]),
+            (&["LAKE", "a", "B"], &["lake", "a", "B"]),
+            (&["db"], &["lake", "db"]),
+            (&["LAKE"], &["lake", "LAKE"]),
+        ] {
+            assert_eq!(
+                namespace_parts(&catalogs, &parts(written)),
+                parts(full),
+                "{written:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn names_fold_when_the_session_or_the_catalog_folds_them() {
+        /// A catalog whose [`Catalog::folds_names`](crate::analyzer::Catalog::folds_names) is `.0`.
+        #[derive(Debug)]
+        struct Lake(bool);
+
+        impl crate::analyzer::Catalog for Lake {
+            fn name(&self) -> &str {
+                "lake"
+            }
+
+            fn epoch(&self) -> u64 {
+                0
+            }
+
+            fn folds_names(&self) -> bool {
+                self.0
+            }
+
+            fn load_table<'a>(
+                &'a self,
+                _: &'a TableIdent,
+                _: crate::TableRead,
+                _: crate::analyzer::NameForm,
+            ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>>
+            {
+                Box::pin(std::future::ready(Ok(None)))
+            }
+        }
+
+        for (catalog_folds, case_sensitive, folds) in [
+            (false, false, true),
+            (false, true, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let catalogs = crate::analyzer::testing::OneCatalog(
+                std::sync::Arc::new(Lake(catalog_folds)),
+                Vec::new(),
+            );
+            assert_eq!(
+                folds_names(&catalogs, "lake", case_sensitive),
+                folds,
+                "{catalog_folds} {case_sensitive}"
+            );
+        }
+        // A catalog the session does not have answers nothing of its own.
+        let none = crate::analyzer::testing::OneCatalog(std::sync::Arc::new(Lake(true)), vec![]);
+        assert!(!folds_names(&none, "nowhere", true));
+        assert!(folds_names(&none, "nowhere", false));
     }
 }

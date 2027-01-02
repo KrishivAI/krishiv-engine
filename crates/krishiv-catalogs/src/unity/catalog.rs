@@ -471,6 +471,10 @@ impl Catalog for UnityCatalog {
         true
     }
 
+    fn folds_names(&self) -> bool {
+        true
+    }
+
     /// A UC table has no version Krishiv can name: a pinned read finds nothing, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,

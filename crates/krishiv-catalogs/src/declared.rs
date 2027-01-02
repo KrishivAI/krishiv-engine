@@ -514,6 +514,8 @@ mod delta_test_tables;
 mod dml_tests;
 #[cfg(test)]
 mod dml_v3_tests;
+#[cfg(test)]
+mod folded_name_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]

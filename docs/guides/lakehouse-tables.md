@@ -270,6 +270,9 @@ default for `iceberg-rest`): the engine then asks the catalog for credentials th
 table that asks for remote signing, the catalog's signer signs each storage request. `remove_orphan_files` lists the
 table's folders, which a signer may refuse: the call then fails with an error that names the signer.
 
+With an access policy, a procedure that maintains a table needs `MANAGE` on the cluster and `MODIFY` on that table;
+`ancestors_of` needs `SELECT` on it instead of `MODIFY`.
+
 <!-- no-run: needs a configured Iceberg REST catalog named lake -->
 ```sql
 CALL lake.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '2026-11-01 00:00:00', retain_last => 5);

@@ -476,10 +476,7 @@ impl Procedure for Maintenance {
     }
 
     fn modifies_table(&self) -> bool {
-        !matches!(
-            self.name,
-            "remove_orphan_files" | "ancestors_of" | "register_table"
-        )
+        !matches!(self.name, "ancestors_of" | "register_table")
     }
 
     fn creates_table(&self) -> bool {

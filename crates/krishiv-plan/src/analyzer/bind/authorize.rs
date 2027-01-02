@@ -20,9 +20,10 @@ pub(in crate::analyzer) fn securable_ident(ident: &TableIdent) -> TableIdent {
     ident
 }
 
-/// `ident` as a catalog resolving case-insensitively sees it.
-pub(super) fn fold(ident: &TableIdent, case_sensitive: bool) -> TableIdent {
-    if case_sensitive {
+/// `ident` as a catalog resolving case-insensitively sees it; as it is when its catalog, in this
+/// session, tells names apart by letter case ([`crate::analyzer::folds_names`]).
+pub(super) fn fold(ctx: &AnalysisContext, ident: &TableIdent) -> TableIdent {
+    if !crate::analyzer::folds_names(&*ctx.catalogs, &ident.catalog, ctx.conf.case_sensitive) {
         return ident.clone();
     }
     TableIdent {
@@ -68,7 +69,7 @@ pub(super) async fn reads(ctx: &AnalysisContext, b: &Bindings, securable: &Secur
 
 /// [`reads`] of the table `ident`, as written and folded.
 pub(super) async fn reads_table(ctx: &AnalysisContext, b: &Bindings, ident: &TableIdent) -> bool {
-    let folded = fold(ident, ctx.conf.case_sensitive);
+    let folded = fold(ctx, ident);
     reads(ctx, b, &Securable::Table(securable_ident(ident))).await
         && reads(ctx, b, &Securable::Table(securable_ident(&folded))).await
 }

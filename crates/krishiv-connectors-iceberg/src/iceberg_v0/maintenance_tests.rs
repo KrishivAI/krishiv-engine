@@ -1739,7 +1739,7 @@ fn the_procedure_entry_parses_its_arguments_and_lists_the_orphans() {
     };
     let p = super::maintenance::procedure("remove_orphan_files", std::sync::Arc::new(tables(None)))
         .unwrap();
-    assert!(!p.modifies_table());
+    assert!(p.modifies_table());
     // table, older_than, location, dry_run, max_concurrent_deletes, file_list_view,
     // equal_schemes, equal_authorities, prefix_mismatch_mode, prefix_listing, stream_results.
     let two_days_ago_us = (std::time::SystemTime::now()

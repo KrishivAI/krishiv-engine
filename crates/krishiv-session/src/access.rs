@@ -19,7 +19,7 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::analyzer::{
     AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
-    authorize_quietly, insufficient_permissions, namespace_parts, table_ident,
+    authorize_quietly, folds_names, insufficient_permissions, namespace_parts, table_ident,
 };
 use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
@@ -773,14 +773,14 @@ impl Session {
         audited: bool,
     ) -> Result<Vec<TableIdent>, KrishivError> {
         let catalogs = &*env.analysis.catalogs;
-        let fold = !env.analysis.conf.case_sensitive;
+        let case_sensitive = env.analysis.conf.case_sensitive;
         let mut views = Vec::new();
         let mut checked: Vec<Securable> = Vec::new();
         for read in reads {
             let ident =
                 table_ident(catalogs, &read.written).ok_or_else(|| unplaceable("an empty name"))?;
             let mut securables = vec![Securable::Table(ident.clone())];
-            if fold {
+            if folds_names(catalogs, &ident.catalog, case_sensitive) {
                 let lower = folded(&ident);
                 if lower != ident {
                     securables.push(Securable::Table(lower));
@@ -1282,7 +1282,7 @@ impl Session {
         env: &QueryEnv,
     ) -> Result<Vec<Securable>, KrishivError> {
         let catalogs = &*env.analysis.catalogs;
-        let fold = !env.analysis.conf.case_sensitive;
+        let case_sensitive = env.analysis.conf.case_sensitive;
         let parts = |name: &DdlName| ddl_parts(name, env);
         let table = |parts: &[String]| {
             let ident = table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
@@ -1291,6 +1291,7 @@ impl Session {
                 if parts.len() == 2 && parts[0].eq_ignore_ascii_case(GLOBAL_TEMP) {
                     TableIdent {
                         catalog: crate::catalog::CATALOG.to_owned(),
+                        namespace: vec![GLOBAL_TEMP.to_owned()],
                         ..ident
                     }
                 } else {
@@ -1308,7 +1309,7 @@ impl Session {
                 }
             };
             let mut out = vec![make(ident.clone())];
-            if fold {
+            if folds_names(catalogs, &ident.catalog, case_sensitive) {
                 let folded = folded(&ident);
                 if folded != ident {
                     out.push(make(folded));
@@ -1318,18 +1319,9 @@ impl Session {
         };
         let namespaces = |parts: Vec<String>| {
             let mut out = vec![Securable::Namespace(parts.clone())];
-            if fold {
-                let folded: Vec<String> = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        if i == 0 {
-                            p.clone()
-                        } else {
-                            krishiv_types::fold_name(p)
-                        }
-                    })
-                    .collect();
+            let folds = |c: &String| folds_names(catalogs, c, case_sensitive);
+            if parts.first().is_some_and(folds) {
+                let folded = folded_after(&parts, 1);
                 if folded != parts {
                     out.push(Securable::Namespace(folded));
                 }
@@ -1374,21 +1366,16 @@ impl Session {
                 full.extend(ident.namespace);
                 full.push(ident.name);
                 let mut out = vec![Securable::Function(full.clone())];
-                if fold {
-                    let folded: Vec<String> = full
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| {
-                            if i == 0 {
-                                p.clone()
-                            } else {
-                                krishiv_types::fold_name(p)
-                            }
-                        })
-                        .collect();
-                    if folded != full {
-                        out.push(Securable::Function(folded));
-                    }
+                // Stored functions are found without regard to the letter case of their own name, whatever
+                // the session says; their namespace follows the session.
+                let kept = if folds_names(catalogs, &full[0], case_sensitive) {
+                    1
+                } else {
+                    full.len() - 1
+                };
+                let folded = folded_after(&full, kept);
+                if folded != full {
+                    out.push(Securable::Function(folded));
                 }
                 out
             }
@@ -1421,7 +1408,7 @@ impl Session {
                 let mut p = namespace_parts(catalogs, &written);
                 // The `global_temp` registry belongs to the session catalog, whatever catalog is current.
                 if p.len() == 2 && p[1].eq_ignore_ascii_case(GLOBAL_TEMP) {
-                    p[0] = crate::catalog::CATALOG.to_owned();
+                    p = vec![crate::catalog::CATALOG.to_owned(), GLOBAL_TEMP.to_owned()];
                 }
                 namespaces(p)
             }
@@ -1442,9 +1429,13 @@ impl Session {
             // current catalog.
             TargetObject::NamedCatalog(name) => {
                 let written = parts(name)?;
-                match written.as_slice() {
-                    [only] if catalogs.catalog(only).is_some() => namespaces(vec![only.clone()]),
-                    _ => namespaces(namespace_parts(catalogs, &written)),
+                let named = match written.as_slice() {
+                    [only] => catalogs.catalog(only),
+                    _ => None,
+                };
+                match named {
+                    Some(named) => namespaces(vec![named.name().to_owned()]),
+                    None => namespaces(namespace_parts(catalogs, &written)),
                 }
             }
             TargetObject::Path(path) => vec![Securable::Path(OptionValue::from_user(
@@ -1493,7 +1484,7 @@ fn unplaceable(what: &str) -> KrishivError {
 }
 
 /// `ident` as a case-insensitive catalog sees it (the catalog name is kept).
-fn folded(ident: &TableIdent) -> TableIdent {
+pub(crate) fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
         catalog: ident.catalog.clone(),
         namespace: ident
@@ -1503,6 +1494,18 @@ fn folded(ident: &TableIdent) -> TableIdent {
             .collect(),
         name: krishiv_types::fold_name(&ident.name),
     }
+}
+
+/// `parts` with those after the first `kept` folded.
+fn folded_after(parts: &[String], kept: usize) -> Vec<String> {
+    let fold = |(i, p): (usize, &String)| {
+        if i < kept {
+            p.clone()
+        } else {
+            krishiv_types::fold_name(p)
+        }
+    };
+    parts.iter().enumerate().map(fold).collect()
 }
 
 /// A path as an access check sees it: `at`, resolved (links followed), is what the policy is asked

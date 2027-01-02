@@ -15,12 +15,12 @@ use krishiv_session::{
 };
 
 use super::IcebergRestFactory;
-use super::read_tests::session;
+use super::read_tests::{session, session_under};
 use super::tests::path;
 use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 /// A REST catalog that knows no table.
-fn empty() -> Server {
+pub(super) fn empty() -> Server {
     serve(|r: &Seen| match path(r) {
         "/v1/config" => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
         _ => Reply::Json(
@@ -128,6 +128,9 @@ fn a_procedure_on_a_table_needs_a_privilege_on_it() {
         "CALL lake.system.set_current_snapshot('db.missing', 1)",
         "CALL lake.system.rollback_to_snapshot('db.missing', 1)",
         "CALL lake.system.rollback_to_timestamp('db.missing', TIMESTAMP '2026-01-01 00:00:00')",
+        "CALL lake.system.remove_orphan_files('db.missing')",
+        "CALL lake.system.remove_orphan_files(table => 'db.missing', dry_run => true)",
+        "CALL LAKE.system.expire_snapshots('db.missing')",
     ] {
         let e = call(&no_writes, sql);
         assert_eq!(
@@ -150,6 +153,81 @@ fn a_procedure_on_a_table_needs_a_privilege_on_it() {
         ErrorClass::KrishivIcebergProcedureTableNotFound,
         "{e}"
     );
+}
+
+/// Decides tables by their exact name, `catalog.namespace.table`: all but `.0`, or only it.
+enum Exactly {
+    AllBut(&'static str),
+    Only(&'static str),
+}
+
+impl AccessPolicy for Exactly {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a Securable,
+        _: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let allowed = match (securable, self) {
+            (Securable::Table(t), Self::AllBut(name)) => t.parts().join(".") != *name,
+            (Securable::Table(t), Self::Only(name)) => t.parts().join(".") == *name,
+            _ => true,
+        };
+        let decision = if allowed {
+            AccessDecision::Allow
+        } else {
+            AccessDecision::Deny {
+                reason: "by name".to_owned(),
+            }
+        };
+        Box::pin(async move { Ok(decision) })
+    }
+}
+
+/// A `CALL` asks about its table as any other statement does: in a session that folds names, under the
+/// folded one too, whether the procedure changes the table or only reads it; in a case-sensitive one over
+/// a catalog that tells `Orders` and `orders` apart, only under the name as written.
+#[test]
+fn a_call_follows_the_sessions_letter_case() {
+    let server = empty();
+    let session = |policy, case_sensitive: &str| {
+        let pairs = [
+            ("krishiv.catalog.lake.type", "iceberg-rest"),
+            ("krishiv.catalog.lake.uri", server.base.as_str()),
+            ("krishiv.catalog.lake.storage", "allowed-prefixes"),
+        ];
+        let s = session_under(Some(Arc::new(policy)), DeclMode::Embedded, &pairs, &[]);
+        let conf = s.conf();
+        conf.set("spark.sql.caseSensitive", case_sensitive).unwrap();
+        s
+    };
+    let calls = |table: &str| {
+        [
+            format!("CALL lake.system.ancestors_of('{table}')"),
+            format!("CALL lake.system.expire_snapshots('{table}')"),
+        ]
+    };
+    let (denied, absent) = (
+        ErrorClass::KrishivInsufficientPermissions,
+        ErrorClass::KrishivIcebergProcedureTableNotFound,
+    );
+    for (policy, case_sensitive, table, expected) in [
+        (Exactly::AllBut("lake.db.t"), "false", "DB.T", denied),
+        (Exactly::AllBut("lake.db.t"), "false", "db.u", absent),
+        (Exactly::AllBut("lake.db.t"), "true", "DB.T", absent),
+        (Exactly::Only("lake.db.Orders"), "true", "db.Orders", absent),
+        (Exactly::Only("lake.db.Orders"), "true", "db.orders", denied),
+    ] {
+        let s = session(policy, case_sensitive);
+        for sql in calls(table) {
+            let e = call(&s, &sql);
+            assert_eq!(e.error_class(), expected, "{sql}, {case_sensitive}: {e}");
+        }
+    }
 }
 
 /// Arguments are cast in ANSI mode whatever the session says: a bad timestamp fails before the

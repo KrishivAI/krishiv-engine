@@ -3848,6 +3848,11 @@ pub trait CatalogFactory: fmt::Debug + Send + Sync {
   ```
   Checks `decl` at startup without connecting.
 
+- ```rust
+  fn folds_names(self: &Self, decl: &CatalogDecl) -> bool { /* ... */ }
+  ```
+  Whether the catalog `decl` declares looks names up without regard to letter case whatever the
+
 ### Re-exports
 
 #### Re-export `CallerViews`

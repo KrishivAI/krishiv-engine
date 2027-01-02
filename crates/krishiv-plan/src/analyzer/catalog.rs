@@ -223,6 +223,15 @@ pub trait Catalog: Send + Sync {
     fn single_part_namespace(&self) -> bool {
         false
     }
+    /// Whether this catalog looks names up without regard to letter case whatever
+    /// `spark.sql.caseSensitive` says, so that `DB.T` and `db.t` are one table of it (the Hive
+    /// metastore, AWS Glue, Unity Catalog). Access to a name is then asked for its folded
+    /// (lower case) form too, in every session ([`super::folds_names`]). A catalog that
+    /// keeps `T` and `t` apart, or that follows [`NameForm::case_sensitive`], answers `false`, the
+    /// default; a custom catalog over a store that ignores letter case must answer `true`.
+    fn folds_names(&self) -> bool {
+        false
+    }
     /// What the catalog supports; the DDL commands check it before calling a
     /// method. A catalog that declares nothing is read-only.
     fn capabilities(&self) -> super::CatalogCapabilities {

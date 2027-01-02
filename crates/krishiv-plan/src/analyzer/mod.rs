@@ -182,7 +182,8 @@ use twox_hash::XxHash3_128;
 
 pub use access::{
     allowed, authorize, authorize_quietly, authorize_read, authorize_reported,
-    authorize_secret_refs, insufficient_permissions, namespace_parts, secret_scopes, table_ident,
+    authorize_secret_refs, folds_names, insufficient_permissions, namespace_parts, secret_scopes,
+    table_ident,
 };
 pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;

@@ -26,7 +26,7 @@ use crate::hive::fake_metastore::{AlterFault, FakeMetastore, State, iceberg_tabl
 use crate::hive::value::TValue;
 use thrift::protocol::TType;
 
-fn fake(table: &WrittenTable, state: State) -> FakeMetastore {
+pub(super) fn fake(table: &WrittenTable, state: State) -> FakeMetastore {
     let mut state = state;
     let mut held = iceberg_table("db", "t", &table.metadata_location, &table.location);
     // Iceberg writes the table's columns into the storage descriptor.
@@ -113,7 +113,7 @@ fn read_back(fake: &FakeMetastore) -> Vec<(i64, String)> {
     rows(&session, "SELECT id, name FROM hms.db.t ORDER BY id")
 }
 
-fn pointer(fake: &FakeMetastore) -> (String, Option<String>) {
+pub(super) fn pointer(fake: &FakeMetastore) -> (String, Option<String>) {
     let p = fake.state().tables[&("db".to_owned(), "t".to_owned())]
         .field(9)
         .and_then(crate::hive::value::TValue::as_string_map)

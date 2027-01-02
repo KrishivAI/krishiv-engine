@@ -174,6 +174,10 @@ impl CatalogFactory for GlueFactory {
         CatalogType::Glue
     }
 
+    fn folds_names(&self, _: &CatalogDecl) -> bool {
+        true
+    }
+
     fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
         Self::write_settings(decl)?;
         Self::config(decl, deps, false).map(|_| ())

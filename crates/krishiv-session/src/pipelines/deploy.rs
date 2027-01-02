@@ -21,7 +21,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, ObjectPaths, PathLocator as _};
 use krishiv_io::StoreId;
 use krishiv_plan::FINGERPRINT_VERSION;
-use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent};
+use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent, folds_names};
 use krishiv_types::DataType;
 
 use super::analysis::{
@@ -1029,6 +1029,8 @@ async fn check_targets(
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
     let mut targets = Targets::default();
+    let analysis = session.query_env().analysis;
+    let (catalogs, case_sensitive) = (analysis.catalogs, analysis.conf.case_sensitive);
     for member in prepared
         .request
         .graph
@@ -1051,7 +1053,11 @@ async fn check_targets(
                 namespace: vec![namespace.clone()],
                 name: name.clone(),
             };
-            require(session, &Securable::Table(ident), Privilege::Modify).await?;
+            let folded = Some(crate::access::folded(&ident))
+                .filter(|f| *f != ident && folds_names(&*catalogs, catalog, case_sensitive));
+            for ident in std::iter::once(ident).chain(folded) {
+                require(session, &Securable::Table(ident), Privilege::Modify).await?;
+            }
             session.declared_insert_target(&member.name).await?;
             if owned_by_other() {
                 return Err(dataset_owned(&member.name));

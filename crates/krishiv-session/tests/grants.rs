@@ -14,6 +14,8 @@ use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
 use krishiv_plan::analyzer::PolicyVersion;
 use krishiv_session::auth::{Role, RolePolicy};
+use krishiv_session::catalog_decl::DeclMode;
+use krishiv_session::catalog_registry::CatalogSetup;
 use krishiv_session::grants::{
     DecidedBy, FileGrantStore, GrantStore, Grants, GrantsPolicy, MemoryGrantStore,
 };
@@ -35,8 +37,13 @@ impl World {
     }
 
     fn over(store: Arc<dyn GrantStore>) -> Self {
+        Self::with_catalogs(store, CatalogSetup::new(DeclMode::Embedded))
+    }
+
+    fn with_catalogs(store: Arc<dyn GrantStore>, catalogs: CatalogSetup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let rt = EngineRuntime::builder()
+            .catalogs(catalogs)
             .config(
                 "spark.sql.warehouse.dir",
                 dir.path().join("wh").to_str().unwrap(),
@@ -137,6 +144,50 @@ fn a_namespace_grant_covers_present_and_future_tables() {
     let bob = w.user("bob");
     ok(&root, "GRANT SELECT ON CATALOG spark_catalog TO user:bob");
     assert_eq!(ok(&bob, "SELECT * FROM default.t2"), 1);
+}
+
+#[test]
+fn a_grant_is_kept_under_the_catalogs_own_name() {
+    for on in ["CATALOG SPARK_CATALOG", "TABLE SPARK_CATALOG.default.t"] {
+        let w = World::new();
+        let root = w.admin();
+        table(&w, "default.t");
+        let bob = w.user("bob");
+        denied(&bob, "SELECT * FROM spark_catalog.default.t");
+        ok(&root, &format!("GRANT SELECT ON {on} TO user:bob"));
+        ok(&bob, "SELECT * FROM spark_catalog.default.t");
+        ok(&bob, "SELECT * FROM SPARK_CATALOG.default.t");
+        ok(&root, &format!("REVOKE SELECT ON {on} FROM user:bob"));
+        denied(&bob, "SELECT * FROM spark_catalog.default.t");
+    }
+}
+
+/// A declared catalog's grants are found by the exact name they are kept under, so a grant made under one
+/// spelling of the catalog is read, and taken back, under another.
+#[test]
+fn a_declared_catalogs_grant_is_taken_back_under_another_spelling() {
+    let catalogs = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(crate::declared_catalogs::Fake::default()))
+        .setting("krishiv.catalog.lake.type", "memory");
+    let w = World::with_catalogs(Arc::new(MemoryGrantStore::new()), catalogs);
+    let (root, bob) = (w.admin(), w.user("bob"));
+    // The catalog holds a table without data: its schema is what a reader gets.
+    let read = || block_on(async { bob.sql("SELECT x FROM lake.db.t").await?.schema().await });
+    let refused = || match read() {
+        Err(e) => assert_eq!(e.error_class().name(), DENIED, "{e}"),
+        Ok(schema) => panic!("expected a denial, got {schema:?}"),
+    };
+    for (grant, revoke) in [
+        ("CATALOG LAKE", "CATALOG lake"),
+        ("CATALOG lake", "CATALOG LAKE"),
+        ("TABLE LAKE.db.t", "TABLE lake.db.t"),
+    ] {
+        refused();
+        ok(&root, &format!("GRANT SELECT ON {grant} TO user:bob"));
+        read().unwrap_or_else(|e| panic!("{grant}: {e}"));
+        ok(&root, &format!("REVOKE SELECT ON {revoke} FROM user:bob"));
+    }
+    refused();
 }
 
 #[test]

@@ -350,6 +350,10 @@ impl Catalog for HiveCatalog {
         true
     }
 
+    fn folds_names(&self) -> bool {
+        true
+    }
+
     /// A Hive table has no format version: a pinned read asks for what does not exist, and `AS OF` is refused.
     fn load_table<'a>(
         &'a self,

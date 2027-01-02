@@ -1220,7 +1220,6 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
     if b.under_definer {
         return;
     }
-    let cs = ctx.conf.case_sensitive;
     let mut items: Vec<(Securable, Privilege)> = Vec::new();
     for f in found {
         let name = match f {
@@ -1232,7 +1231,7 @@ async fn prefetch_reads(ctx: &AnalysisContext, b: &Bindings, found: &[Found<'_>]
         };
         let base = catalog.base_table(&ident);
         let names = [Some(ident), base].into_iter().flatten();
-        for ident in names.flat_map(|i| [fold(&i, cs), i]) {
+        for ident in names.flat_map(|i| [fold(ctx, &i), i]) {
             let securable = Securable::Table(ident);
             let privilege = asked_privilege(ctx, &securable, ctx.mode.read_privilege());
             let item = (securable, privilege);
@@ -1456,7 +1455,7 @@ async fn load(
             // refusal is raised unless `t` is what the catalog found.
             let base = catalog.base_table(&ident);
             let mut refused = None;
-            for first in [securable_ident(&ident), securable_ident(&fold(&ident, cs))] {
+            for first in [securable_ident(&ident), securable_ident(&fold(ctx, &ident))] {
                 let first = Securable::Table(first);
                 if let Some(base) = &base
                     && !reads(ctx, b, &first).await
