@@ -154,9 +154,13 @@ A workspace setting, `mcp_data_tools`, decides what callers over the platform MC
 A tool that the setting leaves out is not listed, and a direct call of it answers `KRISHIV_MCP_TOOL_DISABLED`
 without running anything. A change applies from the next request.
 
-When the value is not `on`, the SQL of a verified query is answered with every quoted string and number as `?` and
-without its comments. Where the end of a literal is in doubt (a backslash, a `$`, an unclosed quote or comment), the
-whole statement is `?`. The question of a verified query is answered as written, so keep row values out of it.
+When the value is not `on`, the SQL of a verified query is answered with every quoted string, number, `TRUE` and
+`FALSE` as `?` and without its comments. Where the end of a literal is in doubt (a backslash, a `$`, an unclosed quote
+or comment, a hint or a `*/` that closes no comment), or a statement takes a value without quotes (`SET key=value`),
+the whole SQL is `?`. So it is when an address such as `s3://bucket/path` stands outside quotes. A name in
+backquotes that can be a path, such as one with a dot or a slash, is a `?` in backquotes. A name after a file
+format (`parquet.name`) is a `?` too.
+The question of a verified query is answered as written, so keep row values out of it.
 
 ## Planned tools *(design)*
 

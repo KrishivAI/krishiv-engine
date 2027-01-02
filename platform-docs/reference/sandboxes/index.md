@@ -17,6 +17,46 @@ directly: the feature that needs one does, and the platform ends it.
 | `session` | A notebook's kernel. | After the idle limit (1 hour by default, `sandbox.idle_limits`), or when stopped. |
 | `task` | One attempt of a job task. | When its command ends. |
 
+## Files of a task
+
+What asks for a `task` sandbox can hand it files and name files to keep. No job task type does either yet.
+
+| | Most | |
+|---|---|---|
+| Files in | 32 files, 32 MiB together | In the sandbox's home before the command starts. A path has at most 512 bytes, and each name in it 255. |
+| Files kept | 8 files, 32 MiB each, 64 MiB together | Read once the command has ended by itself, whatever its exit code, and stored beside the task's log, for as long as the log. |
+
+A file to keep that is missing, too large or cannot be stored is left out, and the task's result stays the same. Storing
+them all may take 30 seconds; one that is not confirmed by then does not count as kept, even if it arrives later. So is
+one that is a link, or lies in a folder that is a link: write the file itself. A task that a person or the platform
+stopped has nothing kept. The code in the sandbox can put anything in a file that is kept, also its own token, as it
+can in its log.
+
+## Output of a task
+
+No job task type runs in a sandbox yet. What a task's command prints, on standard output and standard error, goes into
+the log of its attempt while it runs, usually about 10 seconds later, and longer when the backend or the store is
+slow. Once the command has ended, also when it failed or was stopped, the rest is stored for at most 30 seconds; what
+is not stored by then is lost. Each line of the log is a JSON object:
+
+| Field | |
+|---|---|
+| `time` | When the line was printed, or when it was stored if the backend does not say. |
+| `source` | `task` for what the task printed, `platform` for what the platform says about it. |
+| `message` | The line. Bytes that are not UTF-8 are replaced. A long line is cut into several: at 64 KiB, with Docker at 16 KiB. |
+| `place` | On some lines: how far the output is stored. For the platform itself. |
+
+- The log of a task that succeeded is closed after at most 30 seconds, also when its sandbox still exists. Output
+  stored later comes after the closing line.
+- Lines that start with `krishiv-sandboxd:` are notes of the sandbox's agent.
+- A task that prints faster than its output is stored can lose the oldest lines. The log says so where they are missing.
+  It says so too when the machine's disk was full and lines could not be written there.
+- When the platform stops a task and cannot confirm that its code ended, it destroys the sandbox at once. What the task
+  printed since the last look, usually about 10 seconds, is then not in the log.
+- A log holds 1 GiB; its last line then says that later lines are not stored.
+- Output that cannot be stored never changes the task's result.
+- **The output is stored as it is printed.** A secret that the code prints can be read by everybody who may read the run.
+
 ## Isolation classes
 
 From weakest to strongest: `none`, `process`, `gvisor`, `microvm`, `vm`. A backend declares the class it gives.

@@ -192,6 +192,7 @@ write:
 | Workspace `operator` or `admin`, person or service principal | read, and write what the caller's grants allow |
 | Everybody else: `viewer`, a member without a role, an organization admin without one, an agent | read only |
 | A token with the scope `read` or `run`, whoever holds it | read only |
+| A request to `/statements` with `"read_only": true`, whoever sends it | read only |
 
 - **A session that only reads** refuses writing, creating and dropping objects, `GRANT` and `REVOKE` with the class
   `KRISHIV_STATEMENT_READ_ONLY`. An operator gets one too on a compute whose engine takes no writes: one before 0.4.0, or

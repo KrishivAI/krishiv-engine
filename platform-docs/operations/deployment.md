@@ -83,9 +83,11 @@ A program of the install that asks `platformd` for a certificate proves who it i
 
 | Program | Roles |
 |---|---|
-| `krishiv-dataplane` | `default`, `files`, `platform-mcp` |
+| `krishiv-dataplane` | `default`, `external`, `files`, `platform-mcp`, `relay` |
 | `krishiv-router` | `default` |
 | `krishiv-collector` | `default` |
+
+The role `external` is for tests of connections. No program of this release uses it yet.
 
 For example, `platformd admin init --no-link --program-secret krishiv-router:default:/etc/krishiv/router.secret`.
 

@@ -17,13 +17,13 @@ in review, or the design; its note says which, and values that are only design a
 - [The console](console/index.md): Home, the menu, search and shortcuts, your profile and personal access tokens.
 - [SQL editor and queries](console/sql.md): the editor and its files, choosing a compute, reading results and the query history.
 - [Notebooks](console/notebooks.md): cells, compute, the Python kernel, saving, versions and Git.
-- [Catalog and files](console/catalog.md): browse tables, give access, branches, bringing back what was dropped, and files in volumes.
+- [Data and files](console/catalog.md): browse tables, give access, branches, bringing back what was dropped, and files in volumes.
 - [Metric views](console/metric-views.md): measures defined once, who may use them, and what does not work yet.
 - [Governed tags](console/governance.md): labels with fixed values, putting them on data, and access through a tag.
 - [Load data](console/load-data.md): make a table from a file or add its rows to one, connections to PostgreSQL databases outside the platform, and access to files in your own buckets.
 - [Dashboards and alerts](console/dashboards-and-alerts.md): build a dashboard, run its panels, and try an alert by hand.
 - [Jobs](console/jobs.md): create a job, put it on a schedule, follow its runs, and repair a run that failed.
-- [Monitoring](console/monitoring.md): whether a workspace is healthy, and why its queries failed, week by week.
+- [Health](console/monitoring.md): whether a workspace is healthy, and why its queries failed, week by week.
 - [Computes and cost](console/computes-and-cost.md): create, start and stop a compute, limit sizes, see who used what, and set a budget.
 - [Approvals and feature flags](console/approvals-and-flags.md): deciding on what an agent asks to change, and turning features on or off.
 - [Administration](console/admin.md): people, teams, service principals, sign-in rules and workspaces for organization admins.

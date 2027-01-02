@@ -6,15 +6,14 @@ description: "Make a table from a file or add its rows to one, connect to Postgr
 
 ## Load a file into a table
 
-> **Draft.** Nothing yet lets you create a volume to hold the file, so a load needs a volume that is already there.
-
 **Load data** takes one CSV, JSON or Parquet file from a volume and makes a table of it. You choose the file, and then
 check its rows and load it on one page. To add the rows to a table that exists, see [Appends](#appends).
 
 There are two ways to start:
 
-- Choose **+ New**, then **Load data**.
-- In a volume, choose **Load into a table** next to a file. Files whose names end in `.csv`, `.tsv`, `.tab`, `.json`,
+- On **Data**, choose **Add data**. The file goes into a volume; if there is none yet, make one with **New volume** on
+  the **Files** tab.
+- In a volume, choose **Load into a table** on a file's row. Files whose names end in `.csv`, `.tsv`, `.tab`, `.json`,
   `.jsonl`, `.ndjson`, `.parquet` or `.pq` have it.
 
 ### What you need
@@ -239,7 +238,9 @@ a load that the compute refuses is there as `compute.run`.
 
 > **Draft.** The console and the API list, create, change and drop connections, but a connection needs a secret with the
 > password, and nothing yet lets you create a secret, in the console or through the API. Nothing connects to the
-> database yet either: a connection cannot be tested, and a database cannot be registered in the catalog with it.
+> database yet either. The API takes a [test](#test-one), but the part of the data plane that runs it is not in this
+> release, so a test ends with `KRISHIV_CONNECTION_NO_WORKER`. A database cannot be registered in the catalog with a
+> connection yet.
 
 A connection says how Krishiv signs in to one PostgreSQL database outside the platform: where the server is, which
 database, which user, and which secret holds the password. It belongs to a workspace. A connection is for reading; it
@@ -263,7 +264,7 @@ who manage it also see the user, the read limits and which secrets it uses.
 | `port` | 5432 | The server's port |
 | `database` | required | One database, as PostgreSQL names it |
 | `user` | required | The database user |
-| `tls` | `verify-full` | How the server's certificate is checked: `verify-full` or `verify-ca`. A connection without TLS is not possible |
+| `tls` | `verify-full` | How the server's certificate is checked: `verify-full`, or `verify-ca`, which does not check the host name. `verify-ca` needs a certificate authority of your own, which a connection cannot have yet. A connection without TLS is not possible |
 | `read.replica_host` | none | A replica to read from in place of `host` |
 | `read.max_sessions` | 4 | The most sessions that the workspace opens at once, 1 to 64 |
 | `read.statement_timeout_seconds` | 300 | After how many seconds the server ends a statement, at most 86,400 |
@@ -316,11 +317,50 @@ grants.
 | To | You need |
 |---|---|
 | See the connection with its host, port and database, and use it | `USE` on the connection |
+| Test it as it is saved | `USE` on the connection, and to be a member of the workspace or hold a role there |
+| Test it with changes that are not saved | The rights that saving these changes needs |
 | See and change every option, rename it, delete it | `MANAGE` on the connection |
 | Change `host`, `port`, `tls` or `read.replica_host` | `MANAGE`, and `READ` on every secret that the request does not replace, because the passwords are then sent to the new place |
 | Name another secret | `MANAGE`, and `READ` on the new secret |
 
 If you do not see a connection that others use, ask its owner for `USE`.
+
+### Test one
+
+`POST /api/v1/w/{ws}/connections/{con}:test` asks the platform's data plane to sign in to the database and look at what
+the user may read. No table is read. A test without a body uses the connection as it is saved. To try changes before you
+save them, send them in the body, as `options` and `secret_refs`; nothing of the body is saved. The result is read in
+the workspace, so an organization admin who is not in the workspace joins it first. The server in
+`read.replica_host` is not tested, so a test that succeeds says nothing about it.
+
+The answer is an operation. Ask for it until it has ended; its `progress` then lists each check with its result and,
+for one that failed, what to do about it:
+
+| Check | It passes when |
+|---|---|
+| `reach` | The server's name is found and the server answers on the port |
+| `tls` | The connection is encrypted and the server's certificate is as `tls` asks |
+| `login` | The server takes the user and the password |
+| `database` | The database is there |
+| `read_tables` | The user may read at least one table |
+| `cdc_setup` | The server is set up for following changes. It only informs: a test succeeds without it |
+
+A test waits about 10 seconds for the data plane, usually less than 15, and then runs for at most 30. One connection
+runs one test at a time, and two more may wait. A workspace may begin 10 tests a minute; past that the API answers
+`429`, and `Retry-After` says when to try again. A test that fails for another reason than a check has one of these
+classes:
+
+| Class | What it means | What to do |
+|---|---|---|
+| `KRISHIV_CONNECTION_NO_WORKER` | No data plane took the test in time | Nothing in this release runs tests yet |
+| `KRISHIV_CONNECTION_BUSY` | Another test of the connection ran while this one waited | Test again when that one has ended |
+| `KRISHIV_CONNECTION_CHANGED` | The connection was deleted, or its secret changed, before the test ran | Test again |
+| `KRISHIV_CONNECTION_SECRET_UNAVAILABLE` | The secret could not be opened | Ask the platform's administrator |
+| `KRISHIV_CONNECTION_TEST_LOST` | The test did not end in time | Test again |
+
+The password goes to the data plane once for each test, and the audit log has a record of it
+(`connection.secret_released`, with the name the asking process gave itself) beside
+the one of the test (`connection.test`).
 
 ### Change or drop one
 
@@ -337,6 +377,36 @@ Dropping a connection is final: it does not go to **Recently deleted**, and its 
 connection that a catalog reads through cannot be dropped; the answer names the catalogs that you may see.
 
 When a person leaves, their connections go to the person named to take over their objects.
+
+### Live changes
+
+> **Draft.** Nothing checks a slot or copies changes yet: a slot that you watch stays at **Not checked yet**.
+
+A PostgreSQL connection has a **Live changes** tab. Copying the changes of a database as they happen needs a
+*replication slot* on its server. PostgreSQL keeps its log until every slot has read it, so a slot that nobody reads can
+fill the server's disk. A server that limits this with `max_slot_wal_keep_size` drops the slot's log instead, and the
+slot is lost.
+
+The tab lists the slots that Krishiv knows on this server and what is wrong with each:
+
+| It says | When | What to do |
+|---|---|---|
+| Log left before the server drops what it needs | Less than half of the limit, or less than two hours at the present pace. Red below a quarter or 30 minutes | Start what reads the slot, or raise `max_slot_wal_keep_size` |
+| No limit, so the disk can fill | More than 10 GiB held back on a server without a limit. Red above 40 GiB | Start what reads the slot, or drop the slot if nothing needs it |
+| Lost | The log is gone | What reads the slot has to start again from a full copy |
+| Last checked at a time | No answer from the server for three and a half minutes | See that Krishiv can reach the server |
+
+**Watch a slot** adds one that another program uses. Krishiv only reads it and never drops it. **Stop watching**, in the
+slot's menu, takes it off the list and leaves it on the server.
+
+**Write the script** gives the SQL that an admin of the database runs once: a role that may read changes, its rights on
+the tables you name, and a publication of them. Use a role of its own and not the connection's user, because a role that
+reads changes may drop any slot of the server. The admin puts the password in where the script says so. Krishiv does not
+run the script or keep it.
+
+Everybody who may use the connection sees the slots. The rest needs `MANAGE` on it. With the API:
+`GET /api/v1/w/{ws}/cdc/slots`, `POST …/connections/{con}/slots`, `DELETE …/connections/{con}/slots/{slot}` and
+`POST …/connections/{con}:cdc-script`.
 
 ## Storage credentials and external locations
 

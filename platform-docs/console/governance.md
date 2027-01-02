@@ -8,7 +8,7 @@ A governed tag is a label for the data in a workspace, such as `sensitivity` wit
 `restricted`. The tag has an owner and a fixed list of values, so everyone labels the same thing the same way. A
 grant on a tag also gives access to the data that carries it.
 
-Open **Settings** in a workspace, then **Tags**. You see only the tags you may use.
+On the **Catalog** page, open the **…** menu, then select **Tags**. You see only the tags you may use.
 
 ## Make a tag
 

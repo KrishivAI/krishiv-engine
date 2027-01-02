@@ -1,12 +1,13 @@
 ---
-description: "The console's Catalog, Files and Access pages: browse tables, give access, try changes on a branch, bring back what was dropped, and work with the files in a volume."
+description: "The console's Data pages: browse tables and files, give access, try changes on a branch, bring back what was dropped, and work with the files in a volume."
 ---
 
-# Catalog and files
+# Data and files
 
-**Catalog** in the console shows the catalogs, schemas, tables, views, metric views, functions and volumes of a
-workspace. **Files** shows the files in its volumes, and **Access** shows who may do what. Every page lists only what you may
-use. Something you have no access to is not shown, and opening its address says "Not found, or not visible to you".
+**Data** in the console has two tabs. **Tables** shows the tables and views you may use, and **Files** the files in
+volumes and your own. The tree at the left has everything: catalogs, schemas, tables, views, metric views, functions
+and volumes. Every page lists only what you may use. Something you have no access to is not shown, and opening its
+address says "Not found, or not visible to you".
 
 ## The catalogs a new workspace has
 
@@ -23,15 +24,19 @@ drop is not made again, and renaming the workspace does not rename its catalog.
 
 ## Browse
 
-**Catalog** in the menu lists the catalogs you may see, each with its type, its owner, how many schemas it has and when
-it was created. The number of schemas is empty for an external database, and when it could not be read. A number with
-"or more" means that the catalog has more schemas than were counted. An owner of **You** means the catalog is yours.
-Tick **Mine** to see only those, or choose a **Type**. Both are kept in the address, so a link opens the same list. If
-you may create catalogs, **New catalog** asks for a name and an optional comment, makes a catalog that belongs to you,
-and opens its page. If you may create tables, **Load data** starts from a file, see [Load data](load-data.md).
+**Data** in the menu opens **Tables**: every table and view you may use, under its schema. The line below a table's name
+says how many rows it has and when its data last changed. Where that is not known, it says the table's comment or
+what kind of object it is.
 
-Open a catalog to see its schemas, and a schema to see its objects. If you know the name, type it under **Go to**,
-for example `main.sales.orders`.
+Choose a table to see its columns, what uses it and who can read it beside the list. On a phone these details are a
+page of their own. **Open** goes to the table's full page, and **Query** opens a query of it in SQL.
+
+External databases and connections are at the end of the list. If you may create tables, **Add data** starts from a
+file, see [Load data](load-data.md). The menu "…" beside it has the rest: a new catalog, a connection, branches, what
+was deleted, tags and secrets, as far as you may use them.
+
+In the tree, open a catalog to see its schemas, and a schema to see its objects. If you know the name, type it under
+**Go to**, for example `main.sales.orders`.
 
 > **Draft.** A compute learns which catalogs there are when it starts. To use a new catalog in SQL on a compute that was
 > already running, [stop and start the compute](computes-and-cost.md#start-stop-and-delete). SQL can only use a catalog
@@ -44,40 +49,43 @@ for example `main.sales.orders`.
   <img src="https://raw.githubusercontent.com/KrishivAI/krishiv-engine/platform-docs-next/platform-docs/assets/console/catalog/table-light.png" alt="The page of the table samples.tpch.customer on its Columns tab, with the name and type of eight columns. The other tabs are Sample, Details, History, Branches and Grants.">
 </picture>
 
-An object opens on these tabs. Each kind of object has only the tabs that apply to it.
+### The page of a table or a view
+
+A table or a view opens on its columns. Above them stand how many rows it has, when it last changed, and its comment.
+**Query** opens a new query with the object's name in it. The link above the name leads back to the schema.
 
 | Tab | For | What it shows |
 |---|---|---|
-| Files | volumes | The files and folders, see [Files in a volume](#files-in-a-volume) |
-| Overview | every object | The main facts, who certified it, its comment, and what it is connected to, see [Overview](#overview) |
-| Definition | metric views, views, functions | What the object is made of, see [Metric views](#metric-views) and [Views and functions](#views-and-functions) |
-| Columns | tables, views, metric views | Name, type, whether nulls are allowed, and the comment. "masked for you" marks a column whose values you do not see as stored. With 12 columns or more, **Find a column** searches names, types and comments |
-| Sample data | tables, views | A few rows. The sample runs on a compute you may use; if that compute is stopped, sampling starts it, and it is billed while it runs |
-| History | tables | Each commit, newest first: what was done, by whom, and the snapshot |
-| Health | tables | A grade for the state of the table's files, and the reasons for it, see [Table health](#table-health) |
-| Branches | managed Iceberg tables | The branches of this table, see [Branches](#branches) |
-| Lineage | tables, views, metric views | What the object is made from and what is made from it, see [Lineage](#lineage) |
-| Access | every object | Who has access, see [Give access](#give-access) |
-| Details | every object | What is recorded about the object |
+| Columns | tables, views | Name, type and comment, "not null" where nulls are not allowed, and "masked for you" where you do not see the values as stored. With 12 columns or more, **Find a column** searches names, types and comments |
+| Data | tables, views | The first 100 rows. A compute you may use reads them. If that compute is stopped, the tab asks before it starts it, because it is billed while it runs |
+| Definition | views | The SQL, see [Views and functions](#views-and-functions) |
+| History | tables | What changed, when and by whom, newest first; below it how the table grew |
+| Lineage | tables, views | What the object comes from and what uses it, see [Lineage](#lineage) |
+| Access | tables, views | Who has access, see [Give access](#give-access) |
 
-You can edit an object's comment if you own the object or have `MANAGE` on it. If someone else changed the object
-while you were typing, the console says "Changed since you opened it" and does not overwrite their change.
+The menu **…** beside the name has the rest:
 
-### Overview
+- **Share**, if you have `MANAGE`, **Copy link** and **Copy name**.
+- **Edit comment**, if you own the object or have `MANAGE` on it. If someone else changed the object while you were
+  typing, the console says "Changed since you opened it" and does not overwrite their change.
+- **Health**, for tables, see [Table health](#table-health), and **Branches**, for managed Iceberg tables, see
+  [Branches](#branches).
+- **Details**: rows, size, owner, whether you can read the data or only see that the object exists, the format and where
+  the files are. If the number of rows or the size is not known, it says "Unknown" and why.
+- **Rename** and **Drop**.
 
-An object opens on **Overview**; a volume opens on **Files**. It shows:
+### The pages of other objects
 
-- **Rows** and **Size** of a table, as its last commit recorded them. If one is not known, the page says "Unknown" and
-  why.
-- **Updated**: the later of the last change to the object and the last commit.
-- **Owner**, and under **You can** whether you can read the data or only see that the object exists.
-- The comment, and a few sample rows once you ask for them.
-- **Connected**: the schema, what a metric view reads from, the last change and who has access.
+A volume opens on **Files**, see [Files in a volume](#files-in-a-volume). A metric view, a function and the other kinds
+open on **Overview**, with the owner, the comment and what the object is connected to: its schema, what a metric view
+reads from, and who has access. **Definition** says what a metric view or a function is made of, see
+[Metric views](#metric-views) and [Views and functions](#views-and-functions). A metric view also has **Columns** and
+**Lineage**. **Access** and **Details** are tabs of their own.
 
 ### Certified and deprecated
 
 A table, view, materialized view or streaming table can carry a mark that tells people whether to rely on it. The mark
-is shown beside the name, and **Overview** says who set it, when and why.
+is shown beside the name, and the page says who set it, when and why.
 
 | Mark | Meaning |
 |---|---|
@@ -110,14 +118,15 @@ measures there are. To query the metric view, you also need access to read its s
 
 ### Lineage
 
-The **Lineage** tab shows the objects this one is made from and the objects made from it, as a graph and as a table
-with the same content. Choose **+** on a card to see one step more. On a phone only the table is shown.
+The **Lineage** tab has two lists: **Comes from**, the objects this one is made from, and **Used by**, the objects that
+use it. **Whole picture** opens a graph of three steps each way, and a table with the same content. Choose **+** on a card
+to see one step more. On a phone only the table is shown.
 
 - The tab names what is recorded, such as notebooks and SQL, and since when, and what is not recorded. An object with no
   lineage may still be in use by something that is not recorded.
-- You see only objects you may see. A connection that runs through others says "Through objects you cannot see".
-- **Used by** lists the views whose stored definition reads the object, with the time of the oldest analysis shown. It
-  comes from the definitions, not from what has run. It names the views that are not fully analysed, and what is not
+- You see only objects you may see. A connection that runs through others says "through objects you cannot see".
+- **Used by** lists the views whose stored definition reads the object, with the time of the oldest analysis shown, and
+  then the other objects that were seen to be made from it. It names the views that are not fully analysed, and what is not
   looked at: saved queries, dashboards, jobs, single queries, Python tasks and clients outside the platform.
 - **Check a change** lists what dropping or renaming the object, or dropping one of its columns, would affect. It
   changes nothing. Lineage is recorded for whole objects, so the list for a column has everything that depends on the
@@ -147,13 +156,13 @@ password itself is never shown.
 
 ### Go back to an earlier snapshot
 
-On **History**, choose **Restore…** next to a commit. The console gives you the statement to run in the SQL editor;
+On **History**, choose **Restore…** next to an earlier change. The console gives you the statement to run in the SQL editor;
 it does not run it. A restore is a new commit, so you can undo it the same way.
 
 ### Table health
 
-A table that is written often collects small files, delete files and old snapshots, and reads get slower. The
-**Health** tab shows how far that has gone:
+A table that is written often collects small files, delete files and old snapshots, and reads get slower. **Health**, in
+the table's menu, shows how far that has gone:
 
 - **Grade** and **Score**: A (very good) to F (very poor), from a score of 0 to 100. Each check with a warning takes 8
   off the score, and each critical one takes 20 off.
@@ -316,32 +325,32 @@ moving an object to another schema also needs `CREATE` for its kind there.
 
 ## Files in a volume
 
-> **Draft.** You create a volume through the API. The console has no button for it yet.
+A volume holds files next to your tables. **Files** lists the volumes you may read, and last **My files**, your
+own volume. The menu "…" on a volume's page shows who can open it, and its page in the catalog. Reading needs `READ` on the
+volume, and changing files needs `WRITE`. An install without storage for volumes has no files to show.
 
-To create one, send `POST /api/v1/w/{ws}/schemas/{sch}/volumes` with its `name`, and optionally a `comment` and
-`"versions": true` to keep earlier versions of its files. You need `CREATE VOLUME` on the schema, or to be a
-workspace admin, and you become the volume's owner.
-
-A volume holds files next to your tables. **Files** lists the volumes you may read; a volume's page in the catalog
-shows the same files. Reading needs `READ` on the volume, and changing files needs `WRITE`. An install without storage
-for volumes has no files to show.
+To create a volume, choose **New volume** on the **Files** tab, give it a name and choose its schema. You need
+`CREATE VOLUME` on the schema, or to be a workspace admin, and you become the volume's owner. The API,
+`POST /api/v1/w/{ws}/schemas/{sch}/volumes`, also takes a `comment` and `"versions": true`, which keeps earlier versions
+of its files.
 
 ### Find a file and copy its path
 
 A folder with 10 entries or more has a filter, **Name starts with**. Upper and lower case count as different letters.
 
-**Copy path** copies the path of a file, a folder or the volume in the form a job or query uses:
+**Copy path** in a file's menu, and the copy button in an open folder, copy the path in the form a job or query uses:
 `/Volumes/<catalog>/<schema>/<volume>/<path>`. If the name of the catalog, schema or volume contains a `/`, there is no
 such path.
 
 ### Upload and download
 
-Choose **Upload files**, or drop files on the page. They go to the folder that is open.
+Choose **Upload**, or drop files on the page. They go to the folder that is open.
 
 - At most 100 files at once, and 5 GB for each file.
 - Folders cannot be dropped. Open the folder in the console and drop the files in it.
 - The console must be open at its `https` address.
-- If an upload stops, nothing of that file is kept. Choose **Upload again**.
+- **Stop** ends an upload. Nothing is kept of a file that was stopped or failed. After a failure, choose
+  **Upload again**.
 
 **Download** gets a new link at each click. Anyone who has the link can use it for a few minutes, so do not share it.
 A volume that is stored in a folder of the server gives no download links.

@@ -4,7 +4,7 @@ description: "The console's Approvals and Feature flags pages: decide on what an
 
 # Approvals and feature flags
 
-**Approvals** is a page of each workspace. It lists what agents ask to change, for a person to decide.
+What agents ask to change is under **Activity**, on the tab **Requests**, for a person to decide.
 **Feature flags** is an **Admin** page. It turns features on or off for the organization or one workspace.
 
 ## Approvals
@@ -13,8 +13,8 @@ An agent that wants to change something files a proposal, and nothing happens un
 [Approvals for agents](../agents/approvals.md) says what an agent can propose, who may approve and what each state
 means.
 
-The page has three lists: **Waiting**, **Decided** and **Expired**. You see the proposals that you filed or could
-approve, so a list can be empty for you and not for someone else. **Read older proposals** loads more.
+The list has the proposals that you filed or could approve, so it can be empty for you and not for someone else.
+Those that wait for a decision come first, under **Waits for you**. **Show more** loads older ones.
 
 ### Decide on a proposal
 

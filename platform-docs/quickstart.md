@@ -51,9 +51,9 @@ A compute is an engine server that runs your statements. Setup made one, also na
 
 ## 4. Load the sample data
 
-On **Home**, select **Load sample data**. It loads tables derived from TPC-H at a small scale, about 30 MB, into
+On **Home**, select **Use sample data**. It loads tables derived from TPC-H at a small scale, about 30 MB, into
 `samples.tpch`. The files are already on the machine, so nothing is downloaded.
-When the sample data is already loaded, **Home** says so and shows no button.
+The button is there as long as you have no table.
 
 ## 5. Run a query
 

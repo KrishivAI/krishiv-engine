@@ -18,11 +18,11 @@ The menu on the left has the pages of the workspace:
 | Page | For |
 |---|---|
 | Home | Your default compute, recent work and first steps |
-| Catalog | Tables, views and the other objects, see [Catalog and files](catalog.md) |
+| Data | Tables, views and files, see [Data and files](catalog.md) |
 | SQL | Writing and running queries |
-| Dashboards, Alerts | Saved charts, and conditions checked on a schedule |
+| Dashboards | Saved charts, see [Dashboards and alerts](dashboards-and-alerts.md) |
+| Activity | What needs you, what runs now and what happened, see [Activity](#activity) |
 | Computes | The engines that run your work |
-| Queries | What ran, when, and how it ended |
 | Access, Audit, Usage, Settings | Running the workspace itself |
 
 A page you may not use is not in the menu. In a narrow window the menu shrinks to icons, and on a phone it opens with
@@ -41,7 +41,7 @@ The top bar also has:
 Press `/` or `Ctrl K` (`Cmd K` on a Mac), or click the search box, and type the name of a page or a command: go to a
 page, create something, change the theme, sign out. The arrow keys move, Enter opens and Esc closes.
 
-The search finds pages and commands. It does not look for tables or other objects; use **Go to** on the Catalog page
+The search finds pages and commands. It does not look for tables or other objects; use **Go to** on the Data page
 for those. It is not available in the Admin area.
 
 ## Home
@@ -58,6 +58,21 @@ add you to one. If you are an admin of the organization, **Open Workspaces** tak
 
 A new workspace usually takes a few minutes. The page says that it is still being created and opens it when it is
 ready. If it takes longer, an admin can choose **Start again**.
+
+## Activity
+
+**Activity** is one list of queries, runs, alerts and requests. It has a tab for each of them that you may see.
+
+- **Waits for you** is at the top: requests for access and changes that agents ask for, which you can decide.
+- **Running now** comes next, then what happened today, yesterday and before.
+- A run of a job stands at the time it was queued, and its line says how long it took.
+
+Choose a row to see its details beside the list; on a phone they are a page of their own. From there you can cancel
+or run a query again, or answer a request. In a wide window you can search for a person, table or job, and **Only
+problems** leaves what failed. **Show more** goes further back.
+
+[Alerts](dashboards-and-alerts.md#alerts) are made here, with **New alert**. The menu "…" leads to
+[Health](monitoring.md).
 
 ## Your profile
 
@@ -100,10 +115,7 @@ because a revoked token stops working at once and cannot be brought back.
 
 ## What is shared with you, and by you
 
-> **Draft.** The menu has no **Files** entry yet, because nothing yet lets you create a volume. Until it has
-> one, these lists open only by their address.
-
-The **Files** page links to two lists for the workspace you are in:
+The menu "…" on the **Files** tab of Data has two lists for the workspace you are in:
 
 - **Shared with me**: what other people shared with you, or with a team you are in. **From** says who shared it.
 - **Shared by me**: what you shared with people, teams, service principals or agents. **To** says with whom.
@@ -118,6 +130,6 @@ If the list says "There may be more", the server stopped looking before the end.
 
 ## Next
 
-- [Catalog and files](catalog.md)
+- [Data and files](catalog.md)
 - [Administration](admin.md), if you run the organization
 - [Workspaces and tenancy](../concepts/workspaces-and-tenancy.md)

@@ -31,13 +31,13 @@ An alert is different: it runs as one person, and everyone who may open it sees 
 The queries of all panels run together on the dashboard's compute, or on the workspace's default compute if the
 dashboard names none. This also holds for a saved query that names another compute. You need `RUN` on the compute.
 
-- **Time range**: the last minutes, hours, days or weeks, or **Custom** with a start and an end. Every panel gets the
+- **Period**: the last minutes, hours, days or weeks, or **Custom** with a start and an end. Every panel gets the
   same start and end.
 - **Filters**: the values the author lets you choose. **All** means that no value is set.
 - **Refresh** runs the queries again. A dashboard can also refresh by itself every 1, 5, 15 or 60 minutes while it is
   open.
 - **As of** on a panel is the time of its result.
-- **Show as a table** shows the rows behind a chart, and **Open query** opens the query itself.
+- **Show as a table** shows the rows behind a chart.
 
 If a panel has no result, it says why: the saved query is missing, the query failed or was cancelled, or its result is
 no longer kept. In the last case, choose **Refresh**.
@@ -58,9 +58,9 @@ A panel's rows come from a saved query or from SQL that you write in the panel. 
 To place a panel, drag it or use the keyboard: the arrow keys move it, Shift and an arrow key resize it, and Escape puts
 it back.
 
-### Filters and the time range
+### Filters and the period
 
-A filter has a name, and a query reads its value as `:name`. A query reads the time range as `:time_from` and
+A filter has a name, and a query reads its value as `:name`. A query reads the period as `:time_from` and
 `:time_to`; the end is not part of the range. The values are passed to the query as typed parameters. They never become
 part of its text.
 
@@ -85,7 +85,7 @@ WHERE (:region IS NULL OR region = :region)
 | Filters on a dashboard | 16 |
 | SQL in a panel | 1 MiB |
 | Name of a dashboard, filter or alert | 64 characters: a small letter first, then small letters, digits and `_` |
-| Longest "last …" time range | 3,660 days |
+| Longest "last …" period | 3,660 days |
 
 ### When two people edit
 
@@ -108,7 +108,11 @@ somebody saved in the meantime, nothing is restored, and the history shows their
 
 ### Make an alert
 
-Save the query in the SQL editor first. Then choose **New alert** and set:
+Alerts are on **Activity**, under the tab **Alerts**. Save the query in the SQL editor first. Then choose **New alert**
+and set the query, its column, whether the number is above, below or equal to a limit, and how often it is checked: every
+5 or 15 minutes, every hour or every day. The alert looks at the first value of the column.
+
+**More settings** in that window opens the full form:
 
 - **Saved query**: the alert keeps a copy of the query as it is when you save. If the query changes later, the alert
   still runs its copy and tells you so. Edit and save the alert to use the new text.
@@ -117,7 +121,7 @@ Save the query in the SQL editor first. Then choose **New alert** and set:
   **The query returns any row**.
 - **Evaluate every**: 1 to 1,440 minutes.
 
-**More options** has the rest:
+**More options** in the form has the rest:
 
 - **Name**: used in code and in the API. It follows the title until you change it, and cannot be changed after the alert
   is made.

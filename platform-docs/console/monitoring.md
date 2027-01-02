@@ -1,13 +1,14 @@
 ---
-description: "The console's Monitoring page: whether a workspace is healthy, and why its queries failed, week by week."
+description: "The console's Health page: whether a workspace is healthy, and why its queries failed, week by week."
 ---
 
-# Monitoring
+# Health
 
-**Monitoring** shows whether a workspace is healthy and why its queries fail. Every member of the workspace sees the
+**Health** shows whether a workspace is healthy and why its queries fail. Every member of the workspace sees the
 same figures. They are counts and error classes: the page names no person and shows no query text.
+It opens from the menu "…" on **Activity**.
 
-## Health
+## State now
 
 The first panels show the workspace's **Computes** and its **Queries** of the last 24 hours. The page reads them again
 every 30 seconds.

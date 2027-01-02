@@ -118,6 +118,9 @@ A `POST` may carry `Idempotency-Key: <key>` to make a retry safe. The key is 1 t
 - The same key again with the same request, after the first one has finished, gets the stored answer with the
   header `Idempotency-Replayed: true`. Nothing is done a second time. For a `202` this is the same operation, so
   no second operation starts.
+- A new invitation and a sign-in reset answer with a link that is shown once, so their answer is not stored. The same
+  key again gets `409 conflict` with the class `KRISHIV_ANSWER_SHOWN_ONCE` and `Idempotency-Replayed: true`. The
+  first link stays valid and no second email is sent. If you lost the link, send the request with another key.
 - The same key while the first request is still running gets `409 conflict`. The same key with a different
   request gets `422 idempotency_mismatch`.
 - A request whose change did not commit (an error, the 30-second deadline, a client that went away) frees its

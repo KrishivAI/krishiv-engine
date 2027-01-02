@@ -15,7 +15,7 @@ new value and save again.
 
 **Needs attention** lists what an admin should act on: a part of the platform that is not healthy, an organization
 with only one admin, people who have no way to sign in, and invitations that have ended or end within two days. Each
-line links to the page where you put it right: **System health** for a part of the platform, **People** for the rest.
+line links to the page where you put it right: **System** for a part of the platform, **People** for the rest.
 The rest of the page counts people, teams, service principals, tokens and workspaces, and shows how people sign in.
 Tokens include command-line sign-ins. Workspaces, admins and identity providers are listed up to 20 each.
 
@@ -31,6 +31,42 @@ Have at least two admins, so that one can help the other back in.
 4. Send each person their invitation link. It is shown only once, works once and lasts 7 days.
 
 If a link is lost or has ended, choose **Resend**. The new link replaces the old one.
+
+### Invitations by email
+
+The platform can also email these links through your organization's own mail server.
+The console has no page for the mail server yet. It is set with
+[`PUT /api/v1/org/mail`](../reference/api/index.md), which takes an admin's browser session and no token:
+
+- **Host and port** of the server, port 25, 465, 587 or 2525. An IPv6 address goes in brackets: `[2001:db8::1]`. A server on
+  your company network must be one of the hosts the operator allows, see
+  [`KRISHIV_EGRESS_PRIVATE_HOSTS`](../reference/settings.md).
+- **Encryption**: `tls` or `starttls`. The server's certificate is checked. `none` is only for a server that the
+  operator allows, that has a private address and that asks for no password.
+- **User name and password**, if the server asks for them. The password is stored encrypted and never shown again. If
+  you change the host, the port or the user name, enter it again.
+- **From address and name** of the emails.
+
+`POST /api/v1/org/mail:test` sends a test email to your own address.
+
+The answer to an invitation says whether the email was sent. *Sent* means that your mail server accepted it, not that
+it arrived. If it was not sent, the answer says why, and the person is still invited: send them the link yourself. After
+`timeout` the email can still arrive; it has the same link. An organization sends at most 50 emails a day, unless the operator [sets another number](../reference/install.md).
+
+**A reset link is emailed only when you ask for it.** Whoever reads the mailbox can take over the account, and the
+platform does not check that a stored address still belongs to the person. So the console gives you the link and
+sends no email. To email it, name the person's address in the request, once you know it is theirs:
+`POST /api/v1/org/people/{person}:reset-credentials` or `:reset-second-step` with `{"email_to": "ana@example.com"}`.
+Any address other than the one stored for the person is refused and nothing is reset. Capital letters count before the
+`@`, because `Ana@` and `ana@` can be two mailboxes.
+
+A reset link that is still open stops working when the person changes their password or signs in through your identity
+provider. Someone who signed in through the provider and wants a password again needs a new link from you.
+
+**Resend** follows the same rule for a person who was suspended before, because they may have used the account. You get
+the link and no email is sent. Anyone else who has not accepted their invitation gets the new link by email, if your
+organization has a mail server. Of the people invited before the upgrade to this release, those who were
+renamed or had begun to set up their sign-in count as suspended before.
 
 ### Suspend and restore
 
@@ -72,12 +108,12 @@ For AI agents, use an agent instead, see [Agents](../agents/index.md).
 
 ### Single sign-on
 
-Add your identity provider under **Single sign-on**. You need its issuer address, a client id, and a reference to the
+Connect your identity provider under **Single sign-on**. You need its issuer address, a client id, and a reference to the
 place where the client secret is stored; the console never asks for the secret itself.
 [Single sign-on](../reference/identity/index.md#single-sign-on) has the details.
 
 - The issuer and the client id cannot be changed later. To change them, add a new provider.
-- Turn on "This provider owns its e-mail domains" only for a provider that is your own company's tenant.
+- Turn on "This provider owns its email domains" only for a provider that is your own company's tenant.
 - **Test** checks that the platform can read the provider's configuration and keys. Do this before you rely on it.
 - Turning a provider off stops new sign-ins with it. Sessions that are already open stay open.
 - Deleting a provider does not delete people's accounts.
@@ -95,8 +131,8 @@ The platform refuses a change that would leave no admin able to sign in.
 ### Sessions and tokens
 
 Choose after how long without activity a session ends, 12 hours by default. A session ends after 7 days at the
-latest, even in use, so a longer time than that has no effect. You can also set the longest lifetime a token may have,
-from 1 to 365 days.
+latest, even in use, so a longer time than that has no effect. You can also choose the longest a token may work: 30, 90
+or 365 days. The API takes any number of days from 1 to 365.
 
 ## Workspaces
 

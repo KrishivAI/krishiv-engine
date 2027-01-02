@@ -16,8 +16,9 @@ with the organization's OIDC provider. Only an organization administrator adds p
 cannot be deactivated. Deactivating a person ends their sessions.
 [Signing in and principals](../reference/identity/index.md) has the details.
 
-> **Draft.** An invitation code cannot be used yet. A person you add gets in by signing in with the organization's OIDC
-> provider.
+A person you add gets in with an invitation link, which works once and lasts 7 days, or by signing in with the
+organization's OIDC provider. The link can also go out by email, through your organization's own mail server. See
+[Add people](../console/admin.md#add-people).
 
 ## Tokens
 

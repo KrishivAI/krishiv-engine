@@ -31,7 +31,8 @@ A request whose `Host` is not the install's own address, or with an `Origin` of 
 token is read.
 
 Without `/c/{compute}`, a tool that needs a compute runs on the agent's default compute, then on the workspace's
-default MCP compute. If neither is set, the tool answers `KRISHIV_MCP_NO_COMPUTE`.
+default MCP compute, which an admin sets in the console under **Settings**, in the row **Compute for agents**. If neither
+is set, the tool answers `KRISHIV_MCP_NO_COMPUTE`.
 
 ## Setup for each client
 
