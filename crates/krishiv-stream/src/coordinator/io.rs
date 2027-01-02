@@ -318,6 +318,6 @@ pub trait CheckpointWriter: Send + Sync {
     /// written after it.
     ///
     /// # Errors
-    /// A sink's commit error: the query fails (§5.3).
+    /// A sink's commit error. The loop may call again with the same epoch (§5.3).
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>>;
 }

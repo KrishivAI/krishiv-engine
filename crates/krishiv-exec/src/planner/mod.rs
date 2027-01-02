@@ -32,10 +32,12 @@ mod build;
 mod build_project;
 mod decide;
 pub(crate) mod eval;
+mod event_time;
 mod explain;
 mod file_table;
 mod finalize;
 mod footer_summary;
+mod incremental;
 mod ingest_mark;
 mod join;
 mod key_count;
@@ -58,6 +60,7 @@ mod row_level;
 mod runtime_filter;
 mod scan_facts;
 mod source_filter;
+mod stream_dedup;
 pub(crate) mod subquery;
 mod table;
 mod table_base;
@@ -79,6 +82,7 @@ pub(crate) use build::concat_schemas;
 pub(crate) use build::field_predicates;
 pub use explain::{ExplainNode, FilterGap, FilterGapReason, InputFacts, NodeFacts};
 pub use file_table::FileTable;
+pub use incremental::plan_incremental;
 pub use ingest_mark::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, MAX_STREAM_ID, check_stream_id,
     shown as shown_offset,

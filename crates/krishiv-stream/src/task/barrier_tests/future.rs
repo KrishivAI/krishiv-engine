@@ -12,6 +12,7 @@ use super::late::dropper;
 use super::*;
 use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsPolicy, FutureRowsWriter};
 use crate::late::EventTimeColumn;
+use crate::operator::PrefetchStep;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 
 pub(super) const S: i64 = 1_000_000;
@@ -20,16 +21,19 @@ pub(super) const ID: WatermarkId = WatermarkId(0);
 pub(super) const YEAR_2099: i64 = 4_070_908_800 * S;
 
 /// `(v, event time)` rows.
-pub(super) fn timed(rows: &[(i64, i64)]) -> StreamFrame {
-    let schema = Schema::new(vec![
+fn timed_schema() -> arrow_schema::SchemaRef {
+    Arc::new(Schema::new(vec![
         Field::new("v", DataType::Int64, false),
         Field::new("ts", DataType::Timestamp(TimeUnit::Microsecond, None), true),
-    ]);
+    ]))
+}
+
+pub(super) fn timed(rows: &[(i64, i64)]) -> StreamFrame {
     let v: Vec<i64> = rows.iter().map(|r| r.0).collect();
     let ts: Vec<i64> = rows.iter().map(|r| r.1).collect();
     StreamFrame::Data(Batch::new(
         RecordBatch::try_new(
-            Arc::new(schema),
+            timed_schema(),
             vec![
                 Arc::new(Int64Array::from(v)),
                 Arc::new(TimestampMicrosecondArray::from(ts)),
@@ -173,4 +177,75 @@ fn a_guard_in_the_wrong_place_is_refused() {
         Some(side(&tables)),
     );
     assert!(text.contains("after a stateful stage"), "{text}");
+}
+
+/// Hands every batch on as it came, so the stage after it still sees the event time.
+struct Passes;
+
+impl StreamStateOp for Passes {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        timed_schema()
+    }
+    fn local_state<'a>(&'a self, _ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        Box::pin(async { Ok(Box::new(()) as LocalState) })
+    }
+    fn prefetch<'a>(
+        &'a self,
+        _input: u32,
+        _batch: &'a Batch,
+        _budget: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        Box::pin(async { Ok(PrefetchStep::Ready) })
+    }
+    fn process(&self, _: u32, batch: &Batch, _: &mut LocalState) -> Result<OperatorOutput> {
+        Ok(OperatorOutput::NeedMoreInput(Some(batch.clone())))
+    }
+    fn emit<'a>(
+        &'a self,
+        _trigger: &'a EmitTrigger,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        Box::pin(async { Ok(EmitStep::Done(None)) })
+    }
+    fn spill<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+        _target: usize,
+        _local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+}
+
+/// Two watermarks of one chain are read on their own stages and both reach the ack.
+#[tokio::test]
+async fn every_watermark_of_a_chain_is_in_the_ack() {
+    let second = EventTimeGuard {
+        watermark: WatermarkId(1),
+        policy: None,
+        ..guard(FutureRowsAction::Ignore)
+    };
+    let stages = vec![Stage::Stateful(Arc::new(Passes)), dropper(4, i64::MIN, &[])];
+    let mut s = step(stages, WatermarkFrom::Record)
+        .with_event_time(0, guard(FutureRowsAction::Ignore), None)
+        .unwrap()
+        .with_event_time(1, second, None)
+        .unwrap();
+    feed(&mut s, start(1, 100 * S, 0)).await.unwrap();
+    feed(&mut s, timed(&[(1, 100 * S), (2, YEAR_2099)]))
+        .await
+        .unwrap();
+    feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+        .await
+        .unwrap();
+    let ack = s.take_ack().unwrap();
+    let seen: Vec<_> = (ack.event_time.iter())
+        .map(|(id, stats)| (id.0, stats.max_us))
+        .collect();
+    assert_eq!(seen, [(0, 100 * S), (1, YEAR_2099)]);
+    assert_eq!(ack.future_rows, [(ID, 1)]);
+
+    let twice = s.with_event_time(1, second, None).err().unwrap();
+    assert!(twice.to_string().contains("two watermarks on stage 1"));
 }

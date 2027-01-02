@@ -31,7 +31,6 @@ base64 = { version = "0.23" }
 bitflags = { version = "2", default-features = false, features = ["serde"] }
 block-buffer = { version = "0.12", default-features = false, features = ["zeroize"] }
 bumpalo = { version = "3", features = ["allocator-api2"] }
-bytemuck = { version = "1", default-features = false, features = ["extern_crate_alloc"] }
 bytes = { version = "1", features = ["serde"] }
 cbc = { version = "0.2", features = ["alloc", "zeroize"] }
 chrono = { version = "0.4", features = ["serde"] }

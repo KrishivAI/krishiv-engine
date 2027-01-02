@@ -163,6 +163,7 @@ plan_data!(enum PhysNode {
     StreamRecomputeGroups(plan),
     StreamLookupJoin(plan),
     StreamSource(plan),
+    StreamWatermark(plan),
     StreamExchangeSource { edge, keys, schema },
     SharedRead { id, layout },
     UnionLoop { id, anchor, recursive, layout, nullable, limits },
