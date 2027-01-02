@@ -191,9 +191,40 @@ impl Session {
         env: &QueryEnv,
         skip_unplaced: bool,
     ) -> Result<(), KrishivError> {
+        self.add_spelled_targets(securables, statement, env, skip_unplaced, false)
+    }
+
+    /// The targets of `statement` as its run asks for them, those that cannot be placed left out. The run
+    /// asks for a name as written and for the folded one ([`Self::securables_of`]). A declared catalog may
+    /// hold different objects under the two, so both are in the list when they differ; in the session's own
+    /// catalog they are one object, listed as written.
+    pub(crate) fn asked_targets(
+        &self,
+        statement: &Statement,
+        env: &QueryEnv,
+    ) -> Result<Vec<SecurableUse>, KrishivError> {
+        let mut targets = Vec::new();
+        self.add_spelled_targets(&mut targets, statement, env, true, true)?;
+        Ok(targets)
+    }
+
+    fn add_spelled_targets(
+        &self,
+        securables: &mut Vec<SecurableUse>,
+        statement: &Statement,
+        env: &QueryEnv,
+        skip_unplaced: bool,
+        every_spelling: bool,
+    ) -> Result<(), KrishivError> {
         // A bare `DROP VIEW` of a stored view is checked as the qualified one when it runs.
         if let Some(stored) = self.bare_stored_drop(statement, env) {
-            return self.add_targets(securables, &stored, env, skip_unplaced);
+            return self.add_spelled_targets(
+                securables,
+                &stored,
+                env,
+                skip_unplaced,
+                every_spelling,
+            );
         }
         for target in required_targets(statement, &env.parser) {
             let placed = match self.securables_of(target.object, env) {
@@ -201,16 +232,22 @@ impl Session {
                 Err(_) if skip_unplaced => continue,
                 Err(e) => return Err(e),
             };
-            if let Some(securable) = placed.into_iter().next()
-                && !securables
+            let spellings = if every_spelling && !placed.first().is_some_and(in_own_catalog) {
+                placed.len()
+            } else {
+                1
+            };
+            for securable in placed.into_iter().take(spellings) {
+                if !securables
                     .iter()
                     .any(|s| s.securable == securable && s.privilege == target.privilege)
-            {
-                securables.push(SecurableUse {
-                    securable,
-                    privilege: target.privilege,
-                    columns: std::collections::BTreeSet::new(),
-                });
+                {
+                    securables.push(SecurableUse {
+                        securable,
+                        privilege: target.privilege,
+                        columns: std::collections::BTreeSet::new(),
+                    });
+                }
             }
         }
         Ok(())
@@ -702,10 +739,7 @@ impl Session {
     }
 
     /// `used` with each write of a branch (`t.branch_b`) as the write of its table, as
-    /// [`Self::branch_write_securable`] places it when the statement runs; each use once. The run asks for
-    /// the name as written and for the folded one ([`Self::securables_of`]), and a catalog may hold
-    /// different objects under the two: `t.branch_B` the branch `B` of `t`, `t.branch_b` a table. The
-    /// folded one is added when it is another object than the first, not another spelling of it.
+    /// [`Self::branch_write_securable`] places it when the statement runs; each use once.
     ///
     /// # Errors
     /// The catalog's failure, as when the statement runs.
@@ -716,29 +750,10 @@ impl Session {
     ) -> Result<Vec<SecurableUse>, KrishivError> {
         let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
         for mut one in used {
-            let fold = !env.analysis.conf.case_sensitive && one.privilege == Privilege::Modify;
-            let other = match &one.securable {
-                Securable::Table(ident) if fold => {
-                    Some(folded(ident)).filter(|other| other != ident)
-                }
-                _ => None,
-            };
             one.securable = self
                 .branch_write_securable(one.securable, one.privilege, env)
                 .await?;
             merge_reads(&mut out, std::slice::from_ref(&one));
-            let Some(other) = other else { continue };
-            let other = self
-                .branch_write_securable(Securable::Table(other), one.privilege, env)
-                .await?;
-            let same = match (&one.securable, &other) {
-                (Securable::Table(a), Securable::Table(b)) => folded(a) == folded(b),
-                (a, b) => a == b,
-            };
-            if !same {
-                one.securable = other;
-                merge_reads(&mut out, std::slice::from_ref(&one));
-            }
         }
         Ok(out)
     }
@@ -1507,6 +1522,17 @@ fn unplaceable(what: &str) -> KrishivError {
         feature: format!("access checks on {what}"),
     }
     .into()
+}
+
+/// Whether `securable` is an object of the session's own catalog, which holds one object for all the spellings
+/// of a name.
+fn in_own_catalog(securable: &Securable) -> bool {
+    let catalog = match securable {
+        Securable::Table(ident) | Securable::View(ident) => Some(&ident.catalog),
+        Securable::Namespace(parts) | Securable::Function(parts) => parts.first(),
+        _ => None,
+    };
+    catalog.is_some_and(|c| c == crate::catalog::CATALOG)
 }
 
 /// `ident` as a case-insensitive catalog sees it (the catalog name is kept).

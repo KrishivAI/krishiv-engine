@@ -572,6 +572,68 @@ fn a_relation_read_by_name_alone_is_read_through() {
     ));
 }
 
+/// A literal `IDENTIFIER(..)` is the name it holds, as when the statement runs. One to compute is not
+/// evaluated: what stands there is not known, and the answer says so.
+#[test]
+fn a_name_in_an_identifier_clause_is_read_as_its_run_reads_it() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in [
+        "CREATE TABLE t (a INT, b INT)",
+        "CREATE TABLE m (a INT, b INT)",
+        "CREATE VIEW v AS SELECT a, b FROM t",
+    ] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    let through = "SELECT table spark_catalog.default.t via spark_catalog.default.v".to_owned();
+    for sql in [
+        "SELECT * FROM IDENTIFIER('v')",
+        "INSERT INTO IDENTIFIER('m') SELECT * FROM IDENTIFIER('default.v')",
+        "MERGE INTO m USING IDENTIFIER('v') AS s ON m.a = s.a WHEN MATCHED THEN DELETE",
+        "EXECUTE IMMEDIATE \"MERGE INTO m USING IDENTIFIER('v') AS s ON m.a = s.a WHEN MATCHED THEN DELETE\"",
+    ] {
+        let a = check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert!(a.complete(), "{sql}: {:?}", codes(&a));
+        assert!(lines(&a).contains(&through), "{sql}: {:?}", lines(&a));
+    }
+    for sql in [
+        "SELECT * FROM IDENTIFIER('v' || '')",
+        "INSERT INTO IDENTIFIER('m' || '') SELECT 1, 2",
+        "MERGE INTO m USING IDENTIFIER('v' || '') AS s ON m.a = s.a WHEN MATCHED THEN DELETE",
+        "MERGE INTO m USING (SELECT * FROM IDENTIFIER(lower('V'))) AS s ON m.a = s.a WHEN MATCHED THEN DELETE",
+        "EXECUTE IMMEDIATE \"SELECT * FROM IDENTIFIER('v' || '')\"",
+    ] {
+        let a = check(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(codes(&a), ["DYNAMIC_SQL"], "{sql}");
+    }
+}
+
+/// The run of a `MERGE` replaces the variables of its source once more: where that gives another text, the
+/// source is known only when the statement runs.
+#[test]
+fn a_merge_source_with_a_variable_left_in_it_is_incomplete() {
+    let s = session(Arc::new(Asked::default()));
+    for sql in ["CREATE TABLE t (a INT)", "CREATE TABLE m (a INT)"] {
+        block_on(s.sql(sql)).unwrap();
+    }
+    let merge = |source: &str| {
+        let mut r = request(&format!(
+            "MERGE INTO m USING {source} AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
+        ));
+        for (k, v) in [("a", "$"), ("b", "t")] {
+            r.settings.insert(k.to_owned(), v.to_owned());
+        }
+        block_on(s.check_statement(service(), r, ())).unwrap()
+    };
+    let a = merge("(SELECT a FROM `${a}{b}`)");
+    assert_eq!(codes(&a), ["DYNAMIC_SQL"], "{a:?}");
+    let a = merge("(SELECT a FROM ${b})");
+    assert!(a.complete(), "{a:?}");
+    let a = merge("`${a}{b}`");
+    assert!(a.complete(), "{a:?}");
+    let t = "SELECT table spark_catalog.default.t".to_owned();
+    assert!(lines(&a).contains(&t), "{:?}", lines(&a));
+}
+
 /// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and
 /// one that shadows a table does not hide the table.
 #[test]

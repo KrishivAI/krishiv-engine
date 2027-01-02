@@ -256,22 +256,13 @@ impl Check {
                 .map_err(|e| CheckRefused::Request(e.to_string()))?;
         }
         let env = self.session.query_env();
-        let redacted = krishiv_sql::redact_sql(&request.sql);
-        let sql = self
-            .session
-            .substituted(&request.sql)
+        let read = self
+            .read_text(&request.sql, &env)
+            .await
             .map_err(CheckRefused::Statement)?;
-        let redacted = if *sql == request.sql {
-            redacted
-        } else {
-            krishiv_sql::redact_sql(&sql)
-        };
-        let statement = krishiv_sql::parse_statement(&sql, &env.parser)
-            .map_err(|e| crate::session::sql_context(e.error, &redacted, e.span.start, e.span.end))
-            .map_err(CheckRefused::Statement)?;
-        let class = self.session.statement_class(&statement, &env).name();
+        let class = self.session.statement_class(&read.statement, &env).name();
         let found = match self.enter(&request.catalog, &request.namespace).await {
-            Ok(()) => self.find(statement, &sql).await,
+            Ok(()) => self.find(read).await,
             Err(e) => self.failed(e).map(|reasons| Found {
                 incomplete: reasons,
                 ..Found::default()
@@ -301,15 +292,51 @@ impl Check {
         current.set_current_database(namespace).await
     }
 
-    /// What `statement` needs; its spans index `text`.
-    async fn find(&self, statement: Statement, text: &str) -> Result<Found, KrishivError> {
+    /// `sql` as a run reads it: its variables are replaced, then its `IDENTIFIER(..)` names, then it is parsed.
+    async fn read_text(&self, sql: &str, env: &QueryEnv) -> Result<ReadText, KrishivError> {
+        let sql = self.session.substituted(sql)?;
+        self.read_substituted(&sql, env).await
+    }
+
+    /// [`Self::read_text`] of a text whose variables are replaced. Only a literal name is put into the text:
+    /// a check evaluates nothing.
+    async fn read_substituted(&self, sql: &str, env: &QueryEnv) -> Result<ReadText, KrishivError> {
+        let named = self
+            .session
+            .substitute_literal_clauses(sql, &env.parser)
+            .await?;
+        let (text, computed) = (named.text.into_owned(), named.computed);
+        let redacted = krishiv_sql::redact_sql(&text);
+        let statement = krishiv_sql::parse_statement(&text, &env.parser)
+            .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
+        Ok(ReadText {
+            statement,
+            text,
+            computed,
+        })
+    }
+
+    /// Whether the run of a `MERGE` from a subquery reads another text than the one parsed: it replaces the
+    /// variables of the source's text once more.
+    fn source_changes(&self, statement: &Statement, text: &str) -> Result<bool, KrishivError> {
+        let Statement::Merge(m) = statement else {
+            return Ok(false);
+        };
+        let MergeSource::Query { query, .. } = &m.source else {
+            return Ok(false);
+        };
+        let Some(source) = text.get(query.span.start..query.span.end) else {
+            return Ok(true);
+        };
+        Ok(*self.session.substituted(source)? != *source)
+    }
+
+    /// What the statement of `read` needs.
+    async fn find(&self, read: ReadText) -> Result<Found, KrishivError> {
         // `EXPLAIN` asks what the statement it holds asks.
-        let mut statement = statement;
-        while let Statement::Explain(e) = statement {
-            statement = *e.statement;
-        }
+        let statement = explained(read.statement);
         let env = self.session.query_env();
-        let (statement, text) = match &statement {
+        let (statement, text, computed) = match &statement {
             Statement::ExecuteImmediate(e) if e.using.is_empty() => {
                 let inner = krishiv_sql::immediate_text(e)
                     .zip(krishiv_sql::immediate_statement(e, &env.parser))
@@ -319,16 +346,13 @@ impl Check {
                     None | Some((Statement::ExecuteImmediate(_) | Statement::Script(_), _)) => {
                         return self.targets_only(&statement, &env, IncompleteReason::DynamicSql);
                     }
-                    Some((Statement::Explain(mut e), text)) => {
-                        while let Statement::Explain(inner) = *e.statement {
-                            e = inner;
-                        }
-                        (*e.statement, text)
+                    Some((_, text)) => {
+                        let inner = self.read_substituted(&text, &env).await?;
+                        (explained(inner.statement), inner.text, inner.computed)
                     }
-                    Some(inner) => inner,
                 }
             }
-            _ => (statement, text.to_owned()),
+            _ => (statement, read.text, read.computed),
         };
         let reason = match check_rule(&statement) {
             CheckRule::Analyze(options) => {
@@ -341,22 +365,23 @@ impl Check {
         };
         // Under a changed store setting a run asks about the cluster for every write.
         let changed_store = self.session.store_options_asked(std::iter::empty());
-        if let Some(reason) = reason.or(changed_store.then_some(IncompleteReason::Other)) {
+        let reason = reason.or(changed_store.then_some(IncompleteReason::Other));
+        // A name to compute, or a source whose text is not final, is known only when the statement runs.
+        let dynamic = computed || self.source_changes(&statement, &text)?;
+        if let Some(reason) = reason.or(dynamic.then_some(IncompleteReason::DynamicSql)) {
             return self.targets_only(&statement, &env, reason);
         }
-        let mut targets = Vec::new();
         let redacted = krishiv_sql::redact_sql(&text);
         let analyzed = self
             .session
             .parts_of_statement(statement.clone(), &text, &redacted)
             .await;
-        self.session
-            .add_targets(&mut targets, &statement, &env, true)?;
+        let targets = self.session.asked_targets(&statement, &env)?;
         let analyzed = match analyzed {
             Ok(parts) => self.as_run(parts, &targets, &statement, &text, &env).await,
             Err(e) => Err(e),
         };
-        let (parts, named, targets) = match analyzed {
+        let (parts, named, targets, computed) = match analyzed {
             Ok(found) => found,
             Err(e) => {
                 let incomplete = self.failed(e)?;
@@ -368,6 +393,9 @@ impl Check {
             }
         };
         let mut incomplete = self.policy.notes().refused;
+        if computed {
+            incomplete.insert(IncompleteReason::DynamicSql);
+        }
         if self.delegated() {
             incomplete.insert(IncompleteReason::CatalogIdentity);
         }
@@ -418,6 +446,7 @@ impl Check {
 
     /// What a run asks beyond the analysis of the statement's own queries: the analysis of a relation it reads
     /// by name alone, and each write of a branch as the write of its table. The statement's spans index `text`.
+    /// Last, whether that relation has a name to compute.
     async fn as_run(
         &self,
         mut parts: StatementParts,
@@ -425,7 +454,8 @@ impl Check {
         statement: &Statement,
         text: &str,
         env: &QueryEnv,
-    ) -> Result<(StatementParts, Vec<Arc<AnalyzedPlan>>, Vec<SecurableUse>), KrishivError> {
+    ) -> Result<AsRun, KrishivError> {
+        let mut computed = false;
         let named = match named_read(statement, text) {
             Some(NamedRead::Table(name)) => {
                 let name = quoted_name(&ddl_parts(name, env)?);
@@ -433,11 +463,16 @@ impl Check {
                 vec![Arc::clone(&analysis.analyzed)]
             }
             Some(NamedRead::Query(sql)) => {
-                let redacted = krishiv_sql::redact_sql(&sql);
-                let query = krishiv_sql::parse_statement(&sql, &env.parser)
-                    .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
-                let read = self.session.parts_of_statement(query, &sql, &redacted);
-                read.await?.analyzed
+                let read = self.read_text(&sql, env).await?;
+                computed = read.computed;
+                if computed {
+                    Vec::new()
+                } else {
+                    let redacted = krishiv_sql::redact_sql(&read.text);
+                    let parts =
+                        (self.session).parts_of_statement(read.statement, &read.text, &redacted);
+                    parts.await?.analyzed
+                }
             }
             None => Vec::new(),
         };
@@ -447,7 +482,7 @@ impl Check {
             .session
             .place_branch_writes(targets.to_vec(), env)
             .await?;
-        Ok((parts, named, targets))
+        Ok((parts, named, targets, computed))
     }
 
     /// The answer of a statement that is not analyzed: what its text says it changes.
@@ -457,9 +492,7 @@ impl Check {
         env: &QueryEnv,
         reason: IncompleteReason,
     ) -> Result<Found, KrishivError> {
-        let mut targets = Vec::new();
-        self.session
-            .add_targets(&mut targets, statement, env, true)?;
+        let targets = self.session.asked_targets(statement, env)?;
         Ok(Found {
             objects: listed(&targets),
             incomplete: BTreeSet::from([reason]),
@@ -492,6 +525,32 @@ impl Check {
         }
         Ok(reasons)
     }
+}
+
+/// A text as its run reads it.
+struct ReadText {
+    /// Its spans index `text`.
+    statement: Statement,
+    text: String,
+    /// Whether an `IDENTIFIER(..)` name that must be computed stands in it.
+    computed: bool,
+}
+
+/// What [`Check::as_run`] finds: the statement's parts, the analyses of what it reads by name alone, its
+/// targets, and whether such a name must be computed.
+type AsRun = (
+    StatementParts,
+    Vec<Arc<AnalyzedPlan>>,
+    Vec<SecurableUse>,
+    bool,
+);
+
+/// The statement that `EXPLAIN` holds, else `statement`.
+fn explained(mut statement: Statement) -> Statement {
+    while let Statement::Explain(e) = statement {
+        statement = *e.statement;
+    }
+    statement
 }
 
 /// A relation that a statement reads by its name alone, as its run reads it.
