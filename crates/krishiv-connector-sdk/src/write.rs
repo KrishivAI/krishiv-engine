@@ -80,9 +80,16 @@ impl WriteRequest {
 }
 
 /// Opaque per-job write state, handed to every task writer.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct WriteHandle(pub Vec<u8>);
+
+// Connector bytes may hold secrets: only their length is shown.
+impl std::fmt::Debug for WriteHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WriteHandle({} bytes)", self.0.len())
+    }
+}
 
 impl WriteHandle {
     /// A handle holding `bytes`.
@@ -93,9 +100,16 @@ impl WriteHandle {
 }
 
 /// What one task reports on `finish`; opaque to the engine.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct CommitMessage(pub Vec<u8>);
+
+// Connector bytes may hold secrets: only their length is shown.
+impl std::fmt::Debug for CommitMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CommitMessage({} bytes)", self.0.len())
+    }
+}
 
 impl CommitMessage {
     /// A message holding `bytes`.

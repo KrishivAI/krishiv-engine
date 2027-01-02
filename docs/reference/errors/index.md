@@ -1826,6 +1826,7 @@ Krishiv raises.
 | [`KRISHIV_CATALOG_LOCATION_REFUSED`](krishiv.md#krishiv_catalog_location_refused) | `58030` |
 | [`KRISHIV_CATALOG_SOFT_DELETE_UNSUPPORTED`](krishiv.md#krishiv_catalog_soft_delete_unsupported) | `0A000` |
 | [`KRISHIV_CATALOG_TABLE_UNSUPPORTED`](krishiv.md#krishiv_catalog_table_unsupported) | `0A000` |
+| [`KRISHIV_CLOUD_FILES_QUEUE_ERROR`](krishiv.md#krishiv_cloud_files_queue_error) | `08000` |
 | [`KRISHIV_COMMITTED_FILE_MISSING`](krishiv.md#krishiv_committed_file_missing) | `58030` |
 | [`KRISHIV_COMMIT_LOG_CORRUPT`](krishiv.md#krishiv_commit_log_corrupt) | `58030` |
 | [`KRISHIV_COMPRESSED_CHUNK_TOO_LARGE`](krishiv.md#krishiv_compressed_chunk_too_large) | `54000` |
@@ -1979,6 +1980,11 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_STORAGE_REQUIRED`](krishiv.md#krishiv_pipeline_storage_required) | `22023` |
 | [`KRISHIV_PIPELINE_TARGET_EXISTS`](krishiv.md#krishiv_pipeline_target_exists) | `42P07` |
 | [`KRISHIV_PIPELINE_USER_CODE_REQUIRES_OWNER`](krishiv.md#krishiv_pipeline_user_code_requires_owner) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE`](krishiv.md#krishiv_pipeline_writer_invalidincomplete) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED`](krishiv.md#krishiv_pipeline_writer_invalidrequest_expired) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE`](krishiv.md#krishiv_pipeline_writer_invalidrequest_in_use) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidscope_mismatch) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE`](krishiv.md#krishiv_pipeline_writer_invalidscope_not_usable) | `42501` |
 | [`KRISHIV_POSTGRES_CDC_FAILED`](krishiv.md#krishiv_postgres_cdc_failed) | `58000` |
 | [`KRISHIV_POSTGRES_CDC_GAP`](krishiv.md#krishiv_postgres_cdc_gap) | `55000` |
 | [`KRISHIV_POSTGRES_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_postgres_cdc_schema_changed) | `55000` |
@@ -1992,6 +1998,7 @@ Krishiv raises.
 | [`KRISHIV_PYTHON_UDF_RESULT_MISMATCH`](krishiv.md#krishiv_python_udf_result_mismatch) | `39000` |
 | [`KRISHIV_PYTHON_WORKER_EXITED`](krishiv.md#krishiv_python_worker_exited) | `38000` |
 | [`KRISHIV_PYTHON_WORKER_LIMIT`](krishiv.md#krishiv_python_worker_limit) | `54000` |
+| [`KRISHIV_PYTHON_WORKER_MEMORY`](krishiv.md#krishiv_python_worker_memory) | `53200` |
 | [`KRISHIV_PYTHON_WORKER_MODULE_MISSING`](krishiv.md#krishiv_python_worker_module_missing) | `0A000` |
 | [`KRISHIV_PYTHON_WORKER_UNAVAILABLE`](krishiv.md#krishiv_python_worker_unavailable) | `0A000` |
 | [`KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`](krishiv.md#krishiv_query_aborted_out_of_memory) | `53200` |
@@ -2014,6 +2021,8 @@ Krishiv raises.
 | [`KRISHIV_ROW_TOO_LARGE_TO_READ`](krishiv.md#krishiv_row_too_large_to_read) | `54000` |
 | [`KRISHIV_SAMPLE_FRACTION_OUT_OF_RANGE`](krishiv.md#krishiv_sample_fraction_out_of_range) | `22023` |
 | [`KRISHIV_SCHEMA_ONLY_CORRUPT_RECORD`](krishiv.md#krishiv_schema_only_corrupt_record) | `0A000` |
+| [`KRISHIV_SECRET_NOT_FOUND`](krishiv.md#krishiv_secret_not_found) | `42704` |
+| [`KRISHIV_SECRET_UNAVAILABLE`](krishiv.md#krishiv_secret_unavailable) | `08000` |
 | [`KRISHIV_SERVER_DRAINING`](krishiv.md#krishiv_server_draining) | `08004` |
 | [`KRISHIV_SESSION_LIMIT`](krishiv.md#krishiv_session_limit) | `53400` |
 | [`KRISHIV_SESSION_MODE_NOT_ALLOWED`](krishiv.md#krishiv_session_mode_not_allowed) | `42501` |
@@ -2026,6 +2035,8 @@ Krishiv raises.
 | [`KRISHIV_SQLSERVER_CDC_SCHEMA_CHANGED`](krishiv.md#krishiv_sqlserver_cdc_schema_changed) | `55000` |
 | [`KRISHIV_SQLSERVER_CDC_TABLE_STOPPED`](krishiv.md#krishiv_sqlserver_cdc_table_stopped) | `55000` |
 | [`KRISHIV_STATEMENT_ACCESS_DENIED`](krishiv.md#krishiv_statement_access_denied) | `42501` |
+| [`KRISHIV_STATEMENT_CHECK_LIMIT`](krishiv.md#krishiv_statement_check_limit) | `53400` |
+| [`KRISHIV_STATEMENT_CHECK_TIMEOUT`](krishiv.md#krishiv_statement_check_timeout) | `HY008` |
 | [`KRISHIV_STATEMENT_EXPIRED`](krishiv.md#krishiv_statement_expired) | `24000` |
 | [`KRISHIV_STATEMENT_INVALID_REQUEST`](krishiv.md#krishiv_statement_invalid_request) | `22023` |
 | [`KRISHIV_STATEMENT_KEY_ALREADY_RUN`](krishiv.md#krishiv_statement_key_already_run) | `24000` |
@@ -2059,6 +2070,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_DYNAMIC_TABLE_FAILED`](krishiv.md#krishiv_stream_dynamic_table_failed) | `58030` |
 | [`KRISHIV_STREAM_FAILED_STARTS_LIMIT`](krishiv.md#krishiv_stream_failed_starts_limit) | `54000` |
 | [`KRISHIV_STREAM_INBOX_DATA_LOSS`](krishiv.md#krishiv_stream_inbox_data_loss) | `22000` |
+| [`KRISHIV_STREAM_KEYS_EMPTY`](krishiv.md#krishiv_stream_keys_empty) | `22023` |
 | [`KRISHIV_STREAM_KEY_HASH_MISMATCH`](krishiv.md#krishiv_stream_key_hash_mismatch) | `0A000` |
 | [`KRISHIV_STREAM_NEW_COLUMNS`](krishiv.md#krishiv_stream_new_columns) | `55000` |
 | [`KRISHIV_STREAM_QUERY_ID_ACTIVE`](krishiv.md#krishiv_stream_query_id_active) | `42710` |
@@ -2080,6 +2092,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_WRITER_FENCED.LOWER_TOKEN`](krishiv.md#krishiv_stream_writer_fencedlower_token) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.REPLACED`](krishiv.md#krishiv_stream_writer_fencedreplaced) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.SEALED`](krishiv.md#krishiv_stream_writer_fencedsealed) | `40001` |
+| [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE`](krishiv.md#krishiv_stream_writer_fencedtoken_in_use) | `40001` |
 | [`KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED`](krishiv.md#krishiv_stream_writer_fencedtoken_required) | `40001` |
 | [`KRISHIV_SUBSCRIPTION_EXPIRED`](krishiv.md#krishiv_subscription_expired) | `55000` |
 | [`KRISHIV_SUBSTITUTION_CIRCULAR_REFERENCE`](krishiv.md#krishiv_substitution_circular_reference) | `22023` |
@@ -2098,6 +2111,7 @@ Krishiv raises.
 | [`KRISHIV_UNKNOWN_FIELD_IN_RECORD`](krishiv.md#krishiv_unknown_field_in_record) | `22000` |
 | [`KRISHIV_UNKNOWN_FORMAT_OPTION`](krishiv.md#krishiv_unknown_format_option) | `42K06` |
 | [`KRISHIV_UNSUPPORTED_FEATURE`](krishiv.md#krishiv_unsupported_feature) | `0A000` |
+| [`KRISHIV_WATERMARK_DELAY_NEGATIVE`](krishiv.md#krishiv_watermark_delay_negative) | `22023` |
 | [`KRISHIV_WEBHOOK_ADDRESS_REFUSED`](krishiv.md#krishiv_webhook_address_refused) | `42501` |
 | [`KRISHIV_WEBHOOK_SIGNATURE_INVALID`](krishiv.md#krishiv_webhook_signature_invalid) | `28000` |
 | [`KRISHIV_WRITE_COMMIT_STATE_UNKNOWN`](krishiv.md#krishiv_write_commit_state_unknown) | `40003` |

@@ -1192,6 +1192,7 @@ impl Session {
                 }
                 self.refuse_session_objects(&name.quoted(), plan.root(), &env)
                     .await?;
+                crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
                 changed.columns = crate::char_write::output_columns(&analysis.analyzed, None);
                 let query_columns = analysis
@@ -1906,6 +1907,7 @@ pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::table_source_text;
 pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;

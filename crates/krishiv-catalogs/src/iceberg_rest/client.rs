@@ -14,7 +14,9 @@
 //!   [`check_location`] before the table is returned.
 //! - **Refusals.** A table whose `read-restrictions` impose anything is refused (`KRISHIV_UNSUPPORTED_FEATURE`, T067
 //!   §4.1: Krishiv cannot apply them yet, and the spec says such a reader must fail), as is one whose `config` says
-//!   `scan-planning-mode=server`.
+//!   `scan-planning-mode=server` when the catalog does not offer the plan endpoint (or in a build without `session`,
+//!   which has nothing that asks for a plan). The planning calls are in `client/plan.rs`; a caller that reads the
+//!   manifests itself must refuse such a table.
 //! - **Limits.** Each call has one `request_timeout`, the first call's config fetch and every page of a listing
 //!   included; listings
 //!   stop at `max_pages` and `max_list_entries` and refuse a page token the server repeats or one past 4 KiB.
@@ -59,6 +61,8 @@ pub use views::ViewWrite;
 mod ddl;
 #[cfg(feature = "session")]
 pub(crate) use ddl::Ddl;
+#[cfg(feature = "session")]
+mod plan;
 
 /// The endpoint `loadCredentials` is advertised as.
 const LOAD_CREDENTIALS: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}/credentials";
@@ -252,6 +256,10 @@ struct Server {
     prefix: Option<String>,
     separator: String,
     config: CatalogConfig,
+    /// `idempotency-key-lifetime`: how long a request with an `Idempotency-Key` may be sent again. `None`: the
+    /// server must be assumed to ignore the key.
+    #[cfg(feature = "session")]
+    key_lifetime: Option<std::time::Duration>,
 }
 
 /// A read client of one Iceberg REST catalog.
@@ -534,12 +542,21 @@ impl RestClient {
                 url.query_pairs_mut().append_pair("warehouse", w);
             }
             let value = self
-                .get(caller, &url, &[], deadline, &[])?
-                .ok_or(RestError::Status {
-                    status: 404,
-                    kind: Some("NoSuchWarehouseException".to_owned()),
+                .get(caller, &url, &[], deadline, &[])
+                .map_err(|e| match e {
+                    RestError::Status {
+                        status: 404,
+                        kind,
+                        message,
+                    } => RestError::NoConfig { kind, message },
+                    e => e,
+                })?
+                .ok_or(RestError::NoConfig {
+                    kind: None,
                     message: None,
                 })?;
+            #[cfg(feature = "session")]
+            let key_lifetime = plan::key_lifetime(&value);
             let config = CatalogConfig::from_json(value)?;
             if config.get("uri").is_some() {
                 tracing::info!(
@@ -575,6 +592,8 @@ impl RestClient {
                 prefix,
                 separator,
                 config,
+                #[cfg(feature = "session")]
+                key_lifetime,
             })
         };
         let fetched = Arc::new(fetch().map_err(fail)?);
@@ -731,7 +750,7 @@ impl RestClient {
     /// # Errors
     /// `KRISHIV_CATALOG_FAILURE`/`KRISHIV_CATALOG_LIMIT_EXCEEDED` for a failed call;
     /// `KRISHIV_CATALOG_LOCATION_REFUSED` for a location the policy refuses; `KRISHIV_UNSUPPORTED_FEATURE` for read
-    /// restrictions or server-side scan planning.
+    /// restrictions, or server-side scan planning at a catalog that does not offer it.
     pub fn load_table(
         &self,
         namespace: &[String],
@@ -805,7 +824,12 @@ impl RestClient {
             if let Some(s) = snapshots {
                 url.query_pairs_mut().append_pair("snapshots", s.as_str());
             }
-            let headers = self.delegation_headers();
+            // A metadata-only read asks for no storage credentials.
+            let headers = if caller.metadata_only {
+                Vec::new()
+            } else {
+                self.delegation_headers()
+            };
             self.get_with(
                 &self.tokens,
                 caller,
@@ -833,11 +857,11 @@ impl RestClient {
         if loaded.restricted {
             return Err(unsupported("Iceberg REST read restrictions"));
         }
-        if loaded
-            .config
-            .get("scan-planning-mode")
-            .is_some_and(|m| m.expose_secret().eq_ignore_ascii_case("server"))
-        {
+        #[cfg(feature = "session")]
+        let plans = plan::plans_scans(&server);
+        #[cfg(not(feature = "session"))]
+        let plans = false;
+        if loaded.planned_by_server() && !plans {
             return Err(unsupported("Iceberg REST server-side scan planning"));
         }
         self.check_locations(&what, &loaded)?;
@@ -1224,6 +1248,35 @@ impl RestClient {
         table: &str,
         write: bool,
     ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
+        self.load_credentials_with(caller, table_token, namespace, table, write, None)
+    }
+
+    /// New credentials of the plan `plan_id` of a scan of this table (`planId`); `Ok(None)` on a 404. `table_token` as
+    /// [`load_credentials_for`](Self::load_credentials_for).
+    ///
+    /// # Errors
+    /// As [`load_credentials_as`](Self::load_credentials_as).
+    #[cfg(feature = "session")]
+    pub(crate) fn load_plan_credentials(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        namespace: &[String],
+        table: &str,
+        plan_id: &str,
+    ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
+        self.load_credentials_with(caller, table_token, namespace, table, false, Some(plan_id))
+    }
+
+    fn load_credentials_with(
+        &self,
+        caller: &RestCaller,
+        table_token: &mut Option<&SecretString>,
+        namespace: &[String],
+        table: &str,
+        write: bool,
+        plan_id: Option<&str>,
+    ) -> Result<Option<Vec<StorageCredential>>, KrishivError> {
         // One deadline for the whole call: the config fetch on first use, every page, the token.
         let deadline = self.deadline();
         let server = self.server(caller, deadline)?;
@@ -1246,10 +1299,13 @@ impl RestClient {
             check_namespace(namespace, Some(table))?;
             let ns = namespace_path(namespace, &server.separator);
             let name = path_segment(table);
-            let url = self.url(
+            let mut url = self.url(
                 &server,
                 &["namespaces", &ns, "tables", &name, "credentials"],
             )?;
+            if let Some(id) = plan_id {
+                url.query_pairs_mut().append_pair("planId", id);
+            }
             self.get_with(
                 &self.tokens,
                 caller,
@@ -1314,6 +1370,8 @@ mod tests {
                 prefix: None,
                 separator: DEFAULT_NAMESPACE_SEPARATOR.to_owned(),
                 config: CatalogConfig::default(),
+                #[cfg(feature = "session")]
+                key_lifetime: None,
             })
         };
         let mut cache = ConfigCache::default();

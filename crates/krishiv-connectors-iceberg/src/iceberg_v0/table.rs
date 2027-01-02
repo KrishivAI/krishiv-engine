@@ -24,12 +24,14 @@ use super::scan;
 use super::storage::{Registered, StorageRegistration, from_iceberg};
 use super::types::spark_schema;
 use crate::plan::deletes::DeleteIndex;
+use crate::plan::rest_filter::SnapshotNames;
 use crate::plan::{
     ManifestFilter, PruneOptions, ReadDialect, ReadRequest, ScanPlan, TableSnapshot, VersionSpec,
     WriterMetrics, choose_write_branch,
 };
 use crate::pointer_store::PointerStore;
 use crate::rest_commit::RestCommitTransport;
+use crate::rest_plan::PlanRequest;
 use krishiv_common::config::{
     CATALOG_MAX_METADATA_BYTES, Config, ConfigValue, ICEBERG_MANIFEST_CACHE_BYTES,
 };
@@ -96,6 +98,18 @@ pub fn pinned_version(pin: Pin) -> VersionSpec {
         },
         None => VersionSpec::Id(snapshot_id),
     }
+}
+
+/// The pin of `snapshot`, a state of the table `metadata` describes; `None` without a snapshot.
+fn pin_of(metadata: &TableMetadata, snapshot: &TableSnapshot) -> Option<Pin> {
+    let id = snapshot.snapshot_id?;
+    // A snapshot that records no schema id is pinned with the schema resolved now:
+    // the current schema may have moved when the pin is opened again.
+    let recorded = metadata.snapshot_by_id(id).and_then(|s| s.schema_id());
+    Some(Pin {
+        version: TableVersion(id),
+        schema_id: (recorded != Some(snapshot.schema_id)).then_some(snapshot.schema_id),
+    })
 }
 
 /// The newest table format this build reads (iceberg-rust parses 1 to 3).
@@ -168,15 +182,7 @@ impl IcebergMetadata {
     /// As [`IcebergTable::snapshot`].
     pub fn resolve_read(&self, version: &VersionSpec) -> Result<IcebergRead, KrishivError> {
         let snapshot = self.snapshot(version)?;
-        let pin = snapshot.snapshot_id.map(|id| {
-            // A snapshot that records no schema id is pinned with the schema resolved now:
-            // the current schema may have moved when the pin is opened again.
-            let recorded = self.0.snapshot_by_id(id).and_then(|s| s.schema_id());
-            Pin {
-                version: TableVersion(id),
-                schema_id: (recorded != Some(snapshot.schema_id)).then_some(snapshot.schema_id),
-            }
-        });
+        let pin = pin_of(&self.0, &snapshot);
         let canonical = match (version, snapshot.snapshot_id) {
             (VersionSpec::Current, _) | (_, None) => Canonical::Current,
             (VersionSpec::Branch(name) | VersionSpec::Ref(name), _) if name == "main" => {
@@ -242,6 +248,25 @@ impl IcebergMetadata {
         }
     }
 
+    /// What to ask a catalog that plans the scans of `read`, before a filter and columns are added: with the
+    /// names of the schema recorded with the snapshot, and nothing named when none is recorded. This differs
+    /// from Java, which reads a branch in the table's current schema: the catalog's current schema can be
+    /// newer than the one this table was loaded with, and the snapshot's never changes.
+    #[must_use]
+    pub fn plan_request(&self, read: &TableSnapshot) -> PlanRequest {
+        let recorded = read
+            .snapshot_id
+            .and_then(|id| self.0.snapshot_by_id(id)?.schema_id())
+            .and_then(|id| self.0.schema_by_id(id));
+        match (self.0.schema_by_id(read.schema_id), recorded) {
+            (Some(read), Some(recorded)) => PlanRequest::with_names(
+                SnapshotNames::new(scan::named_fields(read), scan::named_fields(recorded)),
+                &scan::schema_fields(recorded),
+            ),
+            _ => PlanRequest::default(),
+        }
+    }
+
     /// Whether `name` is a branch of the table (and not a tag or nothing).
     fn is_branch(&self, name: &str) -> Result<bool, KrishivError> {
         Ok(scan::snapshot_refs(&self.0)?
@@ -259,6 +284,13 @@ impl IcebergMetadata {
     #[must_use]
     pub fn location(&self) -> &str {
         self.0.location()
+    }
+
+    /// The table's UUID; `None` when the metadata has the nil one, which names no table.
+    #[must_use]
+    pub fn table_uuid(&self) -> Option<String> {
+        let uuid = self.0.uuid();
+        (!uuid.is_nil()).then(|| uuid.to_string())
     }
 
     /// The directories a write puts files in that the table's properties set (`write.metadata.path`, and for data
@@ -326,6 +358,21 @@ fn follows_session_branch(metadata: &TableMetadata, name: &str) -> Result<bool, 
 }
 
 impl IcebergTable {
+    /// The table's UUID; `None` when the metadata has the nil one, which names no table.
+    #[must_use]
+    pub fn table_uuid(&self) -> Option<String> {
+        let uuid = self.table.metadata().uuid();
+        (!uuid.is_nil()).then(|| uuid.to_string())
+    }
+
+    /// The pin a query keeps of `snapshot`, which [`Self::snapshot`] returned; `None` without a
+    /// snapshot. It names the schema when that is not the snapshot's own, as
+    /// [`IcebergMetadata::resolve_read`]'s does.
+    #[must_use]
+    pub fn pin(&self, snapshot: &TableSnapshot) -> Option<Pin> {
+        pin_of(self.table.metadata(), snapshot)
+    }
+
     /// Whether a read that selects no version reads `name`, the session's `spark.wap.branch`: see
     /// [`IcebergMetadata::session_branch_version`].
     ///

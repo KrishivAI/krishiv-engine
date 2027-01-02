@@ -91,7 +91,6 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let rights = Rights::of(&session.state, recheck(&df, &reads));
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
-
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let mut facts = None;
     let lowered = lower(

@@ -145,6 +145,14 @@ SQLSTATE `0A000`.
 The catalog <catalog> serves <relationName> with <feature>, which Krishiv does not support yet, so the table was not read.
 ~~~
 
+## KRISHIV_CLOUD_FILES_QUEUE_ERROR
+
+SQLSTATE `08000`.
+
+~~~text
+The queue of file notifications could not <operation>: <reason>. Check 'cloudFiles.queueUrl' or 'cloudFiles.queueName' and that the service can be reached; the log has the details.
+~~~
+
 ## KRISHIV_COMMITTED_FILE_MISSING
 
 SQLSTATE `58030`. Only operators see its details: a server sends a client the message with its values replaced.
@@ -238,7 +246,7 @@ The connector <connector> did not find what was asked for: <message>
 SQLSTATE `0A000`.
 
 ~~~text
-The connector <connector> cannot be used here: <reason> Connectors run only in embedded and single-process server mode.
+The connector <connector> cannot be used here: <reason>
 ~~~
 
 ## KRISHIV_COORDINATOR_START_REFUSED
@@ -1372,6 +1380,46 @@ SQLSTATE `42501`.
 The dataset <member> runs client code (<item>) that the owner of the pipeline did not deploy. Client code runs as the owner, so only the owner can deploy a change to it. Nothing was changed.
 ~~~
 
+## KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: it is named only in part. Missing or empty: <missing>. Set `krishiv.stream.writerToken`, `krishiv.stream.writerScope` and `krishiv.pipelines.requestId`, or none of them.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline, which the history no longer has. Use a new request id for a new start.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: its scope <scope> is not the id of the pipeline <pipeline>. A writer token is valid for one pipeline, and its scope is that pipeline's id.
+~~~
+
+## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: the pipeline <pipeline> is new and takes the scope of its first writer as its id, but <scope> cannot be that id. It must be a UUID in lower case with hyphens that no other pipeline has.
+~~~
+
 ## KRISHIV_POSTGRES_CDC_FAILED
 
 SQLSTATE `58000`.
@@ -1474,6 +1522,14 @@ SQLSTATE `54000`.
 
 ~~~text
 <operation> needs <needed> Python UDF workers at once, and at most <available> can serve it: "<setting>" is <value>, and one of those workers is kept for scalar Python UDFs when there are 2 or more. Raise "<setting>", or call fewer Python UDFs in one operator.
+~~~
+
+## KRISHIV_PYTHON_WORKER_MEMORY
+
+SQLSTATE `53200`.
+
+~~~text
+A Python UDF worker holding <residentBytes> bytes was stopped: its query needed <requestedBytes> more bytes and <availableBytes> were free. The memory of Python workers counts as their query's. Raise "krishiv.session.memoryLimit" (or "krishiv.memory.limit" when that is the smaller), or lower "krishiv.python.worker.maxPerSession" so fewer workers run at once.
 ~~~
 
 ## KRISHIV_PYTHON_WORKER_MODULE_MISSING
@@ -1652,6 +1708,22 @@ SQLSTATE `0A000`.
 The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.
@@ -1689,7 +1761,7 @@ Another run of the query commits to the table <table> as the <sink>: the newest 
 SQLSTATE `53100`. Only operators see its details: a server sends a client the message with its values replaced.
 
 ~~~text
-Spilling <requestedBytes> more bytes would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use). Increase "krishiv.spill.maxBytes" or run fewer spilling queries at once.
+Writing <requestedBytes> more bytes to disk would exceed the spill limit of <capBytes> bytes (<usedBytes> bytes are in use: <spillBytes> by spill files, <shuffleBytes> by shuffle files, <pythonBytes> by Python workers). Increase "krishiv.spill.maxBytes" or run fewer queries at once.
 ~~~
 
 ## KRISHIV_SPILL_FILE_CORRUPT
@@ -1746,6 +1818,22 @@ SQLSTATE `42501`.
 
 ~~~text
 The statement <statementId> does not exist or belongs to another caller.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_LIMIT
+
+SQLSTATE `53400`.
+
+~~~text
+The server already checks <limit> statements, the most at once. Retry when one has finished.
+~~~
+
+## KRISHIV_STATEMENT_CHECK_TIMEOUT
+
+SQLSTATE `HY008`.
+
+~~~text
+The check of the statement took longer than <limit> and was stopped.
 ~~~
 
 ## KRISHIV_STATEMENT_EXPIRED
@@ -1945,7 +2033,7 @@ The streaming query refused to start: checkpoint <file> was written by Krishiv <
 SQLSTATE `55000`.
 
 ~~~text
-Batch <batch> of streaming source <sourceId> has columns its schema does not have: <columns>. They are now part of the schema stored in <location>. Start the query again to continue: it reads the batch again with the new columns. Krishiv does not restart the query itself.
+Batch <batch> of streaming source <sourceId> has columns its schema does not have, or that need a wider type: <columns>. The schema stored in <location> now has them. Start the query again to continue: it reads the batch again with the new schema. Krishiv does not restart the query itself.
 ~~~
 
 ## KRISHIV_STREAM_COLUMNS_NOT_ADDABLE
@@ -2010,6 +2098,14 @@ SQLSTATE `22000`.
 
 ~~~text
 The inbox of the streaming source <source> lost data: segment <segment> <problem>. Its messages were already confirmed to the sender, which does not send them again. Restore the file from a backup of the checkpoint, or start the query with a new checkpoint to continue without them.
+~~~
+
+## KRISHIV_STREAM_KEYS_EMPTY
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: The expressions for hash of a StatefulOpClusteredDistribution should not be Nil. An AllTuples should be used to represent a distribution that only has a single partition.
 ~~~
 
 ## KRISHIV_STREAM_KEY_HASH_MISMATCH
@@ -2180,6 +2276,14 @@ SQLSTATE `40001`.
 The streaming query cannot write to its checkpoint location (log entry <slot>): the location is sealed, because the query moved to another one. Start the query on its new checkpoint location.
 ~~~
 
+## KRISHIV_STREAM_WRITER_FENCED.TOKEN_IN_USE
+
+SQLSTATE `40001`.
+
+~~~text
+The streaming query cannot write to its checkpoint location (log entry <slot>): the writer token <token> already belongs to another request than <requestId>. Two requests cannot share a token: start with a higher "krishiv.stream.writerToken", or repeat the first request with its own "krishiv.pipelines.requestId".
+~~~
+
 ## KRISHIV_STREAM_WRITER_FENCED.TOKEN_REQUIRED
 
 SQLSTATE `40001`.
@@ -2324,6 +2428,14 @@ SQLSTATE `0A000`.
 The feature <feature> is not supported by Krishiv yet.
 ~~~
 
+## KRISHIV_WATERMARK_DELAY_NEGATIVE
+
+SQLSTATE `22023`.
+
+~~~text
+requirement failed: delay threshold (<delay>) should not be negative.
+~~~
+
 ## KRISHIV_WEBHOOK_ADDRESS_REFUSED
 
 SQLSTATE `42501`.
@@ -2345,7 +2457,7 @@ The webhook signature is not valid: <reason>
 SQLSTATE `40003`.
 
 ~~~text
-The connection to the database was lost while a write to the table <tableName> was being committed, so it is not known whether the rows were stored. Krishiv does not retry the write, because a retry could store the rows twice. Check the table before you run the write again. Write id: <writeId>.
+The commit of write <writeId> to <target> may or may not have been applied: <reason>. Nothing was rolled back, and Krishiv does not retry the write, because a retry could store the rows twice. Check the target before you run the write again.
 ~~~
 
 ## KRISHIV_XPATH_FAILED

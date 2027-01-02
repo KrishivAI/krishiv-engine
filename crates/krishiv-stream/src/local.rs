@@ -36,6 +36,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::SourceGap;
+use crate::future_rows::EventTimeGuard;
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::plan_check::StoredOperator;
 use crate::record::{decode_record, record_path};
@@ -75,6 +76,8 @@ pub struct LocalTask {
     pub output: LocalOutput,
     /// The operators, source side first; never empty.
     pub stages: Vec<Stage>,
+    /// The watermarks, each with the stage whose input its event times are read from.
+    pub guards: Vec<(usize, EventTimeGuard)>,
     /// Makes each stage's execution context per epoch.
     pub contexts: EpochContexts,
 }
@@ -207,6 +210,7 @@ impl LocalQuery {
             input,
             output,
             stages,
+            guards,
             contexts,
         } in self.tasks
         {
@@ -245,7 +249,10 @@ impl LocalQuery {
                 events: events.clone(),
                 prepared,
             };
-            let step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
+            let mut step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
+            for (stage, guard) in guards {
+                step = step.with_event_time(stage, guard, None)?;
+            }
             let mut task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
                 .with_acks(Box::new(acks));
             if let Some(reservation) = in_flight {
@@ -915,7 +922,7 @@ impl CheckpointWriter for LocalWriter {
             epoch,
             source_offsets: state.offsets.clone(),
             state: snapshots,
-            watermarks: BTreeMap::new(),
+            watermarks: facts.watermarks,
             split_watermarks: BTreeMap::new(),
             ended_splits,
             key_group_hash: self.facts.key_group_hash,

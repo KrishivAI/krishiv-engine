@@ -589,15 +589,14 @@ async fn a_first_start_assigns_ids_and_no_snapshots() {
     assert_eq!(assigned.operators.len(), 1);
     assert_eq!(assigned.operators[0].id.0, 0);
     assert!(assigned.operators[0].restore.is_none());
-    let names: Vec<&String> = assigned.operators[0].layout.states.keys().collect();
+    assert_eq!(assigned.next_operator_id, 1);
+    let default = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(assigned.operators[0].new_states, [default]);
     assert_eq!(
-        names,
-        assigned.operators[0].new_states.iter().collect::<Vec<_>>()
+        assigned.operators[0].layout.place(default).unwrap(),
+        place(0)
     );
-    assert_eq!(
-        (assigned.next_operator_id, assigned.next_state_slot),
-        (1, 1)
-    );
+    assert_eq!(assigned.next_state_slot, 1);
     assert_eq!((assigned.partitions, assigned.partitions_kept), (3, None));
     assert!(assigned.backend.is_some());
     // State in memory has no instances to claim.
@@ -620,16 +619,17 @@ async fn a_restart_assigns_the_checkpoints_snapshots_and_partitions() {
     let checks = starting(&state, plan(5), &budget, &pool);
     let started = start(&log, &config(&state), &checks).await.unwrap();
     let assigned = checks.assign(&started).unwrap();
-    let restore = assigned.operators[0].restore.as_ref().unwrap();
+    let operator = &assigned.operators[0];
+    let restore = operator.restore.as_ref().unwrap();
     assert_eq!(
         (restore.epoch, &restore.snapshots),
         (EpochId(1), &snapshots)
     );
-    assert!(assigned.operators[0].new_states.is_empty());
-    assert_eq!(
-        (assigned.next_operator_id, assigned.next_state_slot),
-        (1, 1)
-    );
+    assert!(operator.new_states.is_empty());
+    let state = OperatorDescriptor::DEFAULT_STATE;
+    assert_eq!(operator.layout.place(state).unwrap(), place(0));
+    assert_eq!(assigned.next_state_slot, 1);
+    assert_eq!(assigned.next_operator_id, 1);
     let kept = PartitionsKept {
         configured: 5,
         checkpointed: 2,

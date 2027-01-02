@@ -114,6 +114,12 @@ impl Term {
                     "Cannot {purpose} by non-primitive source field: {ty}"
                 ));
             }
+            if self.transform.result_type(&field.field_type).is_err() {
+                return refuse(format!(
+                    "Invalid source type {ty} for transform: {}",
+                    self.transform
+                ));
+            }
         } else if self.transform.result_type(&field.field_type).is_err() {
             return refuse(format!(
                 "Cannot bind: {} cannot transform {ty} values from '{column}'",

@@ -15,7 +15,9 @@ use std::time::Duration;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use futures::executor::block_on;
+use krishiv_common::config::Config;
 use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_plan::{TableFormatIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup};
 use krishiv_session::{EngineRuntime, Session};
@@ -23,6 +25,7 @@ use krishiv_session::{EngineRuntime, Session};
 use super::UnityFactory;
 use super::delta_test_tables::{PLAIN, write_log, write_rows};
 use super::tests::path;
+use super::unity_read_tests::loaded_in_a_query;
 use super::vended::{VendedCache, VendedClock};
 use crate::http_test_server::{Reply, Server, serve};
 use crate::s3_test_server::{S3Server, serve_s3};
@@ -78,6 +81,8 @@ enum Vend {
     /// A `MANAGED` table on a server with `server.managed-table.use-delta-api-only`: `temporary-table-credentials`
     /// answers 400 `INVALID_ARGUMENT`, the Delta REST API's table `credentials` answers an S3 key for the location.
     ManagedDeltaApiOnly,
+    /// [`Self::NoExpiry`] with the `external_location_settings` of S3-compatible storage (v0.8.0).
+    S3Compatible,
     /// No credential at all (UC's `file:` answer).
     Nothing,
 }
@@ -128,6 +133,15 @@ fn uc_server_as(
                     format!(
                         r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "vended-secret",
                             "session_token": "vended-session"}}, "url": "{location}"}}"#
+                    ),
+                ),
+                Vend::S3Compatible => Reply::Json(
+                    200,
+                    format!(
+                        r#"{{"aws_temp_credentials": {{"access_key_id": "{VENDED}", "secret_access_key": "vended-secret",
+                            "session_token": "vended-session"}}, "url": "{location}", "external_location_settings":
+                            {{"s3_compatible": {{"endpoint": "http://minio.invalid:9000", "region": "us-east-1",
+                            "path_style_access": true}}}}}}"#
                     ),
                 ),
                 Vend::ManagedDeltaApiOnly => Reply::Json(
@@ -255,6 +269,76 @@ fn a_vended_delta_read_signs_every_request_with_the_vended_key() {
     assert!(s3.seen().iter().any(|r| r.object.contains("_delta_log")));
     let signed: BTreeSet<Option<String>> = BTreeSet::from([Some(VENDED.to_owned())]);
     assert_eq!(s3.key_ids(), signed);
+}
+
+/// The `unity` factory, keeping the catalog it built for the test to ask.
+#[derive(Debug, Default)]
+struct KeptUnity(Mutex<Option<Arc<dyn CallerCatalog>>>);
+
+impl CatalogFactory for KeptUnity {
+    fn kind(&self) -> CatalogType {
+        CatalogType::Unity
+    }
+
+    fn validate(&self, decl: &CatalogDecl, deps: &CatalogDeps) -> Result<(), KrishivError> {
+        UnityFactory.validate(decl, deps)
+    }
+
+    fn build(
+        &self,
+        decl: &CatalogDecl,
+        deps: &CatalogDeps,
+    ) -> Result<Arc<dyn CallerCatalog>, KrishivError> {
+        let built = UnityFactory.build(decl, deps)?;
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&built));
+        Ok(built)
+    }
+}
+
+/// The identity of a table read with a vended credential says so, and holds neither the key nor
+/// its secret: a reader of the plan fetches its own.
+#[test]
+fn a_vended_delta_table_is_named_without_its_credential() {
+    let s3 = serve_s3();
+    write_s3_table(&s3, true);
+    let (server, _calls) = uc_server_as("DELTA", LOCATION, Some("id-1"), Vend::NoExpiry);
+    let factory = Arc::new(KeptUnity::default());
+    let kept = Arc::clone(&factory);
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(factory)
+        .setting("krishiv.catalog.lake.type", "unity")
+        .setting("krishiv.catalog.lake.uri", server.base.as_str())
+        .setting("krishiv.catalog.lake.storage", "vended");
+    let runtime = EngineRuntime::builder()
+        .catalogs(setup)
+        .config("fs.s3a.endpoint", s3.endpoint.as_str())
+        .config("fs.s3a.region", "us-east-1")
+        .build()
+        .unwrap();
+    let s = Session::builder().runtime(runtime).build().unwrap();
+    assert_eq!(ids(&s), vec![1, 2]);
+    let catalog = kept.0.lock().unwrap().clone().unwrap();
+    let mut config = Config::new();
+    config.set("fs.s3a.endpoint", &s3.endpoint).unwrap();
+    config.set("fs.s3a.region", "us-east-1").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let meta = loaded_in_a_query(&catalog, dir.path(), config);
+    assert_eq!(meta.version(), Some(TableVersion(0)));
+    let identity = meta.identity.unwrap();
+    assert_eq!(identity.storage, TableStorage::Vended);
+    let TableFormatIdentity::Delta { metadata_id, root } = &identity.format else {
+        panic!("not a Delta identity: {identity:?}");
+    };
+    assert_eq!(metadata_id, "m");
+    let plain = root.as_plain().expect("the root holds no secret");
+    assert_eq!(plain.trim_end_matches('/'), LOCATION);
+    let shown = format!("{identity:?}");
+    for secret in [VENDED, "vended-secret", "vended-session"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
 }
 
 /// §4.3: an answer without `expiration_time` is kept for `vendedDefaultTtl`, then fetched again.
@@ -593,4 +677,30 @@ fn vended_answers_are_not_shared_across_delegated_unity_users() {
 #[test]
 fn a_managed_tables_vended_answers_are_not_shared_across_delegated_unity_users() {
     delegated_users_get_their_own_vended_answers(true);
+}
+
+/// Unity Catalog 0.8.0 marks a key of S3-compatible storage, which must not go to AWS: with no endpoint in the
+/// server's settings the read is refused and says what to set; with one, that endpoint is read, never the catalog's.
+#[test]
+fn a_key_of_s3_compatible_storage_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::unity_vended_read_tests::a_key_of_s3_compatible_storage_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
+    let (server, _) = uc_server(LOCATION, Some("id-1"), Vend::S3Compatible);
+    let (s, _) = session(&server, None);
+    let e = run(&s, QUERY).unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+
+    let s3 = serve_s3();
+    write_s3_table(&s3, false);
+    let (server, _) = uc_server(LOCATION, Some("id-1"), Vend::S3Compatible);
+    let (s, _) = session(&server, Some(&s3));
+    assert!(!ids(&s).is_empty());
 }

@@ -1,22 +1,6 @@
 {
   "entries": [
     {
-      "id": "try_element_at#41f8d5ba85a9/ansi_on",
-      "reason": "SELECT try_element_at(map('a', 1), 2) | resolves to int where Spark has DATATYPE_MISMATCH.MAP_FUNCTION_DIFF_TYPES"
-    },
-    {
-      "id": "try_element_at#41f8d5ba85a9/ansi_off",
-      "reason": "SELECT try_element_at(map('a', 1), 2) | resolves to int where Spark has DATATYPE_MISMATCH.MAP_FUNCTION_DIFF_TYPES"
-    },
-    {
-      "id": "try_element_at#4ea78500cb3d/ansi_on",
-      "reason": "SELECT try_element_at(array(1, 2, 3), NULL) | resolves to int where Spark has DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "try_element_at#4ea78500cb3d/ansi_off",
-      "reason": "SELECT try_element_at(array(1, 2, 3), NULL) | resolves to int where Spark has DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
       "id": "try_element_at#53b23d77c167/ansi_on",
       "reason": "SELECT try_element_at(array(1, 2, 3), 2) | int where Spark has int not null"
     },

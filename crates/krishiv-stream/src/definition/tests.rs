@@ -5,10 +5,13 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType as ArrowType, Field};
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
+use krishiv_exec::physical::{StreamDedupKey, StreamDedupTime};
 use krishiv_plan::{
     BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr,
     ResolvedFunction,
 };
+
+use krishiv_types::ArrayType;
 
 use super::*;
 use crate::lower::tests::leaf;
@@ -209,4 +212,285 @@ fn the_stored_values_never_change() {
         (hashes.lineage, hashes.detail),
         (8_472_076_858_925_453_639, 4_993_733_814_892_336_224)
     );
+}
+
+fn generate(kind: GeneratorKind, outer: bool, layout: &[u64], id: u64, of: DataType) -> PhysNode {
+    PhysNode::Generate {
+        input: Box::new(leaf()),
+        layout: layout.iter().copied().map(AttrId).collect(),
+        kind,
+        outer,
+        arg: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+            BoundColumn {
+                id: AttrId(id),
+                name: format!("c{id}"),
+                data_type: of,
+                nullable: true,
+            },
+        )))),
+        subqueries: Vec::new(),
+    }
+}
+
+fn longs() -> DataType {
+    DataType::Array(std::sync::Arc::new(ArrayType::new(DataType::Long, true)))
+}
+
+/// The generated columns take the place of the one the generator reads, at the end.
+#[test]
+fn a_generator_says_what_it_reads_and_how() {
+    let abc = source(&["a", "b", "c"], true);
+    let over = |kind, outer, id, of| {
+        let node = generate(kind, outer, &[0, 1, 2], id, of);
+        abc.above(&node).unwrap()
+    };
+    let explode = over(GeneratorKind::Explode, false, 1, longs());
+    assert_eq!(explode.columns.len(), 3);
+    assert_eq!(explode.columns[..2], [abc.columns[0], abc.columns[2]]);
+    assert!(!abc.columns.contains(&explode.columns[2]));
+
+    let others = [
+        over(GeneratorKind::Explode, true, 1, longs()),
+        over(GeneratorKind::Explode, false, 2, longs()),
+        over(GeneratorKind::PosExplode, false, 1, longs()),
+    ];
+    for (at, other) in others.iter().enumerate() {
+        assert_ne!(explode.rows, other.rows, "{at}");
+    }
+    assert_eq!(explode.columns, others[0].columns, "outer changes the rows");
+    assert_eq!(others[2].columns.len(), 4, "the position and the element");
+    assert_ne!(others[2].columns[2], others[2].columns[3]);
+
+    // Pruning or moving the columns it does not read changes nothing.
+    let ab = source(&["a", "b"], true);
+    let pruned = generate(GeneratorKind::Explode, false, &[8, 9], 9, longs());
+    let pruned = ab.above(&pruned).unwrap();
+    assert_eq!(pruned.rows, explode.rows);
+    assert_eq!(pruned.columns, [explode.columns[0], explode.columns[2]]);
+
+    let wrong = generate(GeneratorKind::Explode, false, &[0, 1, 2], 1, DataType::Long);
+    abc.above(&wrong).unwrap_err();
+}
+
+/// Checkpoints hold this value too.
+#[test]
+fn the_stored_values_over_a_generator_never_change() {
+    let rows = source(&["a", "b"], true);
+    let node = generate(GeneratorKind::Explode, false, &[0, 1], 1, longs());
+    let hashes = sum_by_first(&rows.above(&node).unwrap());
+    assert_eq!(
+        (hashes.lineage, hashes.detail),
+        (10_912_466_846_532_595_749, 767_436_154_243_182_217)
+    );
+}
+
+/// The windows of column 0 in microseconds, as the analyzer calls them, by the function `id`.
+fn windows(id: FunctionId, size: i64, slide: i64, start: i64) -> Arc<Expr> {
+    let mut args = vec![Arc::new(column(0))];
+    args.extend(
+        [size, slide, start].map(|us| Arc::new(Expr::new(ExprNode::Literal(Literal::Long(us))))),
+    );
+    Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Function(
+        ResolvedFunction {
+            id,
+            kind: FunctionKind::Scalar,
+            args,
+            distinct: false,
+            filter: None,
+            within_group: Vec::new(),
+            data_type: longs(),
+            nullable: false,
+            deterministic: true,
+        },
+    ))))
+}
+
+/// Spark goes on from the state of tumbling windows of another size and refuses the change to sliding ones (goldens
+/// `restart_tumbling_10s_to_20s`, `restart_tumbling_to_sliding`). It has no golden for another sliding size: refused.
+/// The detail tells the sizes apart, for `krishiv.stream.restore.onDefinitionChange=error`.
+#[test]
+fn tumbling_windows_of_another_size_keep_the_lineage() {
+    let rows = source(&["t", "v"], true);
+    let name = || "__time_windows".to_owned();
+    let own = || FunctionId::Registry {
+        name: name(),
+        id: 0,
+    };
+    let count = |id: FunctionId, (size, slide, start)| {
+        // As the analyzer plans it: a projection computes the array and the generator reads its column.
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id, size, slide, start),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
+        // The window is the last column.
+        let above = rows.above(&array).unwrap().above(&explode).unwrap();
+        let by_window = by(vec![2], vec![call(AggregateFunction::Sum, 1)]);
+        let hashes = above.aggregate(&by_window).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    };
+    let of = |spans| count(own(), spans);
+    let tumbling = of((10, 10, 0));
+    assert_eq!(of((10, 10, 0)), tumbling, "the same");
+    for other in [(20, 20, 0), (10, 10, 5)] {
+        let other = of(other);
+        assert_eq!(other.0, tumbling.0, "the input and the keys");
+        assert_ne!(other.1, tumbling.1, "another size or start");
+    }
+    let sliding = of((10, 5, 0));
+    assert_ne!(sliding.0, tumbling.0, "sliding");
+    assert_ne!(of((20, 5, 0)).0, sliding.0, "another sliding size");
+
+    let user = |size| {
+        let id = FunctionId::Udf {
+            name: name(),
+            version: 1,
+        };
+        count(id, (size, size, 0))
+    };
+    assert_ne!(user(10).0, tumbling.0, "a user's function");
+    assert_ne!(user(10).0, user(20).0, "whose arguments all count");
+}
+
+/// A filter on a tumbling window, and a deduplication whose event time is one but no key, read its size too: the detail
+/// tells it, once, and the lineage does not.
+#[test]
+fn a_tumbling_window_in_a_filter_or_an_event_time_is_in_the_detail() {
+    let rows = source(&["t", "v"], true);
+    let id = || FunctionId::Registry {
+        name: "__time_windows".to_owned(),
+        id: 0,
+    };
+    let filtered = |size| {
+        let predicate = windows(id(), size, size, 0);
+        let above = filter(leaf(), &[0, 1], predicate);
+        rows.above(&above).unwrap()
+    };
+    let generated = |size| {
+        let array = ProjectItemPlan::Expr {
+            expr: windows(id(), size, size, 0),
+            name: "windows".to_owned(),
+        };
+        let array = project(leaf(), &[0, 1], vec![at(0), at(1), array]);
+        let explode = generate(GeneratorKind::Explode, false, &[0, 1, 2], 2, longs());
+        rows.above(&array).unwrap().above(&explode).unwrap()
+    };
+    let by_value = |rows: &Definition| {
+        let sum = by(vec![1], vec![call(AggregateFunction::Sum, 0)]);
+        rows.aggregate(&sum).unwrap()
+    };
+    let first_of = |time| {
+        move |rows: &Definition| (rows.dedup(&dedup(&[(1, None)], time, within(5)))).unwrap()
+    };
+    let differ = |what: &str, one: OperatorHashes, two: OperatorHashes| {
+        assert_eq!(one.lineage, two.lineage, "{what}");
+        assert_ne!(one.detail, two.detail, "{what}");
+    };
+    let (ten, twenty) = (filtered(10), filtered(20));
+    let (one, two) = (by_value(&ten), by_value(&twenty));
+    differ("an aggregate over a filter", one.0, two.0);
+    assert_eq!(one.1, two.1, "told once");
+    let (one, two) = (first_of(None)(&ten), first_of(None)(&twenty));
+    differ("a deduplication over a filter", one.0, two.0);
+    assert_eq!(one.1.rows, two.1.rows, "told once");
+
+    // The rows alone, so that only the event time differs.
+    let windowed = |size| Definition {
+        rows: rows.rows,
+        ..generated(size)
+    };
+    let (one, two) = (
+        first_of(Some(2))(&windowed(10)),
+        first_of(Some(2))(&windowed(20)),
+    );
+    differ("an event time", one.0, two.0);
+}
+
+/// A deduplication of columns 0.. by `keys`, `time` its event time column.
+fn dedup(
+    keys: &[(usize, Option<usize>)],
+    time: Option<usize>,
+    kind: StreamDedupKind,
+) -> StreamDedupPlan {
+    StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        input: Box::new(leaf()),
+        keys: (keys.iter())
+            .map(|&(column, field)| StreamDedupKey {
+                column,
+                field,
+                data_type: DataType::Long,
+            })
+            .collect(),
+        time: time.map(|column| StreamDedupTime {
+            column,
+            window: false,
+        }),
+        kind,
+    }
+}
+
+const fn within(delay_us: i64) -> StreamDedupKind {
+    StreamDedupKind::WithinWatermark { delay_us }
+}
+
+/// The keys are what the state is of; the form and the event time are how it is kept; a new delay
+/// is neither, because Spark takes one on a restart.
+#[test]
+fn a_deduplication_says_its_keys_and_how_long_it_keeps_them() {
+    let rows = source(&["a", "b", "c"], true);
+    let of = |keys: &[(usize, Option<usize>)], time, kind| {
+        let (hashes, above) = rows.dedup(&dedup(keys, time, kind)).unwrap();
+        assert_eq!(above.columns, rows.columns, "the columns pass through");
+        assert_ne!(above.rows, rows.rows, "the rows are fewer");
+        (hashes.lineage, hashes.detail)
+    };
+    let one = of(&[(0, None)], Some(2), within(5));
+    assert_eq!(one, of(&[(0, None)], Some(2), within(9)), "the delay");
+
+    for keys in [
+        &[(1, None)][..],
+        &[(0, None), (1, None)],
+        &[(0, Some(0))],
+        &[(0, Some(1))],
+    ] {
+        let other = of(keys, Some(2), within(5));
+        assert_ne!(one.0, other.0, "{keys:?}");
+        assert_eq!(one.1, other.1, "{keys:?}");
+    }
+    let forms = [
+        of(&[(0, None)], Some(2), StreamDedupKind::Keys),
+        of(&[(0, None)], Some(1), within(5)),
+        of(&[(0, None)], None, StreamDedupKind::Keys),
+    ];
+    for (at, form) in forms.iter().enumerate() {
+        assert_eq!(one.0, form.0, "{at}");
+        assert_ne!(one.1, form.1, "{at}");
+    }
+}
+
+/// Checkpoints hold these values too, one pair for each form.
+#[test]
+fn the_stored_values_of_a_deduplication_never_change() {
+    let rows = source(&["a", "b"], false);
+    let stored = [StreamDedupKind::Keys, within(5)].map(|kind| {
+        let plan = dedup(&[(0, None)], Some(1), kind);
+        let hashes = rows.dedup(&plan).unwrap().0;
+        (hashes.lineage, hashes.detail)
+    });
+    assert_eq!(
+        stored,
+        [
+            (8_974_572_850_556_804_156, 116_060_047_053_376_183),
+            (8_974_572_850_556_804_156, 7_793_093_660_888_555_292),
+        ]
+    );
+}
+
+#[test]
+fn a_deduplication_of_a_column_that_is_not_there_is_an_error() {
+    let rows = source(&["a"], true);
+    let plan = dedup(&[(1, None)], None, StreamDedupKind::Keys);
+    rows.dedup(&plan).unwrap_err();
 }

@@ -213,8 +213,23 @@ pub trait ScanPushdown: Send + Sync {
     fn decides_once(&self) -> bool {
         false
     }
-    /// Decides every conjunct at once, once per physical plan, and only when the query has a filter over the scan (the planner
-    /// does not call it otherwise: Spark's `explain()` of an unfiltered scan calls nothing).
+    /// Whether a scan that decides once is asked even when it has nothing to decide: with no filter over it, or
+    /// under a security barrier, whose filter is never offered. [`Self::decide`] then gets no conjunct and binds
+    /// the read. For a scan that can only read through its [`BoundScan`](super::BoundScan), such as one whose
+    /// files a catalog plans just before the query runs. Default false.
+    fn decides_without_filter(&self) -> bool {
+        false
+    }
+    /// Whether a scan that decides once is offered its filter whole, as one conjunct and with nothing inferred,
+    /// instead of Spark's list of conjuncts. For a scan that takes none of them: what it leaves is then the
+    /// filter as written, whose conjuncts keep their order (an error one of them raises stays, and a row the
+    /// one before it drops still raises none). Default false.
+    fn decides_whole_filter(&self) -> bool {
+        false
+    }
+    /// Decides every conjunct at once, once per physical plan, and only when the query has a filter over the scan or
+    /// [`Self::decides_without_filter`] (the planner does not call it otherwise: Spark's `explain()` of an unfiltered
+    /// scan calls nothing).
     /// May run user code; never reads rows.
     ///
     /// # Errors
@@ -258,6 +273,40 @@ pub trait ScanPushdown: Send + Sync {
         Err(internal(
             "this scan does not read in-memory batches".to_owned(),
         ))
+    }
+    /// The same scan reading exactly the partitions of `splits`, with the
+    /// pushdown the driver decided, as a distributed task does: the connector
+    /// is asked neither again. The default refuses: only the scans of SDK
+    /// connectors honour it.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` for a scan that is not a connector's.
+    fn with_connector_splits(
+        &self,
+        splits: &Arc<crate::physical::ConnectorSplits>,
+    ) -> Result<Arc<dyn ScanPushdown>> {
+        let _ = splits;
+        Err(internal(
+            "this scan does not read a connector's partitions".to_owned(),
+        ))
+    }
+    /// Plans the partitions of a connector's scan of `projection` for the
+    /// tasks that will read them. The driver calls it once per scan; it runs
+    /// the connector's code and may wait on the network.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` by default; whatever the connector's planning raises.
+    fn plan_splits<'a>(
+        &'a self,
+        host: crate::connector::PlanHost,
+        projection: &'a [ColumnPath],
+    ) -> futures::future::BoxFuture<'a, Result<crate::physical::PlannedConnectorScan>> {
+        let _ = (host, projection);
+        Box::pin(async {
+            Err(internal(
+                "this scan does not read a connector's partitions".to_owned(),
+            ))
+        })
     }
     /// Whether rows of this scan can be read again by position
     /// ([`Self::take`]): the same read a second time gives the same rows.

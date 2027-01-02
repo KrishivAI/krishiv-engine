@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use krishiv_common::PrincipalKind;
 
@@ -220,7 +220,10 @@ impl MvStore for NoList {
     }
 
     fn replace(&self, entry: MvEntry, revision: u64) -> Result<Option<u64>, KrishivError> {
-        self.replaced.lock().unwrap().push(entry.clone());
+        self.replaced
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry.clone());
         self.views.replace(entry, revision)
     }
 

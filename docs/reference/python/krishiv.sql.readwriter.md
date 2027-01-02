@@ -98,6 +98,19 @@ def option(self, key: str, value: object) -> DataFrameReader
 
 Adds one reader option.
 
+### `option_secret`
+
+```python
+def option_secret(self, option: str, scope: str, key: str) -> DataFrameReader
+```
+
+Sets `option` to the secret `key` of the secret scope `scope`, by name: the engine reads the
+value when it opens the source, and no plan or message shows it.
+
+A Krishiv extension, not an Apache Spark API. Only a connector registered with the engine follows the
+reference, and a connector is registered from Rust: a file format, a table and a Python data source
+refuse it (`KRISHIV_UNSUPPORTED_FEATURE`).
+
 ### `options`
 
 ```python

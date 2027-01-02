@@ -4,21 +4,24 @@
 //! checkpoint it must restore (a rollback).
 //!
 //! A token is the platform's update generation. The engine stores and compares it, nothing more:
-//! a start below the log's highest token is refused, and of two equal ones the later start wins.
+//! a start below the log's highest token is refused. An equal one is a repeat: of the same request
+//! when both starts name one (`update_id`), else the later start wins.
 //! Without tokens every entry carries none, and the later start wins as before.
 
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
     ErrorClass, KrishivError, KrishivStreamWriterFencedLowerToken,
-    KrishivStreamWriterFencedReplaced, KrishivStreamWriterFencedTokenRequired,
+    KrishivStreamWriterFencedReplaced, KrishivStreamWriterFencedTokenInUse,
+    KrishivStreamWriterFencedTokenRequired,
 };
 use krishiv_types::stream::SinkId;
 
+use super::operator::Accepted;
 use super::start::Stop;
 use crate::checkpoint_file::{concurrent_update, refused_file};
 use crate::checkpoint_log::{Above, CheckpointLog};
-use crate::log_entry::{EntryHeader, entry_path};
+use crate::log_entry::{EntryBody, EntryHeader, EntryKind, entry_path};
 use crate::log_view::LogView;
 
 /// `krishiv.stream.stateFormatUpgrade`: whether a start may write a newer format than the
@@ -36,7 +39,8 @@ pub enum StateFormatUpgrade {
 pub struct WriterClaim {
     /// `krishiv.stream.writerToken`.
     pub token: Option<u64>,
-    /// The platform's update, kept in the `start` entry for people to read.
+    /// The request that starts the query, kept in the `start` entry. Another start with the same
+    /// token must name the same one.
     pub update_id: Option<String>,
     /// The checkpoint a rollback restores; the start is refused rather than restore another. An
     /// in-run restart leaves it unset: the log already holds the rollback.
@@ -72,10 +76,13 @@ pub struct StartReport {
 }
 
 impl StartReport {
-    /// Whether the checkpoint and every sink refuse an older writer.
+    /// Whether the checkpoint and every sink refuse an older writer. Without a sink nothing shows
+    /// that the output is protected, so an empty list is not enforced.
     #[must_use]
     pub fn is_enforced(&self) -> bool {
-        self.checkpoint_enforced && self.sinks.values().all(|enforced| *enforced)
+        self.checkpoint_enforced
+            && !self.sinks.is_empty()
+            && self.sinks.values().all(|enforced| *enforced)
     }
 }
 
@@ -137,6 +144,84 @@ impl WriterClaim {
             .into()),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a start whose token the log already has is a repeat of the request that brought it.
+    ///
+    /// The newest `start` with the token and an id decides: each one was accepted by this rule,
+    /// so all of them hold the same id. A log whose starts with the token have no id does not
+    /// say, and the later start wins. A token only a fence brought belongs to no start yet: just
+    /// the start that names its checkpoint may take it, which [`Self::named`] checks. An in-run
+    /// restart is held to the same rule: it repeats the request of the entry it follows. Entries
+    /// that were never accepted ([`Accepted`]) decide nothing, whatever token they name.
+    pub(super) async fn check_request(
+        &self,
+        log: &CheckpointLog,
+        view: &mut LogView,
+    ) -> Result<(), Stop> {
+        let (Some(token), Some(request)) = (self.token, &self.update_id) else {
+            return Ok(());
+        };
+        let head = view.head().map_err(KrishivError::from)?;
+        if head.and_then(|h| h.max_token) != Some(token) {
+            return Ok(());
+        }
+        let in_use = |slot: u64| -> Stop {
+            KrishivError::from(KrishivStreamWriterFencedTokenInUse {
+                slot: slot.to_string(),
+                token: token.to_string(),
+                request_id: request.clone(),
+            })
+            .into()
+        };
+        let mut without_id = false;
+        let mut unknown = None;
+        let mut fence = None;
+        let mut whole = false;
+        let mut seen = 0;
+        let mut accepted = Accepted::default();
+        loop {
+            // The entries read before this call come first.
+            let Some((slot, entry)) = view.entries().nth(seen) else {
+                if log.read_next(view).await? {
+                    continue;
+                }
+                if whole {
+                    break;
+                }
+                if !log.extend(view).await? {
+                    return Err(Stop::Moved);
+                }
+                whole = true;
+                continue;
+            };
+            seen += 1;
+            let Ok(entry) = entry else {
+                unknown.get_or_insert(slot);
+                continue;
+            };
+            if !accepted.takes(entry) {
+                continue;
+            }
+            if entry.header.max_token != Some(token) {
+                break;
+            }
+            match (entry.kind, &entry.body) {
+                (EntryKind::Start, Ok(EntryBody::Start(start))) => match &start.update_id {
+                    Some(id) if id == request => return Ok(()),
+                    Some(_) => return Err(in_use(slot)),
+                    None => without_id = true,
+                },
+                (EntryKind::Start, _) => return Err(in_use(slot)),
+                (EntryKind::Fence, _) => fence = Some(slot),
+                _ => {}
+            }
+        }
+        let names_checkpoint = fence.is_some() && self.expected_checkpoint.is_some();
+        if names_checkpoint || (without_id && unknown.is_none()) {
+            return Ok(());
+        }
+        Err(in_use(unknown.or(fence).or(view.head_slot()).unwrap_or(0)))
     }
 
     /// Refuses a start that would raise the checkpoint's format when the claim does not allow it.

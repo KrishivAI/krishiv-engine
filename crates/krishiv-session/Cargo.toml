@@ -107,7 +107,7 @@ arrow-select.workspace = true
 futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt", "json"] }
 wat.workspace = true
 
@@ -223,6 +223,18 @@ required-features = ["streaming"]
 
 [[test]]
 name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_aggregation_goldens"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_aggregate_goldens"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_dedup_goldens"
 required-features = ["streaming"]
 
 [[test]]

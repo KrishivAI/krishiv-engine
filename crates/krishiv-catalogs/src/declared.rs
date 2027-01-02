@@ -184,6 +184,12 @@ fn rest_auth(
             Ok(krishiv_common::secret::SecretString::new(""))
         }
     };
+    let login = |c: &krishiv_session::catalog_decl::ActorClient| -> Result<_, KrishivError> {
+        Ok((
+            c.client_id.clone(),
+            secret(&c.client_secret, "clientSecret")?,
+        ))
+    };
     Ok(match &decl.auth {
         CatalogAuth::None if decl.options.contains_key("signingName") => sigv4_auth(decl, resolve)?,
         CatalogAuth::None => RestAuth::None,
@@ -223,18 +229,14 @@ fn rest_auth(
             token_endpoint,
             scope,
             actor,
+            client,
         } => RestAuth::Delegated {
             forward: *delegation == Delegation::Forward,
             audience: audience.clone(),
             token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
             scope: scope.clone(),
-            actor: match actor {
-                Some(a) => Some((
-                    a.client_id.clone(),
-                    secret(&a.client_secret, "clientSecret")?,
-                )),
-                None => None,
-            },
+            actor: actor.as_ref().map(login).transpose()?,
+            client: client.as_ref().map(login).transpose()?,
             limits: DelegationLimits {
                 max_exchanges_per_minute: deps.max_exchanges_per_minute,
                 max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
@@ -412,7 +414,7 @@ fn encode_identity(key: &IdentityKey) -> String {
 pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
     let (Some(_), Some(limit_key)) = (&caller.identity.principal_id, &caller.identity.limit_key)
     else {
-        return RestCaller::server();
+        return RestCaller::server().with_metadata_only(caller.metadata_only);
     };
     let subject = caller.credential.as_ref().map(|c| {
         SubjectToken::new(
@@ -430,7 +432,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.authenticated_with(),
         subject,
     )
-    .with_actor(caller.identity.actor.clone());
+    .with_actor(caller.identity.actor.clone())
+    .with_metadata_only(caller.metadata_only);
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,
@@ -460,6 +463,12 @@ mod iceberg_read;
 mod metastore;
 mod metric_views;
 mod rest_views;
+#[cfg(any(
+    feature = "hive-session",
+    feature = "glue-session",
+    feature = "unity-session"
+))]
+mod scan_io;
 #[cfg(feature = "sqlite")]
 mod sql;
 #[cfg(feature = "sqlite")]
@@ -509,6 +518,8 @@ mod default_tests;
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(test)]
+mod dml_v3_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
@@ -548,6 +559,8 @@ mod time_travel_tests;
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_live_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]

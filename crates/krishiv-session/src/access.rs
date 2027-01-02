@@ -29,6 +29,7 @@ use krishiv_sql::{
 };
 
 mod analysis_stage;
+mod app;
 mod audit_records;
 mod guarded_write;
 mod intersection;
@@ -37,11 +38,13 @@ mod own_refusals;
 mod path_prefix;
 mod quiet_policy;
 mod read_only;
+mod reserved_names;
 mod statement_context;
 mod write_target;
 pub(crate) use write_target::WriteTargetPolicy;
 
 pub use analysis_stage::{AnalysisStage, StageWatch};
+pub(crate) use app::{app_policy, refuse_app_in};
 use audit_records::READ_ONLY_PROVIDER;
 pub(crate) use audit_records::{audit, audit_read, audit_read_only, log_access_change, log_denial};
 pub(crate) use guarded_write::refuse_guarded_write;
@@ -51,6 +54,7 @@ pub(crate) use path_prefix::same_place;
 pub use path_prefix::{allowed_roots, overlap, resolve_links};
 pub(crate) use quiet_policy::QuietPolicy;
 pub use read_only::ReadOnlyPolicy;
+use reserved_names::{reject_system_namespace, reject_system_write};
 pub use statement_context::StatementContext;
 
 use crate::dataframe::DataFrame;
@@ -182,19 +186,47 @@ impl Session {
     /// (the name as written), and `Manage` on the cluster for `ADMIN` ([`required_targets`]). With
     /// `skip_unplaced`, a target that cannot be placed (an `IDENTIFIER(:marker)` name of text not yet
     /// bound) is left out instead of failing.
-    fn add_targets(
+    pub(crate) fn add_targets(
         &self,
         securables: &mut Vec<SecurableUse>,
         statement: &Statement,
         env: &QueryEnv,
         skip_unplaced: bool,
     ) -> Result<(), KrishivError> {
+        self.add_spelled_targets(securables, statement, env, skip_unplaced, false)
+    }
+
+    /// The targets of `statement` as its run asks for them, those that cannot be placed left out. The run
+    /// asks for a name as written and for the folded one ([`Self::securables_of`]). A declared catalog may
+    /// hold different objects under the two, so both are in the list when they differ; in the session's own
+    /// catalog they are one object, listed as written.
+    pub(crate) fn asked_targets(
+        &self,
+        statement: &Statement,
+        env: &QueryEnv,
+    ) -> Result<Vec<SecurableUse>, KrishivError> {
+        let mut targets = Vec::new();
+        self.add_spelled_targets(&mut targets, statement, env, true, true)?;
+        Ok(targets)
+    }
+
+    fn add_spelled_targets(
+        &self,
+        securables: &mut Vec<SecurableUse>,
+        statement: &Statement,
+        env: &QueryEnv,
+        skip_unplaced: bool,
+        every_spelling: bool,
+    ) -> Result<(), KrishivError> {
         // A bare `DROP VIEW` of a stored view is checked as the qualified one when it runs.
-        if let Statement::DropView(v) = statement
-            && let Some(stored) = self.stored_drop_view(v, env)
-            && self.stored_namespace_in(env).is_ok()
-        {
-            return self.add_targets(securables, &stored, env, skip_unplaced);
+        if let Some(stored) = self.bare_stored_drop(statement, env) {
+            return self.add_spelled_targets(
+                securables,
+                &stored,
+                env,
+                skip_unplaced,
+                every_spelling,
+            );
         }
         for target in required_targets(statement, &env.parser) {
             let placed = match self.securables_of(target.object, env) {
@@ -202,16 +234,22 @@ impl Session {
                 Err(_) if skip_unplaced => continue,
                 Err(e) => return Err(e),
             };
-            if let Some(securable) = placed.into_iter().next()
-                && !securables
+            let spellings = if every_spelling && !placed.first().is_some_and(in_own_catalog) {
+                placed.len()
+            } else {
+                1
+            };
+            for securable in placed.into_iter().take(spellings) {
+                if !securables
                     .iter()
                     .any(|s| s.securable == securable && s.privilege == target.privilege)
-            {
-                securables.push(SecurableUse {
-                    securable,
-                    privilege: target.privilege,
-                    columns: std::collections::BTreeSet::new(),
-                });
+                {
+                    securables.push(SecurableUse {
+                        securable,
+                        privilege: target.privilege,
+                        columns: std::collections::BTreeSet::new(),
+                    });
+                }
             }
         }
         Ok(())
@@ -358,6 +396,7 @@ impl Session {
         class: StatementClass,
         env: &QueryEnv,
     ) -> Result<(), KrishivError> {
+        self.app_statement(statement, class)?;
         match self.state.mode {
             SessionMode::ReadOnly | SessionMode::ReadOnlyBuiltins
                 if matches!(statement, Statement::Use(_)) => {}
@@ -372,7 +411,7 @@ impl Session {
                 no_paths_statement(class, statement)
                     .map_err(|e| audit_read_only(&self.state, class, e))?;
             }
-            SessionMode::Full => {}
+            SessionMode::Full | SessionMode::Check => {}
         }
         self.fresh_access_stage().await;
         self.check_targets(statement, env, Some(class)).await
@@ -699,6 +738,26 @@ impl Session {
             // Refused on the table itself, so the failure tells nothing about it.
             Err(_) => Ok(base),
         }
+    }
+
+    /// `used` with each write of a branch (`t.branch_b`) as the write of its table, as
+    /// [`Self::branch_write_securable`] places it when the statement runs; each use once.
+    ///
+    /// # Errors
+    /// The catalog's failure, as when the statement runs.
+    pub(crate) async fn place_branch_writes(
+        &self,
+        used: Vec<SecurableUse>,
+        env: &QueryEnv,
+    ) -> Result<Vec<SecurableUse>, KrishivError> {
+        let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
+        for mut one in used {
+            one.securable = self
+                .branch_write_securable(one.securable, one.privilege, env)
+                .await?;
+            merge_reads(&mut out, std::slice::from_ref(&one));
+        }
+        Ok(out)
     }
 
     /// Whether `privilege` on `securable` is the first write of the table a `CREATE TABLE .. AS`
@@ -1092,6 +1151,25 @@ impl Session {
         Ok(())
     }
 
+    /// `Usage` on `System("udf")` before a metadata analysis that calls a client's Python or WebAssembly
+    /// function is planned: planning prepares the function, which can start a worker. A denial is audited.
+    pub(crate) async fn authorize_planned_functions(
+        &self,
+        analysis: &crate::dataframe::Analysis,
+    ) -> Result<(), KrishivError> {
+        if !krishiv_plan::runs_client_function(analysis.analyzed.plan.root()) {
+            return Ok(());
+        }
+        let r = authorize(
+            &*self.state.policy,
+            &self.state.principal,
+            &Securable::System(crate::auth::SYSTEM_UDF.to_owned()),
+            Privilege::Usage,
+        )
+        .await;
+        audit(self, StatementClass::Read, r)
+    }
+
     /// Checks that this session's principal holds `privilege` on `securable` under the
     /// session's policy, outside any statement: what a server checks for a request before it
     /// runs one (the Connect request classes of ADR 0046 §3b). Fails closed as every check
@@ -1470,6 +1548,17 @@ fn unplaceable(what: &str) -> KrishivError {
     .into()
 }
 
+/// Whether `securable` is an object of the session's own catalog, which holds one object for all the spellings
+/// of a name.
+fn in_own_catalog(securable: &Securable) -> bool {
+    let catalog = match securable {
+        Securable::Table(ident) | Securable::View(ident) => Some(&ident.catalog),
+        Securable::Namespace(parts) | Securable::Function(parts) => parts.first(),
+        _ => None,
+    };
+    catalog.is_some_and(|c| c == crate::catalog::CATALOG)
+}
+
 /// `ident` as a case-insensitive catalog sees it (the catalog name is kept).
 fn folded(ident: &TableIdent) -> TableIdent {
     TableIdent {
@@ -1590,17 +1679,35 @@ pub(crate) async fn authorize_checked(
     privileges: &[Privilege],
     class: StatementClass,
 ) -> Result<(), KrishivError> {
+    let record = |r| audit(session, class, r);
+    authorize_by(session, &*session.state.policy, checked, privileges, record).await
+}
+
+/// [`authorize_checked`] of `Select` inside a query's analysis: its policy, and no audit record
+/// in a trial analysis ([`audit_read`]).
+pub(crate) async fn authorize_read(
+    session: &Session,
+    env: &QueryEnv,
+    checked: &Checked,
+) -> Result<(), KrishivError> {
+    let record = |r| audit_read(session, env, r);
+    let policy = &*env.analysis.policy;
+    authorize_by(session, policy, checked, &[Privilege::Select], record).await
+}
+
+/// The body of [`authorize_checked`]: asks `policy`, and `record`s each answer.
+async fn authorize_by(
+    session: &Session,
+    policy: &dyn AccessPolicy,
+    checked: &Checked,
+    privileges: &[Privilege],
+    record: impl Fn(Result<(), KrishivError>) -> Result<(), KrishivError>,
+) -> Result<(), KrishivError> {
     session.fresh_access_stage().await;
     let asked = Securable::Path(OptionValue::from_user("path", checked.at.display.clone()));
     for privilege in privileges {
-        let r = authorize(
-            &*session.state.policy,
-            &session.state.principal,
-            &asked,
-            *privilege,
-        )
-        .await;
-        if let Err(e) = audit(session, class, r) {
+        let r = authorize(policy, &session.state.principal, &asked, *privilege).await;
+        if let Err(e) = record(r) {
             // Re-issued with the caller's text and the same class: `authorize` names the securable only
             // in a 42501 and in the `UNSUPPORTED_FEATURE` of a filtered `Select`; any other error names
             // no path and passes as it is.
@@ -1768,85 +1875,6 @@ pub(crate) async fn may_list_namespace_as(
     false
 }
 
-/// `KRISHIV_RESERVED_NAME` for a statement that creates, replaces, drops or
-/// writes something in the `system` catalog (P2-T126) or the session catalog's `information_schema`
-/// namespace: those tables belong to the engine, whoever the principal is.
-fn reject_system_write(securable: &Securable, privilege: Privilege) -> Result<(), KrishivError> {
-    if !matches!(
-        privilege,
-        Privilege::Create | Privilege::Drop | Privilege::Modify
-    ) {
-        return Ok(());
-    }
-    let (name, kind) = match securable {
-        Securable::Table(t) | Securable::View(t) if crate::system::is_system(&t.catalog) => {
-            (t.to_string(), "tables")
-        }
-        Securable::Table(t) | Securable::View(t)
-            if t.catalog.eq_ignore_ascii_case(crate::catalog::CATALOG)
-                && matches!(t.namespace.as_slice(), [n] if crate::information_schema::is_namespace(n)) =>
-        {
-            (t.to_string(), "tables")
-        }
-        Securable::Namespace(parts)
-            if parts.first().is_some_and(|c| crate::system::is_system(c))
-                || matches!(parts.as_slice(), [c, n] if c.eq_ignore_ascii_case(crate::catalog::CATALOG)
-                    && crate::information_schema::is_namespace(n)) =>
-        {
-            (parts.join("."), "namespaces")
-        }
-        _ => return Ok(()),
-    };
-    Err(krishiv_common::error::KrishivReservedName {
-        name,
-        kind: kind.to_owned(),
-    }
-    .into())
-}
-
-/// `CREATE|DROP DATABASE|SCHEMA|NAMESPACE system`: the name itself is
-/// reserved, not only what would be created inside it.
-fn reject_system_namespace(statement: &Statement) -> Result<(), KrishivError> {
-    let name = match statement {
-        Statement::CreateNamespace(n) => &n.name,
-        Statement::DropNamespace(n) => &n.name,
-        _ => return Ok(()),
-    };
-    match name {
-        // `system` or `spark_catalog.system`: the same database, however
-        // it is spelled.
-        DdlName::Parts(o)
-            if match o.parts.as_slice() {
-                [first, second] => {
-                    crate::system::is_system(&first.value)
-                        || (first.value.eq_ignore_ascii_case("spark_catalog")
-                            && (crate::system::is_system(&second.value)
-                                || crate::information_schema::is_namespace(&second.value)))
-                }
-                [only] => {
-                    crate::system::is_system(&only.value)
-                        || crate::information_schema::is_namespace(&only.value)
-                }
-                parts => parts
-                    .first()
-                    .is_some_and(|p| crate::system::is_system(&p.value)),
-            } =>
-        {
-            Err(krishiv_common::error::KrishivReservedName {
-                name: o
-                    .parts
-                    .iter()
-                    .map(|p| p.value.as_str())
-                    .collect::<Vec<_>>()
-                    .join("."),
-                kind: "namespaces".to_owned(),
-            }
-            .into())
-        }
-        _ => Ok(()),
-    }
-}
-
 /// Table options are stored as text and never resolved, so a `secret('scope', 'key')` value would
 /// be kept as that literal text; it is refused as it is for `writeTo` (use a read or write option). The
 /// options are returned when none is a secret.
@@ -1875,7 +1903,7 @@ pub(crate) fn refuse_secret_options<'a>(
 /// parser's own tokens, so string literals are skipped and comments between the name and `(` are trivia, as in the
 /// parser; anything else that looks like a call counts (the check fails closed: a double-quoted `"secret"` counts
 /// whether or not `spark.sql.ansi.doubleQuotedIdentifiers` makes it a name).
-fn calls_secret(t: &str) -> bool {
+pub(crate) fn calls_secret(t: &str) -> bool {
     use krishiv_sql::lexer::{Sym, TokenKind, tokenize};
     let tokens: Vec<_> = tokenize(t)
         .into_iter()

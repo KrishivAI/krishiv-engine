@@ -502,6 +502,19 @@ impl DeltaTable {
         self.inner.snapshot.version()
     }
 
+    /// The table id of the log's `metaData` action: another one after the table was dropped and
+    /// created again at the same path.
+    #[must_use]
+    pub fn metadata_id(&self) -> &str {
+        self.inner.snapshot.table_configuration().metadata().id()
+    }
+
+    /// The URL of the table's root directory.
+    #[must_use]
+    pub fn root(&self) -> &str {
+        self.inner.engine.table_root().as_str()
+    }
+
     /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
     /// timestamp when the table keeps those, else the modification time of its commit file.
     ///

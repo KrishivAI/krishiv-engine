@@ -33,7 +33,7 @@ use krishiv_plan::{BoundColumn, ReadSource, Scan};
 
 use super::column_mapping::{Assigned, write_lineage};
 use crate::dataframe::DataFrame;
-use crate::delta::DELTA;
+use crate::delta::{DELTA, state_of};
 use crate::functions::col;
 use crate::session::{Session, internal};
 
@@ -152,11 +152,13 @@ impl Session {
                 let a = df.action_analysis().await?;
                 let table = a.env.catalog.delta.open(&source, name).await?;
                 let columns = delta_columns(&table)?;
+                let (version, identity) = state_of(&table)?;
                 let scan = Scan {
                     variant_requests: Vec::new(),
                     source,
                     output: bound(&columns),
-                    version: None,
+                    version: Some(version.into()),
+                    identity: Some(identity),
                 };
                 (scan, df.clone(), Some(a))
             }
@@ -335,6 +337,7 @@ impl Session {
             },
             output: bound(&columns),
             version: None,
+            identity: None,
         };
         // The rows, and no rows of the hidden table: its scan in the plan makes the
         // query load it, so the write's target resolves on the worker.
@@ -504,8 +507,9 @@ impl Session {
             },
         };
         // delta-spark merges the schemas on every `save` into an existing table.
-        let merge =
-            super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
+        // An app session changes no schema (DP-E2): the server's default does not apply to it.
+        let merge = !self.is_app()
+            && super::delta_evolution::merges_schema(option("mergeSchema").as_deref(), &env.config);
         if overwrite_schema {
             let with = match write_mode {
                 WriteMode::OverwriteByFilter(_) => Some("replaceWhere"),
@@ -797,6 +801,7 @@ impl Session {
         {
             return Ok(None);
         }
+        self.refuse_app(krishiv_sql::StatementClass::Write, "a write to a path")?;
         let qualified = self.qualify_path(path)?;
         self.authorize_qualified_root(
             &qualified,

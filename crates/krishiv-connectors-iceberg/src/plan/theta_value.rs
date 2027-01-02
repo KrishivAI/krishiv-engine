@@ -47,10 +47,11 @@ pub fn bench_estimate(array: &dyn Array, ty: &IcebergType) -> Option<f64> {
     update_column(&mut sketch, array, ty).then(|| sketch.estimate())
 }
 
-/// Whether a column of Iceberg type `ty` is sketched at all (`uuid` and the nested types are not).
+/// Whether a column of Iceberg type `ty` is sketched at all (`uuid`, `unknown`, `geometry`,
+/// `geography` and the nested types are not).
 #[must_use]
 pub(crate) fn sketched(ty: &IcebergType) -> bool {
-    !matches!(ty, IcebergType::Uuid)
+    *ty != IcebergType::Uuid && ty.is_ordered()
 }
 
 /// Updates `sketch` with every non-empty, non-null value of `array`, a column of Iceberg type `ty`.

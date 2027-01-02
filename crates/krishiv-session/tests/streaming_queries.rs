@@ -18,6 +18,7 @@ use krishiv_session::stream::StreamingQuery;
 use krishiv_session::{
     AccessDecision, AccessPolicy, BoxFuture, DataFrame, EngineRuntime, ForeachWriter,
     PathPrefixPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable, Session,
+    Trigger,
 };
 
 /// Five rows an epoch: `value` 0, 1, 2 and so on, one timestamp for each epoch.
@@ -133,6 +134,33 @@ fn an_aggregate_without_a_location_keeps_its_groups_across_epochs() {
         Ok::<_, KrishivError>(())
     })
     .unwrap();
+}
+
+/// An event time, or a window of one, as the grouping key. What the watermark drops and removes is in the goldens of
+/// `streaming_aggregation_goldens.rs`.
+#[test]
+fn an_aggregate_grouped_by_an_event_time_runs_in_update_and_complete_mode() {
+    let s = Session::new().unwrap();
+    let start = |keys: &str, watermark: bool, mode: &str| {
+        let mut rows = ticks(&s);
+        if watermark {
+            rows = rows.with_watermark("timestamp", "10 seconds").unwrap();
+        }
+        let counted = rows.select_expr([keys]).unwrap().group_by(["k"]).count();
+        let writer = counted.write_stream().format("noop").output_mode(mode);
+        let writer = writer.trigger(Trigger::AvailableNow);
+        block_on(async {
+            let query = writer.start().await?;
+            query.await_termination().await
+        })
+    };
+    let window = "window(timestamp, '10 seconds') AS k";
+    for keys in ["timestamp AS k", window] {
+        start(keys, true, "update").unwrap();
+        start(keys, true, "complete").unwrap();
+        start(keys, false, "update").unwrap();
+    }
+    start("value % 3 AS k", true, "update").unwrap();
 }
 
 /// Never state in memory behind a location that promises a restart.

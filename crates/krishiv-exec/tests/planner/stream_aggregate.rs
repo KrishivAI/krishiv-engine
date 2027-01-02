@@ -12,12 +12,17 @@ use krishiv_exec::physical::{OperatorId, PhysNode, StreamAggregatePlan};
 use krishiv_exec::planner::{DefaultPlanner, PhysicalPlanner as _};
 use krishiv_plan::{LogicalPlan, Plan, PlanNode, StreamScan};
 
-use super::env;
+use super::{Env, env};
 
 /// The plan of `sql` with its table read as a stream.
 fn planned(sql: &str) -> Result<PhysNode, KrishivError> {
     let env = env();
-    let query = Arc::clone(env.analyze(sql).root())
+    planned_stream(&env, &env.analyze(sql))
+}
+
+/// The physical plan of the analyzed `query` with its tables read as streams.
+pub(crate) fn planned_stream(env: &Env, query: &Plan) -> Result<PhysNode, KrishivError> {
+    let query = Arc::clone(query.root())
         .transform_up(&mut |p: Arc<LogicalPlan>| {
             let PlanNode::Scan(scan) = &p.node else {
                 return Ok::<_, Infallible>(p);
@@ -36,7 +41,7 @@ fn planned(sql: &str) -> Result<PhysNode, KrishivError> {
 }
 
 /// The streaming aggregates under `node`, the top one first.
-fn aggregates(node: &PhysNode) -> Vec<StreamAggregatePlan> {
+pub(crate) fn aggregates(node: &PhysNode) -> Vec<StreamAggregatePlan> {
     let mut found = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {

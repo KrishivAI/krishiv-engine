@@ -36,8 +36,8 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::{IcebergMetadata, IcebergViewMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
+use krishiv_plan::{TableRead, TableStorage};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
@@ -46,8 +46,10 @@ use krishiv_session::catalog_registry::{
     LoadedDeclared, ScanInputs,
 };
 
-use super::iceberg_read::{LastPart, base_table, describe, metadata_table_refused};
-use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
+use super::iceberg_read::{
+    LastPart, base_table, describe, followed_branch, metadata_table_refused,
+};
+use super::table::{EmbeddedLocations, OpenTable, iceberg_identity, open_iceberg};
 use super::{key_of, quoted, unsupported, writes};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
 use crate::location::{LocationPolicy, ServerLocations, check_location};
@@ -601,7 +603,7 @@ impl CallerCatalog for SqlCatalog {
                     LastPart::Selector(s) => (found, parent.to_vec(), table.to_owned(), Some(s)),
                 }
             };
-            let Some((meta, spec)) = describe(
+            let Some((mut meta, spec)) = describe(
                 &self.inner.name,
                 &namespace,
                 &name,
@@ -613,6 +615,12 @@ impl CallerCatalog for SqlCatalog {
             else {
                 return Ok(None);
             };
+            meta.identity = Some(iceberg_identity(
+                found.metadata.table_uuid(),
+                followed_branch(&meta.canonical),
+                &found.metadata_location,
+                TableStorage::Node,
+            ));
             let table = SqlTable {
                 relation: self.inner.relation(&namespace, &name),
                 namespace,
@@ -720,6 +728,7 @@ impl DeclaredTable for SqlTable {
                 spec: self.spec.clone(),
                 branch: None,
                 committer: None,
+                planned: None,
             };
             let (provider, registration) = open_iceberg(
                 table,
