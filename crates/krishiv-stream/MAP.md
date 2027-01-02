@@ -87,7 +87,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
   entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `slots` (the one
   listing of the log: a list that ends below a slot seen before does not count, 16 lists at most); `above` (what
-  stands above a slot, by two lists and, when they show nothing, the newest hint); `replay_files`
+  stands above a slot, by two lists and, when they show nothing, eight slots by name from the newest hint on, or from the next slot);
+  `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
   against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
