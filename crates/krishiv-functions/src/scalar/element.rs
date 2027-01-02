@@ -4,7 +4,8 @@
 //! `element_at` counts from 1, negative indexes from the end; index 0 is
 //! `INVALID_INDEX_OF_ZERO` (also for `try_element_at`), and an index past
 //! the array is `INVALID_ARRAY_INDEX_IN_ELEMENT_AT` with ANSI on and NULL
-//! otherwise (always NULL for `try_element_at`). `get` counts from 0 and is
+//! otherwise (NULL for `try_element_at`). Before Spark 4.3 the index
+//! `Int.MinValue` fails in both, whatever ANSI says. `get` counts from 0 and is
 //! NULL out of range. On a map, a missing key is NULL. A NULL array, map,
 //! index or key is NULL.
 
@@ -18,6 +19,7 @@ use arrow_select::take::take;
 use krishiv_common::error::{
     InvalidArrayIndex, InvalidArrayIndexInElementAt, InvalidIndexOfZero, KrishivError,
 };
+use krishiv_kernels::SparkVersion;
 use krishiv_kernels::map as kh;
 
 use super::args::{Inputs, internal};
@@ -44,13 +46,13 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
         ("get", [DataType::List(f), DataType::Int32]) => {
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, Access::Get, ansi)
+                by_index(x, Access::Get, ansi, false)
             }))
         }
         ("__subscript", [DataType::List(f), DataType::Int32]) => {
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, Access::Subscript, ansi)
+                by_index(x, Access::Subscript, ansi, false)
             }))
         }
         ("element_at" | "try_element_at" | "__subscript", [DataType::Map(entries, _), k]) => {
@@ -68,9 +70,12 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             } else {
                 Access::ElementAt
             };
+            // Before 4.3 Spark's `math.abs` of `Int.MinValue` overflows and the read fails
+            // whatever ANSI says.
+            let min_fails = opts.kernel.spark_version() < SparkVersion::V4_3;
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, access, ansi)
+                by_index(x, access, ansi, min_fails)
             }))
         }
         _ => Err(bad_types(listed, args)),
@@ -106,8 +111,14 @@ enum Access {
     Try,
 }
 
-/// The element of each row's array at its index.
-fn by_index(x: &Inputs<'_>, access: Access, ansi: bool) -> Result<ArrayRef, KrishivError> {
+/// The element of each row's array at its index. With `min_fails`, a row whose index is
+/// `Int.MinValue` fails in `element_at` and `try_element_at` whatever ANSI says.
+fn by_index(
+    x: &Inputs<'_>,
+    access: Access,
+    ansi: bool,
+    min_fails: bool,
+) -> Result<ArrayRef, KrishivError> {
     let (c, idx) = (x.column(0)?, x.column(1)?);
     let list = c
         .as_list_opt::<i32>()
@@ -135,7 +146,10 @@ fn by_index(x: &Inputs<'_>, access: Access, ansi: bool) -> Result<ArrayRef, Kris
                 }
                 .into());
             }
-            if access == Access::ElementAt && ansi {
+            let int_min = min_fails && i == i64::from(i32::MIN);
+            if (access == Access::ElementAt && (ansi || int_min))
+                || (access == Access::Try && int_min)
+            {
                 return Err(InvalidArrayIndexInElementAt {
                     index_value: i.to_string(),
                     array_size: len.to_string(),

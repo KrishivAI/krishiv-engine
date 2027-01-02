@@ -413,3 +413,28 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `join_key_first.rs` (+ `join_key_first/tests.rs`): `KeyFirstSide`, `KeyFirstSnapshot` (design 0.4-S8, D7; a join side
   stored key first on `krishiv_state::wide`, read and evicted in chunks so a wide key does not grow the memory in use).
+- `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
+- `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
+  of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
+  a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/arrival.rs`: `ArrivalDedup`, the file source's `krishiv.fileSource.dedupKeys`: `StreamDedup` with the hidden
+  arrival column as its event time. A key is new again `dedupWindow` after its first row (not extended by later rows); a
+  row with a null key passes; the watermark is ignored. An idle source leaves the state in place until the next batch.
+- `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
+  owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
+  `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
+  `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
+- `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows
+  (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
+  all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+- `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
+  from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
+  partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
+  under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
+  `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
+  more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
