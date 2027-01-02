@@ -151,7 +151,8 @@ impl Planner {
         let read = VendedRead {
             key: (
                 instance.id,
-                table.identity.clone(),
+                // The same caller and token as the table's own answer.
+                table.key.1.clone(),
                 self.namespace.clone(),
                 self.table.clone(),
                 VendedOp::Read,

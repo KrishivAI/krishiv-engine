@@ -1483,6 +1483,37 @@ fn a_refused_request_tells_the_client_only_that_access_was_denied() {
 }
 
 #[test]
+fn a_refused_write_keeps_sparks_class_and_says_that_access_was_denied() {
+    use krishiv_common::error::ErrorClass;
+    let refused = object_store::Error::PermissionDenied {
+        path: "secret-dir/k".to_owned(),
+        source: "AccessDenied for key secret-dir/k".into(),
+    };
+    let e = crate::error::store_write_failed("s3://bucket/t", &refused);
+    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+    // Spark Connect sends each cause in its form for a client.
+    let client = e.cause().unwrap().for_client();
+    let cause = client.error();
+    assert_eq!(
+        cause.error_class(),
+        ErrorClass::KrishivObjectStoreAccessDenied
+    );
+    assert!(cause.to_string().contains("denied access"), "{cause}");
+    assert!(!cause.to_string().contains("secret-dir"), "{cause}");
+
+    // Any other failure stays the operator's.
+    let e = crate::error::store_write_failed(
+        "s3://bucket/t",
+        &generic(Wrapped(
+            "disk full",
+            Box::new(std::io::Error::other("disk full")),
+        )),
+    );
+    assert_eq!(e.error_class(), ErrorClass::TaskWriteFailed);
+    assert_eq!(e.cause().unwrap().error_class(), ErrorClass::InternalError);
+}
+
+#[test]
 fn a_store_failure_keeps_no_presigned_query_of_its_text() {
     // object_store's own text can hold the request URL; an Azure SAS signature is a query parameter.
     let reason =
