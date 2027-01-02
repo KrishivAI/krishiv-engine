@@ -175,6 +175,10 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(
+        message("stream_aggregate_time").features,
+        ["stream_aggregate_time_v1"]
+    );
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
     assert_eq!(
         message("stream_watermark").features,
@@ -922,6 +926,7 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
         ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
@@ -3395,6 +3400,25 @@ fn malformed_stream_nodes_are_refused() {
             }
         }),
         "a change feed's scan is missing",
+    );
+    // The columns 0 and 2 are the grouping keys.
+    let no_key = "a stream aggregate whose event time is no grouping key";
+    corrupt(
+        corrupted("stream_aggregate_time", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.time.as_mut().unwrap().column = 1;
+            }
+        }),
+        no_key,
+    );
+    let mut plan = inventory::stream_aggregate(krishiv_exec::physical::OperatorId(2));
+    plan.time = Some(krishiv_exec::physical::StreamDedupTime {
+        column: 1,
+        window: false,
+    });
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamIncAggregate(plan))).unwrap_err(),
+        CodecError::Unsupported(no_key.to_owned())
     );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {

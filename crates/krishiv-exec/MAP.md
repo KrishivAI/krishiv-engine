@@ -135,7 +135,7 @@ batch still in memory, and each `SharedSource` reads the whole list through its 
 spilled segment). The planner (`planner/build.rs`) reads every `CteRef` of a nondeterministic definition from a shared
 plan, and a deterministic one (the optimizer's `ShareCte`) only in a second pass for the groups no runtime filter reaches. `Scheduler::submit` takes a
 `PhysicalPlan`; `QueryRunner::execute` runs an already instantiated `ExecNode` graph.
-`planner/aggregate.rs` plans an aggregate over a `StreamSource` as one `PhysNode::StreamIncAggregate`, with no partial phase, exchange or sorted runs; the operator ids count from the source, from 1; a `DISTINCT` call is refused (`tests/planner/stream_aggregate.rs`).
+`planner/aggregate.rs` plans an aggregate over a `StreamSource` as one `PhysNode::StreamIncAggregate`, with no partial phase, exchange or sorted runs; the operator ids count from the source, from 1; a `DISTINCT` call is refused (`tests/planner/stream_aggregate.rs`). A grouping key that carries the watermark is the plan's `time`; two of them are refused (`tests/planner/stream_watermark.rs`).
 `planner/aggregate.rs` also lowers `PlanNode::PartialAggregate` (P2-T167) onto a partial hash aggregate, and a call over
 `ResolvedExpr::StateInput` onto one merging its states; it refuses states the optimizer typed differently.
 `exchange/stream/route.rs` (0.4 S1) `route`/`stream_targets`: a stream hash exchange's rows to the owner of their key group; with no key columns every row to the owner of `EMPTY_KEY_GROUP` (S0 §1.3), never task 0.

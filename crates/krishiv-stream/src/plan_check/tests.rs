@@ -420,6 +420,37 @@ fn states_pair_by_name_within_an_operator() {
     }
 }
 
+/// The name of an aggregate's state says how its key is laid out: with another layout the plan would start from
+/// nothing, so it is refused under every setting.
+#[test]
+fn an_aggregate_whose_key_is_laid_out_in_another_way_is_refused() {
+    let named = |kind, name: &str| {
+        let op = OperatorDescriptor::new(kind, key(true, DataType::Timestamp), vec![count()]);
+        [op.with_state_name(name.to_owned())]
+    };
+    let save = OperatorKind::StateStoreSave;
+    for matching in [Matching::Ordinal, Matching::Lineage] {
+        for schema_check in [true, false] {
+            let check = |kind, stored, plan| {
+                let (stored, plan) = (named(kind, stored), named(kind, plan));
+                check_operators(&stored, &plan, matching, schema_check)
+            };
+            for (stored, plan) in [
+                ("agg.k1", "wagg0.k1"),
+                ("wagg0.k1", "agg.k1"),
+                ("wagg0.k1", "wagg1.k1"),
+                ("wagg0.k1", "wagg0e0.k1"),
+            ] {
+                let error = check(save, stored, plan).unwrap_err();
+                assert_eq!(error.error_class(), NOT_MATCH, "{stored} to {plan}");
+            }
+            assert!(check(save, "wagg0.k1", "wagg0.k1").is_ok());
+            let other = OperatorKind::TransformWithState;
+            assert!(check(other, "a", "b").is_ok(), "its states come and go");
+        }
+    }
+}
+
 /// A state whose key format changed is not one dropped and one added: the query would go on empty.
 #[test]
 fn a_changed_key_format_is_refused_also_without_the_schema_check() {

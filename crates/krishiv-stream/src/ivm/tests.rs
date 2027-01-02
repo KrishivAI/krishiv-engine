@@ -170,6 +170,7 @@ fn aggregate(group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> StreamAggr
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     }
 }
 
