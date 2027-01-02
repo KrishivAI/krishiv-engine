@@ -211,6 +211,7 @@ mod heads {
         let config = ThrottleConfig {
             wait_get_per_call: wait,
             wait_list_per_call: wait,
+            wait_list_with_delimiter_per_call: wait,
             ..ThrottleConfig::default()
         };
         let store = Arc::new(ThrottledStore::new(InMemory::new(), config));
