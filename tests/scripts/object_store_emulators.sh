@@ -3,7 +3,7 @@
 # Starts throw-away S3 (MinIO), GCS (fake-gcs-server) and Azure (Azurite) emulators in Docker, runs the
 # object-store tests against them (P2-T084) and removes the containers, on success, error and interrupt.
 #
-#   tests/scripts/object_store_emulators.sh                  # krishiv-io round trips + the https/hf tests
+#   tests/scripts/object_store_emulators.sh                  # krishiv-io round trips, the https/hf tests, streaming state
 #   KRISHIV_TPCH_DIR=/path/to/tpch-sf1 tests/scripts/object_store_emulators.sh   # also TPC-H over S3
 #
 # Containers are named krishiv-test-<kind>-<pid> and bind 127.0.0.1 on free ports; only those names are ever
@@ -147,6 +147,8 @@ export KRISHIV_TEST_AZURE_ENDPOINT="http://127.0.0.1:${az_port}/devstoreaccount1
 status=0
 SSL_CERT_FILE="$work/certs/bundle.pem" cargo nextest run -p krishiv-io --features cloud --test object_stores --locked --no-tests=pass --no-fail-fast || status=1
 SSL_CERT_FILE="$work/certs/bundle.pem" cargo nextest run -p krishiv-connectors-iceberg --features cloud --locked --no-tests=fail --no-fail-fast -E 'test(iceberg_scan_over_abfss)' || status=1
+# The streaming state store on S3 (own store's test plan, T11): restarts under kills, rescale, sweep.
+cargo nextest run -p krishiv-state --features krishiv-store/cloud --test restarts --locked --no-tests=fail --no-fail-fast -E 'test(/(^|::)s3_/)' || status=1
 if [ -n "${KRISHIV_TPCH_DIR:-}" ]; then
   cargo nextest run -p krishiv-session --features cloud --test s3_tpch --locked --no-tests=pass --no-fail-fast || status=1
 fi

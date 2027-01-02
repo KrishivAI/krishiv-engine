@@ -16,6 +16,8 @@ pub mod files;
 mod handle;
 mod manifest;
 pub(crate) mod merge;
+#[cfg(test)]
+mod model;
 mod narrow;
 mod open;
 pub(crate) mod output;

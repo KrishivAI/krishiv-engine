@@ -12,6 +12,7 @@ use futures::{StreamExt, TryStreamExt};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use support::reads::Reads;
 use support::reference::{Reference, Scan, Seen};
 use support::store::{Latency, SoakStore};
 use support::{Event, Hist, event, index};
@@ -149,4 +150,30 @@ fn the_reference_finds_every_kind_of_wrong_row() {
     ] {
         assert!(reference.check(&wrong).is_err(), "{what}");
     }
+}
+
+#[test]
+fn a_read_is_told_from_the_ones_before_by_its_bytes() {
+    let reads = Arc::new(Reads::default());
+    reads.start("f", 0..100).done();
+    let out = reads.start("f", 200..300);
+    // 50 bytes known, 50 new.
+    reads.start("f", 50..150).done();
+    // 50 bytes known, 50 new, 50 of the read that is still out.
+    reads.start("f", 100..250).done();
+    assert_eq!(reads.tally()[2], [(2, 300), (1, 50), (1, 100)]);
+    // A cancelled read leaves nothing behind.
+    drop(out);
+    reads.start("f", 250..300).done();
+    assert_eq!(reads.tally()[2], [(3, 350), (1, 50), (1, 100)]);
+    // The first level counts, also once the file is gone.
+    reads.named("f".to_owned(), 0);
+    reads.named("f".to_owned(), 1);
+    reads.start("g", 0..10).done();
+    reads.named("g".to_owned(), 2);
+    reads.deleted("f");
+    let [commits, merges, unknown] = reads.tally();
+    assert_eq!(commits, [(3, 350), (1, 50), (1, 100)]);
+    assert_eq!(merges, [(1, 10), (0, 0), (0, 0)]);
+    assert_eq!(unknown, [(0, 0); 3]);
 }

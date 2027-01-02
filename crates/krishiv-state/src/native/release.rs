@@ -179,3 +179,6 @@ impl Released {
         self.0.keys().next().copied().flatten()
     }
 }
+
+#[cfg(test)]
+mod tests;

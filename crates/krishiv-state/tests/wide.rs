@@ -32,6 +32,8 @@ use krishiv_state::{
 use krishiv_types::stream::{EpochId, QueryId};
 use proptest::prelude::*;
 
+#[path = "wide/alone.rs"]
+mod alone;
 #[path = "wide/owned.rs"]
 mod owned;
 #[path = "wide/spill.rs"]
@@ -69,11 +71,12 @@ fn g0() -> KeyGroup {
 fn backends() -> Vec<(&'static str, Arc<dyn StateBackend>)> {
     let mut all: Vec<(&'static str, Arc<dyn StateBackend>)> =
         vec![("memory", Arc::new(MemoryBackend::new()))];
+    all.push(("native", Arc::new(alone::Alone::default())));
     all.extend(durable::backends());
     all
 }
 
-/// The durable backends this build has: none.
+/// The SlateDB backends of a build without them.
 #[cfg(not(feature = "slatedb"))]
 mod durable {
     use super::*;
@@ -87,7 +90,7 @@ mod durable {
     }
 }
 
-/// The durable backends this build has.
+/// The SlateDB backends.
 #[cfg(feature = "slatedb")]
 mod durable {
     use krishiv_state::{SlateDbBackend, SlateDbOptions, StateStore};
@@ -512,6 +515,7 @@ async fn eviction_across_epoch_only_barriers_and_restore() {
             .commit_epoch(EpochId(1))
             .await
             .unwrap_or_else(|e| panic!("{e}"));
+        drop(s);
         let mut s = Wide::new(open(&*be, "e", Some(&snap)).await, small());
         s.load_headers(&[(g0(), k)])
             .await
@@ -667,6 +671,7 @@ async fn expiry_index_takes_due_keys() -> Result<()> {
         assert_eq!(due(x.take_expired(4, 9).await?), []);
         let second = x.commit_epoch(EpochId(2)).await?;
 
+        drop(x);
         let mut x = Index::new(open(&*be, "x", Some(&second)).await, 0..1);
         assert_eq!(
             due(x.take_expired(i64::MAX, 3).await?),
@@ -1113,7 +1118,7 @@ async fn eviction_is_one_range_delete() -> Result<()> {
 /// per key; after the last, nothing is left.
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_keys_expire() -> Result<()> {
-    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000]) {
+    for ((be_name, be), keys) in backends().into_iter().zip([100_000_usize, 2_000, 2_000]) {
         let (handle, rows_calls) = counting(&*be, "idle").await;
         let mut s = Wide::new(handle, WideKeyLimits::default());
         let (handle, index_calls) = counting(&*be, "idle-index").await;
@@ -1192,13 +1197,13 @@ async fn idle_keys_expire() -> Result<()> {
             }
         }
         // Not even a header or an index entry is left in the backend.
-        for (name, calls_name) in [("idle", "state"), ("idle-index", "index")] {
-            let handle = if name == "idle" {
-                s.commit_epoch(EpochId(7)).await?.0
-            } else {
-                index.commit_epoch(EpochId(7)).await?
-            };
-            let h = open(&*be, name, Some(&handle)).await;
+        let state = s.commit_epoch(EpochId(7)).await?.0;
+        let entries = index.commit_epoch(EpochId(7)).await?;
+        drop((s, index));
+        for (name, calls_name, snapshot) in
+            [("idle", "state", state), ("idle-index", "index", entries)]
+        {
+            let h = open(&*be, name, Some(&snapshot)).await;
             let left = h
                 .scan_range(KeyRef(&[0, 0]), KeyRef(&[0, 1]), EpochId(u64::MAX))
                 .count()

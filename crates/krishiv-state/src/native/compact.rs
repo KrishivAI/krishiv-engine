@@ -321,3 +321,6 @@ async fn run(
     }
     shared.announce();
 }
+
+#[cfg(test)]
+mod tests;

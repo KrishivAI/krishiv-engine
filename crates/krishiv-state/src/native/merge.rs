@@ -508,3 +508,6 @@ fn finished(out: Outputs<'_>, part: &Part) -> Vec<FileEntry> {
     }
     files
 }
+
+#[cfg(test)]
+mod tests;

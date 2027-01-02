@@ -228,6 +228,29 @@ pub(crate) fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
         .with_cause(internal(format!("{what}: {why}")))
 }
 
+/// An error followed by the errors that caused it. `SlateDB` shows only the first of them, and that one often says
+/// no more than "object store error"; the file and the reason stand further down.
+#[cfg(any(feature = "slatedb", feature = "native"))]
+pub(crate) struct Causes<'a>(pub(crate) &'a (dyn std::error::Error + 'static));
+
+#[cfg(any(feature = "slatedb", feature = "native"))]
+impl fmt::Display for Causes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = self.0.to_string();
+        let mut cause = self.0.source();
+        while let Some(e) = cause {
+            let next = e.to_string();
+            // Many errors already end with their cause.
+            if !text.contains(&next) {
+                text.push_str(": ");
+                text.push_str(&next);
+            }
+            cause = e.source();
+        }
+        f.write_str(&text)
+    }
+}
+
 /// `INTERNAL_ERROR`, for a broken engine invariant.
 pub(crate) fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -284,8 +307,8 @@ impl InvalidWrite {
     }
 
     /// Why the handle cannot delete `[from, to)`, if it cannot: the range must stay in one live
-    /// slot of one of its key groups. An empty range is fine. A bound is never stored, so it may be longer than
-    /// a key: the range that ends after the longest key ends one byte past [`MAX_KEY_BYTES`].
+    /// slot of one of its key groups. An empty range is fine. A bound may be longer than a key: the range that
+    /// ends after the longest key ends one byte past [`MAX_KEY_BYTES`]. A store that keeps bounds shortens them.
     pub(crate) fn check_range(
         from: &[u8],
         to: &[u8],

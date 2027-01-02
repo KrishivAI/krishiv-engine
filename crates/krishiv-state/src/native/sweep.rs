@@ -103,3 +103,6 @@ fn staging_doomed(generation: u32, name: &str, changed: SystemTime) -> bool {
     let of = inside.and_then(|n| n.split_once('-')?.0.parse::<u32>().ok());
     of.is_some_and(|g| g < generation) && changed.elapsed().is_ok_and(|age| age > STAGING_AGE)
 }
+
+#[cfg(test)]
+mod tests;

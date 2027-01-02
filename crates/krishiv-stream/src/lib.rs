@@ -11,6 +11,8 @@
 
 pub mod ack;
 pub mod aggregate;
+#[cfg(all(unix, feature = "native"))]
+pub mod anchored_files;
 pub mod bad_records;
 pub mod checkpoint_file;
 pub mod checkpoint_level;

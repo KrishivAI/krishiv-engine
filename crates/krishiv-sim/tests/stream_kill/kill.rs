@@ -8,6 +8,16 @@ use std::io::Write as _;
 pub(crate) enum Point {
     /// After the start chose its generation and its manifest, before the restored output is committed.
     AfterStart,
+    /// Around the first object the process writes for its state: a new query creates its store there, a restart
+    /// restores the checkpoint's.
+    BeforeFirstStatePut,
+    AfterFirstStatePut,
+    /// Around the file of rows a compaction writes, and around the manifest that puts it in the place of the files it
+    /// was made from.
+    BeforeCompactedPut,
+    AfterCompactedPut,
+    BeforeCompactedSwap,
+    AfterCompactedSwap,
     /// Half of the epoch's partitions have written their state.
     MidEpoch,
     /// Before the first or the second object the epoch's state commit writes.
@@ -32,8 +42,11 @@ pub(crate) enum Point {
 }
 
 impl Point {
-    pub(crate) const ALL: [Self; 16] = [
+    /// Every point that a short query passes. A compaction needs more epochs than that.
+    pub(crate) const ALL: [Self; 18] = [
         Self::AfterStart,
+        Self::BeforeFirstStatePut,
+        Self::AfterFirstStatePut,
         Self::MidEpoch,
         Self::BeforeStatePut1,
         Self::BeforeStatePut2,
@@ -51,11 +64,26 @@ impl Point {
         Self::AfterMarker,
     ];
 
+    pub(crate) const COMPACTION: [Self; 4] = [
+        Self::BeforeCompactedPut,
+        Self::AfterCompactedPut,
+        Self::BeforeCompactedSwap,
+        Self::AfterCompactedSwap,
+    ];
+
     /// Whether a process passes it once, in no particular epoch.
     pub(crate) fn once(self) -> bool {
         matches!(
             self,
-            Self::AfterStart | Self::BeforeRecover | Self::AfterRecover
+            Self::AfterStart
+                | Self::BeforeFirstStatePut
+                | Self::AfterFirstStatePut
+                | Self::BeforeCompactedPut
+                | Self::AfterCompactedPut
+                | Self::BeforeCompactedSwap
+                | Self::AfterCompactedSwap
+                | Self::BeforeRecover
+                | Self::AfterRecover
         )
     }
 }
@@ -76,6 +104,7 @@ impl Kill {
         let (name, epoch) = text.split_once('@').unwrap();
         let point = Point::ALL
             .into_iter()
+            .chain(Point::COMPACTION)
             .find(|p| format!("{p:?}") == name)
             .unwrap();
         Self {

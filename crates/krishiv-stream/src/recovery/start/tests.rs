@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use krishiv_common::error::ErrorClass;
+use krishiv_common::error::{ErrorClass, UnableToAcquireMemory};
 use krishiv_types::stream::{EpochContext, EpochRecord, ProfileKind, SourceId, WatermarkView};
 use object_store::memory::InMemory;
 use object_store::path::Path;
@@ -38,6 +38,8 @@ enum Bad {
     /// Missing, and a newer manifest appears while the start runs (a live older coordinator).
     MissingWhileWritten,
     Store,
+    /// The pool refuses the memory of the check.
+    NoMemory,
     /// Damaged, and the entry of epoch 1 is retired while the start runs (a live older
     /// coordinator), so the fall-back's read of it fails.
     DamagedWhileRetired,
@@ -170,6 +172,13 @@ impl StartChecks for Fake {
                     }
                     Ok(())
                 }
+                Some(Bad::NoMemory) => Err(VerifyError::Store(
+                    UnableToAcquireMemory {
+                        requested_bytes: "1".to_owned(),
+                        received_bytes: "0".to_owned(),
+                    }
+                    .into(),
+                )),
                 Some(Bad::Store) => Err(VerifyError::Store(
                     InternalError {
                         message: "503".to_owned(),
@@ -1013,6 +1022,37 @@ fn sample_plan() -> Vec<OperatorDescriptor> {
     let mut ops: Vec<_> = sample().operators.into_values().collect();
     ops.sort_by_key(|op| op.ordinal);
     ops.into_iter().map(|op| op.descriptor).collect()
+}
+
+/// A start that owes a full check and finds no memory for it: each try fails with the pool's error and restores nothing
+/// older, and the check is still owed by the one that has the memory.
+#[tokio::test]
+async fn a_start_without_memory_keeps_the_owed_full_check() {
+    let (_, log) = ran(&[1, 2]).await;
+    // Generation 1 starts and dies without an end record.
+    started_again(&log, &[1, 2], 1).await;
+    assert!(log.create_start(1, &gen_start(1)).await.is_ok());
+    let refused = Fake {
+        bad: HashMap::from([(handle(2), Bad::NoMemory)]),
+        ..Fake::default()
+    };
+    for generation in [2, 3] {
+        let r = start(&log, &config(), &refused).await;
+        assert_eq!(class(&r), Some(ErrorClass::UnableToAcquireMemory));
+        let ended = log.end(generation).await.unwrap().unwrap().unwrap();
+        assert!(matches!(ended.reason, EndReason::Failed { .. }));
+        assert_eq!(ended.verify, VerifyOutcome::Pending);
+    }
+    let tried = refused.verified.lock().unwrap().clone();
+    assert!(
+        tried
+            .iter()
+            .all(|(h, depth)| *h == handle(2) && *depth == VerifyDepth::Full)
+    );
+
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.verify), (4, VerifyDepth::Full));
+    assert_eq!(s.restored.as_ref().map(|m| m.epoch), Some(EpochId(2)));
 }
 
 /// D2: a refused restart (the aggregate's value type changed), then a corrected one. After a
