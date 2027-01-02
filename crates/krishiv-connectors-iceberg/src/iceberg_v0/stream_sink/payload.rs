@@ -20,8 +20,6 @@ use super::super::dynamic::staged::StagedFile;
 
 /// The format that this version writes, and the newest that it reads.
 const VERSION: u8 = 1;
-/// How the JSON of every version starts; the payloads of the other sinks are binary.
-const JSON_START: &[u8] = b"{\"";
 
 /// What one task prepared for the table in one epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,8 +69,8 @@ impl Payload {
     /// Reads the payload of `txn`.
     ///
     /// # Errors
-    /// `KRISHIV_STREAM_SINK_CHANGED` for the rows of another sink; Spark's error for a log of a newer version; an internal error when the transaction is not
-    /// one of this sink or contradicts its payload.
+    /// `KRISHIV_STREAM_SINK_CHANGED` for the rows of another sink; Spark's error for a log of a newer
+    /// version; an internal error when the transaction is not one of this sink or contradicts its payload.
     pub(super) fn of(txn: &PreparedTxn) -> Result<Self, KrishivError> {
         let internal = |message: &str| internal(&txn.sink_id, message);
         // Before the version, which each sink counts on its own.
@@ -112,9 +110,10 @@ impl Payload {
     }
 }
 
-/// Whether a sink of another kind prepared `txn`.
-fn foreign(txn: &PreparedTxn) -> bool {
-    matches!(&txn.payload, TxnPayload::Inline(bytes) if !bytes.starts_with(JSON_START))
+/// Whether a sink of another kind prepared `txn`. Every version of this sink writes JSON; the payloads
+/// of the other sinks are binary.
+pub(super) fn foreign(txn: &PreparedTxn) -> bool {
+    matches!(txn.payload, TxnPayload::Inline(_)) && !txn.payload.is_json()
 }
 
 fn internal(sink: &SinkId, message: &str) -> KrishivError {

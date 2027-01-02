@@ -152,7 +152,7 @@ so a short trigger makes many small files.
 
 | Option | Values | Meaning |
 |---|---|---|
-| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A commit does not find the mark of the query's last commit in the table, for example after a rollback of the table: fail, write the batch again, or leave it out. The query also fails when it has nothing to write again, because rows of earlier batches are missing. Only when `expire_snapshots` may have removed the snapshot with the mark does a new batch go on and write the mark again. This is checked again when another writer changes the table during the commit |
+| `onLostCommitMark` | `fail` (default), `commit`, `skip` | A commit does not find the mark of the query's last commit in the table, for example after a rollback of the table, or because the query now writes another Iceberg table: fail, write the batch again, or leave it out. The query also fails when it has nothing to write again, because rows of earlier batches are missing. Only when `expire_snapshots` may have removed the snapshot with the mark does a new batch go on and write the mark again. This is checked again when another writer changes the table during the commit |
 | `onIncompatibleGroup` | `fail` (default), `skip` | The table's schema or partitioning changed so that files already written do not fit, for example when a column was dropped and added again under its name: fail, or leave them out |
 
 ## Watch and stop a query

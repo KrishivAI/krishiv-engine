@@ -1552,6 +1552,13 @@
     "sqlState" : "55000",
     "audience" : "operator"
   },
+  "KRISHIV_STREAM_COMMIT_MARK_REPLACED" : {
+    "message" : [
+      "Sink <sink> of query <query> cannot tell whether the rows of checkpoint epoch <epoch> are in the table <table>: the mark row of scope <scope> <found>. Nothing was written, and the mark row was left as it is. Check the table, then set the sink option onLostCommitMark to skip (leave these rows out; they are lost if they are not in the table) or to commit (write them again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey)."
+    ],
+    "sqlState" : "55000",
+    "audience" : "operator"
+  },
   "KRISHIV_STREAM_DELIVERY_UNSUPPORTED" : {
     "message" : [
       "The streaming query refused to start: it gives delivery guarantee <effective>, but <expected> is required (<reason>). <fix>"

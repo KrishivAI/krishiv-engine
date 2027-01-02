@@ -279,6 +279,19 @@ fn a_newer_deployment_with_its_own_checkpoint_stops_the_older_one() {
     let before = rows("deployed");
     wait_for("deployed", before + 10, Some(&new));
     block_on(new.stop()).unwrap();
+
+    // With a higher token it can, but the row that said whether its last group is stored is gone.
+    let three = deployment("refresh", "3");
+    let back = || writer(&three, "deployed", folders[0].path());
+    let stored = rows("deployed");
+    for _ in 0..2 {
+        let told = failure(start(back()));
+        assert!(told.contains("now belongs to query"), "{told}");
+    }
+    assert_eq!(rows("deployed"), stored);
+    let skips = start(back().option("onLostCommitMark", "skip")).unwrap();
+    wait_for("deployed", stored + 10, Some(&skips));
+    block_on(skips.stop()).unwrap();
 }
 
 #[test]

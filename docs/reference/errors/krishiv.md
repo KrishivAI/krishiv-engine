@@ -2028,6 +2028,14 @@ SQLSTATE `55000`. Only operators see its details: a server sends a client the me
 The table <table> no longer holds the commit mark of sink <sink> of query <query>: the mark is at <stored>, and the checkpoint says group <expected> was committed. The sink did not commit group <group>, because its rows may be in the table already. The table, its history or its mark was restored, replaced, removed or changed by hand. Check the table, then set the sink option onLostCommitMark to skip (leave the group out; its rows are lost if they are not in the table) or to commit (write it again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
 ~~~
 
+## KRISHIV_STREAM_COMMIT_MARK_REPLACED
+
+SQLSTATE `55000`. Only operators see its details: a server sends a client the message with its values replaced.
+
+~~~text
+Sink <sink> of query <query> cannot tell whether the rows of checkpoint epoch <epoch> are in the table <table>: the mark row of scope <scope> <found>. Nothing was written, and the mark row was left as it is. Check the table, then set the sink option onLostCommitMark to skip (leave these rows out; they are lost if they are not in the table) or to commit (write them again; rows can be duplicated, so the JDBC sink allows this only with an upsertKey).
+~~~
+
 ## KRISHIV_STREAM_DELIVERY_UNSUPPORTED
 
 SQLSTATE `0A000`.

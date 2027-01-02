@@ -122,10 +122,12 @@ fn a_transaction_that_contradicts_its_content_is_refused() {
 /// The PostgreSQL sink counts its own versions, so the form decides and not the number.
 #[test]
 fn the_rows_of_another_sink_are_a_changed_sink_and_its_empty_epochs_nothing() {
-    for version in [1, 2, 3] {
+    // The second starts as JSON does: the table's object id is 74363.
+    let starts = [[7, 0, 0, 0, 9, 0, 0, 0], *b"{\"\x01\0\x09\0\0\0"];
+    for (version, start) in [1, 2, 3].into_iter().flat_map(|v| starts.map(|s| (v, s))) {
         let mut other = txn(vec![file("a")]);
         other.format_version = version;
-        other.payload = TxnPayload::Inline(Arc::from(&[7, 0, 0, 0, 9, 0, 0, 0][..]));
+        other.payload = TxnPayload::Inline(Arc::from(&start[..]));
         for error in [
             Payload::of(&other).unwrap_err(),
             Payload::all(&[other.clone()]).unwrap_err(),

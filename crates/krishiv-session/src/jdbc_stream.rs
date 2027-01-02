@@ -293,6 +293,11 @@ impl StreamSink for PostgresStream {
         true
     }
 
+    /// As the sink answers, which has not started when this is asked.
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        !txn.payload.is_json()
+    }
+
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
         self.started()?.writer(ctx)
     }

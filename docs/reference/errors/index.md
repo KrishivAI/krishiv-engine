@@ -2062,6 +2062,7 @@ Krishiv raises.
 | [`KRISHIV_STREAM_COLUMNS_ADDED`](krishiv.md#krishiv_stream_columns_added) | `55000` |
 | [`KRISHIV_STREAM_COLUMNS_NOT_ADDABLE`](krishiv.md#krishiv_stream_columns_not_addable) | `55000` |
 | [`KRISHIV_STREAM_COMMIT_MARK_LOST`](krishiv.md#krishiv_stream_commit_mark_lost) | `55000` |
+| [`KRISHIV_STREAM_COMMIT_MARK_REPLACED`](krishiv.md#krishiv_stream_commit_mark_replaced) | `55000` |
 | [`KRISHIV_STREAM_DELIVERY_UNSUPPORTED`](krishiv.md#krishiv_stream_delivery_unsupported) | `0A000` |
 | [`KRISHIV_STREAM_DYNAMIC_PAYLOAD_INVALID`](krishiv.md#krishiv_stream_dynamic_payload_invalid) | `22023` |
 | [`KRISHIV_STREAM_DYNAMIC_SCHEMA_CONFLICT`](krishiv.md#krishiv_stream_dynamic_schema_conflict) | `42K09` |

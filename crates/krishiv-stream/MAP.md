@@ -75,7 +75,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
-  root, below the floor; `writer` is the run that recovers, for a sink that fences older runs in its target) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
+  root, below the floor; `writer` is the run that recovers, for a sink that fences older runs in its target) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`); `stages_as` (default `true`): whether a transaction of the
+  checkpoint is of this kind of sink; `TxnPayload::is_json` tells the sinks that write JSON from the binary ones.
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
   leaves a readable header); `WriterId` (design D6); a newer
@@ -229,6 +230,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are
   committed again, all of them are kept by `recover`; a rolled back checkpoint is refused for such a sink. A sink that
   stages nothing is refused (`KRISHIV_STREAM_SINK_CHANGED`) while the checkpoint holds uncommitted staged rows of the one before.
+  After a change to another kind of staging sink (`goes_on`: the newest transactions are not its own), `committed_through` is `None`.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),

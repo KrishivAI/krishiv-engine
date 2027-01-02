@@ -196,6 +196,10 @@ impl StreamSink for IcebergStreamSink {
         true
     }
 
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        !payload::foreign(txn)
+    }
+
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
         self.own(ctx.query, &self.target.sink)?;
         Ok(Box::new(TaskWriter {

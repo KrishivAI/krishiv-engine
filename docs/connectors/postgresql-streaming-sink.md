@@ -51,6 +51,10 @@ So each commit is in the table exactly once, and readers see all of it or none. 
   `krishiv.stream.writerScope`, and the newer one a higher `krishiv.stream.writerToken`. The older one then ends with
   `STREAM_FAILED`, which names both tokens. With a scope the mark row belongs to the scope and the target table, so several queries of one scope can write
   different tables. Two queries of one scope that write one table replace each other.
+- A newer deployment takes over the mark row, and with it goes the record of what the older one committed. If the older one is started
+  again with a higher token while its checkpoint holds rows that may not be committed yet, it does not start:
+  `KRISHIV_STREAM_COMMIT_MARK_REPLACED`. It writes nothing and the newer one goes on. Look in the table for the rows, then start it with
+  `onLostCommitMark=skip` or `commit`.
 - Setting, changing or removing the scope of a query, or renaming the target of a query with a scope, starts a new mark row. Stop the query when it has
   nothing left to commit before you do that.
 
@@ -67,7 +71,7 @@ Names are case-insensitive. An option that is not in this table is refused; conn
 | `allowUnprovenKey` | `false` | Write even if the query does not prove its rows unique by `upsertKey`. |
 | `deleteColumn` | none | A boolean column of the query. A row where it is true deletes the row with its key. The column itself is not written. Needs `upsertKey`. |
 | `markTable` | `krishiv_sink_marks` in the target's schema | The mark table. |
-| `onLostCommitMark` | `fail` | What to do when the mark row is gone or older than the checkpoint, or when a restart finds another server, table or mark table (also one dropped and created again under its name): `fail`, `skip` (leave the commit out, also when its rows may be new) or `commit` (apply it again; needs `upsertKey`). |
+| `onLostCommitMark` | `fail` | What to do when the mark row is gone, older than the checkpoint or taken over by another query of the scope, or when a restart finds another server, table or mark table (also one dropped and created again under its name): `fail`, `skip` (leave the commit out, also when its rows may be new) or `commit` (apply it again; needs `upsertKey`). |
 | `delivery` | `exactly_once` | The only value that starts. `idempotent` and `at_least_once` are reserved names and are refused. |
 | `batchsize` | `1000` | The most rows in one statement. |
 | `maxRetries` | `5` | How often a commit is tried again after a failure that can pass. |
@@ -152,6 +156,7 @@ table's owner to run. One mark table serves any number of queries.
 | Connection lost, server restarting, too many connections, deadlock, serialization failure, lock timeout | The commit is tried again, up to `maxRetries` times. |
 | No answer to `COMMIT` | The mark row is read, and the commit is applied only if it is not there. |
 | A restart with another `url` server, port or database, another target table, another `markTable` (or one that was dropped and created again), another `upsertKey`, a `deleteColumn` that was added or removed, another `krishiv.stream.writerScope` or another sink, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the old sink, which commits them, then change it. If the old address is gone but the database is the same (a failover), `onLostCommitMark=commit` accepts the new one; it needs `upsertKey`. |
+| A restart whose mark row was deleted or taken over by another query of its scope, while the checkpoint holds rows that may not be committed yet | The query does not start: `KRISHIV_STREAM_COMMIT_MARK_REPLACED`. Nothing shows whether the rows are in the table. Check it, then start the query once with `onLostCommitMark=skip`, which leaves them out, or `commit`, which writes them again and needs `upsertKey`. |
 | The mark table is dropped and created again while the query runs | The query fails at its next commit and writes nothing. |
 | A restart after an upgrade, where the checkpoint holds rows that an older Krishiv staged, and the mark row does not hold their commit | The older format does not say which mark table the rows are for, so the query does not start: `KRISHIV_STREAM_SINK_CHANGED`. Start it once with the older version, which commits them, or with `onLostCommitMark=commit`, which needs `upsertKey`; `skip` leaves them out. With a `deleteColumn`, or a boolean column written last, `commit` is refused too, because the older format does not say which of the two it was: start it once with the older version. |
 | Constraint, data, permission, syntax or sign-in error | The query fails. The error names the table and the server's error code, never the values of a row. |

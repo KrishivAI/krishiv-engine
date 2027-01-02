@@ -130,6 +130,12 @@ impl Transactions for Connection {
                 row.query = value(3).unwrap();
                 row.writer = value(4);
                 row.token = value(5);
+            } else if text.contains("query_id = $3") {
+                row.query = value(3).unwrap();
+                row.writer = value(4);
+                row.token = value(5);
+                row.epoch = value(6);
+                row.oid = value(7).unwrap();
             } else {
                 row.epoch = value(3);
                 row.query = value(4).unwrap();
@@ -1196,4 +1202,86 @@ async fn open_rows_of_another_kind_of_sink_stop_the_start_and_its_empty_epochs_d
         meet(&sink, &other, recovers).await.unwrap();
     }
     assert_eq!(applied(&server), 0);
+}
+
+/// A deployment of the pipeline `sales` with its own checkpoint, and so its own query id.
+async fn deployed(
+    server: &Server,
+    store: &Arc<dyn ObjectStore>,
+    (query, token): (QueryId, i64),
+    more: &[(&'static str, &'static str)],
+) -> PostgresSink {
+    let more: Vec<_> = KEYED.iter().chain(more).copied().collect();
+    let mut asked = again(server, store, &more);
+    asked.query = query;
+    asked.token = Some(token);
+    asked.scope = Some("sales".into());
+    PostgresSink::start(asked).await.unwrap()
+}
+
+/// What the mark row says: its query, its epoch and its token.
+fn marked(server: &Server) -> Option<(String, Option<String>, Option<String>)> {
+    server.with(|database| {
+        database
+            .mark
+            .clone()
+            .map(|row| (row.query, row.epoch, row.token))
+    })
+}
+
+/// The older deployment committed its rows and stopped before its checkpoint heard of it; the newer
+/// one then took the mark row that said so, or someone deleted it.
+#[tokio::test]
+async fn rows_whose_mark_is_replaced_are_not_written_again_unless_the_user_says_so() {
+    const OTHER: QueryId = QueryId(8);
+    for (deleted, on_lost) in [
+        (false, "skip"),
+        (false, "commit"),
+        (true, "skip"),
+        (true, "commit"),
+    ] {
+        let server = Server::new();
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let old = deployed(&server, &store, (QUERY, 1), &[]).await;
+        let waiting = stage(&old, 2, Some(rows(&[(1, None, None)]))).await;
+        old.commit(group(2, None), vec![waiting.clone()])
+            .await
+            .unwrap();
+        let once = applied(&server);
+        if deleted {
+            server.with(|database| database.mark = None);
+        } else {
+            let new = deployed(&server, &store, (OTHER, 2), &[]).await;
+            new.recover(OTHER, &sink_id(), cleanup(&BTreeSet::new()))
+                .await
+                .unwrap();
+        }
+        let before = marked(&server);
+
+        // No start gets past it, and none leaves a row that the next one would take for its own.
+        for recovers in [true, true, false, true] {
+            let back = deployed(&server, &store, (QUERY, 3), &[]).await;
+            let text = told(&meet(&back, &waiting, recovers).await.unwrap_err());
+            // A commit before the claim knows from the checkpoint that an older group is missing too.
+            let class = if recovers { "REPLACED" } else { "LOST" };
+            let class = format!("KRISHIV_STREAM_COMMIT_MARK_{class}");
+            assert!(text.contains(&class), "{text}");
+            assert_eq!(marked(&server), before, "{recovers}");
+        }
+        assert_eq!(applied(&server), once);
+
+        // The choice holds also when the first start that made it stops before its commit.
+        let more = [("onLostCommitMark", on_lost)];
+        for _ in 0..2 {
+            let back = deployed(&server, &store, (QUERY, 3), &more).await;
+            meet(&back, &waiting, true).await.unwrap();
+        }
+        let back = deployed(&server, &store, (QUERY, 3), &more).await;
+        meet(&back, &waiting, true).await.unwrap();
+        meet(&back, &waiting, false).await.unwrap();
+        let times = if on_lost == "skip" { 1 } else { 2 };
+        assert_eq!(applied(&server), times * once, "{deleted} {on_lost}");
+        let (query, epoch, _) = marked(&server).unwrap();
+        assert_eq!((query, epoch.as_deref()), (QUERY.to_string(), Some("2")));
+    }
 }
