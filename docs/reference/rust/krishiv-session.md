@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
 #### Re-export `ScopeCheck`
 
 ```rust
@@ -9022,6 +9028,7 @@ pub struct RefreshRecord {
     pub outcome: RefreshOutcome,
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
+    pub rows_are_a_sum: bool,
 }
 ```
 
@@ -9037,6 +9044,7 @@ pub struct RefreshRecord {
 | `outcome` | `RefreshOutcome` | How it ended. |
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
+| `rows_are_a_sum` | `bool` | The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its<br>outcome are those of all its commits, not the rows of the view. |
 
 ##### Implementations
 
@@ -17675,6 +17683,12 @@ pub use python_udfs::python_source_call;
 pub use python_udfs::run_python_source_call;
 ```
 
+### Re-export `wait_for_source_call`
+
+```rust
+pub use python_udfs::wait_for_source_call;
+```
+
 ### Re-export `EngineRuntime`
 
 ```rust
@@ -17691,6 +17705,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

@@ -715,6 +715,18 @@ fn internal_error(message: &str) -> KrishivError {
     .into()
 }
 
+/// Waits on this thread for `work`, user code of a data source that runs elsewhere (on a worker process),
+/// dropping it when the statement is cancelled. Unlike [`run_python_source_call`] it starts no thread and
+/// takes a current-thread runtime, which it blocks: `work` must not need that runtime.
+///
+/// # Errors
+/// `work`'s error; `OPERATION_CANCELED` when the action is cancelled first.
+pub fn wait_for_source_call<T>(
+    work: futures::future::BoxFuture<'static, Result<T, KrishivError>>,
+) -> Result<T, KrishivError> {
+    until_cancelled(work)
+}
+
 fn wait_for_user_code<T>(
     work: futures::future::BoxFuture<'static, Result<T, KrishivError>>,
     current_thread_refusal: &str,
@@ -727,6 +739,13 @@ fn wait_for_user_code<T>(
         }
         .into());
     }
+    until_cancelled(work)
+}
+
+/// `work`'s result, or the action's cancellation when it comes first, which drops `work`.
+fn until_cancelled<T>(
+    work: futures::future::BoxFuture<'static, Result<T, KrishivError>>,
+) -> Result<T, KrishivError> {
     let cancelled = Box::pin(crate::action::cancelled());
     let both = async move {
         match futures::future::select(work, cancelled).await {

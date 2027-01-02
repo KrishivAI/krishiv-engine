@@ -450,9 +450,10 @@ fn a_stateful_operator_keeps_its_hashes_when_only_the_users_code_changes() {
     }
 }
 
-/// A restart may give the user's code other value columns, but not another event time.
+/// What the user's code gets is in the detail: the event time and the input's frame columns, but not their names
+/// nor the columns of the initial state.
 #[test]
-fn the_event_time_of_a_stateful_operator_is_in_its_detail_and_its_values_are_not() {
+fn the_event_time_and_the_values_of_a_stateful_operator_are_in_its_detail() {
     let rows = source(&["a", "b"], false);
     let of = |event_time, values: &[usize]| {
         let kind = StatefulKind::TransformWithState(TimeMode::EventTime);
@@ -465,7 +466,21 @@ fn the_event_time_of_a_stateful_operator_is_in_its_detail_and_its_values_are_not
     let [none, a, b] = [None, Some(0), Some(1)].map(|at| of(at, &[0, 1]));
     assert!(none.0 == a.0 && a.0 == b.0, "the lineage");
     assert!(none.1 != a.1 && a.1 != b.1 && none.1 != b.1, "the detail");
-    assert_eq!(b, of(Some(1), &[1]), "the values");
+    for values in [&[1][..], &[0], &[1, 0], &[0, 1, 1], &[]] {
+        let other = of(Some(1), values);
+        assert_eq!(b.0, other.0, "the lineage over {values:?}");
+        assert_ne!(b.1, other.1, "the detail over {values:?}");
+    }
+
+    let kind = StatefulKind::TransformWithState(TimeMode::EventTime);
+    let mut plan = stateful(&[0], kind, &[DataType::Long]);
+    plan.event_time = Some(1);
+    plan.udf.sides[0].names = vec!["x".to_owned(), "y".to_owned()];
+    let mut initial = plan.udf.sides[0].clone();
+    initial.columns = vec![7];
+    plan.udf.sides.insert(0, initial);
+    let hashes = rows.stateful(&plan).unwrap().0;
+    assert_eq!(b, (hashes.lineage, hashes.detail), "names, initial state");
 }
 
 /// Checkpoints hold these values too, one pair for each API.
@@ -484,8 +499,8 @@ fn the_stored_values_of_a_stateful_operator_never_change() {
     assert_eq!(
         stored,
         [
-            (14_541_146_361_078_083_474, 1_320_552_323_252_982_055),
-            (14_541_146_361_078_083_474, 18_364_960_820_145_883_794),
+            (14_541_146_361_078_083_474, 11_305_909_998_986_198_559),
+            (14_541_146_361_078_083_474, 8_256_451_055_255_917_777),
         ]
     );
 }

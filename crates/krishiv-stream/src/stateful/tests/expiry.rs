@@ -217,7 +217,7 @@ impl Ttl {
     }
 
     /// Durable state over an object store in memory.
-    #[cfg(feature = "test-store")]
+    #[cfg(all(feature = "slatedb", feature = "test-store"))]
     fn durable(mut new: Self) -> Self {
         use krishiv_state::slate::{SlateDbBackend, SlateDbOptions, StateStore};
         new.query.backend = Arc::new(SlateDbBackend::new(
@@ -496,7 +496,7 @@ async fn a_restarted_task_removes_the_same_values() {
     restarts(Ttl::new()).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_restarted_task_removes_the_same_values_from_durable_state() {
     restarts(Ttl::durable(Ttl::new())).await;
@@ -708,7 +708,7 @@ async fn a_restart_keeps_pending_values() {
     pending_restarts(Ttl::event_time()).await;
 }
 
-#[cfg(feature = "test-store")]
+#[cfg(all(feature = "slatedb", feature = "test-store"))]
 #[tokio::test]
 async fn a_restart_keeps_pending_values_in_durable_state() {
     pending_restarts(Ttl::durable(Ttl::event_time())).await;

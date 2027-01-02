@@ -211,11 +211,11 @@ mod data {
     }
 
     /// The rows of the view's table, when its current version is the one a full refresh wrote: any other
-    /// commit counts the rows it changed.
+    /// commit counts the rows it changed, and so does a refresh whose rows are a sum.
     fn row_count(entry: &MvEntry, history: &[RefreshRecord]) -> Option<i64> {
         let newest = (history.iter().rev())
             .find(|r| matches!(r.outcome, RefreshOutcome::Committed { .. }))
-            .filter(|r| was_full(r))?;
+            .filter(|r| was_full(r) && !r.rows_are_a_sum)?;
         match newest.outcome {
             RefreshOutcome::Committed {
                 table_version,

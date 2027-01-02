@@ -444,8 +444,8 @@ async fn stateful_python_over_a_stream_gives_what_spark_gave() {
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 }
 
-/// What the values are computed from may change between two starts, as in Spark: the query goes on with its state.
-/// Another type of the key is refused.
+/// What the values are computed from may change between two starts, as in Spark: the query goes on with its state,
+/// unless `krishiv.stream.restore.onDefinitionChange` is `error`. Another type of the key is refused.
 #[cfg(feature = "streaming-state")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_takes_other_values_and_refuses_another_key_type() {
@@ -479,6 +479,18 @@ async fn a_restart_takes_other_values_and_refuses_another_key_type() {
 
     let mut other_values = second.clone();
     other_values["value"] = json!("v * 100 AS v");
+    let on_change = |does: &str| {
+        let key = "krishiv.stream.restore.onDefinitionChange";
+        replay.session.conf().set(key, does).expect("set conf");
+    };
+    on_change("error");
+    let refused = replay.run(&other_values, at).await;
+    let text = refused["error"]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA"),
+        "{refused}"
+    );
+    on_change("spark");
     let ran = replay.run(&other_values, at).await;
     assert_eq!(ran["error"], Value::Null);
     // The row is this start's, the value and the timer are the first one's.

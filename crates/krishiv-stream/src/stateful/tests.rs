@@ -1341,10 +1341,12 @@ async fn a_checkpoint_without_modes_is_refused_by_name() {
     let error = open(PROCESSING, &without).await.err().unwrap();
     assert_eq!(
         error.error_class().name(),
-        "CANNOT_LOAD_STATE_STORE.UNCATEGORIZED"
+        "KRISHIV_STREAM_STATE_OF_DEVELOPMENT_BUILD"
     );
-    let cause = format!("{error:?}");
-    assert!(cause.contains("development build before 0.4.0"), "{cause}");
+    // What a failed query shows: an error's own message, without its causes.
+    let text = error.to_string();
+    assert!(text.contains("development build before 0.4.0"), "{text}");
+    assert!(text.contains("new checkpoint location"), "{text}");
 }
 
 fn checks_spec(query: &Query) -> StatefulOperatorSpec {

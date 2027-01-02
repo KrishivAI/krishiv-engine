@@ -126,7 +126,9 @@ replay removes the same values. A value written before the first watermark count
 moves on by more than the time to live in one step, every value written before that step is gone.
 
 Between two starts from one checkpoint you can change the function and the expressions that its values are computed
-from: the query goes on with its state, so old state and new values meet in the function. The number and types of the
+from: the query goes on with its state, so old state and new values meet in the function. Set
+`krishiv.stream.restore.onDefinitionChange` to `error` to refuse a start whose values are computed in another way; a
+change of the function itself is never noticed. The number and types of the
 keys, the time mode, the output mode and the kind and type of a state variable must stay; another one is refused.
 
 ## Go on after a restart

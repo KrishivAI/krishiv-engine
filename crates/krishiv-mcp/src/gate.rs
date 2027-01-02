@@ -10,7 +10,7 @@
 //!    only after that analysis: the check is post hoc. Today no user code can run there only because
 //!    nothing sets that warning yet (PR-48b) and an MCP session has no Python UDF runtime and no way
 //!    to register a Python function (`CREATE FUNCTION` is not a read, so layer 1 refuses it);
-//!    `tools::tests::child_sessions_have_no_python_udf_runtime` pins the second fact. When PR-48b lands,
+//!    `tools::udf_runtime_tests::child_sessions_have_no_python_udf_runtime` pins the second fact. When PR-48b lands,
 //!    the refusal has to move before the analysis (follow-up, design §3.4);
 //! 3. the call's session denies every privilege but `Select` and `Browse` through the normal access
 //!    path ([`SetupLock`]), which also closes the gap between the analysis and the run (a catalog or

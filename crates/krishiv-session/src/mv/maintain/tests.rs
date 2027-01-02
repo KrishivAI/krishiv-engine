@@ -7,7 +7,7 @@ use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
 use crate::mv::refresh::tests::sql;
-use crate::mv::store::{MvEntry, MvState, PendingRoot, RootRef};
+use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshOutcome, RootRef};
 use crate::session::Session;
 
 /// The rows as text, so that the batch layout and nullability of the schema do not count.
@@ -80,6 +80,21 @@ impl World {
             texts(&rows)
         };
         assert_eq!(sorted("SELECT * FROM v"), sorted(query));
+    }
+
+    /// Keeps the rows of `v` in the session and removes its data files: only the kept rows answer a read.
+    fn cache_only(&self) {
+        self.ok("CACHE TABLE v");
+        let mut removed = 0;
+        for file in std::fs::read_dir(self.dir.path().join("wh/v")).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|e| e == "parquet") {
+                std::fs::remove_file(file).unwrap();
+                removed += 1;
+            }
+        }
+        assert!(removed > 0);
+        self.ok("SELECT * FROM v");
     }
 
     fn state(&self) -> MvState {
@@ -407,7 +422,7 @@ fn a_refresh_replaces_the_cached_rows_of_the_view() {
         let w = World::new();
         w.create(clauses, GROUPED);
         let other = Session::builder()
-            .runtime(w.session.runtime().clone())
+            .runtime(std::sync::Arc::clone(w.session.runtime()))
             .build()
             .unwrap();
         for session in [&w.session, &other] {
@@ -417,6 +432,56 @@ fn a_refresh_replaces_the_cached_rows_of_the_view() {
         w.refresh(GROUPED);
         let all = "SELECT * FROM v ORDER BY ALL";
         assert_eq!(texts(&sql(&other, all).unwrap()), texts(&w.ok(all)));
+    }
+}
+
+/// The process ended after the table's commit: the refresh that records it writes nothing, and the rows kept since
+/// before that commit are dropped all the same.
+#[test]
+fn an_adopted_commit_drops_the_cached_rows_of_the_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let done = w.state();
+    w.edit(|entry| {
+        entry.state = MvState {
+            pending_root: Some(pending(root(&done), &done)),
+            ..MvState::default()
+        };
+    });
+    w.cache_only();
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let last = store.history(&name).unwrap().pop().unwrap();
+    assert_eq!(last.outcome, RefreshOutcome::Skipped);
+    sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+}
+
+/// A refresh that fails can have committed.
+#[test]
+fn a_failed_refresh_drops_the_cached_rows_of_the_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", "SELECT k, 100 / v AS share FROM s");
+    w.cache_only();
+    w.ok("INSERT INTO s VALUES (9, 0)");
+    sql(&w.session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    sql(&w.session, "SELECT * FROM v").expect_err("the kept rows are gone");
+}
+
+/// A full refresh that went on with newer changes counts the rows of all its commits.
+#[test]
+fn a_sum_of_written_rows_is_not_the_row_count_of_a_view() {
+    let w = World::new();
+    w.create("INCREMENTAL AUTO", GROUPED);
+    let store = &w.session.runtime().mvs.store;
+    let name = w.session.mv_name(&["v".to_owned()]);
+    let id = store.get(&name).unwrap().unwrap().entry.id;
+    let count = || texts(&w.ok("SELECT row_count FROM system.materialized_views"));
+    let mut record = store.history(&name).unwrap().pop().unwrap();
+    for (rows_are_a_sum, expected) in [(false, "2"), (true, "NULL")] {
+        record.rows_are_a_sum = rows_are_a_sum;
+        store.record(&name, &id, record.clone(), 10).unwrap();
+        assert_eq!(count(), [[expected]]);
     }
 }
 

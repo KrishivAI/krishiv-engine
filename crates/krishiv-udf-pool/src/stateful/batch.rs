@@ -353,14 +353,18 @@ impl Epoch {
             self.reserve(kept)?;
             (frame, kept)
         } else {
-            self.reserve(own)?;
+            // The rows are taken by an index, then their strings are copied once more.
+            let peak = own
+                .saturating_mul(2)
+                .saturating_add(rows.saturating_mul(size_of::<u32>()));
+            self.reserve(peak)?;
             let copy = joined_frames(std::slice::from_ref(&frame))?;
             drop(frame);
             let bytes = copy.get_array_memory_size();
-            if let Some(more) = bytes.checked_sub(own) {
+            if let Some(more) = bytes.checked_sub(peak) {
                 self.reserve(more)?;
             } else {
-                self.held.shrink(own - bytes);
+                self.held.shrink(peak - bytes);
             }
             (copy, bytes)
         };
@@ -393,7 +397,8 @@ impl Epoch {
         }
     }
 
-    /// Gives the operator the waiting frames of `port`.
+    /// Gives the operator the waiting frames of `port`, joined. The join is a copy that is not charged until the
+    /// operator takes it; it is never larger than `JOINED_BYTES` and one frame.
     fn flush(&mut self, port: u32) -> Result<()> {
         let waiting = std::mem::take(self.waiting(port));
         if waiting.frames.is_empty() {

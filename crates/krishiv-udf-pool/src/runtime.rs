@@ -111,6 +111,17 @@ impl SessionUdfs {
     }
 
     /// The artifact set calls prepared now see.
+    /// `host` with this session's workers and files.
+    pub(crate) fn host_of(&self, host: &crate::sources::Host) -> crate::sources::Host {
+        crate::sources::Host {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            artifacts: self.artifacts(),
+            registered: host.registered.clone(),
+            conf: Arc::clone(&host.conf),
+        }
+    }
+
     fn artifacts(&self) -> Arc<ArtifactSet> {
         Arc::clone(
             &self
