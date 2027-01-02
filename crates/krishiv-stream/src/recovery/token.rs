@@ -57,8 +57,12 @@ pub struct WriterClaim {
 pub struct FormatVersions {
     /// What this build writes.
     pub build: u16,
-    /// What the checkpoint's runs wrote; none for a new checkpoint.
+    /// What the checkpoint's runs wrote with the same state store; none for a new checkpoint.
     pub root: Option<u16>,
+    /// The [checkpoint level](crate::checkpoint_level) this build writes.
+    pub level_build: u16,
+    /// The highest level the checkpoint's runs wrote; none for a new checkpoint.
+    pub level_root: Option<u16>,
 }
 
 /// What a start reports to whoever holds the writer tokens (ADR 0085). An older run is fenced off
@@ -224,30 +228,36 @@ impl WriterClaim {
         Err(in_use(unknown.or(fence).or(view.head_slot()).unwrap_or(0)))
     }
 
-    /// Refuses a start that would raise the checkpoint's format when the claim does not allow it.
+    /// Refuses a start that would raise the checkpoint's state format or level when the claim does not allow it.
     pub(super) fn check_format(&self, formats: FormatVersions) -> Result<(), KrishivError> {
         let default = match self.token {
             Some(_) => StateFormatUpgrade::Refuse,
             None => StateFormatUpgrade::Allow,
         };
-        match formats.root {
-            Some(root)
-                if root < formats.build
-                    && self.state_format_upgrade.unwrap_or(default)
-                        == StateFormatUpgrade::Refuse =>
-            {
-                Err(refused_file(
-                    format!(
-                        "this start would raise the checkpoint's state format from version {root} \
-                         to {}, and older builds could not read it afterwards; set \
-                         `krishiv.stream.stateFormatUpgrade` to `allow` to go on",
-                        formats.build
-                    ),
-                    None,
-                ))
-            }
-            _ => Ok(()),
+        if self.state_format_upgrade.unwrap_or(default) == StateFormatUpgrade::Allow {
+            return Ok(());
         }
+        let raised: Vec<String> = [
+            ("state format", formats.root, formats.build),
+            ("file formats", formats.level_root, formats.level_build),
+        ]
+        .into_iter()
+        .filter_map(|(what, root, build)| {
+            let root = root.filter(|root| *root < build)?;
+            Some(format!("{what} from version {root} to {build}"))
+        })
+        .collect();
+        if raised.is_empty() {
+            return Ok(());
+        }
+        Err(refused_file(
+            format!(
+                "this start would raise the checkpoint's {}, and older builds could not read it \
+                 afterwards; set `krishiv.stream.stateFormatUpgrade` to `allow` to go on",
+                raised.join(" and its ")
+            ),
+            None,
+        ))
     }
 
     /// `header` with the rollback fields this start's entry at `slot` will hold. For a start that

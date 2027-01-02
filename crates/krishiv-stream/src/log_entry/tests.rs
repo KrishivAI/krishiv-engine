@@ -3,6 +3,7 @@
 //! file still tells.
 
 use super::*;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::manifest::tests::sample;
 
 const W: WriterId = WriterId([7; 16]);
@@ -11,6 +12,7 @@ fn start_body() -> EntryBody {
     EntryBody::Start(StartBody {
         update_id: Some("deploy-1".to_owned()),
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     })
 }
 
@@ -51,16 +53,17 @@ fn every_kind_round_trips() {
     let start = EntryHeader::start(None, Some(3), 1);
     let closing = EntryHeader::operator(Some(&start), 4);
     let (cp_header, cp) = checkpoint();
-    for (header, body) in [
-        (start, start_body()),
-        (cp_header, cp),
-        (closing.clone(), EntryBody::Fence(operator.clone())),
-        (closing, EntryBody::Sealed(operator)),
+    // The build that a fence or a seal stops can be the one before: those two stay at format 1.
+    for (header, body, version) in [
+        (start, start_body(), 2),
+        (cp_header, cp, 2),
+        (closing.clone(), EntryBody::Fence(operator.clone()), 1),
+        (closing, EntryBody::Sealed(operator), 1),
     ] {
         let bytes = encode_entry(&header, &body, W).unwrap();
         let entry = decode_entry(&bytes).unwrap();
         assert_eq!(entry.kind, body.kind());
-        assert_eq!((entry.format_version, entry.writer), (1, W));
+        assert_eq!((entry.format_version, entry.writer), (version, W));
         assert_eq!(entry.header, header);
         assert_eq!(entry.body, Ok(body));
     }
@@ -136,11 +139,17 @@ fn an_intact_file_of_another_build_is_a_hard_error() {
         assert!(!e.is_corrupt(), "{e}");
         e
     };
-    assert!(decode_entry(&raw("start", 1, &header, ok)).is_ok());
+    let newer = LOG_ENTRY_FORMAT_VERSION + 1;
+    // Format 1 did not name the checkpoint level.
+    let old = decode_entry(&raw("start", 1, &header, ok)).unwrap();
+    let Ok(EntryBody::Start(start)) = old.body else {
+        panic!("{old:?}");
+    };
+    assert_eq!(start.checkpoint_level, 1);
     for kind in ["start", "later"] {
         assert!(matches!(
-            hard(&raw(kind, 2, &header, ok)),
-            CheckpointFileError::Version { found: 2, .. }
+            hard(&raw(kind, newer, &header, ok)),
+            CheckpointFileError::Version { found, .. } if found == newer
         ));
     }
     assert!(matches!(

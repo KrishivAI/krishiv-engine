@@ -45,7 +45,7 @@ use krishiv_types::stream::{EpochId, NoDataEpoch, WatermarkView};
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::join::layout::{NULL_TIME, ROW_PREFIX_LEN};
-use crate::join::overlay::Overlay;
+use crate::join::overlay::{Overlay, flush_when_full};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
@@ -57,9 +57,6 @@ mod tests;
 
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
-
-/// Deletes waiting in the state handle before they are written out ahead of the commit.
-const FLUSH_BYTES: usize = 8 << 20;
 
 /// Expired index keys read before their entries are deleted: a scan borrows the handle that the deletes go to.
 const EXPIRED_BYTES: usize = 1 << 20;
@@ -295,9 +292,7 @@ impl DedupTask {
                 next = [&last[..], &[0]].concat().into();
                 for key in &keys {
                     self.handle.delete(entry_of(group, entries.slot, key)?);
-                }
-                if self.handle.buffered_bytes() >= FLUSH_BYTES {
-                    self.handle.flush().await?;
+                    flush_when_full(self.handle.as_mut()).await?;
                 }
             }
             if found {
@@ -668,7 +663,7 @@ impl StreamDedup {
         }
         // After the deletes: a key that came back after its entry expired is stored again.
         for table in std::iter::once(&mut task.entries).chain(&mut task.index) {
-            table.overlay.drain_into(task.handle.as_mut());
+            table.overlay.drain_into(task.handle.as_mut()).await?;
         }
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshots = vec![commit.await?];

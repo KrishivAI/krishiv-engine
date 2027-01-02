@@ -228,9 +228,9 @@ impl Table {
         }
     }
 
-    /// Writes what is held to `handle`; the task commits it once, after its last table.
-    pub(crate) fn stage(&mut self, handle: &mut dyn StateHandle) {
-        self.overlay.drain_into(handle);
+    /// Writes what is held to `handle`, which flushes when it is full; the task commits it once, after its last table.
+    pub(crate) async fn stage(&mut self, handle: &mut dyn StateHandle) -> Result<()> {
+        self.overlay.drain_into(handle).await
     }
 }
 

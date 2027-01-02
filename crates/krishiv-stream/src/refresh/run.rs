@@ -32,6 +32,8 @@ use crate::coordinator::cadence::{self, Cadence};
 use crate::coordinator::cut::NoDataRule;
 use crate::coordinator::drive::DriverEnv;
 use crate::coordinator::io::Offsets;
+use crate::coordinator::log_position::LogPosition;
+use crate::coordinator::retention::{Retention, min_epochs_to_retain};
 use crate::coordinator::run::{EpochBatchedLoop, EpochOutcome, LoopConfig};
 use crate::coordinator::sweep::RunSweep;
 use crate::delta_scan::version_of;
@@ -40,9 +42,7 @@ use crate::ivm_state::internal;
 use crate::local::{LocalCancel, LocalInput, LocalQuery, ManifestFacts};
 use crate::lower::TaskRun;
 use crate::metadata::CheckpointMetadata;
-use crate::query::{
-    Stored, local_start, no_data_batches, retention, stored_operators, watermarks, write_end,
-};
+use crate::query::{Stored, local_start, no_data_batches, stored_operators, watermarks, write_end};
 use crate::recovery::{
     QueryState, StartConfig, Started, StateAssignment, StateStart, left_staged_warning, start,
 };
@@ -179,12 +179,18 @@ pub async fn run_refresh(
             }
             let clock = Arc::clone(&run.clock);
             let warn = |message: &str| env.warn(message);
-            let sweeper = checks.sweeper(Arc::new(run.sink.root.clone()), started.generation);
+            let position = LogPosition::new(started.start_slot);
+            let sweeper = checks.sweeper(
+                Arc::new(run.sink.root.clone()),
+                started.generation,
+                position.clone(),
+            );
             let generation = Generation {
                 metadata: &metadata,
                 started: &started,
                 assignment: &assignment,
                 sweep: &RunSweep::new(sweeper, &*clock, &warn),
+                position: &position,
             };
             let result = Box::pin(run_generation(run, &log, generation, env, on_started)).await;
             // The tasks have dropped their state. Until it is closed it still writes to the view's folder, which the
@@ -320,6 +326,8 @@ struct Generation<'a> {
     assignment: &'a StateAssignment,
     /// Removes the state of older generations.
     sweep: &'a RunSweep<'a>,
+    /// Where this run is in the log: its loop moves it, the sweep reads it.
+    position: &'a LogPosition,
 }
 
 /// Everything after the generation is taken.
@@ -339,6 +347,7 @@ async fn run_generation(
         started,
         assignment,
         sweep,
+        position,
     } = generation;
     if started.fall_back.is_some() {
         return Err(unsupported("falling back past a damaged checkpoint"));
@@ -493,6 +502,7 @@ async fn run_generation(
         executor: run.executor,
         clock: run.clock,
         store: Arc::new(root),
+        backend: assignment.backend.clone(),
         manifest: ManifestFacts {
             query_id: metadata.query_id,
             generation: started.generation,
@@ -533,7 +543,10 @@ async fn run_generation(
             EpochId::FIRST,
         )
         .with_profile(Profile::Triggered(TriggeredKind::Once).kind())
-        .with_retention(retention(log, &settings).await?)
+        .with_log_position(position.clone())
+        .with_retention(
+            Retention::read(log, min_epochs_to_retain(&settings)?, started.start_slot).await?,
+        )
         .resume(stored.resume(&io.inner, restored, &started.replay).await?)?;
         let result = run_epoch(&mut epochs, &io, work, env).await;
         epochs.wait_straggler().await;

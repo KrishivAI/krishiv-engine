@@ -435,6 +435,7 @@ fn tracker() -> WatermarkTracker {
 
 struct Io {
     generation: u32,
+    state: QueryState,
     ledger: SinkLedger,
     layouts: Vec<OperatorLayout>,
     next_state_slot: u32,
@@ -682,7 +683,16 @@ impl CheckpointWriter for Io {
             bad_records: 0,
             source_loss: BTreeMap::new(),
             data_time_us: None,
+            kept_from: None,
         })
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(self.state.seal(epoch, snapshots))
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -874,6 +884,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
     let (acks, inbox) = tokio::sync::mpsc::unbounded_channel();
     let io = Io {
         generation,
+        state,
         ledger,
         layouts,
         next_state_slot,
@@ -915,8 +926,9 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
             other => panic!("the source always has a step: {other:?}"),
         }
     }
+    let position = epochs.log_position();
     drop(epochs);
-    let sweeper = Sweeper::new(Arc::new(root), backend, generation);
+    let sweeper = Sweeper::new(Arc::new(root), backend, generation, position);
     match sweeper.sweep().await {
         SweepOutcome::Swept(_) => {}
         other => panic!("the sweep gave {other:?}"),
