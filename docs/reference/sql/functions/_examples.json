@@ -5611,12 +5611,16 @@
     ]
   },
   "to_avro#1": {
-    "class": "KRISHIV_UNSUPPORTED_FEATURE",
-    "ok": false
+    "ok": true,
+    "rows": [
+      "true"
+    ]
   },
   "to_avro#2": {
-    "class": "KRISHIV_UNSUPPORTED_FEATURE",
-    "ok": false
+    "ok": true,
+    "rows": [
+      "true"
+    ]
   },
   "to_binary#1": {
     "ok": true,

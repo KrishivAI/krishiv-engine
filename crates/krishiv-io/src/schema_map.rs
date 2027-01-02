@@ -785,15 +785,11 @@ impl Resolver {
                     // None of the requested fields is stored, but the struct
                     // is: Spark returns it with null fields, null only where
                     // the stored struct is null. Its first field is read for
-                    // the struct's validity.
-                    let Some(first) = fc.first() else {
-                        return Ok(None);
-                    };
+                    // the struct's validity; a struct stored without fields
+                    // (ORC of one whose fields are all `unknown`) is read whole.
                     let convs = vec![None; picks.len()];
-                    return Ok(Some((
-                        Conv::Struct(convs),
-                        vec![vec![first.name().clone()]],
-                    )));
+                    let read = fc.first().map_or_else(Vec::new, |f| vec![f.name().clone()]);
+                    return Ok(Some((Conv::Struct(convs), vec![read])));
                 }
                 let mut needed: Vec<usize> = picks.iter().flatten().map(|(j, ..)| *j).collect();
                 needed.sort_unstable();

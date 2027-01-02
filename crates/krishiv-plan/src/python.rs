@@ -71,6 +71,18 @@ pub fn plan_is_deterministic(plan: &crate::LogicalPlan) -> bool {
 /// runs built-in functions only refuses it.
 #[must_use]
 pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
+    first_function(plan, true)
+}
+
+/// Whether the analyzed `plan` runs code a client sent: a Python or WebAssembly function, as
+/// [`user_function`] finds them. A native function is the embedding program's own code.
+#[must_use]
+pub fn runs_client_function(plan: &crate::LogicalPlan) -> bool {
+    first_function(plan, false).is_some()
+}
+
+/// The first user function of `plan`, the native ones only when `native`.
+fn first_function(plan: &crate::LogicalPlan, native: bool) -> Option<&str> {
     use crate::walk::{Node, visit_distinct};
     let mut found = None;
     let _ = visit_distinct(Node::Plan(plan), |n| {
@@ -84,10 +96,12 @@ pub fn user_function(plan: &crate::LogicalPlan) -> Option<&str> {
             },
             Node::Expr(e) => match &e.node {
                 ExprNode::Resolved(ResolvedExpr::Function(f)) => match &f.id {
-                    FunctionId::Udf { name, .. }
-                    | FunctionId::PythonUdf { name, .. }
-                    | FunctionId::WasmUdf { name, .. } => Some(name.as_str()),
-                    FunctionId::Ai(call) => Some(call.name()),
+                    FunctionId::PythonUdf { name, .. } | FunctionId::WasmUdf { name, .. } => {
+                        Some(name.as_str())
+                    }
+                    FunctionId::Udf { name, .. } => native.then_some(name.as_str()),
+                    // Not code a client sent: Krishiv sends the request.
+                    FunctionId::Ai(call) => native.then(|| call.name()),
                     FunctionId::Builtin(_) | FunctionId::Registry { .. } => None,
                 },
                 _ => None,
