@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use futures::executor::block_on;
 use krishiv_session::auth::PlatformTags;
 use krishiv_session::events::{EngineEvent, EventSink, QueryEvent, QueryEventKind};
-use krishiv_session::{EngineRuntime, QueryOptions, Session, SqlQuery};
+use krishiv_session::{EngineRuntime, QueryOptions, Session};
 
 #[derive(Default)]
 struct Collect(Mutex<Vec<QueryEvent>>);
@@ -61,9 +61,7 @@ fn space(id: &str) -> QueryOptions {
 }
 
 fn run(s: &Session, sql: &str, options: QueryOptions) {
-    let SqlQuery::Query(df) = block_on(s.sql_query_with(sql, options)).unwrap() else {
-        panic!("not a query: {sql}");
-    };
+    let df = block_on(s.sql_with(sql, options)).unwrap();
     block_on(df.collect()).unwrap();
 }
 
@@ -143,7 +141,7 @@ fn a_tag_does_not_outlive_its_request() {
 #[test]
 fn a_refused_statement_is_booked_too() {
     let (s, sink) = start();
-    assert!(block_on(s.sql_query_with("SELECT * FROM no_such_refused_t", space("sp-1"))).is_err());
+    assert!(block_on(s.sql_with("SELECT * FROM no_such_refused_t", space("sp-1"))).is_err());
     let events = sink.after(1);
     assert!(
         events.iter().all(|e| e.query.platform_tags.len() == 1),
@@ -199,11 +197,7 @@ fn a_nested_statement_inherits_the_tag() {
 fn a_checkpoint_does_not_keep_the_tag() {
     let (s, _sink) = start();
     for eager in [true, false] {
-        let SqlQuery::Query(df) =
-            block_on(s.sql_query_with("SELECT id FROM range(0, 5)", space("sp-1"))).unwrap()
-        else {
-            panic!("not a query");
-        };
+        let df = block_on(s.sql_with("SELECT id FROM range(0, 5)", space("sp-1"))).unwrap();
         let kept = block_on(df.local_checkpoint(eager, None)).unwrap();
         block_on(kept.create_or_replace_temp_view("kept")).unwrap();
         run(

@@ -27,7 +27,7 @@ use krishiv_connect_server::execute::arrow::{empty_batch, spark_batch, under_sch
 use krishiv_connect_server::operation::{new_operation_id, plan_digest};
 use krishiv_connect_server::{Operation, SessionEntry, SessionOwner};
 use krishiv_memory::ConsumerHandle;
-use krishiv_session::auth::Authenticated;
+use krishiv_session::auth::{Authenticated, Surface, refuse_other_tag};
 use krishiv_session::{QueryOptions, Session, SqlOutcome, SqlQuery, StatementClass};
 use krishiv_sql::lexer::{TokenKind, is_keyword};
 use prost::Message;
@@ -640,6 +640,10 @@ impl FlightSqlServer {
         if payload.owner != owner || matches!(payload.kind, Kind::Pending | Kind::Prepared(_)) {
             return Err(flight_status(&not_found()));
         }
+        // The ticket is bound to its owner and keeps the tag of its `GetFlightInfo`.
+        if !payload.platform_tags.admits(&caller.platform_tags) {
+            return Err(flight_status(&refuse_other_tag(caller, Surface::FlightSql)));
+        }
         // The call is counted from before its analysis (admission waits count, §3.2).
         let cookie = session_cookie(metadata);
         let via_cookie = matches!(&cookie, SessionCookie::Present(c) if *c == sid);
@@ -782,10 +786,7 @@ impl FlightSqlServer {
         // a command running in the same session is left alone.
         let live = payload.live.cancel();
         if !live.is_empty()
-            && let Ok(entry) =
-                inner
-                    .manager
-                    .get_with(caller, &sid, krishiv_session::auth::Surface::FlightSql)
+            && let Ok(entry) = inner.manager.get_with(caller, &sid, Surface::FlightSql)
         {
             for op in live {
                 if op.cancel() {
