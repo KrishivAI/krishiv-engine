@@ -765,6 +765,15 @@ impl DataFrame {
                 Err(e)
             };
         }
+        // And the client's functions it calls, before planning prepares them.
+        if let Err(e) = self.session.authorize_planned_functions(&analysis).await {
+            record(&e);
+            return if lenient {
+                Ok(failed(mode, &parsed, None, &e, None))
+            } else {
+                Err(e)
+            };
+        }
         if self.session.state.hides_history {
             // Logged for its record; the plan below is still the answer.
             crate::access::log_denial(&self.session.state, StatementClass::Read, &refusal);

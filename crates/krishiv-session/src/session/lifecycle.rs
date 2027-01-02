@@ -87,6 +87,7 @@ impl Session {
             deadline: None,
             query_start: None,
             drain_exempt: false,
+            unlisted: false,
             keep_stored_views: false,
             write_open: false,
             request_tags: Arc::from([]),
@@ -780,6 +781,15 @@ impl Session {
         self.copied(false)
     }
 
+    /// Has `host` run the user code of this session's temporary tables and views from here on: what a
+    /// copy of a session ([`Self::clone_session`]) needs when the sources it copied run on something the
+    /// first session owns and may end before the copy. Each source decides whether it knows `host`
+    /// ([`PartitionedSource::for_host`](crate::PartitionedSource::for_host)); one that does not stays as
+    /// it is. Global temporary views are shared between sessions and stay too.
+    pub fn rebind_sources(&self, host: &dyn std::any::Any) {
+        self.state.catalog.rebind_sources(host);
+    }
+
     /// A copy of this session that only reads (the data assistant's session): [`Self::clone_session`]
     /// in the mode of [`Self::new_read_only_session_with_profile`]. It sees this session's temporary
     /// tables and views, SQL functions, variables, settings and current namespace as they are now, for
@@ -1376,6 +1386,7 @@ impl Session {
             deadline: options.deadline.or(self.deadline),
             query_start: options.query_start_micros.or(self.query_start),
             drain_exempt: options.drain_exempt || self.drain_exempt,
+            unlisted: options.unlisted || self.unlisted,
             keep_stored_views: self.keep_stored_views,
             write_open: self.write_open,
             request_tags: options.request_tags.into(),

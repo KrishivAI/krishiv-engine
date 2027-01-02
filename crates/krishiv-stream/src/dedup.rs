@@ -50,6 +50,7 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::released::ReleasedThrough;
 use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
+pub mod arrival;
 pub mod lower;
 #[cfg(test)]
 mod tests;

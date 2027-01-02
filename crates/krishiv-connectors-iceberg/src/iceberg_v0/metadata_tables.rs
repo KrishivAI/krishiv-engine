@@ -415,6 +415,10 @@ fn column(field: &Field, values: Vec<Value>) -> Result<ArrayRef, KrishivError> {
                     .map_err(arrow)?,
             )
         }
+        // A partition or metric of an `unknown` column: null in every file.
+        ArrowType::Null if values.iter().all(Value::is_null) => {
+            arrow_array::new_null_array(&ArrowType::Null, values.len())
+        }
         other => {
             return Err(unsupported(format!(
                 "Iceberg metadata table column {} of type {other}",

@@ -189,6 +189,14 @@ reads the files the catalog names, and does not open the table's manifests. The 
 of the Iceberg REST specification; if it does not, the table is refused. Such a table can be read, but not written,
 altered or maintained with a procedure, and its metadata tables and changes cannot be read.
 
+Krishiv sends the catalog the filter of the query and the names of the columns it reads, so that the catalog can leave
+out files without matching rows. **The constants of your `WHERE` clause therefore reach the catalog**, and may appear in
+its logs. Krishiv still applies the whole filter itself. Not sent: the filters of an access policy (the query's own
+filter is then not sent either, only the column names), filters found while a join runs, conditions on strings with a
+collation, and conditions the specification has no form for (`LIKE '%x%'`, or an expression over a column). Each run of a
+query asks for a new plan; `EXPLAIN` asks for none and shows the filter as `CatalogFilter`. Before the plan there are no
+row counts for such a table, so the order of its joins is chosen without them.
+
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
 `fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session, or reads go to the AWS endpoint.
 
