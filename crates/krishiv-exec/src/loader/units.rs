@@ -7,7 +7,8 @@
 //!   Row groups without rows are left out.
 //! - [`count_units`] fills in [`LoaderUnit::size`]. With a filter every unit
 //!   is scanned once; without one the footers have the rows, and one unit is
-//!   decoded to learn the bytes per row.
+//!   decoded to learn the bytes per row. Either way the columns the scan
+//!   reads are measured on one or two units, for the memory decoding takes.
 //! - [`bind_units`] is the check a saved plan makes before it reads: every
 //!   file it names is still there, unchanged.
 //! - [`UnitReader`] reads one unit's rows in file order. [`PlanUnitReader`]
@@ -36,6 +37,7 @@ use crate::error::{Result, internal};
 use crate::executor::{Executor, run_blocking};
 use crate::physical::{
     PhysicalPlan, ScanId, ScanSplits, SplitFileRef, TaskSpec, WorkerContext, instantiate_task,
+    scan_alone,
 };
 use crate::runner::QueryRunner;
 use crate::views::{compact_views, has_views};
@@ -216,6 +218,13 @@ pub fn scan_splits(unit: &LoaderUnit) -> ScanSplits {
 pub trait UnitReader: Send + Sync + fmt::Debug {
     /// The unit's rows. Dropping the stream stops the read.
     fn read(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>>;
+
+    /// The columns the query reads of the unit, every row, before its filter
+    /// and expressions: [`count_units`] measures what decoding takes on them.
+    /// The default is for a reader that gives what it reads.
+    fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
+        self.read(unit)
+    }
 }
 
 /// Makes the context each unit's query runs in. It must ask for
@@ -293,6 +302,17 @@ impl UnitReader for PlanUnitReader {
             .try_flatten()
             .boxed()
     }
+
+    fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
+        match scan_alone(&self.plan, &self.worker, self.scan) {
+            Ok(plan) => Self {
+                plan: Arc::new(plan),
+                ..self.clone()
+            }
+            .read(unit),
+            Err(e) => stream::once(async move { Err(e) }).boxed(),
+        }
+    }
 }
 
 /// `batch` without the page buffers its string views share with rows that
@@ -314,13 +334,11 @@ pub(super) fn wrong_rows(unit: &LoaderUnit, rows: u64) -> KrishivError {
     )
 }
 
-/// Rows and decoded bytes of what a unit gives.
+/// Rows and decoded bytes of `batches`, what a unit gives.
 async fn measure(
-    reader: &dyn UnitReader,
-    unit: &LoaderUnit,
+    mut batches: BoxStream<'static, Result<RecordBatch>>,
     memory: &Arc<ConsumerHandle>,
 ) -> Result<(u64, u64)> {
-    let mut batches = reader.read(unit);
     let (mut rows, mut bytes) = (0_u64, 0_u64);
     while let Some(batch) = batches.next().await {
         let batch = owned_views(batch?)?;
@@ -340,11 +358,43 @@ fn scale(bytes: u64, rows: u64, to: u64) -> u64 {
     u64::try_from(scaled).unwrap_or(u64::MAX)
 }
 
+/// Rows and decoded bytes of the columns the query reads, of the unit with
+/// the most rows or the one with the most bytes in its file, whichever has
+/// more bytes per row.
+async fn measure_inputs(
+    reader: &dyn UnitReader,
+    units: &[LoaderUnit],
+    memory: &Arc<ConsumerHandle>,
+) -> Result<(u64, u64)> {
+    let longest = units.iter().max_by_key(|u| u.group_rows);
+    let largest = units
+        .iter()
+        .max_by_key(|u| u.bytes.end.saturating_sub(u.bytes.start));
+    let (Some(longest), Some(largest)) = (longest, largest) else {
+        return Ok((0, 0));
+    };
+    let of_longest = measure(reader.read_inputs(longest), memory).await?;
+    if longest == largest {
+        return Ok(of_longest);
+    }
+    let of_largest = measure(reader.read_inputs(largest), memory).await?;
+    let per_row = |(rows, bytes)| scale(bytes, rows, 1 << 20);
+    Ok(if per_row(of_largest) > per_row(of_longest) {
+        of_largest
+    } else {
+        of_longest
+    })
+}
+
 /// Fills in the sizes of `units`, reading `at_once` of them at a time.
 ///
 /// `filtered` says whether the query can drop rows. If it can, every unit is
 /// scanned. If not, only the largest unit is, and the others take its bytes
 /// per row.
+///
+/// Decoding a unit holds the columns the query reads, also those it only
+/// filters by or computes from, so `decoded_bytes` is never less than those
+/// take ([`UnitReader::read_inputs`], measured on one or two units).
 ///
 /// # Errors
 /// A read that fails, a batch `pool` cannot take, or `KRISHIV_ML_LOADER.UNIT_CHANGED` when an unfiltered
@@ -357,26 +407,29 @@ pub async fn count_units(
     pool: Arc<dyn MemoryPool>,
 ) -> Result<()> {
     let memory = ConsumerHandle::register(pool, "ml loader sizing", None);
+    let (input_rows, input_bytes) = measure_inputs(reader, units, &memory).await?;
+    let inputs_of = |unit: &LoaderUnit| scale(input_bytes, input_rows, unit.group_rows);
     if filtered {
         // Collected first: a stream that maps borrowed units is not `Send` for every lifetime.
         let reads: Vec<_> = units
             .iter()
-            .map(|unit| measure(reader, unit, &memory))
+            .map(|unit| measure(reader.read(unit), &memory))
             .collect();
         let measured: Vec<(u64, u64)> = stream::iter(reads)
             .buffered(at_once.max(1))
             .try_collect()
             .await?;
         for (unit, (rows, bytes)) in units.iter_mut().zip(measured) {
+            let decoded = if rows == 0 {
+                // Nothing was kept to measure: its size in the file.
+                unit.bytes.end.saturating_sub(unit.bytes.start)
+            } else {
+                scale(bytes, rows, unit.group_rows)
+            };
             unit.size = UnitSize {
                 rows,
                 bytes,
-                decoded_bytes: if rows == 0 {
-                    // Nothing was kept to measure: its size in the file.
-                    unit.bytes.end.saturating_sub(unit.bytes.start)
-                } else {
-                    scale(bytes, rows, unit.group_rows)
-                },
+                decoded_bytes: decoded.max(inputs_of(unit)),
             };
         }
         return Ok(());
@@ -387,14 +440,14 @@ pub async fn count_units(
     let Some(sample) = units.iter().max_by_key(|u| u.group_rows) else {
         return Ok(());
     };
-    let (rows, bytes) = measure(reader, sample, &memory).await?;
+    let (rows, bytes) = measure(reader.read(sample), &memory).await?;
     if rows != sample.group_rows {
         return Err(wrong_rows(sample, rows));
     }
     for unit in units {
         let bytes = scale(bytes, rows, unit.group_rows);
         unit.size.bytes = bytes;
-        unit.size.decoded_bytes = bytes;
+        unit.size.decoded_bytes = bytes.max(inputs_of(unit));
     }
     Ok(())
 }

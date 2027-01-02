@@ -93,11 +93,27 @@ impl LoaderFrame {
         &self.settings
     }
 
-    /// The memory limit of this process in bytes, and whether the user set it
-    /// (`krishiv.memory.limit`) or it is the default share of the machine.
+    /// The bytes the loader may use in this process, `ranks_here` ranks running on this machine:
+    /// the smaller of the process limit and the limits of the session's pool
+    /// (`krishiv.session.memoryLimit`). A process limit the user did not set is a share of the whole
+    /// machine, which its ranks divide. `None` without a limit.
     #[must_use]
-    pub fn memory_limit(&self) -> (Option<u64>, bool) {
-        self.session.state.runtime.loader_memory_limit()
+    pub fn memory_limit(&self, ranks_here: u32) -> Option<u64> {
+        let (process, set) = self.session.state.runtime.loader_memory_limit();
+        let share = if set { 1 } else { u64::from(ranks_here.max(1)) };
+        let session = self.session.state.memory.effective_limit();
+        process
+            .map(|limit| limit / share)
+            .into_iter()
+            .chain(session.map(|limit| limit as u64))
+            .min()
+    }
+
+    /// Whether the user set the process limit (`krishiv.memory.limit`); else it is the default share
+    /// of the machine.
+    #[must_use]
+    pub fn memory_limit_is_set(&self) -> bool {
+        self.session.state.runtime.loader_memory_limit().1
     }
 
     /// The row groups of the files, each with the number of rows the query keeps of it. `filtered`

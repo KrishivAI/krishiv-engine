@@ -334,15 +334,7 @@ fn new_order(
     if let Some(window) = asked.window_units {
         order.window_units = window;
     } else if shuffle {
-        let (limit, by_user) = frame.memory_limit();
-        // The default limit is the whole machine's: the ranks on it share it.
-        let limit = limit.map(|l| {
-            if by_user {
-                l
-            } else {
-                l / u64::from(local_world_size.unwrap_or(shape.ranks).max(1))
-            }
-        });
+        let limit = frame.memory_limit(local_world_size.unwrap_or(shape.ranks));
         let cap = MemoryBound::window_cap(
             &unit_sizes(units),
             &order,

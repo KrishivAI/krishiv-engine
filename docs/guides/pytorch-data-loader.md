@@ -94,6 +94,9 @@ of lanes. Within a lane, the rows of `window_units` row groups are shuffled toge
 Krishiv chooses `lanes` and `window_units` if you do not. This is a shuffle in windows, not of the whole table: if the
 files are sorted by label or by time, shuffle the rows once when you write them.
 
+The loader fits its window and its decode threads to the smaller of `krishiv.memory.limit` and
+`krishiv.session.memoryLimit`.
+
 A table with fewer row groups than ranks is refused. Write it with smaller row groups.
 
 ## Columns and tensors

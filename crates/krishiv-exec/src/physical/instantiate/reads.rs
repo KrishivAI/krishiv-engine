@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The rows a decided scan (a source that decided its filters once) read for one execution.
+//! The rows a decided scan (a source that decided its filters once) read for one execution, and the plan
+//! that is one scan alone.
 
 use super::*;
 
@@ -66,4 +67,41 @@ impl Instantiation<'_> {
             None => self.worker.tables.provider(&s.scan)?.scan(),
         }
     }
+}
+
+/// The plan that is the scan `id` of `plan` alone: every column it reads, without its filters.
+///
+/// # Errors
+/// The table provider's errors; `INTERNAL_ERROR` when `plan` has no such scan.
+pub(crate) fn scan_alone(
+    plan: &PhysicalPlan,
+    worker: &WorkerContext,
+    id: ScanId,
+) -> Result<PhysicalPlan> {
+    let mut stack = vec![plan.root()];
+    let scan = loop {
+        match stack.pop() {
+            Some(PhysNode::Scan(scan)) if scan.id == id => break scan,
+            Some(node) => stack.extend(node.children()),
+            None => return Err(internal(format!("the plan has no scan {}", id.0))),
+        }
+    };
+    let scan = ScanNode {
+        filter: None,
+        runtime_filters: Vec::new(),
+        row_id: false,
+        ..scan.clone()
+    };
+    let table = worker.tables.provider(&scan.scan)?.scan()?;
+    let schema = table.output_schema(&ScanPushdowns {
+        projection: crate::operators::named_projection(&table.table_schema(), &scan.projection),
+        metadata: crate::operators::scan_metadata(&scan.scan),
+        variant_requests: scan.scan.variant_requests.clone(),
+        ..ScanPushdowns::default()
+    })?;
+    let explain = crate::planner::ExplainNode::leaf("Scan", "");
+    Ok(
+        PhysicalPlan::new(PhysNode::Scan(scan), schema, explain, plan.env().clone())
+            .with_guarded_of(plan),
+    )
 }

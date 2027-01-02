@@ -12,7 +12,9 @@ use arrow_array::{Array as _, RecordBatch};
 use futures::StreamExt as _;
 use futures::executor::block_on;
 use krishiv_common::error::KrishivError;
-use krishiv_exec::loader::read_hashes;
+use krishiv_exec::loader::{
+    EpochEnd, MemoryBound, OrderSettings, RankShape, UnitSize, read_hashes,
+};
 use krishiv_plan::analyzer::{BoxFuture, PolicyVersion, RowColumnPolicy};
 use krishiv_session::grants::{Grants, GrantsPolicy, MemoryGrantStore};
 use krishiv_session::{
@@ -99,6 +101,76 @@ fn a_parquet_folder_opens_with_its_row_groups_counted() {
     let units = block_on(few.units(true, 1)).unwrap();
     let rows: Vec<_> = units.iter().map(|u| (u.group_rows, u.size.rows)).collect();
     assert_eq!(rows, [(10, 3)]);
+}
+
+#[test]
+fn the_memory_limit_is_the_smaller_of_the_process_and_the_session() {
+    const MIB: u64 = 1 << 20;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    write(&session(), &dir);
+    let limits = |settings: &[(&str, &str)]| {
+        let mut builder = Session::builder();
+        for (key, value) in settings {
+            builder = builder.config(*key, *value);
+        }
+        let frame = block_on(read(&builder.build().unwrap(), &dir).loader_frame()).unwrap();
+        (
+            frame.memory_limit(1).unwrap(),
+            frame.memory_limit(4).unwrap(),
+            frame.memory_limit_is_set(),
+        )
+    };
+    let process = ("krishiv.memory.limit", "256m");
+    // A limit the user set is one process's: the ranks do not divide it.
+    assert_eq!(limits(&[process]), (256 * MIB, 256 * MIB, true));
+    let session = ("krishiv.session.memoryLimit", "64m");
+    assert_eq!(limits(&[process, session]), (64 * MIB, 64 * MIB, true));
+    // The default is the machine's, divided by its ranks; the session's limit still holds.
+    let (one, four, set) = limits(&[]);
+    assert!(!set);
+    assert_eq!(four, one / 4);
+    assert_eq!(limits(&[session]), (64 * MIB, (64 * MIB).min(four), false));
+}
+
+#[test]
+fn a_small_session_limit_lowers_the_decode_threads_and_refuses_a_large_window() {
+    const MIB: u64 = 1 << 20;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("t");
+    write(&session(), &dir);
+    let units = [UnitSize {
+        rows: 1000,
+        bytes: MIB,
+        decoded_bytes: 8 * MIB,
+    }; 16];
+    let order = OrderSettings {
+        global_batch: 10,
+        lanes: 1,
+        window_units: 2,
+        seed: 0,
+        shuffle: true,
+        epoch_end: EpochEnd::default(),
+    };
+    let rank = RankShape {
+        ranks: 1,
+        decode_threads: 8,
+        prefetch_batches: 2,
+    };
+    // Two windows of 2 MiB, then 8 MiB for each thread.
+    let fit = |session_limit: Option<&str>| {
+        let mut builder = Session::builder().config("krishiv.memory.limit", "256m");
+        if let Some(limit) = session_limit {
+            builder = builder.config("krishiv.session.memoryLimit", limit);
+        }
+        let frame = block_on(read(&builder.build().unwrap(), &dir).loader_frame()).unwrap();
+        MemoryBound::fit(&units, &order, &rank, frame.memory_limit(1).unwrap())
+            .map(|(threads, _)| threads)
+    };
+    assert_eq!(fit(None).unwrap(), 8);
+    assert_eq!(fit(Some("32m")).unwrap(), 3);
+    let refused = fit(Some("8m")).unwrap_err().to_string();
+    assert!(refused.contains("KRISHIV_ML_LOADER.MEMORY"), "{refused}");
 }
 
 #[test]

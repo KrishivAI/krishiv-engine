@@ -373,6 +373,36 @@ fn an_unfiltered_plan_takes_its_counts_from_the_footers() {
 }
 
 #[test]
+fn decoded_bytes_cover_the_columns_a_query_only_reads() {
+    let table = Table::new();
+    let executor = executor(2);
+    let decoded = |sql: &str, filtered: bool| -> Vec<u64> {
+        let mut units = table.units();
+        let reader = table.reader(sql, &executor, &pool(), true);
+        table
+            .rt
+            .block_on(count_units(&reader, &mut units, filtered, 4, pool()))
+            .unwrap();
+        units.iter().map(|u| u.size.decoded_bytes).collect()
+    };
+    let covers = |sql: &str, filtered: bool, inputs: &[u64]| {
+        let got = decoded(sql, filtered);
+        assert!(
+            got.iter().zip(inputs).all(|(got, want)| got >= want),
+            "{sql}: {got:?} is less than its columns take, {inputs:?}"
+        );
+    };
+    let text = decoded("SELECT s FROM t", false);
+    let id = decoded("SELECT id FROM t", false);
+    // The text is the larger column, or the cases below show nothing.
+    assert!(text.iter().zip(&id).all(|(text, id)| text > id));
+    // Read by an expression only, by a filter only, and by a filter no row passes.
+    covers("SELECT length(s) AS n FROM t", false, &text);
+    covers("SELECT id FROM t WHERE s LIKE '%7'", true, &text);
+    covers("SELECT id FROM t WHERE length(s) > 100", true, &text);
+}
+
+#[test]
 fn a_reader_without_a_fixed_order_is_refused() {
     let table = Table::new();
     let mut units = table.units();

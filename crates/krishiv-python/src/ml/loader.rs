@@ -341,17 +341,17 @@ async fn open_units(
 
 /// The memory one rank may use; `None` without a limit.
 fn rank_limit(frame: &LoaderFrame, place: &Place) -> Result<Option<u64>> {
-    let (limit, set_by_user) = frame.memory_limit();
-    match (limit, set_by_user, place.local_world_size) {
-        (Some(limit), false, Some(local)) => Ok(Some(limit / u64::from(local))),
-        (Some(_), false, None) if place.ranks > 1 => Err(invalid(
+    let limit = frame.memory_limit(place.local_world_size.unwrap_or(1));
+    let unknown_share = place.local_world_size.is_none() && place.ranks > 1;
+    if limit.is_some() && unknown_share && !frame.memory_limit_is_set() {
+        return Err(invalid(
             "krishiv.memory.limit",
             "with several ranks, set it to the memory of one rank, or start the ranks with \
              torchrun, which sets LOCAL_WORLD_SIZE: the default is the whole machine's memory"
                 .to_owned(),
-        )),
-        (limit, _, _) => Ok(limit),
+        ));
     }
+    Ok(limit)
 }
 
 /// Copies a step's columns out of the engine's memory; the step's reservation

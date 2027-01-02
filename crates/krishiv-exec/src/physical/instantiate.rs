@@ -86,6 +86,7 @@ mod order;
 mod python_eval;
 mod python_relation;
 mod reads;
+pub(crate) use reads::scan_alone;
 mod stream_ops;
 mod table_write;
 mod transfer;
