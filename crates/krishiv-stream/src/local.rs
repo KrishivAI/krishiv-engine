@@ -23,7 +23,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{LocalStreamChannel, StreamFrame};
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
-use krishiv_state::{StateOperatorId, StateSnapshot};
+use krishiv_state::{StateBackend, StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -146,6 +146,8 @@ pub struct LocalQuery {
     pub clock: Arc<dyn Clock>,
     /// The checkpoint store.
     pub store: Arc<dyn CheckpointStore>,
+    /// Where the tasks keep their state; `None` for a query that keeps none.
+    pub backend: Option<Arc<dyn StateBackend>>,
     /// What the manifests hold besides offsets.
     pub manifest: ManifestFacts,
     /// Where the run starts.
@@ -273,6 +275,7 @@ impl LocalQuery {
         Ok(LocalIo {
             writer: LocalWriter {
                 facts: self.manifest,
+                backend: self.backend,
                 sink: self.sink,
                 sink_id: self.sink_id,
                 restored: self.start.restored,
@@ -797,6 +800,7 @@ struct WriterState {
 #[derive(Debug)]
 struct LocalWriter {
     facts: ManifestFacts,
+    backend: Option<Arc<dyn StateBackend>>,
     sink: Arc<dyn StreamSink>,
     sink_id: SinkId,
     /// The epoch of the manifest this run restored.
@@ -920,6 +924,8 @@ impl CheckpointWriter for LocalWriter {
             query_id: self.facts.query_id,
             generation: self.facts.generation,
             epoch,
+            // The loop sets it when it hands the checkpoint to the store.
+            kept_from: None,
             source_offsets: state.offsets.clone(),
             state: snapshots,
             watermarks: facts.watermarks,
@@ -961,6 +967,23 @@ impl CheckpointWriter for LocalWriter {
         };
         state.open.insert(epoch, open);
         Ok(manifest)
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>, KrishivError>> {
+        Box::pin(async move {
+            match &self.backend {
+                Some(backend) => backend.seal(epoch, snapshots).await,
+                None if snapshots.is_empty() => Ok(snapshots),
+                None => Err(internal(format!(
+                    "a stateless query has state in checkpoint {}",
+                    epoch.0
+                ))),
+            }
+        })
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {

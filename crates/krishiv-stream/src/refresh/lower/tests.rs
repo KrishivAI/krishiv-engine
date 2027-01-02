@@ -268,6 +268,7 @@ pub(in crate::refresh) async fn run(
         executor,
         clock: Arc::new(SystemClock::default()),
         store: Arc::new(MemoryCheckpointStore::new()),
+        backend: None,
         manifest: ManifestFacts {
             query_id: QueryId(7),
             generation: 1,

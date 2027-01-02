@@ -811,8 +811,8 @@ impl SessionAggregate {
         }
         if frame.kind == BarrierKind::Checkpoint {
             let handle = task.handle.as_mut();
-            task.sessions.stage(handle);
-            task.index.stage(handle);
+            task.sessions.stage(handle).await?;
+            task.index.stage(handle).await?;
             let snapshot = task.released.commit(handle, frame.epoch).await?;
             self.end_epoch(task);
             return Ok(EmitStep::Done(Some(vec![snapshot])));

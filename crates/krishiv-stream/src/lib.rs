@@ -13,6 +13,7 @@ pub mod ack;
 pub mod aggregate;
 pub mod bad_records;
 pub mod checkpoint_file;
+pub mod checkpoint_level;
 pub mod checkpoint_log;
 pub mod checkpoint_root;
 mod columns;

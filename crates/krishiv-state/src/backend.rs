@@ -108,6 +108,23 @@ pub trait StateBackend: Send + Sync + fmt::Debug {
         depth: VerifyDepth,
     ) -> BoxFuture<'a, Result<(), VerifyError>>;
 
+    /// Makes the state of checkpoint `epoch` durable in one step for all handles of the query, and returns the
+    /// snapshots the checkpoint names, in the order of `snapshots`. Those are what the checkpoint's tasks returned
+    /// from [`StateHandle::commit_epoch`], one for each handle, with the last one of every task that has ended. Call it
+    /// once for each checkpoint, in epoch order, and store only what it returns: `open` and `verify` may refuse the
+    /// snapshots that went in.
+    ///
+    /// A backend whose snapshots are durable when `commit_epoch` returns gives them back as they are (the default).
+    /// After an error the run must end and go on from the last checkpoint.
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>>> {
+        let _ = epoch;
+        Box::pin(std::future::ready(Ok(snapshots)))
+    }
+
     /// Removes the durable state of generations below `generation` that none of `retained` (the
     /// snapshots of every retained checkpoint) names and nothing named still reads. Call it only once
     /// `generation` has a durable checkpoint, and never when a retained manifest could not be read.
@@ -176,8 +193,8 @@ pub trait StateHandle: Send + Sync {
     /// visibility still comes only with `commit_epoch`.
     fn flush(&mut self) -> BoxFuture<'_, Result<()>>;
 
-    /// Commits the epoch's writes; resolves only when everything the snapshot names is durable. `epoch` is
-    /// above every epoch this was called for before, and above the epoch of the restored checkpoint.
+    /// Commits the epoch's writes. What the snapshot names is durable once [`StateBackend::seal`] has returned it, not
+    /// always before. `epoch` is above every epoch this was called for before, and above the epoch of the restored checkpoint.
     ///
     /// Without a write since the last commit (a `delete_range` that found no key is none) it stores nothing
     /// and returns the last snapshot again. The first commit after the open always stores one: the state

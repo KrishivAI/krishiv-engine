@@ -921,7 +921,7 @@ impl SymmetricJoin {
                 }
             }
             state.held.clear();
-            state.overlay.drain_into(task.handle.as_mut());
+            state.overlay.drain_into(task.handle.as_mut()).await?;
         }
         let commit = task.released.commit(task.handle.as_mut(), frame.epoch);
         let snapshots = vec![commit.await?];

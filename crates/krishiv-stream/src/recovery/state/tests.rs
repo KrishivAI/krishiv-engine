@@ -19,6 +19,7 @@ use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
 use crate::checkpoint_file::WriterId;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::checkpoint_log::CheckpointLog;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::log_entry::{EntryBody, EntryHeader, StartBody};
@@ -121,6 +122,7 @@ async fn append(log: &TestLog, m: &Manifest) {
             let body = EntryBody::Start(StartBody {
                 update_id: None,
                 expected_checkpoint: None,
+                checkpoint_level: CHECKPOINT_LEVEL,
             });
             assert!(log.create_entry(0, &start, &body).await.unwrap());
             let restore = crate::generation::GenerationRestore {
@@ -298,15 +300,14 @@ fn starting(
     )
 }
 
+/// A block cache outside any pool.
+fn cache() -> Arc<StateCache> {
+    StateCache::new(1 << 20, None)
+}
+
 #[test]
 fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
-    let state = QueryState::choose(
-        None,
-        true,
-        &Config::default(),
-        &StateCache::new(1 << 20, None),
-    )
-    .unwrap();
+    let state = QueryState::choose(None, true, &Config::default(), None, &cache()).unwrap();
     assert_eq!(state.names(), ["memory"]);
     assert!(state.backend().is_some());
 }
@@ -315,13 +316,8 @@ fn a_query_without_a_checkpoint_location_keeps_its_state_in_memory() {
 fn a_stateless_query_has_no_backend_whatever_its_location() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
     for location in [None, Some(&dir)] {
-        let state = QueryState::choose(
-            location,
-            false,
-            &Config::default(),
-            &StateCache::new(1 << 20, None),
-        )
-        .unwrap();
+        let state =
+            QueryState::choose(location, false, &Config::default(), None, &cache()).unwrap();
         assert!(state.names().is_empty());
         assert!(state.backend().is_none());
     }
@@ -332,27 +328,76 @@ fn a_stateless_query_has_no_backend_whatever_its_location() {
 #[test]
 fn a_checkpointed_stateful_query_is_refused_without_the_slatedb_feature() {
     let dir = CheckpointLocation::Directory(std::env::temp_dir());
-    let r = QueryState::choose(
-        Some(&dir),
-        true,
-        &Config::default(),
-        &StateCache::new(1 << 20, None),
-    );
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None, &cache());
     assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
     let message = message(r);
     assert!(message.contains("`slatedb` feature"), "{message}");
+}
+
+fn recorded(store: &str) -> RecordedStore {
+    RecordedStore {
+        store: store.into(),
+        checkpoint: "log/7.json".to_owned(),
+    }
+}
+
+fn store_config(store: &str) -> Config {
+    let mut config = Config::default();
+    config.set("krishiv.state.store", store).unwrap();
+    config
+}
+
+#[test]
+fn the_checkpoint_decides_the_store_and_before_the_first_one_the_setting() {
+    let unset = Config::default();
+    assert_eq!(store_for(&unset, None).unwrap(), "slatedb");
+    assert_eq!(store_for(&store_config("native"), None).unwrap(), "native");
+    let found = recorded("native");
+    assert_eq!(store_for(&unset, Some(&found)).unwrap(), "native");
+    let same = store_config("native");
+    assert_eq!(store_for(&same, Some(&found)).unwrap(), "native");
+}
+
+/// Refused before the location is opened: it does not exist.
+#[test]
+fn another_store_than_the_checkpoints_is_refused_by_name() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    for (given, found) in [("native", "slatedb"), ("slatedb", "native")] {
+        let r = QueryState::choose(
+            Some(&dir),
+            true,
+            &store_config(given),
+            Some(&recorded(found)),
+            &cache(),
+        );
+        assert_eq!(class(&r), Some(ErrorClass::KrishivStateStoreMismatch));
+        let message = message(r);
+        for part in [given, found, "log/7.json", "new checkpoint location"] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_store_this_build_lacks_is_refused_and_never_replaced() {
+    let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
+    let r = QueryState::choose(Some(&dir), true, &store_config("native"), None, &cache());
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("`native`"), "{text}");
+
+    let found = recorded("store_of_a_newer_build");
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), Some(&found), &cache());
+    assert_eq!(class(&r), Some(ErrorClass::KrishivUnsupportedFeature));
+    let text = message(r);
+    assert!(text.contains("log/7.json"), "{text}");
 }
 
 #[cfg(feature = "slatedb")]
 #[test]
 fn a_checkpointed_stateful_query_in_a_missing_directory_is_refused() {
     let dir = CheckpointLocation::Directory("/nonexistent/checkpoint".into());
-    let r = QueryState::choose(
-        Some(&dir),
-        true,
-        &Config::default(),
-        &StateCache::new(1 << 20, None),
-    );
+    let r = QueryState::choose(Some(&dir), true, &Config::default(), None, &cache());
     assert!(r.is_err());
 }
 
@@ -375,13 +420,7 @@ async fn state_in_memory_claims_no_instance_and_no_bytes() {
 
 #[tokio::test]
 async fn a_stateless_query_opens_nothing_and_ignores_the_partition_count() {
-    let state = QueryState::choose(
-        None,
-        false,
-        &Config::default(),
-        &StateCache::new(1 << 20, None),
-    )
-    .unwrap();
+    let state = QueryState::choose(None, false, &Config::default(), None, &cache()).unwrap();
     let (budget, pool) = (InstanceBudget::new(1), pool(MIB));
     let mut plan = stateless_plan();
     plan.partitions = 100_000;
@@ -1090,6 +1129,7 @@ mod durable {
                 Some(&place),
                 true,
                 &Config::default(),
+                None,
                 &StateCache::new(1 << 20, None),
             )
             .unwrap()
@@ -1140,6 +1180,7 @@ mod durable {
             Some(&place),
             true,
             &Config::default(),
+            None,
             &StateCache::new(1 << 20, None),
         )
         .unwrap();

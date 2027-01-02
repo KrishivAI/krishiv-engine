@@ -1964,6 +1964,14 @@ SQLSTATE `54000`.
 The streaming query cannot add another state: over the life of its checkpoint it has had <limit> of them, the most a checkpoint can number. Start the query with a new checkpoint location.
 ~~~
 
+## KRISHIV_STATE_STORE_MISMATCH
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: "krishiv.state.store" is <given>, but checkpoint <checkpoint> keeps the state of this query in the store <found>. A query stays with the state store of its first start. Remove the setting to go on with <found>, or start the query with a new checkpoint location, where it reads its sources from the beginning.
+~~~
+
 ## KRISHIV_STATE_TTL_CHANGELOG_INPUT
 
 SQLSTATE `0A000`.

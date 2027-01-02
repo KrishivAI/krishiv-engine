@@ -169,7 +169,7 @@ impl Task {
     pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<Vec<StateSnapshot>> {
         let handle = self.handle.as_mut();
         for table in &mut self.tables {
-            table.stage(handle);
+            table.stage(handle).await?;
         }
         let snapshot = self.released.commit(handle, epoch).await?;
         self.settle_memory();

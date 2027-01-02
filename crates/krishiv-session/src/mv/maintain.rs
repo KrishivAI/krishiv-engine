@@ -25,14 +25,17 @@ use krishiv_memory::{Clock as _, ConsumerHandle, SystemClock};
 use krishiv_optimizer::ivm::IncrementalPlan;
 use krishiv_plan::ivm::reason::{RefreshReason, RefreshReasons};
 use krishiv_plan_codec::ReaderFeatures;
+use krishiv_stream::WriterId;
 use krishiv_stream::aggregate::lower::StreamAggregateEval;
+use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::{DriverEnv, OperatorNoData, Progress};
 use krishiv_stream::generation::{OnCorruptCheckpoint, VerifyDepth};
 use krishiv_stream::local::LocalCancel;
 use krishiv_stream::metadata::CheckpointMetadata;
 use krishiv_stream::recovery::{
-    CheckpointLocation, QueryState, StartConfig, WriterClaim, instance_budget,
+    CheckpointLocation, QueryState, RecordedStore, StartConfig, WriterClaim, instance_budget,
+    recorded_store,
 };
 use krishiv_stream::refresh::lost::{has_checkpoint_of, lost_operators};
 use krishiv_stream::refresh::lower::SourceRange;
@@ -302,7 +305,9 @@ impl Session {
         job: Job<'_>,
     ) -> Result<Ran, Stopped> {
         let reads = Arc::new(Mutex::new(None));
-        let run = self.refresh_run(analysis, maintained, job, Arc::clone(&reads))?;
+        let run = self
+            .refresh_run(analysis, maintained, job, Arc::clone(&reads))
+            .await?;
         let query = Arc::clone(&run.query);
         let end = run_to_end(run).await;
         query.cancel();
@@ -317,7 +322,7 @@ impl Session {
         })
     }
 
-    fn refresh_run(
+    async fn refresh_run(
         &self,
         analysis: &Analysis,
         maintained: &Maintained,
@@ -334,11 +339,13 @@ impl Session {
 
         let config = state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
+        let recorded = self.recorded_store_of(&root).await?;
         let query_state = QueryState::choose(
             Some(&location),
             true,
             &config,
-            &self.state.runtime.state_cache,
+            recorded.as_ref(),
+            &state.runtime.state_cache,
         )?;
         let now_ms = crate::system::now_ms();
         let mut start = start_config(&config, now_ms);
@@ -432,6 +439,18 @@ impl Session {
         })
     }
 
+    /// The state store the checkpoint in `root` has already, which the view keeps.
+    async fn recorded_store_of(
+        &self,
+        root: &CheckpointRoot,
+    ) -> Result<Option<RecordedStore>, KrishivError> {
+        let log = CheckpointLog::new(root.clone(), WriterId::random());
+        (self.state.runtime.executor().io_handle())
+            .spawn(async move { recorded_store(&log).await })
+            .await
+            .map_err(|e| internal(format!("reading a view's checkpoint did not end: {e}")))?
+    }
+
     /// Whether the checkpoint in `folder` names state files that are gone, and no damaged ones: only then may the view
     /// be recomputed without hiding a fault.
     ///
@@ -441,14 +460,17 @@ impl Session {
         let folder = Path::new(folder);
         let config = self.state.conf.snapshot();
         let location = CheckpointLocation::Directory(folder.to_path_buf());
+        let root = checkpoint_root(folder)?;
+        let recorded = self.recorded_store_of(&root).await?;
         let state = QueryState::choose(
             Some(&location),
             true,
             &config,
+            recorded.as_ref(),
             &self.state.runtime.state_cache,
         )?;
         let depth = start_config(&config, 0).verify_state;
-        let lost = lost_operators(&checkpoint_root(folder)?, &state, depth).await?;
+        let lost = lost_operators(&root, &state, depth).await?;
         if !lost.is_empty() {
             let operators: Vec<u32> = lost.iter().map(|id| id.0).collect();
             tracing::warn!(target: "krishiv::mv", ?operators, folder = %folder.display(),

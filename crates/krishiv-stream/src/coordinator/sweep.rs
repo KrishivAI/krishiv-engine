@@ -1,9 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The background sweep of durable state (design DS D3): once this generation has a manifest, and
-//! every [`SWEEP_PERIOD`] after it, the state instances of older generations that no manifest on
-//! file names are removed. The manifests are read back from the checkpoint store, not taken from
-//! memory, so a manifest whose delete failed still protects its state. A sweep never fails a query:
-//! whatever goes wrong is in its [`SweepOutcome`] and the next one tries again.
+//! every [`SWEEP_PERIOD`] after it, the state instances of older generations that no manifest a
+//! start may restore from names are removed. A sweep never fails a query: whatever goes wrong is
+//! in its [`SweepOutcome`] and the next one tries again.
+//!
+//! The checkpoints are read back from the store by their number and never from a listing, which
+//! can miss a new entry and a removed one:
+//!
+//! 1. From this run's newest durable checkpoint ([`LogPosition`]) down to the oldest one a start may
+//!    fall back to, and no further: an earlier run may have removed any entry below that. An entry
+//!    between them that is gone, unless this run removed it, or not readable, ends the sweep with
+//!    nothing removed.
+//! 2. Then a check that no newer run had started by the end of step 1. Its start entry would stand
+//!    right after this run's newest entry and is never removed, so there is none if a create that
+//!    this run began after step 1 succeeded, or if that slot is empty while this run makes no
+//!    entry. A create that began earlier says nothing, so the sweep waits for its answer: a newer
+//!    run may have started after it and removed the entry again. A run that starts later restores
+//!    from one of the checkpoints of step 1, or from a later one of this run, which names no older
+//!    state than they do.
+//! 3. Only then does the backend list the older generations' files and remove the ones not named.
 
 use std::future::Future;
 use std::pin::pin;
@@ -16,8 +31,9 @@ use krishiv_common::error::KrishivError;
 use krishiv_memory::{Clock, MemoryError};
 use krishiv_state::{StateBackend, StateSnapshot, SweepReport};
 
+use super::log_position::LogPosition;
 use super::store::CheckpointStore;
-use crate::log_entry::{EntryBody, EntryKind, decode_entry};
+use crate::log_entry::{EntryBody, EntryKind, decode_entry, entry_path};
 
 /// The time between two sweeps (design DS D3).
 pub const SWEEP_PERIOD: Duration = Duration::from_secs(600);
@@ -28,8 +44,6 @@ pub const FIRST_MANIFEST_POLL: Duration = Duration::from_secs(10);
 /// The longest a finished run waits for its last sweep (`RunSweep::last`).
 pub const LAST_SWEEP_LIMIT: Duration = Duration::from_secs(30);
 
-const LOG: &str = "log/";
-
 /// What one [`Sweeper::sweep`] came to.
 #[derive(Debug)]
 pub enum SweepOutcome {
@@ -37,9 +51,10 @@ pub enum SweepOutcome {
     Swept(SweepReport),
     /// This generation has no manifest yet: an older one may still be restored from.
     NoManifestYet,
-    /// A newer generation has a log entry: the sweep is that generation's.
+    /// Another run has an entry above this run's: the sweep is that run's, or the next one's.
     Superseded,
-    /// The log entry at this path does not decode, so what it names is unknown and nothing was removed.
+    /// The log entry at this path is gone or does not decode, so what it names is unknown and
+    /// nothing was removed.
     UnreadableManifest(String),
     /// The checkpoint store or the backend failed.
     Failed(KrishivError),
@@ -51,6 +66,7 @@ pub struct Sweeper {
     store: Arc<dyn CheckpointStore>,
     backend: Arc<dyn StateBackend>,
     generation: u32,
+    position: LogPosition,
 }
 
 impl std::fmt::Debug for Sweeper {
@@ -69,21 +85,24 @@ enum Named {
 }
 
 impl Sweeper {
-    /// The sweeper of `generation`, over the query's checkpoint `store` and state `backend`.
+    /// The sweeper of `generation`, over the query's checkpoint `store` and state `backend`;
+    /// `position` is its loop's.
     #[must_use]
     pub fn new(
         store: Arc<dyn CheckpointStore>,
         backend: Arc<dyn StateBackend>,
         generation: u32,
+        position: LogPosition,
     ) -> Self {
         Self {
             store,
             backend,
             generation,
+            position,
         }
     }
 
-    /// One sweep.
+    /// One sweep. It may wait for the entry the run is making, so drop it when the run ends.
     pub async fn sweep(&self) -> SweepOutcome {
         let snapshots = match self.named().await {
             Ok(Named::Snapshots(snapshots)) => snapshots,
@@ -98,7 +117,7 @@ impl Sweeper {
 
     /// Sweeps until dropped: as soon as this generation has a manifest (looked for every
     /// [`FIRST_MANIFEST_POLL`]), then every [`SWEEP_PERIOD`]. `report` gets every outcome. Returns
-    /// once a newer generation has taken over.
+    /// once another writer has an entry above this run's.
     ///
     /// # Errors
     /// [`MemoryError::TimerUnavailable`] when `clock` cannot time a sleep: no more sweeps run.
@@ -119,36 +138,50 @@ impl Sweeper {
         }
     }
 
-    /// The snapshots every checkpoint in the log names.
+    /// Steps 1 and 2: the snapshots every checkpoint a start may restore from names.
     async fn named(&self) -> Result<Named, KrishivError> {
+        let Some(held) = self.position.held() else {
+            return Ok(Named::Not(SweepOutcome::NoManifestYet));
+        };
         let mut snapshots = Vec::new();
-        let mut newest = None;
-        for path in self.store.list(LOG).await? {
-            // Gone since the listing: retention deleted it, and nothing restores from it any more.
+        for slot in (held.oldest..=held.newest).rev() {
+            let path = entry_path(slot);
             let Some(bytes) = self.store.read(&path).await? else {
-                continue;
+                // Asked after the read: the run moves its position before it deletes.
+                if self.position.held().is_some_and(|now| slot < now.oldest) {
+                    break;
+                }
+                return Ok(Named::Not(SweepOutcome::UnreadableManifest(path)));
             };
             let Ok(entry) = decode_entry(&bytes) else {
                 return Ok(Named::Not(SweepOutcome::UnreadableManifest(path)));
             };
-            // Any entry of a newer generation, its start entry too, replaces this run.
-            if entry.header.generation > Some(self.generation) {
-                return Ok(Named::Not(SweepOutcome::Superseded));
-            }
             if entry.kind != EntryKind::Checkpoint {
                 continue;
             }
             let Ok(EntryBody::Checkpoint(manifest)) = entry.body else {
                 return Ok(Named::Not(SweepOutcome::UnreadableManifest(path)));
             };
-            newest = newest.max(Some(manifest.generation));
             snapshots.extend(manifest.state.into_values().flatten());
         }
-        Ok(if newest == Some(self.generation) {
-            Named::Snapshots(snapshots)
-        } else {
-            Named::Not(SweepOutcome::NoManifestYet)
-        })
+        let step_1 = self.position.begun();
+        loop {
+            let newest = self.position.settled(step_1).await;
+            if newest > step_1 {
+                return Ok(Named::Snapshots(snapshots));
+            }
+            let found = self
+                .store
+                .read(&entry_path(newest.saturating_add(1)))
+                .await?;
+            if self.position.begun() != newest {
+                continue; // This run began an entry meanwhile, perhaps the one read.
+            }
+            return Ok(match found {
+                None => Named::Snapshots(snapshots),
+                Some(_) => Named::Not(SweepOutcome::Superseded),
+            });
+        }
     }
 }
 

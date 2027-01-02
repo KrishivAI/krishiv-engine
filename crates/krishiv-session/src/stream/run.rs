@@ -32,7 +32,7 @@ use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
 use krishiv_stream::query::{QueryRun, Stateless, run_query};
 use krishiv_stream::recovery::{
     CheckpointLocation, FallBackFacts, QueryState, StartConfig, StateFormatUpgrade, StatePlan,
-    StateStart, WriterClaim, instance_budget,
+    StateStart, WriterClaim, instance_budget, recorded_store,
 };
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
@@ -254,9 +254,18 @@ pub(super) async fn start(
         query_id: new_query_id(),
         created_at_ms: started_at_ms,
     };
-    let metadata = executor
+    // The state store the checkpoint has already, which a restart keeps.
+    let stateful = !lowered.stateful().is_empty();
+    let (recorded, metadata) = executor
         .io_handle()
-        .spawn(async move { log.open_metadata(new).await })
+        .spawn(async move {
+            let recorded = if stateful {
+                recorded_store(&log).await?
+            } else {
+                None
+            };
+            Ok::<_, KrishivError>((recorded, log.open_metadata(new).await?))
+        })
         .await
         .map_err(|e| internal(format!("reading a checkpoint's metadata did not end: {e}")))??;
 
@@ -281,8 +290,13 @@ pub(super) async fn start(
         (parallelism, None)
     } else {
         // After the metadata is written: the state store opens a directory that exists.
-        let query_state =
-            QueryState::choose(location.as_ref(), true, &config, &state.runtime.state_cache)?;
+        let query_state = QueryState::choose(
+            location.as_ref(),
+            true,
+            &config,
+            recorded.as_ref(),
+            &state.runtime.state_cache,
+        )?;
         start.state_backends = query_state.names();
         let plan = StatePlan {
             query: metadata.query_id,

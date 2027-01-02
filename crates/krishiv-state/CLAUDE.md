@@ -22,6 +22,7 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   and slot, made as it is deleted, never buffered);
   several snapshots = a rescale: disjoint, together covering `groups`, each at or below the checkpoint's epoch (one of an
   idle range is older), checked by `snapshot::check_sources`;
+  `seal(epoch, snapshots)`: the one durable step of a checkpoint for all handles, the default returns its input;
   `sweep(generation, retained)` -> `SweepReport`; `settled()` waits for the closes of dropped handles) and
   `StateHandle` (sorted
   `multi_get` / `scan_range` of committed epochs, buffered `put`/`delete`/`delete_range`, `flush`, `commit_epoch` ->

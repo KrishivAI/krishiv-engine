@@ -170,6 +170,7 @@ impl Setup {
             executor,
             clock: Arc::new(SystemClock::default()),
             store: Arc::clone(&self.store) as Arc<dyn CheckpointStore>,
+            backend: None,
             manifest: ManifestFacts {
                 query_id: QueryId(7),
                 generation: 1,

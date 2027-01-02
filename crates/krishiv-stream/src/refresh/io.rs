@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use krishiv_exec::Result;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceOffset, SourceSplit, TaskId, WatermarkId,
 };
@@ -172,6 +173,14 @@ impl CheckpointWriter for RefreshIo {
         }
         manifest.sinks = BTreeMap::from([(self.sink_id.clone(), state.entry.clone())]);
         Ok(manifest)
+    }
+
+    fn seal(
+        &self,
+        epoch: EpochId,
+        snapshots: Vec<StateSnapshot>,
+    ) -> BoxFuture<'_, Result<Vec<StateSnapshot>>> {
+        self.inner.writer().seal(epoch, snapshots)
     }
 
     fn commit(&self, epoch: EpochId) -> BoxFuture<'_, Result<()>> {

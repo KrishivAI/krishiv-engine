@@ -12,6 +12,7 @@ use object_store::path::Path;
 use object_store::{ObjectStoreExt as _, PutPayload};
 
 use super::*;
+use crate::checkpoint_level::CHECKPOINT_LEVEL;
 use crate::checkpoint_root::CheckpointRoot;
 use crate::context::StreamTaskContext;
 use crate::generation::{FallBack, GenerationRestore, VerifyDepth};
@@ -539,6 +540,7 @@ async fn unreadable_manifests_are_left_out_of_the_offsets() {
     let body = EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     });
     assert!(log.create_entry(0, &last, &body).await.unwrap());
     // Slot 2 is epoch 6's, which does not read.
@@ -589,6 +591,7 @@ async fn cleanup_gets_the_writers_that_started_in_this_root() {
     let body = EntryBody::Start(StartBody {
         update_id: None,
         expected_checkpoint: None,
+        checkpoint_level: CHECKPOINT_LEVEL,
     });
     let start = |writer, generation| {
         encode_entry(&EntryHeader::start(None, None, generation), &body, writer).unwrap()

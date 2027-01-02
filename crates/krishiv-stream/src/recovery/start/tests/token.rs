@@ -159,6 +159,115 @@ async fn a_start_with_a_token_raises_the_state_format_only_when_allowed() {
     assert_eq!((s.formats.build, s.formats.root), (2, Some(1)));
 }
 
+/// A build whose state format is the checkpoint's own but whose other files are newer: a build of
+/// the level before could not read the location any more.
+#[tokio::test]
+async fn a_start_with_a_token_raises_the_checkpoint_level_only_when_allowed() {
+    let (store, log) = ran_with(vec![limited(1, None)]).await;
+    let old = GenerationStart {
+        checkpoint_level: 1,
+        ..gen_start(1)
+    };
+    put_raw(&store, "generations/0", old.encode(W).unwrap()).await;
+    let mut c = with_token(5);
+    let r = start(&log, &c, &Fake::default()).await;
+    let raised = format!("file formats from version 1 to {CHECKPOINT_LEVEL}");
+    refused_as(r, &raised);
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(r, "krishiv.stream.stateFormatUpgrade");
+    wrote_nothing(&log, &[0, 1], 0).await;
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+    let s = start(&log, &c, &Fake::default()).await.unwrap();
+    assert_eq!((s.formats.build, s.formats.root), (1, Some(1)));
+    assert_eq!(
+        (s.formats.level_build, s.formats.level_root),
+        (CHECKPOINT_LEVEL, Some(1))
+    );
+    // The location is at this build's level now: the next start needs no permission.
+    c.claim.state_format_upgrade = None;
+    assert!(start(&log, &c, &Fake::default()).await.is_ok());
+}
+
+/// A start of the level before died between its log entry and its generation record: only the
+/// entry says the level.
+#[tokio::test]
+async fn the_level_of_a_start_that_died_before_its_generation_record_counts() {
+    let (store, log) = log();
+    put_raw(&store, "metadata", b"{}".to_vec()).await;
+    let body = EntryBody::Start(StartBody {
+        update_id: None,
+        expected_checkpoint: None,
+        checkpoint_level: 1,
+    });
+    append(&log, 0, &headers(&[])[0], &body).await;
+    let mut c = with_token(5);
+    let r = start(&log, &c, &Fake::default()).await;
+    refused_as(
+        r,
+        &format!("file formats from version 1 to {CHECKPOINT_LEVEL}"),
+    );
+    assert_eq!(log.slots(None).await.unwrap(), [0]);
+    assert_eq!(log.newest_generation().await.unwrap(), None);
+    c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+    let s = start(&log, &c, &Fake::default()).await.unwrap();
+    assert_eq!(s.formats.level_root, Some(1));
+}
+
+/// The generation record of the newest checkpoint's run is lost or damaged: the checkpoint itself
+/// says in which formats it was written.
+#[tokio::test]
+async fn the_formats_of_a_run_whose_generation_record_is_lost_count() {
+    for damaged in [false, true] {
+        let (store, log) = ran_with(vec![limited(1, None)]).await;
+        let path = Path::from(format!("q/{}", GenerationStart::path(0)));
+        if damaged {
+            put_raw(&store, &GenerationStart::path(0), b"x".to_vec()).await;
+        } else {
+            store.delete(&path).await.unwrap();
+        }
+        let mut c = with_token(5);
+        c.state_format_version = 2;
+        let r = start(&log, &c, &Fake::default()).await;
+        refused_as(
+            r,
+            &format!(
+                "state format from version 1 to 2 and its file formats from version 1 to \
+                 {CHECKPOINT_LEVEL}"
+            ),
+        );
+        assert_eq!(log.slots(None).await.unwrap(), [0, 1]);
+        c.claim.state_format_upgrade = Some(StateFormatUpgrade::Allow);
+        let s = start(&log, &c, &Fake::default()).await.unwrap();
+        assert_eq!((s.formats.root, s.formats.level_root), (Some(1), Some(1)));
+    }
+}
+
+/// A snapshot whose version flipped says nothing about the format: the generation record does, or
+/// when that is lost, the checkpoint the start falls back to, also one below the hint.
+#[tokio::test]
+async fn the_format_in_a_damaged_snapshot_does_not_count() {
+    for (lost, hinted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut flipped = manifest(2, 0);
+        for snapshot in flipped.state.values_mut().flatten() {
+            snapshot.format_version = 7;
+            assert!(!snapshot.checksum_ok());
+        }
+        let (store, log) = ran_with(vec![manifest(1, 0), flipped]).await;
+        if lost {
+            let path = Path::from(format!("q/{}", GenerationStart::path(0)));
+            store.delete(&path).await.unwrap();
+        }
+        if hinted {
+            log.create_hint(2).await.unwrap();
+        }
+        let mut c = with_token(5);
+        c.state_format_version = 2;
+        let r = start(&log, &c, &Fake::default()).await;
+        refused_as(r, "state format from version 1 to 2");
+        assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2]);
+    }
+}
+
 #[tokio::test]
 async fn a_start_without_a_token_raises_the_state_format_unless_refused() {
     let (_, log) = ran(&[1]).await;
@@ -354,6 +463,7 @@ async fn with_a_dead_start(token: u64) -> CheckpointLog {
         EntryBody::Start(StartBody {
             update_id: request.map(str::to_owned),
             expected_checkpoint: None,
+            checkpoint_level: CHECKPOINT_LEVEL,
         })
     };
     append(&log, 3, &dead, &body(Some("b"))).await;
