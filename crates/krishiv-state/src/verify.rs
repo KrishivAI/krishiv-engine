@@ -26,7 +26,7 @@ pub enum VerifyError {
         /// What failed.
         cause: String,
     },
-    /// A file the snapshot references is missing. The start lists `manifests/` again before it
+    /// A file the snapshot references is missing, and no other file is damaged. The start lists `manifests/` again before it
     /// treats the file as lost (D3's race with a live older coordinator).
     Missing {
         /// The file.

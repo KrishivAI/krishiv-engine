@@ -10,9 +10,9 @@ use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 use krishiv_state::key::encode_key;
-use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle, StateSlot};
+use krishiv_state::{InstanceBudget, KeyGroup, KeyRef, StateHandle};
 #[cfg(all(feature = "slatedb", feature = "test-store"))]
-use krishiv_state::{StateNamespace, StateSlots};
+use krishiv_state::{StateNamespace, StateSlot, StateSlots};
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::EpochId;
 use krishiv_types::{DataType, StructField};
@@ -26,7 +26,7 @@ use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor, OperatorKind};
 use crate::recovery::{FallBackFacts, QueryState, StatePlan, StateStart};
 use crate::released::ReleasedThrough;
-use crate::state_layout::open_state;
+use crate::state_layout::{StatePlace, open_state};
 
 /// A sum of the rows seen so far, one output row at each barrier.
 struct RunningSum {
@@ -37,12 +37,13 @@ struct RunningSum {
 struct SumState {
     handle: Box<dyn StateHandle>,
     released: ReleasedThrough,
+    place: StatePlace,
     total: i64,
     emitted: Option<EpochId>,
 }
 
-fn key() -> Bytes {
-    encode_key(KeyGroup::new(0).unwrap(), StateSlot(0), b"sum")
+fn key(place: StatePlace) -> Bytes {
+    encode_key(KeyGroup::new(0).unwrap(), place.slot, b"sum")
 }
 
 impl StreamStateOp for RunningSum {
@@ -58,16 +59,21 @@ impl StreamStateOp for RunningSum {
                 layout,
                 restore,
             } = &self.state;
-            let handle = open_state(&**backend, ctx, *operator, layout, restore.as_ref()).await?;
-            let key = key();
+            let handle =
+                open_state(backend.as_ref(), ctx, *operator, layout, restore.as_ref()).await?;
+            let place = layout.place(OperatorDescriptor::DEFAULT_STATE)?;
+            let key = key(place);
             let stored = handle
                 .multi_get(&[KeyRef(&key)], EpochId(u64::MAX))
                 .await?
                 .remove(0);
-            let total = stored.map_or(0, |v| i64::from_be_bytes(v.as_ref().try_into().unwrap()));
+            let total = stored.map_or(0, |v| {
+                i64::from_be_bytes(place.read_value(&v).unwrap().try_into().unwrap())
+            });
             Ok(Box::new(SumState {
                 handle,
                 released: ctx.released.clone(),
+                place,
                 total,
                 emitted: None,
             }) as LocalState)
@@ -105,8 +111,9 @@ impl StreamStateOp for RunningSum {
                 local.emitted = Some(barrier.epoch);
                 return Ok(EmitStep::Batch(Batch::new(rows(&[local.total]))));
             }
-            let total = Bytes::copy_from_slice(&local.total.to_be_bytes());
-            local.handle.put(key(), total);
+            let mut total = local.place.start_value(8);
+            total.extend_from_slice(&local.total.to_be_bytes());
+            local.handle.put(key(local.place), total.freeze());
             let snapshot = local
                 .released
                 .commit(&mut *local.handle, barrier.epoch)
@@ -349,7 +356,8 @@ async fn a_short_run_removes_the_state_of_a_dead_attempt() {
         .open(&namespace, 0, 0..4096, &slots, None)
         .await
         .unwrap();
-    dead.put(key(), Bytes::from_static(b"12345678"));
+    let key = encode_key(KeyGroup::new(0).unwrap(), StateSlot(0), b"sum");
+    dead.put(key, Bytes::from_static(b"12345678"));
     dead.commit_epoch(EpochId(0)).await.unwrap();
     dead.close().await;
     let left: Vec<String> = paths().await.difference(&before).cloned().collect();

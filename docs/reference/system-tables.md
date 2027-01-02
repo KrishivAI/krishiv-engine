@@ -105,7 +105,8 @@ A caller sees the materialized views they own; MANAGE on the cluster sees all. A
 none. Both tables are empty in a build without the `delta` feature.
 
 `system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
-`fresh` once a refresh defined the view, else `stale`), `refresh_mode`, `last_refresh_at`,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (how the next refresh is planned:
+`incremental` or `full`), `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
 `freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now. A source that is the table of
@@ -122,7 +123,9 @@ table.
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
 `duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
-`rows_deleted` and `error` are null for now.
+`rows_deleted` and `error` are null for now. `kind` is `full` for a refresh that recomputed the view, with its
+`reason`; every other refresh is `incremental`, including one that found no change and one that failed before
+it had a reason to recompute.
 
 In `system.queries`, `platform_tags` is a map of the tags that a trusted service set on the request with the header
 `x-krishiv-platform-tag` (today only `space_id`); it is empty without one. They are kept apart from `tags`, which a
@@ -143,6 +146,8 @@ Every row is `(kind, name, value, detail)`, all text:
   check that a build can open what another one wrote, before an upgrade or a rollback. See [below](#stored-formats).
 - `surface` rows name an interface the server offers and the revision it speaks, for example `system_tables` and the
   admin API ([Admin API](admin-api.md)). A client reads these to find out which interfaces it can use.
+- `console` rows name an administrator view that the server can fill, for example `query.plan`: `value` is the interface
+  that serves it and `detail` the call. A console in front of several servers reads these to know what each one can show.
 - `feature` rows name a compiled-in feature (for example `cloud`) and whether it is on.
 
 The admin API's `GetCapabilities` returns the same rows.
