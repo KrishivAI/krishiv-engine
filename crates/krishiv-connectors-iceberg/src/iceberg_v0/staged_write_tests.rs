@@ -3,10 +3,11 @@
 //! added on top of `main`'s and no ref moves; a retried key stages nothing more (§4.1); `main` moving first, a lost
 //! answer, its snapshot expired before the look or staged by two runs at once; `DELETE` in both row-level modes; and that no push-ingest mark moves with a write `main` does not show.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use iceberg::TableUpdate;
-use iceberg::spec::Snapshot;
+use async_trait::async_trait;
+use iceberg::spec::{Snapshot, TableMetadata};
+use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::{
     INGEST_MARK_OPTION, IngestMark, IngestMarks, RowLevelOperation, TableProvider,
@@ -244,18 +245,19 @@ fn a_staged_write_is_staged_again_when_every_number_since_is_another_writers() {
     }
 }
 
-/// `write` with no parent in the snapshot it adds.
-fn without_parent(write: Foreign) -> Foreign {
+/// `write` with no parent in the snapshot it adds, under the sequence number `number` if given.
+fn without_parent(write: Foreign, number: Option<i64>) -> Foreign {
     Box::new(move |m| {
         Box::pin(async move {
             let (requirements, updates) = write(m).await;
             let mut json = serde_json::to_value(updates).unwrap();
             for update in json.as_array_mut().unwrap() {
                 if let Some(snapshot) = update.get_mut("snapshot") {
-                    snapshot
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("parent-snapshot-id");
+                    let snapshot = snapshot.as_object_mut().unwrap();
+                    snapshot.remove("parent-snapshot-id");
+                    if let Some(number) = number {
+                        snapshot.insert("sequence-number".to_owned(), number.into());
+                    }
                 }
             }
             (requirements, serde_json::from_value(json).unwrap())
@@ -268,7 +270,7 @@ fn without_parent(write: Foreign) -> Foreign {
 fn a_number_of_a_snapshot_without_a_parent_is_no_proof() {
     let mut c = case_with(2, &[]);
     c.cat.script(&[Fault::ServerErrorBeforeApply]);
-    let apart = without_parent(c.foreign("f.parquet", 902, "apart"));
+    let apart = without_parent(c.foreign("f.parquet", 902, "apart"), None);
     c.cat.on(When::AfterRequest(1), apart);
     let e = c.run_as(Some("w1")).unwrap_err();
     let m = c.cat.metadata().0;
@@ -304,14 +306,45 @@ fn a_staged_write_delivered_twice_is_never_staged_twice() {
     }
 }
 
+/// Nor does a whole row of numbers once another writer's snapshot without a parent set the last one back: the number
+/// of this write's snapshot, which was added and expired, was then given to another.
+#[test]
+fn a_number_given_out_twice_is_no_proof() {
+    for version in [2, 3] {
+        let mut c = case_with(version, &[]);
+        let first = c.base.last_sequence_number();
+        c.cat.script(&[Fault::LostResponse]);
+        c.cat.on(When::AfterRequest(1), expire(vec![OURS]));
+        let apart = without_parent(c.foreign("f.parquet", 902, "apart"), Some(first));
+        c.cat.on(When::AfterRequest(1), apart);
+        c.cat
+            .on(When::AfterRequest(1), c.foreign("g.parquet", 903, "main"));
+        let e = c.run_as(Some("w1")).unwrap_err();
+        let m = c.cat.metadata().0;
+        let number = |id| m.snapshot_by_id(id).unwrap().sequence_number();
+        assert_eq!((number(902), number(903)), (first, first + 1), "v{version}");
+        assert_unknown_error(&c, &e);
+    }
+}
+
 /// `publish_changes(wap_id)` on `catalog`'s table.
+fn bring_to_main(
+    env: &Env,
+    catalog: &Arc<Catalog>,
+    wap_id: &str,
+) -> Result<(i64, i64), KrishivError> {
+    bring_to_main_over(env, catalog, catalog.as_ref(), wap_id)
+}
+
+/// [`bring_to_main`] with `table` in front of the catalog.
 #[expect(
     clippy::unwrap_in_result,
     reason = "the Result is the procedure's answer under test; the set-up may panic"
 )]
-fn bring_to_main(
+fn bring_to_main_over(
     env: &Env,
     catalog: &Arc<Catalog>,
+    over: &dyn CommitTable,
     wap_id: &str,
 ) -> Result<(i64, i64), KrishivError> {
     let table = env
@@ -325,8 +358,7 @@ fn bring_to_main(
         clock: clock.as_ref(),
         max_metadata_bytes: 1 << 24,
     };
-    env.rt
-        .block_on(cherrypick::publish(catalog.as_ref(), cx, wap_id))
+    env.rt.block_on(cherrypick::publish(over, cx, wap_id))
 }
 
 /// Two runs of one write stage at once. On an empty table nothing refuses the second (no head to assert, no parent
@@ -389,6 +421,65 @@ fn a_wap_id_of_several_writes_is_refused() {
         let e = bring_to_main(&env, &catalog, "w1").unwrap_err();
         assert!(e.to_string().contains("non-unique WAP ID"), "{keys:?}: {e}");
         assert_eq!(head_id(&catalog, "main"), base, "{keys:?}");
+    }
+}
+
+/// The catalog with another writer's commits landing right after the first load.
+struct LandsAfterLoad {
+    catalog: Arc<Catalog>,
+    after: Mutex<Option<(TableMetadata, String)>>,
+}
+
+#[async_trait]
+impl CommitTable for LandsAfterLoad {
+    fn name(&self) -> String {
+        self.catalog.name()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        self.catalog.commit(requirements, updates).await
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError> {
+        let m = self.catalog.load(all_snapshots).await;
+        if let Some(after) = self.after.lock().unwrap().take() {
+            self.catalog.restore(after);
+        }
+        m
+    }
+}
+
+/// A second snapshot staged under the id after the procedure found the first one is refused like one that was there
+/// before, whether `main` can be moved to the first, moves too, or moved earlier so that the first is copied.
+#[test]
+fn a_wap_id_staged_again_during_the_call_is_refused() {
+    for (moved_before, moves) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("moved before {moved_before}, moves {moves}");
+        let env = env();
+        let catalog = table(&env);
+        append(&env, &catalog, &staged("w1"), 10..20, None);
+        if moved_before {
+            append(&env, &catalog, &existing("main"), 50..55, None);
+        }
+        let before = catalog.state();
+        append(&env, &catalog, &staged("w1"), 20..30, None);
+        if moves {
+            append(&env, &catalog, &existing("main"), 60..65, None);
+        }
+        let main = head_id(&catalog, "main");
+        let after = catalog.state();
+        catalog.restore(before);
+        let over = LandsAfterLoad {
+            catalog: Arc::clone(&catalog),
+            after: Mutex::new(Some(after)),
+        };
+        let e = bring_to_main_over(&env, &catalog, &over, "w1").unwrap_err();
+        assert!(e.to_string().contains("non-unique WAP ID"), "{what}: {e}");
+        assert_eq!(head_id(&catalog, "main"), main, "{what}");
     }
 }
 

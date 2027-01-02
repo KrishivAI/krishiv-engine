@@ -32,6 +32,7 @@ use super::super::commit::{Budget, CommitContext, CommitOutcome, CommitTable, re
 use super::super::scan::snapshot_refs;
 use super::super::sink::{random_uuid, snapshot_id};
 use super::super::storage::delete_or_warn;
+use super::cherrypick::staged_as;
 
 /// The branch every table has (Java's `SnapshotRef.MAIN_BRANCH`).
 const MAIN: &str = "main";
@@ -99,8 +100,12 @@ pub(crate) enum RefChange {
     /// `rollback_to_timestamp(table, timestamp)`.
     RollbackToTime { timestamp_ms: i64 },
     /// A cherry-pick's fast-forward: `main` moves to the snapshot while the snapshot's parent is
-    /// `main`'s current one (or both are absent), else nothing changes.
-    CherryPick { snapshot_id: i64 },
+    /// `main`'s current one (or both are absent), else nothing changes. With `wap_id`, refused
+    /// when several snapshots are staged as it.
+    CherryPick {
+        snapshot_id: i64,
+        wap_id: Option<String>,
+    },
 }
 
 /// A [`RefChange`] with everything that is decided once, before the first commit.
@@ -114,7 +119,7 @@ enum Op {
     FastForward(String, String),
     SetCurrent(i64),
     Rollback(i64),
-    CherryPick(i64),
+    CherryPick(i64, Option<String>),
 }
 
 impl Op {
@@ -126,7 +131,7 @@ impl Op {
             | Self::Replace(_, name, ..)
             | Self::Remove(_, name) => name,
             Self::FastForward(branch, _) => branch,
-            Self::SetCurrent(_) | Self::Rollback(_) | Self::CherryPick(_) => MAIN,
+            Self::SetCurrent(_) | Self::Rollback(_) | Self::CherryPick(..) => MAIN,
         }
     }
 }
@@ -297,7 +302,10 @@ fn resolve(
             }
         },
         RefChange::RollbackTo { snapshot_id } => Op::Rollback(*snapshot_id),
-        RefChange::CherryPick { snapshot_id } => Op::CherryPick(*snapshot_id),
+        RefChange::CherryPick {
+            snapshot_id,
+            wap_id,
+        } => Op::CherryPick(*snapshot_id, wap_id.clone()),
         RefChange::RollbackToTime { timestamp_ms } => {
             // The newest ancestor of `main` strictly older than the time (Java's
             // `findLatestAncestorOlderThan`); of equal times the one nearest the head.
@@ -419,7 +427,10 @@ fn apply(
             }
             main_at(*id)
         }
-        Op::CherryPick(id) => {
+        Op::CherryPick(id, wap_id) => {
+            if let Some(wap_id) = wap_id {
+                staged_as(meta, wap_id)?;
+            }
             let Some(picked) = meta.snapshot_by_id(*id) else {
                 return refused(format!("Cannot cherry-pick unknown snapshot ID: {id}"));
             };

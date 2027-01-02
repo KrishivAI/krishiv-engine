@@ -255,7 +255,9 @@ impl Session {
         queries_only: bool,
         substitution: Substitution,
     ) -> Result<Ran, KrishivError> {
-        let mut env = self.query_env();
+        // Fixed before the text is parsed, so the environment and a row-level statement's run agree.
+        let start = self.at_one_start();
+        let mut env = start.query_env();
         // Planning starts here: substitution, `IDENTIFIER(..)` clauses and the parse count (MODES-2).
         env.planning.parse_started(std::time::Instant::now());
         env.row = row;
@@ -303,8 +305,15 @@ impl Session {
             self.operation_id().map(crate::QueryId::as_str),
             Arc::clone(&env.row),
         );
-        Box::pin(context.scope(self.sql_here_checked(statement, class, env, query, &redacted)))
-            .await
+        let fixed = start.fixed_for(&statement);
+        let session = fixed.as_ref().unwrap_or(self);
+        let run = session.sql_here_checked(statement, class, env, query, &redacted);
+        Ok(match Box::pin(context.scope(run)).await? {
+            Ran::Frame(frame, command) if fixed.is_some() => {
+                Ran::Frame(self.hand_back(frame), command)
+            }
+            ran => ran,
+        })
     }
 
     /// [`Self::sql_here_inner`] from the access checks of what `statement` writes on.

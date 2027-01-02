@@ -4,14 +4,18 @@
 //! and a write under `spark.wap.id` adds a snapshot no ref points at, which `publish_changes` brings
 //! to `main` later. The `INSERT`s under `spark.wap.branch` are in `branch_write_tests.rs`.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use krishiv_plan::analyzer::SparkProfile;
+use krishiv_common::error::KrishivError;
+use krishiv_plan::analyzer::{
+    AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
+    SparkProfile,
+};
 use krishiv_session::Session;
 
 use super::branch_write_tests::{Table, branch, main_rows, refused};
-use super::dml_tests::{operations, read_back, run, writable, writable_as};
+use super::dml_tests::{operations, read_back, run, writable, writable_as, writable_under};
 use super::read_tests::pairs;
 
 /// A row-level statement on `lake.db.t` and the rows it leaves of `main`'s (1,a), (2,b), (3,c).
@@ -197,6 +201,80 @@ fn a_setting_made_during_a_statement_does_not_change_what_it_reads() {
                 nth += 1;
             }
             assert!(nth > 1, "{sql}: the table was never loaded");
+        }
+    }
+}
+
+/// Allows everything; a question about a change of `t`, after as many as the number says, runs `SET
+/// spark.wap.branch=b`, as another thread of the session may while the policy is asked.
+#[derive(Default)]
+struct SetsBranch(Mutex<Option<(Session, usize)>>);
+
+impl AccessPolicy for SetsBranch {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        _: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        if privilege == Privilege::Modify
+            && let Some((s, _)) = self.0.lock().unwrap().take_if(|(_, before)| {
+                let now = *before == 0;
+                *before = before.saturating_sub(1);
+                now
+            })
+        {
+            s.conf().set("spark.wap.branch", "b").unwrap();
+        }
+        Box::pin(std::future::ready(Ok(AccessDecision::Allow)))
+    }
+}
+
+/// The configuration is fixed before the access check: a branch set during it changes none of the tables the statement
+/// reads, however the statement is run. The highest id is 3 on `main` and 2 on `b`.
+#[test]
+fn a_setting_made_during_the_access_check_is_for_the_next_statement() {
+    const B: &str = "lake.db.t.branch_b";
+    const HIGHEST: &str = "(SELECT max(id) FROM lake.db.t)";
+    for (sql, left) in [
+        (format!("DELETE FROM {B} WHERE id < {HIGHEST}"), pairs(&[])),
+        (
+            format!("UPDATE {B} SET name = 'z' WHERE id < {HIGHEST}"),
+            pairs(&[(1, "z"), (2, "z")]),
+        ),
+        (
+            format!(
+                "MERGE INTO {B} t USING (SELECT max(id) AS id FROM lake.db.t) s ON t.id = s.id \
+                 WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, 'n')"
+            ),
+            pairs(&[(1, "a"), (2, "b"), (3, "n")]),
+        ),
+    ] {
+        // A script first asks for all its statements, before any of them starts, then for each. One check asks twice:
+        // whether the name is a branch of `t`, then for the right to change `t`.
+        for (text, before) in [
+            (sql.clone(), 0),
+            (format!("BEGIN {sql}; END"), 2),
+            (format!("EXECUTE IMMEDIATE \"{sql}\""), 0),
+        ] {
+            let t = Table::new(true);
+            let main = t.head("main");
+            let policy = Arc::new(SetsBranch::default());
+            let s = writable_under(
+                &t.server,
+                Some(Arc::clone(&policy) as Arc<dyn AccessPolicy>),
+            );
+            *policy.0.lock().unwrap() = Some((s.clone(), before));
+            run(&s, &text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert!(policy.0.lock().unwrap().is_none(), "{text}: never asked");
+            assert_eq!(branch(&s, "b"), left, "{text}");
+            assert_eq!(t.head("main"), main, "{text}");
+            // The session itself has the new setting: the next statement reads `b`.
+            assert_eq!(read_back(&s), left, "{text}");
         }
     }
 }

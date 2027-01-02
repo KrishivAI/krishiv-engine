@@ -361,6 +361,7 @@ pub(crate) async fn commit_validated(
         ever_unknown: false,
         attempt_version: base.format_version(),
         attempt_sequence: base.last_sequence_number(),
+        attempt_snapshots: staged_base(&ids, base),
         last_answer: String::new(),
     };
     match run.drive(base.clone(), new).await {
@@ -533,6 +534,8 @@ struct Loop<'a> {
     /// built on ([`Self::check_staged`]).
     attempt_version: FormatVersion,
     attempt_sequence: i64,
+    /// The snapshots of that metadata, for a staged write only.
+    attempt_snapshots: HashSet<i64>,
     /// The last answer that was not a commit, for messages.
     last_answer: String,
 }
@@ -626,6 +629,7 @@ impl Loop<'_> {
             let base = attempt_base(&attempt);
             self.attempt_version = current.format_version();
             self.attempt_sequence = current.last_sequence_number();
+            self.attempt_snapshots = staged_base(&self.ids, &current);
             let mut unknown = false;
             let mut first = true;
             loop {
@@ -991,11 +995,18 @@ impl Loop<'_> {
     /// answer the second copy of a request whose first was applied.
     ///
     /// The sequence numbers are. From format version 2 on a snapshot with a parent is only added
-    /// under a number above the table's last one, which an expiry never lowers. So this write was
-    /// not applied when each number given out since the attempt's base is held by a snapshot that
+    /// under a number above the table's last one, and an expiry never lowers that one. So this write
+    /// was not applied when each number given out since the attempt's base is held by a snapshot that
     /// is still there, has a parent and is not this write's ([`numbers_held`]). Anything else ends
     /// the write as unknown: a number without a snapshot, version 1, which has no numbers, and a
     /// snapshot of this write without a parent, which may be added under a number already used.
+    ///
+    /// Another writer's snapshot without a parent is added under any number and makes it the
+    /// table's last one, so later snapshots may be given this write's number again. One that was
+    /// added since the attempt's base therefore ends the write as unknown too.
+    ///
+    /// Known limit: when such a snapshot was itself expired before the look, the metadata no longer
+    /// shows it, and numbers that were given out again look whole.
     fn check_staged(&self, m: &TableMetadata, base: Option<i64>) -> Result<(), End> {
         if self.ids.staged.is_none() {
             return Ok(());
@@ -1006,8 +1017,14 @@ impl Loop<'_> {
             .snapshots()
             .filter(|s| s.snapshot_id() != self.snapshot_id && s.parent_snapshot_id().is_some())
             .map(|s| s.sequence_number());
+        let reset = m.snapshots().any(|s| {
+            s.snapshot_id() != self.snapshot_id
+                && s.parent_snapshot_id().is_none()
+                && !self.attempt_snapshots.contains(&s.snapshot_id())
+        });
         if numbered
             && base.is_some()
+            && !reset
             && numbers_held(self.attempt_sequence, m.last_sequence_number(), others)
         {
             return Ok(());
@@ -1319,6 +1336,14 @@ fn write_head(m: &TableMetadata, branch: &str, makes_branch: bool) -> Option<i64
         Some(None) if makes_branch => m.current_snapshot_id(),
         head => head.flatten(),
     }
+}
+
+/// The snapshots of `m`, which a staged write's attempt is built on; none for another write.
+fn staged_base(ids: &WriteIds<'_>, m: &TableMetadata) -> HashSet<i64> {
+    if ids.staged.is_none() {
+        return HashSet::new();
+    }
+    m.snapshots().map(|s| s.snapshot_id()).collect()
 }
 
 /// Whether `held` has every sequence number after `from` up to `last`.

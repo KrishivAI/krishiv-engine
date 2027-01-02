@@ -58,6 +58,17 @@ impl Session {
         fixed
     }
 
+    /// [`Self::at_one_start`] for a statement that reads its target in several queries and then writes
+    /// it. Take it, and the query environment from it, before the statement's access check: a `SET`
+    /// that lands during the check would otherwise move some of the reads to another branch.
+    pub(crate) fn fixed_for(&self, statement: &Statement) -> Option<Self> {
+        matches!(
+            statement,
+            Statement::Delete(_) | Statement::Update(_) | Statement::Merge(_)
+        )
+        .then(|| self.at_one_start())
+    }
+
     /// The statement's fixed configuration, else the session's as it is now.
     pub(crate) fn statement_settings(&self) -> crate::conf::StatementSettings {
         self.settings

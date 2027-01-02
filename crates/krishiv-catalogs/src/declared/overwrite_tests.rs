@@ -12,6 +12,7 @@ use krishiv_plan::analyzer::{
     AccessDecision, AccessPolicy, BoxFuture, PolicyVersion, Principal, Privilege, Securable,
 };
 use krishiv_session::Session;
+use krishiv_session::events::{AuditEventKind, EngineEvent, EventSink};
 use serde_json::{Value, json};
 
 use super::dml_tests::{operations, run, writable, writable_under};
@@ -433,4 +434,65 @@ fn an_overwrite_asks_only_for_the_columns_its_condition_reads() {
     assert_eq!(operations(&server), ["append"]);
     overwrite("p = 'a'").unwrap();
     assert_eq!(operations(&server).len(), 2);
+}
+
+#[derive(Default)]
+struct Denials(std::sync::Mutex<Vec<AuditEventKind>>);
+
+impl EventSink for Denials {
+    fn name(&self) -> &str {
+        "denials"
+    }
+
+    fn deliver(&self, batch: &[std::sync::Arc<EngineEvent>]) {
+        for e in batch {
+            if let EngineEvent::Audit(a) = &**e
+                && matches!(a.kind, AuditEventKind::AccessDenied { .. })
+            {
+                self.0.lock().unwrap().push(a.kind.clone());
+            }
+        }
+    }
+}
+
+/// A condition refused for a column it reads is audited once, as any refusal.
+#[test]
+fn a_refused_overwrite_condition_is_audited_once() {
+    for api in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let table = empty_table(dir.path(), "two");
+        let (server, _lake) = catalog(&table, &[]);
+        run(&writable(&server), SEED).unwrap();
+        let s = writable_under(&server, Some(std::sync::Arc::new(ReadsOneColumn("p"))));
+        let sink = std::sync::Arc::new(Denials::default());
+        let events = s.runtime().events();
+        events.register(std::sync::Arc::clone(&sink) as std::sync::Arc<dyn EventSink>);
+        let written = if api {
+            block_on(async {
+                let df = s.sql("SELECT 9L AS id, 'a' AS p, 1 AS q").await?;
+                df.write_to_table("lake.db.t").overwrite("q = 1").await
+            })
+        } else {
+            run(
+                &s,
+                "INSERT INTO lake.db.t REPLACE WHERE q = 1 SELECT 9L, 'a', 1",
+            )
+        };
+        let e = written.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        events.shutdown(std::time::Duration::from_secs(5));
+        let seen = sink.0.lock().unwrap().clone();
+        let [
+            AuditEventKind::AccessDenied {
+                securable,
+                privilege,
+                ..
+            },
+        ] = seen.as_slice()
+        else {
+            panic!("api {api}: {seen:?}");
+        };
+        assert!(securable.contains('q'), "{securable}");
+        assert_eq!(privilege, "SELECT");
+    }
 }

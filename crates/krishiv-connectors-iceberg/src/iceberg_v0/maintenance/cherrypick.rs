@@ -17,6 +17,11 @@
 //! Divergence: when `main` moves during a copy so that a fast-forward became possible, a copy is
 //! still made. The rows are the same.
 //!
+//! [`publish`] also refuses a WAP id of several snapshots, on every metadata it reads: the one it
+//! takes the snapshot from, and the one each request is built on. A second snapshot staged after
+//! the last of these is not seen. Bringing that one to `main` later is refused as published already,
+//! within the limit below.
+//!
 //! A limit, in Java too (`WapUtil.isWapIdPublished`, `lookupAncestorBySourceSnapshot`): the checks
 //! look at the snapshots of `main` the table still holds. A copy leaves the picked snapshot where it
 //! is, so once the copy has expired and the picked snapshot has not, a repeated call is not noticed.
@@ -53,6 +58,8 @@ pub(crate) struct Pick {
     snapshot_id: i64,
     parent: Option<i64>,
     wap_id: Option<String>,
+    /// The snapshot was named by its WAP id, which no other may carry.
+    by_wap_id: bool,
     /// The partitions a dynamic overwrite replaced; `None` for an append.
     replaced: Option<HashSet<PartitionKey>>,
 }
@@ -69,6 +76,11 @@ impl Pick {
         max_bytes: u64,
     ) -> Result<(), KrishivError> {
         let id = self.snapshot_id;
+        if self.by_wap_id
+            && let Some(wap_id) = &self.wap_id
+        {
+            staged_as(m, wap_id)?;
+        }
         let main = ancestors(m, m.current_snapshot_id());
         if main.contains(&id) {
             return refused(format!(
@@ -276,6 +288,29 @@ fn decimal_text(unscaled: i128, scale: usize) -> String {
     }
 }
 
+/// The snapshot of `m` staged as `wap_id`, if any.
+///
+/// # Errors
+/// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` when several are: Java's text, then their ids.
+pub(super) fn staged_as(m: &TableMetadata, wap_id: &str) -> Result<Option<i64>, KrishivError> {
+    let mut staged: Vec<i64> = m
+        .snapshots()
+        .map(|s| s.snapshot_id())
+        .filter(|id| property(m, *id, WAP_ID) == Some(wap_id))
+        .collect();
+    staged.sort_unstable();
+    if staged.len() > 1 {
+        let ids: Vec<String> = staged.iter().map(i64::to_string).collect();
+        return refused(format!(
+            "Cannot apply non-unique WAP ID. Found multiple snapshots with WAP ID '{wap_id}': \
+             {}. Expire all but one of them (expire_snapshots with snapshot_ids) and call the \
+             procedure again",
+            ids.join(", ")
+        ));
+    }
+    Ok(staged.first().copied())
+}
+
 /// `publish_changes(table, wap_id)`: [`pick`] of the snapshot staged as `wap_id`. Several are
 /// refused as in Java, also two runs of one write (one idempotency key) that both staged theirs:
 /// picking one would leave the other staged, and a later call could add the same rows again.
@@ -289,26 +324,10 @@ pub(crate) async fn publish(
     wap_id: &str,
 ) -> Result<(i64, i64), KrishivError> {
     let meta = table.load(true).await?;
-    let mut staged: Vec<i64> = meta
-        .snapshots()
-        .map(|s| s.snapshot_id())
-        .filter(|id| property(&meta, *id, WAP_ID) == Some(wap_id))
-        .collect();
-    staged.sort_unstable();
-    let id = match staged.as_slice() {
-        [] => return refused(format!("Cannot apply unknown WAP ID '{wap_id}'")),
-        [id] => *id,
-        several => {
-            let ids: Vec<String> = several.iter().map(i64::to_string).collect();
-            return refused(format!(
-                "Cannot apply non-unique WAP ID. Found multiple snapshots with WAP ID '{wap_id}': \
-                 {}. Expire all but one of them (expire_snapshots with snapshot_ids) and call the \
-                 procedure again",
-                ids.join(", ")
-            ));
-        }
+    let Some(id) = staged_as(&meta, wap_id)? else {
+        return refused(format!("Cannot apply unknown WAP ID '{wap_id}'"));
     };
-    pick(table, cx, id).await
+    pick_from(table, cx, meta, id, true).await
 }
 
 /// `cherrypick_snapshot(table, snapshot_id)`: the picked snapshot and `main`'s after it.
@@ -321,7 +340,18 @@ pub(crate) async fn pick(
     cx: CommitContext<'_>,
     id: i64,
 ) -> Result<(i64, i64), KrishivError> {
-    let mut meta = table.load(true).await?;
+    let meta = table.load(true).await?;
+    pick_from(table, cx, meta, id, false).await
+}
+
+/// [`pick`] from the metadata `meta`; `by_wap_id` as in [`Pick`].
+async fn pick_from(
+    table: &dyn CommitTable,
+    cx: CommitContext<'_>,
+    mut meta: TableMetadata,
+    id: i64,
+    by_wap_id: bool,
+) -> Result<(i64, i64), KrishivError> {
     let Some(picked) = meta.snapshot_by_id(id).cloned() else {
         return refused(format!("Cannot cherry-pick unknown snapshot ID: {id}"));
     };
@@ -344,7 +374,11 @@ pub(crate) async fn pick(
         check_wap(&meta, &main, wap_id.as_deref())?;
     }
     if meta.current_snapshot_id() == parent {
-        let moved = change_refs(table, cx, &RefChange::CherryPick { snapshot_id: id }).await?;
+        let change = RefChange::CherryPick {
+            snapshot_id: id,
+            wap_id: wap_id.clone().filter(|_| by_wap_id),
+        };
+        let moved = change_refs(table, cx, &change).await?;
         if moved.after == Some(id) {
             return Ok((id, id));
         }
@@ -362,6 +396,7 @@ pub(crate) async fn pick(
         snapshot_id: id,
         parent,
         wap_id,
+        by_wap_id,
         replaced: overwrite.then(|| keys(&meta, &changes.added).into_iter().flatten().collect()),
     };
     pick.check(cx.io, &meta, cx.max_metadata_bytes).await?;

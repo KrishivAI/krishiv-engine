@@ -896,7 +896,8 @@ impl Session {
                     table: target.clone(),
                     column,
                 };
-                authorize(&*policy, &principal, &securable, Privilege::Select).await?;
+                let allowed = authorize(&*policy, &principal, &securable, Privilege::Select).await;
+                audit(self, krishiv_sql::StatementClass::Write, allowed)?;
             }
         }
         Ok(filter)
