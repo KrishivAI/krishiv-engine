@@ -17,9 +17,52 @@ use crate::session::Session;
 pub(super) struct PlanReasons {
     /// Empty when a refresh can run the query incrementally.
     pub(super) reasons: Vec<RefreshReason>,
-    /// The delta plan of the query; `None` when there are reasons.
+    /// How the query is refreshed from the changes; `None` when there are reasons.
     #[cfg(feature = "streaming-state")]
-    pub(super) delta: Option<krishiv_optimizer::ivm::IncrementalPlan>,
+    pub(super) delta: Option<DeltaPlan>,
+}
+
+/// A query that can be refreshed from its sources' changes.
+#[cfg(feature = "streaming-state")]
+pub(super) struct DeltaPlan {
+    /// The optimized query, with its joins as written.
+    pub(super) plan: Plan,
+    options: IvmOptions,
+    delta: krishiv_optimizer::ivm::IncrementalPlan,
+}
+
+#[cfg(feature = "streaming-state")]
+impl DeltaPlan {
+    /// The delta plan with the joins as written.
+    pub(super) fn written(&self) -> &krishiv_optimizer::ivm::IncrementalPlan {
+        &self.delta
+    }
+
+    /// The delta plan with the joins in the order that keeps the least state, for the row counts of `stats`;
+    /// `None` when that is the order as written, cannot be refreshed from the changes or loses the proof that the
+    /// view's `PRIMARY KEY` is unique. Equal counts give an equal plan.
+    ///
+    /// # Errors
+    /// An optimizer rule's error.
+    pub(super) fn ordered(
+        &self,
+        stats: &dyn krishiv_optimizer::Statistics,
+    ) -> Result<Option<krishiv_optimizer::ivm::IncrementalPlan>, KrishivError> {
+        let plan = krishiv_optimizer::ivm::order_joins(&self.plan, stats)?;
+        if std::sync::Arc::ptr_eq(plan.root(), self.plan.root()) {
+            return Ok(None);
+        }
+        // The rewrite takes the key as proven, and what a plan proves depends on the order of its joins.
+        if let Some(key) = &self.options.primary_key
+            && !proves_unique(&plan, key)
+        {
+            return Ok(None);
+        }
+        Ok(match incrementalize(&plan, &self.options)? {
+            Rewrite::Incremental(delta) => Some(delta),
+            Rewrite::Full(_) => None,
+        })
+    }
 }
 
 impl Session {
@@ -53,7 +96,11 @@ impl Session {
         Ok(PlanReasons {
             #[cfg(feature = "streaming-state")]
             delta: match rewrite {
-                Rewrite::Incremental(delta) if reasons.is_empty() => Some(delta),
+                Rewrite::Incremental(delta) if reasons.is_empty() => Some(DeltaPlan {
+                    plan,
+                    options,
+                    delta,
+                }),
                 _ => None,
             },
             reasons,
@@ -78,16 +125,18 @@ fn key_positions(columns: &[&str], key: &[String], case_sensitive: bool) -> Opti
         .collect()
 }
 
+/// Whether the plan proves that no two rows agree on the output columns `key`.
+fn proves_unique(plan: &Plan, key: &[usize]) -> bool {
+    !key.is_empty()
+        && unique_keys(plan.root())
+            .iter()
+            .any(|unique| unique.iter().all(|c| key.contains(c)))
+}
+
 /// The pass's options: with `key` only when it holds one the plan proves unique.
 fn ivm_options(plan: &Plan, key: Option<Vec<usize>>) -> IvmOptions {
-    let proven = |key: &Vec<usize>| {
-        !key.is_empty()
-            && unique_keys(plan.root())
-                .iter()
-                .any(|unique| unique.iter().all(|c| key.contains(c)))
-    };
     let options = IvmOptions::default();
-    match key.filter(proven) {
+    match key.filter(|key| proves_unique(plan, key)) {
         Some(key) => options.with_primary_key(key),
         None => options,
     }

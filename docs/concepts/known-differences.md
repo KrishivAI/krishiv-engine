@@ -1980,6 +1980,9 @@ until a later release runs them (`DESCRIBE HISTORY` is refused on 0.3.2 too; pla
   `DRY RUN` and is counted in `numFilesToDelete`, but no request is made for it and it is not counted as deleted.
 - **A live file in another store.** When the table's log names a live file outside the table's own store, `VACUUM` stops
   before it deletes anything.
+- **Materialized views.** `VACUUM` keeps the files a materialized view still needs to read the table's changes since its
+  last refresh, also with `RETAIN 0 HOURS`; they go in the first `VACUUM` after the view's refresh. When the views
+  cannot be read, the statement fails before it deletes anything. Views that the session does not load are not seen.
 - **Settings.** A `spark.databricks.delta.vacuum.*` or `retentionDurationCheck.enabled` value that is neither `true` nor
   `false` fails the statement; delta-spark refuses it at `SET`.
 

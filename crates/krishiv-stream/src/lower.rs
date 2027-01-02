@@ -71,7 +71,7 @@ pub struct StageState {
     pub backend: Arc<dyn StateBackend>,
     /// The slots of its states.
     pub layout: OperatorLayout,
-    /// The checkpoint it goes on from; `None` without one.
+    /// The checkpoint it goes on from; `None` for a new query.
     pub restore: Option<RestoreFrom>,
 }
 

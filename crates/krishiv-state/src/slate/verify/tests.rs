@@ -123,7 +123,7 @@ struct Fixture {
     backend: SlateDbBackend,
     snapshot: StateSnapshot,
     /// Kept open: closing the writer is not part of these tests.
-    _writer: Box<dyn StateHandle>,
+    writer: Box<dyn StateHandle>,
 }
 
 async fn commit(h: &mut dyn StateHandle, epoch: u64) -> StateSnapshot {
@@ -154,7 +154,7 @@ async fn fixture() -> Fixture {
         store,
         backend,
         snapshot,
-        _writer: writer,
+        writer,
     }
 }
 
@@ -250,6 +250,32 @@ async fn a_missing_file_is_named() {
             Err(VerifyError::Missing { file }) => assert_eq!(file, path.to_string()),
             other => panic!("{depth:?}: {other:?}"),
         }
+    }
+}
+
+/// Lost state may be rebuilt, damaged state may not, so a file that is gone must not hide a damaged one.
+#[tokio::test(flavor = "multi_thread")]
+async fn damage_is_reported_before_a_missing_file() {
+    let mut f = fixture().await;
+    f.snapshot = commit(&mut *f.writer, 2).await;
+    let paths: Vec<_> = f.files().await.into_iter().map(|s| s.path).collect();
+    assert!(paths.len() > 1, "{paths:?}");
+    for (gone, cut) in [(0, paths.len() - 1), (paths.len() - 1, 0)] {
+        let (gone, cut) = (&paths[gone], &paths[cut]);
+        let (lost, whole) = (f.bytes(gone).await, f.bytes(cut).await);
+        f.remove(gone).await;
+        f.overwrite(cut, whole[..whole.len() / 2].to_vec()).await;
+        for depth in DEPTHS {
+            assert_damaged(f.verify(depth).await, cut.as_ref());
+        }
+        f.overwrite(cut, whole).await;
+        for depth in DEPTHS {
+            match f.verify(depth).await {
+                Err(VerifyError::Missing { file }) => assert_eq!(file, gone.to_string()),
+                other => panic!("{depth:?}: {other:?}"),
+            }
+        }
+        f.overwrite(gone, lost).await;
     }
 }
 
