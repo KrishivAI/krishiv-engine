@@ -3,7 +3,7 @@
 
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
-mod data_time;
+pub(crate) mod data_time;
 #[cfg(feature = "delta")]
 mod refresh;
 pub mod store;

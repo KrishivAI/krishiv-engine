@@ -1,0 +1,74 @@
+---
+source: crates/krishiv-session/tests/check_statement.rs
+expression: incomplete
+---
+Query: SELECT * FROM parquet.`/data/x`: PATH_READ
+CreateTable::temporary: CREATE TEMPORARY TABLE t USING parquet OPTIONS (path '/data/x'): OTHER
+DropNamespace: DROP NAMESPACE d CASCADE: OTHER
+DeclareVariable: DECLARE v INT DEFAULT 1: SCRIPT
+SetVariable::Single: SET VARIABLE v = 2: SCRIPT
+SetVariable::Row: SET VAR (v) = (SELECT max(a) FROM t): SCRIPT
+CreateFunction: CREATE TEMPORARY FUNCTION f(a INT) RETURNS INT RETURN a + 1: OTHER
+CreateFunction: CREATE FUNCTION f(a INT) RETURNS INT RETURN a + 1: OTHER
+CreatePersistedFunction: CREATE FUNCTION f AS 'python' USING PYTHON 'f': OTHER
+CreatePermanentView::temporary: CREATE TEMPORARY VIEW v USING parquet OPTIONS (path '/data/x'): PATH_READ
+CreateMetricView: CREATE VIEW db.mv WITH METRICS LANGUAGE YAML AS $$version: 0.1$$: OTHER
+AlterTable::ClusterBy: ALTER TABLE t CLUSTER BY (a): OTHER
+AlterTable::AlterColumns: ALTER TABLE t ALTER COLUMN a COMMENT 'c', b COMMENT 'd': OTHER
+AlterTable::AddConstraint: ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0): OTHER
+AlterTable::DropConstraint: ALTER TABLE t DROP CONSTRAINT c: OTHER
+AlterTable::SetSerdeProperties: ALTER TABLE t SET SERDEPROPERTIES ('k' = 'v'): OTHER
+AlterTable::SetPartitionSerdeProperties: ALTER TABLE t PARTITION (p = 1) SET SERDEPROPERTIES ('k' = 'v'): OTHER
+AlterTable::AddPartition: ALTER TABLE t ADD PARTITION (p = 1): FILES_NOT_LISTED
+AlterTable::DropPartition: ALTER TABLE t DROP PARTITION (p = 1): FILES_NOT_LISTED
+AlterTable::RenamePartition: ALTER TABLE t PARTITION (p = 1) RENAME TO PARTITION (p = 2): FILES_NOT_LISTED
+AlterTable::SetPartitionLocation: ALTER TABLE t PARTITION (p = 1) SET LOCATION '/data/p': FILES_NOT_LISTED
+AlterTable::RecoverPartitions: ALTER TABLE t RECOVER PARTITIONS: FILES_NOT_LISTED
+AlterTable::ReplaceColumns: ALTER TABLE t REPLACE COLUMNS (b INT): OTHER
+AlterTable::AlterColumns: ALTER TABLE t ALTER COLUMN a TYPE BIGINT, b COMMENT 'x': OTHER
+AlterTable::PartitionField: ALTER TABLE t ADD PARTITION FIELD days(ts): OTHER
+AlterTable::WriteOrder: ALTER TABLE t WRITE ORDERED BY a: OTHER
+AlterTable::IdentifierFields: ALTER TABLE t SET IDENTIFIER FIELDS a: OTHER
+AlterTable::AddConstraint: ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0): OTHER
+AlterTable::DropConstraint: ALTER TABLE t DROP CONSTRAINT c: OTHER
+Optimize: OPTIMIZE t ZORDER BY (a): OTHER
+Reorg: REORG TABLE t APPLY (PURGE): OTHER
+Show::CreateTable: SHOW CREATE TABLE t: OTHER
+Refresh::MaterializedView: REFRESH MATERIALIZED VIEW mv: OTHER
+Refresh::Path: REFRESH '/data/x': PATH_READ
+AnalyzeTables: ANALYZE TABLES IN db COMPUTE STATISTICS: OTHER
+Repair: MSCK REPAIR TABLE t: FILES_NOT_LISTED
+AddResource: ADD JAR '/tmp/a.jar': PATH_READ
+Call: CALL cat.system.expire_snapshots(table => 'db.t', retain_last => 1): OTHER
+ExecuteImmediate: EXECUTE IMMEDIATE 'INSERT INTO t VALUES (?)' USING 1: DYNAMIC_SQL
+ExecuteImmediate: EXECUTE IMMEDIATE stmt: DYNAMIC_SQL
+ExecuteImmediate: EXECUTE IMMEDIATE 'SELECT ' || 'a FROM t': DYNAMIC_SQL
+ExecuteImmediate: EXECUTE IMMEDIATE 'SELEC 1': DYNAMIC_SQL
+ExecuteImmediate: EXECUTE IMMEDIATE 'SELECT * FROM IDENTIFIER(:t)' USING 't' AS t: DYNAMIC_SQL
+Script: BEGIN DECLARE x INT DEFAULT 1; SET x = 2; END: SCRIPT
+Script: BEGIN DECLARE x INT DEFAULT 1; INSERT INTO t VALUES (x); END: SCRIPT
+Script: BEGIN SELECT 1; END: SCRIPT
+Script: BEGIN IF 1 = 1 THEN SELECT 1; ELSE ADD JAR '/tmp/a.jar'; END IF; END: SCRIPT
+Script: BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION DROP TABLE t; SELECT 1; END: SCRIPT
+CreatePipelineDataset: CREATE MATERIALIZED VIEW mv AS SELECT 1: OTHER
+CreatePipelineDataset: CREATE STREAMING TABLE st: OTHER
+AlterPipeline: ALTER PIPELINE p OWNER TO SERVICE:`etl-bot`: OTHER
+CreateFlow: CREATE FLOW f AS INSERT INTO t BY NAME SELECT 1: OTHER
+CreatePipelineDataset: CREATE STREAMING TABLE st FLOW AUTO CDC FROM STREAM src KEYS (id) SEQUENCE BY ts: OTHER
+CreateFlow: CREATE FLOW f AS AUTO CDC INTO t FROM STREAM src KEYS (id) SEQUENCE BY ts: OTHER
+LoadData: LOAD DATA LOCAL INPATH 'x' OVERWRITE INTO TABLE t: PATH_READ
+AccessControl: GRANT SELECT ON TABLE t TO user:ana: OTHER
+AccessControl: REVOKE GRANT OPTION FOR SELECT ON t FROM role:r: OTHER
+AccessControl: CREATE ROLE r: OTHER
+AccessControl: DROP ROLE r: OTHER
+AccessControl: GRANT ROLE r TO group:g: OTHER
+AccessControl: REVOKE ROLE r FROM group:g: OTHER
+AccessControl: SHOW GRANTS: OTHER
+AccessControl: SHOW GRANTS ON SCHEMA s TO user:ana: OTHER
+Undrop: UNDROP TABLE c.s.t WITH ID 'abc': OTHER
+DirCreatePathOption: CREATE TABLE c_opt (a INT) USING parquet OPTIONS (path '{dir}/o'): OTHER
+DirCreateStoreOptions: CREATE TABLE c_so (a INT) USING parquet OPTIONS ('fs.s3a.region' = 'eu-west-1'): OTHER
+DirDropNamespaceCascade: DROP NAMESPACE d CASCADE: OTHER
+DirAddPartition: ALTER TABLE p ADD PARTITION (k = 1): FILES_NOT_LISTED
+DirDropPartition: ALTER TABLE p DROP PARTITION (k = 1): FILES_NOT_LISTED
+DirSetPartitionLocation: ALTER TABLE p PARTITION (k = 1) SET LOCATION '{dir}/l': FILES_NOT_LISTED

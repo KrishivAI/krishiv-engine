@@ -12,12 +12,15 @@ use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Decimal128Type, Int32Type, Int64Type};
 use arrow_array::{Array, ArrayRef, Int32Array, Int64Array, RecordBatch, StringArray};
 use krishiv_connectors_iceberg::testing::write_batch;
-use krishiv_session::Session;
 use krishiv_session::catalog_decl::DeclMode;
+use krishiv_session::catalog_registry::CatalogSetup;
+use krishiv_session::{EngineRuntime, Securable, Session};
 use serde_json::Value;
 
+use super::dml_tests::DeniesTables;
 use super::sql_tests::{class, ns, run, session, uri};
 use super::view_tests::GOLDEN;
+use crate::declared::IcebergSqlFactory;
 use crate::iceberg_sql::IcebergSqlCatalog;
 
 /// Where the golden run kept its warehouse.
@@ -510,4 +513,93 @@ fn a_view_is_dropped_only_from_a_catalog_declared_with_write() {
         panic!("{class}: {text}");
     }
     assert_eq!(stored(&world), 0);
+}
+
+/// The first column of `sql`'s rows.
+fn first_column(world: &World, sql: &str) -> Vec<Option<String>> {
+    match world.answer(sql) {
+        Answer::Rows(_, rows) => rows.into_iter().map(|row| row[0].clone()).collect(),
+        Answer::Error(class, text) => panic!("{sql}: {class}: {text}"),
+    }
+}
+
+fn stored_view() -> Value {
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    golden["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|case| case["steps"].as_array().unwrap())
+        .find_map(|step| step.get("views").filter(|v| v.get("db.v").is_some()))
+        .unwrap()
+        .clone()
+}
+
+/// `DESCRIBE` asks the right on the table of the name before it looks the name up, for a view too,
+/// so a principal without it learns nothing of what the name is.
+#[test]
+fn describe_asks_the_table_named_right_before_it_looks_the_name_up() {
+    let mut world = World::new();
+    world.install(&stored_view());
+    let mut setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(IcebergSqlFactory));
+    for (k, v) in [
+        ("krishiv.catalog.cat.type", "sql".to_owned()),
+        ("krishiv.catalog.cat.uri", uri(world.dir.path())),
+    ] {
+        setup = setup.setting(k, v);
+    }
+    let runtime = EngineRuntime::builder().catalogs(setup).build().unwrap();
+    let policy = DeniesTables(|on, _| matches!(on, Securable::Table(_)));
+    world.session = Session::builder()
+        .runtime(runtime)
+        .access_policy(Arc::new(policy))
+        .build()
+        .unwrap();
+    for name in ["cat.db.v", "cat.db.t", "cat.db.nope"] {
+        let e = run(&world.session, &format!("DESCRIBE {name}")).unwrap_err();
+        assert_eq!(class(&e), "KRISHIV_INSUFFICIENT_PERMISSIONS", "{name}: {e}");
+    }
+}
+
+/// `global_temp.v` and `session.v` are temporary views also when the current catalog is a declared
+/// one, with or without a table of the catalog under those names.
+#[test]
+fn describe_resolves_temporary_views_before_the_current_declared_catalog() {
+    let world = World::new();
+    for sql in [
+        "CREATE GLOBAL TEMPORARY VIEW v AS SELECT 1 AS g",
+        "CREATE TEMPORARY VIEW w AS SELECT 1 AS s",
+        "USE cat",
+    ] {
+        run(&world.session, sql).unwrap();
+    }
+    let check = || {
+        for (sql, column) in [
+            ("DESCRIBE global_temp.v", "g"),
+            ("DESCRIBE EXTENDED global_temp.v", "g"),
+            ("DESCRIBE session.w", "s"),
+        ] {
+            assert_eq!(
+                first_column(&world, sql).first(),
+                Some(&Some(column.to_owned())),
+                "{sql}"
+            );
+        }
+    };
+    check();
+    let path = world.dir.path();
+    let file = IcebergSqlCatalog::open("cat", "cat", &path.join("catalog.db")).unwrap();
+    for (namespace, name) in [("global_temp", "v"), ("session", "w")] {
+        let written = write_batch(
+            &path.join(namespace),
+            namespace,
+            &table(vec![("a", ints(&[1]))]),
+        )
+        .unwrap();
+        file.create_namespace(&ns(&[namespace]), &BTreeMap::new())
+            .unwrap();
+        file.register_table(&ns(&[namespace]), name, &written.metadata_location)
+            .unwrap();
+    }
+    check();
 }

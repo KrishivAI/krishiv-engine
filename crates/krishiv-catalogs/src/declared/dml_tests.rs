@@ -823,3 +823,88 @@ fn describe_of_a_declared_table() {
     let e = run(&s, "DESCRIBE TABLE lake.db.missing").unwrap_err();
     assert_eq!(e.error_class().name(), "TABLE_OR_VIEW_NOT_FOUND", "{e}");
 }
+
+/// The tables the policy refuses: every privilege but the ones `allows` names.
+pub(super) struct DeniesTables(
+    pub(super) fn(&krishiv_session::Securable, krishiv_session::Privilege) -> bool,
+);
+
+impl krishiv_session::AccessPolicy for DeniesTables {
+    fn version(&self) -> krishiv_plan::analyzer::PolicyVersion {
+        krishiv_plan::analyzer::PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_plan::analyzer::BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>>
+    {
+        use krishiv_session::AccessDecision;
+        let decision = if (self.0)(securable, privilege) {
+            AccessDecision::Deny {
+                reason: "test".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A name that selects a branch is described under the base table's rights: a principal refused
+/// there learns nothing of the branch or the table, whatever it may do on the longer name.
+#[test]
+fn describe_of_a_branch_asks_the_rights_of_its_base_table() {
+    use krishiv_session::Securable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut table = write_table(dir.path()).unwrap();
+    let first = table.snapshots[0];
+    table.metadata["refs"]["b"] = serde_json::json!({"snapshot-id": first, "type": "branch"});
+    let (server, _lake) = catalog(&table, &[]);
+    let open = writable(&server);
+    run(&open, "DESCRIBE TABLE lake.db.t.branch_b").unwrap();
+    let e = run(&open, "DESCRIBE TABLE lake.db.t.branch_nope").unwrap_err();
+    assert_ne!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{e}"
+    );
+
+    // Every table of `db` refused; names below it (`db.t.*`) allowed.
+    let policy = DeniesTables(|on, _| matches!(on, Securable::Table(t) if t.namespace == ["db"]));
+    let s = writable_under(&server, Some(std::sync::Arc::new(policy)));
+    for name in [
+        "lake.db.t.branch_b",
+        "lake.db.t.branch_nope",
+        "lake.db.nope.branch_b",
+    ] {
+        let e = run(&s, &format!("DESCRIBE TABLE {name}")).unwrap_err();
+        assert_eq!(
+            e.error_class().name(),
+            "KRISHIV_INSUFFICIENT_PERMISSIONS",
+            "{name}: {e}"
+        );
+    }
+}
+
+/// `DESCRIBE EXTENDED` asks for `Select`, as for a table of the session catalog.
+#[test]
+fn describe_extended_of_a_declared_table_asks_for_select() {
+    use krishiv_session::{Privilege, Securable};
+    let dir = tempfile::tempdir().unwrap();
+    let table = write_table(dir.path()).unwrap();
+    let (server, _lake) = catalog(&table, &[]);
+    let policy = DeniesTables(|on, privilege| {
+        privilege == Privilege::Select && matches!(on, Securable::Table(t) if t.name == "t")
+    });
+    let s = writable_under(&server, Some(std::sync::Arc::new(policy)));
+    run(&s, "DESCRIBE TABLE lake.db.t").unwrap();
+    let e = run(&s, "DESCRIBE TABLE EXTENDED lake.db.t").unwrap_err();
+    assert_eq!(
+        e.error_class().name(),
+        "KRISHIV_INSUFFICIENT_PERMISSIONS",
+        "{e}"
+    );
+}

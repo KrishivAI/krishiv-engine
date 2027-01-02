@@ -5,7 +5,9 @@ from typing import Any
 
 from dbt.adapters.base import BaseRelation, PythonJobHelper
 from dbt.adapters.contracts.connection import AdapterResponse
+from dbt.adapters.contracts.relation import RelationType
 from dbt.adapters.spark.impl import (
+    DESCRIBE_TABLE_EXTENDED_MACRO_NAME,
     LIST_RELATIONS_SHOW_TABLES_MACRO_NAME,
     SCHEMA_NOT_FOUND_MESSAGES,
     SparkAdapter,
@@ -14,6 +16,10 @@ from dbt_common.exceptions import DbtRuntimeError
 
 from dbt.adapters.krishiv.connections import KrishivConnectionManager
 from dbt.adapters.krishiv.python_models import ConnectJobHelper, cancel_all
+
+LIST_VIEWS_MACRO_NAME = "list_views_without_caching"
+# What Krishiv answers to ``SHOW VIEWS`` in a catalog that has no views.
+NO_VIEWS_MESSAGE = "namespaces in the catalog"
 
 # Named here: inside the class, `type` is dbt's class method.
 Helpers = dict[str, type[PythonJobHelper]]
@@ -30,17 +36,22 @@ class KrishivAdapter(SparkAdapter):
         return "krishiv"
 
     def list_relations_without_caching(self, schema_relation: BaseRelation) -> list[BaseRelation]:
-        """A declared catalog's schema (``catalog.namespace``) is listed with ``SHOW TABLES``.
+        """A declared catalog's schema is listed with ``SHOW TABLES`` and ``SHOW VIEWS``.
 
-        Krishiv refuses ``SHOW TABLE EXTENDED`` there, so each table is described instead. Every other
-        schema is listed as dbt-spark lists it.
+        The catalog is the schema's (``catalog.namespace``), or else the profile's. Krishiv refuses
+        ``SHOW TABLE EXTENDED`` there, so each table is described. Every other schema is listed as
+        dbt-spark lists it.
         """
         schema = str(schema_relation.schema)
         catalog, dot, _ = schema.partition(".")
-        if not dot or catalog.strip("`").lower() == "spark_catalog":
+        full = schema
+        if not dot:
+            catalog = self.config.credentials.catalog or ""
+            full = f"{catalog}.{schema}"
+        if catalog.strip("`").lower() in ("", "spark_catalog"):
             return super().list_relations_without_caching(schema_relation)
         try:
-            rows = self.execute_macro(
+            tables = self.execute_macro(
                 LIST_RELATIONS_SHOW_TABLES_MACRO_NAME,
                 kwargs={"schema_relation": schema_relation},
             )
@@ -48,14 +59,54 @@ class KrishivAdapter(SparkAdapter):
             if any(message in str(error.msg) for message in SCHEMA_NOT_FOUND_MESSAGES):
                 return []
             raise
+        # Temporary rows of both lists are the session's, not the schema's.
+        views = {name for _, name, temporary in self._views_of(full) if not temporary}
+        relations: list[BaseRelation] = [self._listed(schema, name, RelationType.View) for name in sorted(views)]
+        for _, name, temporary in tables:
+            if temporary or name in views:
+                continue
+            provider = self._provider_of(f"{schema}.{name}")
+            if provider is not None:
+                relations.append(self._listed(schema, name, RelationType.Table, provider))
+        return relations
 
-        def describe(row: Any) -> tuple[str, str, str]:
-            # SHOW TABLES names the namespace without its catalog: the model's schema has both.
-            _, name, temporary = row
-            described: Any = (schema, name, temporary)
-            return self._get_relation_information_using_describe(described)
+    def _views_of(self, schema: str) -> Any:
+        """The rows of ``SHOW VIEWS``, or none for a catalog that has no views."""
+        try:
+            return self.execute_macro(LIST_VIEWS_MACRO_NAME, kwargs={"schema": schema})
+        except DbtRuntimeError as error:
+            if NO_VIEWS_MESSAGE in str(error.msg):
+                return []
+            raise
 
-        return self._build_spark_relation_list(rows, describe)
+    def _provider_of(self, table: str) -> str | None:
+        """The provider ``DESCRIBE`` names, or ``None`` for a table that is gone since the listing.
+
+        A failed ``DESCRIBE`` is raised: dbt-spark's helper takes such a table for one that is not
+        Iceberg, and the table materialization then drops it before it creates the new one.
+        """
+        try:
+            rows = self.execute_macro(DESCRIBE_TABLE_EXTENDED_MACRO_NAME, kwargs={"table_name": table})
+        except DbtRuntimeError as error:
+            if "TABLE_OR_VIEW_NOT_FOUND" in str(error.msg):
+                return None
+            raise
+        for name, value, _ in rows:
+            if name == "Provider" and value:
+                return value
+        raise DbtRuntimeError(f"krishiv: DESCRIBE TABLE EXTENDED {table} names no provider")
+
+    def _listed(self, schema: str, name: str, kind: RelationType, provider: str | None = None) -> BaseRelation:
+        information = "Type: VIEW\n" if kind == RelationType.View else f"Provider: {provider}\n"
+        return self.Relation.create(
+            schema=schema,
+            identifier=name,
+            type=kind,
+            information=information,
+            is_delta=provider == "delta",
+            is_iceberg=provider == "iceberg",
+            is_hudi=provider == "hudi",
+        )
 
     @property
     def default_python_submission_method(self) -> str:

@@ -33,6 +33,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
 - `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `session/` `SessionAggregate`: `GROUP BY` keys and a session window, in append or complete mode
 - `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
 - `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
 - `source.rs` the source traits; `sources.rs` + `sources/` the built-in ones (rate, memory, socket, file and `cloudFiles`)
@@ -83,6 +84,12 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
+- `columns.rs` what the stateful operators read from a batch: key columns and event times
+- `dedup.rs` `StreamDedup` (`dropDuplicates`, `...WithinWatermark`); `dedup/arrival.rs` the file source's `dedupKeys`; `dedup/lower.rs`
+- `limit.rs` `StreamLimit`, the first `n` rows of the query's life
+- `topn.rs` + `topn/` `StreamTopN`, the top rows of each partition
+- `window.rs` + `window/` `StreamWindow`, the window functions of a stream
+- `sources/fingerprint.rs`, `sources/notifications.rs`, `sources/file/notified.rs`, `sources/arrival.rs` `cloudFiles` content fingerprints, file notifications and the arrival column
 - `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
 - `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
 - `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams

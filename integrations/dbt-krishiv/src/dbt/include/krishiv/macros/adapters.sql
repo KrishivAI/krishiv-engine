@@ -53,3 +53,11 @@ _krishiv_write_table(
   {%- endfor -%}
   {{ return(statements[0]) }}
 {% endmacro %}
+
+{# The views of a declared catalog's schema: its `SHOW TABLES` lists none. #}
+{% macro list_views_without_caching(schema) %}
+  {% call statement('list_views_without_caching', fetch_result=True) -%}
+    show views in {{ schema }}
+  {%- endcall %}
+  {% do return(load_result('list_views_without_caching').table) %}
+{% endmacro %}

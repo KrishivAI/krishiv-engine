@@ -26,6 +26,11 @@ tests = ["dbt_clone/test_dbt_clone.py::TestSparkClonePossible::test_can_clone_tr
 waits_for = "REPLACE TABLE in a declared catalog"
 tests = ["test_krishiv.py::TestSecondRunOfPythonModelsInACatalog"]
 
+# The suite's `dbt_lake` is a `sqlite` catalog, and that one refuses table writes.
+[[expected_failure]]
+waits_for = "table writes in a declared `sqlite` catalog"
+tests = ["test_krishiv.py::TestSecondRunInACatalog"]
+
 # `not_applicable`: the test is about another connection or product, and is not run.
 
 [[not_applicable]]

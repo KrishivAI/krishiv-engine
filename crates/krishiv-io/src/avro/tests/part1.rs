@@ -608,7 +608,9 @@ fn schema_mapping_matches_spark_docs() {
             Ok((field.data_type().clone(), field.is_nullable()))
         })();
         let want: Result<(DataType, bool), ErrorClass> = want.clone().map(|dt| {
-            let nullable = fragment.starts_with('[') && fragment.contains(r#""null""#);
+            // `null` alone too: Spark's `case NULL => SchemaType(NullType, nullable = true)`.
+            let nullable = *fragment == r#""null""#
+                || fragment.starts_with('[') && fragment.contains(r#""null""#);
             (dt, nullable)
         });
         assert_eq!(got, want, "{fragment}");
