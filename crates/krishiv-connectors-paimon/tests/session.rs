@@ -216,6 +216,7 @@ fn overwrite_replaces_the_whole_table_whatever_the_partition_mode() {
 
 #[test]
 fn columns_go_in_by_position_and_a_trailing_one_is_dropped() {
+    // As paimon-spark 2.1.1 on Spark 4.1.0 does for `save(path)`, appending and overwriting.
     let s = session();
     let (_folder, path) = writable("pk");
     save(

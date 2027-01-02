@@ -256,3 +256,23 @@ fn an_insert_by_the_catalogs_name_keeps_the_declared_lengths() {
         1
     );
 }
+
+#[test]
+fn not_null_is_kept_on_columns_and_struct_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path(), true);
+    for sql in [
+        "CREATE SCHEMA lake.db",
+        "CREATE TABLE lake.db.t (v INT NOT NULL, s STRUCT<x: INT NOT NULL>) USING paimon",
+        "INSERT INTO lake.db.t VALUES (1, named_struct('x', 2))",
+    ] {
+        rows(&s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    for sql in [
+        "INSERT INTO lake.db.t VALUES (CAST(NULL AS INT), named_struct('x', 2))",
+        "INSERT INTO lake.db.t VALUES (1, named_struct('x', CAST(NULL AS INT)))",
+    ] {
+        rows(&s, sql).unwrap_err();
+    }
+    assert_eq!(rows(&s, "SELECT * FROM lake.db.t").unwrap(), 1);
+}

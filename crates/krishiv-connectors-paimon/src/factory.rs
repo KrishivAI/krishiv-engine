@@ -354,6 +354,11 @@ impl CallerCatalog for DeclaredPaimon {
 }
 
 impl CallerWrite for DeclaredPaimon {
+    /// paimon-spark 2.1.1 keeps `NOT NULL` on columns and on struct fields.
+    fn keeps_not_null(&self) -> bool {
+        true
+    }
+
     fn create_namespace<'a>(
         &'a self,
         _caller: &'a CatalogCaller,
