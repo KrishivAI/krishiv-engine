@@ -13,20 +13,22 @@ use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 mod asof;
 mod compare;
 mod generator;
+mod identity;
 mod keep;
 mod rebuild;
+mod source;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+pub use identity::{TableFormatIdentity, TableIdentity, TableStorage};
 mod pin;
 pub use pin::{Canonical, Pin, RowLevelTarget, TableRead, WriteBranchRequest};
-mod source;
 
 use keep::KeepAlive;
 use rebuild::rebuild;
 pub(crate) use source::GENERATED_METADATA_KEY;
 pub use source::{
-    ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel, TimeTravelOption,
-    VersionClause, without_generated_marker,
+    ConnectorVersion, ReadSource, Scan, StreamScan, TableVersion, TableVersionSpec, TimeTravel,
+    TimeTravelOption, VersionClause, without_generated_marker,
 };
 
 /// The IR version a [`Plan`] is written in. It changes when a node changes

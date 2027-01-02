@@ -118,8 +118,16 @@ impl crate::Session {
                         }
                     },
                     environment: &|name| {
+                        // A run leaves such a reference as written, so a check has nothing to note.
+                        if self.runtime().secrets.holds_variable(name) {
+                            return false;
+                        }
+                        if let Some(check) = &self.state.check
+                            && self.run_reads_environment(config)
+                        {
+                            check.note_environment();
+                        }
                         self.reads_environment(config)
-                            && !self.runtime().secrets.holds_variable(name)
                     },
                 },
             )
@@ -152,11 +160,13 @@ impl crate::Session {
     /// Whether `${env:..}` and `${system:..}` read the process environment: always outside a served
     /// session; in one only when the operator turned `krishiv.server.sql.substituteEnvironment` on at
     /// startup (a cluster key: no `SET` or session builder changes it). Never in a check session, whose caller
-    /// would learn the values.
+    /// would learn the values: it is told that there was something to read (`CheckNotes`).
     pub(crate) fn reads_environment(&self, config: &krishiv_common::config::Config) -> bool {
-        if self.state.mode == crate::session::SessionMode::Check {
-            return false;
-        }
+        self.state.mode != crate::session::SessionMode::Check && self.run_reads_environment(config)
+    }
+
+    /// [`Self::reads_environment`] of the session a check stands for.
+    fn run_reads_environment(&self, config: &krishiv_common::config::Config) -> bool {
         !self.serves_others()
             || config
                 .get(&krishiv_common::config::SERVER_SQL_SUBSTITUTE_ENVIRONMENT)

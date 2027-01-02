@@ -238,8 +238,18 @@ pub(super) fn describe(
         kind: TableKind::Table,
         file_metadata: FileMetadata::None,
         column_comments,
+        identity: None,
     };
     Ok(Some((meta, scan)))
+}
+
+/// The branch a read follows, for the table's identity; `None` for a fixed snapshot, which a tag is too.
+pub(super) fn followed_branch(canonical: &Canonical) -> Option<&str> {
+    match canonical {
+        Canonical::Current => Some("main"),
+        Canonical::Branch(name) => Some(name),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -259,6 +269,7 @@ mod tests {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: std::collections::BTreeMap::new(),
+            identity: None,
         }
     }
 

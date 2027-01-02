@@ -50,6 +50,9 @@ pub(crate) fn finished() -> RunRecord {
             },
         ],
         instance: "i-1".to_owned(),
+        writer: None,
+        flows: Vec::new(),
+        ended_by: None,
     }
 }
 
@@ -104,4 +107,50 @@ fn unknown_field_other_version_and_cut_document_are_refused() {
             "the error quotes the document: {error}"
         );
     }
+}
+
+fn flow(sinks: &[(&str, bool)]) -> FlowRun {
+    FlowRun {
+        flow: "f".to_owned(),
+        query_id: "q-1".to_owned(),
+        checkpoint_root: "file:///tmp/c".to_owned(),
+        start_slot: Some(4),
+        entry: EntryWrite::Written,
+        checkpoint_enforced: true,
+        sinks: sinks.iter().map(|(s, on)| ((*s).to_owned(), *on)).collect(),
+    }
+}
+
+fn flows(flows: Vec<FlowRun>) -> RunRecord {
+    RunRecord {
+        writer: Some(RunWriter {
+            token: 2,
+            scope: "p-1".to_owned(),
+            request_id: "r".to_owned(),
+        }),
+        flows,
+        ended_by: Some(EndedBy::Abandoned),
+        ..finished()
+    }
+}
+
+#[test]
+fn the_writer_and_the_flows_are_stored() {
+    let run = flows(vec![flow(&[("delta", true), ("console", false)])]);
+    assert_eq!(decode(&encode(&run).unwrap()).unwrap(), run);
+}
+
+#[test]
+fn a_run_is_enforced_when_each_flow_and_each_sink_is() {
+    let on = || flow(&[("delta", true)]);
+    assert!(flows(vec![on(), on()]).is_enforced());
+    assert!(!flows(Vec::new()).is_enforced(), "no flow");
+    assert!(!flows(vec![on(), flow(&[])]).is_enforced(), "no sink");
+    let console = flow(&[("delta", true), ("console", false)]);
+    assert!(!flows(vec![on(), console]).is_enforced(), "a console sink");
+    let open = FlowRun {
+        checkpoint_enforced: false,
+        ..on()
+    };
+    assert!(!flows(vec![open]).is_enforced(), "the checkpoint");
 }

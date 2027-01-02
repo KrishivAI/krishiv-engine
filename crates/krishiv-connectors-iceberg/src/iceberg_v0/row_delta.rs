@@ -89,7 +89,7 @@ use super::delete_write::{
 use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
-use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id};
 use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
@@ -309,11 +309,11 @@ impl MergeOnReadWrite {
     /// The writer of one task (`partition_id`, Java's partition id in file
     /// names), its data files' and loaded deletes' memory drawn from `mem`.
     #[must_use]
-    pub(crate) fn task(self: &Arc<Self>, partition_id: u32, mem: Arc<ConsumerHandle>) -> MorTask {
+    pub(crate) fn task(self: &Arc<Self>, partition_id: u64, mem: Arc<ConsumerHandle>) -> MorTask {
         MorTask {
             write: Arc::clone(self),
             partition_id,
-            attempt_id: unique_u64(),
+            attempt_id: super::sink::unique_u64(),
             charge: mem.reservation(),
             pending: 0,
             mem,
@@ -621,7 +621,7 @@ struct Touched {
 /// One task's writer of a [`MergeOnReadWrite`] (module docs).
 pub(crate) struct MorTask {
     write: Arc<MergeOnReadWrite>,
-    partition_id: u32,
+    partition_id: u64,
     attempt_id: u64,
     mem: Arc<ConsumerHandle>,
     /// What the positions and the delete files held in memory are charged to.

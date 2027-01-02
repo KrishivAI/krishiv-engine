@@ -83,6 +83,8 @@ pub enum RestAuth {
         scope: Option<String>,
         /// The actor's client id and secret (`actorToken = client-credentials`); `None` sends no actor token.
         actor: Option<(String, SecretString)>,
+        /// The client id and secret the exchange request itself logs in with; `None` logs in as no client.
+        client: Option<(String, SecretString)>,
         /// The exchange limits.
         limits: super::delegated::DelegationLimits,
     },
@@ -193,6 +195,7 @@ impl Tokens {
                 token_endpoint,
                 scope,
                 actor,
+                client,
                 limits,
             } => {
                 let actor = match (actor, token_endpoint) {
@@ -218,6 +221,7 @@ impl Tokens {
                     token_endpoint.clone(),
                     scope.clone(),
                     actor,
+                    client.clone(),
                     max_depth,
                     *limits,
                 )))

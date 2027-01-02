@@ -72,6 +72,8 @@ pub(super) struct Lake {
     server_planned: bool,
     /// Whether the catalog offers the planning call ([`CONFIG`]).
     offers_plan: bool,
+    /// The path of another table (`/v1/namespaces/<ns>/tables/<name>`), loaded as the first one is.
+    pub(super) other: Option<String>,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -169,6 +171,7 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         at_load: None,
         server_planned: false,
         offers_plan: true,
+        other: None,
     })
 }
 
@@ -187,6 +190,7 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         at_load: None,
         server_planned: false,
         offers_plan: true,
+        other: None,
     })
 }
 
@@ -202,12 +206,17 @@ fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
             }
             Reply::Json(200, config.to_string())
         }
+        ("GET", "/v1/namespaces") => Reply::Json(200, r#"{"namespaces": []}"#.into()),
+        ("GET", "/v1/namespaces/db/tables") => Reply::Json(200, r#"{"identifiers": []}"#.into()),
         ("GET", TABLE) => {
             let mut lake = state.lock().unwrap();
             if let Some(f) = lake.at_load.as_mut() {
                 f();
             }
             Reply::Json(200, lake.load_body())
+        }
+        ("GET", other) if state.lock().unwrap().other.as_deref() == Some(other) => {
+            Reply::Json(200, state.lock().unwrap().load_body())
         }
         ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
         _ => Reply::Json(

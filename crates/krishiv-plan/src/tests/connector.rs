@@ -21,6 +21,8 @@ fn read(name: &str, o: BTreeMap<String, OptionValue>) -> LogicalPlan {
         name: name.to_owned(),
         options: o,
         user_schema: None,
+        version: None,
+        snapshot: None,
     }))
 }
 
@@ -40,6 +42,8 @@ fn the_encoding_tells_connectors_options_and_schemas_apart() {
             name: "range".to_owned(),
             options: options(&[("rows", "10")]),
             user_schema: None,
+            version: None,
+            snapshot: None,
         }
         .with_schema(StructType::new([StructField::new(
             "id",
@@ -94,6 +98,46 @@ fn debug_never_prints_a_secret_option() {
     assert!(!p.to_string().contains("hunter2-canary"));
 }
 
+/// A key only the connector's option table calls sensitive looks ordinary before analysis.
+#[test]
+fn debug_of_a_connector_read_prints_option_keys_only() {
+    let p = read("range", options(&[("memo", "hunter2-canary")]));
+    let text = format!("{p:?}");
+    assert!(!text.contains("hunter2-canary"), "{text}");
+    assert!(text.contains("memo"), "{text}");
+}
+
+/// A read the user wrote has no version and no snapshot, and keeps the bytes it had before the
+/// two fields; each of them, once set, tells the plans apart.
+#[test]
+fn a_version_and_a_snapshot_are_part_of_the_source() {
+    let source = ReadSource::connector("range".to_owned(), options(&[("rows", "10")]));
+    let plan_of = |s: ReadSource| plan(LogicalPlan::new(PlanNode::Read(s)));
+    let v = |major, minor| crate::ConnectorVersion { major, minor };
+    let sources = [
+        source.clone(),
+        source.clone().with_connector_version(v(1, 2)),
+        source.clone().with_connector_version(v(2, 1)),
+        source.clone().with_connector_snapshot(Some(0)),
+        source.clone().with_connector_snapshot(Some(1)),
+        source
+            .clone()
+            .with_connector_version(v(1, 2))
+            .with_connector_snapshot(Some(1)),
+    ];
+    for (i, a) in sources.iter().enumerate() {
+        for (j, b) in sources.iter().enumerate() {
+            assert_eq!(a == b, i == j, "{a:?} and {b:?}");
+            assert_eq!(
+                plan_of(a.clone()).structural_hash() == plan_of(b.clone()).structural_hash(),
+                i == j,
+                "{a:?} and {b:?}"
+            );
+        }
+    }
+    assert_eq!(source.clone().with_connector_snapshot(None), source);
+}
+
 #[test]
 fn with_schema_declares_the_schema_of_a_connector_read() {
     let schema = StructType::new([StructField::new("id", DataType::Long, false)]);
@@ -101,6 +145,8 @@ fn with_schema_declares_the_schema_of_a_connector_read() {
         name: "range".to_owned(),
         options: BTreeMap::new(),
         user_schema: None,
+        version: None,
+        snapshot: None,
     }
     .with_schema(schema.clone());
     assert!(matches!(
@@ -120,21 +166,25 @@ mod analysis {
     use super::{options, plan, read};
     use crate::analyzer::testing::{block_on, context};
     use crate::analyzer::{
-        AnalyzedPlan, Analyzer as _, BoxFuture, ConnectorResolver, DefaultAnalyzer, MemoryCatalog,
-        ResolutionConf, TableColumn,
+        AnalyzedPlan, Analyzer as _, BoxFuture, ConnectorResolver, ConnectorSchema,
+        DefaultAnalyzer, MemoryCatalog, ResolutionConf, TableColumn,
     };
-    use crate::{PlanNode, ReadSource};
+    use crate::{ConnectorVersion, PlanNode, ReadSource};
 
     /// Reports `id: bigint` and `name: string`, or refuses.
     struct Stub(bool);
 
     impl ConnectorResolver for Stub {
+        fn version(&self, _: &str) -> Result<ConnectorVersion, KrishivError> {
+            Ok(ConnectorVersion { major: 2, minor: 7 })
+        }
+
         fn schema<'a>(
             &'a self,
             _: &'a str,
             _: &'a BTreeMap<String, OptionValue>,
             _: Option<&'a StructType>,
-        ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+        ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>> {
             let refuse = self.0;
             Box::pin(async move {
                 if refuse {
@@ -144,10 +194,17 @@ mod analysis {
                     }
                     .into());
                 }
-                Ok(vec![
-                    TableColumn::new("id", DataType::Long, false),
-                    TableColumn::new("name", DataType::String, true),
-                ])
+                Ok(ConnectorSchema {
+                    columns: vec![
+                        TableColumn::new("id", DataType::Long, false),
+                        TableColumn::new("name", DataType::String, true),
+                    ],
+                    snapshot: Some(41),
+                    options: BTreeMap::from([(
+                        "marked".to_owned(),
+                        OptionValue::Plain("by the resolver".to_owned()),
+                    )]),
+                })
             })
         }
     }
@@ -168,7 +225,12 @@ mod analysis {
         // Depends on what the connector reports: never served from a cache.
         assert!(a.reads_files);
         assert!(matches!(&a.plan.root().node, PlanNode::Scan(s)
-            if matches!(s.source, ReadSource::Connector { .. })));
+        if matches!(s.source, ReadSource::Connector {
+            version: Some(ConnectorVersion { major: 2, minor: 7 }),
+            snapshot: Some(41),
+            ref options,
+            ..
+        } if options.keys().eq(["marked"]))));
     }
 
     #[test]
@@ -209,6 +271,8 @@ mod analysis {
             name: "range".to_owned(),
             options: BTreeMap::from([("token".to_owned(), OptionValue::reference("prod", "k"))]),
             user_schema: None,
+            version: None,
+            snapshot: None,
         };
         for resolved in [false, true] {
             let node = if resolved {
@@ -217,6 +281,7 @@ mod analysis {
                     output: Vec::new(),
                     version: None,
                     variant_requests: Vec::new(),
+                    identity: None,
                 })
             } else {
                 PlanNode::Read(source.clone())

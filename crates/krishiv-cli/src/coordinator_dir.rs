@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use krishiv_common::config::{
     CHECKPOINT_DIR, COORDINATOR_DIR, Config, ConfigValue, EVENTS_FILE_PATH, HISTORY_PATH,
-    IO_CACHE_PATH, IO_LOCAL_ALLOWED_ROOTS, SPILL_DIR, STATEMENT_RESULT_DIR,
+    IO_CACHE_PATH, IO_LOCAL_ALLOWED_ROOTS, OPENLINEAGE_FILE_PATH, SPILL_DIR, STATEMENT_RESULT_DIR,
 };
 use krishiv_common::error::KrishivCoordinatorStartRefused;
 use krishiv_common::error::KrishivError;
@@ -83,17 +83,28 @@ fn checked_folder(config: &Config, catalogs: &CatalogSetup, dir: &str) -> Result
     }
     // The spill folder has a default, which counts too.
     let spill = krishiv_memory::SpillConfig::from_config(config).dir;
-    let others = [
+    // Their users take these as paths and know no scheme: `file:/a` is the
+    // folder `file:` in the working directory. Only the OpenLineage sink
+    // leaves out the spaces around its path.
+    let paths = [
         &IO_CACHE_PATH,
         &STATEMENT_RESULT_DIR,
         &HISTORY_PATH,
         &EVENTS_FILE_PATH,
+        &OPENLINEAGE_FILE_PATH,
         &CHECKPOINT_DIR,
     ]
     .into_iter()
-    .filter_map(|entry| Some((entry.key, local_path(setting(config, entry)?)?)));
+    .filter_map(|entry| {
+        let text = setting(config, entry)?;
+        let trimmed = entry.key == OPENLINEAGE_FILE_PATH.key;
+        Some((
+            entry.key,
+            PathBuf::from(if trimmed { text.trim() } else { text }),
+        ))
+    });
     for (key, other) in std::iter::once((SPILL_DIR.key, spill))
-        .chain(others)
+        .chain(paths)
         .chain(warehouses(config, catalogs))
     {
         let other = resolved(&other).ok_or_else(|| {
@@ -246,6 +257,7 @@ mod tests {
             "krishiv.statement.resultDir",
             "krishiv.history.path",
             "krishiv.events.file.path",
+            "krishiv.openlineage.file.path",
             "krishiv.checkpoint.dir",
         ] {
             let c = config(&base, &[(key, &used)]);
@@ -255,6 +267,46 @@ mod tests {
             }
             assert!(check(&c, &base.join("state/coordinator")).is_ok(), "{key}");
         }
+    }
+
+    /// The check compares the folder that the server writes to.
+    #[test]
+    fn a_path_setting_is_compared_as_the_server_uses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        for key in [
+            "krishiv.io.cache.path",
+            "krishiv.statement.resultDir",
+            "krishiv.history.path",
+            "krishiv.events.file.path",
+            "krishiv.openlineage.file.path",
+            "krishiv.checkpoint.dir",
+        ] {
+            for used in ["file:/state/used", "s3://bucket/used"] {
+                let c = config(&base, &[(key, Path::new(used))]);
+                let written = std::path::absolute(used).unwrap();
+                let e = check(&c, &written.join("coordinator")).unwrap_err();
+                assert!(e.contains(key), "{key}: {e}");
+            }
+        }
+    }
+
+    /// The OpenLineage sink leaves out the spaces around its path; the event
+    /// file keeps them, so there ` /a` is a folder in the working directory.
+    #[test]
+    fn spaces_around_a_path_count_as_its_user_counts_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let dir = base.join("state");
+        let spaced = format!(" {} ", dir.join("raft/events").display());
+        let key = "krishiv.openlineage.file.path";
+        let e = check(&config(&base, &[(key, Path::new(&spaced))]), &dir).unwrap_err();
+        assert!(e.contains(key), "{e}");
+        let key = "krishiv.events.file.path";
+        let c = config(&base, &[(key, Path::new(&spaced))]);
+        assert!(check(&c, &dir).is_ok());
+        let e = check(&c, &std::path::absolute(&spaced).unwrap()).unwrap_err();
+        assert!(e.contains(key), "{e}");
     }
 
     /// The settings go through the server's own reading of `--conf`, which keeps

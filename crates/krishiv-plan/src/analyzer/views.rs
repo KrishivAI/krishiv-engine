@@ -539,6 +539,7 @@ mod tests {
             source: ReadSource::table(vec![table.to_owned()], std::collections::BTreeMap::new()),
             output: Vec::new(),
             version: None,
+            identity: None,
             variant_requests: Vec::new(),
         }))
     }
