@@ -130,7 +130,7 @@ impl WatermarkAssigner {
     ) -> Result<(), KrishivError> {
         let stats = self.guard.judge(batch.clone(), self.epoch_time_us)?.stats;
         let Some((value, state)) = self.splits.get_mut(split) else {
-            return Err(internal(format!("rows of {split:?}, which is not read")));
+            return Err(internal(&format!("rows of {split:?}, which is not read")));
         };
         if stats.count > 0 {
             *value = (*value).max(floor_to_ms(stats.max_us).saturating_sub(self.delay_us));
@@ -217,7 +217,7 @@ pub fn split_watermarks_of<'a>(
     for ack in acks {
         for (split, value, state) in &ack.split_watermarks {
             if values.insert(split.clone(), (*value, *state)).is_some() {
-                return Err(internal(format!(
+                return Err(internal(&format!(
                     "two tasks acked {split:?} in epoch {}",
                     ack.epoch.0
                 )));
@@ -227,7 +227,7 @@ pub fn split_watermarks_of<'a>(
     Ok(values)
 }
 
-fn internal(what: String) -> KrishivError {
+fn internal(what: &str) -> KrishivError {
     InternalError {
         message: format!("split watermarks: {what}"),
     }

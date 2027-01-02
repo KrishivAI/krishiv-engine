@@ -125,7 +125,8 @@ impl ForeachWriter for Failing {
             return Err("the writer failed".to_owned());
         }
         let total = values(&[batch.slice(row, 1)])[0];
-        self.seen.lock().unwrap().push(total);
+        let mut seen = self.seen.lock().map_err(|e| e.to_string())?;
+        seen.push(total);
         Ok(())
     }
 

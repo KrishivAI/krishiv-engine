@@ -35,6 +35,14 @@ struct RunningSum {
     schema: SchemaRef,
 }
 
+/// The sum of a batch of numbers; rows of another type count as one each.
+fn total_of(data: &RecordBatch) -> i64 {
+    match data.column(0).data_type() {
+        ArrowType::Int64 => values(std::slice::from_ref(data)).iter().sum(),
+        _ => i64::try_from(data.num_rows()).unwrap(),
+    }
+}
+
 struct SumState {
     handle: Box<dyn StateHandle>,
     released: ReleasedThrough,
@@ -89,11 +97,7 @@ impl StreamStateOp for RunningSum {
     fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let local = local.downcast_mut::<SumState>().unwrap();
         let data = batch.data();
-        // Rows of another type count as one each.
-        local.total += match data.column(0).data_type() {
-            ArrowType::Int64 => values(&[data.clone()]).iter().sum::<i64>(),
-            _ => i64::try_from(data.num_rows()).unwrap(),
-        };
+        local.total += total_of(data);
         Ok(OperatorOutput::NeedMoreInput(None))
     }
 

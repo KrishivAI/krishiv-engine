@@ -41,7 +41,11 @@ impl Files {
         let at = at.ok_or_else(|| InternalError {
             message: format!("no file {path}"),
         })?;
-        Ok(serde_json::to_vec(&self.0.lock().unwrap()[at]).unwrap())
+        Ok(self.json(at))
+    }
+
+    fn json(&self, at: usize) -> Vec<u8> {
+        serde_json::to_vec(&self.0.lock().unwrap()[at]).unwrap()
     }
 }
 
