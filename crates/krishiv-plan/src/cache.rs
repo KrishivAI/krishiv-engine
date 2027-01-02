@@ -22,6 +22,7 @@
 //! store that one and later releases compare it, so the walk writes the
 //! spelled tags of `stable` and never a `Debug` text.
 
+mod definition;
 pub(crate) mod stable;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,6 +30,8 @@ use std::sync::Arc;
 
 use krishiv_common::secret::{OptionValue, SecretValue, UrlPart};
 use twox_hash::XxHash3_128;
+
+pub use definition::DefinitionHasher;
 
 use crate::analyzer::{PinKey, PolicyVersion};
 use crate::{
@@ -44,6 +47,9 @@ pub struct CacheKey {
     pub plan: u128,
     /// What was pinned per table and version read.
     pub pins: BTreeMap<PinKey, crate::Pin>,
+    /// The id of each table read ([`table_ids`]): a table dropped and created again can be at
+    /// the version the old one was at.
+    pub table_ids: Vec<String>,
     /// [`Principal::id`](crate::analyzer::Principal::id).
     pub principal: String,
     /// The access-policy version.
@@ -60,11 +66,55 @@ impl CacheKey {
         Self {
             plan: normalized_plan_hash(&analyzed.plan),
             pins: analyzed.pins.clone(),
+            table_ids: table_ids(analyzed.plan.root()),
             principal: analyzed.context.principal.clone(),
             policy: analyzed.context.policy,
             conf: analyzed.context.conf,
         }
     }
+}
+
+/// The ids of the lakehouse tables the resolved `plan` reads (an Iceberg table UUID, a Delta
+/// `metaData.id`), one per scan that has one, in the walk's order, subquery plans included. A node
+/// shared by several parents is walked once. Two plans of the same shape and sharing list them in
+/// the same order.
+#[must_use]
+pub fn table_ids(plan: &Arc<LogicalPlan>) -> Vec<String> {
+    enum Step<'a> {
+        Plan(&'a Arc<LogicalPlan>),
+        Expr(&'a Arc<Expr>),
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![Step::Plan(plan)];
+    // Addresses of the nodes already walked: the walk is linear in a plan that shares subtrees.
+    let mut seen = std::collections::HashSet::new();
+    while let Some(step) = stack.pop() {
+        let address = match &step {
+            Step::Plan(p) => Arc::as_ptr(p).addr(),
+            Step::Expr(e) => Arc::as_ptr(e).addr(),
+        };
+        if !seen.insert(address) {
+            continue;
+        }
+        match step {
+            Step::Plan(p) => {
+                if let PlanNode::Scan(s) = &p.node
+                    && let Some(id) = s.identity.as_ref().and_then(|i| i.table_id())
+                {
+                    out.push(id.to_owned());
+                }
+                p.for_each_child(&mut |c| stack.push(Step::Plan(c)));
+                p.for_each_expr(&mut |e| stack.push(Step::Expr(e)));
+            }
+            Step::Expr(e) => {
+                if let ExprNode::Subquery { plan, .. } = &e.node {
+                    stack.push(Step::Plan(plan));
+                }
+                e.for_each_child(&mut |c| stack.push(Step::Expr(c)));
+            }
+        }
+    }
+    out
 }
 
 /// The normalized hash of a resolved plan: attribute ids renumbered in
@@ -193,6 +243,18 @@ struct Encoder {
     fingerprint: bool,
     /// The raw ids of the scan and CTE reference columns a fingerprint keeps; `None` keeps all.
     keep: Option<HashSet<u64>>,
+    /// [`DefinitionHasher`]'s mode.
+    definition: Option<Definition>,
+}
+
+/// What [`DefinitionHasher::expr`] adds to an [`Encoder`]: columns are written as the hash of what
+/// they hold, and nullability and output names are left out.
+#[derive(Debug)]
+struct Definition {
+    /// What each input column holds, by raw attribute id.
+    columns: HashMap<u64, u128>,
+    /// Whether the expression read a column `columns` lacks.
+    unknown: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -254,6 +316,25 @@ impl Encoder {
         }
     }
 
+    /// A nullability, which is no part of a definition: a tighter analysis changes no result.
+    fn nullability(&mut self, v: bool) {
+        if self.definition.is_none() {
+            self.flag(v);
+        }
+    }
+
+    /// In a definition, writes what the column `c` holds and says so.
+    fn definition_column(&mut self, c: &BoundColumn) -> bool {
+        let Some(definition) = &mut self.definition else {
+            return false;
+        };
+        let held = definition.columns.get(&c.id.0).copied();
+        definition.unknown |= held.is_none();
+        let held = held.unwrap_or_default();
+        self.out.extend_from_slice(&held.to_le_bytes());
+        true
+    }
+
     fn bound(&mut self, c: &BoundColumn, bias: u64) {
         let id = self.remap(c.id, bias);
         self.num(id);
@@ -261,7 +342,7 @@ impl Encoder {
             self.text(&c.name);
         }
         self.data_type(&c.data_type);
-        self.flag(c.nullable);
+        self.nullability(c.nullable);
     }
 
     fn attr(&mut self, id: AttrId, bias: u64) {
@@ -377,6 +458,8 @@ impl Encoder {
                 name,
                 options,
                 user_schema,
+                version,
+                snapshot,
             } => {
                 self.tag("connector");
                 self.text(name);
@@ -388,6 +471,15 @@ impl Encoder {
                 if let Some(schema) = user_schema {
                     self.tag("schema");
                     self.struct_type(schema);
+                }
+                if let Some(v) = version {
+                    self.tag("version");
+                    self.num(u64::from(v.major));
+                    self.num(u64::from(v.minor));
+                }
+                if let Some(s) = snapshot {
+                    self.tag("snapshot");
+                    self.num(*s);
                 }
             }
         }
@@ -423,6 +515,11 @@ impl Encoder {
 
     /// Writes `e` as the digest of its encoding, computed once per node.
     fn expr(&mut self, e: &Expr, bias: u64) {
+        let e = if self.definition.is_some() {
+            definition::unaliased(e)
+        } else {
+            e
+        };
         let key = (NodeKind::Expr, std::ptr::from_ref(e) as usize, bias);
         let digest = match self.seen.get(&key) {
             Some(d) => *d,
@@ -722,18 +819,22 @@ impl Encoder {
         }
         self.within_group(&f.within_group, bias);
         self.data_type(&f.data_type);
-        self.flag(f.nullable);
+        self.nullability(f.nullable);
     }
 
     fn resolved(&mut self, r: &ResolvedExpr, bias: u64) {
         match r {
             ResolvedExpr::Column(c) => {
                 self.tag("rcolumn");
-                self.bound(c, bias);
+                if !self.definition_column(c) {
+                    self.bound(c, bias);
+                }
             }
             ResolvedExpr::OuterColumn(c) => {
                 self.tag("router");
-                self.bound(c, bias);
+                if !self.definition_column(c) {
+                    self.bound(c, bias);
+                }
             }
             ResolvedExpr::LambdaVar(c) => {
                 self.tag("rlambda");
@@ -765,7 +866,7 @@ impl Encoder {
                 self.num(*ordinal as u64);
                 self.text(name);
                 self.data_type(data_type);
-                self.flag(*nullable);
+                self.nullability(*nullable);
             }
             ResolvedExpr::StateInput { columns, raw_type } => {
                 self.tag("rstate");
@@ -786,7 +887,7 @@ impl Encoder {
                 self.tag("revalmode");
                 self.flag(*ansi);
                 self.data_type(data_type);
-                self.flag(*nullable);
+                self.nullability(*nullable);
                 self.expr(expr, bias);
             }
         }
@@ -905,6 +1006,12 @@ impl Encoder {
                             self.tag("schema_id");
                             self.inum(i64::from(id));
                         }
+                    }
+                    // The table's id and not its metadata file, which every commit changes.
+                    let id = s.identity.as_ref().and_then(|i| i.table_id());
+                    self.flag(id.is_some());
+                    if let Some(id) = id {
+                        self.text(id);
                     }
                 }
             }
@@ -1199,6 +1306,16 @@ impl Encoder {
                             self.text(n);
                         }
                     }
+                    crate::ColumnNamesOp::DeduplicateAll => self.num(7),
+                    crate::ColumnNamesOp::DeduplicateWithinWatermark { subset } => {
+                        self.num(8);
+                        self.num(u64::from(subset.is_some()));
+                        let names = subset.as_deref().unwrap_or_default();
+                        self.num(names.len() as u64);
+                        for n in names {
+                            self.text(n);
+                        }
+                    }
                     crate::ColumnNamesOp::DropNa {
                         subset,
                         min_non_nulls,
@@ -1242,6 +1359,26 @@ impl Encoder {
                 self.tag("CollectMetrics");
                 self.text(name);
                 self.exprs(metrics, bias);
+                self.plan(input, bias);
+            }
+            PlanNode::StreamDeduplicate {
+                input,
+                keys,
+                within_watermark,
+            } => {
+                self.tag("StreamDeduplicate");
+                self.num(u64::from(*within_watermark));
+                self.exprs(keys, bias);
+                self.plan(input, bias);
+            }
+            PlanNode::EventTimeWatermark {
+                input,
+                column,
+                delay_ms,
+            } => {
+                self.tag("EventTimeWatermark");
+                self.inum(*delay_ms);
+                self.exprs(std::slice::from_ref(column), bias);
                 self.plan(input, bias);
             }
             PlanNode::MetricViewRead {

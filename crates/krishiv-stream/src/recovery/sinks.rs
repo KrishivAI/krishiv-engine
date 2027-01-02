@@ -41,8 +41,11 @@ pub struct SinkLedger {
     generation: u32,
     commit_every: Option<u32>,
     sinks: PlanSinks,
-    /// Step 5's arguments, taken by the first live commit.
+    /// Step 5's arguments. The first live commit takes a sink out once it has cleaned, so a
+    /// repeated call goes on with the sinks that are left.
     cleanup: Mutex<Option<Cleanup>>,
+    /// The epoch of the first live commit call, which may be repeated after an error.
+    first: Mutex<Option<EpochId>>,
     /// What that cleanup left because another root's writer staged it.
     left: Mutex<BTreeMap<SinkId, LeftStaged>>,
     /// The highest epoch that had a manifest at a start that fell back.
@@ -177,6 +180,7 @@ impl SinkLedger {
             commit_every,
             sinks,
             cleanup: Mutex::new(Some(cleanup)),
+            first: Mutex::default(),
             left: Mutex::default(),
             b_max: fall_back.map(|f| EpochId(f.b_max)),
             committed: match (restored, fall_back) {
@@ -243,7 +247,7 @@ impl SinkLedger {
         }
         state.noted = Some(epoch);
         state.open_manifests = state.open_manifests.saturating_add(1);
-        let first_after_fall_back = self.b_max.is_some() && lock(&self.cleanup).is_some();
+        let first_after_fall_back = self.b_max.is_some() && lock(&self.first).is_none();
         if first_after_fall_back
             || self
                 .commit_every
@@ -271,7 +275,8 @@ impl SinkLedger {
     /// writes the marker. The first call deletes what earlier generations left staged.
     ///
     /// # Errors
-    /// A sink's error: the query fails and a restart commits again. After a fall-back also an
+    /// A sink's error. The call may be repeated with the same epoch: it goes on where the failed
+    /// one stopped, and the sinks that are done are not called again. After a fall-back also an
     /// epoch that had a manifest before it, refused before any sink is called: S0 §5.4 step 3a
     /// allows no group and no marker there.
     pub async fn commit(&self, epoch: EpochId) -> Result<(), KrishivError> {
@@ -281,32 +286,8 @@ impl SinkLedger {
                 epoch.0
             )));
         }
-        // Taken before the wait: a call that fails or is dropped fails the query, and the next
-        // start cleans.
-        let cleanup = lock(&self.cleanup).take();
-        let after_fall_back = self.b_max.is_some() && cleanup.is_some();
-        if let Some(Cleanup {
-            writers,
-            floor,
-            sinks,
-        }) = cleanup
-        {
-            for (id, (through, keep)) in &sinks {
-                if let Some(sink) = self.sinks.get(id) {
-                    let cleanup = StagedCleanup {
-                        generation: self.generation,
-                        committed_through: *through,
-                        floor,
-                        keep,
-                        writers: &writers,
-                    };
-                    let left = sink.recover(self.query_id, id, cleanup).await?;
-                    if left.files > 0 {
-                        lock(&self.left).insert(id.clone(), left);
-                    }
-                }
-            }
-        }
+        let first = *lock(&self.first).get_or_insert(epoch);
+        self.clean().await?;
         let epochs: BTreeSet<EpochId> = {
             let mut state = lock(&self.state);
             state.close(epoch);
@@ -319,6 +300,7 @@ impl SinkLedger {
         };
         for c in epochs {
             self.commit_group(c, |_, txns| {
+                let after_fall_back = self.b_max.is_some() && c <= first;
                 let recovered =
                     after_fall_back || txns.iter().any(|t| t.generation < self.generation);
                 (recovered, recovered && any_files(txns))
@@ -326,6 +308,38 @@ impl SinkLedger {
             .await?;
         }
         Ok(())
+    }
+
+    /// S0 §5.4 step 5: each sink deletes what earlier generations left staged, once.
+    async fn clean(&self) -> Result<(), KrishivError> {
+        loop {
+            // Cloned: no lock is held across the wait.
+            let next = lock(&self.cleanup).as_ref().and_then(|c| {
+                let (id, (through, keep)) = c.sinks.first_key_value()?;
+                let args = (c.writers.clone(), c.floor, *through, keep.clone());
+                Some((id.clone(), args))
+            });
+            let Some((id, (writers, floor, committed_through, keep))) = next else {
+                *lock(&self.cleanup) = None;
+                return Ok(());
+            };
+            if let Some(sink) = self.sinks.get(&id) {
+                let cleanup = StagedCleanup {
+                    generation: self.generation,
+                    committed_through,
+                    floor,
+                    keep: &keep,
+                    writers: &writers,
+                };
+                let left = sink.recover(self.query_id, &id, cleanup).await?;
+                if left.files > 0 {
+                    lock(&self.left).insert(id.clone(), left);
+                }
+            }
+            if let Some(c) = lock(&self.cleanup).as_mut() {
+                c.sinks.remove(&id);
+            }
+        }
     }
 
     /// Per sink, the staged files the first [`commit`](Self::commit) left alone because no writer

@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -316,6 +316,9 @@ pub mod node {
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
+        /// feature: stream_watermark_v1
+        #[prost(message, tag = "53")]
+        StreamWatermark(super::StreamWatermarkNode),
     }
 }
 /// feature: nested_loop_split
@@ -377,11 +380,60 @@ pub struct TableRef {
     /// feature: pinned_schema
     #[prost(sint32, optional, tag = "4")]
     pub schema_id: ::core::option::Option<i32>,
+    /// Which table is written, for a process without its catalog.
+    /// feature: table_identity
+    #[prost(message, optional, tag = "5")]
+    pub identity: ::core::option::Option<TableIdentity>,
     /// The branch the write commits to. Absent: the table's main branch.
-    /// Field 5 is kept for the table identity.
     /// feature: table_write_branch
     #[prost(string, optional, tag = "6")]
     pub branch: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// Which table a scan reads or a write changes, so that a process without its
+/// catalog opens the same one (design 0.4-scan-version).
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TableIdentity {
+    #[prost(enumeration = "TableStorage", tag = "3")]
+    pub storage: i32,
+    #[prost(oneof = "table_identity::Format", tags = "1, 2")]
+    pub format: ::core::option::Option<table_identity::Format>,
+}
+/// Nested message and enum types in `TableIdentity`.
+pub mod table_identity {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Format {
+        #[prost(message, tag = "1")]
+        Iceberg(super::IcebergIdentity),
+        #[prost(message, tag = "2")]
+        Delta(super::DeltaIdentity),
+    }
+}
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct IcebergIdentity {
+    /// The table's UUID, never nil. Absent for a format v1 table whose metadata
+    /// has none.
+    #[prost(string, optional, tag = "1")]
+    pub table_uuid: ::core::option::Option<::prost::alloc::string::String>,
+    /// The branch read: "main" for the current version. Absent when a snapshot
+    /// was named, or a tag, which is one.
+    #[prost(string, optional, tag = "2")]
+    pub ref_name: ::core::option::Option<::prost::alloc::string::String>,
+    /// The metadata file the plan was made from. A location with credentials, a
+    /// query string or a fragment is not encodable.
+    #[prost(message, optional, tag = "3")]
+    pub metadata_file: ::core::option::Option<OptionValue>,
+}
+/// feature: table_identity
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeltaIdentity {
+    /// `metaData.id` at the version read.
+    #[prost(string, tag = "1")]
+    pub metadata_id: ::prost::alloc::string::String,
+    /// The table's root directory; as `IcebergIdentity.metadata_file`.
+    #[prost(message, optional, tag = "2")]
+    pub root: ::core::option::Option<OptionValue>,
 }
 /// feature: table_write
 /// A write: the table's writer for `mode`.
@@ -623,6 +675,10 @@ pub struct StreamAggregateNode {
     pub operator_id: u32,
     #[prost(message, optional, tag = "2")]
     pub aggregate: ::core::option::Option<AggregateNode>,
+    /// feature: stream_aggregate_time_v1
+    /// The event time among the grouping keys (0.4 S4). Absent: no watermark closes a group.
+    #[prost(message, optional, tag = "3")]
+    pub time: ::core::option::Option<StreamDedupTime>,
 }
 /// feature: ivm_v1
 /// Weight counts per distinct row, emitting on zero crossings.
@@ -802,6 +858,22 @@ pub struct StreamLimitNode {
     pub input: u32,
     #[prost(uint64, tag = "3")]
     pub limit: u64,
+}
+/// feature: stream_watermark_v1
+/// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamWatermarkNode {
+    /// Which of the query's watermarks it is, from 0.
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(uint32, tag = "2")]
+    pub input: u32,
+    /// The event-time column's position in the input: a timestamp or a window.
+    #[prost(uint64, tag = "3")]
+    pub column: u64,
+    /// How far the watermark stays behind the greatest event time, in microseconds; never negative.
+    #[prost(int64, tag = "4")]
+    pub delay_us: i64,
 }
 /// feature: stream_topn_v1
 /// The rows of each partition of a stream whose rank is at most `limit` (0.4 P4-T034).
@@ -2126,6 +2198,11 @@ pub struct ScanNode {
     /// feature: pinned_schema
     #[prost(sint32, optional, tag = "11")]
     pub schema_id: ::core::option::Option<i32>,
+    /// Which table is read, for a process without its catalog; its version is
+    /// `version`.
+    /// feature: table_identity
+    #[prost(message, optional, tag = "12")]
+    pub identity: ::core::option::Option<TableIdentity>,
 }
 /// The extractions of one variant column (`krishiv_io::VariantRequest`).
 /// feature: variant_scan_request
@@ -2190,7 +2267,7 @@ pub struct RowStageSettings {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ReadSource {
-    #[prost(oneof = "read_source::Kind", tags = "1, 2, 3")]
+    #[prost(oneof = "read_source::Kind", tags = "1, 2, 3, 4")]
     pub kind: ::core::option::Option<read_source::Kind>,
 }
 /// Nested message and enum types in `ReadSource`.
@@ -2204,6 +2281,11 @@ pub mod read_source {
         /// feature: local_relation_source
         #[prost(message, tag = "3")]
         Local(super::LocalSource),
+        /// A scan of one adds `connector_scan`, a table write into one adds
+        /// `connector_write`.
+        /// feature: connector_scan
+        #[prost(message, tag = "4")]
+        Connector(super::ConnectorSource),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2251,11 +2333,46 @@ pub struct LocalSource {
     #[prost(uint64, tag = "5")]
     pub bytes: u64,
 }
-/// A data source option: plain text or a reference to a secret. An inline
-/// secret or a URL carrying credentials is not encodable (ADR 0038).
+/// A table an SDK connector reads or writes, opened by the connector's
+/// registered name in the process that runs the plan. A scan's source is
+/// feature `connector_scan`; a table write's is `connector_write`, which
+/// does not need the other.
+/// feature: connector_scan
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ConnectorSource {
+    /// The registered name: lower case, not empty.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// The connector version the plan was made with; always present.
+    #[prost(message, optional, tag = "2")]
+    pub version: ::core::option::Option<ConnectorVersion>,
+    #[prost(btree_map = "string, message", tag = "3")]
+    pub options: ::prost::alloc::collections::BTreeMap<
+        ::prost::alloc::string::String,
+        OptionValue,
+    >,
+    /// The schema the user declared (a struct type); absent: the connector's own.
+    #[prost(message, optional, tag = "4")]
+    pub user_schema: ::core::option::Option<DataType>,
+    /// The snapshot the plan pinned; absent: none.
+    #[prost(uint64, optional, tag = "5")]
+    pub snapshot: ::core::option::Option<u64>,
+}
+/// Each part fits 16 bits.
+/// feature: connector_scan
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ConnectorVersion {
+    #[prost(uint32, tag = "1")]
+    pub major: u32,
+    #[prost(uint32, tag = "2")]
+    pub minor: u32,
+}
+/// A data source option: plain text, a reference to a secret, or the slot of
+/// a value sent beside the plan. The plan itself never holds an inline secret
+/// or a URL carrying credentials (ADR 0038).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OptionValue {
-    #[prost(oneof = "option_value::Kind", tags = "1, 2")]
+    #[prost(oneof = "option_value::Kind", tags = "1, 2, 3")]
     pub kind: ::core::option::Option<option_value::Kind>,
 }
 /// Nested message and enum types in `OptionValue`.
@@ -2266,6 +2383,11 @@ pub mod option_value {
         Plain(::prost::alloc::string::String),
         #[prost(message, tag = "2")]
         Secret(super::SecretRef),
+        /// The place of the value among the task's secrets: 0, 1, 2.. in the
+        /// order the plan is written, one for each occurrence.
+        /// feature: task_secret
+        #[prost(uint32, tag = "3")]
+        TaskSecret(u32),
     }
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2845,6 +2967,39 @@ pub struct CalendarLiteral {
     pub days: i32,
     #[prost(sint64, tag = "3")]
     pub micros: i64,
+}
+/// How a table's files are reached.
+/// feature: table_identity
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum TableStorage {
+    Unspecified = 0,
+    /// With the identity of the node.
+    Node = 1,
+    /// Only with credentials the table's catalog hands out.
+    Vended = 2,
+}
+impl TableStorage {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "TABLE_STORAGE_UNSPECIFIED",
+            Self::Node => "TABLE_STORAGE_NODE",
+            Self::Vended => "TABLE_STORAGE_VENDED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "TABLE_STORAGE_UNSPECIFIED" => Some(Self::Unspecified),
+            "TABLE_STORAGE_NODE" => Some(Self::Node),
+            "TABLE_STORAGE_VENDED" => Some(Self::Vended),
+            _ => None,
+        }
+    }
 }
 /// feature: table_write
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

@@ -40,6 +40,28 @@ pub(super) fn evolved_iceberg(dir: &Path) -> String {
     location
 }
 
+/// Changes the schema of [`write_table`]'s table in its metadata file `location`: `name` dropped and
+/// a column of the same name and type added, which is another column (field 3) and so null in every
+/// row. The snapshot stays as it was.
+#[cfg(feature = "hive-session")]
+pub(super) fn readd_name(location: &str) {
+    let path = location.strip_prefix("file://").unwrap();
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let schema = serde_json::json!({
+        "type": "struct",
+        "schema-id": 1,
+        "fields": [
+            {"id": 1, "name": "id", "required": true, "type": "long"},
+            {"id": 3, "name": "name", "required": false, "type": "string"}
+        ]
+    });
+    metadata["schemas"].as_array_mut().unwrap().push(schema);
+    metadata["current-schema-id"] = 1.into();
+    metadata["last-column-id"] = 3.into();
+    std::fs::write(path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+}
+
 /// The query over [`evolved_iceberg`]'s table `table` and what it must return: the Iceberg
 /// names (`userName` as written there) and Spark's types for them.
 pub(super) const EVOLVED_QUERY: &str = "SELECT id, userName, typeof(seenAt), typeof(point) FROM ";

@@ -22,7 +22,7 @@ async fn put_record_of(store: &InMemory, start_slot: u64, epoch: u64, prev: u64)
 }
 
 /// `checkpoint_after` with its record, which follows `prev`.
-async fn checkpoint_of(
+pub(super) async fn checkpoint_of(
     store: &InMemory,
     log: &CheckpointLog,
     start_slot: u64,

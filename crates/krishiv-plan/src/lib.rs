@@ -85,6 +85,8 @@
 //! | `PlanNode::ColumnNames` | U | - | - |
 //! | `PlanNode::Repartition` | U, R | - | - |
 //! | `PlanNode::CollectMetrics` | U, R | - | `observe` |
+//! | `PlanNode::EventTimeWatermark` | U, R | - | `withWatermark` |
+//! | `PlanNode::StreamDeduplicate` | R | - | `dropDuplicates`, `dropDuplicatesWithinWatermark` |
 //! | `PlanNode::MetricViewRead` | U, R | - | - |
 //! | `PlanNode::JoinHint` | R | - | - |
 //! | `PlanNode::SecurityBarrier` | R | - | - |
@@ -141,6 +143,7 @@ pub mod cache;
 mod dag;
 mod display;
 mod encode;
+pub mod event_time;
 mod expr;
 mod fingerprint;
 pub mod function;
@@ -204,7 +207,8 @@ pub(crate) fn written_parts(name: &[String]) -> &[String] {
 
 pub use barrier::PolicyRef;
 pub use cache::{
-    CacheKey, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash, semantic_plan_hash,
+    CacheKey, DefinitionHasher, normalized_plan_hash, normalized_subtree_hash, plan_shape_hash,
+    semantic_plan_hash,
 };
 pub use display::Annotated;
 #[doc(hidden)]
@@ -267,10 +271,11 @@ pub fn generate_qualifier_listed(index: usize, aliased: bool, listed: bool) -> S
 
 pub use order::{Repeatability, order_insensitive};
 pub use plan::{
-    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, Cte, CteRef, GeneratorKind,
-    Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy, LogicalPlan, MetricColumn, Pin,
-    PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan, SetOperation, SqlArgs, StreamScan,
-    TABLE_FUNCTION_NAME_SEP, TableArg, TableRead, TableVersion, TableVersionSpec, TimeTravel,
+    ALIAS_PART_SEP, AsOfDirection, AsOfMatch, Canonical, ColumnNamesOp, ConnectorVersion, Cte,
+    CteRef, GeneratorKind, Grouping, IR_VERSION, JoinCondition, JoinKind, JoinStrategy,
+    LogicalPlan, MetricColumn, Pin, PivotValue, Plan, PlanNode, ReadSource, SampleBounds, Scan,
+    SetOperation, SqlArgs, StreamScan, TABLE_FUNCTION_NAME_SEP, TableArg, TableFormatIdentity,
+    TableIdentity, TableRead, TableStorage, TableVersion, TableVersionSpec, TimeTravel,
     TimeTravelOption, UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg,
     without_generated_marker,
 };

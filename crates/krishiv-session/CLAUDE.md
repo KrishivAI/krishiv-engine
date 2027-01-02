@@ -17,9 +17,9 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Paths are relative to this crate
 - `src/lib.rs` public entry and re-exports; `public-api.txt` the reviewed public surface
 - `src/session.rs` `Session` and the query pipeline entry
-- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`)
+- `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/marker.rs` the marker at a pipeline's storage
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
-- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
+- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/maintain.rs` refreshes from the sources' changes, on saved state; `mv/create.rs` `CREATE MATERIALIZED VIEW`; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
@@ -56,6 +56,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/stream/start.rs` `start`: from the writer's request to a running query, its source and its sink
 - `src/stream_sources.rs` `StreamSourceFactory` and the stream sources registered on the runtime
 - `src/catalog.rs` session catalog
+- `src/catalog/connectors.rs` the SDK connector tables of a query's scans
 - `src/read_files_call.rs` `read_files(path, format => 'excel')` rewritten into the file read
 - `src/diagnostics.rs` what a query's diagnostic bundle reads, with no statement value in it
 - `src/catalog/frozen_reads.rs` a DataFrame keeps the temporary views it was made from
@@ -106,6 +107,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - Read-only sessions: `Session::new_read_only_session_as_with_profile` / `new_read_only_session_with_profile` wrap the policy (`access.rs`, `tests/read_only_use.rs`, `tests/access_audit.rs`)
 - `src/access/canonical_path_tests.rs`, `src/access/read_only_refusal_tests.rs` unit tests of `access.rs`
 - `src/access/audit_records.rs` the `krishiv::audit` records
+- `src/access/reserved_names.rs` the `KRISHIV_RESERVED_NAME` refusals
 - `src/access/statement_context.rs` `StatementContext`
 - `src/access/app.rs` app sessions (DP-E2): `AppPolicy`, `Session::refuse_app`; `src/auth/scope.rs` `ScopeGuard` (`krishiv.auth.oidc.scopeCheck`); `tests/app_sessions.rs`
 - `src/access/kept_session.rs` `Session::kept_for_statements`: what a restricted session kept between statements also runs
@@ -129,6 +131,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table
 - `src/table_commands/delta_optimize.rs` (feature `delta`) `OPTIMIZE [FULL] [ZORDER BY]` and `REORG TABLE .. APPLY (PURGE)` on a Delta table; tests `tests/delta_optimize.rs`; `optimize_off.rs` refuses both without the feature
 - `src/table_commands/ingest.rs` `Session::ingest`
+- `src/table_commands/connector_writes.rs` `write_connector`, `save` into an SDK connector
 - `src/table_commands/declared_writes.rs` writes into a declared catalog's table: `INSERT`, and the target of a row-level statement, a branch included
 - `src/table_commands/push_ingest.rs` `Session::open_push` and `PushIngest`; `push_group.rs` the commits push ingest streams share
 - `src/table_commands/files.rs` a managed table's directory
@@ -143,6 +146,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/dataframe/relist.rs` runs an action again when a listed file is gone before the first row
 - `src/explain.rs` EXPLAIN and `DataFrame::estimate`
 - `src/cache.rs` the session relation cache; `cache/tier.rs` where an entry lives and `CacheSpill`, the `relation_cache` consumer's `Spillable`
+- `src/cache/tests.rs` unit tests of the relation cache.
 - `src/system.rs` the reserved `system` catalog
 - `src/system/capabilities.rs` the rows of `system.capabilities`: build, stored formats, surfaces, cargo features
 - `src/config_defaults.rs` `EngineRuntime::set_config_defaults` / `config_defaults` and `config_listing`

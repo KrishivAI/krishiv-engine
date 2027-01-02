@@ -101,9 +101,24 @@ impl Fs for RealFs {
         File::open(path)?.sync_all()
     }
 
-    /// A folder cannot be opened as a file here; NTFS writes names to its
-    /// own journal.
-    #[cfg(not(unix))]
+    /// Flushes the folder's handle, which needs the right to add to it. The
+    /// flag is what lets a folder be opened at all.
+    #[cfg(windows)]
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        OpenOptions::new()
+            .access_mode(FILE_ADD_SUBDIRECTORY | SYNCHRONIZE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+            .sync_all()
+    }
+
+    /// No other system runs a server.
+    #[cfg(not(any(unix, windows)))]
     fn sync_dir(&self, _path: &Path) -> io::Result<()> {
         Ok(())
     }
@@ -114,5 +129,19 @@ impl Fs for RealFs {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On every system: the folder itself is opened and flushed.
+    #[test]
+    fn a_folder_can_be_synced() {
+        let tmp = tempfile::tempdir().unwrap();
+        RealFs.create(&tmp.path().join("a"), b"1").unwrap();
+        RealFs.sync_dir(tmp.path()).unwrap();
+        assert!(RealFs.sync_dir(&tmp.path().join("missing")).is_err());
     }
 }

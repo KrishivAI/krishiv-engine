@@ -179,6 +179,18 @@ impl UnityConfig {
                 "Unity Catalog's token exchange takes no actor token",
             ));
         }
+        // Nor does it take a client login, which would otherwise be left out without a word.
+        if let RestAuth::Delegated {
+            client: Some(_), ..
+        } = &self.auth
+            && self.own_exchange()
+        {
+            return Err(invalid(
+                "clientId",
+                "Unity Catalog's token exchange takes no client login; declare the `tokenEndpoint` of an identity \
+                 provider that does",
+            ));
+        }
         self.limits.validate()
     }
 

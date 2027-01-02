@@ -40,6 +40,7 @@ fn scan(first: u64) -> Arc<LogicalPlan> {
         },
         output: vec![col(first, "k"), col(first + 1, "v")],
         version: None,
+        identity: None,
     })))
 }
 

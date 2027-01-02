@@ -1012,6 +1012,108 @@ fn q2_twins_after_grant_across_namespaces_and_views() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The saved state of a view holds rows of its sources: no grant on the view opens it, by any spelling of the path. Its
+/// owner reads it.
+#[test]
+fn the_saved_state_of_a_view_is_closed_to_its_readers() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    ok(&root, "GRANT SELECT ON TABLE t TO user:ana");
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:ana");
+    ok(&ana, "CREATE TABLE own (a INT, b INT) USING parquet");
+    ok(&ana, "INSERT INTO own VALUES (1, 2)");
+    let with_state = |name: &str| {
+        let table = w.dir.path().join("wh").join(name);
+        let part = std::fs::read_dir(&table)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+            .unwrap();
+        for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
+            let folder = table.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
+        }
+        table.display().to_string()
+    };
+    let (t, own) = (with_state("t"), with_state("own"));
+    let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
+    assert_eq!(ok(&ana, &read("")), 1);
+    assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
+    let writers = [
+        ("bob", "MODIFY"),
+        ("eve", "DROP"),
+        ("kim", "SELECT, MODIFY"),
+    ]
+    .map(|(name, held)| {
+        ok(&root, &format!("GRANT {held} ON TABLE t TO user:{name}"));
+        w.user(name)
+    });
+    let mut bad = Vec::new();
+    for path in [
+        "/_krishiv_state",
+        "/_krishiv_state/q",
+        "/_krishiv_state/q/rows.parquet",
+        "/_krishiv_state/q/*.parquet",
+        "/_krishiv_state/*",
+        "/_KRISHIV_STATE/q/rows.parquet",
+        "//_krishiv_state/./q/rows.parquet",
+        "/x/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q/rows.parquet",
+        "/?/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q",
+        "/*/q/rows.parquet",
+        "/*/q",
+        "/_krishiv_stat[e]/q",
+        "/{_krishiv_state,x}/q",
+    ] {
+        for reader in std::iter::once(&ana).chain(&writers) {
+            expect(reader, &read(path), true, &mut bad);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    let state = format!("SELECT * FROM parquet.`{own}/_krishiv_state/q/rows.parquet`");
+    assert_eq!(ok(&ana, &state), 1, "the owner");
+    denied(&writers[0], &state);
+}
+
+/// `#` and `?` are part of a local name: a grant on `p` is not one on its neighbour `p#1`.
+#[test]
+fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    let part = std::fs::read_dir(w.dir.path().join("wh").join("t"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    let base = w.dir.path().join("ext");
+    // Windows allows no `?` in a name.
+    let names: &[&str] = if cfg!(windows) {
+        &["p", "p#1"]
+    } else {
+        &["p", "p#1", "p?1"]
+    };
+    for name in names {
+        std::fs::create_dir_all(base.join(name)).unwrap();
+        std::fs::copy(&part, base.join(name).join("rows.parquet")).unwrap();
+    }
+    let at = |name: &str| base.join(name).display().to_string();
+    let read = |name: &str| format!("SELECT * FROM parquet.`{}/rows.parquet`", at(name));
+    ok(
+        &root,
+        &format!("GRANT SELECT ON PATH '{}' TO user:ana", at("p")),
+    );
+    assert_eq!(ok(&ana, &read("p")), 1);
+    // The pattern reads every neighbour.
+    for (name, rows) in [("p#1", 1), ("p?1", names.len() - 1)] {
+        assert_eq!(ok(&root, &read(name)), rows, "{name}");
+        denied(&ana, &read(name));
+    }
+}
+
 #[test]
 fn q3_managed_dirs_do_not_reach_siblings() {
     let w = World::new();

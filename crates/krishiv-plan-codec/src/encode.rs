@@ -28,13 +28,16 @@ use crate::arrow::{schema_bytes, type_bytes};
 use crate::encode_agg::aggregate_expr;
 use crate::encode_explain::{explain_table, post_order};
 use crate::encode_filter::{exchange_filter, join_filter, scan_filter};
-use crate::encode_options::{map_entry, option};
-use crate::encode_source::{read_source, write_branch};
+use crate::encode_options::map_entry;
+use crate::encode_source::write_branch;
 use crate::encode_units::{day_time_field, year_month_field};
 use crate::encode_window::window_function;
 use crate::error::{CodecError, Result};
 use crate::features::{Feature, arrow_type_is_nested, legacy_level, plan_features};
+use crate::identity::encode_identity;
 use crate::proto as pb;
+use crate::secrets::SecretSink;
+use crate::source::{options, read_source};
 use crate::write_base::{bound_column, bound_columns, encode_base, encode_read};
 use crate::{EPOCH, FORMAT_VERSION};
 
@@ -44,8 +47,9 @@ use crate::{EPOCH, FORMAT_VERSION};
 /// # Errors
 /// [`CodecError::Unsupported`] for an unresolved expression, an inline
 /// secret or a URL with credentials in a source's options or paths (a plan
-/// carries `secret(scope, key)` references only, ADR 0038), or a node kind
-/// this version does not know.
+/// carries `secret(scope, key)` references only, ADR 0038; see
+/// [`encode_with_secrets`](crate::encode_with_secrets) for a connector's),
+/// or a node kind this version does not know.
 pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
     use prost::Message as _;
     Ok(to_message(plan)?.encode_to_vec())
@@ -56,6 +60,14 @@ pub fn encode(plan: &PhysicalPlan) -> Result<Vec<u8>> {
 /// # Errors
 /// As [`encode`].
 pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
+    Ok(encode_plan(plan, SecretSink::default())?.0)
+}
+
+/// The message of `plan`, with the values it may not hold put into `secrets`.
+pub(crate) fn encode_plan(
+    plan: &PhysicalPlan,
+    secrets: SecretSink,
+) -> Result<(pb::PhysicalPlan, SecretSink)> {
     // Transfer steps never leave the process that planned them, nor do the scan filters only they
     // fill.
     let stripped;
@@ -66,7 +78,10 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         &stripped
     };
     let features = plan_features(plan);
-    let mut e = Encoder::default();
+    let mut e = Encoder {
+        secrets,
+        ..Encoder::default()
+    };
     for tree in plan.roots() {
         let order = post_order(tree, |n| {
             let mut v = n.children();
@@ -106,7 +121,7 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         ));
     }
     let (explain, explain_root) = explain_table(plan.explain())?;
-    Ok(pb::PhysicalPlan {
+    let message = pb::PhysicalPlan {
         format_version: FORMAT_VERSION,
         min_reader_version: legacy_level(&features),
         nodes: e.table,
@@ -122,7 +137,8 @@ pub fn to_message(plan: &PhysicalPlan) -> Result<pb::PhysicalPlan> {
         features: features.iter().map(|f| f.id().to_owned()).collect(),
         epoch: EPOCH,
         shared,
-    })
+    };
+    Ok((message, e.secrets))
 }
 
 pub(crate) fn index(n: usize) -> Result<u32> {
@@ -184,6 +200,8 @@ pub(crate) struct Encoder {
     /// Whether a nested type was written: checked against the header,
     /// which [`plan_features`] derives from the plan on its own.
     pub(crate) nested: Cell<bool>,
+    /// Takes the secrets of connector options, if this encoding has slots.
+    pub(crate) secrets: SecretSink,
 }
 
 fn layout(layout: &[AttrId]) -> Vec<u64> {
@@ -496,6 +514,7 @@ impl Encoder {
             PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
+            PhysNode::StreamWatermark(w) => Kind::StreamWatermark(self.stream_watermark(w)?),
             PhysNode::StreamTopN(t) => Kind::StreamTopN(self.stream_top_n(t)?),
             PhysNode::StreamWindow(w) => Kind::StreamWindow(self.stream_window(w)?),
             PhysNode::StreamSymmetricJoin(j) => {
@@ -802,6 +821,7 @@ impl Encoder {
             output,
             version,
             variant_requests,
+            identity: _,
         } = table;
         if !variant_requests.is_empty() {
             return Err(CodecError::Unsupported(
@@ -813,6 +833,7 @@ impl Encoder {
                 .map(|(k, v)| map_entry(k, v))
                 .collect::<Result<Vec<_>>>()
         };
+        let request_base = request.base();
         let request = match request {
             TableWriteRequest::Write(w) => {
                 let (mode, filter) = match &w.mode {
@@ -876,28 +897,37 @@ impl Encoder {
         Ok(pb::TableWriteNode {
             input: self.node_index(input)?,
             table: Some(pb::TableRef {
-                source: Some(read_source(source, &self.nested)?),
+                source: Some(read_source(source, &self.nested, &self.secrets)?),
                 output: bound_columns(output, &self.nested)?,
                 version: version.map(|p| p.version.0),
                 schema_id: version.and_then(|p| p.schema_id),
                 branch: write_branch(source)?,
+                identity: encode_identity(table, Some(request_base))?,
             }),
             request: Some(request),
         })
     }
 
     pub(crate) fn scan(&mut self, node: &ScanNode) -> Result<pb::ScanNode> {
+        // The node never carries what a source decided: a connector's decision travels with the
+        // task's splits (`ConnectorSplits`), and a sender of splits takes it off the plan first
+        // (`PhysicalPlan::take_connector_decisions`). One still here would be lost, and with it a
+        // predicate the engine no longer evaluates.
         if node.decided.is_some() {
-            return Err(CodecError::Unsupported(
-                "a Python data source, or a table its catalog plans, in a distributed plan"
-                    .to_owned(),
-            ));
+            let what = match node.scan.source {
+                krishiv_plan::ReadSource::Connector { .. } => {
+                    "a connector scan's pushdown decision without its splits"
+                }
+                _ => "a Python data source, or a table its catalog plans, in a distributed plan",
+            };
+            return Err(CodecError::Unsupported(what.to_owned()));
         }
         let Scan {
             source,
             output,
             version,
             variant_requests,
+            identity: _,
         } = &node.scan;
         let filter = node
             .filter
@@ -912,7 +942,7 @@ impl Encoder {
             .transpose()?;
         Ok(pb::ScanNode {
             id: node.id.0,
-            source: Some(read_source(source, &self.nested)?),
+            source: Some(read_source(source, &self.nested, &self.secrets)?),
             output: output
                 .iter()
                 .map(|c| bound_column(c, &self.nested))
@@ -932,6 +962,7 @@ impl Encoder {
                 .iter()
                 .map(|r| crate::encode_variant::variant_request(r, &self.nested))
                 .collect::<Result<_>>()?,
+            identity: encode_identity(&node.scan, None)?,
         })
     }
 
@@ -1260,11 +1291,7 @@ pub(crate) fn flagged_schema_bytes(schema: &arrow_schema::Schema, nested: &Cell<
 fn write_plan(write: &WritePlan, nested: &Cell<bool>) -> Result<pb::WritePlan> {
     Ok(pb::WritePlan {
         format: write.format.clone(),
-        options: write
-            .options
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), option(k, v)?)))
-            .collect::<Result<_>>()?,
+        options: options(&write.options)?,
         store: write.store.clone(),
         dir: write.dir.clone(),
         job_uuid: write.job_uuid.clone(),
