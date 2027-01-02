@@ -222,7 +222,8 @@ pub(super) fn in_query_function(request: &pb::ExecutePlanRequest) -> bool {
 
 /// Runs a pipeline command up to its answer; a `start_run` is only checked here. `run` is the decoded command
 /// and `input` its flow's relation, each with the error that waited for the graph's lookup;
-/// `client_code` says the relation holds Python functions; `refusal` answers a
+/// `client_code` says the relation holds Python functions; `named` is the run an impersonating caller says a
+/// `start_run` starts; `refusal` answers a
 /// command this server does not run.
 ///
 /// # Errors
@@ -235,6 +236,7 @@ pub(super) async fn run(
     wire: Wire,
     input: Option<Result<krishiv_plan::Plan, KrishivError>>,
     client_code: bool,
+    named: Option<&str>,
     refusal: KrishivError,
 ) -> Result<Answer, KrishivError> {
     if wire.once {
@@ -310,7 +312,7 @@ pub(super) async fn run(
             None
         }
         PipelineCommand::StartRun(run) => {
-            let start = start_run(session, &graph, &builder, run)?;
+            let start = start_run(session, &graph, &builder, run, named)?;
             return Ok(Answer::Run(Box::new(CheckedRun {
                 session: session.clone(),
                 start,
@@ -322,12 +324,13 @@ pub(super) async fn run(
 }
 
 /// Checks a `start_run` and marks its graph as started. A refused start leaves the graph as it was, so
-/// the client can define what is missing and start it again.
+/// the client can define what is missing and start it again. `named` must be the run the session's settings name.
 fn start_run(
     session: &Session,
     graph: &HeldGraph,
     builder: &PipelineGraphBuilder,
     run: StartRun,
+    named: Option<&str>,
 ) -> Result<PipelineStart, KrishivError> {
     let storage = run.storage.ok_or(KrishivPipelineStorageRequired {})?;
     let selection = RunSelection::new(
@@ -340,9 +343,12 @@ fn start_run(
     let writer = RunWriter::of_session(session)?;
     // A dry run records no run that a repeat could join.
     let repeatable = writer.clone().filter(|_| !run.dry);
-    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?
-        .written_by(writer)
-        .sent_again(&graph.first_sent);
+    let start = PipelineStart::new(&builder.finish()?, storage, selection, run.dry)?;
+    let start = match named {
+        Some(named) => start.written_by_named(writer, named)?,
+        None => start.written_by(writer),
+    }
+    .sent_again(&graph.first_sent);
     if !graph.start(repeatable.as_ref()) {
         return Err(
             SparkConnectIllegalStateExecutionStateExecuteHolderAlreadyExistsGraph {

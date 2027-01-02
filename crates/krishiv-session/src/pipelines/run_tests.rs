@@ -652,8 +652,8 @@ async fn run_as_owner_when_admin_triggers() {
     assert!(runs[0].run_as.contains("owner"), "{runs:?}");
 }
 
-/// The sessions of a run carry the id the server gave the run, with a writer and without one. What the caller's settings
-/// say does not matter, and the session that asked for the run carries none.
+/// The sessions of a run carry its request id only when the run was vouched for. What the caller's settings say is not
+/// enough, and the session that asked for the run carries none.
 #[tokio::test]
 async fn the_sessions_of_a_run_name_the_run() {
     let f = Fixture::new().await;
@@ -663,24 +663,30 @@ async fn the_sessions_of_a_run_name_the_run() {
     let plain = start(&f.session, everything(&key), &recorder)
         .await
         .unwrap();
-    assert_eq!(named(), [Some(plain.run_id.clone())]);
+    assert_eq!(named(), [None]);
 
     let scope = id_of(&f, &key).await;
     for (setting, value) in [
         ("krishiv.stream.writerToken", "1"),
         ("krishiv.stream.writerScope", scope.as_str()),
-        // The id of a run that is not this one.
-        ("krishiv.pipelines.requestId", plain.run_id.as_str()),
+        ("krishiv.pipelines.requestId", "req-1"),
     ] {
         let set = format!("SET {setting} = {value}");
         f.session.sql(&set).await.unwrap().collect().await.unwrap();
     }
     let mut request = everything(&key);
     request.writer = RunWriter::of_session(&f.session).unwrap();
-    assert!(request.writer.is_some());
+    assert_eq!(request.writer.as_ref().unwrap().request_id, "req-1");
     let second = start(&f.session, request, &recorder).await.unwrap();
     assert_ne!(second.run_id, plain.run_id);
-    assert_eq!(named(), [Some(second.run_id)]);
+    assert_eq!(named(), [None]);
+
+    let mut request = everything(&key);
+    request.writer = RunWriter::of_session(&f.session).unwrap();
+    request.writer.as_mut().unwrap().request_id = "req-2".to_owned();
+    request.vouched = true;
+    start(&f.session, request, &recorder).await.unwrap();
+    assert_eq!(named(), [Some("req-2".to_owned())]);
     assert_eq!(f.session.state.pipeline_run, None);
 }
 
@@ -693,7 +699,7 @@ async fn a_runs_id_stays_with_its_principal() {
         Arc::clone(&state.runtime.catalog_store),
         (*state.principal).clone(),
         Arc::clone(&state.policy),
-        "run-1",
+        Some("run-1"),
     );
     assert_eq!(
         run.new_session().state.pipeline_run.as_deref(),

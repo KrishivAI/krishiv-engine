@@ -78,6 +78,7 @@ async fn a_restart_keeps_the_writer_the_flows_and_their_checkpoint_roots() {
     };
     let mut wanted = everything(&key);
     wanted.writer = Some(writer.clone());
+    wanted.vouched = true;
     let recorder = Arc::new(Recorder::gated());
     let running = spawn(&old, wanted, &recorder);
     recorder.began().await;
@@ -91,6 +92,9 @@ async fn a_restart_keeps_the_writer_the_flows_and_their_checkpoint_roots() {
     running.await.unwrap().unwrap();
 
     let new = build(dir.path()).unwrap();
+    let store = &new.state.runtime.catalog_store;
+    let kept = store.pipelines(|catalog| catalog.runs_of(&id).last().unwrap().clone());
+    assert_eq!(kept.catalog_name(), Some("req-1"));
     let (pipelines, by_request) = (new.pipelines(), RunRef::Request("req-1".to_owned()));
     let state = pipelines.run_state(&key, &by_request).await.unwrap();
     let state = state.expect("the run is kept");

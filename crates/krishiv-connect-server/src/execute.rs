@@ -254,7 +254,10 @@ fn request_digest(
 pub(crate) struct Caller {
     pub(crate) limits: ExecuteLimits,
     pub(crate) budget: ResponseBudget,
+    /// Without its `pipeline_run`: what a function sends back is the client's, and may not name a run.
     pub(crate) inbound: InboundTrace,
+    /// The [`InboundTrace::pipeline_run`] of this request, for its own `StartRun` only.
+    pub(crate) pipeline_run: Option<String>,
 }
 
 /// `prepare`, unless the operation is cancelled first: then
@@ -306,6 +309,9 @@ pub struct InboundTrace {
         krishiv_session::auth::Method,
         Option<krishiv_session::auth::InboundCredential>,
     )>,
+    /// The pipeline run an impersonating caller names
+    /// ([`Authenticated::pipeline_run`](krishiv_session::auth::Authenticated::pipeline_run)); never text of the client.
+    pub pipeline_run: Option<String>,
 }
 
 /// Starts `request` on the session `entry`; with the id of a live
@@ -359,7 +365,11 @@ pub(crate) async fn start_plan(
     let caller = Caller {
         limits: limits.clone(),
         budget: budget.clone(),
-        inbound: inbound.clone(),
+        inbound: InboundTrace {
+            pipeline_run: None,
+            ..inbound.clone()
+        },
+        pipeline_run: inbound.pipeline_run.clone(),
     };
     let query_options = base.operation_id(id.as_str());
     let opts = options(request);
@@ -888,10 +898,6 @@ async fn execution_plan(
     limits: &ExecuteLimits,
     query_options: &QueryOptions,
     helper_options: &QueryOptions,
-    #[cfg_attr(
-        not(feature = "streaming"),
-        expect(unused_variables, reason = "only a streaming command reads the caller")
-    )]
     caller: &Caller,
 ) -> Result<Executed, KrishivError> {
     let session = entry.session();
@@ -928,7 +934,9 @@ async fn execution_plan(
             crate::auth::enforce(&check, session).await?;
             if let Some(wire) = pipeline {
                 let seen = udfs.seen();
-                let answer = pipeline_command::run(entry, run, wire, input, seen, refusal).await?;
+                let named = caller.pipeline_run.as_deref();
+                let answer =
+                    pipeline_command::run(entry, run, wire, input, seen, named, refusal).await?;
                 return Ok(Executed::Pipeline(answer));
             }
             match run? {

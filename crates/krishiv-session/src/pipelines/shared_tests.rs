@@ -326,6 +326,22 @@ fn by_writer_with(
     (token, scope, request_id): (u64, &str, &str),
     conf: BTreeMap<String, String>,
 ) -> PipelineStart {
+    let writer = RunWriter::from_parts(
+        Some(token),
+        Some(scope.to_owned()),
+        Some(request_id.to_owned()),
+    );
+    unwritten(f, name, query, conf, false).written_by(writer.unwrap())
+}
+
+/// A start of a pipeline of one view, `name`, before it has a writer.
+fn unwritten(
+    f: &Fixture,
+    name: &str,
+    query: &str,
+    conf: BTreeMap<String, String>,
+    dry: bool,
+) -> PipelineStart {
     let catalog = f.session.catalog();
     let scope_of_names = NameScope {
         catalog: catalog.current_catalog(),
@@ -334,15 +350,45 @@ fn by_writer_with(
     let mut graph = PipelineGraphBuilder::new(scope_of_names, conf);
     let text = format!("CREATE MATERIALIZED VIEW {name} AS {query};");
     register_sql(&mut graph, "f.sql", &text, &f.session.parser_options()).unwrap();
-    let writer = RunWriter::from_parts(
-        Some(token),
-        Some(scope.to_owned()),
-        Some(request_id.to_owned()),
-    );
     let graph = graph.finish().unwrap();
-    PipelineStart::new(&graph, f.storage(name), RunSelection::Refresh, false)
-        .unwrap()
-        .written_by(writer.unwrap())
+    PipelineStart::new(&graph, f.storage(name), RunSelection::Refresh, dry).unwrap()
+}
+
+/// The run someone names for the user must be the one the writer names; then the run's record says so.
+#[tokio::test]
+async fn a_named_start_must_be_the_writers_and_is_recorded() {
+    let f = Fixture::new().await;
+    let writer = |id: &str| {
+        let scope = Some(CHOSEN.to_owned());
+        RunWriter::from_parts(Some(1), scope, Some(id.to_owned())).unwrap()
+    };
+    let new = |dry| unwritten(&f, "a", "SELECT k FROM src", BTreeMap::new(), dry);
+    for (writer, dry) in [(writer("q1"), false), (None, false), (writer("q1"), true)] {
+        let error = new(dry).written_by_named(writer, "q2").unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH"
+        );
+    }
+    new(true).written_by_named(writer("q1"), "q1").unwrap();
+
+    let names = || {
+        let store = &f.session.state.runtime.catalog_store;
+        store.pipelines(|catalog| {
+            let runs = catalog.runs_of(CHOSEN).iter();
+            runs.map(|r| r.catalog_name().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    };
+    started(&f, new(false).written_by(writer("q1"))).await;
+    assert_eq!(names(), [None]);
+    // The same request again is the same run, which nobody vouched for when it started.
+    let again = new(false).written_by_named(writer("q1"), "q1").unwrap();
+    started(&f, again).await;
+    assert_eq!(names(), [None]);
+    let start = new(false).written_by_named(writer("q2"), "q2").unwrap();
+    started(&f, start).await;
+    assert_eq!(names(), [None, Some("q2".to_owned())]);
 }
 
 async fn started(f: &Fixture, start: PipelineStart) -> (DeployPlan, PipelineRun) {

@@ -866,7 +866,7 @@ impl RestClient {
 
     /// What a request tells a catalog that acts for its users (`option.actAsUser`) of `caller`; nothing for any other
     /// catalog. `x-krishiv-act-as-user` names the end user (percent-encoded, as Krishiv's Connect listener reads it),
-    /// and in a pipeline run `x-krishiv-pipeline-run` carries the run's id, unchanged.
+    /// and in a pipeline run that was named `x-krishiv-pipeline-run` carries its name, unchanged.
     ///
     /// # Errors
     /// [`RestError::NoActAsUser`] when the catalog acts for its users and `caller` names none: the call would

@@ -700,17 +700,18 @@ impl Session {
         self.clean_session(store, principal, policy, run.flatten())
     }
 
-    /// The [`Self::deploy_session`] a pipeline run works in: `run` is the id this server gave the run. A caller's
-    /// request id must not come here, since any client can set that one. Every session made from it for the same
-    /// principal keeps the id.
+    /// The [`Self::deploy_session`] a pipeline run works in: `run` is
+    /// [`RunRecord::catalog_name`](crate::pipelines::run_record::RunRecord::catalog_name). A request id that only the
+    /// session's settings name must not come here, since any client can set that one. Every session made from it for
+    /// the same principal keeps the id.
     pub(crate) fn run_session(
         &self,
         store: Arc<crate::store::InMemoryCatalogStore>,
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
-        run: &str,
+        run: Option<&str>,
     ) -> Self {
-        self.clean_session(store, principal, policy, Some(Arc::from(run)))
+        self.clean_session(store, principal, policy, run.map(Arc::from))
     }
 
     fn clean_session(

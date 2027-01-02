@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use krishiv_common::error::{
-    KrishivError, KrishivUnsupportedFeature, MaterializedViewWithMultipleQueries,
-    PipelineDatasetWithoutFlow, PipelineRunFailed, PipelineStorageRootInvalid,
+    KrishivError, KrishivPipelineWriterInvalidRequestMismatch, KrishivUnsupportedFeature,
+    MaterializedViewWithMultipleQueries, PipelineDatasetWithoutFlow, PipelineRunFailed,
+    PipelineStorageRootInvalid,
 };
 use krishiv_common::names::{NameRule, quote_if_needed};
 use krishiv_types::DataType;
@@ -138,6 +139,29 @@ impl PipelineStart {
             run.writer = writer;
         }
         self
+    }
+
+    /// [`written_by`](Self::written_by) for a run that someone who may act for the user named as `named`, outside what
+    /// the user's session says. The run then names itself to the catalogs that take the user's name.
+    ///
+    /// Never pass text that the session's client chose.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH` when `named` is not the writer's request id, or there is no
+    /// writer; also for a dry run.
+    pub fn written_by_named(
+        self,
+        writer: Option<RunWriter>,
+        named: &str,
+    ) -> Result<Self, KrishivError> {
+        if writer.as_ref().is_none_or(|w| w.request_id != named) {
+            return Err(KrishivPipelineWriterInvalidRequestMismatch {}.into());
+        }
+        let mut start = self.written_by(writer);
+        if let Some(run) = &mut start.run {
+            run.vouched = true;
+        }
+        Ok(start)
     }
 
     /// For a caller that may send this start again and must not get a second run: `first` belongs to all its sends. One

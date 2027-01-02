@@ -26,6 +26,9 @@
 //!   (requirement 6), so the end user's role is the capped one.
 //! - `x-krishiv-act-as-actor` and `x-krishiv-token-id` are a confirmed program's metadata
 //!   (MCP-E3): any other caller that sends one is refused.
+//! - `x-krishiv-pipeline-run` names the pipeline run a `StartRun` starts. It counts only beside act-as metadata, from
+//!   a caller that may act for that user, and on the Spark Connect surface; anywhere else it is refused. Only a
+//!   `StartRun` reads it.
 //! - A name, group or tenant with leading or trailing whitespace is unreadable (` eng` after a
 //!   comma is not `eng`), and so is a `%` escape that is not two hex digits.
 
@@ -53,13 +56,18 @@ pub(super) const ACT_AS_ACTOR: &str = "x-krishiv-act-as-actor";
 /// program's metadata; refused from any other caller).
 pub(super) const TOKEN_ID: &str = "x-krishiv-token-id";
 
-const HEADERS: [&str; 6] = [
+/// The run a `StartRun` starts, equal to the request id in the session's `krishiv.pipelines.requestId`. The run then
+/// names itself to the catalogs it calls for the user.
+pub const PIPELINE_RUN: &str = "x-krishiv-pipeline-run";
+
+const HEADERS: [&str; 7] = [
     ACT_AS_USER,
     ACT_AS_GROUPS,
     ACT_AS_TENANT,
     ACT_AS_TOKEN,
     ACT_AS_ACTOR,
     TOKEN_ID,
+    PIPELINE_RUN,
 ];
 
 /// Whether `headers` carry any act-as metadata.
@@ -76,6 +84,7 @@ struct Metadata {
     token: Option<String>,
     actor: Option<String>,
     token_id: Option<String>,
+    pipeline_run: Option<String>,
 }
 
 impl Metadata {
@@ -99,12 +108,14 @@ impl Metadata {
             token: one(headers, ACT_AS_TOKEN)?.map(str::to_owned),
             actor: decoded(headers, ACT_AS_ACTOR)?,
             token_id: decoded(headers, TOKEN_ID)?,
+            pipeline_run: decoded(headers, PIPELINE_RUN)?,
         };
         let padded = |v: &String| v.trim() != v.as_str();
         let any_padded = metadata.user.iter().any(padded)
             || metadata.tenant.iter().any(padded)
             || metadata.actor.iter().any(padded)
             || metadata.token_id.iter().any(padded)
+            || metadata.pipeline_run.iter().any(padded)
             || metadata.groups.iter().flatten().any(padded);
         (!any_padded).then_some(metadata)
     }
@@ -192,13 +203,24 @@ pub(super) async fn resolve(
     if metadata.actor.is_some() || metadata.token_id.is_some() {
         return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
     }
+    // No other surface starts pipeline runs.
+    if metadata.pipeline_run.is_some() && surface != Surface::Connect {
+        return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
+    }
     if let Some(token) = &metadata.token {
         let (_, end_user) = server
             .impersonate_signed(&caller, surface, peer, token, &metadata.hint())
             .await?;
-        return Ok(end_user);
+        return name_run(
+            server,
+            peer,
+            &caller,
+            surface,
+            end_user,
+            metadata.pipeline_run,
+        );
     }
-    // Groups or a tenant name no one without a user.
+    // Groups, a tenant or a run name no one without a user.
     let Some(user) = metadata.user else {
         return Err(server.refuse_impersonation(&caller, surface, peer, Denial::Malformed));
     };
@@ -206,11 +228,37 @@ pub(super) async fn resolve(
     if let Some(tenant) = metadata.tenant {
         act_as = act_as.with_tenant(tenant);
     }
-    server.impersonate(&caller, surface, peer, &act_as)
+    let end_user = server.impersonate(&caller, surface, peer, &act_as)?;
+    name_run(
+        server,
+        peer,
+        &caller,
+        surface,
+        end_user,
+        metadata.pipeline_run,
+    )
+}
+
+/// `end_user` for a request that starts the run `run`. Everyone may act as themselves, so only someone who acts for
+/// another names a run.
+fn name_run(
+    server: &ServerAuth,
+    peer: SocketAddr,
+    caller: &Authenticated,
+    surface: Surface,
+    end_user: Authenticated,
+    run: Option<String>,
+) -> Result<Authenticated, KrishivError> {
+    let for_another = end_user.principal.delegated_by.as_ref() == Some(&caller.principal.name);
+    if run.is_some() && !for_another {
+        return Err(server.refuse_impersonation(caller, surface, peer, Denial::Malformed));
+    }
+    Ok(end_user.with_pipeline_run(run))
 }
 
 /// The person and agent a confirmed program names (design F4): user, actor and token id are all
-/// required, and groups, tenant and a signed token are refused, because the platform answers them.
+/// required, and groups, tenant and a signed token are refused, because the platform answers them. A pipeline run is
+/// refused too: a program starts none.
 ///
 /// The result is only the *requested* identity. It has no role, so it opens nothing until the
 /// session-open check has answered who the person is.
@@ -229,6 +277,7 @@ pub(super) fn named(
             groups: None,
             tenant: None,
             token: None,
+            pipeline_run: None,
         } if [&user, &actor, &token_id].into_iter().all(|v| is_name(v)) => {
             Some((user, actor, token_id))
         }
@@ -287,13 +336,18 @@ mod tests {
                 token: None,
                 actor: None,
                 token_id: None,
+                pipeline_run: None,
             })
         );
     }
 
     #[test]
     fn an_actor_or_a_token_id_alone_asks_and_is_read() {
-        for (name, padded) in [(ACT_AS_ACTOR, "bot%20"), (TOKEN_ID, "%20id")] {
+        for (name, padded) in [
+            (ACT_AS_ACTOR, "bot%20"),
+            (TOKEN_ID, "%20id"),
+            (PIPELINE_RUN, "run-1%20"),
+        ] {
             assert!(asks(&headers(&[(name, "x")])));
             assert_eq!(Metadata::read(&headers(&[(name, padded)])), None);
         }

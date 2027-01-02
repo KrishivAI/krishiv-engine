@@ -544,6 +544,7 @@ async fn queue(
         instance: locks.instance.clone(),
         writer: request.writer.clone(),
         continuous: request.continuous,
+        vouched: request.vouched,
         flows: Vec::new(),
         ended_by: None,
     };
@@ -1020,7 +1021,7 @@ async fn refresh_members(
         Arc::clone(&state.runtime.catalog_store),
         deploy::owner_principal(&run.run_as, &state.principal),
         Arc::clone(&state.policy),
-        &run.run_id,
+        run.catalog_name(),
     );
     claim_storage(&owner, snapshot).await?;
     let steps = plan(&owner, snapshot, events).await?;

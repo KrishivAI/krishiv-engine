@@ -728,6 +728,7 @@ pub struct Authenticated {
     pub no_paths: bool,
     pub program: Option<ConfirmedProgram>,
     pub data_only: bool,
+    pub pipeline_run: Option<String>,
 }
 ```
 
@@ -744,6 +745,7 @@ pub struct Authenticated {
 | `no_paths` | `bool` | Whether the caller asked for a session that runs reads, writes and DDL under its grants but<br>uses no path and no client code (WR-1). A read-only request wins over it. |
 | `program` | `Option<ConfirmedProgram>` | The program behind a certificate of a confirmed role. It has no role of its own and may only open sessions<br>that the platform's access check confirms. |
 | `data_only` | `bool` | Whether the operator lets this impersonated caller work with data only<br>(`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session<br>refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role. |
+| `pipeline_run` | `Option<String>` | The pipeline run a caller that may act for others says this one request starts. It belongs to the request, not<br>to the session. |
 
 ##### Implementations
 
@@ -753,6 +755,11 @@ pub struct Authenticated {
   pub fn new(principal: Principal, role: Option<Role>, method: Method) -> Self { /* ... */ }
   ```
   An authentication result.
+
+- ```rust
+  pub fn with_pipeline_run(self: Self, run: Option<String>) -> Self { /* ... */ }
+  ```
+  This result for a request that starts the pipeline run `run` ([`Self::pipeline_run`]).
 
 - ```rust
   pub fn with_program(self: Self, program: ConfirmedProgram) -> Self { /* ... */ }
@@ -1395,7 +1402,7 @@ krishiv.catalog.<name>.option.catalogName = lake                             (sq
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
                                                                                  with auth off or in the server's base session it is the local OS user's name, which nobody authenticated;
-                                                                                 a pipeline run's calls also carry the run's id)
+                                                                                 the calls of a pipeline run that was named also carry its name)
 krishiv.catalog.<name>.option.metricViewsUrl = https://...                     (iceberg-rest; the workspace address of the
                                                                                  platform's metric view routes, `http` only on this machine; called with the
                                                                                  catalog's own credential)

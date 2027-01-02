@@ -1412,6 +1412,14 @@ SQLSTATE `42501`.
 The run was not started, because of the writer it names: the request id <requestId> was already used for a start of this pipeline with another writer token. Use a new request id for a new start.
 ~~~
 
+## KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH
+
+SQLSTATE `42501`.
+
+~~~text
+The run was not started, because of the writer it names: its request id is not the run that the request's `x-krishiv-pipeline-run` metadata names. Set `krishiv.pipelines.requestId` to that id, or send no such metadata.
+~~~
+
 ## KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH
 
 SQLSTATE `42501`.

@@ -14,6 +14,9 @@ use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogCaller, CatalogFactory, IdentityKey,
 };
+use krishiv_session::pipeline_graph::{
+    NameScope, PipelineGraphBuilder, PipelineStart, RunSelection, register_sql,
+};
 use krishiv_session::pipelines::{RunRequest, RunStatus, RunTrigger, RunWriter};
 use krishiv_store::egress::PrivateAddresses;
 use serde_json::json;
@@ -317,17 +320,12 @@ fn a_run_and_a_query_do_not_share_a_loaded_table() {
     }
 }
 
-/// A client may set the request id of a start to any text, also to the id of another run. Neither its queries nor the
-/// run it starts name that text to the catalog: the run names the id the server gave it.
-#[test]
-fn a_users_setting_does_not_reach_the_header() {
-    let dir = tempfile::tempdir().unwrap();
-    let warehouse = tempfile::tempdir().unwrap();
-    let file = dir.path().join("token");
+/// A session over the catalog `lake` at `server`, which is told its users.
+fn lake_session(server: &Server, dir: &Path, warehouse: &Path) -> krishiv_session::Session {
+    let file = dir.join("token");
     write_token(&file, "good-1").unwrap();
     let token = format!("file:{}", file.display());
-    let (server, _lake) = super::write_tests::catalog(&optional_table(dir.path()), &[]);
-    let s = super::read_tests::session_under(
+    super::read_tests::session_under(
         None,
         DeclMode::Embedded,
         &[
@@ -340,42 +338,77 @@ fn a_users_setting_does_not_reach_the_header() {
             ("krishiv.catalog.lake.option.write", "true"),
             ("krishiv.catalog.lake.option.actAsUser", "true"),
         ],
-        &[(
-            "spark.sql.warehouse.dir",
-            warehouse.path().to_str().unwrap(),
-        )],
-    );
+        &[("spark.sql.warehouse.dir", warehouse.to_str().unwrap())],
+    )
+}
+
+/// The run each commit from `from` on named.
+fn commits(server: &Server, from: usize) -> Vec<Option<String>> {
+    server.seen()[from..]
+        .iter()
+        .filter(|r| r.method == "POST" && r.body.contains("\"add-snapshot\""))
+        .map(|r| r.header(PIPELINE_RUN).map(str::to_owned))
+        .collect()
+}
+
+/// A client may set the request id of a start to any text, also to the id of another run. Neither its queries nor the
+/// run it starts name that text to the catalog.
+#[test]
+fn a_users_setting_does_not_reach_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = super::write_tests::catalog(&optional_table(dir.path()), &[]);
+    let s = lake_session(&server, dir.path(), warehouse.path());
     deploy(&s, "SELECT 1L AS id, 'x' AS name").unwrap();
     let scope = block_on(s.pipelines().status(&key())).unwrap().pipeline_id;
     sql(&s, "SET krishiv.stream.writerToken = 1");
     sql(&s, &format!("SET krishiv.stream.writerScope = {scope}"));
     sql(&s, "SET krishiv.pipelines.requestId = another-run");
-    let from = server.seen().len();
     // The deploy left the table in the session's cache.
     sql(&s, "REFRESH TABLE lake.db.t");
     sql(&s, "SELECT * FROM lake.db.t");
-    let named = runs(&server, from);
-    assert!(
-        !named.is_empty() && named.iter().all(Option::is_none),
-        "{named:?}"
-    );
 
-    let from = server.seen().len();
     let mut request = RunRequest::new(key(), RunTrigger::Manual);
     request.writer = RunWriter::of_session(&s).unwrap();
     assert_eq!(request.writer.as_ref().unwrap().request_id, "another-run");
     let run = block_on(s.pipelines().run(request, &mut |_| {})).unwrap();
     assert_eq!(run.status, RunStatus::Succeeded);
-    // What starts or ends the run may ask as the user; the run's own calls, its commit among them, name the run.
-    let seen = server.seen();
-    let named = runs(&server, from);
-    assert!(
-        named.iter().flatten().all(|n| *n == run.run_id),
-        "{named:?}"
-    );
-    let commits = seen[from..]
-        .iter()
-        .filter(|r| r.method == "POST" && r.body.contains("\"add-snapshot\""));
-    let commits: Vec<_> = commits.map(|r| r.header(PIPELINE_RUN)).collect();
-    assert_eq!(commits, [Some(run.run_id.as_str())]);
+    assert_eq!(commits(&server, 0), [None]);
+    let named = runs(&server, 0);
+    assert!(named.iter().all(Option::is_none), "{named:?}");
+}
+
+/// A run that someone who may act for the user named writes as that run.
+#[test]
+fn a_named_run_reaches_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = super::write_tests::catalog(&optional_table(dir.path()), &[]);
+    let s = lake_session(&server, dir.path(), warehouse.path());
+    let names = NameScope {
+        catalog: s.catalog().current_catalog(),
+        database: s.catalog().current_database(),
+    };
+    let mut graph = PipelineGraphBuilder::new(names, BTreeMap::new());
+    let view = "CREATE MATERIALIZED VIEW lake.db.t AS SELECT 1L AS id, 'x' AS name;";
+    register_sql(&mut graph, "f.sql", view, &s.parser_options()).unwrap();
+    let scope = "0b9f1c52-7d3e-4a86-9c11-5e2f60718293".to_owned();
+    let writer = RunWriter::from_parts(Some(1), Some(scope), Some("run-7".to_owned())).unwrap();
+    let storage = format!("file://{}/p", warehouse.path().display());
+    let start = PipelineStart::new(
+        &graph.finish().unwrap(),
+        storage,
+        RunSelection::Refresh,
+        false,
+    )
+    .unwrap()
+    .written_by_named(writer, "run-7")
+    .unwrap();
+    let (_, run) = block_on(Box::pin(start.run(&s, &mut |_| {}))).unwrap();
+    assert_eq!(run.unwrap().status, RunStatus::Succeeded);
+    assert_eq!(commits(&server, 0), [Some("run-7".to_owned())]);
+    // The deploy is no part of the run.
+    let named = runs(&server, 0);
+    assert!(named.first().unwrap().is_none(), "{named:?}");
+    assert!(named.iter().flatten().all(|n| n == "run-7"), "{named:?}");
 }

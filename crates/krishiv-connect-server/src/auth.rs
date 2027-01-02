@@ -61,7 +61,7 @@ use tonic::codegen::http::HeaderMap;
 use tonic::codegen::http::header::AUTHORIZATION;
 use tonic::{Request, Status};
 
-pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER};
+pub use act_as::{ACT_AS_GROUPS, ACT_AS_TENANT, ACT_AS_TOKEN, ACT_AS_USER, PIPELINE_RUN};
 pub use layer::{AuthLayer, AuthService, surface_of_path};
 pub use session_open::{SessionOpenCheck, SessionOpenGate};
 

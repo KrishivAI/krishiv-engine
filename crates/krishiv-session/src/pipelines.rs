@@ -582,6 +582,8 @@ pub struct RunRequest {
     pub continuous: bool,
     /// When the start was first sent, for a caller that may send it again.
     pub(crate) first_sent: Option<FirstSent>,
+    /// Whether the writer's request id was also named by someone who may act for the user ([`RunRecord::vouched`]).
+    pub(crate) vouched: bool,
 }
 
 impl RunRequest {
@@ -597,6 +599,7 @@ impl RunRequest {
             writer: None,
             continuous: false,
             first_sent: None,
+            vouched: false,
         }
     }
 }

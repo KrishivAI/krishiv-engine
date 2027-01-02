@@ -145,6 +145,40 @@ fn basic_is_decoded_on_flight_sql_only() {
     assert_eq!(caller.method, Method::Basic);
 }
 
+/// Only a `StartRun` starts a pipeline run, so its name is refused on Flight SQL, where act-as alone passes.
+#[test]
+fn a_pipeline_run_is_named_on_connect_only() {
+    let dir = tempfile::tempdir().expect("dir");
+    let secret = secret_file(dir.path(), TOKEN);
+    let config = AuthConfig::from_settings([
+        ("krishiv.auth.tokens.p.secret", secret.as_str()),
+        ("krishiv.auth.tokens.p.principal", "portal"),
+        ("krishiv.auth.tokens.p.kind", "service"),
+        ("krishiv.auth.tokens.p.role", "admin"),
+        ("krishiv.auth.principals.portal.expires", "2099-01-01"),
+        ("krishiv.auth.principals.portal.privileges", "impersonate"),
+        ("krishiv.auth.principals.portal.impersonates", "alice"),
+    ])
+    .expect("config");
+    let server = Arc::new(ServerAuth::new(&config).expect("auth"));
+    let auth = ConnectAuth::new(Arc::clone(&server) as _).with_impersonation(server);
+    let mut asked = headers(&[&format!("Bearer {TOKEN}")]);
+    asked.insert(super::ACT_AS_USER, "alice".parse().expect("ascii"));
+    let on = |headers: &HeaderMap, surface| {
+        // Plain act-as metadata is taken from this machine only.
+        let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50_000);
+        block_on(auth.authenticate(headers, Some(local), None, surface))
+    };
+    let caller = on(&asked, Surface::FlightSql).expect("act-as alone");
+    assert_eq!(caller.pipeline_run, None);
+    asked.insert(super::PIPELINE_RUN, "run-1".parse().expect("ascii"));
+    let caller = on(&asked, Surface::Connect).expect("on Connect");
+    assert_eq!(caller.principal.name, "alice");
+    assert_eq!(caller.pipeline_run.as_deref(), Some("run-1"));
+    let refused = on(&asked, Surface::FlightSql).expect_err("on Flight SQL");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+}
+
 #[test]
 fn a_request_without_a_peer_address_is_refused() {
     let dir = tempfile::tempdir().expect("dir");

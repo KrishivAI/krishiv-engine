@@ -162,7 +162,8 @@ pub(crate) struct SessionState {
     /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
     /// made from it for the same principal.
     pub(crate) hides_history: bool,
-    /// The id this server gave the pipeline run this session works for, which its declared catalogs are told.
+    /// The name of the pipeline run this session works for, which its declared catalogs are told. Only
+    /// `Session::run_session` sets it.
     /// Only the runner sets it ([`Session::run_session`]); no setting, option or statement does.
     pub(crate) pipeline_run: Option<Arc<str>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
