@@ -12,14 +12,16 @@
 //!    took, so a bag MV's `(r, -w)` deletes the first `w` copies in (path, position) order.
 //!    Fewer matches than retractions, or (keyed) a pure insert whose key the table holds, is
 //!    `KRISHIV_MV_TABLE_STATE_MISMATCH`. Reading stops once every retraction has its row and no
-//!    pure insert is left to probe. No file is pruned yet (§2.3's pruning rule is a follow-up):
-//!    every live file may be read.
+//!    pure insert is left to probe. A file whose statistics leave out every row looked for is not
+//!    read (`locate.rs`, §2.3's pruning rule).
 //! 2. **Deletes.** The positions are marked as a merge-on-read `MERGE` marks them
 //!    (`write/dv.rs`: [`Marks`], then [`dv::write`]: a fully replaced file removed whole, the
 //!    others given a new vector in one `deletion_vector_<uuid>.bin`). A table that lost the
 //!    deletion vectors feature (an accepted external `ALTER`, §3.1) is refused by name: the
 //!    copy-on-write fallback is not built.
-//! 3. **Inserts.** Written as data files under the head's metadata, as the append's.
+//! 3. **Inserts.** Written as data files under the head's metadata, as the append's, in the order
+//!    of the identity columns when memory allows (they are written as they come when the sorted copy leaves too little
+//!    for the files), so the next change can skip most of them.
 //! 4. **Commit.** Operation `MERGE` staged by `write/dml.rs` `stage` with delta-spark's 22
 //!    `operationMetrics` (`write/merge.rs`): the change read as the MERGE `t USING Δ ON
 //!    <identity>` making it (Krishiv's mapping, design §2.4 and Q3: a keyed key with a
@@ -44,7 +46,9 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Array, ArrayRef};
 use krishiv_common::config::Config;
-use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory};
+use krishiv_common::error::{
+    ErrorClass, KrishivError, KrishivUnsupportedFeature, UnableToAcquireMemory,
+};
 use krishiv_exec::mv_table::{DeltaAttempt, MvCommit, MvDelta, SinkCommit, TableVersion};
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, ScanPushdowns, WorkloadClass};
 use krishiv_io::ColumnPath;
@@ -52,6 +56,7 @@ use krishiv_memory::{ConsumerHandle, Reservation};
 use object_store::path::Path;
 use serde_json::{Value, json};
 
+use super::locate::{self, Probes};
 use super::sink::{is_conflict, refuse_other_table, sink_txn};
 use super::{DeltaMvTable, delta, internal};
 use crate::commit::commit;
@@ -125,7 +130,22 @@ impl DeltaMvTable {
         }
         let written = if change.inserts().iter().any(|b| b.num_rows() > 0) {
             let plan = self.plan_on(&self.engine, &snapshot).await?;
-            Self::write_rows(&self.engine, w, &plan, change.inserts()).await?
+            let mut copy = consumer.reservation();
+            let sorted = locate::sorted(&table, change, &mut copy);
+            let in_order = match &sorted {
+                Some(rows) => match Self::write_rows(&self.engine, w, &plan, rows).await {
+                    // The sorted copy may have taken the room the files need.
+                    Err(e) if e.error_class() == ErrorClass::UnableToAcquireMemory => None,
+                    written => Some(written?),
+                },
+                None => None,
+            };
+            drop(sorted);
+            copy.shrink(copy.size());
+            match in_order {
+                Some(written) => written,
+                None => Self::write_rows(&self.engine, w, &plan, change.inserts()).await?,
+            }
         } else {
             Written::default()
         };
@@ -263,6 +283,11 @@ impl DeltaMvTable {
             .collect();
         let mut units: Vec<_> = table.units().to_vec();
         units.sort_by(|a, b| a.path.cmp(&b.path));
+        if let Some(probes) = Probes::of(table, change, held)? {
+            let snapshot = Arc::clone(table.snapshot());
+            let skipped = probes.skipped(&self.engine, snapshot, self.label()).await?;
+            units.retain(|u| !skipped.contains(&u.path));
+        }
         let mut fresh_hits = 0_u64;
         for unit in &units {
             if remaining == 0 && fresh.is_empty() {

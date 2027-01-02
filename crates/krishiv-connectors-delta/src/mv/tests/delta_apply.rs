@@ -235,6 +235,132 @@ fn a_keyed_change_updates_deletes_and_inserts_in_one_merge() {
     assert!(env.check(version).is_clean());
 }
 
+impl Env {
+    /// Deletes the data files whose smallest `k` is one of `keys`: a merge that reads one fails.
+    /// Returns how many there were.
+    fn hide(&self, keys: &[i64]) -> usize {
+        let table = self.open_latest();
+        let actions: Vec<Value> = (0..=self.head()).flat_map(|v| self.actions(v)).collect();
+        let mut hidden = 0;
+        for u in table.units() {
+            let stats = actions
+                .iter()
+                .filter_map(|a| a.get("add"))
+                .find(|a| a["path"] == u.path.as_str())
+                .and_then(|a| a["stats"].as_str())
+                .unwrap();
+            let stats: Value = serde_json::from_str(stats).unwrap();
+            if keys.contains(&stats["minValues"]["k"].as_i64().unwrap()) {
+                std::fs::remove_file(self.log.parent().unwrap().join(&u.path)).unwrap();
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+}
+
+/// Only the files whose key range holds a key of the change are read: the others are gone from the
+/// disk, and the merge still lands. A key in such a file is still looked for there.
+#[test]
+fn a_merge_reads_only_the_files_a_key_can_be_in() {
+    let env = Env::seeded(vec![
+        file(&[(1, 10), (5, 50)]),
+        file(&[(10, 100), (15, 150)]),
+        file(&[(20, 200), (25, 250)]),
+    ]);
+    let head = env.head();
+    assert_eq!(env.hide(&[1, 20]), 2);
+    // An update inside the middle file, and a new key between two files.
+    let d = keyed(&[(10, 100, -1), (10, 101, 1), (17, 170, 1)]);
+    assert_eq!(committed(&env.apply(10, head, &d).unwrap()), head + 1);
+    // A bag view's rows are looked for by every column.
+    let d = bag(&[(15, 150, -1)]);
+    assert_eq!(committed(&env.apply(11, head + 1, &d).unwrap()), head + 2);
+    // A key inside a hidden file's range has to read it.
+    let d = keyed(&[(3, 30, 1)]);
+    env.apply(12, head + 2, &d).unwrap_err();
+    assert_eq!(env.head(), head + 2);
+}
+
+/// The rows a merge appends are in the order of the key, whatever order the change had.
+#[test]
+fn a_merge_writes_its_inserts_in_key_order() {
+    let env = Env::seeded(vec![file(&[(1, 10)])]);
+    let head = env.head();
+    let rows: Vec<(i64, i64, i64)> = [7, 3, 9, 2, 8].iter().map(|k| (*k, k * 10, 1)).collect();
+    committed(&env.apply(10, head, &keyed(&rows)).unwrap());
+    let written = live_rows(&env, &env.open_latest())
+        .iter()
+        .map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .find(|k| k.len() == 5)
+        .unwrap();
+    assert_eq!(written, [2, 3, 7, 8, 9]);
+}
+
+/// The sorted copy of the inserts never makes a merge fail that a smaller pool lets through: where
+/// the copy leaves too little for the files, the rows are written as they come.
+#[test]
+fn a_larger_pool_never_refuses_what_a_smaller_one_takes() {
+    const ROWS: i64 = 64 * 1024;
+    let env = Env::seeded(vec![file(&[(-1, 0)])]);
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let mut taken = Vec::new();
+    for (i, step) in (0_i64..).zip(8..48_usize) {
+        let limit = (64 << 10) * step * step / 32;
+        let pool: Arc<dyn krishiv_memory::MemoryPool> =
+            krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+                limit: Some(limit),
+                quantum: 1,
+                ..krishiv_memory::MemoryConfig::default()
+            });
+        let sink = env
+            .mv
+            .clone()
+            .with_writer(super::super::MvWriter::new(pool, retry));
+        // New keys each time, the last first, in many batches.
+        let keys: Vec<i64> = (i * ROWS..(i + 1) * ROWS).rev().collect();
+        let batches = keys
+            .chunks(1024)
+            .map(|keys| change(&keys.iter().map(|k| (*k, *k, 1)).collect::<Vec<_>>()))
+            .collect();
+        // A bag view: nothing but the inserts needs memory.
+        let d = MvDelta::new("cat.db.mv", None, batches).unwrap();
+        let head = env.head();
+        let epoch = 10 + u64::try_from(i).unwrap();
+        let done = env
+            .rt
+            .block_on(commit_delta(&sink, &group(epoch), v(head), TABLE_ID, &d));
+        match done {
+            Ok(_) => taken.push(true),
+            Err(e) => {
+                assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory, "{e}");
+                assert_eq!(env.head(), head);
+                taken.push(false);
+            }
+        }
+    }
+    let first = taken.iter().position(|t| *t).expect("the largest pool");
+    assert!(first > 0, "the smallest pool is too large for this test");
+    assert!(taken[first..].iter().all(|t| *t), "{taken:?}");
+    // The largest pool had room for the order.
+    let table = env.open_latest();
+    let rows = live_rows(&env, &table);
+    let last_key = i64::try_from(taken.len()).unwrap() * ROWS - 1;
+    let keys: Vec<i64> = rows
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .filter(|k| *k > last_key - ROWS)
+        .collect();
+    assert_eq!(keys.len() as i64, ROWS);
+    assert!(keys.is_sorted());
+}
+
 #[test]
 fn a_bag_retraction_deletes_the_first_copies_in_path_and_position_order() {
     // Two files, each with two copies of (5, 50).

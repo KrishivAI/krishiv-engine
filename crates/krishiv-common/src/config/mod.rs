@@ -35,6 +35,7 @@ mod ivm_late_retraction;
 mod ivm_recompute_threshold;
 mod join_cost;
 mod legacy;
+mod mv_compaction;
 mod partition_types;
 mod registry;
 mod registry_join;
@@ -62,6 +63,7 @@ pub use ivm_recompute_threshold::{
     IVM_RECOMPUTE_THRESHOLD_DIMENSION, IVM_RECOMPUTE_THRESHOLD_MIXED,
 };
 pub use join_cost::JOIN_COST;
+pub use mv_compaction::MV_COMPACT_AFTER_FILES;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
 pub use registry_join::*;

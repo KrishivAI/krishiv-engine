@@ -28,6 +28,7 @@ Paths are relative to this crate.
 - `src/config/registry/secrets.rs` the two `krishiv.secrets.*` settings (`refreshInterval`, `maxStaleIntervals`); the scopes are declarations, parsed in krishiv-session
 - `src/config/registry/server.rs` the `krishiv.server.*` and Connect listener entries, and `krishiv.workload.resourceGroups.file`
 - `src/config/registry/udf.rs` the `krishiv.udf.*` entries of WebAssembly, JavaScript and TypeScript functions: the switch, the memory limits and the batch time limit
+- `src/config/mv_compaction.rs` `krishiv.mv.compactAfterFiles`, when a materialized view's small files are merged
 - `src/config/registry_join.rs` join entries re-exported by `config`: hash join (`rowLayout`, `fuseProbeSelect`, `idleSpillAfter`, `coalesceInput`), sort-merge join (`strategy`, `smj.bufferBytes`), Spark 4.3 ASOF JOIN (`spark.sql.join.asofJoin.enabled`, `sortMergeAsOfJoin.enabled`)
 - `src/config/mod.rs` configuration types and lookup
 - `src/config/spark_empty_text.rs` `spark_empty_text`: how each Spark SQL entry's converter refuses the empty text per release (`EmptyRefusal`, Spark's `INVALID_CONF_VALUE.*`), what `${key}` of an unset key raises; table `spark_empty_text_table.rs` generated with the defaults by `tests/scripts/gen_spark_sql_defaults.py`

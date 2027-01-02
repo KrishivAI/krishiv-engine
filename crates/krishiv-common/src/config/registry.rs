@@ -111,6 +111,7 @@ const TOPICS: &[&[&ConfigEntry]] = &[
     super::ivm_late_retraction::ENTRIES,
     super::ivm_recompute_threshold::ENTRIES,
     super::join_cost::ENTRIES,
+    super::mv_compaction::ENTRIES,
     super::partition_types::ENTRIES,
     super::registry_join::ENTRIES,
     super::registry_pipeline::ENTRIES,

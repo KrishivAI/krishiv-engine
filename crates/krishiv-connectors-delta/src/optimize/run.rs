@@ -354,6 +354,35 @@ impl Optimize {
         })
     }
 
+    /// The rewrite of one ready bin of `table`, an unclustered one. `considered`: the files it was chosen from.
+    ///
+    /// # Errors
+    /// `DELTA_UNSUPPORTED_FEATURES_FOR_WRITE` for a table Krishiv does not write, or `INVALID_CONF_VALUE` for a conf.
+    pub(crate) fn of_bin(
+        table: DeltaTable,
+        bin: Bin,
+        considered: u64,
+        config: &Config,
+    ) -> Result<Self, KrishivError> {
+        check_write(table.name(), &WriteProtocol::of(table.snapshot()))?;
+        Ok(Self {
+            table,
+            spec: OptimizeSpec::default(),
+            config: config.clone(),
+            batches: VecDeque::from([vec![bin]]),
+            totals: Totals {
+                partitions: 1,
+                bins: 1,
+                batches: 1,
+                considered,
+                ..Totals::default()
+            },
+            confs: Confs::read(config)?,
+            order: None,
+            clustering: Vec::new(),
+        })
+    }
+
     /// The next bins to copy and commit together; `None` when nothing is left.
     ///
     /// # Errors

@@ -7,6 +7,7 @@
 //! [`distinct`], the `distinct` / `distinct_rep` state of `DistinctOp` (zero crossings, representatives);
 //! [`variants`], a key's variants and its emitted representative (R1), under `distinct` and `agg_keys`;
 //! [`weighted`], the weighted multiset under the per-row states with its check before emit;
+//! [`copied_rows`], the rows a copy-on-write commit only copied, cancelled before the operators see them;
 //! [`arrangement`], the per (input, key) join arrangement of `DeltaJoinOp` and the n-way delta-join terms;
 //! [`temporal`], the pending and live rows of `TemporalFilterOp` (a filter on the clock);
 //! [`recompute`], the `groups` / `out` state of `RecomputeGroupsOp` (float and order-dependent aggregates);
@@ -19,6 +20,7 @@
 
 pub mod agg_state;
 pub mod arrangement;
+pub mod copied_rows;
 pub mod distinct;
 pub mod fixpoint;
 pub mod match_count;

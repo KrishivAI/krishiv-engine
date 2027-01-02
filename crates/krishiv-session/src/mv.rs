@@ -4,6 +4,8 @@
 pub(crate) mod checks;
 #[cfg(feature = "delta")]
 pub(crate) mod choose;
+#[cfg(feature = "delta")]
+mod compact;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod cost;
 #[cfg(feature = "delta")]
@@ -47,6 +49,8 @@ use store::{MemoryMvStore, MvName, MvStore};
 pub(crate) struct Mvs {
     pub(crate) store: Arc<dyn MvStore>,
     locks: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
+    /// One per view, held while its table is compacted.
+    compactions: Mutex<HashMap<MvName, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while a view's table and its record come or go together.
     names: Mutex<()>,
 }
@@ -57,6 +61,7 @@ impl Mvs {
         Self {
             store,
             locks: Mutex::default(),
+            compactions: Mutex::default(),
             names: Mutex::default(),
         }
     }
@@ -74,6 +79,12 @@ impl Mvs {
     /// The lock of the view `name`.
     fn lock_of(&self, name: &MvName) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(locks.entry(name.clone()).or_default())
+    }
+
+    /// The lock of the compaction of the view `name`.
+    fn compaction_lock_of(&self, name: &MvName) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = (self.compactions.lock()).unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(name.clone()).or_default())
     }
 }

@@ -174,7 +174,7 @@ impl Session {
             let mut copies: Vec<BoxFuture<'_, Result<Option<Reservation>, KrishivError>>> =
                 Vec::new();
             for bin in &batch.bins {
-                copies.push(self.copy_bin(bin, columns, label).boxed());
+                copies.push(self.copy_bin(bin, columns, label, &[]).boxed());
             }
             let copied = stream::iter(copies)
                 .buffer_unordered(at_once)
@@ -194,13 +194,14 @@ impl Session {
         Ok(())
     }
 
-    /// One bin: its live rows, unchanged, into its sink. Returns the reservation of what a
-    /// z-ordered bin keeps in memory.
-    async fn copy_bin(
+    /// One bin: its live rows, unchanged, into its sink, in the order of the columns `sort` when
+    /// there are any. Returns the reservation of what a z-ordered bin keeps in memory.
+    pub(crate) async fn copy_bin(
         &self,
         bin: &BinWrite,
         columns: &[TableColumn],
         label: &str,
+        sort: &[String],
     ) -> Result<Option<Reservation>, KrishivError> {
         let (part, entry) = self.state.catalog.put_hidden_provider(
             columns.to_vec(),
@@ -247,10 +248,16 @@ impl Session {
             ranges = Some(held);
         }
         let select = select(&mut columns.iter().map(|c| c.name.as_str()))?;
-        let frame = self
-            .hidden_frame(&part, entry, columns)
-            .alias("t")
-            .select(select);
+        let mut frame = self.hidden_frame(&part, entry, columns).alias("t");
+        if !sort.is_empty() {
+            let keys = sort
+                .iter()
+                .map(|name| crate::functions::expr(&format!("`t`.{}", ident(name))))
+                .collect::<Result<Vec<_>, _>>()?;
+            // One driver reads the bin, so its one partition is the whole of it.
+            frame = frame.sort_within_partitions(keys);
+        }
+        let frame = frame.select(select);
         let analysis = frame.action_analysis().await?;
         let (_, physical) = self.physical(&analysis.analyzed, &analysis.env).await?;
         let target = first_scan(physical.root()).ok_or_else(|| {

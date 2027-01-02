@@ -6,7 +6,7 @@ use arrow_array::RecordBatch;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 
 use super::STATE_DIR;
-use crate::mv::refresh::tests::sql;
+use crate::mv::refresh::tests::{delete_unread_files, sql};
 use crate::mv::store::{MvEntry, MvState, PendingRoot, RefreshOutcome, RefreshRecord, RootRef};
 use crate::session::Session;
 
@@ -221,20 +221,66 @@ fn other_shapes_follow_their_sources() {
     }
 }
 
-/// Without a change data feed only added rows can be followed; the view is right all the same.
+/// Without a change data feed the files a change rewrote tell what it changed.
 #[test]
-fn rows_removed_without_a_change_data_feed_are_recomputed() {
+fn rows_changed_without_a_change_data_feed_are_followed() {
     let w = World::new();
     w.ok(NO_COST_RULE);
     let query = "SELECT k, count(*) AS n, sum(v) AS total FROM p GROUP BY k";
     w.ok("CREATE TABLE p (k INT, v INT) USING delta");
     w.ok("INSERT INTO p VALUES (1, 10), (1, 11), (2, 20)");
     w.create("INCREMENTAL AUTO", query);
-    w.ok("INSERT INTO p VALUES (1, 12)");
-    assert_eq!(w.refresh(query), [""; 0]);
-    w.ok("UPDATE p SET v = v + 1 WHERE k = 1");
+    for change in [
+        "INSERT INTO p VALUES (1, 12)",
+        "UPDATE p SET v = v + 1 WHERE k = 1",
+        "DELETE FROM p WHERE v = 11",
+        "INSERT INTO p VALUES (1, 13)",
+        "DELETE FROM p",
+    ] {
+        w.ok(change);
+        assert_eq!(w.refresh(query), [""; 0], "{change}");
+    }
+}
+
+/// An upsert into the source reaches a view that shows its rows and one that joins them.
+#[test]
+fn a_merge_into_a_source_is_followed() {
+    for query in [
+        "SELECT id, v FROM p",
+        "SELECT p.id, p.v, d.name FROM p LEFT JOIN d ON p.id = d.k",
+    ] {
+        let w = World::new();
+        w.ok("CREATE TABLE p (id INT, v INT) USING delta");
+        w.ok("INSERT INTO p SELECT CAST(id AS INT), 0 FROM range(100)");
+        w.create("INCREMENTAL AUTO", query);
+        for round in 1..=3 {
+            w.ok(&format!(
+                "MERGE INTO p USING (SELECT CAST(id AS INT) AS id FROM range({round}, 200, 50)) u \
+                 ON p.id = u.id WHEN MATCHED THEN UPDATE SET v = {round} \
+                 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (u.id, {round})"
+            ));
+            assert_eq!(w.refresh(query), [""; 0], "{query}: round {round}");
+        }
+    }
+}
+
+/// The files of the versions between two refreshes are gone: the view is computed again. They are deleted by hand, as
+/// a `VACUUM` of this process keeps the files its views still have to read.
+#[test]
+fn a_source_whose_old_files_are_gone_is_recomputed() {
+    let w = World::new();
+    // Not for the size of the change.
+    w.ok(NO_COST_RULE);
+    let query = "SELECT k, v FROM p";
+    w.ok("CREATE TABLE p (k INT, v INT) USING delta");
+    w.ok("INSERT INTO p VALUES (1, 10), (2, 20)");
+    w.create("INCREMENTAL AUTO", query);
+    w.ok("UPDATE p SET v = 11 WHERE k = 1");
+    assert!(delete_unread_files(&w.dir.path().join("wh/p")) > 0);
+    // The cache can still hold them.
+    w.session.state.io.cache().clear();
     assert_eq!(w.refresh(query), ["expired_source_snapshot"]);
-    w.ok("INSERT INTO p VALUES (1, 13)");
+    w.ok("INSERT INTO p VALUES (3, 30)");
     assert_eq!(w.refresh(query), [""; 0]);
 }
 

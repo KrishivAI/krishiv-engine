@@ -9,7 +9,7 @@ use super::*;
 use crate::mv::store::{RefreshOutcome, RefreshRecord};
 
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
-pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
+pub(in crate::mv) fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -562,6 +562,52 @@ fn a_limit_keeps_the_same_tied_rows_whatever_their_order() {
     }
 }
 
+/// The actions of each commit in the log of the Delta table at `table`, oldest first.
+#[cfg(feature = "streaming-state")]
+pub(in crate::mv) fn log_actions(table: &Path) -> Vec<Vec<serde_json::Value>> {
+    let commit = |version: usize| {
+        let file = table.join(format!("_delta_log/{version:020}.json"));
+        let text = std::fs::read_to_string(file).unwrap();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    (0..commits(table)).map(commit).collect()
+}
+
+/// The names of the data files the newest version of the unpartitioned Delta table at `table` reads.
+#[cfg(feature = "streaming-state")]
+pub(in crate::mv) fn live_files(table: &Path) -> std::collections::BTreeSet<String> {
+    let mut live = std::collections::BTreeSet::new();
+    for actions in log_actions(table) {
+        // A file with a new deletion vector is removed and added in one commit.
+        for path in actions.iter().filter_map(|a| a["remove"]["path"].as_str()) {
+            live.remove(path);
+        }
+        let added = actions.iter().filter_map(|a| a["add"]["path"].as_str());
+        live.extend(added.map(str::to_owned));
+    }
+    live
+}
+
+/// Deletes the data files of the Delta table at `table` that its newest version does not read, as a `VACUUM`
+/// without retention does; returns how many.
+#[cfg(feature = "streaming-state")]
+pub(in crate::mv) fn delete_unread_files(table: &Path) -> usize {
+    let live = live_files(table);
+    assert!(!live.is_empty());
+    let mut deleted = 0;
+    for file in std::fs::read_dir(table).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.extension().is_some_and(|e| e == "parquet") && !live.contains(name) {
+            std::fs::remove_file(&path).unwrap();
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
 /// The view's table as [`view_over_source`] stores it.
 fn view_table(dir: &Path) -> String {
     format!("delta.`{}`", dir.join("mv").display())
@@ -618,8 +664,8 @@ fn a_refresh_drops_cached_reads_of_the_view_table() {
 }
 
 /// The local directory the stored view `v` names as its table.
-#[cfg(unix)]
-fn stored_location(session: &Session) -> std::path::PathBuf {
+#[cfg(any(unix, feature = "streaming-state"))]
+pub(in crate::mv) fn stored_location(session: &Session) -> std::path::PathBuf {
     let stored = session.runtime().mvs.store.get(&name(session)).unwrap();
     let MvStorage::Lake { location, .. } = stored.unwrap().entry.storage;
     url::Url::parse(&location).unwrap().to_file_path().unwrap()
