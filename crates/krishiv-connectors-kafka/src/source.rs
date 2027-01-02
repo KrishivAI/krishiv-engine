@@ -692,15 +692,14 @@ impl KafkaSource {
 
     async fn open(&self, unit: ReadUnit) -> Result<Box<dyn SplitReader>> {
         let tp = parse_split(&unit.split)?;
-        let (from, to) = decode_unit(&unit)?;
+        let range = decode_unit(&unit)?;
         let kafka = self.client().await?.clone();
         let reader = KafkaReader::open(
             kafka,
             &self.options,
             self.id,
             tp,
-            from,
-            to,
+            range,
             Arc::clone(&self.schema),
             Arc::clone(&self.lost),
         )
