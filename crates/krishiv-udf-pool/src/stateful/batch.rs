@@ -11,8 +11,8 @@
 //! **Memory.** The rows of a partition and its state are charged to the query, on a consumer of the task's own; the
 //! query fails with `UNABLE_TO_ACQUIRE_MEMORY` when they do not fit. Frames of less than [`JOINED_ROWS`] rows wait to
 //! be copied into one batch, as the operator would charge each its whole input buffers. They are charged their rows'
-//! bytes until the operator takes the copy and charges that; at [`JOINED_BYTES`], or when there is no room for the next
-//! frame, they wait no longer.
+//! bytes, and that before anything of them is copied, until the operator takes the joined rows and charges those. At
+//! [`JOINED_BYTES`], or when there is no room for the next frame, they wait no longer.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -347,18 +347,39 @@ impl Epoch {
         if rows == 0 {
             return Ok(());
         }
-        let (frame, bytes) = waiting_frame(frame)?;
-        if self.held.try_grow(bytes).is_err() {
-            self.flush(INITIAL_STATE)?;
-            self.flush(0)?;
-            self.held.try_grow(bytes)?;
-        }
+        // A frame is a slice of its input batch, whose whole buffers it keeps: one much smaller than those is copied.
+        let (kept, own) = (frame.get_array_memory_size(), frame_bytes(&frame));
+        let (frame, bytes) = if kept / 2 <= own {
+            self.reserve(kept)?;
+            (frame, kept)
+        } else {
+            self.reserve(own)?;
+            let copy = joined_frames(std::slice::from_ref(&frame))?;
+            drop(frame);
+            let bytes = copy.get_array_memory_size();
+            if let Some(more) = bytes.checked_sub(own) {
+                self.reserve(more)?;
+            } else {
+                self.held.shrink(own - bytes);
+            }
+            (copy, bytes)
+        };
         let waiting = self.waiting(port);
         waiting.rows += rows;
         waiting.bytes += bytes;
         waiting.frames.push(frame);
         if waiting.rows >= JOINED_ROWS || waiting.bytes >= JOINED_BYTES {
             self.flush(port)?;
+        }
+        Ok(())
+    }
+
+    /// Charges `bytes` more to the query; without room for them, the frames that wait go to the operator first.
+    fn reserve(&mut self, bytes: usize) -> Result<()> {
+        if self.held.try_grow(bytes).is_err() {
+            self.flush(INITIAL_STATE)?;
+            self.flush(0)?;
+            self.held.try_grow(bytes)?;
         }
         Ok(())
     }
@@ -422,18 +443,6 @@ impl Epoch {
             }
         }
     }
-}
-
-/// `frame` as it waits, and the bytes it keeps alive. A frame is a slice of its input batch, whose whole buffers it
-/// keeps: one much smaller than those is copied.
-fn waiting_frame(frame: RecordBatch) -> Result<(RecordBatch, usize)> {
-    let kept = frame.get_array_memory_size();
-    if kept / 2 <= frame_bytes(&frame) {
-        return Ok((frame, kept));
-    }
-    let copy = joined_frames(std::slice::from_ref(&frame))?;
-    let kept = copy.get_array_memory_size();
-    Ok((copy, kept))
 }
 
 /// `rows` with their first `keys` columns as the engine stores them.

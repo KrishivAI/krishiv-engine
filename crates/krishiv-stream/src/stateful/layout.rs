@@ -23,7 +23,8 @@
 //! order-preserving key encoding, which is prefix-free for one list of key types.
 //!
 //! A timer by key has its time in little-endian bytes because only `listTimers` reads this index, and Spark lists
-//! timers in that order: the byte order of the `UnsafeRow` its state store has as the key.
+//! timers in that order: the byte order of the `UnsafeRow` its state store has as the key. Development builds before
+//! 0.4.0 had big-endian bytes here; their checkpoints have no modes entry and are refused ([`super::definitions`]).
 //!
 //! The flag of a value is `0x00`, or `0x01` when it expires: `[expiry time in milliseconds, i64 BE]` then comes before
 //! the value, and the expiry index has an entry at that time. In event time a value that was written before the first

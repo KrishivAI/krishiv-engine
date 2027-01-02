@@ -234,7 +234,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `timers.rs` timers and what is due, `group_state.rs` one state per group and its timeout, `overlay.rs` the writes since
   the last commit over the state handle, `layout.rs` the key and value bytes (the table is in its module doc),
   `definitions.rs` what a restart is checked against, by Spark's rules: the stored variable definitions (tag 0x09; the
-  first one stays when a later start changes it in an accepted way) and the modes of `transformWithState` (0x0b),
+  first one stays when a later start changes it in an accepted way) and the modes of `transformWithState` (0x0b;
+  a checkpoint without them is of a build before 0.4.0 with another order of timers, and is refused),
   `initial.rs` the initial
   state of a stream: a batch plan of its own, read whole by every task when a new query opens its state (each keeps the
   rows of its key groups), never by one that restores. `local_state` reads it and loads the definitions, due timers and

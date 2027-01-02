@@ -147,9 +147,12 @@ impl Replay {
         *self.files.0.lock().expect("the files") = files
             .map(|file| batch(Path::new(file.as_str().expect("a path"))))
             .collect();
+        // No recorded query has these: they change a query between two starts.
+        let key = query["key"].as_str().unwrap_or("k");
+        let value = query["value"].as_str().unwrap_or("v");
         let read = (self.session.read_stream().format("recorded"))
             .load()?
-            .select_expr(["k", "timestamp_millis(t) AS ts", "v"])?;
+            .select_expr([key, "timestamp_millis(t) AS ts", value])?;
         match query["watermark"].as_str() {
             Some(delay) => read.with_watermark("ts", delay),
             None => Ok(read),
@@ -386,16 +389,7 @@ fn differences(at: &str, got: &Value, want: &Value, out: &mut Vec<String>) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stateful_python_over_a_stream_gives_what_spark_gave() {
-    let Some(python) = python() else { return };
-    let dir = tempfile::tempdir().expect("a folder");
-    let recorded = recorded(&python, dir.path());
-    let golden: Value = serde_json::from_str(GOLDEN).expect("golden");
-    let wanted: BTreeMap<&str, &Value> = (golden["cases"].as_array().expect("cases").iter())
-        .map(|c| (c["id"].as_str().expect("an id"), &c["observed"]))
-        .collect();
-
+fn pool(python: &Path) -> Pool {
     let mut config = PoolConfig::default();
     config.executables = vec![python.display().to_string()];
     config.launcher = Launcher {
@@ -406,7 +400,20 @@ async fn stateful_python_over_a_stream_gives_what_spark_gave() {
     };
     let pool = Pool::new(config).expect("pool");
     assert!(pool.refusal().is_none(), "{:?}", pool.refusal());
+    pool
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stateful_python_over_a_stream_gives_what_spark_gave() {
+    let Some(python) = python() else { return };
+    let dir = tempfile::tempdir().expect("a folder");
+    let recorded = recorded(&python, dir.path());
+    let golden: Value = serde_json::from_str(GOLDEN).expect("golden");
+    let wanted: BTreeMap<&str, &Value> = (golden["cases"].as_array().expect("cases").iter())
+        .map(|c| (c["id"].as_str().expect("an id"), &c["observed"]))
+        .collect();
+
+    let pool = pool(&python);
     let only = std::env::var("KRISHIV_TEST_CASE").ok();
     let mut differ = Vec::new();
     for case in recorded["cases"].as_array().expect("cases") {
@@ -435,4 +442,49 @@ async fn stateful_python_over_a_stream_gives_what_spark_gave() {
         differences(id, &got, wanted[id], &mut differ);
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// What the values are computed from may change between two starts, as in Spark: the query goes on with its state.
+/// Another type of the key is refused.
+#[cfg(feature = "streaming-state")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_takes_other_values_and_refuses_another_key_type() {
+    let Some(python) = python() else { return };
+    let dir = tempfile::tempdir().expect("a folder");
+    let recorded = recorded(&python, dir.path());
+    let pool = pool(&python);
+    let case = (recorded["cases"].as_array().expect("cases").iter())
+        .find(|case| case["id"] == "tws-restart-keeps-state")
+        .expect("the case");
+    let (first, second) = (&case["queries"][0], &case["queries"][1]);
+    let at = first["checkpoint"].as_str();
+    assert!(at.is_some() && at == second["checkpoint"].as_str());
+    let replay = Replay::new(&pool, recorded["python"].as_str().expect("a version"));
+
+    let ran = replay.run(first, at).await;
+    assert_eq!(ran["error"], Value::Null);
+    assert_eq!(
+        ran["calls"][0]["log"],
+        json!(["data ('a',) [1] wm=0", "get=None timers=[]"])
+    );
+
+    let mut other_key = second.clone();
+    other_key["key"] = json!("length(k) AS k");
+    let refused = replay.run(&other_key, at).await;
+    let text = refused["error"]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE"),
+        "{refused}"
+    );
+
+    let mut other_values = second.clone();
+    other_values["value"] = json!("v * 100 AS v");
+    let ran = replay.run(&other_values, at).await;
+    assert_eq!(ran["error"], Value::Null);
+    // The row is this start's, the value and the timer are the first one's.
+    assert_eq!(
+        ran["calls"][0]["log"],
+        json!(["data ('a',) [200] wm=1000", "get=(1,) timers=[50001]"])
+    );
+    replay.udfs.release();
 }
