@@ -48,6 +48,7 @@ use krishiv_types::DataType;
 use krishiv_types::interval_parse::parse_string;
 
 mod columns;
+mod frames;
 
 use super::AnalysisError;
 use super::bind::unsupported;
@@ -55,10 +56,11 @@ use super::exprs::SPARK_DOC_ROOT;
 use crate::walk::{Node, visit_distinct};
 use crate::{
     Builtin, CastMode, Cte, Expr, ExprNode, FrameBound, FrameUnits, FunctionCall, GeneratorKind,
-    Grouping, Literal, LogicalPlan, NullOrdering, Plan, PlanNode, SortDirection, SortOrder, Star,
+    Grouping, Literal, LogicalPlan, NullOrdering, PlanNode, SortDirection, SortOrder, Star,
     WindowExpr, WindowFrame, WindowSpec, WindowSpecRef,
 };
 use columns::{derived_column_name, is_window_column, kept_columns_input};
+use frames::{kept_call, key};
 
 const WINDOW: &str = "window";
 const SESSION: &str = "session_window";
@@ -140,14 +142,6 @@ fn window_calls(p: &LogicalPlan) -> Vec<Arc<Expr>> {
     let mut seen = Seen::new();
     p.for_each_expr(&mut |e| collect(e, &mut seen, &mut found));
     found
-}
-
-/// The structural identity of an expression (origins excluded).
-fn key(e: &Arc<Expr>, origin: crate::Origin) -> Result<crate::StructuralHash, AnalysisError> {
-    let plan = LogicalPlan::new(PlanNode::OneRowRelation).project(vec![(**e).clone()]);
-    Plan::try_new(plan)
-        .map(|p| p.structural_hash())
-        .map_err(|err| AnalysisError::new(err, origin))
 }
 
 /// How a `GROUP BY` names select items (the session's configuration).
@@ -990,6 +984,11 @@ fn node(p: Arc<LogicalPlan>) -> Result<Arc<LogicalPlan>, AnalysisError> {
         None => only_input(&p),
     }
     .ok_or_else(|| unsupported("a window over several inputs", origin))?;
+    // The calls may name different DataFrames.
+    let call = kept_call(base, &found, wkey, origin)?.unwrap_or(call);
+    let Some(f) = call_of(&call, WINDOW).or_else(|| call_of(&call, SESSION)) else {
+        return Ok(p);
+    };
     // Spark tells the two `window` columns apart by attribute id; names are all there is here.
     let clash = is_time
         && qualify.is_none()

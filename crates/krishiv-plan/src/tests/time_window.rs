@@ -12,8 +12,8 @@ use crate::analyzer::{
     TableColumn,
 };
 use crate::{
-    ColumnRef, Expr, ExprNode, FunctionCall, Grouping, Literal, LogicalPlan, Origin, Plan, PlanId,
-    PlanNode, SortOrder,
+    ColumnNamesOp, ColumnRef, Expr, ExprNode, FunctionCall, Grouping, JoinCondition, JoinKind,
+    Literal, LogicalPlan, Origin, Plan, PlanId, PlanNode, SortOrder,
 };
 
 fn catalog() -> MemoryCatalog {
@@ -844,6 +844,128 @@ fn a_window_over_another_data_frames_window_column_is_not_resolved() {
         let r = run(windows_of_t().project(vec![call]));
         assert_eq!(class(&r), "CANNOT_RESOLVE_DATAFRAME_COLUMN");
     }
+}
+
+/// Two window calls of one node over columns of two DataFrames are one window when the columns are the same one.
+/// The results are those of Spark 4.2.0 over Connect (run on 2027-01-02).
+#[test]
+fn window_calls_over_columns_of_two_data_frames() {
+    const UNRESOLVED: &str = "CANNOT_RESOLVE_DATAFRAME_COLUMN";
+    const SEVERAL: &str = "_LEGACY_ERROR_TEMP_1039";
+    let of = |plan: LogicalPlan, id| plan.with_origin(Origin::plan(PlanId(id)));
+    let df = |id, name: &str| {
+        Expr::new(ExprNode::Column(ColumnRef {
+            plan_id: Some(PlanId(id)),
+            ..ColumnRef::new(vec![name.to_owned()])
+        }))
+    };
+    let ts = |id| df(id, "ts");
+    let a = || of(LogicalPlan::table(["t"]), 1);
+    let b = || of(LogicalPlan::table(["t"]), 2);
+    let on = |node| of(LogicalPlan::new(node), 3);
+    let named = |op| {
+        on(PlanNode::ColumnNames {
+            input: a().into(),
+            op,
+        })
+    };
+    let with = |name: &str| {
+        on(PlanNode::WithColumns {
+            input: a().into(),
+            columns: vec![(name.to_owned(), c("n").into())],
+        })
+    };
+    let join = |right, condition| of(a().join(right, JoinKind::Inner, condition), 3);
+    let equal = JoinCondition::On(f("==", vec![df(1, "a"), df(2, "a")]).into());
+    let using = || join(b(), JoinCondition::Using(vec!["ts".to_owned()]));
+    let b_only_x = of(b().project(vec![c("x").alias("x2")]), 4);
+    let drop = ColumnNamesOp::Drop {
+        names: vec!["x".to_owned()],
+        columns: Vec::new(),
+    };
+    let rename =
+        |old: &str, new: &str| ColumnNamesOp::Rename(vec![(old.to_owned(), new.to_owned())]);
+    let union = on(PlanNode::Union {
+        inputs: vec![a().into(), b().into()],
+        by_name: false,
+        allow_missing_columns: false,
+    });
+    let cases = [
+        ("same", a(), ts(1), ts(1), "OK"),
+        ("plain", a(), ts(1), c("ts"), "OK"),
+        ("other", a(), ts(1), ts(2), UNRESOLVED),
+        (
+            "filter",
+            of(a().filter(f("isnotnull", vec![c("a")])), 3),
+            ts(3),
+            ts(1),
+            "OK",
+        ),
+        (
+            "project",
+            of(a().project(vec![c("ts"), c("a")]), 3),
+            ts(3),
+            ts(1),
+            "OK",
+        ),
+        (
+            "project df",
+            of(a().project(vec![ts(1), df(1, "a")]), 3),
+            ts(3),
+            ts(1),
+            "OK",
+        ),
+        ("with column", with("z"), ts(3), ts(1), "OK"),
+        ("replaced", with("ts"), ts(3), ts(1), UNRESOLVED),
+        (
+            "alias item",
+            of(a().project(vec![c("n").alias("ts")]), 3),
+            ts(3),
+            ts(1),
+            UNRESOLVED,
+        ),
+        ("drop", named(drop), ts(3), ts(1), "OK"),
+        ("rename", named(rename("x", "y")), ts(3), ts(1), "OK"),
+        ("alias", of(a().alias("q"), 3), ts(3), ts(1), SEVERAL),
+        ("join", join(b(), equal), ts(1), ts(2), SEVERAL),
+        ("using", using(), ts(1), ts(2), SEVERAL),
+        ("using, left", using(), ts(3), ts(1), "OK"),
+        ("using, right", using(), ts(3), ts(2), SEVERAL),
+        (
+            "join df",
+            join(b_only_x, JoinCondition::None),
+            ts(3),
+            ts(1),
+            "OK",
+        ),
+        ("union", union, ts(3), ts(1), UNRESOLVED),
+        (
+            "distinct",
+            named(ColumnNamesOp::DeduplicateAll),
+            ts(3),
+            ts(1),
+            "OK",
+        ),
+    ];
+    let win = |e: &Expr| f("window", vec![e.clone(), s("10 seconds")]);
+    for (case, input, x, y, want) in cases {
+        for (x, y) in [(&x, &y), (&y, &x)] {
+            let selected = input
+                .clone()
+                .project(vec![win(x).alias("p"), win(y).alias("q")]);
+            assert_eq!(class(&run(selected)), want, "{case}, select");
+            let grouped = input.clone().aggregate(
+                vec![win(x)],
+                vec![win(y).alias("q"), f("count", vec![star()])],
+            );
+            assert_eq!(class(&run(grouped)), want, "{case}, group");
+        }
+    }
+    // The review's case: a grouping by `window_time` of a derived table's window.
+    let by_time = |e| f("window", vec![f("window_time", vec![e]), s("20 seconds")]);
+    let windows = of(windows_of_t(), 1);
+    let grouped = windows.aggregate(vec![by_time(df(1, "w"))], vec![by_time(df(2, "w"))]);
+    assert_eq!(class(&run(grouped)), UNRESOLVED);
 }
 
 /// The classes are those of Spark 4.2.0 (run on 2027-01-02).
