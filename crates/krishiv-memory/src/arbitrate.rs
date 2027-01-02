@@ -49,14 +49,21 @@
 //!    whole use counts, as for a write. A breaker's finalize in progress
 //!    ([`crate::ConsumerHandle::finishing`]: a hash join build making its
 //!    tables, unspillable until they become an idle finished output) counts
-//!    the same way, unless its driver waits in a round; when the round wakes
-//!    after waiting for one, it goes back to phase 2 and asks for spills
-//!    again, since the memory became spillable rather than free.
+//!    the same way, unless its driver waits in a round. When the round wakes
+//!    after any of these waits still short, it goes back to phase 2 and asks
+//!    for spills again: a finalize makes its memory spillable rather than
+//!    free, and a driver whose write freed its rows may have filled the room
+//!    with new ones first. A victim that did not begin within a full
+//!    `spillWaitTimeout` is left out then, unless it has begun since, or it
+//!    or its driver is what the round waited for. The round also goes back, before it fails or
+//!    aborts, when a consumer not asked yet offers memory for spill (a
+//!    bounded number of times between two waits).
 //!    Otherwise abort the query furthest above its fair share. The requester's own query fails the request with
 //!    `UNABLE_TO_ACQUIRE_MEMORY` and its other tasks see
 //!    `KRISHIV_QUERY_ABORTED_OUT_OF_MEMORY`; another victim is aborted and
-//!    the round waits for its release. The phase is bounded by
-//!    `abortReleaseTimeout`. A task- or operator-level limit (below the top
+//!    the round waits for its release. `abortReleaseTimeout` bounds the
+//!    waits of the phase, and starts again once, at the first such abort; once it
+//!    is over, no other query is aborted. A task- or operator-level limit (below the top
 //!    of a query) fails only the request, never the whole query; a tenant
 //!    pool's limit ([`crate::TreePool::tenant`]) aborts one of its queries. A request made with
 //!    [`Escalation::SpillOnly`] waits for those releases, grants and writes
@@ -89,6 +96,71 @@ enum Ask {
     Every,
     /// Last-resort victims only, as many as cover the shortfall.
     LastResort,
+}
+
+/// A consumer and its driver, kept across a wait without its pool.
+type Who = (ConsumerId, Option<OwnerId>);
+
+/// What the spill phase of a round has asked so far.
+#[derive(Default)]
+struct Asked {
+    /// Passes that freed memory.
+    productive: usize,
+    /// Times the phase ran again because a consumer not asked yet offered
+    /// memory, since the last wait.
+    again: usize,
+    /// Victims that freed nothing since memory was last freed, and the
+    /// last-resort ones asked.
+    victims: Vec<ConsumerId>,
+    /// Those of `victims` that did not begin within a full
+    /// `spillWaitTimeout`, with the request they have not answered.
+    silent: Vec<(Who, SpillTicket)>,
+}
+
+impl Asked {
+    /// Memory was freed: every victim may be asked again.
+    fn freed(&mut self) {
+        self.productive += 1;
+        self.victims.clear();
+        self.silent.clear();
+    }
+
+    /// A silent victim that has begun its spill since is silent no more: it
+    /// may be asked (for the rest, if the spill is over).
+    fn drop_answered(&mut self) {
+        let victims = &mut self.victims;
+        self.silent.retain(|((id, _), ticket)| {
+            let silent = !ticket.started();
+            if !silent {
+                victims.retain(|v| v != id);
+            }
+            silent
+        });
+    }
+
+    /// The round waited for the consumers in `busy`: every victim may be
+    /// asked again, except a silent one that was not among them and has
+    /// still not begun its spill. It would take another full
+    /// `spillWaitTimeout` of the abort phase.
+    fn waited(&mut self, busy: &[Who]) {
+        let mut silent = std::mem::take(&mut self.silent);
+        silent.retain(|((id, owner), ticket)| {
+            !ticket.started()
+                && !busy
+                    .iter()
+                    .any(|(b, o)| b == id || (o.is_some() && o == owner))
+        });
+        *self = Self {
+            victims: silent.iter().map(|((id, _), _)| *id).collect(),
+            silent,
+            ..Self::default()
+        };
+    }
+
+    /// Whether the phase may run again without a wait in between.
+    fn may_repeat(&self) -> bool {
+        self.productive < MAX_SPILL_PASSES && self.again < MAX_SPILL_PASSES
+    }
 }
 
 /// How far a round may go to make room.
@@ -275,6 +347,14 @@ enum Until {
 /// A consumer and the node it is registered on.
 type Placed = (Arc<Consumer>, Arc<Node>);
 
+/// Whom `tickets` were asked of, without their pools.
+fn asked_of(tickets: &[(SpillTicket, Arc<Consumer>, Arc<Node>)]) -> Vec<(Who, SpillTicket)> {
+    tickets
+        .iter()
+        .map(|(t, c, _)| ((c.id, c.owner), t.clone()))
+        .collect()
+}
+
 /// The groups (queries, external pools) involved in a round and their fair
 /// shares.
 struct Plan {
@@ -297,6 +377,8 @@ struct Plan {
     /// Bytes of other drivers' consumers with a finalize in progress
     /// ([`crate::ConsumerHandle::finishing`]): about to become spillable.
     finishing: usize,
+    /// The consumers counted in the four sums above.
+    busy: Vec<Who>,
 }
 
 impl Plan {
@@ -463,6 +545,7 @@ impl Round {
             .filter_map(|c| c.owner)
             .collect();
         let (mut credit, mut writing, mut holding, mut finishing) = (0usize, 0, 0, 0);
+        let mut busy = Vec::new();
         // One visit per consumer, which counts its bytes once or not at all,
         // from marks read at one moment: a consumer that goes from a finalize
         // to the write of its rows meanwhile is seen in the one or the other,
@@ -502,12 +585,16 @@ impl Round {
                 (&mut credit, unsettled)
             };
             *sum = sum.saturating_add(bytes);
+            if bytes > 0 {
+                busy.push((c.id, c.owner));
+            }
         }
         Plan {
             credit,
             writing,
             holding,
             finishing,
+            busy,
             fair_share: binding.limit().unwrap_or(usize::MAX) / active,
             pending: groups
                 .iter()
@@ -531,7 +618,8 @@ impl Round {
         }
 
         // 2. Spill what pending releases do not cover.
-        if let Some(s) = self.spill_phase(slot).await? {
+        let mut asked = Asked::default();
+        if let Some(s) = self.spill_phase(slot, &mut asked).await? {
             return Ok(s);
         }
 
@@ -541,13 +629,20 @@ impl Round {
 
         // 3. Abort, never more than the shortfall needs (a request made
         // with `SpillOnly` waits the same way, then fails instead).
-        let deadline = shared.clock.now() + shared.abort_release_timeout;
+        let mut deadline = shared.clock.now() + shared.abort_release_timeout;
+        let mut first_abort = true;
         loop {
             let (binding, need) = match self.step(slot)? {
                 Step::Short(b, need) => (b, need),
                 s => return Ok(s),
             };
-            let (_, plan) = self.planned(&binding);
+            let (consumers, plan) = self.planned(&binding);
+            asked.drop_answered();
+            let unasked = self.has_victim(&consumers, &asked.victims);
+            // Kept across a wait, the consumers and the plan would keep the
+            // pools of an aborted query alive, which give back what they
+            // still hold when they are dropped.
+            drop(consumers);
             let shortfall = binding.shortfall(need, self.class());
             if shortfall == 0 {
                 // Released since the refused attempt (the victim's release
@@ -559,6 +654,7 @@ impl Round {
                 continue;
             }
             if plan.covered_by_pending(shortfall) {
+                drop(plan);
                 match self
                     .wait(slot, deadline, Vec::new(), Until::Pending)
                     .await?
@@ -568,32 +664,46 @@ impl Round {
                     Waited::TicketsDone => continue,
                 }
             }
-            // Another driver's finalize ends with its memory spillable:
-            // wait for it, then ask for spills again.
-            if plan.finishing > 0 && plan.covered_by_releases(shortfall) {
+            // Other drivers' grants are about to be used or returned, their
+            // spill writes about to free memory, their finalizes about to
+            // make theirs spillable: wait for them, rather than fail or
+            // abort. Then ask for spills again: a finalize left its memory
+            // spillable, and a driver whose write freed its rows may have
+            // taken the room for new ones before this round ran.
+            if plan.covered_by_releases(shortfall) {
+                let busy = plan.busy;
+                drop(plan.groups);
                 match self.wait(slot, deadline, Vec::new(), Until::Change).await? {
                     Waited::Step(s) => return Ok(s),
                     Waited::Deadline => return Err(self.exhausted(&binding)),
                     Waited::TicketsDone => {
-                        if let Some(s) = self.spill_phase(slot).await? {
+                        asked.waited(&busy);
+                        if let Some(s) = self.spill_phase(slot, &mut asked).await? {
                             return Ok(s);
                         }
                         continue;
                     }
                 }
             }
-            // Other drivers' grants are about to be used or returned, or
-            // their spill writes about to free memory: wait for them,
-            // re-planning on every change, rather than fail or abort while
-            // a retry or a write is about to free it.
-            if plan.covered_by_releases(shortfall) {
-                match self.wait(slot, deadline, Vec::new(), Until::Change).await? {
-                    Waited::Step(s) => return Ok(s),
-                    Waited::Deadline => return Err(self.exhausted(&binding)),
-                    Waited::TicketsDone => continue,
+            // A consumer with nothing to spill when the spill phase planned
+            // may have something now, its write over and new rows in: ask
+            // it before failing or aborting anything. What it offers can be
+            // gone when it is asked, each time anew, so the number of
+            // repeats without a wait is bounded.
+            if unasked && asked.may_repeat() {
+                asked.again += 1;
+                drop(plan);
+                if let Some(s) = self.spill_phase(slot, &mut asked).await? {
+                    return Ok(s);
                 }
+                continue;
             }
             if self.escalation == Escalation::SpillOnly || binding.is_inside_group() {
+                return Err(self.exhausted(&binding));
+            }
+            // The spills asked for since the first abort may have run past the
+            // deadline: another abort would get no time to release.
+            if !first_abort && shared.clock.now() >= deadline {
                 return Err(self.exhausted(&binding));
             }
             let own = self.node.group_node();
@@ -607,29 +717,40 @@ impl Round {
             if own.as_ref().is_some_and(|o| Arc::ptr_eq(o, &victim)) {
                 return Err(self.exhausted(&binding));
             }
+            // The waits and spills before the first abort do not count
+            // against the time the query gets to release its memory. Later
+            // aborts share that time, so the phase stays bounded while other
+            // queries keep taking what the aborted ones release.
+            if std::mem::take(&mut first_abort) {
+                deadline = shared.clock.now() + shared.abort_release_timeout;
+            }
         }
     }
 
     /// Phase 2: spills of other consumers, as many passes as free memory,
-    /// then the last-resort ones. `Some` once the request is decided.
-    async fn spill_phase(&self, slot: &Arc<Node>) -> Result<Option<Step>, MemoryError> {
+    /// then the last-resort ones. `Some` once the request is decided. Goes
+    /// on from what `asked` says was asked already.
+    async fn spill_phase(
+        &self,
+        slot: &Arc<Node>,
+        asked: &mut Asked,
+    ) -> Result<Option<Step>, MemoryError> {
         let shared = Arc::clone(&self.node.shared);
         // Spill what pending releases do not cover. Bytes a spill frees
         // return to the pool, where other consumers' fast path may take
         // them before this request does: while spills keep freeing memory,
         // ask again rather than escalate (a bounded number of times).
-        let mut productive = 0;
-        // Victims asked since memory was last freed that freed nothing:
-        // their spill ended empty, or they did not begin within a full
-        // `spillWaitTimeout`. A victim asked late in the shared wait, with
-        // less than that left, that did not begin is left out: its ticket
-        // is dropped only at `deadline`, so the next pass is the last one,
-        // and it asks that victim again with a full wait. Passes without
+        //
+        // `asked.victims` are those asked since memory was last freed that
+        // freed nothing: their spill ended empty, or they did not begin
+        // within a full `spillWaitTimeout`. A victim asked late in the shared
+        // wait, with less than that left, that did not begin is left out: its
+        // ticket is dropped only at `deadline`, so the next pass is the last
+        // one, and it asks that victim again with a full wait. Passes without
         // progress in a row share `deadline`, and the last one breaks, so
         // they end.
-        let mut asked: Vec<ConsumerId> = Vec::new();
         let mut deadline: Option<Instant> = None;
-        while productive < MAX_SPILL_PASSES {
+        while asked.productive < MAX_SPILL_PASSES {
             let (binding, need) = match self.step(slot)? {
                 Step::Short(b, need) => (b, need),
                 s => return Ok(Some(s)),
@@ -643,12 +764,13 @@ impl Round {
             // together, with one last wait.
             let last = deadline.is_some_and(|d| now >= d);
             let ask = if last { Ask::Every } else { Ask::Enough };
-            let tickets = self.request_spills(&consumers, &plan, shortfall, ask, &asked);
+            let tickets = self.request_spills(&consumers, &plan, shortfall, ask, &asked.victims);
+            // Not kept across the wait, as in the abort phase.
+            drop((consumers, plan));
             if tickets.is_empty() {
                 break;
             }
-            let pass: Vec<(ConsumerId, SpillTicket)> =
-                tickets.iter().map(|(t, c, _)| (c.id, t.clone())).collect();
+            let pass = asked_of(&tickets);
             let until = deadline
                 .filter(|_| !last)
                 .unwrap_or_else(|| now + shared.spill_wait_timeout);
@@ -658,21 +780,27 @@ impl Round {
             // One read of each ticket decides both progress and `asked`: a
             // victim that completes after this read is not recorded as asked
             // (unless the pass waited a full timeout), so it is asked again.
-            let freed: Vec<(ConsumerId, Option<usize>)> =
-                pass.iter().map(|(id, t)| (*id, t.try_get())).collect();
-            if freed.iter().any(|(_, b)| b.is_some_and(|b| b > 0)) {
-                productive += 1;
-                asked.clear();
+            let freed: Vec<(Who, SpillTicket, Option<usize>)> = pass
+                .into_iter()
+                .map(|(who, t)| {
+                    let freed = t.try_get();
+                    (who, t, freed)
+                })
+                .collect();
+            if freed.iter().any(|(_, _, b)| b.is_some_and(|b| b > 0)) {
+                asked.freed();
                 deadline = None;
                 continue;
             }
             let full_wait = until >= now + shared.spill_wait_timeout;
-            asked.extend(
-                freed
-                    .iter()
-                    .filter(|(_, b)| full_wait || b.is_some())
-                    .map(|(id, _)| *id),
-            );
+            for (who, ticket, freed) in freed {
+                if freed.is_some() {
+                    asked.victims.push(who.0);
+                } else if full_wait {
+                    asked.victims.push(who.0);
+                    asked.silent.push((who, ticket));
+                }
+            }
             if last {
                 break;
             }
@@ -689,11 +817,25 @@ impl Round {
         let shortfall = binding
             .shortfall(need, self.class())
             .saturating_sub(plan.pending);
-        let tickets = self.request_spills(&consumers, &plan, shortfall, Ask::LastResort, &asked);
+        let tickets = self.request_spills(
+            &consumers,
+            &plan,
+            shortfall,
+            Ask::LastResort,
+            &asked.victims,
+        );
+        drop((consumers, plan));
         if !tickets.is_empty() {
+            let pass = asked_of(&tickets);
             let deadline = shared.clock.now() + shared.spill_wait_timeout;
             if let Waited::Step(s) = self.wait(slot, deadline, tickets, Until::Tickets).await? {
                 return Ok(Some(s));
+            }
+            for (who, ticket) in pass {
+                asked.victims.push(who.0);
+                if ticket.try_get().is_none() {
+                    asked.silent.push((who, ticket));
+                }
             }
         }
 
@@ -723,6 +865,17 @@ impl Round {
             })
             .max_by_key(|g| key(g))
             .cloned()
+    }
+
+    /// Whether a consumer not in `skip` offers memory for spill now.
+    fn has_victim(&self, consumers: &[Placed], skip: &[ConsumerId]) -> bool {
+        consumers.iter().any(|(c, n)| {
+            c.id != self.consumer.id
+                && !aborted(n)
+                && !skip.contains(&c.id)
+                && c.used() > 0
+                && c.spillable().is_some_and(|s| s.spillable_bytes() > 0)
+        })
     }
 
     /// Asks victims to spill, best first, leaving out the consumers in `skip`.

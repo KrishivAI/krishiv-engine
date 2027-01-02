@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, Int64Array, RecordBatch, StringArray, StructArray, TimestampMicrosecondArray,
 };
@@ -151,6 +152,45 @@ fn a_window_is_late_by_its_end_and_a_null_window_is_kept() {
         Some(NullBuffer::from(vec![true, false, true])),
     ));
     assert_eq!(out.kept.data().column(0), &want);
+}
+
+/// The analyzer takes any struct with a timestamp `end`, as Spark does: the field is found by its name everywhere.
+#[test]
+fn the_end_of_a_window_is_found_by_its_name() {
+    let (fields, columns, nulls) =
+        window_struct(&[Some(10 * SEC), Some(20 * SEC)], None).into_parts();
+    let fields: Fields = [&fields[1], &fields[0]].into_iter().cloned().collect();
+    let columns = vec![Arc::clone(&columns[1]), Arc::clone(&columns[0])];
+    let batch = window_batch(StructArray::new(fields, columns, nulls));
+    let column = EventTimeColumn::WindowEnd(0);
+    let out = late_filter(&batch, WatermarkView::both(10 * SEC), column).unwrap();
+    assert_eq!(out.dropped, 1);
+    let read = crate::columns::event_times(batch.data(), 0, true).unwrap();
+    let late = super::event_times(&batch, column).unwrap();
+    assert_eq!(read, late.iter().collect::<Vec<_>>());
+}
+
+/// Any struct with a timestamp `end` can be the event time, wherever the field is.
+#[test]
+fn the_end_of_a_struct_is_found_by_its_name() {
+    let times = |us: [i64; 2]| {
+        Arc::new(TimestampMicrosecondArray::from(us.to_vec()).with_timezone("UTC")) as ArrayRef
+    };
+    let fields = ["end", "start"].map(|name| Field::new(name, ts_type(), true));
+    let turned = StructArray::new(
+        Fields::from(fields.to_vec()),
+        vec![times([10 * SEC, 30 * SEC]), times([90 * SEC, 0])],
+        None,
+    );
+    let out = late_filter(
+        &window_batch(turned),
+        WatermarkView::both(20 * SEC),
+        EventTimeColumn::WindowEnd(0),
+    )
+    .unwrap();
+    assert_eq!(out.dropped, 1);
+    let kept = out.kept.data().column(0).as_struct();
+    assert_eq!(kept.column(0), &times([30 * SEC, 0]).slice(0, 1));
 }
 
 #[test]

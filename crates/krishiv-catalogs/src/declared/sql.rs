@@ -37,8 +37,8 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::VersionSpec;
 use krishiv_connectors_iceberg::{IcebergMetadata, IcebergViewMetadata, StorageRegistration};
 use krishiv_exec::planner::TableProvider;
-use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
+use krishiv_plan::{TableRead, TableStorage};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
@@ -47,8 +47,10 @@ use krishiv_session::catalog_registry::{
     LoadedDeclared, ScanInputs,
 };
 
-use super::iceberg_read::{Candidate, DerivedRead, Described, Part, candidates, describe};
-use super::table::{EmbeddedLocations, OpenTable, open_iceberg};
+use super::iceberg_read::{
+    Candidate, DerivedRead, Described, Part, candidates, describe, followed_branch,
+};
+use super::table::{EmbeddedLocations, OpenTable, iceberg_identity, open_iceberg};
 use super::{key_of, quoted, unsupported, writes};
 use crate::iceberg_sql::{IcebergSqlCatalog, sqlite_path};
 use crate::location::{LocationPolicy, ServerLocations, check_location};
@@ -593,7 +595,7 @@ impl CallerCatalog for SqlCatalog {
             };
             let (namespace, name) = (candidate.namespace.to_vec(), candidate.table.to_owned());
             let Some(Described {
-                meta,
+                mut meta,
                 spec,
                 derived,
             }) = describe(
@@ -608,6 +610,15 @@ impl CallerCatalog for SqlCatalog {
             else {
                 return Ok(None);
             };
+            // A derived table has none: who opens the identity would read the rows of the table itself.
+            if derived.is_none() {
+                meta.identity = Some(iceberg_identity(
+                    found.metadata.table_uuid(),
+                    followed_branch(&meta.canonical),
+                    &found.metadata_location,
+                    TableStorage::Node,
+                ));
+            }
             let table = SqlTable {
                 relation: self.inner.relation(&namespace, &name),
                 namespace,

@@ -5,6 +5,8 @@
 
 #[path = "common/inventory.rs"]
 mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
 
 use krishiv_exec::physical::PhysNode;
 use krishiv_plan_codec::features::{Construct, feature_of};
@@ -175,7 +177,15 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(
+        message("stream_aggregate_time").features,
+        ["stream_aggregate_time_v1"]
+    );
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(
+        message("stream_watermark").features,
+        ["stream_watermark_v1"]
+    );
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     for name in ["stream_window_changes", "stream_window_append"] {
         assert_eq!(
@@ -259,9 +269,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["legacy_statistical_aggregate", "moment_aggregates"]
     );
     // Every registered feature occurs in some inventory case.
+    let mut all = cases();
+    all.extend(secrets::secret_cases());
     for f in Feature::ALL {
         assert!(
-            cases().iter().any(|(_, p)| plan_features(p).contains(f)),
+            all.iter().any(|(_, p)| plan_features(p).contains(f)),
             "{f}: no inventory case uses it"
         );
     }
@@ -918,7 +930,9 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
         ("stream_window_changes", &["stream_window_v1", "window"][..]),
     ] {
@@ -2603,6 +2617,18 @@ fn a_partial_aggregate_is_a_feature_only_below_a_join() {
         }),
         ..join_plan(JoinType::Inner)
     })));
+    // A two-phase aggregate under a join counts too, as released readers
+    // expect of the header.
+    let mut two_phase = partial_aggregate();
+    let PhysNode::Aggregate { input, aggregate } = &mut two_phase else {
+        panic!("the inventory's partial aggregate is an aggregate");
+    };
+    **input = partial_aggregate();
+    aggregate.output = krishiv_exec::aggregate::AggregateOutput::Final;
+    assert!(has(PhysNode::HashJoin(HashJoinPlan {
+        probe: Box::new(two_phase),
+        ..join_plan(JoinType::Inner)
+    })));
     // In a shared plan too: every tree of the plan counts.
     let shared = plan_of(PhysNode::OneRow)
         .with_shared(vec![krishiv_exec::physical::SharedPlan {
@@ -3274,6 +3300,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamWatermark(_)
                     | pb::node::Kind::StreamTopN(_)
                     | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
@@ -3387,6 +3414,25 @@ fn malformed_stream_nodes_are_refused() {
             }
         }),
         "a change feed's scan is missing",
+    );
+    // The columns 0 and 2 are the grouping keys.
+    let no_key = "a stream aggregate whose event time is no grouping key";
+    corrupt(
+        corrupted("stream_aggregate_time", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.time.as_mut().unwrap().column = 1;
+            }
+        }),
+        no_key,
+    );
+    let mut plan = inventory::stream_aggregate(krishiv_exec::physical::OperatorId(2));
+    plan.time = Some(krishiv_exec::physical::StreamDedupTime {
+        column: 1,
+        window: false,
+    });
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamIncAggregate(plan))).unwrap_err(),
+        CodecError::Unsupported(no_key.to_owned())
     );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
@@ -3764,6 +3810,19 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
         other => panic!("not a stream limit: {other:?}"),
     });
     assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
+
+    let negative = "a watermark with a negative delay";
+    let e = corrupted("stream_watermark", |k| match k {
+        pb::node::Kind::StreamWatermark(w) => w.delay_us = -1,
+        other => panic!("not a stream watermark: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(negative.to_owned()));
+    let mut w = inventory::stream_watermark();
+    w.delay_us = -1;
+    assert_eq!(
+        encode(&inventory::plan_of(PhysNode::StreamWatermark(w))).unwrap_err(),
+        CodecError::Unsupported(negative.to_owned())
+    );
 
     for (change, expected) in [
         (
@@ -4677,8 +4736,8 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(write("csv"), inventory::env()));
 }
 
-/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
-/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+/// A connector read without a version (a stream source registered on the runtime) is local only: encoding it
+/// fails with `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
 #[test]
 fn a_connector_read_is_refused_at_encode() {
     let mut root = cases()

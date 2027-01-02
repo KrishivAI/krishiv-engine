@@ -30,7 +30,7 @@ use super::{
 use crate::walk::{self, Node};
 use crate::{
     BoundColumn, Canonical, ExprNode, LogicalPlan, Origin, Plan, PlanNode, ReadSource, SourceId,
-    SqlArgs, TableRead, TimeTravel,
+    SqlArgs, TableIdentity, TableRead, TableVersion, TimeTravel,
 };
 pub(super) use authorize::securable_ident;
 use authorize::{
@@ -61,6 +61,8 @@ pub(super) struct BoundFiles {
     /// The read as scanned: format in lower case, paths qualified.
     pub(super) read: ReadSource,
     pub(super) columns: Vec<TableColumn>,
+    /// The version the read opened and the table it is of, when the format has them.
+    pub(super) state: Option<(TableVersion, Arc<TableIdentity>)>,
 }
 
 /// A read through a connector and the columns it reported (IE-11d).
@@ -68,6 +70,12 @@ pub(super) struct BoundFiles {
 pub(super) struct BoundConnector {
     /// The read as the plan states it.
     pub(super) source: ReadSource,
+    /// The version of the connector that reported `columns`.
+    pub(super) version: crate::ConnectorVersion,
+    /// The snapshot the columns were read from, when the connector has snapshots.
+    pub(super) snapshot: Option<u64>,
+    /// The options as the plan carries them; `source` keeps the ones the query stated.
+    pub(super) options: std::collections::BTreeMap<String, krishiv_common::secret::OptionValue>,
     pub(super) columns: Vec<TableColumn>,
 }
 
@@ -1861,6 +1869,10 @@ async fn bind_files(
         }
     })
     .collect();
+    let state = files
+        .table_state(format, &qualified, options, time_travel.as_ref())
+        .await
+        .map_err(fail)?;
     b.files.push(BoundFiles {
         source: source.clone(),
         read: ReadSource::Files {
@@ -1871,6 +1883,7 @@ async fn bind_files(
             schema: schema.clone(),
         },
         columns,
+        state,
     });
     Ok(b.files.len() - 1)
 }
@@ -1894,6 +1907,7 @@ async fn bind_connector(
             name,
             options,
             user_schema,
+            ..
         },
         Some(connectors),
     ) = (source, &ctx.connectors)
@@ -1905,13 +1919,19 @@ async fn bind_connector(
     if server_scoped(options) {
         authorize_store_options(ctx, b, checked, origin).await?;
     }
-    let columns = connectors
+    let reported = connectors
         .schema(name, options, user_schema.as_ref())
         .await
         .map_err(|e| AnalysisError::new(e, origin))?;
+    let version = connectors
+        .version(name)
+        .map_err(|e| AnalysisError::new(e, origin))?;
     b.connectors.push(BoundConnector {
         source: source.clone(),
-        columns,
+        version,
+        snapshot: reported.snapshot,
+        options: reported.options,
+        columns: reported.columns,
     });
     Ok(())
 }

@@ -198,7 +198,8 @@ query asks for a new plan; `EXPLAIN` asks for none and shows the filter as `Cata
 row counts for such a table, so the order of its joins is chosen without them.
 
 A vended answer's `s3.endpoint` is not used: against an S3-compatible store that is not AWS (MinIO, for example), set
-`fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session, or reads go to the AWS endpoint.
+`fs.s3a.endpoint` and `fs.s3a.path.style.access` on the session. When the answer names a store that is not AWS and no endpoint is
+set, a read or write is refused before any request (`KRISHIV_CATALOG_LOCATION_REFUSED`): its keys would otherwise go to AWS.
 
 | Key | Meaning |
 |---|---|

@@ -242,7 +242,7 @@ fn join_predicates() -> StreamJoinPredicates {
 
 /// The names of each operator's states, in plan order.
 fn state_names() -> [Vec<String>; 2] {
-    let aggregate = StreamAggregate::state_name(&[DataType::Long]).unwrap();
+    let aggregate = StreamAggregate::state_name(&[DataType::Long], None).unwrap();
     [
         vec![aggregate],
         join_state_names(&join_plan()).unwrap().to_vec(),
@@ -378,6 +378,7 @@ impl Partition {
                 udafs: None,
             },
             key_types: vec![DataType::Long],
+            time: None,
             output: StreamAggregateOutput::Update,
             backend: Arc::clone(backend),
             layout: aggregate.clone(),
@@ -889,11 +890,13 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         writer,
         sources: started.sources.clone(),
         tasks: vec![TASK],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         released: ReleasedThrough::default(),

@@ -83,6 +83,8 @@ mod char_varchar;
 mod coerce;
 #[cfg(any(test, feature = "testing"))]
 pub mod contract;
+mod dedup;
+mod event_time;
 mod exprs;
 mod field_transform;
 mod table_change;
@@ -188,12 +190,12 @@ pub(crate) use bind::names_builtin;
 pub use builtins::BuiltinFunctions;
 pub use catalog::{
     AccessDecision, AccessPolicy, AllowAll, ArgType, Arity, BoxFuture, BuiltinTableFunctions,
-    CallTypes, Catalog, CatalogResolver, ConnectorResolver, Constant, DenyAll, FileMetadata,
-    FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry, InputBuilder, InputType,
-    Inputs, MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion, Principal, PrincipalKind,
-    ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend, TableColumn,
-    TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent, TableKind,
-    TableMeta, pin_without_time_travel,
+    CallTypes, Catalog, CatalogResolver, ConnectorResolver, ConnectorSchema, Constant, DenyAll,
+    FileMetadata, FileSchemaResolver, FunctionEntry, FunctionLookup, FunctionRegistry,
+    InputBuilder, InputType, Inputs, MemoryCatalog, NameForm, Operator, PinKey, PolicyVersion,
+    Principal, PrincipalKind, ResultType, RowColumnPolicy, Securable, SourceKind, SqlFrontend,
+    TableColumn, TableFunctionKind, TableFunctionLookup, TableFunctionRegistry, TableIdent,
+    TableKind, TableMeta, TableState, pin_without_time_travel,
 };
 pub use catalog_soft_delete::{CatalogSoftDelete, DroppedKind, DroppedObject};
 pub use catalog_views::{

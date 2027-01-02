@@ -259,6 +259,7 @@ pub(super) fn describe(
                     kind: TableKind::Table,
                     file_metadata: FileMetadata::None,
                     column_comments,
+                    identity: None,
                 },
                 spec: pin.map_or(VersionSpec::Current, pinned_version),
                 derived: Some(match derived {
@@ -301,6 +302,7 @@ pub(super) fn describe(
         kind: TableKind::Table,
         file_metadata: FileMetadata::None,
         column_comments,
+        identity: None,
     };
     Ok(Some(Described {
         meta,
@@ -326,6 +328,15 @@ fn columns(schema: &StructType) -> (Vec<TableColumn>, BTreeMap<String, String>) 
     (columns, comments)
 }
 
+/// The branch a read follows, for the table's identity; `None` for a fixed snapshot, which a tag is too.
+pub(super) fn followed_branch(canonical: &Canonical) -> Option<&str> {
+    match canonical {
+        Canonical::Current => Some("main"),
+        Canonical::Branch(name) => Some(name),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +354,7 @@ mod tests {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: std::collections::BTreeMap::new(),
+            identity: None,
         }
     }
 

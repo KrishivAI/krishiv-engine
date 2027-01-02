@@ -14,11 +14,13 @@ use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_connectors_iceberg::testing::write_table;
 use krishiv_plan::analyzer::{
-    AccessDecision, AccessPolicy, PolicyVersion, Principal, Privilege, Securable,
+    AccessDecision, AccessPolicy, PolicyVersion, Principal, PrincipalKind, Privilege, Securable,
 };
 use krishiv_session::catalog_decl::DeclMode;
 use krishiv_session::catalog_registry::CatalogSetup;
-use krishiv_session::{EngineRuntime, PushStart, PushTarget, Session};
+use krishiv_session::{
+    EngineRuntime, PushStart, PushTarget, Session, StatementCheck, StatementCheckAnswer,
+};
 
 use super::IcebergRestFactory;
 use super::dml_tests::{operations, read_back, run, writable};
@@ -453,6 +455,168 @@ fn a_write_to_a_branch_is_authorized_as_its_base_table() {
                 "{sql}: {e}"
             );
         }
+    }
+}
+
+/// What a check of `sql` answers, with `catalog`.`namespace` current.
+fn check(s: &Session, sql: &str, catalog: &str, namespace: &str) -> StatementCheckAnswer {
+    check_with(s, sql, catalog, namespace, &[])
+}
+
+/// [`check`] with the request's own `settings`.
+fn check_with(
+    s: &Session,
+    sql: &str,
+    catalog: &str,
+    namespace: &str,
+    settings: &[(&str, &str)],
+) -> StatementCheckAnswer {
+    let request = StatementCheck {
+        sql: sql.to_owned(),
+        catalog: catalog.to_owned(),
+        namespace: namespace.to_owned(),
+        settings: settings
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        ..StatementCheck::default()
+    };
+    let caller = Principal::new("statements", PrincipalKind::Service);
+    block_on(s.check_statement(caller, request, ())).unwrap()
+}
+
+/// The writes that a complete check of `sql` lists.
+fn checked_writes(s: &Session, sql: &str) -> Vec<String> {
+    let a = check(s, sql, "spark_catalog", "default");
+    assert!(a.complete(), "{sql}: {a:?}");
+    a.objects
+        .iter()
+        .filter(|o| o.write)
+        .map(|o| format!("{} {} {}", o.privilege, o.kind, o.name.join(".")))
+        .collect()
+}
+
+/// A statement check lists the write of a branch as its run asks for it: on the table.
+#[test]
+fn a_check_lists_the_write_of_a_branch_on_its_base_table() {
+    let t = Table::new(false);
+    let s = writable(&t.server);
+    for sql in [
+        "INSERT INTO lake.db.t.branch_b VALUES (9L, 'n')",
+        "DELETE FROM lake.db.t.branch_b WHERE id = 1",
+        "UPDATE lake.db.t.branch_b SET name = 'z'",
+        "MERGE INTO lake.db.t.branch_b AS t USING (SELECT 1L AS id) AS s ON t.id = s.id WHEN MATCHED THEN DELETE",
+        "INSERT INTO lake.db.t VALUES (9L, 'n')",
+    ] {
+        assert_eq!(checked_writes(&s, sql), ["MODIFY table lake.db.t"], "{sql}");
+    }
+    assert_eq!(operations(&t.server), [""; 0]);
+}
+
+/// A run asks for the name as written and the folded one: where the first is a branch and the second a
+/// table, a check lists both. Another spelling of one table is that table once.
+#[test]
+fn a_check_lists_both_objects_that_the_spellings_of_a_name_stand_for() {
+    let t = Table::new(false);
+    {
+        let mut lake = t.lake.lock().unwrap();
+        let first = lake.metadata["refs"]["b"].clone();
+        lake.metadata["refs"]["B"] = first;
+        lake.other = Some("/v1/namespaces/db%1Ft/tables/branch_b".to_owned());
+    }
+    let s = writable(&t.server);
+    for sql in [
+        "INSERT INTO lake.db.t.branch_B VALUES (9L, 'n')",
+        "DELETE FROM lake.db.t.branch_B WHERE id = 1",
+    ] {
+        assert_eq!(
+            checked_writes(&s, sql),
+            ["MODIFY table lake.db.t", "MODIFY table lake.db.t.branch_b"],
+            "{sql}"
+        );
+    }
+    t.lake.lock().unwrap().other = Some("/v1/namespaces/db/tables/MyT".to_owned());
+    for sql in [
+        "INSERT INTO lake.db.MyT VALUES (9L, 'n')",
+        "DELETE FROM lake.db.MyT WHERE id = 1",
+    ] {
+        assert_eq!(
+            checked_writes(&s, sql),
+            ["MODIFY table lake.db.MyT", "MODIFY table lake.db.myt"],
+            "{sql}"
+        );
+    }
+    // Two tables whose names differ in case only, both with the branch, for a session that has not seen the table `branch_b`.
+    t.lake.lock().unwrap().other = Some("/v1/namespaces/db/tables/T".to_owned());
+    let s = writable(&t.server);
+    for sql in [
+        "INSERT INTO lake.db.T.branch_b VALUES (9L, 'n')",
+        "DELETE FROM lake.db.T.branch_b WHERE id = 1",
+        "INSERT INTO lake.db.T VALUES (9L, 'n')",
+        "DELETE FROM lake.db.T WHERE id = 1",
+    ] {
+        assert_eq!(
+            checked_writes(&s, sql),
+            ["MODIFY table lake.db.T", "MODIFY table lake.db.t"],
+            "{sql}"
+        );
+    }
+    assert_eq!(operations(&t.server), [""; 0]);
+}
+
+/// A `MERGE` source that names a file is a file to a check too, as when it runs: no catalog is asked
+/// for the path, whatever object it may hold under that name.
+#[test]
+fn a_check_of_a_merge_from_a_file_asks_no_catalog_for_it() {
+    for held in [false, true] {
+        let t = Table::new(false);
+        if held {
+            t.lake.lock().unwrap().other =
+                Some("/v1/namespaces/csv/tables/%2Fprivate%2Fdata".to_owned());
+        }
+        let s = writable(&t.server);
+        for source in [
+            "csv.`/private/data`",
+            "csv.`/private/data` WITH (header = 'true')",
+            "IDENTIFIER('csv.`/private/data`')",
+            "IDENTIFIER('csv.`/private/data`') WITH (header = 'true')",
+        ] {
+            let sql = format!(
+                "MERGE INTO lake.db.t AS t USING {source} AS s ON t.id = s.id WHEN MATCHED THEN DELETE"
+            );
+            let a = check(&s, &sql, "lake", "db");
+            let codes: Vec<&str> = a.incomplete.iter().map(|r| r.code()).collect();
+            assert_eq!(codes, ["PATH_READ"], "{sql}: {a:?}");
+        }
+        let asked = t.server.seen();
+        assert!(
+            asked.iter().all(|r| !r.target.contains("private")),
+            "{asked:?}"
+        );
+    }
+}
+
+/// The run of a `MERGE` replaces the variables of its source's text once more, and a check reads the same text.
+#[test]
+fn a_check_of_a_merge_source_replaces_variables_as_often_as_its_run() {
+    for held in ["%2Fprivate%2Fdata", "%24%7Bb%7D", "none"] {
+        let t = Table::new(false);
+        t.lake.lock().unwrap().other = Some(format!("/v1/namespaces/csv/tables/{held}"));
+        let s = writable(&t.server);
+        for source in ["csv.`${a}{b}`", "IDENTIFIER('csv.`${a}{b}`')"] {
+            let sql = format!(
+                "MERGE INTO lake.db.t AS t USING {source} AS s ON t.id = s.id WHEN MATCHED THEN DELETE"
+            );
+            let settings = [("a", "$"), ("b", "/private/data")];
+            let a = check_with(&s, &sql, "lake", "db", &settings);
+            let codes: Vec<&str> = a.incomplete.iter().map(|r| r.code()).collect();
+            assert_eq!(codes, ["PATH_READ"], "{sql}: {a:?}");
+        }
+        let asked = t.server.seen();
+        assert!(
+            asked.iter().all(|r| !r.target.contains("/csv")),
+            "{asked:?}"
+        );
     }
 }
 

@@ -19,8 +19,8 @@ use krishiv_types::DataType;
 
 use super::{AnalysisError, SparkProfile, SqlFunction};
 use crate::{
-    Canonical, Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableRead, TableVersion,
-    WriteBranchRequest,
+    Canonical, Expr, FunctionId, FunctionKind, Plan, SourceId, SqlArgs, TableIdentity, TableRead,
+    TableVersion, TimeTravel, WriteBranchRequest,
 };
 
 /// How a relation name was written, for the catalog that loads it.
@@ -39,6 +39,9 @@ pub struct NameForm {
 
 /// A boxed `Send` future, as trait methods that may do I/O return.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The version and identity of a table read by path ([`FileSchemaResolver::table_state`]).
+pub type TableState = (TableVersion, Arc<TableIdentity>);
 
 /// A table's identity in its catalog.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,6 +148,8 @@ pub struct TableMeta {
     pub file_metadata: FileMetadata,
     /// Column comments by column name (Spark's `comment` field metadata); a column without one is absent.
     pub column_comments: BTreeMap<String, String>,
+    /// Which table this is, for a process without the catalog; `None` when it is not an Iceberg or Delta table.
+    pub identity: Option<Arc<crate::TableIdentity>>,
 }
 
 impl TableMeta {
@@ -816,6 +821,23 @@ pub trait FileSchemaResolver: Send + Sync {
             .into())
         })
     }
+    /// The version and identity of the table a read by path scans, for a table format whose log
+    /// has both (Delta); `None` for files, a change feed and a read this resolver cannot pin. The
+    /// scan must then read exactly that version.
+    ///
+    /// # Errors
+    /// The failure to open the table, as [`Self::infer`] gives it.
+    fn table_state<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Option<TableState>, KrishivError>> {
+        let _ = (format, paths, options, time_travel);
+        Box::pin(async { Ok(None) })
+    }
+
     /// The bytes of the protobuf descriptor file at `qualified`, the path the access policy
     /// allowed; `path` is the path as written, for the error. A resolver without files refuses.
     ///
@@ -860,6 +882,19 @@ pub trait FileSchemaResolver: Send + Sync {
     }
 }
 
+/// What a connector reports of a read when it is analyzed.
+#[derive(Debug, Clone)]
+pub struct ConnectorSchema {
+    /// The columns of the read.
+    pub columns: Vec<TableColumn>,
+    /// The version of the data the connector opened, when it has versions. The plan keeps it, and
+    /// every later open of the read asks for the same one.
+    pub snapshot: Option<u64>,
+    /// The options of the read as the plan carries them: a value the connector does not declare
+    /// harmless is an inline secret.
+    pub options: BTreeMap<String, OptionValue>,
+}
+
 /// Names the columns of a read through a registered connector (IE-11d). The session implements
 /// it over its connector registry and checks `krishiv.experimental.connectorSdk` there, so the
 /// analyzer stays free of the SDK. A plan that reads through a connector depends on what the
@@ -867,7 +902,7 @@ pub trait FileSchemaResolver: Send + Sync {
 /// ([`super::AnalyzedPlan::reads_files`]) and never served from a cache.
 pub trait ConnectorResolver: Send + Sync {
     /// The columns of reading connector `name` with `options` (and the user's `schema`, when
-    /// one was given).
+    /// one was given), and the snapshot it opened.
     ///
     /// # Errors
     /// `KRISHIV_EXPERIMENTAL_FEATURE_DISABLED` when the key is off, `DATA_SOURCE_NOT_FOUND`
@@ -878,7 +913,13 @@ pub trait ConnectorResolver: Send + Sync {
         name: &'a str,
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a krishiv_types::StructType>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>>;
+    ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>>;
+
+    /// The version of the connector `name`, which the scan carries to the processes that run it.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` for a name nobody registered.
+    fn version(&self, name: &str) -> Result<crate::ConnectorVersion, KrishivError>;
 }
 
 /// Tables in memory, by namespace and name, stored lower-case like Spark's
@@ -926,6 +967,7 @@ impl MemoryCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments: BTreeMap::new(),
+            identity: None,
         };
         self.tables.insert((namespace, ident.name), meta);
         self.epoch += 1;
