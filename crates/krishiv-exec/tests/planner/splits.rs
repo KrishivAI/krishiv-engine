@@ -66,6 +66,7 @@ fn scan_plan(table: Arc<dyn TableProvider>, nullable: bool) -> (PhysicalPlan, Ar
             nullable,
         }],
         version: None,
+        identity: None,
     };
     let node = PhysNode::Scan(ScanNode {
         decided: None,

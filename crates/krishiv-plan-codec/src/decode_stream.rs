@@ -21,13 +21,14 @@ use krishiv_types::stream::WatermarkId;
 
 use crate::arrow::schema_from;
 use crate::decode::{
-    Decoder, aggregate, bound_column, enum_map, layout, read_source, required, sort_keys,
-    spark_type, usizes,
+    Decoder, aggregate, bound_column, enum_map, layout, required, sort_keys, spark_type, usizes,
 };
 use crate::decode_join::join_type;
 use crate::decode_window::{rank_like, window_function};
 use crate::error::{Result, corrupt};
 use crate::proto as pb;
+use crate::secrets::SecretSlots;
+use crate::source::decode_read_source;
 
 /// The key columns of a stream deduplication, or the partition columns of a stream top-N.
 fn stream_keys(keys: &[pb::StreamDedupKey]) -> Result<Vec<StreamDedupKey>> {
@@ -131,9 +132,12 @@ fn operator_id(id: u32) -> Result<OperatorId> {
 }
 
 /// A streaming query's source.
-pub(crate) fn stream_source(s: &pb::StreamSourceNode) -> Result<PhysNode> {
+pub(crate) fn stream_source(
+    s: &pb::StreamSourceNode,
+    secrets: &SecretSlots<'_>,
+) -> Result<PhysNode> {
     Ok(PhysNode::StreamSource(StreamSourcePlan {
-        source: read_source(required(&s.source, "a streaming source")?)?,
+        source: decode_read_source(required(&s.source, "a streaming source")?, secrets)?,
         output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
     }))
 }
@@ -162,7 +166,7 @@ fn join_range(r: Option<&pb::StreamJoinRange>) -> Result<StreamJoinRange> {
     })
 }
 
-impl Decoder {
+impl Decoder<'_> {
     /// A change feed: a scan that is not a row-id scan. `from` and `to` are not compared: a version is an Iceberg
     /// snapshot id or a Delta table version, and Iceberg snapshot ids are not ordered (the change reader knows the
     /// source's order).
