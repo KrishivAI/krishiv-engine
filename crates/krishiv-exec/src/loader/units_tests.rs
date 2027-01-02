@@ -14,6 +14,7 @@ use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
 use crate::error::Result;
+use crate::loader::units::owned_views;
 use crate::physical::SplitFileRef;
 
 const MIB: u64 = 1 << 20;
@@ -333,6 +334,48 @@ async fn long_text_outside_the_samples_is_measured() {
             .unwrap();
         assert!(units[3].size.bytes >= 10_000 * (2 << 10), "{units:?}");
         assert!(units[4].size.bytes < MIB, "{units:?}");
+    }
+}
+
+/// The footer counts a text once that the query gives four times. So text a
+/// little longer than in the samples can make much longer rows.
+#[tokio::test]
+async fn text_given_more_than_once_is_covered_in_units_not_read() {
+    // The long text is as small in the file as the short one.
+    let groups = [(20_000, 2_000), (10_000, 1_000), (10_000, 1_000)];
+    for long in [40_usize, 200] {
+        let text = [16, 16, long];
+        let batches: Vec<RecordBatch> = groups
+            .iter()
+            .zip(text)
+            .map(|(&(rows, _), len)| {
+                let rows = usize::try_from(rows).unwrap();
+                let column: ArrayRef = Arc::new(StringViewArray::from_iter_values(
+                    std::iter::repeat_n("x".repeat(len), rows),
+                ));
+                let copies = ["a", "b", "c", "d"].map(|name| (name, Arc::clone(&column)));
+                RecordBatch::try_from_iter(copies).unwrap()
+            })
+            .collect();
+        let taken = owned_views(batches[2].clone())
+            .unwrap()
+            .get_array_memory_size() as u64;
+        let mut units = units(&groups);
+        let mut costs = costs(&units);
+        for ((cost, unit), len) in costs.iter_mut().zip(&units).zip(text) {
+            cost.decoded = Some((16 + len as u64) * unit.group_rows);
+        }
+        let reader = BatchReader(batches);
+        let pool = pool(64 * MIB);
+        count_rows(&reader, &mut units, false, 1, Arc::clone(&pool))
+            .await
+            .unwrap();
+        measure_units(&reader, &mut units, &costs, false, 1, pool)
+            .await
+            .unwrap();
+        let size = units[2].size;
+        assert!(size.bytes >= taken, "{long}: {taken} {size:?}");
+        assert!(size.bytes <= 2 * taken, "{long}: {taken} {size:?}");
     }
 }
 

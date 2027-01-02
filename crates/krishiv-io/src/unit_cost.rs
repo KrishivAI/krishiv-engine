@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What decoding each unit of a file holds, from the file's metadata alone.
 
+use std::ops::Range;
+
 use crate::error::Result;
 use crate::format::{FileFormat, MetadataNeeds, Step, UnitPlan};
 use crate::io::{ByteRange, FileRef, IoContext};
@@ -131,6 +133,14 @@ pub async fn unit_costs(
                     .fold(0, |n, r| n.saturating_add(r.end.saturating_sub(r.start)));
                 cost.gaps = io.request_bytes(file, &ranges).saturating_sub(cost.stored);
                 cost.filtered_gaps = io.gap_limit(file, &ranges).max(cost.gaps);
+                if let Some(weight) = weight {
+                    cost.filtered_gaps = cost.filtered_gaps.saturating_add(read_again(
+                        io,
+                        file,
+                        &ranges,
+                        &weight.dictionaries,
+                    ));
+                }
                 cost.decoding = decoder.next_decode_bytes() as u64;
                 cost.rewritten = decoder.rewrite_bytes() as u64;
             }
@@ -138,4 +148,21 @@ pub async fn unit_costs(
         costs.push((index, cost));
     }
     Ok(costs)
+}
+
+/// The bytes of `dictionaries` that a read of `ranges` without them may take
+/// along: a gap between two columns is then wider by the dictionary, which the
+/// decoder still holds.
+fn read_again(
+    io: &IoContext,
+    file: &FileRef,
+    ranges: &[Range<u64>],
+    dictionaries: &[Range<u64>],
+) -> u64 {
+    let first = ranges.iter().map(|r| r.start).min().unwrap_or(0);
+    let last = ranges.iter().map(|r| r.end).max().unwrap_or(0);
+    dictionaries
+        .iter()
+        .map(|d| io.gap_limit(file, &[first..d.start, d.end..last]))
+        .fold(0, u64::saturating_add)
 }

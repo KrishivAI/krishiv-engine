@@ -751,12 +751,17 @@ async fn measure_whole(
 /// Text and lists do not: the units `samples` names are read too, and the
 /// others estimated from them ([`Samples::spread`]). The footers have how large
 /// the columns are decoded ([`UnitCost::decoded`]), and a unit takes at least
-/// that. Where it is more than twice the estimate, there is long text that the
-/// samples lack or a large column the query only reads; the footer does not say
-/// which, so that unit is read. So is one whose footer does not have the size.
+/// that. Where its rows are larger than those of the longest unit, what they
+/// have more may be one text that the query gives in every column of its
+/// result, so it counts once for each ([`Spare::arrays`]). Where either is more
+/// than twice the estimate, there is long text that the samples lack or a large
+/// column the query only reads; the footer does not say which, so that unit is
+/// read. So is one whose footer does not have the size.
 ///
-/// The estimate has one limit: text that is not in the file, which the query
-/// makes or takes from a file's partition, is as long as in the samples.
+/// The estimate has two limits. Text that is not in the file, which the query
+/// makes or takes from a file's partition, is as long as in the samples. And
+/// the sizes are those of all columns together: where one has longer text and
+/// another shorter, the rows look the same.
 async fn whole_bytes(
     reader: &dyn UnitReader,
     units: &[LoaderUnit],
@@ -791,7 +796,16 @@ async fn whole_bytes(
         let least = if longest.fixed {
             Some(0)
         } else {
-            costs[i].decoded
+            costs[i]
+                .decoded
+                .zip(costs[samples.longest].decoded)
+                .map(|(decoded, of_longest)| {
+                    let same = scale(of_longest, longest.rows, rows);
+                    let more = decoded.saturating_sub(same);
+                    scale(longest.bytes, longest.rows, rows)
+                        .saturating_add(more.saturating_mul(longest.spare.arrays))
+                        .max(decoded)
+                })
         };
         match least {
             Some(least) if rows >= SMALL_UNIT_ROWS && least / 2 <= *size => {

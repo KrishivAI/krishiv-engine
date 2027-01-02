@@ -351,7 +351,7 @@ impl PageStage {
                     else {
                         continue;
                     };
-                    if (range.end - range.start).saturating_mul(8) > len {
+                    if !bloom_probe::worth(&range, len) {
                         continue;
                     }
                     match blooms.iter_mut().find(|b| b.leaf == leaf) {

@@ -54,7 +54,7 @@ use super::code_stage::CodeStage;
 use super::meta::{ParquetMetadata, spark_read_type};
 use super::page_stage::{Offsets, PageStage};
 use super::row_filter::{CACHE_BYTES, LateMaterialization, Worth};
-use super::{dict_probe, index_guard};
+use super::{bloom_probe, dict_probe, index_guard};
 use crate::error::{FormatError, FormatResult};
 use crate::format::{Decoder, ScanUnitMetrics, Step, UnitPlan, UnitWeight};
 use crate::options::FormatOptions;
@@ -1732,17 +1732,36 @@ fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64) -> Option<u64> {
         PhysicalType::FIXED_LEN_BYTE_ARRAY => fixed(16 + u64::try_from(descr.type_length()).ok()?),
     };
     let nulls = if descr.max_def_level() > 0 {
-        values.div_ceil(8)
+        // A list or struct around the values can be null too.
+        let levels = u64::try_from(descr.max_def_level()).ok()?;
+        values.div_ceil(8).saturating_mul(levels)
     } else {
         0
     };
-    // Where each row's list ends.
-    let lists = if descr.max_rep_level() > 0 {
-        rows.saturating_mul(4)
-    } else {
-        0
-    };
+    // Where each list ends.
+    let lists = list_count(col, rows).saturating_mul(4);
     Some(data.saturating_add(nulls).saturating_add(lists))
+}
+
+/// The most lists the values of `col` are in, those in other lists too: one a
+/// row, and for each level below that as many as the footer's histogram has
+/// starts of, or without one as there are values.
+fn list_count(col: &ColumnChunkMetaData, rows: u64) -> u64 {
+    let levels = usize::try_from(col.column_descr().max_rep_level()).unwrap_or(0);
+    let values = u64::try_from(col.num_values()).unwrap_or(0);
+    let starts = |depth: usize| {
+        // A value that repeats at a level of `depth` or more starts no list there.
+        let levels = col.repetition_level_histogram()?.values().get(..depth)?;
+        levels.iter().try_fold(0_u64, |sum, &n| {
+            Some(sum.saturating_add(u64::try_from(n).ok()?))
+        })
+    };
+    (1..=levels)
+        .map(|depth| match depth {
+            1 => rows,
+            _ => starts(depth).map_or(values, |n| n.min(values)),
+        })
+        .fold(0, u64::saturating_add)
 }
 
 /// [`FileMetadata::unit_weights`](crate::FileMetadata::unit_weights): the
@@ -1772,7 +1791,7 @@ pub(super) fn unit_weights(
         .map(|rg| {
             let rows = u64::try_from(rg.num_rows()).unwrap_or(0);
             let mut decoded = Some(0_u64);
-            let mut probes = Vec::new();
+            let (mut probes, mut dictionaries) = (Vec::new(), Vec::new());
             // Pages are skipped only if every column has an offset index.
             let mut skipping = page.then(|| copy.saturating_add(index));
             for c in leaves.iter().filter_map(|&l| rg.columns().get(l)) {
@@ -1793,15 +1812,20 @@ pub(super) fn unit_weights(
                 if page {
                     probes.extend(pages.into_iter().chain(offsets));
                 }
-                probes.extend(filter.filter(|_| bloom));
+                if !bloom_probe::eligible(c.column_descr()) {
+                    continue;
+                }
+                probes.extend(filter.filter(|r| bloom && bloom_probe::worth(r, len)));
                 if dict && dict_probe::all_dictionary(c) {
-                    probes.extend(dict_probe::dictionary_range(c, meta.size));
+                    dictionaries.extend(dict_probe::dictionary_range(c, meta.size));
                 }
             }
+            probes.extend(dictionaries.iter().cloned());
             UnitWeight {
                 decoded,
                 page_skipping: skipping.unwrap_or(0),
                 probes,
+                dictionaries,
             }
         })
         .collect()

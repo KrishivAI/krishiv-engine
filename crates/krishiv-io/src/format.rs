@@ -233,6 +233,9 @@ pub struct UnitWeight {
     /// All that a decoder with a filter may read before the columns, to skip
     /// pages or the unit.
     pub probes: Vec<std::ops::Range<u64>>,
+    /// Those of `probes` that are the start of a column. The decoder may keep
+    /// one and ask for the rest of the column only.
+    pub dictionaries: Vec<std::ops::Range<u64>>,
 }
 
 /// A file's decoded metadata, cached by the framework. Formats downcast

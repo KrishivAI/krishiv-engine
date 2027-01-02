@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use arrow_array::builder::{BooleanBuilder, ListBuilder};
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray};
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -256,4 +257,78 @@ fn a_cost_has_the_chunks_lzo_is_rewritten_to() {
         assert!(cost.rewritten > 0 && most > 0);
         assert!(most as u64 <= cost.reserved(false), "{most} {cost:?}");
     }
+}
+
+/// Every list has an end to keep, also one inside another list.
+#[test]
+fn a_cost_has_the_ends_of_lists_in_lists() {
+    const ROWS: usize = 50;
+    const INNER: usize = 200;
+    let env = Env::new();
+    let mut lists = ListBuilder::new(ListBuilder::new(BooleanBuilder::new()));
+    for _ in 0..ROWS {
+        for _ in 0..INNER {
+            lists.values().values().append_value(true);
+            lists.values().append(true);
+        }
+        lists.append(true);
+    }
+    let batch = RecordBatch::try_from_iter([("l", Arc::new(lists.finish()) as ArrayRef)]).unwrap();
+    for statistics in [EnabledStatistics::Page, EnabledStatistics::None] {
+        let props = WriterProperties::builder()
+            .set_statistics_enabled(statistics)
+            .build();
+        let file = env.put("lists.parquet", write(std::slice::from_ref(&batch), props));
+        let decoded = costs(&env, &file, &[])[0].decoded.unwrap();
+        let ends = (4 * ROWS * INNER) as u64;
+        assert!((ends..2 * ends).contains(&decoded), "{decoded} {ends}");
+    }
+}
+
+/// A probed dictionary is kept, and the read of the rest of its column and the
+/// column before it can take it along once more.
+#[test]
+fn a_filtered_cost_has_a_kept_dictionary_twice() {
+    let env = Env::new();
+    let a: ArrayRef = Arc::new(Int32Array::from_iter_values(0..4_000));
+    // 20 texts of 1,000 bytes, which only the dictionary has.
+    let b: ArrayRef = Arc::new(StringArray::from_iter_values(
+        (0..4_000).map(|i| format!("{:02}", i % 20).repeat(500)),
+    ));
+    let batch = RecordBatch::try_from_iter([("a", a), ("b", b)]).unwrap();
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = env.put("kept.parquet", write(&[batch], props));
+    let both = costs(&env, &file, &["a", "b"])[0];
+    assert_eq!(both.gaps, 0, "{both:?}");
+    assert!(both.filtered_gaps >= 20_000, "{both:?}");
+    // No column is before it, so no request takes it along.
+    let b = costs(&env, &file, &["b"])[0];
+    assert_eq!(b.filtered_gaps, 0, "{b:?}");
+    let off = [("dictionaryFilter", "false")];
+    let off = costs_with(&env, &file, &["a", "b"], &off)[0];
+    assert_eq!(off.filtered_gaps, 0, "{off:?}");
+}
+
+/// A scan does not read a Bloom filter larger than an eighth of its column.
+#[test]
+fn a_filtered_cost_has_only_bloom_filters_a_scan_reads() {
+    let env = Env::new();
+    let batch = |rows: i32| {
+        let n: ArrayRef = Arc::new(Int32Array::from_iter_values(0..rows));
+        RecordBatch::try_from_iter([("n", n)]).unwrap()
+    };
+    let probes = |name: &str, rows: i32, values: u64| {
+        let props = WriterProperties::builder()
+            .set_compression(Compression::UNCOMPRESSED)
+            .set_dictionary_enabled(false)
+            .set_bloom_filter_enabled(true)
+            .set_bloom_filter_max_ndv(values)
+            .build();
+        let file = env.put(name, write(&[batch(rows)], props));
+        costs_with(&env, &file, &[], &[("pageIndex", "false")])[0].probes
+    };
+    assert_eq!(probes("large.parquet", 100, 100_000), 0);
+    assert!(probes("small.parquet", 100_000, 1_000) > 0);
 }
