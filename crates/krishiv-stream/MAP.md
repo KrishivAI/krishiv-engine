@@ -417,7 +417,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   an epoch as one set of columns (`concat`). The task owns the state handle and lends it to its tables: at a checkpoint
   every table stages its writes, then one commit takes them all. `held_batch_bytes` is what an operator charges for a
   batch it holds: the bytes of its rows, not of the buffers they are slices of, which every task of an exchange shares,
-  and the array objects, which every slice has for itself.
+  and the array objects at every depth, which every slice has for itself.
 - `join_bounds.rs` (+ `join_bounds/tests.rs`): `Conjunct`, `TimeTerm`, `JoinInputs`, `StateCleanup`, `state_value_watermark`,
   `state_cleanup`, `watermark_bound` (S13 part A; Spark's `StreamingJoinHelper` and `getStateWatermarkPredicates` over a
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
