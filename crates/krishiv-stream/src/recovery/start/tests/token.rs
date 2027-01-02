@@ -450,6 +450,32 @@ async fn an_entry_deleted_between_two_listings_still_stands_above() {
     assert!(store.head(&left).await.is_err(), "the first one is gone");
 }
 
+/// A log whose newest entry is deleted between two listings is listed again, until both show the same newest one.
+#[tokio::test]
+async fn the_slots_end_at_an_entry_that_two_listings_show() {
+    for checkpoints in 1..=3 {
+        let (store, log) = ran(&[1]).await;
+        start(&log, &requested(5, "a"), &Fake::default())
+            .await
+            .unwrap();
+        checkpoint_after(&log, 2).await;
+        let (slot, head) = head_of(&log).await;
+        let busy = Arc::new(BusyQuery {
+            inner: store,
+            next: Mutex::new(checkpoints_above(slot, head, checkpoints)),
+            retained: Some(Mutex::new(None)),
+        });
+        let log = CheckpointLog::new(
+            CheckpointRoot::new(Arc::clone(&busy) as _, Path::from("q")),
+            W,
+        );
+        // One is written at each listing, and the one before it is deleted.
+        let slots = log.slots(Some(slot)).await.unwrap();
+        assert_eq!(slots, [slot, slot + checkpoints]);
+        assert!(busy.next.lock().unwrap().is_empty());
+    }
+}
+
 /// A fence in a slot that retention had freed is written again above the running query's checkpoints, also when the
 /// newest of them is deleted between the two listings of the second try: the first fence is not the newest entry.
 #[tokio::test]
