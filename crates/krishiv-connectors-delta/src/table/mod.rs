@@ -44,6 +44,8 @@ use delta_kernel::{KernelError, Snapshot, SnapshotRef};
 use krishiv_common::config::{Config, ConfigValue, METADATA_ANSWERS};
 use krishiv_common::error::{DeltaTableNotFound, InternalError, KrishivError, PathNotFound};
 use krishiv_exec::ScanPushdown;
+use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{
     AnswerMode, MetadataAggregate, MetadataAnswer, MetadataQuestion, PartitionFold, TableIdentity,
     TableProvider,
@@ -471,10 +473,46 @@ impl DeltaTable {
         })
     }
 
+    /// This table at `version`, with the settings it was opened with.
+    ///
+    /// # Errors
+    /// As [`Self::open_with`].
+    pub(crate) async fn at_version(&self, version: u64) -> Result<Self, KrishivError> {
+        if version == self.version() {
+            return Ok(self.clone());
+        }
+        let options = OpenOptions {
+            version: Some(version),
+            name: Some(self.inner.name.clone()),
+            cache: None,
+        };
+        let engine = self.inner.engine.clone();
+        let mut table = Self::open_with(engine, options, &Config::new()).await?;
+        let inner = Arc::get_mut(&mut table.inner)
+            .ok_or_else(|| internal("a table just opened is already shared".to_owned()))?;
+        inner.scan_options = self.inner.scan_options;
+        inner.limits = self.inner.limits;
+        inner.persistent_dvs = self.inner.persistent_dvs;
+        Ok(table)
+    }
+
     /// The snapshot's version.
     #[must_use]
     pub fn version(&self) -> u64 {
         self.inner.snapshot.version()
+    }
+
+    /// The table id of the log's `metaData` action: another one after the table was dropped and
+    /// created again at the same path.
+    #[must_use]
+    pub fn metadata_id(&self) -> &str {
+        self.inner.snapshot.table_configuration().metadata().id()
+    }
+
+    /// The URL of the table's root directory.
+    #[must_use]
+    pub fn root(&self) -> &str {
+        self.inner.engine.table_root().as_str()
     }
 
     /// When the snapshot's commit was made, in microseconds since the Unix epoch: its in-commit
@@ -704,6 +742,20 @@ pub(crate) fn identity_of(engine: &DeltaEngine, id: &str, version: u64) -> Table
 impl TableProvider for DeltaTable {
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         Ok(Arc::new(self.delta_scan()))
+    }
+
+    /// The rows its commits added and removed ([`crate::mv::DeltaChanges`]); `None` when the read may
+    /// skip missing or corrupt files, whose rows a view could never take back.
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        let options = &self.inner.scan_options;
+        if options.ignore_corrupt_files || options.ignore_missing_files {
+            return Ok(None);
+        }
+        let changes = crate::mv::DeltaChanges::new(self.clone(), scan.projection.clone())?;
+        Ok(Some(Arc::new(changes)))
     }
 
     fn identity(&self) -> Option<TableIdentity> {

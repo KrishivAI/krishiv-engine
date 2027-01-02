@@ -23,7 +23,8 @@
 //! - a word is one of `pwd`, `passwd`, `sas`, `sig`, `signature`, `jwt`; or
 //! - the words joined contain `password`, `passphrase`, `secret`, `token`,
 //!   `credential`, `accesskey`, `accountkey`, `privatekey`, `apikey`,
-//!   `keystorekey`, `sessionkey`, `jaasconfig` or `authorization`.
+//!   `keystorekey`, `sessionkey`, `jaasconfig`, `authorization` or
+//!   `connectionstring`.
 //!
 //! So `password`, `fs.s3a.access.key`, `sasl.jaas.config`, `apiKey` and
 //! `fs.azure.account.key.x` are secrets. The list errs towards hiding: an
@@ -192,6 +193,15 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+/// Whether `scope` can name a secret scope: `[A-Za-z0-9_-]+`, compared exactly.
+#[must_use]
+pub fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// A secret option value. Not `non_exhaustive`: every consumer (the plan
 /// encoding, connectors) must handle a new kind explicitly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +317,23 @@ impl fmt::Debug for SecretUrl {
     }
 }
 
+/// Whether a URL inside `list`, the text of several paths, carries credentials. It reads the
+/// text, not the JSON, and so may hide a list that has none.
+fn list_holds_credentials(list: &str) -> bool {
+    // JSON may write `/` as `\/`.
+    let text = SecretString::new(list.replace('\\', ""));
+    let text = text.expose_secret();
+    let in_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':');
+    let starts = text.match_indices("://").map(|(i, _)| {
+        let before = text.get(..i).unwrap_or_default();
+        before.trim_end_matches(in_scheme).len()
+    });
+    starts
+        .filter_map(|start| text.get(start..))
+        .chain(text.split('"'))
+        .any(|url| SecretUrl::parse(url).is_some())
+}
+
 /// A data source option value (ADR 0038). Build user-supplied values with
 /// [`Self::from_user`]; `Display` and `Debug` never print a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,6 +355,10 @@ impl OptionValue {
         if is_sensitive_key(key) {
             return Self::Secret(SecretValue::Inline(value));
         }
+        // `paths` is a JSON array, so no URL in it starts the text.
+        if key.eq_ignore_ascii_case("paths") && list_holds_credentials(value.expose_secret()) {
+            return Self::Secret(SecretValue::Inline(value));
+        }
         // `value` is zeroed when dropped if it held a URL with credentials.
         match SecretUrl::parse(value.expose_secret()) {
             Some(url) => Self::Url(url),
@@ -344,6 +375,24 @@ impl OptionValue {
         })
     }
 
+    /// The secret texts in the value, for hiding them in an error of code that was given it: an inline
+    /// secret, and each credential of a URL (also of one that is itself the inline secret), as written and
+    /// percent-decoded. Empty for a plain value and for a reference.
+    #[must_use]
+    pub fn secret_texts(&self) -> Vec<SecretString> {
+        match self {
+            Self::Plain(_) | Self::Secret(SecretValue::Reference { .. }) => Vec::new(),
+            Self::Secret(SecretValue::Inline(secret)) => {
+                let mut texts = SecretUrl::parse(secret.expose_secret())
+                    .map(|url| url_secret_texts(&url))
+                    .unwrap_or_default();
+                texts.push(secret.clone());
+                texts
+            }
+            Self::Url(url) => url_secret_texts(url),
+        }
+    }
+
     /// The value, when it is not secret.
     #[must_use]
     pub fn as_plain(&self) -> Option<&str> {
@@ -352,6 +401,21 @@ impl OptionValue {
             Self::Secret(_) | Self::Url(_) => None,
         }
     }
+}
+
+/// Each credential of `url`, as written and percent-decoded.
+fn url_secret_texts(url: &SecretUrl) -> Vec<SecretString> {
+    let mut texts = Vec::new();
+    for part in url.parts() {
+        if let UrlPart::Secret(secret) = part {
+            let decoded = SecretString::new(classify::percent_decoded(secret.expose_secret()));
+            if decoded != *secret {
+                texts.push(decoded);
+            }
+            texts.push(secret.clone());
+        }
+    }
+    texts
 }
 
 impl fmt::Display for OptionValue {

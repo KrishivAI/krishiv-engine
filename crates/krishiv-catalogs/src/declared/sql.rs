@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use krishiv_common::error::{KrishivCatalogFailure, KrishivError, KrishivInvalidConfigValue};
 use krishiv_connectors_iceberg::pointer_store::PointerStore;
 use krishiv_connectors_iceberg::{IcebergViewMetadata, StorageRegistration};
-use krishiv_plan::TableRead;
 use krishiv_plan::analyzer::{BoxFuture, NameForm, StoredView, TableIdent, TableMeta, ViewDraft};
+use krishiv_plan::{TableRead, TableStorage};
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode,
 };
@@ -42,12 +42,12 @@ use krishiv_session::catalog_registry::{
     LoadedDeclared, ScanInputs,
 };
 
-use super::iceberg_read::{describe, is_writable, write_branch};
+use super::iceberg_read::{describe, followed_branch, is_writable, write_branch};
 use super::local_iceberg::{
     Found, MetadataReader, as_uri, find_named, is_local, loaded, read_remote,
 };
 use super::sql_commit::SqlPointerStore;
-use super::table::EmbeddedLocations;
+use super::table::{EmbeddedLocations, iceberg_identity};
 use super::{key_of, quoted, unsupported, writes};
 use crate::iceberg_sql::{IcebergSqlCatalog, TableEntry, sqlite_path};
 use crate::location::{LocationPolicy, ServerLocations, check_location};
@@ -596,7 +596,7 @@ impl CallerCatalog for SqlCatalog {
                     )));
                 }
             };
-            let Some((meta, spec)) = describe(
+            let Some((mut meta, spec)) = describe(
                 &self.inner.name,
                 &named.namespace,
                 &named.name,
@@ -608,6 +608,12 @@ impl CallerCatalog for SqlCatalog {
             else {
                 return Ok(None);
             };
+            meta.identity = Some(iceberg_identity(
+                found.metadata.table_uuid(),
+                followed_branch(&meta.canonical),
+                &found.metadata_location,
+                TableStorage::Node,
+            ));
             // Only the current version and a branch take a write.
             let committer = (self.writes && is_writable(&meta, &read)).then(|| {
                 Arc::new(SqlPointerStore {

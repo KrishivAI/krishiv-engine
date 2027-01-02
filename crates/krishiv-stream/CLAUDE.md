@@ -32,7 +32,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `limit.rs` + `limit/` `StreamLimit`: the first `n` rows over the query's life
 - `topn.rs` + `topn/` `StreamTopN`: the rows of each partition ranked at most `n`
 - `window.rs` + `window/` `StreamWindow`: the window functions of a stream
-- `aggregate.rs` + `aggregate/` `StreamAggregate`: a plain `GROUP BY` in update or complete mode
+- `aggregate.rs` + `aggregate/` `StreamAggregate`: `GROUP BY`, also by event time or a time window; append, update and complete mode
 - `session/` `SessionAggregate`: `GROUP BY` keys and a session window, in append or complete mode
 - `distinct.rs` `StreamDistinct`: `SELECT DISTINCT` over a change stream
 - `task/lookup_join.rs` + `task/lookup_cache.rs` the processing-time lookup join and its cache
@@ -65,12 +65,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `trigger.rs` Spark's triggers and the profile each one runs
 - `lower.rs` a physical plan as a source and its operators; `local.rs` runs it in this process; `query.rs` one whole run,
   the session's only entry
+- `definition.rs` the definition hashes of the lowered operators, which a checkpoint stores
 - `stateful/` the operator of `transformWithState` and `applyInPandasWithState`
 - `task/` the long-running task: `run.rs` the loop, `align.rs` barrier alignment, `barrier.rs` the operator chain,
   `source.rs` and `continuous_source.rs` the source inputs, `config.rs` the channel budget
 - `coordinator/` the epoch coordinator: `run.rs` the epoch-batched loop, `continuous.rs` the continuous one,
   `loop_core.rs` what both share, `drive.rs` the triggers' driver, `adapt.rs` the epoch size, `source_commit.rs` what
-  a source is told, `sweep.rs` the state sweeper
+  a source is told, `commit_retry.rs` repeats of a failed sink commit, `sweep.rs` the state sweeper
 - `watermark.rs` Spark's `WatermarkTracker`
 - `propagate.rs` each stateful operator's input watermark
 - `output_mode.rs` Spark's streaming plan checks
@@ -84,12 +85,19 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `guarantee.rs` a query's effective guarantee and the refusal of a request it does not meet
 - `join_bounds.rs` a stream-stream join's state bounds
 - `join_key_first.rs` the state of a join side whose probes have no finite time range
+- `columns.rs` what the stateful operators read from a batch: key columns and event times
+- `dedup.rs` `StreamDedup` (`dropDuplicates`, `...WithinWatermark`); `dedup/arrival.rs` the file source's `dedupKeys`; `dedup/lower.rs`
+- `limit.rs` `StreamLimit`, the first `n` rows of the query's life
+- `topn.rs` + `topn/` `StreamTopN`, the top rows of each partition
+- `window.rs` + `window/` `StreamWindow`, the window functions of a stream
+- `sources/fingerprint.rs`, `sources/notifications.rs`, `sources/file/notified.rs`, `sources/arrival.rs` `cloudFiles` content fingerprints, file notifications and the arrival column
 - `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
 - `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
 - `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
 - `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
 - `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
 - `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
+- `refresh.rs` + `refresh/` a view's refresh as a query of one epoch: `refresh/lower.rs` cuts a change plan into fragments; `refresh/state.rs` what its operators' state means, and the ids a plan takes from a checkpoint; `refresh/start.rs` a plan lowered over a checkpoint's state, refused when any is missing; `refresh/run.rs` `run_refresh`, one refresh from recovery to its end record; `refresh/io.rs` its coordinator's side of the view's table commits
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

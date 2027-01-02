@@ -14,11 +14,11 @@ Each count is one function, argument position and argument type, run against a r
 
 | Spark | Works | Spark refuses too | Krishiv gap | Not implemented | Matching |
 |---|---:|---:|---:|---:|---:|
-| 3.5.9 | 6160 | 6919 | 285 | 147 | 96.8% |
-| 4.0.5 | 6877 | 8071 | 276 | 294 | 96.3% |
-| 4.1.4 | 7060 | 8438 | 481 | 294 | 95.2% |
-| 4.2.1 | 7106 | 8946 | 558 | 294 | 94.9% |
-| 4.3.0 | 7324 | 9531 | 615 | 294 | 94.8% |
+| 3.5.9 | 6160 | 6923 | 281 | 147 | 96.8% |
+| 4.0.5 | 6877 | 8075 | 272 | 294 | 96.3% |
+| 4.1.4 | 7060 | 8442 | 477 | 294 | 95.2% |
+| 4.2.1 | 7106 | 8950 | 554 | 294 | 94.9% |
+| 4.3.0 | 7324 | 9535 | 611 | 294 | 94.9% |
 
 ## Spark 3.5.9
 
@@ -36,7 +36,7 @@ Each count is one function, argument position and argument type, run against a r
 | hash | 151 | 101 | 0 | 0 | 100.0% |
 | json | 37 | 248 | 8 | 0 | 97.2% |
 | lambda | 24 | 311 | 1 | 0 | 99.7% |
-| map | 86 | 342 | 12 | 0 | 97.2% |
+| map | 86 | 346 | 8 | 0 | 98.1% |
 | math | 1063 | 1034 | 5 | 0 | 99.7% |
 | misc | 212 | 247 | 1 | 126 | 78.3% |
 | operators | 91 | 52 | 4 | 0 | 97.2% |
@@ -55,7 +55,7 @@ Each count is one function, argument position and argument type, run against a r
 | agg | 73 | 352 | 9 | 0 | 97.9% |
 | array | 183 | 813 | 31 | 0 | 96.9% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 61 | 133 | 16 | 0 | 92.3% |
+| collection | 61 | 137 | 12 | 0 | 94.2% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 80 | 21 | 0 | 92.2% |
 | csv | 6 | 100 | 19 | 0 | 84.8% |
@@ -84,7 +84,7 @@ Each count is one function, argument position and argument type, run against a r
 | agg | 109 | 483 | 10 | 0 | 98.3% |
 | array | 189 | 833 | 5 | 0 | 99.5% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 61 | 133 | 16 | 0 | 92.3% |
+| collection | 61 | 137 | 12 | 0 | 94.2% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |
@@ -115,7 +115,7 @@ Each count is one function, argument position and argument type, run against a r
 | array | 189 | 833 | 5 | 0 | 99.5% |
 | avro | 0 | 56 | 7 | 42 | 53.3% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 62 | 133 | 15 | 0 | 92.8% |
+| collection | 62 | 137 | 11 | 0 | 94.7% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |
@@ -149,7 +149,7 @@ Each count is one function, argument position and argument type, run against a r
 | array | 189 | 833 | 5 | 0 | 99.5% |
 | avro | 0 | 56 | 7 | 42 | 53.3% |
 | bitwise | 214 | 283 | 0 | 0 | 100.0% |
-| collection | 62 | 133 | 15 | 0 | 92.8% |
+| collection | 62 | 137 | 11 | 0 | 94.7% |
 | conditional | 242 | 170 | 0 | 0 | 100.0% |
 | conversion | 171 | 101 | 21 | 0 | 92.8% |
 | csv | 6 | 115 | 4 | 0 | 96.8% |

@@ -27,7 +27,8 @@ pub(crate) fn round_trip(
     }
     if plan.has_decided_scan() {
         return Err(krishiv_common::error::KrishivUnsupportedFeature {
-            feature: "a Python data source in a distributed plan".to_owned(),
+            feature: "a Python data source, or a table its catalog plans, in a distributed plan"
+                .to_owned(),
         }
         .into());
     }
@@ -37,16 +38,29 @@ pub(crate) fn round_trip(
         }
         .into()
     };
-    let bytes = krishiv_plan_codec::encode(plan).map_err(|e| fail(e.to_string()))?;
-    let back = krishiv_plan_codec::decode(&bytes).map_err(|e| fail(e.to_string()))?;
     // The codec does not carry the guarded-scan set (coordinator-side, design
-    // `P3-E14-security-barrier.md` §6): the decoded plan is compared with the set cleared.
-    // Nor does it carry predicate transfer steps, which run in the planning process only.
-    if back != plan.clone().without_transfers().without_guarded() {
+    // `P3-E14-security-barrier.md` §6) nor a connector scan's decision (it goes with the splits),
+    // nor predicate transfer steps (they run in the planning process only): all three are taken
+    // off the plan that is sent.
+    let mut sent = plan.clone().without_transfers().without_guarded();
+    let decisions = sent.take_connector_decisions();
+    // An SDK connector's options may hold secrets, which go to a task beside the plan's bytes.
+    let (bytes, secrets) =
+        krishiv_plan_codec::encode_with_secrets(&sent).map_err(|e| fail(e.to_string()))?;
+    let mut back = krishiv_plan_codec::decode_with_secrets(
+        &bytes,
+        &krishiv_plan_codec::Limits::default(),
+        &krishiv_plan_codec::ReaderFeatures::all(),
+        &secrets,
+    )
+    .map_err(|e| fail(e.to_string()))?;
+    if back != sent {
         return Err(fail(
             "the decoded plan differs from the encoded one".to_owned(),
         ));
     }
+    // It runs in this process, whose resolver holds the scans bound by those decisions.
+    back.put_connector_decisions(&decisions);
     // Their scan errors stay withheld in this mode too.
     Ok(Some(back.with_guarded_of(plan)))
 }

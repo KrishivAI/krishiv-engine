@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue};
 use krishiv_common::secret::{OptionValue, SecretString};
 use krishiv_session::catalog_decl::CatalogDecl;
-use krishiv_store::{ObjectScheme, StoreSettings, parse_object_url};
+use krishiv_store::{ObjectScheme, ParsedUrl, StoreSettings, parse_object_url};
 
 use super::key_of;
 use crate::iceberg_rest::LoadedTable;
@@ -126,18 +126,31 @@ impl StoreOptions {
         all
     }
 
+    /// Whether the catalog gives an S3 endpoint for the files at `url`.
+    pub(crate) fn names_endpoint(&self, url: &ParsedUrl) -> bool {
+        url.scheme == ObjectScheme::S3
+            && self
+                .at(url)
+                .iter()
+                .chain(&self.defaults)
+                .any(|(option, _)| option == krishiv_store::S3_ENDPOINT)
+    }
+
     /// The catalog's options for `path`, without the defaults; `None` unless it is an S3 location.
     fn of(&self, path: &str) -> Option<&Options> {
         let url = parse_object_url(path)
             .ok()
             .filter(|u| u.scheme == ObjectScheme::S3)?;
-        Some(
-            self.prefixes
-                .iter()
-                .filter(|(prefix, _)| prefix.covers(&url))
-                .max_by_key(|(prefix, _)| prefix.depth())
-                .map_or(&self.table, |(_, options)| options),
-        )
+        Some(self.at(&url))
+    }
+
+    /// The options of the longest prefix covering `url`, else the table's.
+    fn at(&self, url: &ParsedUrl) -> &Options {
+        self.prefixes
+            .iter()
+            .filter(|(prefix, _)| prefix.covers(url))
+            .max_by_key(|(prefix, _)| prefix.depth())
+            .map_or(&self.table, |(_, options)| options)
     }
 }
 

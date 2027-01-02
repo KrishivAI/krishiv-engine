@@ -97,10 +97,16 @@ pub enum OptionValue {
     Secret(Secret),
 }
 
-/// The options of one open: keys are lower-cased.
-#[derive(Clone, Debug, Default)]
+/// The options of one open: keys are lower-cased. `Debug` prints the keys only.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Options(BTreeMap<String, OptionValue>);
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
 
 impl Options {
     /// Empty options.

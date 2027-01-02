@@ -168,6 +168,7 @@ impl RestCatalog {
             kind: TableKind::Table,
             file_metadata: FileMetadata::None,
             column_comments,
+            identity: None,
         };
         let relation = self.relation(namespace, name);
         // A replaced table is in the catalog, which vends for it; a table to create is not.

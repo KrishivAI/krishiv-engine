@@ -12,12 +12,13 @@ use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_common::secret::SecretString;
 use krishiv_exec::files::{LocatedPath, PathLocator};
-use krishiv_session::catalog_registry::IdentityKey;
+use krishiv_session::auth::{CredentialKind, ExchangeClaims, InboundCredential, Method};
+use krishiv_session::catalog_registry::{CatalogCaller, IdentityKey};
 use krishiv_store::CacheScope;
 
 use super::{
-    Key, StoreOptions, VendedAnswer, VendedCache, VendedOp, VendedPaths, cache_identity,
-    cache_scope,
+    CacheIdentity, Key, StoreOptions, VendedAnswer, VendedCache, VendedOp, VendedPaths,
+    cache_identity, cache_scope,
 };
 use crate::iceberg_rest::vended::VendedPrefix;
 
@@ -35,7 +36,10 @@ fn key(identity: IdentityKey, table: &str) -> Key {
 fn key_of(instance: u64, identity: IdentityKey, table: &str) -> Key {
     (
         instance,
-        identity,
+        CacheIdentity {
+            identity,
+            claims: None,
+        },
         vec!["db".to_owned()],
         table.to_owned(),
         VendedOp::Read,
@@ -288,7 +292,8 @@ fn scope_text(s: CacheScope) -> String {
 #[test]
 fn two_actors_of_one_person_share_a_cache_entry() {
     let ana = user("ana", None).with_delegator("svc");
-    let of = |p: &Principal| cache_identity(&IdentityKey::of("cat", p), "cat", true);
+    let caller = |p: &Principal| CatalogCaller::new(IdentityKey::of("cat", p), None, None);
+    let of = |p: &Principal| cache_identity(&caller(p), "cat", true);
     let plain = of(&ana);
     assert_eq!(plain, of(&ana.clone().with_actor("agent-1")));
     assert_eq!(plain, of(&ana.clone().with_actor("agent-2")));
@@ -296,9 +301,47 @@ fn two_actors_of_one_person_share_a_cache_entry() {
     assert_ne!(plain, of(&user("ana", None)));
     assert_ne!(plain, of(&user("bob", None).with_delegator("svc")));
     assert_eq!(
-        cache_identity(&IdentityKey::of("cat", &ana), "cat", false),
-        IdentityKey::server("cat")
+        cache_identity(&caller(&ana), "cat", false),
+        cache_identity(&CatalogCaller::server("cat"), "cat", false)
     );
+}
+
+/// A vended answer is kept per user and token claims: a refreshed token with the same claims shares it, one with
+/// another audience does not. A catalog that is not delegated has one entry.
+#[test]
+fn a_cache_entry_belongs_to_the_claims_of_its_token() {
+    let caller = |token: &str, audience: &str| {
+        CatalogCaller::new(
+            IdentityKey::of("cat", &user("ana", None)),
+            Some(Method::Oidc),
+            Some(InboundCredential::new(
+                CredentialKind::Oidc,
+                SecretString::new(token),
+                ExchangeClaims::with_audiences(vec![audience.to_owned()]),
+                SystemTime::now() + TTL,
+            )),
+        )
+    };
+    let of = |c: &CatalogCaller, delegated| {
+        let identity = cache_identity(c, "cat", delegated);
+        (
+            1,
+            identity,
+            vec!["db".to_owned()],
+            "t".to_owned(),
+            VendedOp::Read,
+        )
+    };
+    let (first, refreshed, other) = (
+        caller("t1", "lake"),
+        caller("t2", "lake"),
+        caller("t3", "krishiv"),
+    );
+    let cache = test_cache();
+    cache.put(of(&first, true), answer("s3://b/t"), TTL, 10);
+    assert!(cache.get(&of(&refreshed, true)).is_some());
+    assert!(cache.get(&of(&other, true)).is_none());
+    assert_eq!(of(&first, false), of(&other, false));
 }
 
 #[test]
@@ -589,6 +632,8 @@ fn token_fixture_refreshing(
         skew: Duration::from_secs(300),
         refetch: Arc::new(refetch(&server, super::VendedOp::Read)),
         staged: false,
+        config: Arc::default(),
+        options: StoreOptions::default(),
     };
     // The `loadTable` answer, with the table's own token.
     let first: crate::iceberg_rest::types::StorageCredential =
@@ -802,4 +847,326 @@ fn a_staged_credential_is_never_refreshed() {
     assert!(e.contains("expired before its first commit"), "{e}");
     assert_eq!(credential_bearers(&server), Vec::<Option<String>>::new());
     assert!(cache.get(&table.key).is_none());
+}
+
+/// An S3 answer whose credential names `endpoint`.
+fn answer_at(endpoint: &str) -> VendedAnswer {
+    let secret = |k: &str, v: &str| (k.to_owned(), SecretString::new(v));
+    VendedAnswer::new(
+        vec![crate::iceberg_rest::types::StorageCredential {
+            prefix: "s3://bucket/wh".to_owned(),
+            config: BTreeMap::from([
+                secret("s3.access-key-id", "AKIA"),
+                secret("s3.secret-access-key", "s"),
+                secret("s3.endpoint", endpoint),
+            ]),
+        }],
+        BTreeMap::new(),
+        "s3://bucket/wh/db/t".to_owned(),
+    )
+}
+
+#[test]
+fn only_an_endpoint_outside_aws_is_a_store_of_its_own() {
+    for (endpoint, host) in [
+        ("http://user:pw@MinIO:9000/base", Some("minio")),
+        (
+            "https://s3.amazonaws.com.example.org",
+            Some("s3.amazonaws.com.example.org"),
+        ),
+        ("https://notamazonaws.com", Some("notamazonaws.com")),
+        ("http://", Some("")),
+        ("https://s3.us-east-1.amazonaws.com", None),
+        ("s3.cn-north-1.amazonaws.com.cn:443", None),
+        ("https://s3tables.us-east-1.api.aws/", None),
+        ("https://s3.amazonaws.com", None),
+        ("https://s3-us-west-2.amazonaws.com", None),
+        (
+            "https://s3-fips.dualstack.us-gov-west-1.amazonaws.com.",
+            None,
+        ),
+        ("https://b.s3-accelerate.dualstack.amazonaws.com", None),
+        (
+            "https://bucket.vpce-1a-2b.s3.us-east-1.vpce.amazonaws.com",
+            None,
+        ),
+        // Stores anyone can run under AWS's domain, whatever name they give them.
+        (
+            "http://s3-minio-1.us-east-1.elb.amazonaws.com:9000",
+            Some("s3-minio-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "https://s3.elb.eu-west-1.amazonaws.com",
+            Some("s3.elb.eu-west-1.amazonaws.com"),
+        ),
+        (
+            "http://ec2-1-2-3-4.compute-1.amazonaws.com:9000",
+            Some("ec2-1-2-3-4.compute-1.amazonaws.com"),
+        ),
+        (
+            "http://vpce-1.vpce-svc-2.us-east-1.vpce.amazonaws.com",
+            Some("vpce-1.vpce-svc-2.us-east-1.vpce.amazonaws.com"),
+        ),
+        (
+            "http://minio-1.us-east-1.elb.amazonaws.com",
+            Some("minio-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "http://s3-1.us-east-1.elb.amazonaws.com",
+            Some("s3-1.us-east-1.elb.amazonaws.com"),
+        ),
+        (
+            "https://s3store.us-east-1.amazonaws.com",
+            Some("s3store.us-east-1.amazonaws.com"),
+        ),
+        ("https://s3.dualstack.us-east-1.amazonaws.com", None),
+        ("https://bucket.s3.us-east-1.amazonaws.com", None),
+        ("https://vpce-1.s3.us-east-1.vpce.amazonaws.com", None),
+        ("https://s3tables-fips.us-east-1.amazonaws.com", None),
+        ("https://s3-external-1.amazonaws.com", None),
+        ("https://s3express-use1-az4.us-east-1.amazonaws.com", None),
+        (
+            "https://b--use1-az4--x-s3.s3express-fips-use1-az4.dualstack.us-east-1.amazonaws.com",
+            None,
+        ),
+        (
+            "https://ap-123456789012.s3-accesspoint.dualstack.us-west-2.amazonaws.com",
+            None,
+        ),
+        (
+            "https://ap-123456789012.op-1.s3-outposts.us-west-2.amazonaws.com",
+            None,
+        ),
+        ("https://ap.accesspoint.s3-global.amazonaws.com", None),
+        (
+            "http://s3express-use1-az4.us-east-1.elb.amazonaws.com",
+            Some("s3express-use1-az4.us-east-1.elb.amazonaws.com"),
+        ),
+        ("https://amazonaws.com", Some("amazonaws.com")),
+        (" ", None),
+    ] {
+        assert_eq!(
+            answer_at(endpoint).store_endpoint.as_deref(),
+            host,
+            "{endpoint}"
+        );
+    }
+}
+
+/// What Unity Catalog calls S3-compatible is not AWS, whatever its host is called; a plain endpoint may be.
+#[cfg(feature = "unity-session")]
+#[test]
+fn storage_called_s3_compatible_is_a_store_of_its_own() {
+    use crate::unity::UcStoreEndpoint::{Compatible, Named};
+    let aws = || "https://s3.us-east-1.amazonaws.com".to_owned();
+    for (endpoint, host) in [
+        (Compatible(aws()), Some("s3.us-east-1.amazonaws.com")),
+        (Compatible(String::new()), Some("")),
+        (Named(aws()), None),
+        (Named("http://minio:9000".to_owned()), Some("minio")),
+    ] {
+        let answer = answer_at(&aws()).on_store_endpoint(Some(&endpoint));
+        assert_eq!(answer.store_endpoint.as_deref(), host, "{endpoint:?}");
+    }
+}
+
+/// A table opens with the keys of its own cloud when the catalog's shared `config` also names an S3 endpoint; the
+/// same `config` refuses an S3 table.
+#[cfg(unix)]
+#[test]
+fn a_shared_s3_endpoint_refuses_only_s3_tables() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::a_shared_s3_endpoint_refuses_only_s3_tables",
+    ) {
+        return;
+    }
+    let secret = |k: &str, v: &str| (k.to_owned(), SecretString::new(v));
+    let dir = tempfile::tempdir().unwrap();
+    let io = krishiv_connectors_iceberg::testing::LocalIo::new(dir.path()).unwrap();
+    let inputs = crate::declared::view_write_tests::inputs(&io);
+    for (root, key, refused) in [
+        ("gs://bucket", secret("gcs.oauth2.token", "t"), false),
+        (
+            "abfss://c@acct.dfs.core.windows.net",
+            secret("adls.sas-token.acct.dfs.core.windows.net", "sv=x"),
+            false,
+        ),
+        ("s3://bucket", secret("s3.access-key-id", "AKIA"), true),
+    ] {
+        let location = format!("{root}/wh/db/t");
+        let answer = VendedAnswer::new(
+            vec![crate::iceberg_rest::types::StorageCredential {
+                prefix: format!("{root}/wh"),
+                config: BTreeMap::from([key, secret("s3.secret-access-key", "s")]),
+            }],
+            BTreeMap::from([secret("s3.endpoint", "http://minio:9000")]),
+            location.clone(),
+        );
+        let (_server, cache, table, _) = token_fixture(10);
+        let read = super::VendedRead {
+            cache,
+            key: table.key.clone(),
+            identity: IdentityKey::server("lake".to_owned()),
+            delegated: false,
+            refetch: Arc::clone(&table.refetch),
+            staged: false,
+        };
+        let opened = futures::executor::block_on(read.paths(
+            &inputs,
+            Some(Arc::new(answer)),
+            &format!("{location}/metadata/1.metadata.json"),
+            StoreOptions::default(),
+            "lake.db.t",
+        ));
+        match opened {
+            Ok(paths) => assert!(!refused && paths.is_some(), "{root}"),
+            Err(e) => assert!(refused && e.to_string().contains("fs.s3a.endpoint"), "{e}"),
+        }
+    }
+}
+
+/// The load vends Google keys and names an S3 store; the write key asked for after it is for a data path in S3 and
+/// comes without the endpoint. The store the load named still counts.
+#[cfg(unix)]
+#[test]
+fn a_write_key_for_another_scope_is_checked_against_the_loads_endpoint() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::a_write_key_for_another_scope_is_checked_against_the_loads_endpoint",
+    ) {
+        return;
+    }
+    const LOCATION: &str = "gs://bucket/wh/db/t";
+    fn answer_for(prefix: &str, key: (&str, &str), config: &[(&str, &str)]) -> VendedAnswer {
+        let secret = |(k, v): (&str, &str)| (k.to_owned(), SecretString::new(v));
+        VendedAnswer::new(
+            vec![crate::iceberg_rest::types::StorageCredential {
+                prefix: prefix.to_owned(),
+                config: BTreeMap::from([secret(key), secret(("s3.secret-access-key", "s"))]),
+            }],
+            config.iter().copied().map(secret).collect(),
+            LOCATION.to_owned(),
+        )
+    }
+    #[derive(Debug)]
+    struct S3Key;
+    impl super::VendedFetch for S3Key {
+        fn catalog(&self) -> &'static str {
+            "lake"
+        }
+        fn relation(&self) -> &'static str {
+            "lake.db.t"
+        }
+        fn fetch_blocking(
+            &self,
+            _: Option<&SecretString>,
+            _: &super::VendedClock,
+        ) -> Result<VendedAnswer, krishiv_common::error::KrishivError> {
+            Ok(answer_for("s3://data/t", ("s3.access-key-id", "AKIA"), &[]))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let io = krishiv_connectors_iceberg::testing::LocalIo::new(dir.path()).unwrap();
+    let inputs = crate::declared::view_write_tests::inputs(&io);
+    for (endpoint, refused) in [
+        ("http://minio:9000", true),
+        ("https://s3.us-east-1.amazonaws.com", false),
+    ] {
+        let (_server, cache, table, _) = token_fixture(10);
+        let mut key = table.key.clone();
+        key.4 = super::VendedOp::ReadWrite;
+        let read = super::VendedRead {
+            cache,
+            key,
+            identity: IdentityKey::server("lake".to_owned()),
+            delegated: false,
+            refetch: Arc::new(S3Key),
+            staged: false,
+        };
+        // The second write finds the write key in the cache.
+        for _ in 0..2 {
+            let load = answer_for(
+                "gs://bucket/wh",
+                ("gcs.oauth2.token", "t"),
+                &[("s3.endpoint", endpoint)],
+            );
+            let opened = futures::executor::block_on(read.paths(
+                &inputs,
+                Some(Arc::new(load)),
+                "gs://bucket/wh/db/t/metadata/1.metadata.json",
+                StoreOptions::default(),
+                "lake.db.t",
+            ));
+            match opened {
+                Ok(paths) => assert!(!refused && paths.is_some(), "{endpoint}"),
+                Err(e) => assert!(refused && e.to_string().contains("fs.s3a.endpoint"), "{e}"),
+            }
+        }
+    }
+}
+
+/// A catalog may name one S3 endpoint for all its tables: it says nothing about the keys of a Google or Azure table.
+#[test]
+fn an_s3_endpoint_beside_keys_of_another_cloud_is_not_checked() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::an_s3_endpoint_beside_keys_of_another_cloud_is_not_checked",
+    ) {
+        return;
+    }
+    let (_server, _cache, table, _) = token_fixture(10);
+    let answer = answer_at("http://minio:9000");
+    let check =
+        |url: &str| table.check_endpoint(&answer, &krishiv_store::parse_object_url(url).unwrap());
+    for url in ["gs://bucket/wh/db/t", "abfss://c@a.dfs.core.windows.net/t"] {
+        check(url).unwrap();
+    }
+    for url in ["s3://bucket/wh/db/t", "s3a://bucket/wh/db/t"] {
+        let e = check(url).unwrap_err();
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    }
+}
+
+/// A newer answer, cached by another query or fetched by a refresh, may name an endpoint the first did not.
+#[test]
+fn every_answer_a_source_uses_is_checked_for_its_endpoint() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::every_answer_a_source_uses_is_checked_for_its_endpoint",
+    ) {
+        return;
+    }
+    let refused = |source: &super::VendedSource| {
+        let e = futures::executor::block_on(source.current()).unwrap_err();
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    };
+    let (_server, _cache, table, loaded) = token_fixture(10);
+    table.offer(Arc::new(loaded));
+    let source = table.source("s3://bucket/wh/db/t", None).unwrap();
+    futures::executor::block_on(source.current()).unwrap();
+    table.offer(Arc::new(answer_at("http://minio:9000")));
+    refused(&source);
+
+    // Fetched by the source itself: the cache holds nothing and the catalog's answer names the endpoint.
+    #[derive(Debug)]
+    struct Named;
+    impl super::VendedFetch for Named {
+        fn catalog(&self) -> &'static str {
+            "lake"
+        }
+        fn relation(&self) -> &'static str {
+            "lake.db.t"
+        }
+        fn fetch_blocking(
+            &self,
+            _: Option<&SecretString>,
+            _: &super::VendedClock,
+        ) -> Result<VendedAnswer, krishiv_common::error::KrishivError> {
+            Ok(answer_at("http://minio:9000"))
+        }
+    }
+    let (_server, _cache, mut table, _) = token_fixture(10);
+    table.refetch = Arc::new(Named);
+    refused(&table.source("s3://bucket/wh/db/t", None).unwrap());
+    let set = [("fs.s3a.endpoint", "http://127.0.0.1:9000")];
+    table.config = Arc::new(krishiv_common::config::Config::from_pairs(set).unwrap().0);
+    let source = table.source("s3://bucket/wh/db/t", None).unwrap();
+    futures::executor::block_on(source.current()).unwrap();
 }

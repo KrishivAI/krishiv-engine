@@ -5,19 +5,24 @@
 use arrow_array::cast::AsArray as _;
 use arrow_array::types::{Int64Type, TimestampMicrosecondType};
 use arrow_array::{Int64Array, RecordBatch};
-use arrow_schema::{DataType as ArrowType, Field, Schema};
-use krishiv_exec::physical::{ExprEnv, ProjectItemPlan, RangeNode, StreamSourcePlan};
+use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
+use krishiv_exec::aggregate::{AggregateExpr, AggregateOutput};
+use krishiv_exec::physical::{
+    AggregatePlan, ExprEnv, ProjectItemPlan, RangeNode, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamSourcePlan, StreamWatermarkPlan,
+};
 use krishiv_exec::planner::{ExplainNode, MemoryTables as NoTables};
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, Literal, ReadSource,
     ResolvedExpr, ResolvedFunction,
 };
 use krishiv_types::DataType;
-use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkView};
+use krishiv_types::stream::{EpochContext, EpochId, SourceId, WatermarkId, WatermarkView};
 
 use super::*;
 use crate::coordinator::run::EpochOutcome;
 use crate::local::tests::{Setup, new_loop, runtime, sink_id};
+use crate::recovery::StateAssignment;
 use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::sources::memory::MemorySource;
 
@@ -124,7 +129,7 @@ pub(crate) fn lowered(
     columns: Vec<usize>,
 ) -> Result<LoweredQuery, KrishivError> {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    lower(&plan(root), &worker, |leaf| {
+    lower(&plan(root), &worker, OutputMode::Append, |leaf| {
         assert_eq!(leaf.output.len(), 1);
         Ok(SourceBinding { source, columns })
     })
@@ -150,12 +155,14 @@ fn task_run() -> TaskRun {
 /// What the first stage makes of one row `1, 2, 3` of the source `a, b, c`.
 fn selected(columns: Vec<usize>) -> Batch {
     let query = lowered(leaf(), abc(), columns).unwrap();
-    assert_eq!(query.operators.len(), 1);
+    assert_eq!(query.stages.len(), 1);
     let row = [1, 2, 3].map(|v| Arc::new(Int64Array::from(vec![v])) as _);
     let row = RecordBatch::try_new(ints(&["a", "b", "c"]), row.to_vec()).unwrap();
     let run = task_run();
     let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(1), "StreamSource");
-    let select = &query.operators[0];
+    let StagePlan::Stateless(select) = &query.stages[0] else {
+        panic!("the source stage keeps no state");
+    };
     let mut local = select.local_state(&ctx).unwrap();
     let out = match select.execute(&Batch::new(row), &mut local).unwrap() {
         OperatorOutput::NeedMoreInput(Some(out)) => out,
@@ -192,7 +199,7 @@ fn a_column_the_source_lacks_is_an_internal_error() {
 #[test]
 fn the_refusal_of_a_leaf_is_the_callers() {
     let worker = WorkerContext::new(Arc::new(NoTables::new()));
-    let refused = lower(&plan(leaf()), &worker, |_| {
+    let refused = lower(&plan(leaf()), &worker, OutputMode::Append, |_| {
         Err(InternalError {
             message: "not this leaf".to_owned(),
         }
@@ -222,7 +229,9 @@ fn another_node_is_refused_by_name() {
 async fn every_task_runs_the_chain_on_the_epochs_clock() {
     let setup = Setup::new();
     let query = lowered(filter_and_project(), setup.source, vec![0]).unwrap();
-    let tasks = query.tasks(&task_run(), 2);
+    let tasks = query
+        .tasks(&task_run(), 2, &StateAssignment::stateless())
+        .unwrap();
     assert_eq!(tasks.len(), 2);
     for (partition, task) in (0..).zip(&tasks) {
         let id = TaskId {
@@ -261,7 +270,7 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
     let run = task_run();
-    let tasks = query.tasks(&run, 2);
+    let tasks = query.tasks(&run, 2, &StateAssignment::stateless()).unwrap();
     let io = (setup.start_tasks(Arc::new(sink), tasks, run.query, run.executor)).unwrap();
     let mut epochs = new_loop(&io);
     for (epoch, micros, values) in [(0, 10, [0, 1, 2, 3]), (1, 20, [4, 1, 0, 5])] {
@@ -282,4 +291,298 @@ async fn a_filter_and_a_projection_run_from_source_to_sink() {
     assert_eq!(out, [(2, 10), (3, 10), (4, 20), (5, 20)]);
     io.end_tasks();
     assert!(epochs.wait_for_close().await);
+}
+
+/// The descriptor a checkpoint stores holds the hashes of the operator's definition.
+#[test]
+fn an_aggregate_stage_says_what_it_computes() {
+    let sum_over = |input: PhysNode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time: None,
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        let query = lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: abc(),
+                columns: vec![0],
+            })
+        });
+        query.unwrap().stateful().remove(0)
+    };
+    let (all, some) = (sum_over(leaf()), sum_over(filter_and_project()));
+    assert!(all.lineage != 0 && all.detail != 0);
+    assert_ne!(all.lineage, some.lineage, "the filter is part of the input");
+    assert_eq!(all.detail, some.detail);
+}
+
+/// The watermark `id` on the only column of `input`, `delay_ms` behind.
+pub(crate) fn watermark(id: u32, input: PhysNode, delay_ms: i64) -> PhysNode {
+    PhysNode::StreamWatermark(StreamWatermarkPlan {
+        id: WatermarkId(id),
+        input: Box::new(input),
+        column: 0,
+        delay_us: delay_ms * 1000,
+    })
+}
+
+/// A source whose only column has this type.
+fn typed(data_type: ArrowType) -> Arc<dyn StreamSource> {
+    let schema = Schema::new(vec![Field::new("t", data_type, true)]);
+    Arc::new(MemorySource::new(SourceId(0), Arc::new(schema)))
+}
+
+fn micros() -> ArrowType {
+    ArrowType::Timestamp(TimeUnit::Microsecond, None)
+}
+
+/// `(stage, watermark, column)` of every watermark of `query`.
+fn guards(query: &LoweredQuery) -> Vec<(usize, u32, EventTimeColumn)> {
+    (query.guards.iter())
+        .map(|(stage, guard)| (*stage, guard.watermark.0, guard.column))
+        .collect()
+}
+
+/// Event times are read from a stage's input, so a watermark on the result adds a stage.
+#[test]
+fn a_watermark_on_the_result_is_read_by_a_stage_of_its_own() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    assert_eq!(query.stages.len(), 2);
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert_eq!(query.delays_ms(), &BTreeMap::from([(WatermarkId(0), 5)]));
+}
+
+/// The future-row limit is a conf of the run, so each run's tasks get it.
+#[test]
+fn the_tasks_watermarks_follow_the_runs_future_row_limit() {
+    let query = lowered(watermark(0, leaf(), 5), typed(micros()), vec![0]).unwrap();
+    let run = |confs: &[(&str, &str)]| TaskRun {
+        conf: Arc::new(
+            (confs.iter())
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        ),
+        ..task_run()
+    };
+    let policies = |confs: &[(&str, &str)]| {
+        let tasks = query.tasks(&run(confs), 2, &StateAssignment::stateless())?;
+        let guards = tasks.iter().flat_map(|task| &task.guards);
+        Ok::<_, KrishivError>(guards.map(|(_, guard)| guard.policy).collect::<Vec<_>>())
+    };
+    let (ahead, action) = (
+        "krishiv.stream.futureRows.maxAhead",
+        "krishiv.stream.futureRows.action",
+    );
+    let cap = FutureRowsPolicy {
+        max_ahead: std::time::Duration::from_secs(600),
+        action: crate::future_rows::FutureRowsAction::Cap,
+    };
+    assert_eq!(policies(&[]).unwrap(), [None, None]);
+    let capped = policies(&[(ahead, "10m"), (action, "cap")]).unwrap();
+    assert_eq!(capped, [Some(cap), Some(cap)]);
+    let error = policies(&[(ahead, "10m"), (action, "side_output")]).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+}
+
+#[test]
+fn a_watermark_on_a_window_reads_its_end() {
+    let window = ArrowType::Struct(
+        vec![
+            Field::new("start", micros(), true),
+            Field::new("end", micros(), true),
+        ]
+        .into(),
+    );
+    let query = lowered(watermark(0, leaf(), 5), typed(window), vec![0]).unwrap();
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::WindowEnd(0))]);
+}
+
+/// A stage reads one watermark's event times, so the outer one gets the next stage.
+#[test]
+fn two_watermarks_on_the_same_rows_are_read_by_two_stages() {
+    let both = watermark(0, watermark(1, leaf(), 7), 5);
+    let query = lowered(both, typed(micros()), vec![0]).unwrap();
+    let column = EventTimeColumn::Timestamp(0);
+    assert_eq!(guards(&query), [(1, 1, column), (2, 0, column)]);
+    assert_eq!(query.stages.len(), 3);
+    let delays = BTreeMap::from([(WatermarkId(0), 5), (WatermarkId(1), 7)]);
+    assert_eq!(query.delays_ms(), &delays);
+
+    let twice = watermark(0, watermark(0, leaf(), 7), 5);
+    let error = lowered(twice, typed(micros()), vec![0]).unwrap_err();
+    assert!(error.to_string().contains("two watermarks with the id 0"));
+}
+
+/// An aggregate reads the event times of its input itself. The delay may change between two runs of
+/// a query, so it is not part of what the state was made by.
+#[test]
+fn an_aggregate_over_a_watermark_reads_it_and_ignores_the_delay_in_its_definition() {
+    let count = |input: PhysNode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(input),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time: None,
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, OutputMode::Update, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+        .unwrap()
+    };
+    let (short, long) = (
+        count(watermark(0, leaf(), 5)),
+        count(watermark(0, leaf(), 9)),
+    );
+    assert_eq!(guards(&short), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert!(matches!(short.stages[1], StagePlan::Stateful(_)));
+    let hashes = |query: &LoweredQuery| {
+        let stage = query.stateful().remove(0);
+        (stage.lineage, stage.detail)
+    };
+    assert_eq!(hashes(&short), hashes(&long));
+}
+
+/// The watermark closes the groups of an aggregate by event time, which is what append mode emits. The state of such
+/// an aggregate has a name of its own, the same in every mode.
+#[test]
+fn an_aggregate_by_event_time_runs_in_append_mode() {
+    let count = |time: Option<StreamDedupTime>, mode| {
+        let root = PhysNode::StreamIncAggregate(StreamAggregatePlan {
+            input: Box::new(watermark(0, leaf(), 5)),
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            aggregate: AggregatePlan {
+                group_by: vec![0],
+                aggregates: vec![AggregateExpr::count_star("c")],
+                distinct: vec![false],
+                output: AggregateOutput::Final,
+                unsorted_map_keys_from: None,
+                unique_keys: false,
+                sorted_key: None,
+            },
+            time,
+        });
+        let worker = WorkerContext::new(Arc::new(NoTables::new()));
+        lower(&plan(root), &worker, mode, |_| {
+            Ok(SourceBinding {
+                source: typed(micros()),
+                columns: vec![0],
+            })
+        })
+    };
+    let states = |time, mode| {
+        let stage = count(time, mode).unwrap().stateful().remove(0);
+        stage.states.keys().cloned().collect::<Vec<_>>()
+    };
+    let time = Some(StreamDedupTime {
+        column: 0,
+        window: false,
+    });
+    let append = states(time, OutputMode::Append);
+    assert_eq!(append, ["wagg0.k1"]);
+    assert_eq!(states(time, OutputMode::Update), append);
+    assert_eq!(states(time, OutputMode::Complete), append);
+    assert_eq!(states(None, OutputMode::Update), ["agg.k1"]);
+
+    let error = count(None, OutputMode::Append).unwrap_err().to_string();
+    assert!(error.contains("without a watermark in append"), "{error}");
+}
+
+/// A deduplication is a stage with its own state: a watermark below it is read from its input, and
+/// what is above it is a stage after it.
+#[test]
+fn a_deduplication_is_a_stateful_stage_that_reads_the_watermark_below_it() {
+    let dedup = |delay_us: i64| {
+        PhysNode::StreamDedup(StreamDedupPlan {
+            operator_id: krishiv_exec::physical::OperatorId(7),
+            input: Box::new(watermark(0, leaf(), 5)),
+            keys: vec![StreamDedupKey {
+                column: 0,
+                field: None,
+                data_type: DataType::Timestamp,
+            }],
+            time: Some(StreamDedupTime {
+                column: 0,
+                window: false,
+            }),
+            kind: StreamDedupKind::WithinWatermark { delay_us },
+        })
+    };
+    let query = lowered(dedup(5_000), typed(micros()), vec![0]).unwrap();
+    assert_eq!(guards(&query), [(1, 0, EventTimeColumn::Timestamp(0))]);
+    assert!(matches!(query.stages[1], StagePlan::Stateful(_)));
+    let stage = query.stateful().remove(0);
+    assert!(stage.lineage != 0 && stage.detail != 0);
+    // A restart restores the declared states only, so the expiry index is one of them.
+    let states: Vec<_> = stage.states.keys().map(String::as_str).collect();
+    assert_eq!(states, ["dedup_expiry.k1", "dedup_expiry_index.k1"]);
+
+    let longer = lowered(dedup(9_000), typed(micros()), vec![0]).unwrap();
+    let longer = longer.stateful().remove(0);
+    assert_eq!(
+        (stage.lineage, stage.detail),
+        (longer.lineage, longer.detail)
+    );
+
+    let twice = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(8),
+        input: Box::new(dedup(5_000)),
+        keys: vec![StreamDedupKey {
+            column: 0,
+            field: None,
+            data_type: DataType::Timestamp,
+        }],
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let chain = lowered(twice, typed(micros()), vec![0]).unwrap();
+    let stages = chain.stateful();
+    assert_eq!(stages.len(), 2);
+    assert_ne!(stages[0].lineage, stages[1].lineage);
+    let states: Vec<_> = stages.iter().map(|s| s.states.len()).collect();
+    assert_eq!(states.iter().sum::<usize>(), 3);
+}
+
+/// `dropDuplicates([])`: a stage without state that lets the query start and fails its first batch.
+#[test]
+fn a_deduplication_without_keys_fails_its_first_batch() {
+    let dedup = PhysNode::StreamDedup(StreamDedupPlan {
+        operator_id: krishiv_exec::physical::OperatorId(7),
+        input: Box::new(leaf()),
+        keys: Vec::new(),
+        time: None,
+        kind: StreamDedupKind::Keys,
+    });
+    let query = lowered(dedup, abc(), vec![0]).unwrap();
+    assert!(query.stateful().is_empty());
+    let Some(StagePlan::Stateless(stage)) = query.stages.last() else {
+        panic!("the stage keeps no state");
+    };
+    let run = task_run();
+    let ctx = TaskContext::for_stream(run.query, run.executor, OperatorId(7), "StreamDedup");
+    let mut local = stage.local_state(&ctx).unwrap();
+    let rows = RecordBatch::new_empty(Arc::clone(query.schema()));
+    let error = stage.execute(&Batch::new(rows), &mut local).unwrap_err();
+    assert_eq!(error.error_class().name(), "KRISHIV_STREAM_KEYS_EMPTY");
 }

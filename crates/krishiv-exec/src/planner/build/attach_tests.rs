@@ -24,6 +24,7 @@ fn scan(id: u64) -> PhysNode {
             },
             output: Vec::new(),
             version: None,
+            identity: None,
         },
         projection: Vec::new(),
         filter: None,

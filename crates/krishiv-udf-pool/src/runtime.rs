@@ -107,6 +107,17 @@ impl SessionUdfs {
     }
 
     /// The artifact set calls prepared now see.
+    /// `host` with this session's workers and files.
+    pub(crate) fn host_of(&self, host: &crate::sources::Host) -> crate::sources::Host {
+        crate::sources::Host {
+            pool: self.pool.clone(),
+            owner: self.owner.clone(),
+            artifacts: self.artifacts(),
+            registered: host.registered.clone(),
+            conf: Arc::clone(&host.conf),
+        }
+    }
+
     fn artifacts(&self) -> Arc<ArtifactSet> {
         Arc::clone(
             &self
@@ -571,10 +582,13 @@ pub(crate) fn with_worker<T>(
     }
     drop(state);
     let meter = lease.meter();
-    let refused = match &result {
-        Ok(_) => meter.settle().err(),
+    // A worker that goes back to the pool is charged there with its last reading, so one is taken here, after a
+    // Python exception too.
+    let refused = if result.is_ok() || lease.worker()?.healthy() {
+        meter.settle().err()
+    } else {
         // The worker may have died of the refusal: that is the reason to give.
-        Err(_) => meter.refused(),
+        meter.refused()
     };
     if let Some(e) = refused {
         lease.discard();

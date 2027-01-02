@@ -16,8 +16,8 @@ use crate::analyzer::{
     refuse_kept_for_stream,
 };
 use crate::{
-    AttrId, BoundColumn, Expr, ExprNode, JoinCondition, JoinKind, Literal, LogicalPlan, Origin,
-    Plan, PlanNode, ReadSource, SetOperation, StreamScan, SubqueryKind,
+    AttrId, BoundColumn, Expr, ExprNode, FunctionCall, JoinCondition, JoinKind, Literal,
+    LogicalPlan, Origin, Plan, PlanNode, ReadSource, SetOperation, StreamScan, SubqueryKind,
 };
 
 fn stream_of(source: ReadSource) -> LogicalPlan {
@@ -120,6 +120,7 @@ fn a_stream_and_a_table_of_one_name_encode_apart() {
         source: source.clone(),
         output: output.clone(),
         version: None,
+        identity: None,
         variant_requests: Vec::new(),
     }));
     assert_ne!(stream, table);
@@ -205,6 +206,38 @@ fn the_output_mode_must_fit_the_aggregates() {
     starts(distinct(rate()), Append, Some("without watermark"));
     starts(distinct(rate()), Update, None);
     starts(distinct(rate()), Complete, None);
+}
+
+/// Also the calls a batch query expands: a filtered one, and several argument sets.
+#[test]
+fn distinct_aggregates_are_refused() {
+    let count = |arg: Expr, filter: Option<Expr>| {
+        Expr::new(ExprNode::Function(FunctionCall {
+            name: "count".to_owned(),
+            qualifier: Vec::new(),
+            args: vec![Arc::new(arg)],
+            arg_names: Vec::new(),
+            distinct: true,
+            filter: filter.map(Arc::new),
+            within_group: Vec::new(),
+            sql_operator: None,
+        }))
+    };
+    let filtered = count(c("value"), Some(eq(c("value"), int(5))));
+    let other = count(eq(c("value"), int(1)), None);
+    for calls in [
+        vec![count(c("value"), None)],
+        vec![filtered],
+        vec![count(c("value"), None), other],
+    ] {
+        for mode in [OutputMode::Update, OutputMode::Complete] {
+            starts(
+                rate().aggregate(vec![c("value")], calls.clone()),
+                mode,
+                Some("Distinct aggregations are not supported"),
+            );
+        }
+    }
 }
 
 #[test]

@@ -46,6 +46,7 @@ fn drift(session: &Session, table: &Path, statements: &[&str]) {
     let version = stored.entry.state.table_version.unwrap();
     let writes = i64::try_from(statements.len()).unwrap();
     stored.entry.state.table_version = Some(version + writes);
+    stored.entry.state.row_sum = Some("of the rows before".to_owned());
     store.replace(stored.entry, stored.revision).unwrap();
 }
 
@@ -109,7 +110,7 @@ fn a_view_that_drifted_is_repaired() {
     let dir = tempfile::tempdir().unwrap();
     let (session, source) = checked_view(dir.path(), "a");
     sql(&session, &format!("INSERT INTO {source} VALUES (2), (2)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert!(recorded(&session).is_empty());
     let table = dir.path().join("mv");
     let statements = [
@@ -134,6 +135,9 @@ fn a_view_that_drifted_is_repaired() {
     let version = found[0].table_version.unwrap();
     assert_eq!(*repaired, Some(version + 1));
     assert_eq!(values(&session, &table), [1, 2, 2]);
+    let store = &session.runtime().mvs.store;
+    let repaired_state = store.get(&name(&session)).unwrap().unwrap().entry.state;
+    assert_eq!(repaired_state.row_sum, None);
 
     // The repair is the view's own commit: nothing to refresh, and nothing left to repair.
     let again = checks(&session);

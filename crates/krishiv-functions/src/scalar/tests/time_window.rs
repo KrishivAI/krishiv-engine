@@ -134,6 +134,26 @@ fn the_result_keeps_the_time_columns_type() {
     );
 }
 
+/// Spark's `window` column is nullable for sliding windows only.
+#[test]
+fn only_sliding_windows_are_nullable() {
+    let nullable = |window, slide| {
+        let args = vec![
+            BindArg::from(ltz(&[Some(0)]).data_type().clone()),
+            BindArg::Literal(long(window)),
+            BindArg::Literal(long(slide)),
+            BindArg::Literal(long(0)),
+        ];
+        let f = bind_scalar("__time_windows", &args, &BindOptions::new()).unwrap();
+        let arrow_schema::DataType::List(field) = f.return_type() else {
+            panic!("not a list");
+        };
+        field.is_nullable()
+    };
+    assert!(!nullable(MIN, MIN));
+    assert!(nullable(2 * MIN, MIN));
+}
+
 #[test]
 fn window_time_is_the_last_microsecond_of_the_window() {
     let ts = ltz(&[Some(0), None]);

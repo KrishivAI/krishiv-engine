@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use krishiv_common::error::KrishivError;
 use krishiv_connectors_iceberg::NewTable;
 use krishiv_plan::analyzer::{TableIdent, TableInfo};
-use krishiv_types::{DataType, StructField};
+use krishiv_types::{DataType, Srid, StructField};
 use serde_json::{Value, json};
 
 use super::unsupported;
@@ -35,7 +35,7 @@ fn too_many_fields() -> KrishivError {
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE` for a type Iceberg cannot hold, a `USING` of another format,
-/// and a partition column the table does not have.
+/// and a partition column the table does not have or that is a geometry or geography.
 pub(super) fn request(info: &TableInfo) -> Result<Value, KrishivError> {
     let mut ids = Ids(0);
     // Iceberg numbers every column of a level before it goes into any of them.
@@ -62,6 +62,11 @@ pub(super) fn request(info: &TableInfo) -> Result<Value, KrishivError> {
                 "PARTITIONED BY {partition}, which is not a column of the table"
             )));
         };
+        if let Some(ty) = spatial_type(&column.data_type)? {
+            return Err(unsupported(format!(
+                "Invalid source type {ty} for transform: identity"
+            )));
+        }
         let field_id = i32::try_from(index)
             .ok()
             .and_then(|i| FIRST_PARTITION_ID.checked_add(i))
@@ -152,7 +157,35 @@ pub(super) fn properties(info: &TableInfo) -> Result<BTreeMap<String, String>, K
     Ok(properties)
 }
 
+/// Iceberg's name of a geometry or geography type, `None` for another type.
+///
+/// # Errors
+/// `KRISHIV_UNSUPPORTED_FEATURE` with Java's text (`SparkTypeToType`) for a type of mixed SRIDs.
+fn spatial_type(data_type: &DataType) -> Result<Option<String>, KrishivError> {
+    let (srid, geography) = match data_type {
+        DataType::Geometry { srid } => (*srid, false),
+        DataType::Geography { srid } => (*srid, true),
+        _ => return Ok(None),
+    };
+    let name = if geography { "geography" } else { "geometry" };
+    let Srid::Fixed(srid) = srid else {
+        return Err(unsupported(format!(
+            "Cannot convert Spark {name} with mixed SRID to Iceberg"
+        )));
+    };
+    let crs = Srid::crs(srid, geography)
+        .ok_or_else(|| unsupported(format!("a {name} of SRID {srid} in an Iceberg table")))?;
+    Ok(Some(if geography {
+        format!("geography({crs}, spherical)")
+    } else {
+        format!("geometry({crs})")
+    }))
+}
+
 fn type_of(data_type: &DataType, ids: &mut Ids) -> Result<Value, KrishivError> {
+    if let Some(name) = spatial_type(data_type)? {
+        return Ok(json!(name));
+    }
     let name = match data_type {
         DataType::Boolean => "boolean",
         DataType::Byte | DataType::Short | DataType::Integer => "int",
@@ -164,6 +197,7 @@ fn type_of(data_type: &DataType, ids: &mut Ids) -> Result<Value, KrishivError> {
         DataType::Date => "date",
         DataType::Timestamp => "timestamptz",
         DataType::TimestampNtz => "timestamp",
+        DataType::Null => "unknown",
         DataType::Decimal(d) => {
             return Ok(json!(format!("decimal({}, {})", d.precision(), d.scale())));
         }
@@ -220,7 +254,7 @@ mod tests {
     use std::sync::Arc;
 
     use krishiv_plan::analyzer::{TableColumn, TableIdent, TableInfo};
-    use krishiv_types::{ArrayType, DataType, MapType};
+    use krishiv_types::{ArrayType, DataType, MapType, Srid};
     use serde_json::json;
 
     use super::request;
@@ -288,9 +322,49 @@ mod tests {
         );
     }
 
+    /// The types and errors of `tests/fixtures/iceberg-1.12.0/geo` (Spark 4.1 + Iceberg 1.12.0).
+    #[test]
+    fn unknown_geometry_and_geography_have_their_iceberg_names() {
+        let geometry = |srid| DataType::Geometry { srid };
+        let geography = |srid| DataType::Geography { srid };
+        for (ty, name) in [
+            (DataType::Null, "unknown"),
+            (geometry(Srid::Fixed(4326)), "geometry(OGC:CRS84)"),
+            (geometry(Srid::Fixed(0)), "geometry(SRID:0)"),
+            (geometry(Srid::Fixed(3857)), "geometry(EPSG:3857)"),
+            (
+                geography(Srid::Fixed(4326)),
+                "geography(OGC:CRS84, spherical)",
+            ),
+        ] {
+            let body = request(&info(vec![("v", ty, true)])).unwrap();
+            assert_eq!(body["schema"]["fields"][0]["type"], json!(name));
+        }
+        for (ty, name) in [
+            (geometry(Srid::Any), "geometry"),
+            (geography(Srid::Any), "geography"),
+        ] {
+            let error = request(&info(vec![("v", ty, true)])).unwrap_err();
+            let text = format!("Cannot convert Spark {name} with mixed SRID to Iceberg");
+            assert!(error.to_string().contains(&text), "{error}");
+        }
+        let mut t = info(vec![("v", geometry(Srid::Fixed(4326)), true)]);
+        t.partition_columns = vec!["v".to_owned()];
+        let error = request(&t).unwrap_err();
+        let text = "Invalid source type geometry(OGC:CRS84) for transform: identity";
+        assert!(error.to_string().contains(text), "{error}");
+    }
+
     #[test]
     fn what_iceberg_cannot_hold_is_refused() {
-        assert!(request(&info(vec![("v", DataType::Null, true)])).is_err());
+        assert!(
+            request(&info(vec![(
+                "v",
+                DataType::DEFAULT_YEAR_MONTH_INTERVAL,
+                true
+            )]))
+            .is_err()
+        );
         let mut t = info(vec![("a", DataType::Long, true)]);
         t.partition_columns = vec!["nope".to_owned()];
         assert!(request(&t).is_err());

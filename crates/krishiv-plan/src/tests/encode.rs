@@ -531,6 +531,7 @@ fn a_pinned_schema_enters_the_key_of_a_scan() {
             output: Vec::new(),
             version,
             variant_requests: Vec::new(),
+            identity: None,
         })))
     };
     let pin = |version, schema_id| {

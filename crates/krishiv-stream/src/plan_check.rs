@@ -170,6 +170,16 @@ impl OperatorDescriptor {
         }
     }
 
+    /// This operator with its [`Self::DEFAULT_STATE`] named `name`, the name the operator opens it
+    /// under and puts in its snapshots.
+    #[must_use]
+    pub fn with_state_name(mut self, name: String) -> Self {
+        if let Some(schemas) = self.states.remove(Self::DEFAULT_STATE) {
+            self.states.insert(name, schemas);
+        }
+        self
+    }
+
     /// This operator with `lineage`.
     #[must_use]
     pub fn with_lineage(mut self, lineage: u64) -> Self {
@@ -426,8 +436,9 @@ pub enum Matching {
 /// first state whose schema changed in a way Spark refuses, then the first class again for a pair
 /// whose `detail` differs under [`Matching::Lineage`];
 /// `INVALID_LOG_VERSION.MAX_SUPPORTED_VERSION` before those, also with `schema_check` off, for a
-/// stored state whose `value_encoding_version` is above the plan operator's (D5), and
-/// `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` there too for a state whose key format changed.
+/// stored state whose `value_encoding_version` is above the plan operator's (D5), and, there too,
+/// `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` for a state whose key format changed and the first class for an aggregate
+/// none of whose stored states the plan's reads.
 pub fn match_operators(
     stored: &[OperatorDescriptor],
     plan: &[OperatorDescriptor],
@@ -445,6 +456,17 @@ pub fn match_operators(
     for &(s, p) in &pairs {
         check_value_encoding(&stored[s], &plan[p])?;
         check_key_formats(&stored[s], &plan[p])?;
+    }
+    if let Some(&(s, p)) = (pairs.iter()).find(|&&(s, p)| !keeps_state(&stored[s], &plan[p])) {
+        let names = |op: &OperatorDescriptor| op.states.keys().cloned().collect::<Vec<_>>();
+        let why = format!(
+            "{}: its state is laid out in another way (`{}`, in the checkpoint `{}`), as after a watermark was added, \
+             removed or moved to another grouping key",
+            plan[p].describe(p),
+            names(&plan[p]).join("`, `"),
+            names(&stored[s]).join("`, `"),
+        );
+        return Err(not_match_because(stored, plan, why));
     }
     if schema_check {
         for &(s, p) in &pairs {
@@ -595,7 +617,12 @@ fn check_schemas(
     plan: &OperatorDescriptor,
 ) -> Result<(), KrishivError> {
     for (name, new) in &plan.states {
-        let Some(old) = stored.states.get(name) else {
+        let same_base = || {
+            let base = keyed_base(name)?;
+            let mut states = stored.states.iter();
+            states.find_map(|(n, old)| (keyed_base(n) == Some(base)).then_some(old))
+        };
+        let Some(old) = stored.states.get(name).or_else(same_base) else {
             continue;
         };
         if !fields_compatible(&new.key, &old.key) {
@@ -614,6 +641,28 @@ fn check_schemas(
         }
     }
     Ok(())
+}
+
+/// Whether the aggregate `plan` reads any state of `stored`. Its state's name says how the key is laid out, so with no
+/// name in common it would start empty while the sources go on: the groups so far would be lost without a word. Other
+/// kinds may drop and add states.
+fn keeps_state(stored: &OperatorDescriptor, plan: &OperatorDescriptor) -> bool {
+    plan.kind != OperatorKind::StateStoreSave
+        || stored.states.is_empty()
+        || (plan.states.keys()).any(|new| {
+            stored
+                .states
+                .keys()
+                .any(|old| state_base(old) == state_base(new))
+        })
+}
+
+/// `agg` of `agg.k1` and `agg.k1.c1`; `None` for a name without a key format.
+fn keyed_base(name: &str) -> Option<&str> {
+    let (base, format) = name.split_once(".k")?;
+    format
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then_some(base)
 }
 
 /// D5: a stored state whose value encoding is newer than the plan's operator reads is a hard

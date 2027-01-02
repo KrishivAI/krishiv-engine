@@ -3,7 +3,8 @@
 //! session keeps, the conversion of read options, the mapping of a connector's failure to a
 //! Krishiv error, and the analyzer's [`ConnectorResolver`] over them.
 //!
-//! Local only in 0.4: a plan that reads through a connector is refused by the plan codec.
+//! A plan carries a connector by name and version (`ReadSource::Connector`), never the connector
+//! itself: a process that runs such a plan needs the same connector registered.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
@@ -13,12 +14,14 @@ use krishiv_common::error::{
     KrishivConnectorInvalidOption, KrishivConnectorIo, KrishivConnectorNotFound, KrishivError,
     KrishivExperimentalFeatureDisabled, KrishivUnsupportedFeature,
 };
-use krishiv_common::secret::{OptionValue, SecretValue};
+use krishiv_common::redact::redact;
+use krishiv_common::secret::{OptionValue, SecretString, SecretValue};
 use krishiv_connector_sdk::{
     Connector, ConnectorError, ConnectorErrorKind, OpenRequest, OptionValue as SdkValue, Options,
     Secret,
 };
-use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, TableColumn};
+use krishiv_io::IoContext;
+use krishiv_plan::analyzer::{BoxFuture, ConnectorResolver, ConnectorSchema, TableColumn};
 use krishiv_types::{DataType, StructType};
 
 /// The config key that turns the connector SDK on.
@@ -79,6 +82,18 @@ impl ConnectorRegistry {
         })
     }
 
+    /// The version of the connector registered as `name`, as a plan carries it.
+    ///
+    /// # Errors
+    /// `DATA_SOURCE_NOT_FOUND` when no connector has the name.
+    pub fn version(&self, name: &str) -> Result<krishiv_plan::ConnectorVersion, KrishivError> {
+        let v = self.get(name)?.version();
+        Ok(krishiv_plan::ConnectorVersion {
+            major: v.major,
+            minor: v.minor,
+        })
+    }
+
     /// A new registry holding the same connectors (a cloned session's): registering into either
     /// later does not change the other.
     #[must_use]
@@ -103,11 +118,33 @@ impl ConnectorRegistry {
     }
 }
 
-/// The plan's read options as the SDK's.
+/// `options` with every `secret('scope', 'key')` reference replaced by its value, resolved for the
+/// principal of `io`. Call it right before a connector is opened: the result holds plaintext and
+/// must not reach a plan, which keeps the reference.
 ///
 /// # Errors
-/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference: 0.4 has no
-/// secret provider to resolve it.
+/// What the secret provider reports: no `USAGE` on the scope, an unknown secret, a provider that
+/// cannot answer.
+pub async fn resolve_references(
+    options: &BTreeMap<String, OptionValue>,
+    io: &IoContext,
+) -> Result<BTreeMap<String, OptionValue>, KrishivError> {
+    let mut out = options.clone();
+    for value in out.values_mut() {
+        if let OptionValue::Secret(SecretValue::Reference { scope, key }) = value {
+            let plain = io.secrets().resolve(io.principal(), scope, key).await?;
+            *value = OptionValue::Secret(SecretValue::Inline(plain));
+        }
+    }
+    Ok(out)
+}
+
+/// The plan's read options as the SDK's, after [`resolve_references`].
+///
+/// # Errors
+/// `KRISHIV_CONNECTOR_INVALID_OPTION` for a `secret('scope', 'key')` reference that was not
+/// resolved, and for two keys that differ only in case: the SDK's keys ignore case, so one value
+/// would silently replace the other.
 pub fn sdk_options(
     connector: &str,
     options: &BTreeMap<String, OptionValue>,
@@ -123,14 +160,131 @@ pub fn sdk_options(
             OptionValue::Secret(SecretValue::Reference { .. }) => {
                 return Err(KrishivConnectorInvalidOption {
                     connector: connector.to_owned(),
-                    message: format!("option `{key}`: secret references are not resolved in 0.4"),
+                    message: format!("option `{key}`: the secret reference was not resolved"),
                 }
                 .into());
             }
         };
+        if out.get(key).is_some() {
+            return Err(KrishivConnectorInvalidOption {
+                connector: connector.to_owned(),
+                message: format!("option `{key}` is given twice, in different cases"),
+            }
+            .into());
+        }
         out.insert(key, v);
     }
     Ok(out)
+}
+
+/// Whether the option table of `connector` names `key`, and as a secret.
+fn declared(connector: &dyn Connector, key: &str) -> Option<bool> {
+    let table = connector.options()?;
+    let spec = table.iter().find(|s| s.name.eq_ignore_ascii_case(key))?;
+    Some(spec.sensitive)
+}
+
+/// Whether `value`, the `paths` option, may hide credentials: a path in it carries them, or it
+/// is no JSON array of strings and nothing can tell.
+fn paths_hide_credentials(value: &str) -> bool {
+    serde_json::from_str::<Vec<String>>(value).map_or(true, |paths| {
+        paths
+            .into_iter()
+            .any(|p| !matches!(OptionValue::from_user("path", p), OptionValue::Plain(_)))
+    })
+}
+
+/// Whether the plain `value` of `key` may be shown in a plan of `connector`. The engine's own
+/// `krishiv.internal.*` keys may, and so may the paths of a connector that has an option table,
+/// unless they carry credentials. Every other key is the table's to decide, and a connector
+/// without a table has none shown.
+fn may_show(connector: &dyn Connector, key: &str, value: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    if key.starts_with("krishiv.internal.") {
+        return true;
+    }
+    if connector.options().is_some() && (key == "path" || key == "paths") {
+        return declared(connector, &key) != Some(true)
+            && (key == "path" || !paths_hide_credentials(value));
+    }
+    declared(connector, &key) == Some(false)
+}
+
+/// `options` as a plan carries them: every value that may not be shown is an inline secret, so
+/// `EXPLAIN`, the plan's bytes and messages never show it. A secret reference stays one.
+#[must_use]
+pub fn mark_sensitive(
+    connector: &dyn Connector,
+    options: &BTreeMap<String, OptionValue>,
+) -> BTreeMap<String, OptionValue> {
+    let mark = |(key, value): (&String, &OptionValue)| {
+        let value = match value {
+            OptionValue::Plain(s) if !may_show(connector, key, s) => {
+                OptionValue::Secret(SecretValue::Inline(SecretString::new(s.clone())))
+            }
+            other => other.clone(),
+        };
+        (key.clone(), value)
+    };
+    options.iter().map(mark).collect()
+}
+
+/// Marked `options` as `connector` is given them. A connector with an option table gets every
+/// hidden value as a secret, except its paths: a key its table does not know may be one a newer
+/// version marks sensitive. A connector without a table gets a value as plain text unless its key
+/// or its text says it is a secret, which is how it reads an ordinary option.
+#[must_use]
+pub fn handed_options(
+    connector: &dyn Connector,
+    options: &BTreeMap<String, OptionValue>,
+) -> BTreeMap<String, OptionValue> {
+    let untabled = connector.options().is_none();
+    let is_path = |key: &str| key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("paths");
+    let hand = |(key, value): (&String, &OptionValue)| {
+        let value = match value {
+            OptionValue::Secret(SecretValue::Inline(s))
+                if untabled || (is_path(key) && declared(connector, key) != Some(true)) =>
+            {
+                OptionValue::from_user(key, s.expose_secret())
+            }
+            other => other.clone(),
+        };
+        (key.clone(), value)
+    };
+    options.iter().map(hand).collect()
+}
+
+/// A plan's options with their secret references resolved, for one `open`. It holds plaintext, so
+/// it must not reach a plan.
+#[derive(Debug)]
+pub struct ResolvedOptions {
+    /// Every option, hidden ones as secrets: what an error text is scrubbed of.
+    pub all: BTreeMap<String, OptionValue>,
+    /// What the connector is given ([`handed_options`]). The value of a reference is a secret here
+    /// also for a connector without an option table.
+    pub handed: BTreeMap<String, OptionValue>,
+}
+
+/// The [`mark_sensitive`]d `options` of a plan, ready to open `connector` with. Each reference is
+/// resolved once, so the value an error is scrubbed of is the one the connector was given.
+///
+/// # Errors
+/// As [`resolve_references`].
+pub async fn open_options(
+    connector: &dyn Connector,
+    options: &BTreeMap<String, OptionValue>,
+    io: &IoContext,
+) -> Result<ResolvedOptions, KrishivError> {
+    let all = resolve_references(options, io).await?;
+    let mut handed = handed_options(connector, options);
+    for (key, value) in &mut handed {
+        if matches!(value, OptionValue::Secret(SecretValue::Reference { .. }))
+            && let Some(resolved) = all.get(key)
+        {
+            *value = resolved.clone();
+        }
+    }
+    Ok(ResolvedOptions { all, handed })
 }
 
 /// The options and paths of an `open` request. The `path` and `paths` options, which is how a read's
@@ -146,9 +300,12 @@ pub fn open_arguments(
     mut paths: Vec<String>,
 ) -> Result<(Options, Vec<String>), KrishivError> {
     let is_path = |key: &str| key.eq_ignore_ascii_case("path") || key.eq_ignore_ascii_case("paths");
+    // The engine's own keys are not the connector's options.
+    let mut options = options.clone();
+    options.retain(|key, _| !key.to_ascii_lowercase().starts_with("krishiv.internal."));
     let mut rest = options.clone();
     rest.retain(|key, _| !is_path(key));
-    let all = sdk_options(connector, options)?;
+    let all = sdk_options(connector, &options)?;
     let named = usize::from(!paths.is_empty())
         + ["path", "paths"]
             .iter()
@@ -191,10 +348,11 @@ pub fn open_arguments(
 }
 
 /// A connector's failure as a Krishiv error. The message is the connector's own text with
-/// every secret value of `options` removed (a connector may echo what it was given).
+/// every secret value of `options` removed (a connector may echo what it was given), then
+/// passed through [`redact`] for the credentials no option marks.
 #[must_use]
 pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError) -> KrishivError {
-    let message = scrub(&error.message, options);
+    let message = redact(&scrub(&error.message, options)).into_owned();
     let connector = connector.to_owned();
     match error.kind {
         ConnectorErrorKind::Unsupported => KrishivUnsupportedFeature { feature: message }.into(),
@@ -208,24 +366,170 @@ pub fn krishiv_error(connector: &str, options: &Options, error: &ConnectorError)
     }
 }
 
-/// `text` with each non-empty secret option value replaced by `***` (a short secret may also hide
-/// matching text that is not the secret: over-redaction is the safe side). An empty value is
-/// skipped: replacing it would put `***` between every character.
+/// `text` with every stretch that secret option values cover replaced by one `***` (a short secret may also hide
+/// matching text that is not the secret: over-redaction is the safe side). An empty value is skipped. A secret `paths`
+/// array reaches the connector as its single paths ([`open_arguments`]), so each of them is a secret too.
+///
+/// Every secret is looked for in `text` itself, never in a text already redacted: secrets that overlap are hidden
+/// whole, and a secret made of asterisks cannot match a `***` and grow the result.
 pub(super) fn scrub(text: &str, options: &Options) -> String {
-    let mut out = text.to_owned();
+    let mut decoded: Vec<Secret> = Vec::new();
+    let mut parts: Vec<&str> = Vec::new();
     for key in options.keys() {
         if let Some(secret) = options.secret(key) {
-            let s = secret.expose();
-            if !s.is_empty() {
-                out = out.replace(s, "***");
-            }
-            // A secret that is a URL also hides its own secret parts when one is quoted alone.
-            for part in url_secret_parts(s) {
-                out = out.replace(part, "***");
+            add_parts(secret.expose(), &mut parts);
+            if key.eq_ignore_ascii_case("paths") {
+                json_paths(secret.expose(), &mut parts, &mut decoded);
             }
         }
     }
+    for path in &decoded {
+        add_parts(path.expose(), &mut parts);
+    }
+    // One search each: a URL may repeat a query value many times.
+    parts.sort_unstable();
+    parts.dedup();
+    let mut covered = vec![false; text.len()];
+    for part in parts {
+        cover(text, part, &mut covered);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut hidden = false;
+    for (at, c) in text.char_indices() {
+        let covered = covered.get(at).copied().unwrap_or(true);
+        if !covered {
+            out.push(c);
+        } else if !hidden {
+            out.push_str("***");
+        }
+        hidden = covered;
+    }
     out
+}
+
+/// Adds `secret` to `parts`, and the secret parts of one that is a URL, as a message may quote one alone.
+fn add_parts<'a>(secret: &'a str, parts: &mut Vec<&'a str>) {
+    parts.push(secret);
+    parts.extend(url_secret_parts(secret));
+}
+
+/// The strings of the JSON array `json`, a secret `paths` value: one without escapes is borrowed into `parts`, one
+/// with escapes is decoded into a `Secret` of `decoded`. `serde_json` is not used here: it decodes escapes in a buffer
+/// of its own, which it frees without overwriting. [`open_arguments`] has refused anything but an array of strings.
+fn json_paths<'a>(json: &'a str, parts: &mut Vec<&'a str>, decoded: &mut Vec<Secret>) {
+    let mut rest = json;
+    while let Some((_, string)) = rest.split_once('"') {
+        let mut after_backslash = false;
+        let mut escapes = false;
+        let end = string.bytes().position(|b| {
+            let literal = std::mem::take(&mut after_backslash);
+            after_backslash = !literal && b == b'\\';
+            escapes |= after_backslash;
+            !literal && b == b'"'
+        });
+        let Some((raw, tail)) = end.and_then(|end| string.split_at_checked(end)) else {
+            return;
+        };
+        if escapes {
+            decoded.extend(unescaped(raw));
+        } else {
+            add_parts(raw, parts);
+        }
+        rest = tail.get(1..).unwrap_or_default();
+    }
+}
+
+/// The text of the JSON string `raw` (without its quotes), or `None` for an invalid escape. The only copy made is the
+/// `Secret`: it never grows, as no escape is shorter than its character.
+fn unescaped(raw: &str) -> Option<Secret> {
+    let mut out = String::with_capacity(raw.len());
+    let valid = unescape_into(raw, &mut out).is_some();
+    let out = Secret::new(out);
+    valid.then_some(out)
+}
+
+fn unescape_into(raw: &str, out: &mut String) -> Option<()> {
+    let mut rest = raw;
+    while let Some((plain, escape)) = rest.split_once('\\') {
+        out.push_str(plain);
+        let kind = escape.chars().next()?;
+        rest = escape.get(kind.len_utf8()..)?;
+        out.push(match kind {
+            '"' | '\\' | '/' => kind,
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                let first = hex_unit(&mut rest)?;
+                if (0xD800..0xDC00).contains(&first) {
+                    rest = rest.strip_prefix("\\u")?;
+                    let second = hex_unit(&mut rest)?;
+                    char::decode_utf16([first, second]).next()?.ok()?
+                } else {
+                    char::from_u32(u32::from(first))?
+                }
+            }
+            _ => return None,
+        });
+    }
+    out.push_str(rest);
+    Some(())
+}
+
+/// Takes the four hex digits of a `\u` escape off `rest`.
+fn hex_unit(rest: &mut &str) -> Option<u16> {
+    let (digits, tail) = rest.split_at_checked(4)?;
+    *rest = tail;
+    u16::from_str_radix(digits, 16).ok()
+}
+
+/// Marks the bytes of `text` that `part` covers, at every place it occurs, overlapping ones included. The time is
+/// linear in both lengths (Knuth-Morris-Pratt), also for a part that overlaps itself at every byte.
+fn cover(text: &str, part: &str, covered: &mut [bool]) {
+    let part_bytes = part.as_bytes();
+    if part_bytes.is_empty() {
+        return;
+    }
+    let Some(first) = text.find(part) else {
+        return;
+    };
+    // For each prefix of the part, the length of its longest proper prefix that is also its suffix.
+    let mut borders = Vec::with_capacity(part_bytes.len());
+    borders.push(0);
+    let mut border = 0;
+    for byte in part_bytes.iter().skip(1) {
+        border = extend_match(part_bytes, &borders, border, *byte);
+        borders.push(border);
+    }
+    let mut matched = 0;
+    let mut marked = first;
+    for (at, byte) in text.bytes().enumerate().skip(first) {
+        matched = extend_match(part_bytes, &borders, matched, byte);
+        if matched == part_bytes.len() {
+            // Only what the place before did not mark.
+            let end = at + 1;
+            if let Some(bytes) = covered.get_mut(marked.max(end - matched)..end) {
+                bytes.fill(true);
+            }
+            marked = end;
+        }
+    }
+}
+
+/// The length of the longest prefix of `part` that ends at `byte`, when `matched` bytes matched before it.
+fn extend_match(part: &[u8], borders: &[usize], mut matched: usize, byte: u8) -> usize {
+    loop {
+        if part.get(matched) == Some(&byte) {
+            return matched + 1;
+        }
+        let shorter = matched.checked_sub(1).and_then(|last| borders.get(last));
+        let Some(shorter) = shorter else {
+            return 0;
+        };
+        matched = *shorter;
+    }
 }
 
 /// The password of a URL's userinfo and the values of its query, which a message may quote
@@ -263,13 +567,26 @@ fn url_secret_parts(url: &str) -> Vec<&str> {
 pub struct ConnectorSchemas {
     registry: Arc<ConnectorRegistry>,
     enabled: bool,
+    io: Option<IoContext>,
 }
 
 impl ConnectorSchemas {
     /// A resolver over `registry`; `enabled` is the value of [`SDK_KEY`] for this query.
     #[must_use]
     pub fn new(registry: Arc<ConnectorRegistry>, enabled: bool) -> Self {
-        Self { registry, enabled }
+        Self {
+            registry,
+            enabled,
+            io: None,
+        }
+    }
+
+    /// Resolves the secret references of the options through `io`, for its principal. Without it
+    /// a reference is refused.
+    #[must_use]
+    pub fn with_io(mut self, io: IoContext) -> Self {
+        self.io = Some(io);
+        self
     }
 }
 
@@ -279,7 +596,7 @@ impl ConnectorResolver for ConnectorSchemas {
         name: &'a str,
         options: &'a BTreeMap<String, OptionValue>,
         schema: Option<&'a StructType>,
-    ) -> BoxFuture<'a, Result<Vec<TableColumn>, KrishivError>> {
+    ) -> BoxFuture<'a, Result<ConnectorSchema, KrishivError>> {
         Box::pin(async move {
             if !self.enabled {
                 return Err(KrishivExperimentalFeatureDisabled {
@@ -289,7 +606,17 @@ impl ConnectorResolver for ConnectorSchemas {
                 .into());
             }
             let connector = self.registry.get(name)?;
-            let opts = sdk_options(name, options)?;
+            let marked = mark_sensitive(connector.as_ref(), options);
+            // The plan gets `marked`, which keeps the references: only the connector sees values.
+            let resolved = match &self.io {
+                Some(io) => open_options(connector.as_ref(), &marked, io).await?,
+                // A reference is refused below.
+                None => ResolvedOptions {
+                    handed: handed_options(connector.as_ref(), &marked),
+                    all: marked.clone(),
+                },
+            };
+            let opts = sdk_options(name, &resolved.all)?;
             let user_schema = schema.map(|s| {
                 let fields: Vec<_> = s
                     .fields()
@@ -298,13 +625,13 @@ impl ConnectorResolver for ConnectorSchemas {
                     .collect();
                 Arc::new(arrow_schema::Schema::new(fields))
             });
-            let (request_options, paths) = open_arguments(name, options, Vec::new())?;
+            let (request_options, paths) = open_arguments(name, &resolved.handed, Vec::new())?;
             let req = OpenRequest::analyze(request_options, paths, user_schema);
             let table = connector
                 .open(&req)
                 .await
                 .map_err(|e| krishiv_error(name, &opts, &e))?;
-            table
+            let columns = table
                 .schema()
                 .fields()
                 .iter()
@@ -315,18 +642,33 @@ impl ConnectorResolver for ConnectorSchemas {
                         f.is_nullable(),
                     ))
                 })
-                .collect()
+                .collect::<Result<_, KrishivError>>()?;
+            Ok(ConnectorSchema {
+                columns,
+                snapshot: table.snapshot(),
+                options: marked,
+            })
         })
+    }
+
+    fn version(&self, name: &str) -> Result<krishiv_plan::ConnectorVersion, KrishivError> {
+        self.registry.version(name)
     }
 }
 
+mod plan;
 mod pushdown;
 mod scan;
+mod secret_use;
 mod sink;
-pub use scan::ConnectorTable;
+pub use plan::plan_connector_scans;
+pub use scan::{ConnectorTable, PlanHost};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod sink_tests;
+
+#[cfg(test)]
+mod splits_tests;

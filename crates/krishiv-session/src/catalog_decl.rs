@@ -43,7 +43,9 @@
 //!
 //! `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 //! with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
-//! client, the exchange's actor). `forward` takes no token endpoint, client or actor setting. The
+//! client, the exchange's actor). With `actorToken = none` the two are optional, together: the server
+//! then logs in as that client on the exchange request itself and sends no actor token. `forward`
+//! takes no token endpoint, client or actor setting. The
 //! names `delegation` and `vended` are reserved: `krishiv.catalog.delegation.*` and
 //! `krishiv.catalog.vended.*` are engine settings, never a catalog.
 
@@ -65,7 +67,7 @@ pub const DEFAULT_CATALOG_KEY: &str = "krishiv.catalog.default";
 /// `key` after `prefix`, the prefix matched in any ASCII letter case: the one prefix match of
 /// [`is_catalog_key`] and [`CatalogDeclarations::parse`], so no key one routes to the
 /// declarations is missed by the other (review 58a2 B1).
-fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
+pub(crate) fn strip_prefix_ci<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
     let head = key.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
         .then(|| key.get(prefix.len()..))
@@ -238,8 +240,8 @@ impl Delegation {
     }
 }
 
-/// The actor token of a token exchange: the server's own client credentials at the declared
-/// token endpoint.
+/// The server's own client credentials at the declared token endpoint of an exchange: for its actor
+/// token, or for the login of the exchange request itself.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActorClient {
     /// `clientId`.
@@ -290,6 +292,9 @@ pub enum CatalogAuth {
         scope: Option<String>,
         /// The actor of an exchange (`actorToken = client-credentials`); `None` sends none.
         actor: Option<ActorClient>,
+        /// The client the server logs in as on the exchange itself (`actorToken = none` with `clientId`
+        /// and `clientSecret`); `None` logs in as none.
+        client: Option<ActorClient>,
     },
 }
 
@@ -318,6 +323,7 @@ impl std::fmt::Debug for CatalogAuth {
                 token_endpoint,
                 scope,
                 actor,
+                client,
             } => f
                 .debug_struct("Delegated")
                 .field("delegation", delegation)
@@ -325,6 +331,7 @@ impl std::fmt::Debug for CatalogAuth {
                 .field("token_endpoint", &token_endpoint.as_deref().map(shown_uri))
                 .field("scope", scope)
                 .field("actor", actor)
+                .field("client", client)
                 .finish(),
         }
     }
@@ -1354,6 +1361,7 @@ fn delegated(
             token_endpoint: None,
             scope,
             actor: None,
+            client: None,
         });
     }
     let token_endpoint = need(
@@ -1368,24 +1376,33 @@ fn delegated(
             "the token endpoint must be https (or http with allowInsecure)",
         ));
     }
-    let actor = match get("actorToken") {
-        None | Some((_, "client-credentials")) => Some(ActorClient {
-            client_id: need("clientId", "actorToken = client-credentials needs clientId")?,
-            client_secret: secret("clientSecret")?.ok_or_else(|| {
-                invalid(
-                    &key_of("clientSecret"),
-                    "",
-                    "actorToken = client-credentials needs clientSecret",
-                )
-            })?,
-        }),
+    let (actor, client) = match get("actorToken") {
+        None | Some((_, "client-credentials")) => (
+            Some(ActorClient {
+                client_id: need("clientId", "actorToken = client-credentials needs clientId")?,
+                client_secret: secret("clientSecret")?.ok_or_else(|| {
+                    invalid(
+                        &key_of("clientSecret"),
+                        "",
+                        "actorToken = client-credentials needs clientSecret",
+                    )
+                })?,
+            }),
+            None,
+        ),
         Some((_, "none")) => {
-            for f in ["clientId", "clientSecret"] {
-                if let Some((k, _)) = get(f) {
-                    return Err(invalid(k, "", "actorToken = none sends no client"));
-                }
-            }
-            None
+            let both = "with actorToken = none, set clientId and clientSecret together or neither";
+            let id = get("clientId").filter(|(_, v)| !v.is_empty());
+            let client = match (id, secret("clientSecret")?) {
+                (None, None) => None,
+                (Some((_, id)), Some(client_secret)) => Some(ActorClient {
+                    client_id: id.to_owned(),
+                    client_secret,
+                }),
+                (Some(_), None) => return Err(invalid(&key_of("clientSecret"), "", both)),
+                (None, Some(_)) => return Err(invalid(&key_of("clientId"), "", both)),
+            };
+            (None, client)
         }
         Some((k, v)) => return Err(invalid(k, v, "expected client-credentials or none")),
     };
@@ -1395,6 +1412,7 @@ fn delegated(
         token_endpoint: Some(token_endpoint),
         scope,
         actor,
+        client,
     })
 }
 

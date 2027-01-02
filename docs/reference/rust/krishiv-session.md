@@ -1317,6 +1317,12 @@ pub use revocations::RevokedKind;
 pub use roles::RolePolicy;
 ```
 
+#### Re-export `ScopedRolePolicy`
+
+```rust
+pub use roles::ScopedRolePolicy;
+```
+
 #### Re-export `ScopeCheck`
 
 ```rust
@@ -1417,7 +1423,9 @@ krishiv.catalog.default                = <name>
 
 `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
-client, the exchange's actor). `forward` takes no token endpoint, client or actor setting. The
+client, the exchange's actor). With `actorToken = none` the two are optional, together: the server
+then logs in as that client on the exchange request itself and sends no actor token. `forward`
+takes no token endpoint, client or actor setting. The
 names `delegation` and `vended` are reserved: `krishiv.catalog.delegation.*` and
 `krishiv.catalog.vended.*` are engine settings, never a catalog.
 
@@ -1848,8 +1856,8 @@ The user's own token, when its audience names the catalog.
 - **WithSubscriber**
 #### Struct `ActorClient`
 
-The actor token of a token exchange: the server's own client credentials at the declared
-token endpoint.
+The server's own client credentials at the declared token endpoint of an exchange: for its actor
+token, or for the login of the exchange request itself.
 
 ```rust
 pub struct ActorClient {
@@ -1982,6 +1990,7 @@ pub enum CatalogAuth {
         token_endpoint: Option<String>,
         scope: Option<String>,
         actor: Option<ActorClient>,
+        client: Option<ActorClient>,
     },
 }
 ```
@@ -2029,6 +2038,7 @@ Fields:
 | `token_endpoint` | `Option<String>` | `tokenEndpoint` (required for `exchange`). |
 | `scope` | `Option<String>` | `scope`. |
 | `actor` | `Option<ActorClient>` | The actor of an exchange (`actorToken = client-credentials`); `None` sends none. |
+| `client` | `Option<ActorClient>` | The client the server logs in as on the exchange itself (`actorToken = none` with `clientId`<br>and `clientSecret`); `None` logs in as none. |
 
 ##### Implementations
 
@@ -7916,12 +7926,18 @@ What the last refresh that wrote the table recorded.
 ```rust
 pub struct MvState {
     pub source_versions: std::collections::BTreeMap<String, String>,
+    pub source_tables: std::collections::BTreeMap<String, String>,
     pub table_version: Option<i64>,
     pub refreshed_def: Option<String>,
     pub epoch: u64,
     pub plan_fp: Option<String>,
     pub data_time_us: Option<i64>,
     pub source_commit_time_us: Option<i64>,
+    pub root: Option<RootRef>,
+    pub pending_root: Option<PendingRoot>,
+    pub abandoned_roots: Vec<AbandonedRoot>,
+    pub source_reads: std::collections::BTreeMap<String, SourceMark>,
+    pub row_sum: Option<String>,
 }
 ```
 
@@ -7930,12 +7946,18 @@ pub struct MvState {
 | Name | Type | Documentation |
 |------|------|---------------|
 | `source_versions` | `std::collections::BTreeMap<String, String>` | The version each source was read at, by source name. |
+| `source_tables` | `std::collections::BTreeMap<String, String>` | Every Delta table that refresh read, in `source_versions`' shape. Kept also when the<br>versions are not (a clock function, a source that is not Delta): it is the view's lineage. |
 | `table_version` | `Option<i64>` | The view table's version that refresh committed; `None` before the first one. |
 | `refreshed_def` | `Option<String>` | The fingerprint of the definition that refresh ran (design M4 §3.1). |
 | `epoch` | `u64` | The number of the last sink commit: the next one is larger. |
 | `plan_fp` | `Option<String>` | The fingerprint of the analyzed definition the last refresh ran, as<br>`<fingerprint version>:<32 hex digits>`. |
 | `data_time_us` | `Option<i64>` | The view's data time, in microseconds since the Unix epoch: its rows hold every commit<br>of its sources up to then. `None` when unknown. A refresh that finds nothing new moves it. |
 | `source_commit_time_us` | `Option<i64>` | When the newest source commit it read was made, in microseconds since the Unix epoch;<br>`None` when no source tells. |
+| `root` | `Option<RootRef>` | The saved state an incremental refresh continues from; `None` when there is none. |
+| `pending_root` | `Option<PendingRoot>` | The root of a full refresh that has begun and is not yet recorded as [`Self::root`]. |
+| `abandoned_roots` | `Vec<AbandonedRoot>` | The roots given up, whose refresher may still commit to the view's table. |
+| `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | What each source was read at, by the root of its table. |
+| `row_sum` | `Option<String>` | The row count and the sum of the row hashes of the view's table at [`Self::table_version`], as<br>`<version>:<rows>:<32 hex digits>`; `None` when unknown. Every write of the table sets it or clears it. |
 
 ##### Implementations
 
@@ -8052,6 +8074,531 @@ where
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
+#### Struct `RootRef`
+
+The checkpoint root that holds a view's saved state.
+
+```rust
+pub struct RootRef {
+    pub location: String,
+    pub query_id: String,
+    pub epoch: u64,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `location` | `String` | Its location. |
+| `query_id` | `String` | The id of the query that writes it, and part of the mark of that query's commits. |
+| `epoch` | `u64` | The last epoch the entry records. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> RootRef { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &RootRef) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `PendingRoot`
+
+The checkpoint root of a full refresh, written to the entry before that refresh's first epoch opens so that
+a refresh after a crash finds it.
+
+```rust
+pub struct PendingRoot {
+    pub location: String,
+    pub query_id: String,
+    pub def_fp: String,
+    pub deployment_version: Option<u64>,
+    pub reasons: Vec<String>,
+    pub overwrite: bool,
+    pub source_reads: std::collections::BTreeMap<String, SourceMark>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `location` | `String` | Its location. |
+| `query_id` | `String` | The id of the query that writes it. |
+| `def_fp` | `String` | The fingerprint of the definition the refresh runs, in the form of [`MvState::plan_fp`]. |
+| `deployment_version` | `Option<u64>` | The deployment the refresh belongs to; `None` outside a pipeline. |
+| `reasons` | `Vec<String>` | The refresh's reasons by name, the primary one first. |
+| `overwrite` | `bool` | Whether the refresh must overwrite the table, not commit the difference to it. |
+| `source_reads` | `std::collections::BTreeMap<String, SourceMark>` | The sources by table root, as the refresh found them. A refresh of other tables may not go on with the<br>root; without a value none may. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> PendingRoot { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &PendingRoot) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `AbandonedRoot`
+
+A checkpoint root that was given up.
+
+```rust
+pub struct AbandonedRoot {
+    pub query_id: String,
+    pub abandoned_us: i64,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `query_id` | `String` | The id of the query that wrote it. |
+| `abandoned_us` | `i64` | When it was given up, in microseconds since the Unix epoch. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> AbandonedRoot { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &AbandonedRoot) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `SourceMark`
+
+What a refresh read of one source.
+
+```rust
+pub struct SourceMark {
+    pub table_id: String,
+    pub version: u64,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `table_id` | `String` | The table's own id: a table created again at the same root is another table. |
+| `version` | `u64` | The version read. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Allocation**
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> SourceMark { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **Deserialize**
+  - ```rust
+    fn deserialize<__D>(__deserializer: __D) -> _serde::__private230::Result<Self, <__D as >::Error>
+where
+    __D: _serde::Deserializer<'de> { /* ... */ }
+    ```
+
+- **DeserializeOwned**
+- **Eq**
+- **Equivalent**
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+  - ```rust
+    fn equivalent(self: &Self, key: &K) -> bool { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **PartialEq**
+  - ```rust
+    fn eq(self: &Self, other: &SourceMark) -> bool { /* ... */ }
+    ```
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Serialize**
+  - ```rust
+    fn serialize<__S>(self: &Self, __serializer: __S) -> _serde::__private230::Result<<__S as >::Ok, <__S as >::Error>
+where
+    __S: _serde::Serializer { /* ... */ }
+    ```
+
+- **StructuralPartialEq**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 #### Struct `MvEntry`
 
 One materialized view.
@@ -8094,7 +8641,8 @@ pub struct MvEntry {
 - ```rust
   pub fn decode(bytes: &[u8]) -> Result<Self, KrishivError> { /* ... */ }
   ```
-  Reads [`Self::encode`]'s form.
+  Reads [`Self::encode`]'s form, or that of the format before it. The entry has this build's format either
+  way, so what is written back is of the format it says.
 
 ###### Trait Implementations
 
@@ -8526,6 +9074,7 @@ pub struct RefreshRecord {
     pub outcome: RefreshOutcome,
     pub data_time_before_us: Option<i64>,
     pub data_time_after_us: Option<i64>,
+    pub rows_are_a_sum: bool,
 }
 ```
 
@@ -8541,6 +9090,7 @@ pub struct RefreshRecord {
 | `outcome` | `RefreshOutcome` | How it ended. |
 | `data_time_before_us` | `Option<i64>` | The view's data time before it, in microseconds since the Unix epoch; `None` when unknown. |
 | `data_time_after_us` | `Option<i64>` | The view's data time after it; as before when it failed. |
+| `rows_are_a_sum` | `bool` | The refresh finished what an interrupted one had begun and then applied newer changes: the `rows` of its<br>outcome are those of all its commits, not the rows of the view. |
 
 ##### Implementations
 
@@ -9267,8 +9817,11 @@ This trait is implemented for the following types:
 
 The format [`MvEntry::encode`] writes. A reader takes this one and the one before it.
 
+Format 2 added the state roots and source marks of [`MvState`]. A format 1 entry reads as a view without
+saved state, so its next refresh that has work recomputes the whole view.
+
 ```rust
-pub const ENTRY_FORMAT_VERSION: u32 = 1;
+pub const ENTRY_FORMAT_VERSION: u32 = 2;
 ```
 
 ## Module `pipeline_graph`
@@ -12134,6 +12687,7 @@ pub struct DeployRequest {
     pub dry_run: bool,
     pub force: bool,
     pub adopt: bool,
+    // Some fields omitted
 }
 ```
 
@@ -12151,6 +12705,7 @@ pub struct DeployRequest {
 | `dry_run` | `bool` | Return the plan and write nothing. |
 | `force` | `bool` | Allow a full refresh that can lose data. |
 | `adopt` | `bool` | Adopt a storage location that already holds Krishiv content. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -12960,6 +13515,8 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
     pub trigger: RunTrigger,
+    pub writer: Option<RunWriter>,
+    // Some fields omitted
 }
 ```
 
@@ -12972,6 +13529,8 @@ pub struct RunRequest {
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `trigger` | `RunTrigger` | What started the run. Recorded with it; the run itself executes as the pipeline's owner. |
+| `writer` | `Option<RunWriter>` | The writer the run is started for, or `None` for a start that names none. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -13610,6 +14169,18 @@ pub use lifecycle::RunRecord;
 
 ```rust
 pub use run::RefreshKind;
+```
+
+#### Re-export `FirstSent`
+
+```rust
+pub use writer::FirstSent;
+```
+
+#### Re-export `RunWriter`
+
+```rust
+pub use writer::RunWriter;
 ```
 
 ## Module `resource_groups`
@@ -16600,6 +17171,12 @@ pub use sessions::Transport;
 pub use streams::DeliveryGuarantee;
 ```
 
+### Re-export `StateSample`
+
+```rust
+pub use streams::StateSample;
+```
+
 ### Re-export `StreamInfo`
 
 ```rust
@@ -17176,6 +17753,12 @@ pub use python_udfs::python_source_call;
 pub use python_udfs::run_python_source_call;
 ```
 
+### Re-export `wait_for_source_call`
+
+```rust
+pub use python_udfs::wait_for_source_call;
+```
+
 ### Re-export `EngineRuntime`
 
 ```rust
@@ -17192,6 +17775,36 @@ pub use runtime::EngineRuntimeBuilder;
 
 ```rust
 pub use runtime::RunningStatements;
+```
+
+### Re-export `SecretProvider`
+
+```rust
+pub use secrets::SecretProvider;
+```
+
+### Re-export `SecretProviderFactory`
+
+```rust
+pub use secrets::SecretProviderFactory;
+```
+
+### Re-export `SecretReadError`
+
+```rust
+pub use secrets::SecretReadError;
+```
+
+### Re-export `check_server_secrets`
+
+```rust
+pub use secrets::check_server_secrets;
+```
+
+### Re-export `is_secret_declaration_key`
+
+```rust
+pub use secrets::is_secret_declaration_key;
 ```
 
 ### Re-export `RecordBatchStream`

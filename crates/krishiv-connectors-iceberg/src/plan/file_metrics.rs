@@ -17,7 +17,8 @@
 //!   surrogate range; none when every code point overflows), Java's
 //!   `UnicodeUtil.truncateString{Min,Max}`; binaries the same by bytes
 //!   (`BinaryUtil.truncateBinary{Min,Max}`). Other types are not truncated.
-//!   A uuid column gets no bounds (the statistics hold it as a string).
+//!   A uuid column gets no bounds (the statistics hold it as a string). Those
+//!   of geometry and geography columns are added by `iceberg_v0/geo_bounds.rs`.
 
 use std::collections::BTreeMap;
 
@@ -89,7 +90,7 @@ pub(crate) fn file_metrics(
             out.nan_counts.insert(field.id, *n);
         }
         let length = truncate_length(mode);
-        if length == 0 {
+        if length == 0 || !field.ty.is_ordered() {
             continue;
         }
         let (Some(min), Some(max)) = (col.min.exact(), col.max.exact()) else {

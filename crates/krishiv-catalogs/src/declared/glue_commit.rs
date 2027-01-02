@@ -98,6 +98,14 @@ pub(crate) fn glue_type(t: &Type) -> String {
             }
             PrimitiveType::Fixed(_) | PrimitiveType::Binary => "binary".to_owned(),
             PrimitiveType::Decimal { precision, scale } => format!("decimal({precision},{scale})"),
+            // The default arm again: `unknown`, `geometry`, `geography`, which iceberg-rust
+            // 0.11.0 from crates.io has no variants for.
+            other => {
+                let text = other.to_string();
+                text.split_once('(')
+                    .map_or(text.as_str(), |(name, _)| name)
+                    .to_owned()
+            }
         },
         Type::Struct(s) => {
             let fields: Vec<String> = s

@@ -26,6 +26,7 @@ pub mod anchored_dir;
 pub mod beneath;
 pub mod block_cache;
 pub mod cache;
+mod cached_secrets;
 mod coalesce;
 mod conditional;
 #[cfg(unix)]
@@ -84,6 +85,8 @@ pub use self::block_cache::{
     ObjectSize,
 };
 pub use self::cache::{CacheKey, CacheStats, MetadataCache};
+use self::cached_secrets::CachedSecrets;
+pub use self::cached_secrets::SecretRefresh;
 pub use self::coalesce::{Coalesced, Waste, coalesce, coalesce_with};
 pub use self::distinct_samples::{DistinctSample, DistinctSamples, SampleKey};
 pub use self::fault::{FaultStats, FaultStore, GetRecord, ScheduledRequest, TransientError};
@@ -110,7 +113,8 @@ pub use self::stores::{
 };
 pub use self::upload::Upload;
 use crate::error::{
-    Result, cancelled, changed, internal, read_failed, request_error, store_failed, write_failed,
+    Result, cancelled, changed, internal, read_failed, request_error, store_failed,
+    store_write_failed, write_failed,
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
@@ -696,10 +700,11 @@ impl IoScheduler {
             sched: Arc::clone(self),
             counters: Arc::new(IoCounters::default()),
             locations: Arc::default(),
-            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets))),
+            secrets: Arc::new(CachedSecrets::new(Arc::new(NoSecrets), None)),
             principal: Arc::new(Principal::unset()),
             memory: Arc::default(),
             read_budget: None,
+            kept: None,
         }
     }
 
@@ -828,68 +833,9 @@ pub struct IoContext {
     /// The read budget (`krishiv.query.maxScanBytes`) of the one query execution this context is a
     /// fork for ([`IoContext::charging`]); `None` on a shared context, which charges nobody.
     read_budget: Option<Arc<ReadBudget>>,
-}
-
-/// Secrets resolved once per query: a later request for the same reference
-/// costs no provider round trip. The plaintext stays in [`SecretString`]s
-/// (zeroed on drop) and dies with the query's context.
-#[derive(Debug)]
-struct CachedSecrets {
-    inner: Arc<dyn SecretResolver>,
-    resolved: std::sync::Mutex<HashMap<(String, String, String), SecretString>>,
-}
-
-impl CachedSecrets {
-    fn new(inner: Arc<dyn SecretResolver>) -> Self {
-        Self {
-            inner,
-            resolved: std::sync::Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Keyed by principal too: a value resolved for one principal is never
-    /// answered to another.
-    fn cache_key(principal: &Principal, scope: &str, key: &str) -> (String, String, String) {
-        (principal.id(), scope.to_owned(), key.to_owned())
-    }
-
-    fn cached(&self, principal: &Principal, scope: &str, key: &str) -> Option<SecretString> {
-        self.resolved
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&Self::cache_key(principal, scope, key))
-            .cloned()
-    }
-}
-
-impl SecretResolver for CachedSecrets {
-    fn resolve<'a>(
-        &'a self,
-        principal: &'a Principal,
-        scope: &'a str,
-        key: &'a str,
-    ) -> BoxFuture<'a, Result<SecretString>> {
-        Box::pin(async move {
-            // A context nobody told who it acts for resolves nothing: fail closed.
-            if principal.is_unset() {
-                return Err(krishiv_common::error::KrishivInsufficientPermissions {
-                    principal: "(none)".to_owned(),
-                    privilege: "USAGE".to_owned(),
-                    securable: format!("SECRET {scope}"),
-                }
-                .into());
-            }
-            if let Some(s) = self.cached(principal, scope, key) {
-                return Ok(s);
-            }
-            let s = self.inner.resolve(principal, scope, key).await?;
-            self.resolved
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(Self::cache_key(principal, scope, key), s.clone());
-            Ok(s)
-        })
-    }
+    /// Held, never read: what the stores this context reads from need to stay registered
+    /// ([`IoContext::keeping`]).
+    kept: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
 /// A speculative footer read: the offset of its first byte and the bytes.
@@ -914,7 +860,20 @@ impl IoContext {
     /// reference once per context).
     #[must_use]
     pub fn with_secrets(mut self, secrets: Arc<dyn SecretResolver>) -> Self {
-        self.secrets = Arc::new(CachedSecrets::new(secrets));
+        self.secrets = Arc::new(CachedSecrets::new(secrets, None));
+        self
+    }
+
+    /// [`Self::with_secrets`], asking `secrets` again for a value older than
+    /// [`SecretRefresh::interval`], so that a long query sees a rotated or a
+    /// revoked secret.
+    #[must_use]
+    pub fn with_refreshed_secrets(
+        mut self,
+        secrets: Arc<dyn SecretResolver>,
+        refresh: SecretRefresh,
+    ) -> Self {
+        self.secrets = Arc::new(CachedSecrets::new(secrets, Some(refresh)));
         self
     }
 
@@ -987,6 +946,17 @@ impl IoContext {
     pub fn charging(&self, budget: Option<&Arc<ReadBudget>>) -> IoContext {
         IoContext {
             read_budget: budget.cloned(),
+            ..self.clone()
+        }
+    }
+
+    /// A clone of this context that keeps `value` until it and every clone of it are gone: the owner of a
+    /// store registered for one query (its path placement), so that the store lives as long as a scan that
+    /// reads through the clone. What this context keeps already is kept too.
+    #[must_use]
+    pub fn keeping(&self, value: impl Send + Sync + 'static) -> IoContext {
+        IoContext {
+            kept: Some(Arc::new((self.kept.clone(), value))),
             ..self.clone()
         }
     }
@@ -1634,7 +1604,7 @@ impl IoContext {
                 }
                 Ok(Some(Err(e))) => match transient(&e) {
                     Some(ra) => ra,
-                    None => return Err(write_failed(&display, &e.to_string())),
+                    None => return Err(store_write_failed(&display, &e)),
                 },
                 Err(_elapsed) => None,
             };

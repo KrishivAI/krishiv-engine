@@ -44,6 +44,9 @@ pub enum LocationRule {
     /// `file://` from a remote catalog of a server, outside every `krishiv.io.local.allowedRoots` directory (or
     /// written in a way the comparison would not read as the path it names: `%`, a relative path).
     OutsideAllowedRoots,
+    /// `storage = vended`: the catalog says the table is on S3-compatible storage at an endpoint of its own, and the
+    /// server has no S3 endpoint set. The vended key must not be sent to AWS, where the request would go.
+    StoreEndpointNotSet,
 }
 
 impl LocationRule {
@@ -65,6 +68,9 @@ impl LocationRule {
                 "the new table's vended credential expired before its first commit"
             }
             Self::OutsideAllowedRoots => "file location outside the allowed roots",
+            Self::StoreEndpointNotSet => {
+                "the catalog names an S3 endpoint for the table and fs.s3a.endpoint is not set"
+            }
         }
     }
 }

@@ -47,6 +47,7 @@ use krishiv_io::ScalarValue;
 
 use super::scan::iceberg_type;
 use super::storage::from_iceberg;
+use super::types::{LaterType, later_type};
 use crate::plan::bounds::encode;
 use crate::plan::file_metrics::FileMetrics;
 
@@ -238,7 +239,7 @@ pub(crate) fn check_partition(
 /// shape: `<partition>-<task>-<write id>-<n>.<ext>`, the numbers zero-padded
 /// to five digits as Java's). `ext` is the file's format, which
 /// [`written_format`] reads back.
-pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32, ext: &str) -> String {
+pub(crate) fn file_name(partition: u64, task: u64, write_id: &str, n: u32, ext: &str) -> String {
     format!("{partition:05}-{task}-{write_id}-{n:05}.{ext}")
 }
 
@@ -246,7 +247,7 @@ pub(crate) fn file_name(partition: u32, task: u64, write_id: &str, n: u32, ext: 
 /// `write_id` wrote: Java's delete `OutputFileFactory` (`.suffix("deletes")`,
 /// a counter of its own), `<partition>-<task>-<write id>-<n>-deletes.<ext>`.
 pub(crate) fn delete_file_name(
-    partition: u32,
+    partition: u64,
     task: u64,
     write_id: &str,
     n: u32,
@@ -363,6 +364,14 @@ pub(crate) fn data_file_as(
                     .or_else(|| iceberg::metadata_columns::get_metadata_field(*id).ok())
                     .and_then(|f| f.field_type.as_primitive_type().cloned())
                     .ok_or_else(|| internal(format!("bound of column {id}, not in the schema")))?;
+                // iceberg-rust makes no datum of a geo type; the manifest holds the bytes either way
+                // (`manifest_avro.rs` reads them back the same).
+                let p = match later_type(&p.to_string()) {
+                    Some(LaterType::Geometry { .. } | LaterType::Geography { .. }) => {
+                        PrimitiveType::Binary
+                    }
+                    _ => p,
+                };
                 let d = Datum::try_from_bytes(bytes, p).map_err(from_iceberg)?;
                 Ok((*id, d))
             })

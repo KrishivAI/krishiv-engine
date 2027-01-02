@@ -9,10 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::secret::SecretString;
-use krishiv_session::catalog_registry::IdentityKey;
+use krishiv_session::catalog_registry::CatalogCaller;
 
 use super::unity_vended::{UnityRefetch, Unusable, vended_answer};
-use super::vended::{VendedAnswer, VendedCache, VendedClock, VendedOp, VendedTable};
+use super::vended::{
+    VendedAnswer, VendedCache, VendedClock, VendedOp, VendedTable, cache_identity,
+};
 use crate::http_test_server::{Reply, Seen, Server, serve};
 use crate::unity::{
     RestAuth, RestCaller, UcCredential, UcTemporaryCredentials, UnityClient, UnityConfig,
@@ -44,6 +46,7 @@ fn answer_of(
         credential,
         expiration_time_ms: expiry,
         url: url.map(str::to_owned),
+        store_endpoint: None,
     }
 }
 
@@ -239,9 +242,11 @@ fn table(
 ) -> VendedTable {
     VendedTable {
         cache: Arc::clone(cache),
+        config: Arc::default(),
+        options: crate::declared::store_options::StoreOptions::default(),
         key: (
             1,
-            IdentityKey::server("uc".to_owned()),
+            cache_identity(&CatalogCaller::server("uc"), "uc", false),
             vec!["default".to_owned()],
             "marksheet".to_owned(),
             op,
