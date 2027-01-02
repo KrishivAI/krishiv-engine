@@ -6,8 +6,8 @@
 //!   order**: files by store and path, then row groups as the file has them.
 //!   Row groups without rows are left out.
 //! - [`count_units`] fills in [`LoaderUnit::size`]. With a filter every unit
-//!   is scanned once; without one the footers have the rows, and one unit is
-//!   decoded to learn the bytes per row. Either way the columns the scan
+//!   is scanned once; without one the footers have the rows, and one or two
+//!   units are decoded to learn their bytes. Either way the columns the scan
 //!   reads are measured on one or two units, for the memory decoding takes.
 //! - [`bind_units`] is the check a saved plan makes before it reads: every
 //!   file it names is still there, unchanged.
@@ -221,8 +221,9 @@ pub trait UnitReader: Send + Sync + fmt::Debug {
     /// The unit's rows. Dropping the stream stops the read.
     fn read(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>>;
 
-    /// The columns the query reads of the unit, every row, before its filter
-    /// and expressions: [`count_units`] measures what decoding takes on them.
+    /// The columns the query reads of the unit, before its filter and
+    /// expressions: every row of the pages it reads, without the pages its
+    /// filter skips. [`count_units`] measures what decoding takes on them.
     /// The default is for a reader that gives what it reads.
     fn read_inputs(&self, unit: &LoaderUnit) -> BoxStream<'static, Result<RecordBatch>> {
         self.read(unit)
@@ -309,6 +310,7 @@ impl UnitReader for PlanUnitReader {
         match scan_alone(&self.plan, &self.worker, self.scan) {
             Ok(plan) => Self {
                 plan: Arc::new(plan),
+                worker: self.worker.clone().with_whole_pages(),
                 ..self.clone()
             }
             .read(unit),
@@ -384,21 +386,22 @@ fn allocations(data: &ArrayData, out: &mut HashMap<usize, usize>) {
     }
 }
 
-/// Decoded bytes of the columns the query reads of `unit`, as the scan gives
-/// them. A dictionary or page that neighbouring batches share counts once,
+/// Rows and decoded bytes of the columns the query reads of `unit`, as the
+/// scan gives them. A dictionary or page that neighbouring batches share counts once,
 /// and nothing is copied.
 async fn measure_inputs(
     reader: &dyn UnitReader,
     unit: &LoaderUnit,
     memory: &Arc<ConsumerHandle>,
-) -> Result<u64> {
+) -> Result<(u64, u64)> {
     let mut batches = reader.read_inputs(unit);
-    let mut total = 0_u64;
+    let (mut rows, mut total) = (0_u64, 0_u64);
     // The batch before is held, so that no new allocation has its address.
     let mut before: Option<(RecordBatch, HashMap<usize, usize>)> = None;
     let mut reservation = memory.reservation();
     while let Some(batch) = batches.next().await {
         let batch = batch?;
+        rows += batch.num_rows() as u64;
         let mut held = HashMap::new();
         for column in batch.columns() {
             allocations(&column.to_data(), &mut held);
@@ -418,7 +421,7 @@ async fn measure_inputs(
         before = Some((batch, held));
         reservation.shrink(reservation.size().saturating_sub(now));
     }
-    Ok(total)
+    Ok((rows, total))
 }
 
 /// The bytes of a unit in its file.
@@ -426,56 +429,98 @@ fn file_bytes(unit: &LoaderUnit) -> u64 {
     unit.bytes.end.saturating_sub(unit.bytes.start)
 }
 
+/// The units that are measured for the others: the one with the most rows and
+/// the one with the most bytes in its file, of those the query keeps rows of.
+/// They may be the same unit.
+#[derive(Clone, Copy)]
+struct Samples {
+    longest: usize,
+    largest: usize,
+}
+
+impl Samples {
+    fn of(units: &[LoaderUnit]) -> Option<Self> {
+        let kept = || units.iter().enumerate().filter(|(_, u)| u.size.rows > 0);
+        Some(Self {
+            longest: kept().max_by_key(|(_, u)| u.group_rows)?.0,
+            largest: kept().max_by_key(|(_, u)| file_bytes(u))?.0,
+        })
+    }
+
+    /// The bytes of each unit, from the rows read and the bytes they took of
+    /// the longest and of the largest.
+    ///
+    /// These two keep what was measured. Another unit is estimated from both,
+    /// by its rows and by its bytes in the file, and gets the larger. Where
+    /// the filter skipped pages of a measured unit, the estimates take its
+    /// rows as if all had been read: another unit may skip none.
+    fn spread(self, units: &[LoaderUnit], longest: (u64, u64), largest: (u64, u64)) -> Vec<u64> {
+        let most = &units[self.largest];
+        let whole = scale(largest.1, largest.0, most.group_rows);
+        let estimate = |unit: &LoaderUnit| {
+            scale(longest.1, longest.0, unit.group_rows).max(scale(
+                whole,
+                file_bytes(most),
+                file_bytes(unit),
+            ))
+        };
+        (0..)
+            .zip(units)
+            .map(|(i, unit)| match i {
+                i if i == self.longest => longest.1,
+                i if i == self.largest => largest.1,
+                _ => estimate(unit),
+            })
+            .collect()
+    }
+}
+
 /// Raises `decoded_bytes` of the units the query keeps rows of to what the
-/// columns it reads take.
-///
-/// The unit with the most rows and the one with the most bytes in its file
-/// are measured. Any other unit is estimated from both, by its rows and by
-/// its bytes, which is never more than the two take. A unit without kept
-/// rows is never read again, so it is neither measured nor raised.
+/// columns it reads take ([`Samples`]). A unit without kept rows is never
+/// read again, so it is neither measured nor raised.
 async fn cover_inputs(
     reader: &dyn UnitReader,
     units: &mut [LoaderUnit],
     memory: &Arc<ConsumerHandle>,
 ) -> Result<()> {
-    let kept = || units.iter().enumerate().filter(|(_, u)| u.size.rows > 0);
-    let longest = kept().max_by_key(|(_, u)| u.group_rows).map(|(i, _)| i);
-    let largest = kept().max_by_key(|(_, u)| file_bytes(u)).map(|(i, _)| i);
-    let (Some(longest), Some(largest)) = (longest, largest) else {
+    let Some(samples) = Samples::of(units) else {
         return Ok(());
     };
-    let of_longest = measure_inputs(reader, &units[longest], memory).await?;
-    let of_largest = if longest == largest {
-        of_longest
+    let longest = measure_inputs(reader, &units[samples.longest], memory).await?;
+    let largest = if samples.longest == samples.largest {
+        longest
     } else {
-        measure_inputs(reader, &units[largest], memory).await?
+        measure_inputs(reader, &units[samples.largest], memory).await?
     };
-    let (most_rows, most_bytes) = (units[longest].group_rows, file_bytes(&units[largest]));
-    for (i, unit) in units.iter_mut().enumerate() {
-        if unit.size.rows == 0 {
-            continue;
+    let inputs = samples.spread(units, longest, largest);
+    for (unit, inputs) in units.iter_mut().zip(inputs) {
+        if unit.size.rows > 0 {
+            unit.size.decoded_bytes = unit.size.decoded_bytes.max(inputs);
         }
-        let inputs = if i == longest {
-            of_longest
-        } else if i == largest {
-            of_largest
-        } else {
-            scale(of_longest, most_rows, unit.group_rows).max(scale(
-                of_largest,
-                most_bytes,
-                file_bytes(unit),
-            ))
-        };
-        unit.size.decoded_bytes = unit.size.decoded_bytes.max(inputs);
     }
     Ok(())
+}
+
+/// [`measure_unit`] of a unit whose every row the query keeps.
+async fn measure_whole(
+    reader: &dyn UnitReader,
+    unit: &LoaderUnit,
+    memory: &Arc<ConsumerHandle>,
+) -> Result<(u64, u64)> {
+    let (rows, bytes) = measure_unit(reader, unit, memory).await?;
+    if rows != unit.group_rows {
+        return Err(wrong_rows(unit, rows));
+    }
+    Ok((rows, bytes))
 }
 
 /// Fills in the sizes of `units`, reading `at_once` of them at a time.
 ///
 /// `filtered` says whether the query can drop rows. If it can, every unit is
-/// scanned. If not, only the largest unit is, and the others take its bytes
-/// per row.
+/// scanned. If not, only the unit with the most rows and the one with the most
+/// bytes in its file are, and the others are estimated from them: text that
+/// repeats in a dictionary takes little of a file and much in a batch of its
+/// own, which a unit's rows alone do not show.
 ///
 /// Decoding a unit holds the columns the query reads, also those it only
 /// filters by or computes from, so `decoded_bytes` is at least what those
@@ -521,15 +566,17 @@ pub async fn count_units(
     for unit in units.iter_mut() {
         unit.size.rows = unit.group_rows;
     }
-    let Some(sample) = units.iter().max_by_key(|u| u.group_rows) else {
+    let Some(samples) = Samples::of(units) else {
         return Ok(());
     };
-    let (rows, bytes) = measure_unit(reader, sample, &memory).await?;
-    if rows != sample.group_rows {
-        return Err(wrong_rows(sample, rows));
-    }
-    for unit in units.iter_mut() {
-        let bytes = scale(bytes, rows, unit.group_rows);
+    let longest = measure_whole(reader, &units[samples.longest], &memory).await?;
+    let largest = if samples.longest == samples.largest {
+        longest
+    } else {
+        measure_whole(reader, &units[samples.largest], &memory).await?
+    };
+    let sizes = samples.spread(units, longest, largest);
+    for (unit, bytes) in units.iter_mut().zip(sizes) {
         unit.size.bytes = bytes;
         unit.size.decoded_bytes = bytes;
     }

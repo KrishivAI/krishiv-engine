@@ -12,6 +12,14 @@ impl WorkerContext {
         self
     }
 
+    /// The same context whose scans skip row groups and pages by their filter, but drop no row of the pages
+    /// they read.
+    #[must_use]
+    pub(crate) fn with_whole_pages(mut self) -> Self {
+        self.whole_pages = true;
+        self
+    }
+
     /// Reads the decided scans of `plan` for this execution, each against the query's cancel
     /// ([`crate::operators::ExecutionReads::fill`]). A no-op for a context without execution reads.
     ///
@@ -69,7 +77,8 @@ impl Instantiation<'_> {
     }
 }
 
-/// The plan that is the scan `id` of `plan` alone: every column it reads, without its filters.
+/// The plan that is the scan `id` of `plan` alone: every column it reads, with the filter pushed into it
+/// and without runtime filters.
 ///
 /// # Errors
 /// The table provider's errors; `INTERNAL_ERROR` when `plan` has no such scan.
@@ -87,7 +96,6 @@ pub(crate) fn scan_alone(
         }
     };
     let scan = ScanNode {
-        filter: None,
         runtime_filters: Vec::new(),
         row_id: false,
         ..scan.clone()

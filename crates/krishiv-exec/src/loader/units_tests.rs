@@ -81,6 +81,8 @@ struct TextReader {
     text: Vec<usize>,
     /// Units the query keeps no row of.
     dropped: Vec<u32>,
+    /// The query gives the text, not a number.
+    gives_text: bool,
     /// Units whose columns were read.
     inputs: Mutex<Vec<u32>>,
     /// Reads made and not yet finished, and the most there were.
@@ -98,6 +100,9 @@ impl UnitReader for TextReader {
         } else {
             unit.group_rows
         };
+        if self.gives_text {
+            return stream::iter(same_text(rows, self.text[unit.group as usize])).boxed();
+        }
         stream::once(async move {
             tokio::task::yield_now().await;
             counter.fetch_sub(1, Ordering::SeqCst);
@@ -178,4 +183,25 @@ async fn no_more_reads_are_open_than_asked_for() {
         .await
         .unwrap();
     assert!((1..=4).contains(&reader.most.load(Ordering::SeqCst)));
+}
+
+/// Text the query keeps is copied for each row. The unit with the most rows
+/// has short text; the largest in the file repeats one long text, which its
+/// shared buffers hide.
+#[tokio::test]
+async fn kept_text_is_measured_on_the_largest_unit_too() {
+    let reader = TextReader {
+        text: vec![16, 16 << 10],
+        gives_text: true,
+        ..TextReader::default()
+    };
+    let mut units = units(&[(5_000, 100), (1_000, 20_000)]);
+    count_units(&reader, &mut units, false, 1, pool(64 * MIB))
+        .await
+        .unwrap();
+    let size = units[1].size;
+    assert!(size.bytes >= 1_000 * (16 << 10), "{size:?}");
+    assert!(size.decoded_bytes >= size.bytes, "{size:?}");
+    // The short text keeps its own size.
+    assert!(units[0].size.bytes < MIB, "{:?}", units[0].size);
 }

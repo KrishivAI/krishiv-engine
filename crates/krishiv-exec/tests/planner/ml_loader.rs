@@ -53,18 +53,31 @@ fn write_file(dir: &Path, (name, first, rows, group): (&str, i64, i64, usize)) {
         ("s", Arc::new(StringArray::from(text)) as _),
     ])
     .unwrap();
+    write_batch(&dir.join(name), &batch, group, None);
+}
+
+/// Writes `batch` in row groups of `group` rows, and with `page` in plain
+/// pages of as many rows.
+fn write_batch(path: &Path, batch: &RecordBatch, group: usize, page: Option<usize>) {
     let options = FormatOptions::defaults(ParquetFormat.options());
     let mut encoder = ParquetFormat::encoder_with(&batch.schema(), &options, |p| {
-        p.set_max_row_group_row_count(Some(group))
+        let p = p.set_max_row_group_row_count(Some(group));
+        match page {
+            None => p,
+            Some(rows) => p
+                .set_dictionary_enabled(false)
+                .set_write_batch_size(rows)
+                .set_data_page_row_count_limit(rows),
+        }
     })
     .unwrap();
-    encoder.write(&batch).unwrap();
+    encoder.write(batch).unwrap();
     let mut bytes = Vec::new();
     while let Some(b) = encoder.take_bytes() {
         bytes.extend_from_slice(&b);
     }
     bytes.extend_from_slice(&encoder.finish().unwrap().tail);
-    std::fs::write(dir.join(name), bytes).unwrap();
+    std::fs::write(path, bytes).unwrap();
 }
 
 struct Table {
@@ -407,6 +420,40 @@ fn decoded_bytes_cover_the_columns_a_query_only_reads() {
     // Read by an expression only, and by a filter only.
     covers("SELECT length(s) AS n FROM t", false, &text);
     covers("SELECT id FROM t WHERE s LIKE '%7'", true, &text);
+}
+
+/// One row group whose filter needs one small page: the 12 MiB of text in the
+/// pages it skips is neither read nor counted when the unit is measured.
+#[test]
+fn pages_the_filter_skips_are_not_measured() {
+    let table = Table::new();
+    let text: Vec<String> = (0..300)
+        .map(|id| format!("{id} {}", "x".repeat(if id < 100 { 4 } else { 64 << 10 })))
+        .collect();
+    let batch = RecordBatch::try_from_iter([
+        ("id", Arc::new(Int64Array::from_iter_values(0..300)) as _),
+        ("s", Arc::new(StringArray::from(text)) as _),
+    ])
+    .unwrap();
+    write_batch(&table.dir.path().join("a.parquet"), &batch, 300, Some(50));
+    let decoded = |sql: &str| {
+        let mut units = table.units();
+        units.retain(|u| u.file.path.as_ref() == "a.parquet");
+        assert_eq!(units.len(), 1);
+        let reader = table.reader(sql, &executor(2), &pool(), true);
+        table
+            .rt
+            .block_on(count_units(&reader, &mut units, true, 1, pool()))
+            .unwrap();
+        units[0].size
+    };
+    let size = decoded("SELECT id, s FROM t WHERE id < 50");
+    assert_eq!(size.rows, 50);
+    assert!(size.decoded_bytes < 1 << 20, "{size:?}");
+    // Nothing is skipped here: every row of the unit counts, also the dropped ones.
+    let size = decoded("SELECT id FROM t WHERE id % 2 = 0 AND s LIKE '%x'");
+    assert_eq!(size.rows, 150);
+    assert!(size.decoded_bytes > 12 << 20, "{size:?}");
 }
 
 #[test]
