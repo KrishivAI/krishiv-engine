@@ -1697,15 +1697,20 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
 /// optional text size of a page adds 8 bytes and is stored in one at least.
 const OFFSET_INDEX_GROWTH: u64 = 7;
 
-/// The least and the most bytes the values of `col` take as `leaf`, `rows` being
+/// The bytes the values of `col` take as `leaf` (named `path`), `rows` being
 /// those of its row group: numbers by their count and width, text by its length
 /// and 16 bytes a value to find it. `None` for text whose length the footer does
 /// not have.
-fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64, leaf: &Leaf) -> Option<(u64, u64)> {
+fn decoded_bytes(
+    col: &ColumnChunkMetaData,
+    rows: u64,
+    path: &Arc<[String]>,
+    leaf: Leaf,
+) -> Option<ColumnBytes> {
     let values = u64::try_from(col.num_values()).ok()?;
     let descr = col.column_descr();
     // The text, and what of it may not be text or not need a place of its own.
-    let (mut text, mut unsure) = (0, 0);
+    let (mut text, mut unsure, mut inline) = (0, 0, 0);
     let bits = match (leaf.bits, descr.physical_type()) {
         (Some(bits), _) => bits,
         (None, PhysicalType::FIXED_LEN_BYTE_ARRAY) => {
@@ -1723,7 +1728,13 @@ fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64, leaf: &Leaf) -> Option<(u
                 )
             };
             (text, unsure) = match col.unencoded_byte_array_data_bytes() {
-                Some(bytes) => (u64::try_from(bytes).ok()?, values.saturating_mul(12)),
+                Some(bytes) => {
+                    let (bytes, short) = (u64::try_from(bytes).ok()?, values.saturating_mul(12));
+                    if descr.max_rep_level() == 0 {
+                        inline = bytes.min(short);
+                    }
+                    (bytes, short)
+                }
                 // With the headers and levels of its pages, which can be most.
                 None if col.encodings().all(whole) => {
                     (u64::try_from(col.uncompressed_size()).ok()?, u64::MAX)
@@ -1747,7 +1758,12 @@ fn decoded_bytes(col: &ColumnChunkMetaData, rows: u64, leaf: &Leaf) -> Option<(u
     let most = [text, nulls, lists.saturating_mul(leaf.end)]
         .into_iter()
         .fold(wide(values), u64::saturating_add);
-    Some((least, most))
+    Some(ColumnBytes {
+        path: Arc::clone(path),
+        least,
+        most,
+        inline,
+    })
 }
 
 /// The most lists the values of `col` are in, those in other lists too: one a
@@ -1858,17 +1874,19 @@ pub(super) fn unit_weights(
                 let Some(c) = rg.columns().get(*leaf) else {
                     continue;
                 };
-                let bytes = of.as_ref().and_then(|of| decoded_bytes(c, rows, of));
+                let bytes = of.and_then(|of| decoded_bytes(c, rows, path, of));
                 decoded = decoded
-                    .zip(bytes)
-                    .map(|(sum, (_, most))| sum.saturating_add(most));
+                    .zip(bytes.as_ref())
+                    .map(|(sum, b)| sum.saturating_add(b.most));
                 let d = c.column_descr();
-                if d.max_rep_level() > 0 || d.physical_type() == PhysicalType::BYTE_ARRAY {
-                    columns.extend(bytes.map(|(least, most)| ColumnBytes {
-                        path: Arc::clone(path),
-                        least,
-                        most,
+                if d.max_rep_level() > 0 {
+                    // As wide as the widest number, a decimal.
+                    columns.extend(of.and_then(|Leaf { bits, end }| {
+                        let bits = bits.map(|n| n.max(128));
+                        decoded_bytes(c, rows, path, Leaf { bits, end })
                     }));
+                } else if d.physical_type() == PhysicalType::BYTE_ARRAY {
+                    columns.extend(bytes);
                 }
                 let (start, len) = c.byte_range();
                 let declared = start

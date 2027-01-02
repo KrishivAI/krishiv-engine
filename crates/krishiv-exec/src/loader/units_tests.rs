@@ -344,6 +344,7 @@ fn text_column(name: &str, len: u64, rows: u64) -> ColumnBytes {
         path: [name.to_owned()].into(),
         least: (16 + len.saturating_sub(12)) * rows,
         most: (16 + len) * rows,
+        inline: len.min(12) * rows,
     }
 }
 
@@ -358,7 +359,7 @@ async fn text_given_more_than_once_is_covered_in_units_not_read() {
     // The lengths in the result and in the columns `a` and `b` of the file.
     let aliases = |a: u64, b: u64| (vec![a, a, a, a, b], [a, b]);
     // Twice `coalesce(a, b)`, each null in every other row.
-    let chosen = |len: u64| (vec![len, len], [len / 2, len / 2]);
+    let chosen = |len: u64| (vec![len, len], [len / 2, len - len / 2]);
     for (samples, last) in [
         (aliases(16, 16), aliases(16, 16)),
         (aliases(16, 16), aliases(40, 16)),
@@ -366,6 +367,7 @@ async fn text_given_more_than_once_is_covered_in_units_not_read() {
         (aliases(12, 12), aliases(13, 12)),
         (aliases(16, 200), aliases(200, 16)),
         (chosen(100), chosen(180)),
+        (chosen(12), chosen(13)),
     ] {
         let lengths = [&samples, &samples, &last];
         // In small batches: an estimate has room for one of them.

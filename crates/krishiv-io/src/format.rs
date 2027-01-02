@@ -229,8 +229,12 @@ pub struct ColumnBytes {
     /// one has, and how many are so short the metadata does not say. Where it
     /// has no exact length of the text, no text counts here.
     pub least: u64,
-    /// The most.
+    /// The most. Numbers in a list count 16 bytes each, here and in `least`: the
+    /// schema a file is read with can make them wider.
     pub most: u64,
+    /// What `least` lacks of an exactly known text because it may be that short,
+    /// for a column with one value a row. It is at most 12 bytes a row.
+    pub inline: u64,
 }
 
 /// What the metadata says about some columns of one unit

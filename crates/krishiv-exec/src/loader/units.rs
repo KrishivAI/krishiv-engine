@@ -755,22 +755,28 @@ async fn measure_whole(
 /// rows and the cost `of`.
 ///
 /// It can have its values from several columns, as `coalesce(a, b)` has, so what
-/// each of those has more is added up. How much of the measured unit's text
-/// takes no bytes of its own the metadata does not say: that counts once, as
-/// each value of the result is from one column.
+/// each of those has more is added up, and what the metadata does not say of the
+/// measured unit. Of that, text so short that it takes no bytes of its own is at
+/// most 12 bytes a value of the result.
 fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
     // Rounded down: one byte less than rounded up.
     let scaled = |bytes| scale(bytes, of_rows, rows).saturating_sub(1);
-    let (mut more, mut unsure) = (0_u64, 0);
+    let (mut more, mut inline) = (0_u64, 0_u64);
     for (at, c) in cost.columns.iter().enumerate() {
         // Units of one schema have their columns in one order.
         let same = of.columns.get(at).filter(|s| s.path == c.path);
         let same = same.or_else(|| of.columns.iter().find(|s| s.path == c.path));
-        let (least, most) = same.map_or((0, 0), |s| (scaled(s.least), scaled(s.most)));
-        more = more.saturating_add(c.most.saturating_sub(most));
-        unsure = unsure.max(most.saturating_sub(least));
+        let Some(s) = same else {
+            more = more.saturating_add(c.most);
+            continue;
+        };
+        let unsure = s.most.saturating_sub(s.least).saturating_sub(s.inline);
+        more = more
+            .saturating_add(c.most.saturating_sub(scaled(s.most)))
+            .saturating_add(scale(unsure, of_rows, rows));
+        inline = inline.saturating_add(scale(s.inline, of_rows, rows));
     }
-    more.saturating_add(unsure)
+    more.saturating_add(inline.min(rows.saturating_mul(12)))
 }
 
 /// The bytes a query that keeps every row gives of each unit.
@@ -788,8 +794,8 @@ fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
 /// read. So is one whose footer does not have the size.
 ///
 /// The estimate takes what the query does with the values to be as in the
-/// samples: the text it makes or takes from a file's partition is as long, a
-/// wider type it casts to is not known, and where it chooses between columns it
+/// samples: the text it makes or takes from a file's partition is as long, the
+/// lists it makes have as many values, and where it chooses between columns it
 /// chooses the longer one as often.
 async fn whole_bytes(
     reader: &dyn UnitReader,

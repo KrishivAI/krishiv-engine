@@ -401,7 +401,8 @@ fn a_cost_has_no_sure_text_without_its_length() {
     assert!(columns[0].most > 33_000, "{columns:?}");
 }
 
-/// Unsigned numbers are read as the next wider type.
+/// Unsigned numbers are read as the next wider type. A schema given for the
+/// read can make those in a list wider still, so they have room for any.
 #[test]
 fn a_cost_has_the_width_numbers_are_read_with() {
     let env = Env::new();
@@ -411,10 +412,12 @@ fn a_cost_has_the_width_numbers_are_read_with() {
     }
     let batch = RecordBatch::try_from_iter([("l", Arc::new(lists.finish()) as ArrayRef)]).unwrap();
     let file = env.put("wide.parquet", write(&[batch], WriterProperties::new()));
-    let columns = costs(&env, &file, &[]).remove(0).columns;
+    let cost = costs(&env, &file, &[]).remove(0);
+    let decoded = cost.decoded.unwrap();
+    assert!((40_000..43_000).contains(&decoded), "{cost:?}");
     // A list may have no item and still count as a value.
-    assert_eq!(columns[0].least, 8 * (5_000 - 100));
-    assert!((40_000..43_000).contains(&columns[0].most), "{columns:?}");
+    assert_eq!(cost.columns[0].least, 16 * (5_000 - 100));
+    assert!((80_000..83_000).contains(&cost.columns[0].most), "{cost:?}");
 }
 
 /// A dot in a name does not make it the path of a field in a struct.
