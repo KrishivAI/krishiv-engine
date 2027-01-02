@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::config::PIPELINE_HISTORY_RETENTION;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_common::error::{
     KrishivPipelineDefinitionChanged, KrishivPipelineSelectionInvalid,
     KrishivPipelineStorageAccessDenied, KrishivPipelineStorageNotEmpty,
@@ -43,8 +43,8 @@ use super::storage::{is_managed, located};
 use super::store::PipelineCatalog;
 use super::store::runs::{LifecycleRefused, RunEnd, StateChange};
 use super::{
-    DatasetName, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey, PipelineRun,
-    RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, refresh,
+    DatasetName, DeployPlan, DeployRequest, FlowSpec, MemberSpec, PipelineGraph, PipelineKey,
+    PipelineRun, RunEvent, RunRequest, RunStatus, Surface, deploy, lifecycle, marker, refresh,
 };
 use crate::Session;
 
@@ -67,7 +67,12 @@ impl RunLocks {
         }
     }
 
-    fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
+    /// Names this process, and with it the catalog it holds in memory.
+    pub(crate) fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    pub(super) fn of(&self, pipeline: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(locks.entry(pipeline.to_owned()).or_default())
     }
@@ -355,28 +360,92 @@ fn ended(status: RunStatus) -> RunEnd {
     }
 }
 
-async fn execute(
+/// The deployment of the run that `request`'s writer started before, and `None` for a new request, one without a
+/// writer, or a pipeline the caller cannot see: the deploy that follows makes that pipeline or refuses the caller.
+///
+/// A start sent again so late that the catalog may have forgotten its request is refused as `REQUEST_EXPIRED`
+/// ([`RunRequest::first_sent`]), here and at each later step that would deploy or queue it.
+pub(super) async fn repeated(
     session: &Session,
-    request: RunRequest,
-    events: &Events,
-    queued_id: Option<oneshot::Sender<String>>,
-    refresher: &dyn Refresher,
-) -> Result<Ran, KrishivError> {
+    request: &RunRequest,
+) -> Result<Option<DeployPlan>, KrishivError> {
+    let Some(writer) = &request.writer else {
+        return Ok(None);
+    };
     lifecycle::writable(session)?;
-    let target = lifecycle::resolve(session, &request.key).await?;
+    let target = match lifecycle::resolve(session, &request.key).await {
+        Ok(target) => target,
+        Err(error) if error.error_class() == ErrorClass::KrishivPipelineNotFound => {
+            if let Some(first) = &request.first_sent {
+                first.at(0);
+            }
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    writer.check_scope(&target.id, &target.shown)?;
+    let store = &session.state.runtime.catalog_store;
+    let version = store
+        .pipelines(|catalog| {
+            let run = catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?;
+            Ok(run.map(|run| run.version))
+        })
+        .map_err(|why| lifecycle::refusal(why, &target.shown))?;
+    Ok(version.map(|version| deploy::repeated(store, target.id, version)))
+}
+
+/// What a request finds before it is queued.
+enum Found {
+    /// The run that an earlier send of it started, and whether it still goes on: the caller then waits for it.
+    Repeated(String, bool),
+    /// It is new: the deployment it selects from, and whether the pipeline waits for the caller to accept it.
+    New(Arc<PipelineDeployment>, bool),
+}
+
+/// Looks the request up and reads the current deployment under one lock: between two, its first send could be queued and
+/// a deploy could remove what it selects. A repeated request changes nothing, so this comes before the selections are
+/// read and before a transfer is accepted. Counts the caller among the waiters of a repeated run that is still open.
+fn find(
+    session: &Session,
+    request: &RunRequest,
+    target: &lifecycle::Target,
+) -> Result<Found, LifecycleRefused> {
+    let runtime = &session.state.runtime;
+    runtime.catalog_store.change_pipelines(|catalog| {
+        if let Some(writer) = &request.writer
+            && let Some(run) =
+                catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?
+        {
+            let (id, open) = (run.run_id.clone(), run.is_open());
+            if open {
+                let mut waiters = runtime.pipeline_runs.waiters();
+                *waiters.entry(id.clone()).or_default() += 1;
+            }
+            return Ok(Found::Repeated(id, open));
+        }
+        let row = catalog.row(&target.id);
+        let row = row.ok_or(LifecycleRefused::NotFound)?;
+        let deployment = catalog
+            .deployment(&target.id, row.current_version)
+            .ok_or(LifecycleRefused::NotFound)?;
+        let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
+        Ok(Found::New(Arc::clone(deployment), awaited))
+    })
+}
+
+/// Queues a run of `request`, or joins the one that waits, and counts the caller among its waiters. Returns its id.
+/// `deployment` and `awaited` are what [`find`] read.
+async fn queue(
+    session: &Session,
+    request: &RunRequest,
+    target: &lifecycle::Target,
+    deployment: &PipelineDeployment,
+    awaited: bool,
+) -> Result<String, KrishivError> {
     let store = &session.state.runtime.catalog_store;
     let locks = &session.state.runtime.pipeline_runs;
     let refused = |why| lifecycle::refusal(why, &target.shown);
-
-    let (deployment, awaited) = store
-        .pipelines(|catalog| {
-            let row = catalog.row(&target.id)?;
-            let deployment = catalog.deployment(&target.id, row.current_version)?;
-            let awaited = row.awaiting_owner.is_some() && row.owner == target.caller;
-            Some((Arc::clone(deployment), awaited))
-        })
-        .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
-    let selections = selections(session, &request, &deployment)?;
+    let selections = selections(session, request, deployment)?;
     if awaited {
         // The new owner's first run accepts the transfer.
         lifecycle::change(session, &request.key, StateChange::Resume).await?;
@@ -397,16 +466,55 @@ async fn execute(
         epoch: None,
         members: Vec::new(),
         instance: locks.instance.clone(),
+        writer: request.writer.clone(),
+        flows: Vec::new(),
+        ended_by: None,
     };
-    let keep = history_retention(session, &deployment);
-    let run_id = store
+    let keep = history_retention(session, deployment);
+    store
         .change_pipelines(|catalog| {
+            // Since the request was looked up, its run can have come, ended and been forgotten.
+            if let Some(writer) = &request.writer {
+                catalog.run_of_start(&target.id, writer, request.first_sent.as_ref())?;
+            }
             let mut waiters = locks.waiters();
             let id = catalog.queue_run(record, keep, |id| waiters.contains_key(id))?;
             *waiters.entry(id.clone()).or_default() += 1;
             Ok(id)
         })
-        .map_err(refused)?;
+        .map_err(refused)
+}
+
+async fn execute(
+    session: &Session,
+    request: RunRequest,
+    events: &Events,
+    queued_id: Option<oneshot::Sender<String>>,
+    refresher: &dyn Refresher,
+) -> Result<Ran, KrishivError> {
+    lifecycle::writable(session)?;
+    let target = lifecycle::resolve(session, &request.key).await?;
+    let store = &session.state.runtime.catalog_store;
+    let locks = &session.state.runtime.pipeline_runs;
+    let refused = |why| lifecycle::refusal(why, &target.shown);
+    if let Some(writer) = &request.writer {
+        writer.check_scope(&target.id, &target.shown)?;
+    }
+    let run_id = match find(session, &request, &target).map_err(refused)? {
+        Found::Repeated(run_id, true) => run_id,
+        // A run that ended needs no wait for the pipeline.
+        Found::Repeated(run_id, false) => {
+            if let Some(queued_id) = queued_id {
+                let _ = queued_id.send(run_id.clone());
+            }
+            let run = outcome(session, &target.id, run_id)
+                .ok_or_else(|| refused(LifecycleRefused::NotFound))?;
+            return Ok(Ran { run, failed: None });
+        }
+        Found::New(deployment, awaited) => {
+            queue(session, &request, &target, &deployment, awaited).await?
+        }
+    };
     let queued = Waiter {
         session: session.clone(),
         pipeline: target.id.clone(),
@@ -757,7 +865,8 @@ async fn drive(
 }
 
 /// Checks that the owner may write the pipeline's storage and that the storage is the pipeline's:
-/// no pipeline marked a directory above it, and its marker names this pipeline or is written now.
+/// no pipeline marked a directory above it, and its marker names this pipeline of this catalog or is
+/// written now.
 async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), KrishivError> {
     let Some(uri) = snapshot.storage.as_deref() else {
         return Ok(());
@@ -775,7 +884,8 @@ async fn claim_storage(owner: &Session, snapshot: &Snapshot) -> Result<(), Krish
         return Err(KrishivPipelineStorageNotEmpty {}.into());
     }
     let marker = at.path.clone().join(deploy::MARKER);
-    let id = snapshot.run.pipeline_id.as_bytes();
+    let catalog = owner.state.runtime.pipeline_runs.instance();
+    let id = &*marker::content(catalog, &snapshot.run.pipeline_id);
     let write = || id.to_vec().into();
     let found = env.io.get_object(&at.store, &marker).await?;
     if found.as_deref() == Some(id) {
