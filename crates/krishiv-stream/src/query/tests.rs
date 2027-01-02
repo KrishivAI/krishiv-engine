@@ -689,6 +689,8 @@ fn a_removed_source_is_named_with_the_epochs_replayed_without_it() {
 #[derive(Debug, Default)]
 struct Staging {
     fences: bool,
+    /// The kind of sink it is: the format version of its transactions is this plus one.
+    kind: u8,
     /// Commits to refuse before one is let through.
     failing: AtomicUsize,
     /// A failing commit has stored its rows: only its answer is lost.
@@ -697,6 +699,8 @@ struct Staging {
     commits: Mutex<Vec<(StreamCommit, usize)>>,
     /// The transactions each start had to keep.
     kept: Mutex<Vec<Vec<PreparedTxn>>>,
+    /// The newest closed group each start was told of.
+    closed: Mutex<Vec<Option<EpochId>>>,
     /// Gets a row more after each one up to 3, so that every epoch has one row.
     feed: Option<Arc<MemorySource>>,
 }
@@ -714,6 +718,10 @@ impl Staging {
             failing: AtomicUsize::new(failing),
             ..Self::default()
         }
+    }
+
+    fn version(&self) -> u8 {
+        self.kind + 1
     }
 
     fn rows(&self) -> Vec<i64> {
@@ -747,9 +755,14 @@ impl StreamSink for Staging {
         self.fences
     }
 
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        txn.format_version == self.version()
+    }
+
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
         Ok(Box::new(StagingWriter {
             generation: ctx.generation,
+            version: self.version(),
             rows: Vec::new(),
             feed: self.feed.clone(),
         }))
@@ -787,6 +800,7 @@ impl StreamSink for Staging {
         cleanup: StagedCleanup<'a>,
     ) -> BoxFuture<'a, Result<LeftStaged, KrishivError>> {
         self.kept.lock().unwrap().push(cleanup.keep.to_vec());
+        self.closed.lock().unwrap().push(cleanup.closed_through);
         async { Ok(LeftStaged::default()) }.boxed()
     }
 
@@ -802,6 +816,7 @@ impl StreamSink for Staging {
 
 struct StagingWriter {
     generation: u32,
+    version: u8,
     rows: Vec<u8>,
     feed: Option<Arc<MemorySource>>,
 }
@@ -823,7 +838,7 @@ impl StreamSinkWriter for StagingWriter {
             sink_id: sink_id(),
             epoch,
             generation: self.generation,
-            format_version: 1,
+            format_version: self.version,
             has_file_actions: !rows.is_empty(),
             payload: TxnPayload::Inline(rows.into()),
         };
@@ -888,6 +903,63 @@ async fn a_sink_that_stages_nothing_is_refused_while_staged_rows_wait() {
     query.available_now(Arc::new(memory())).await.unwrap();
 }
 
+/// The target of the new sink has no mark of what the old one committed in its own target.
+#[tokio::test]
+async fn a_sink_of_another_kind_starts_without_the_commits_of_the_one_before() {
+    for through_memory in [false, true] {
+        let query = Query::new();
+        let run = async |sink: &Arc<Staging>, row: i64| {
+            query.source.add(rows(&[row])).unwrap();
+            query.available_now(Arc::<Staging>::clone(sink)).await
+        };
+        let through = |sink: &Staging| {
+            let commits = sink.commits.lock().unwrap();
+            let (key, _) = commits.last().unwrap();
+            (key.committed_through, key.recovered)
+        };
+        let old = Arc::new(Staging::new(0));
+        run(&old, 1).await.unwrap();
+        run(&old, 2).await.unwrap();
+        assert!(through(&old).0.is_some());
+        if through_memory {
+            let tables = MemoryTables::new();
+            let memory = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None);
+            query.source.add(rows(&[0])).unwrap();
+            query
+                .available_now(Arc::new(memory.unwrap()))
+                .await
+                .unwrap();
+        }
+
+        let new = Arc::new(Staging {
+            kind: 1,
+            ..Staging::new(1)
+        });
+        run(&new, 3).await.unwrap_err();
+        assert_eq!(through(&new), (None, false));
+        // The restart still knows no commit of its own, also with the old rows in the checkpoint.
+        query
+            .available_now(Arc::<Staging>::clone(&new))
+            .await
+            .unwrap();
+        assert_eq!(new.commits.lock().unwrap()[1].0.committed_through, None);
+        assert_eq!(new.rows(), vec![3]);
+        let mark = new.tables.lock().unwrap().mark;
+        run(&new, 4).await.unwrap();
+        assert!(mark.is_some());
+        assert_eq!(through(&new), (mark, false));
+
+        // And back: what the newer sink committed is not in the older one's target. The start says
+        // that the older one's own commits may be, for a target that lost its mark since.
+        run(&old, 5).await.unwrap();
+        let closed = *old.closed.lock().unwrap().last().unwrap();
+        assert!(closed >= new.tables.lock().unwrap().mark, "{closed:?}");
+        assert_eq!(through(&old), (None, false));
+        assert_eq!(old.rows(), vec![1, 2, 5]);
+        assert_eq!(new.rows(), vec![3, 4]);
+    }
+}
+
 /// The marker says more than the manifest, which was written before the commit.
 #[tokio::test]
 async fn a_restart_knows_the_group_the_last_marker_closed() {
@@ -906,6 +978,9 @@ async fn a_restart_knows_the_group_the_last_marker_closed() {
     assert_eq!(sink.rows(), vec![1, 2]);
     let (next, _) = sink.commits.lock().unwrap()[before].clone();
     assert_eq!((next.committed_through, next.recovered), (mark, false));
+    // That group waits for nothing, so the sink is not asked to read its rows again.
+    let kept = sink.kept.lock().unwrap()[1].clone();
+    assert!(kept.iter().all(|t| Some(t.epoch) > mark), "{kept:?}");
 }
 
 /// With several epochs in a group, the newest manifest names the staged rows of all of them.

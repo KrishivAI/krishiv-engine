@@ -15,7 +15,7 @@ use std::fmt;
 use krishiv_stream::checkpoint_file::WriterId;
 use serde::{Deserialize, Serialize};
 
-use super::intent::{IntentId, TableIntent, number};
+use super::intent::{Floor, IntentId, TableIntent, number};
 
 /// The folder that a task's files of one table go to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -172,7 +172,7 @@ pub(crate) struct IntentPlan {
     /// Records to delete first: each of their tables has a newer one.
     pub(crate) superseded: Vec<IntentId>,
     /// The floor to write next. If that fails, `expired` must stay.
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     /// Records to delete once the floor is durable.
     pub(crate) expired: Vec<IntentId>,
 }
@@ -186,7 +186,7 @@ pub(crate) fn plan_intents(
     intents: &BTreeMap<IntentId, Vec<TableIntent>>,
     oldest_manifest: u64,
     deferred: &HashSet<String>,
-    floor: Option<u64>,
+    floor: Option<Floor>,
     committed: u64,
 ) -> IntentPlan {
     let mut newest = HashMap::<(&str, &str), IntentId>::new();
@@ -212,10 +212,12 @@ pub(crate) fn plan_intents(
     let expired = plan.expired.iter().map(|id| id.group).max();
     let tried = intents.keys().map(|id| id.group).max();
     plan.floor = match floor {
-        Some(floor) => expired.filter(|group| *group > floor),
+        Some(floor) => expired.map(Floor::Group).filter(|group| *group > floor),
         // Intents may be missing without a trace, up to the last group that was tried. A lower
         // floor would claim that the later ones are all there.
-        None => Some(expired.into_iter().chain(tried).fold(committed, u64::max)),
+        None => Some(Floor::Group(
+            expired.into_iter().chain(tried).fold(committed, u64::max),
+        )),
     };
     plan
 }
@@ -226,7 +228,7 @@ pub(crate) fn old_floors<'a>(paths: &[&'a str]) -> Vec<&'a str> {
     paths
         .iter()
         .copied()
-        .filter(|path| super::intent::floor([*path]).is_some_and(|group| Some(group) < highest))
+        .filter(|path| super::intent::floor([*path]).is_some_and(|floor| Some(floor) < highest))
         .collect()
 }
 

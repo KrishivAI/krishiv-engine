@@ -146,7 +146,7 @@ fn damaged_transactions_are_refused() {
     assert!(Staged::decode(FORMAT, &longer).is_err());
     assert!(matches!(
         Staged::decode(FORMAT + 1, &bytes),
-        Err(StageError::Version(3))
+        Err(StageError::Version(version)) if version == FORMAT + 1
     ));
     Staged::decode(OLDEST, &bytes).unwrap();
 }

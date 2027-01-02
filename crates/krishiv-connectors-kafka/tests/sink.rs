@@ -196,6 +196,7 @@ fn context() -> StreamTaskContext {
         conf: Arc::new(BTreeMap::new()),
         key_groups: 0..128,
         released: krishiv_stream::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: Arc::new(TaskContext::for_stream(
             query,
             executor,
@@ -465,4 +466,59 @@ fn the_output_identity_names_the_topic_and_the_partitioning() {
         identity(&[], vec![column("value"), column("topic")]),
         "kafka topic column"
     );
+}
+
+/// The default name of the progress topic is known only with the query's id.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_topic_of_the_rows_is_never_the_default_progress_topic() {
+    let broker = FakeBroker::start().await.expect("a broker");
+    let name = format!("krishiv-progress-{QUERY}");
+    let more = [
+        ("topic", name.as_str()),
+        ("krishiv.progressTopic.replicationFactor", "1"),
+    ];
+    let sink = sink(&broker, true, &more);
+    let refused = marks_of(&sink)
+        .target(&QUERY, &SinkId::default_single())
+        .await
+        .expect_err("one topic for both")
+        .to_string();
+    assert!(refused.contains("need two topics"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_that_names_the_progress_topic_is_refused() {
+    let broker = FakeBroker::start().await.expect("a broker");
+    broker.create_topic("t", 1);
+    let mut options = options(
+        &broker,
+        &[
+            ("krishiv.progressTopic", PROGRESS),
+            ("krishiv.progressTopic.replicationFactor", "1"),
+        ],
+    );
+    options.remove("topic");
+    let schema = StructType::new(vec![
+        StructField::new("topic", DataType::String, true),
+        StructField::new("value", DataType::String, true),
+    ]);
+    let sink =
+        KafkaSink::try_new(SinkId::default_single(), &options, &schema, true).expect("a sink");
+    let marks = prepared(&sink, 1).await;
+    let batch = |topic: &str| {
+        let text = |value: &str| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+        let columns = [("topic", text(topic)), ("value", text("a"))];
+        Batch::new(RecordBatch::try_from_iter(columns).expect("a batch"))
+    };
+    let mut writer = marks.task_writer(&key(0)).expect("a writer");
+    writer.write(&batch("t")).await.expect("another topic");
+    let refused = writer
+        .write(&batch(PROGRESS))
+        .await
+        .expect_err("the progress topic")
+        .to_string();
+    assert!(refused.contains("need two topics"), "{refused}");
+    drop(writer);
+    // The query can start again: nothing but marks is in the progress topic.
+    assert_eq!(read(marks).await.expect("marks"), []);
 }

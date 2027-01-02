@@ -13,6 +13,8 @@ use std::sync::Arc;
 use arrow_schema::Schema;
 use async_trait::async_trait;
 use futures::future::BoxFuture;
+use iceberg::spec::TableMetadata;
+use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::files::LocatedPath;
 use krishiv_exec::mv_table::{SinkFence, SinkMark};
@@ -20,6 +22,7 @@ use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::json::JsonOptions;
 use krishiv_memory::{ConsumerHandle, SpillScope};
+use krishiv_plan::WriteBranchRequest;
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::sink::{
     Delivery, LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
@@ -31,9 +34,9 @@ use krishiv_types::{DataType, StructType, TypeGrammar};
 use serde_json::Value;
 use tokio::runtime::Handle;
 
-use super::super::commit::CommitClock;
+use super::super::commit::{CommitClock, CommitOutcome, CommitTable};
 use super::super::sink::{clock_of, internal};
-use super::catalog::SinkCatalog;
+use super::catalog::{LoadRules, SinkCatalog};
 use super::clean::TouchedId;
 use super::committer;
 use super::coordinator::{Coordinator, spawned};
@@ -43,7 +46,7 @@ use super::folders::Folders;
 use super::limits::{CatalogGate, Creates};
 use super::options::{DynamicOptions, wrong};
 use super::payload::{PayloadKind, PayloadReader};
-use super::prepared::Preparer;
+use super::prepared::{self, Preparer};
 use super::records::Records;
 use super::requests::{Changer, Combiner, Refusal};
 use super::resolve::{Found, Loader, Resolver};
@@ -52,12 +55,10 @@ use super::runs::SpillRuns;
 use super::sink_writer::{Parts, SinkWriter};
 use super::table::ClosedGroups;
 use super::task::{Input, Settings};
+use crate::plan::version::ReadDialect;
 use crate::sink_tables::{CreateOutcome, NamedTable, SinkTables};
 
 type Result<T> = std::result::Result<T, KrishivError>;
-
-/// The branch that a sink without the option `branch` writes.
-const MAIN: &str = "main";
 
 /// What the start of a query knows about its sink.
 pub(crate) struct Start {
@@ -76,6 +77,10 @@ pub(crate) struct Start {
     pub(crate) folder: LocatedPath,
     /// `spark.sql.caseSensitive`.
     pub(crate) case_sensitive: bool,
+    /// The Spark version whose rules choose a table's branch.
+    pub(crate) dialect: ReadDialect,
+    /// The session's write-audit-publish settings (`spark.wap.*`).
+    pub(crate) wap: WriteBranchRequest,
     /// The types that the session's Spark version can name.
     pub(crate) grammar: TypeGrammar,
     /// The session's time zone.
@@ -150,9 +155,20 @@ impl DynamicSink {
         let options = &start.options;
         let tables: Arc<dyn SinkTables> = Arc::new(Gated {
             tables: Arc::clone(&start.tables),
-            gate: CatalogGate::new(options.catalog_max_in_flight),
+            gate: Arc::new(CatalogGate::new(options.catalog_max_in_flight)),
         });
-        let catalog = SinkCatalog::new(Arc::clone(&tables), None);
+        let catalog = SinkCatalog::new(
+            Arc::clone(&tables),
+            None,
+            LoadRules {
+                required: options.require_property.clone(),
+                dialect: start.dialect,
+                branch: WriteBranchRequest {
+                    option: options.branch.clone(),
+                    ..start.wap.clone()
+                },
+            },
+        );
         let policy = Policy {
             namespace: options.namespace.clone(),
             dead_letter: options.dead_letter.clone(),
@@ -287,7 +303,6 @@ impl DynamicSink {
                 task: ctx.task.partition,
                 attempt: 0,
             },
-            branch: options.branch.clone().unwrap_or_else(|| MAIN.to_owned()),
         };
         Ok(SinkWriter::new(parts, self.input()?))
     }
@@ -352,6 +367,10 @@ impl StreamSink for DynamicSink {
 
     fn enforces_writer_token(&self) -> bool {
         true
+    }
+
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        prepared::is_own(txn)
     }
 
     fn defers_rows(&self) -> bool {
@@ -424,6 +443,15 @@ impl Columns {
         if found != DataType::String {
             return Err(wrong("dynamicSchemaColumn", &names.schema, text));
         }
+        // Compared by place: names that differ in letter case can be one column.
+        let twice = [
+            (at == name, "dynamicPayloadColumn", &names.payload),
+            (schemas == name, "dynamicSchemaColumn", &names.schema),
+            (schemas == at, "dynamicSchemaColumn", &names.schema),
+        ];
+        if let Some((_, option, given)) = twice.into_iter().find(|(same, ..)| *same) {
+            return Err(wrong(option, given, "another option names the same column"));
+        }
         Ok(Self {
             name,
             payload: Some(PayloadColumns { at, kind, schemas }),
@@ -456,14 +484,53 @@ fn column(start: &Start, option: &str, name: &str) -> Result<(usize, DataType)> 
 #[derive(Debug)]
 struct Gated {
     tables: Arc<dyn SinkTables>,
-    gate: CatalogGate,
+    gate: Arc<CatalogGate>,
+}
+
+/// A table's endpoint behind the gate of its catalog: a commit and a load are calls too.
+struct GatedTable {
+    table: Arc<dyn CommitTable>,
+    gate: Arc<CatalogGate>,
+}
+
+#[async_trait]
+impl CommitTable for GatedTable {
+    fn name(&self) -> String {
+        self.table.name()
+    }
+
+    async fn commit(
+        &self,
+        requirements: Vec<TableRequirement>,
+        updates: Vec<TableUpdate>,
+    ) -> CommitOutcome {
+        let _call = self.gate.enter().await;
+        self.table.commit(requirements, updates).await
+    }
+
+    async fn load(&self, all_snapshots: bool) -> Result<TableMetadata> {
+        let _call = self.gate.enter().await;
+        self.table.load(all_snapshots).await
+    }
+
+    async fn load_located(&self, all_snapshots: bool) -> Result<(TableMetadata, Option<String>)> {
+        let _call = self.gate.enter().await;
+        self.table.load_located(all_snapshots).await
+    }
 }
 
 #[async_trait]
 impl SinkTables for Gated {
     async fn open(&self, namespace: &[String], name: &str) -> Result<NamedTable> {
         let _call = self.gate.enter().await;
-        self.tables.open(namespace, name).await
+        let mut found = self.tables.open(namespace, name).await?;
+        if let NamedTable::Table(table) = &mut found {
+            table.committer = table.committer.take().map(|table| {
+                let gate = Arc::clone(&self.gate);
+                Arc::new(GatedTable { table, gate }) as Arc<dyn CommitTable>
+            });
+        }
+        Ok(found)
     }
 
     async fn create_table(

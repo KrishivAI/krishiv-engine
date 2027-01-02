@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use krishiv_common::error::{InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError};
+use krishiv_common::error::{
+    InternalError, InvalidLogVersionMaxSupportedVersion, KrishivError, KrishivStreamSinkChanged,
+};
 use krishiv_stream::{PreparedTxn, TxnPayload};
 use krishiv_types::stream::{EpochId, SinkId};
 use serde::{Deserialize, Serialize};
@@ -52,13 +54,34 @@ impl Payload {
         })
     }
 
+    /// Reads the payloads of `txns`. An epoch without rows that another sink prepared waits for
+    /// nothing and is left out.
+    ///
+    /// # Errors
+    /// As [`Self::of`].
+    pub(super) fn all(txns: &[PreparedTxn]) -> Result<Vec<Self>, KrishivError> {
+        txns.iter()
+            .filter(|txn| txn.has_file_actions || !foreign(txn))
+            .map(Self::of)
+            .collect()
+    }
+
     /// Reads the payload of `txn`.
     ///
     /// # Errors
-    /// Spark's error for a log of a newer version; an internal error when the transaction is not
-    /// one of this sink or contradicts its payload.
+    /// `KRISHIV_STREAM_SINK_CHANGED` for the rows of another sink; Spark's error for a log of a newer
+    /// version; an internal error when the transaction is not one of this sink or contradicts its payload.
     pub(super) fn of(txn: &PreparedTxn) -> Result<Self, KrishivError> {
         let internal = |message: &str| internal(&txn.sink_id, message);
+        // Before the version, which each sink counts on its own.
+        if foreign(txn) {
+            return Err(KrishivStreamSinkChanged {
+                epoch: txn.epoch.0.to_string(),
+                staged: "a sink of another kind".to_owned(),
+                now: "an Iceberg table".to_owned(),
+            }
+            .into());
+        }
         // The version first: a newer payload may have another shape.
         if txn.format_version > VERSION {
             return Err(InvalidLogVersionMaxSupportedVersion {
@@ -84,6 +107,16 @@ impl Payload {
             return Err(internal("its content and its file flag disagree"));
         }
         Ok(payload)
+    }
+}
+
+/// Whether a sink of another kind prepared `txn`. Every version of this sink writes a JSON object into
+/// the manifest. The sink of many tables writes a JSON array, or a file; the other sinks a binary form.
+pub(super) fn foreign(txn: &PreparedTxn) -> bool {
+    match &txn.payload {
+        TxnPayload::None => false,
+        TxnPayload::Inline(bytes) => !(txn.payload.is_json() && bytes.starts_with(b"{")),
+        TxnPayload::Staged(_) => true,
     }
 }
 

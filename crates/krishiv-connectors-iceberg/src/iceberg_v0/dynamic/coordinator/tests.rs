@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::super::committer::tests::{Setup, key, sink_id, snapshot};
+use super::super::intent::Floor;
 use super::*;
 
 fn coordinator(setup: &Setup) -> Coordinator {
@@ -30,7 +31,7 @@ fn down(setup: &Setup, down: bool) {
     setup.world.catalog.down.store(down, Ordering::SeqCst);
 }
 
-fn floor(setup: &Setup) -> Option<u64> {
+fn floor(setup: &Setup) -> Option<Floor> {
     setup.run(setup.records.intents()).unwrap().proven_floor()
 }
 
@@ -69,7 +70,7 @@ fn only_a_sink_without_an_earlier_entry_says_that_nothing_was_tried() {
     assert_eq!(floor(&setup), None);
     let sink = coordinator(&setup);
     setup.run(sink.open(setup.parts(2), false)).unwrap();
-    assert_eq!(floor(&setup), Some(0));
+    assert_eq!(floor(&setup), Some(Floor::Start));
 }
 
 #[test]

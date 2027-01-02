@@ -33,6 +33,8 @@ pub(crate) struct Found<T> {
     pub(crate) uuid: String,
     /// The current schema.
     pub(crate) schema: TableStruct,
+    /// Why the sink may not write the table, whatever the rows are.
+    pub(crate) refused: Option<KrishivError>,
     /// What the writer needs: location, partition spec, write properties and credentials.
     pub(crate) table: T,
 }
@@ -61,6 +63,7 @@ type Answer = Result<Arc<[Column]>, KrishivError>;
 struct Entry<T> {
     uuid: Arc<str>,
     schema: TableStruct,
+    refused: Option<KrishivError>,
     table: Arc<T>,
     loaded: Instant,
     /// The oldest first.
@@ -262,6 +265,15 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
                 Err(c) => Err(Refusal::Conflict(conflict(c))),
             };
         };
+        if let Some(error) = &entry.refused {
+            // As for rows that do not fit: one look per epoch, and the answer is kept.
+            if !loaded && entry.loaded < epoch {
+                return Ok(Next::Load);
+            }
+            let error = error.clone();
+            entry.keep(rows, Err(error.clone()));
+            return Err(Refusal::Conflict(error));
+        }
         match fit(&entry.schema, rows, rules) {
             Ok(Fit::Ready(columns)) => {
                 let columns: Arc<[Column]> = columns.into();
@@ -296,6 +308,7 @@ impl<L: Loader, C: Changer> Resolver<L, C> {
             let entry = Entry {
                 uuid: Arc::clone(&uuid),
                 schema: found.schema,
+                refused: found.refused,
                 table: Arc::new(found.table),
                 loaded: asked,
                 answers: VecDeque::new(),

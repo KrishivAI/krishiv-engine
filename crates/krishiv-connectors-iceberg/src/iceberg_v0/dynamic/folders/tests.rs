@@ -43,6 +43,11 @@ fn table(name: &str, properties: &[(&str, &str)]) -> TableMetadata {
     made.build().unwrap().metadata
 }
 
+/// The sink's folder in `table`, whose data path is `data`.
+fn prefix(data: &str, table: &TableMetadata) -> String {
+    format!("{data}/{PREFIX}{}/", table.uuid())
+}
+
 fn target(name: &str) -> Target {
     Target {
         namespace: vec!["a.b".to_owned()],
@@ -67,18 +72,40 @@ fn a_file_is_in_the_folder_of_its_epoch() {
         ("write.object-storage.enabled", "true"),
         ("write.data.path", "s3://other/x/"),
     ];
+    let hashed = [
+        ("write.object-storage.enabled", "TRUE"),
+        ("write.object-storage.path", "s3://hashed/y/"),
+        ("write.folder-storage.path", "s3://folder/z"),
+    ];
     for (properties, data) in [
         (&[][..], "s3://b/t/data"),
         (&[("write.data.path", "s3://other/x/")], "s3://other/x"),
         (&object_store, "s3://other/x"),
+        (&hashed, "s3://hashed/y"),
+        // Without hashed paths their root is not the table's.
+        (&hashed[1..], "s3://folder/z"),
     ] {
         let table = table("t", properties);
         let to = folders.redirect(&table, 9).unwrap();
         let place = DataLocations::for_table(&to).unwrap().unpartitioned("f");
         let writer = "ab".repeat(16);
-        assert_eq!(place, format!("{data}/{PREFIX}g3-{writer}/e9/f"));
+        assert_eq!(place, format!("{}g3-{writer}/e9/f", prefix(data, &table)));
         assert_eq!(to.current_schema_id(), table.current_schema_id());
     }
+}
+
+#[test]
+fn two_tables_with_one_data_path_have_folders_of_their_own() {
+    let sink = Sink::new();
+    let folders = folders(&sink);
+    let shared = [("write.data.path", "s3://b/shared")];
+    let (a, b) = (table("a", &shared), table("b", &shared));
+    let (ta, tb) = (target("a"), target("b"));
+    sink.run(folders.enter([(&ta, "ua", &a), (&tb, "ub", &b)]))
+        .unwrap();
+    let (fa, fb) = (prefix("s3://b/shared", &a), prefix("s3://b/shared", &b));
+    assert_ne!(fa, fb);
+    assert_eq!(recorded(&sink), [(0, vec![fa, fb])]);
 }
 
 #[test]
@@ -86,7 +113,10 @@ fn a_table_is_recorded_once_and_the_tables_of_a_batch_together() {
     let sink = Sink::new();
     let folders = folders(&sink);
     let (a, b) = (table("a", &[]), table("b", &[]));
-    let moved = table("a", &[("write.data.path", "s3://b/new")]);
+    let moved = a.clone().into_builder(None);
+    let to = [("write.data.path".to_owned(), "s3://b/new".to_owned())];
+    let moved = moved.set_properties(to.into()).unwrap().build().unwrap();
+    let moved = moved.metadata;
     let (ta, tb) = (target("a"), target("b"));
     let enter = |tables: Vec<_>| sink.run(folders.enter(tables)).unwrap();
     enter(vec![]);
@@ -94,13 +124,18 @@ fn a_table_is_recorded_once_and_the_tables_of_a_batch_together() {
 
     enter(vec![(&ta, "ua", &a), (&tb, "ub", &b), (&ta, "ua", &a)]);
     enter(vec![(&tb, "ub", &b)]);
-    let at = |data: &str| format!("s3://b/{data}/{PREFIX}");
-    let first = (0, vec![at("a/data"), at("b/data")]);
+    let first = (
+        0,
+        vec![prefix("s3://b/a/data", &a), prefix("s3://b/b/data", &b)],
+    );
     assert_eq!(recorded(&sink), std::slice::from_ref(&first));
 
     // The table's data path changed: its files go to another place now.
     enter(vec![(&ta, "ua", &moved), (&tb, "ub", &b)]);
-    assert_eq!(recorded(&sink), [first, (1, vec![at("new")])]);
+    assert_eq!(
+        recorded(&sink),
+        [first, (1, vec![prefix("s3://b/new", &a)])]
+    );
 
     let found = sink.run(sink.records.touched_before(4)).unwrap();
     let folder = &found.records.values().next().unwrap().folders[0];

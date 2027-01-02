@@ -46,12 +46,12 @@ pub(crate) struct Section {
 }
 
 impl Section {
-    pub(crate) fn new(staged: Staged, branch: &str) -> Self {
+    pub(crate) fn new(staged: Staged) -> Self {
         Self {
             uuid: staged.uuid.to_string(),
             namespace: staged.table.namespace,
             table: staged.table.table,
-            branch: branch.to_owned(),
+            branch: staged.branch,
             target: staged.volume.target,
             files: staged.files,
         }
@@ -95,6 +95,16 @@ impl Preparer {
             has_file_actions: !sections.is_empty(),
             payload,
         })
+    }
+}
+
+/// Whether this kind of sink prepared `txn`: its content is a JSON array, inline or in a file below
+/// the checkpoint root. The other sinks write a JSON object or a binary form, always inline.
+pub(crate) fn is_own(txn: &PreparedTxn) -> bool {
+    match &txn.payload {
+        TxnPayload::None => false,
+        TxnPayload::Inline(bytes) => txn.payload.is_json() && bytes.starts_with(b"["),
+        TxnPayload::Staged(path) => path.starts_with(&folder(&txn.sink_id)),
     }
 }
 

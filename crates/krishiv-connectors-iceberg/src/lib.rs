@@ -13,6 +13,7 @@ mod iceberg_v0;
 pub mod plan;
 pub mod pointer_store;
 pub mod rest_commit;
+pub mod rest_plan;
 pub mod sink_tables;
 
 pub use iceberg_v0::dynamic::start::{DynamicSinkOptions, DynamicSinkStart, dynamic_sink};
@@ -32,6 +33,7 @@ pub use iceberg_v0::view::IcebergViewMetadata;
 pub use iceberg_v0::view_write::{ViewDocument, view_now_ms};
 pub use pointer_store::{Pointer, PointerStore, Proposed, SwapOutcome};
 pub use rest_commit::{RestCommitTransport, TransportFailure, TransportReply};
+pub use rest_plan::{PlanLimits, RestPlanTransport, ServerPlan};
 pub use sink_tables::{CreateOutcome, NamedTable, SinkTables};
 
 /// Test tables for other crates' tests (feature `testing`; never in a product build).

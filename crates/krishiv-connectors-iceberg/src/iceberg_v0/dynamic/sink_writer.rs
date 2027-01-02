@@ -37,8 +37,6 @@ pub(crate) struct Parts<L: Loader, C, R> {
     pub(crate) consumer: Arc<ConsumerHandle>,
     pub(crate) records: Records,
     pub(crate) preparer: Preparer,
-    /// The branch that the sink writes.
-    pub(crate) branch: String,
 }
 
 enum State<L: Loader<Table = OpenTable>, C: Changer, R: Runs> {
@@ -125,10 +123,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs + Clone> SinkWriter<L, C,
             State::Idle(input) => (Vec::new(), input),
             State::Broken => return Err(broken()),
         };
-        let sections: Vec<_> = staged
-            .into_iter()
-            .map(|staged| Section::new(staged, &parts.branch))
-            .collect();
+        let sections: Vec<_> = staged.into_iter().map(Section::new).collect();
         let txn = parts
             .preparer
             .prepare(&parts.records, epoch, &sections)

@@ -9,7 +9,7 @@ use krishiv_common::error::InternalError;
 
 use super::super::decide::Node;
 use super::super::group::{Rules, commit_group};
-use super::super::intent::IntentId;
+use super::super::intent::{Floor, IntentId};
 use super::super::shares::{self, Reply};
 use super::*;
 
@@ -383,8 +383,8 @@ async fn a_restart_tries_an_old_deferral_once_more() {
     run(&first, due(&table, "a", Some(1)), false).await.unwrap();
     clock.0.store(300 * MINUTE, Ordering::Relaxed);
 
-    let record = store.0.lock().unwrap().deferred[&("a".to_owned(), 1)].clone();
-    let found = BTreeMap::from([("a".to_owned(), BTreeMap::from([(1, record)]))]);
+    let record = store.0.lock().unwrap().deferred[&(table_key("a", "main"), 1)].clone();
+    let found = BTreeMap::from([(table_key("a", "main"), BTreeMap::from([(1, record)]))]);
     let second = tables(&store, &clock);
     second.restore(found, Intents::default()).await;
     assert_eq!(second.waiting()[0].since_ms, 0);
@@ -546,7 +546,7 @@ async fn skipped_rows_are_recorded_and_the_mark_goes_in() {
     assert!(store.groups().is_empty());
     assert!(tables.waiting().is_empty());
     let disk = store.0.lock().unwrap();
-    let skipped = &disk.skipped[&("a".to_owned(), 2)];
+    let skipped = &disk.skipped[&(table_key("a", "main"), 2)];
     assert_eq!(skipped.table, "db.a");
     assert_eq!(skipped.rows, BTreeMap::from([(1, 10), (2, 10)]));
     assert!(skipped.reason.contains("wrong format"));
@@ -561,7 +561,7 @@ async fn rows_that_landed_are_not_named_as_skipped() {
     run(&tables, due(&table, "a", Some(2)), true).await.unwrap();
     assert_eq!(table.0.snapshots(), [(1, vec![1]), (2, vec![])]);
     let disk = store.0.lock().unwrap();
-    let skipped = &disk.skipped[&("a".to_owned(), 2)];
+    let skipped = &disk.skipped[&(table_key("a", "main"), 2)];
     assert_eq!(skipped.rows, BTreeMap::from([(2, 10)]));
 }
 
@@ -601,7 +601,7 @@ struct Shares {
     store: Store,
     way: Mutex<VecDeque<Way>>,
     /// The `fresh` and `floor` of each request.
-    seen: Mutex<Vec<(bool, Option<u64>)>>,
+    seen: Mutex<Vec<(bool, Option<Floor>)>>,
 }
 
 impl Shares {
@@ -695,7 +695,7 @@ async fn a_floor_without_proof_is_not_used_after_a_lost_share() {
     let shares = Shares::new(&table, &store, [Way::LostAfter]);
     let tables = tables(&store, &clock).with_shares(&shares);
     let work = |group| Due {
-        floor: Some(0),
+        floor: Some(Floor::Group(0)),
         ..due(&table, "a", Some(group))
     };
     run(&tables, work(1), false).await.unwrap();
@@ -703,7 +703,7 @@ async fn a_floor_without_proof_is_not_used_after_a_lost_share() {
     run(&tables, work(2), false).await.unwrap();
     assert_eq!(
         *shares.seen.lock().unwrap(),
-        [(true, Some(0)), (false, None)]
+        [(true, Some(Floor::Group(0))), (false, None)]
     );
 }
 
@@ -733,7 +733,7 @@ async fn rows_that_a_lost_share_landed_are_not_named_as_skipped() {
     table.0.script([Next::Lasting]);
     run(&tables, due(&table, "a", Some(2)), true).await.unwrap();
     let rows = store
-        .call(|disk| disk.skipped[&("a".to_owned(), 2)].rows.clone())
+        .call(|disk| disk.skipped[&(table_key("a", "main"), 2)].rows.clone())
         .unwrap();
     assert_eq!(rows, BTreeMap::from([(2, 10)]));
 }

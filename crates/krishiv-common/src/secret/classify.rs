@@ -22,6 +22,7 @@ const STEMS: &[&str] = &[
     "sessionkey",
     "jaasconfig",
     "authorization",
+    "connectionstring",
 ];
 
 /// URL parameter names whose values are credentials, besides sensitive
@@ -288,7 +289,7 @@ fn is_secret_param(name: &str) -> bool {
 }
 
 /// `name` with `%XX` escapes decoded (invalid escapes kept as they are).
-fn percent_decoded(name: &str) -> String {
+pub(super) fn percent_decoded(name: &str) -> String {
     let bytes = name.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

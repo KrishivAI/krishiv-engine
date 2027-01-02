@@ -52,6 +52,8 @@ pub(crate) struct OpenTable {
     pub(crate) registered: Registered,
     /// The sink's target file size; the table's own property when `None`.
     pub(crate) target: Option<u64>,
+    /// The branch the sink writes: a setting of the session can name one for some tables only.
+    pub(crate) branch: String,
 }
 
 /// What is the same for every batch of a task.
@@ -167,6 +169,7 @@ pub(crate) struct Staged {
     /// The name the table was first met under.
     pub(crate) table: Target,
     pub(crate) uuid: Arc<str>,
+    pub(crate) branch: String,
     pub(crate) volume: Volume,
     pub(crate) files: Files<StagedFile>,
 }
@@ -267,6 +270,7 @@ impl<L: Loader<Table = OpenTable>, C: Changer, R: Runs> Task<L, C, R> {
             staged.push(Staged {
                 table: section.table.clone(),
                 uuid: Arc::clone(&section.uuid),
+                branch: section.open.branch.clone(),
                 volume: Volume {
                     bytes: files.iter().map(StagedFile::size).sum(),
                     target,

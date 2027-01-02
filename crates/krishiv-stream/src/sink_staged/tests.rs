@@ -67,6 +67,23 @@ async fn a_released_manifest_drops_only_what_no_other_names() {
 }
 
 #[tokio::test]
+async fn a_released_manifest_drops_no_file_that_is_not_a_staged_one() {
+    let (store, files) = files(&["g1/e3/0-0", "g1/other"], &[]).await;
+    let (marker, rows) = ("commits/3", "sinks/s/deferred/a");
+    for foreign in [marker, rows, "sinks/other/txns/g1/e3/0-0"] {
+        store.put_if_absent(foreign, b"x").await.unwrap();
+    }
+    let mut named = paths(&["g1/e3/0-0", "g1/other"]);
+    named.extend([marker, rows, "sinks/other/txns/g1/e3/0-0"].map(Arc::from));
+    files.note(EpochId(3), named);
+    files.released(EpochId(3)).await;
+    assert_eq!(left(&store).await, ["g1/other"]);
+    for foreign in [marker, rows, "sinks/other/txns/g1/e3/0-0"] {
+        assert_eq!(store.list(foreign).await.unwrap(), [foreign]);
+    }
+}
+
+#[tokio::test]
 async fn a_failed_delete_is_made_up_for_by_the_next_start() {
     let (store, first) = files(&["g1/e3/0-0"], &[]).await;
     store.fail_delete(&path("g1/e3/0-0"));

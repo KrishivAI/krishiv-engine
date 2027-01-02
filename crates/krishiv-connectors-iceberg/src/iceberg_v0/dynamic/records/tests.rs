@@ -9,7 +9,7 @@ use krishiv_io::{IoConfig, IoScheduler, StoreId};
 
 use super::super::clean::{Folder, plan_intents};
 use super::super::defer::Files;
-use super::super::intent::Landed;
+use super::super::intent::{Floor, Landed};
 use super::*;
 
 pub(crate) struct Sink {
@@ -120,7 +120,8 @@ fn an_intent_takes_the_next_free_number() {
     assert_eq!(write("b"), id(7, 2, 1));
     // The same record again is a lost answer, not a second record.
     assert_eq!(write("a"), id(7, 2, 0));
-    sink.run(sink.records.write_floor(0, 1)).unwrap();
+    sink.run(sink.records.write_floor(Floor::Group(0), 1))
+        .unwrap();
 
     let intents = sink.run(sink.records.intents()).unwrap();
     let expected = [
@@ -128,7 +129,7 @@ fn an_intent_takes_the_next_free_number() {
         (id(7, 2, 1), vec![table("b", 7)]),
     ];
     assert_eq!(intents.records, BTreeMap::from(expected));
-    assert_eq!(intents.proven_floor(), Some(0));
+    assert_eq!(intents.proven_floor(), Some(Floor::Group(0)));
 }
 
 #[test]
@@ -147,12 +148,13 @@ fn an_unreadable_intent_takes_the_proof_away_and_stays() {
     let sink = Sink::new();
     sink.put("intents/e3/g1-0", br#"{"version":2}"#);
     sink.put("intents/e3/notes.txt", b"not ours");
-    sink.run(sink.records.write_floor(2, 1)).unwrap();
+    sink.run(sink.records.write_floor(Floor::Group(2), 1))
+        .unwrap();
     let intents = sink.run(sink.records.intents()).unwrap();
     assert_eq!(intents.unreadable, ["e3/g1-0"]);
     assert_eq!(
         (intents.floor, intents.proven_floor()),
-        (Some(2), None),
+        (Some(Floor::Group(2)), None),
         "the floor file counts for the cleanup only"
     );
 
@@ -168,7 +170,7 @@ fn an_unreadable_intent_takes_the_proof_away_and_stays() {
 #[test]
 fn listings_that_never_agree_prove_nothing() {
     let intents = Intents {
-        floor: Some(4),
+        floor: Some(Floor::Group(4)),
         ..Intents::default()
     };
     assert_eq!(intents.proven_floor(), None);
@@ -176,7 +178,7 @@ fn listings_that_never_agree_prove_nothing() {
         stable: true,
         ..intents
     };
-    assert_eq!(stable.proven_floor(), Some(4));
+    assert_eq!(stable.proven_floor(), Some(Floor::Group(4)));
 }
 
 #[test]
@@ -187,7 +189,8 @@ fn a_cleanup_raises_the_floor_and_deletes_by_name() {
         sink.run(sink.records.write_intent(group, 1, 0, tables))
             .unwrap();
     };
-    sink.run(sink.records.write_floor(0, 1)).unwrap();
+    sink.run(sink.records.write_floor(Floor::Group(0), 1))
+        .unwrap();
     // `a` has a newer intent, `b` is old, `c` is recent.
     write(1, "a");
     write(2, "b");
@@ -199,7 +202,7 @@ fn a_cleanup_raises_the_floor_and_deletes_by_name() {
         .unwrap();
 
     let plan = plan_intents(&intents.records, 5, &HashSet::new(), intents.floor, 9);
-    assert_eq!((plan.floor, plan.expired.len()), (Some(2), 1));
+    assert_eq!((plan.floor, plan.expired.len()), (Some(Floor::Group(2)), 1));
     sink.run(sink.records.clean_intents(&intents, &plan, 1))
         .unwrap();
     assert_eq!(
@@ -231,26 +234,31 @@ fn a_floor_that_cannot_be_written_keeps_the_expired_intents() {
 #[test]
 fn deferred_records_read_back_by_table_and_group() {
     let sink = Sink::new();
-    for (uuid, group) in [("a", 4), ("a", 11), ("b", 4)] {
+    for (key, group) in [("a/6d", 4), ("a/6d", 11), ("a/6e", 4), ("b/6d", 4)] {
         let record = deferred(&[group], "x");
-        let write = sink.records.write_deferred(uuid, group, record);
+        let write = sink.records.write_deferred(key, group, record);
         sink.run(write).unwrap();
     }
     sink.put("deferred/a/notes.txt", b"not ours");
     let tables = sink.run(sink.records.deferred::<String>()).unwrap();
-    let groups = |uuid: &str| tables[uuid].keys().copied().collect::<Vec<_>>();
-    assert_eq!((groups("a"), groups("b")), (vec![4, 11], vec![4]));
-    assert_eq!(tables["a"][&11], deferred(&[11], "x"));
+    let groups = |key: &str| tables[key].keys().copied().collect::<Vec<_>>();
+    assert_eq!(groups("a/6d"), [4, 11]);
+    // Another branch of the same table.
+    assert_eq!((groups("a/6e"), groups("b/6d")), (vec![4], vec![4]));
+    assert_eq!(tables["a/6d"][&11], deferred(&[11], "x"));
 
-    sink.run(sink.records.delete_deferred("a", &[4, 5]))
+    sink.run(sink.records.delete_deferred("a/6d", &[4, 5]))
         .unwrap();
-    assert_eq!(sink.names("deferred"), ["a/e11", "a/notes.txt", "b/e4"]);
+    assert_eq!(
+        sink.names("deferred"),
+        ["a/6d/e11", "a/6e/e4", "a/notes.txt", "b/6d/e4"]
+    );
 }
 
 #[test]
 fn an_earlier_deferred_record_counts_if_it_has_every_epoch() {
     let sink = Sink::new();
-    let write = |record| sink.run(sink.records.write_deferred("a", 6, record));
+    let write = |record| sink.run(sink.records.write_deferred("a/6d", 6, record));
     let first = deferred(&[5, 6], "first");
     assert_eq!(write(first.clone()).unwrap(), first);
     // The files in storage are the ones to commit.
@@ -268,13 +276,13 @@ fn an_earlier_deferred_record_counts_if_it_has_every_epoch() {
 #[test]
 fn a_deferred_record_that_cannot_be_read_is_an_error() {
     let sink = Sink::new();
-    sink.put("deferred/a/e4", br#"{"version":1,"tab"#);
+    sink.put("deferred/a/6d/e4", br#"{"version":1,"tab"#);
     let read = sink.run(sink.records.deferred::<String>());
     let Err(RecordsError::Unreadable { path, .. }) = read else {
         panic!("{read:?}");
     };
-    assert!(path.ends_with("cp/sinks/s1/deferred/a/e4"), "{path}");
-    let write = sink.records.write_deferred("a", 4, deferred(&[4], "x"));
+    assert!(path.ends_with("cp/sinks/s1/deferred/a/6d/e4"), "{path}");
+    let write = sink.records.write_deferred("a/6d", 4, deferred(&[4], "x"));
     let write = sink.run(write);
     assert!(matches!(write, Err(RecordsError::Unreadable { .. })));
 }
@@ -287,7 +295,7 @@ fn a_skipped_record_keeps_every_epoch() {
         rows: epochs.iter().map(|epoch| (*epoch, 3)).collect(),
         reason: reason.into(),
     };
-    let write = |record| sink.run(sink.records.write_skipped("a", 6, record));
+    let write = |record| sink.run(sink.records.write_skipped("a/6d", 6, record));
     let first = skipped(&[5, 6], "the table is gone");
     assert_eq!(write(first.clone()).unwrap(), first);
     assert_eq!(write(skipped(&[6], "again")).unwrap(), first);

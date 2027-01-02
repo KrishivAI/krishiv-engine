@@ -89,7 +89,7 @@ pub(crate) fn file_metrics(
             out.nan_counts.insert(field.id, *n);
         }
         let length = truncate_length(mode);
-        if length == 0 {
+        if length == 0 || !field.ty.is_ordered() {
             continue;
         }
         let (Some(min), Some(max)) = (col.min.exact(), col.max.exact()) else {

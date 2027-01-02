@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
-use iceberg::spec::{Operation, Snapshot, Summary};
+use iceberg::spec::{Operation, Snapshot, SnapshotReference, SnapshotRetention, Summary};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{
     ErrorClass, KrishivCatalogDelegationUnavailable, KrishivCatalogFailure,
@@ -122,6 +122,31 @@ impl Catalog {
             .build();
         let builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
         let builder = builder.set_branch_snapshot(snapshot, "main").unwrap();
+        *metadata = builder.build().unwrap().metadata;
+    }
+
+    /// Another writer sets a property.
+    pub(crate) fn set(&self, key: &str, value: &str) {
+        let mut metadata = self.metadata.lock().unwrap();
+        let builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
+        let builder = builder.set_properties(HashMap::from([(key.to_owned(), value.to_owned())]));
+        *metadata = builder.unwrap().build().unwrap().metadata;
+    }
+
+    /// Another writer makes a branch at the current snapshot.
+    pub(crate) fn branch(&self, name: &str) {
+        let mut metadata = self.metadata.lock().unwrap();
+        let at = metadata.snapshot_for_ref("main").unwrap().snapshot_id();
+        let builder = TableMetadataBuilder::new_from_metadata(metadata.clone(), None);
+        let branch = SnapshotReference::new(
+            at,
+            SnapshotRetention::Branch {
+                min_snapshots_to_keep: None,
+                max_snapshot_age_ms: None,
+                max_ref_age_ms: None,
+            },
+        );
+        let builder = builder.set_ref(name, branch).unwrap();
         *metadata = builder.build().unwrap().metadata;
     }
 

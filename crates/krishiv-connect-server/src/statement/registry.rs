@@ -314,6 +314,7 @@ pub(crate) fn query_id(id: &str) -> String {
 struct Inner {
     records: HashMap<String, Arc<Record>>,
     active: HashMap<SessionOwner, usize>,
+    /// By [`SessionOwner::key_owner`]: a person's key and their app's are different keys.
     keyed: HashMap<(SessionOwner, String), Keyed>,
     /// Live keys per caller, for [`MAX_KEYS_PER_CALLER`].
     key_counts: HashMap<SessionOwner, usize>,
@@ -378,7 +379,7 @@ impl Registry {
     ) -> Result<Admitted, KrishivError> {
         let mut inner = lock(&self.inner);
         let cap = owner.cap_key();
-        let slot = (cap.clone(), key.to_owned());
+        let slot = (owner.key_owner(), key.to_owned());
         if let Some(first) = inner.keyed.get(&slot) {
             if now.saturating_duration_since(first.at) < IDEMPOTENCY_TTL {
                 let id = first.id.clone();
@@ -426,7 +427,7 @@ impl Registry {
         now: Instant,
     ) -> Option<Admitted> {
         let inner = lock(&self.inner);
-        let first = inner.keyed.get(&(owner.cap_key(), key.to_owned()))?;
+        let first = inner.keyed.get(&(owner.key_owner(), key.to_owned()))?;
         if now.saturating_duration_since(first.at) >= IDEMPOTENCY_TTL {
             return None;
         }
@@ -635,7 +636,8 @@ impl Registry {
         lock(&self.inner).closed = true;
     }
 
-    /// `owner`'s statement `id`; `None` for an unknown id or another caller's (one answer).
+    /// `owner`'s statement `id`; `None` for an unknown id or another caller's (one answer). An
+    /// app of a person is another caller than the person.
     #[must_use]
     pub(crate) fn get(&self, id: &str, owner: &SessionOwner) -> Option<Arc<Record>> {
         let inner = lock(&self.inner);
@@ -688,9 +690,9 @@ impl Registry {
                 keyed, key_counts, ..
             } = &mut *inner;
             // Only the age decides: a key outlives its record, so a retry never runs it again.
-            keyed.retain(|(cap, _), k| {
+            keyed.retain(|(owner, _), k| {
                 let live = now.saturating_duration_since(k.at) < IDEMPOTENCY_TTL;
-                if !live && let Some(n) = key_counts.get_mut(cap) {
+                if !live && let Some(n) = key_counts.get_mut(&owner.cap_key()) {
                     *n = n.saturating_sub(1);
                 }
                 live
@@ -732,6 +734,54 @@ mod tests {
             Some(Role::Operator),
             Method::Token,
         ))
+    }
+
+    /// `name`'s session opened by `app`.
+    fn app_owner(name: &str, app: &str) -> SessionOwner {
+        SessionOwner::of(&Authenticated::new(
+            Principal::new(name, PrincipalKind::User).with_acting_app(app),
+            Some(Role::Operator),
+            Method::Token,
+        ))
+    }
+
+    #[test]
+    fn an_app_and_its_person_do_not_share_statements() {
+        let r = Registry::new(5);
+        let person = r.admit(owner("alice"), Format::ArrowStream).unwrap();
+        let app = r
+            .admit(app_owner("alice", "a"), Format::ArrowStream)
+            .unwrap();
+        assert!(r.get(&person.id, &owner("alice")).is_some());
+        assert!(r.get(&app.id, &app_owner("alice", "a")).is_some());
+        assert!(r.get(&person.id, &app_owner("alice", "a")).is_none());
+        assert!(r.get(&app.id, &owner("alice")).is_none());
+        assert!(r.get(&app.id, &app_owner("alice", "b")).is_none());
+    }
+
+    #[test]
+    fn an_app_never_replays_its_persons_key() {
+        let r = Registry::new(5);
+        let now = Instant::now();
+        let app = || app_owner("alice", "a");
+        assert!(matches!(keyed(&r, "alice", "k", 1, now), Admitted::New(_)));
+        assert!(r.peek_keyed(&app(), "k", 1, now).is_none());
+        // Another text under the same key is no conflict either: it would tell the app the key.
+        assert!(matches!(
+            r.admit_keyed(app(), Format::ArrowStream, "k", 2, now),
+            Ok(Admitted::New(_))
+        ));
+        assert!(matches!(
+            r.peek_keyed(&app(), "k", 2, now),
+            Some(Admitted::Replay(_))
+        ));
+        // Both count against the person.
+        assert_eq!(
+            lock(&r.inner).key_counts.get(&owner("alice").cap_key()),
+            Some(&2)
+        );
+        let _ = r.sweep(now + IDEMPOTENCY_TTL, Duration::MAX);
+        assert!(lock(&r.inner).key_counts.is_empty());
     }
 
     #[test]

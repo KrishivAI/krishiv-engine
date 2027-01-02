@@ -496,7 +496,8 @@ fn a_dropped_read_kills_its_worker() {
     let (pool, udfs) = udfs(&python);
     let source = payload(
         &python,
-        "import time\nclass R(DataSourceReader):\n  def read(self, p):\n    time.sleep(600)\n    yield (1, 'a')\n\
+        "import time\nclass R(DataSourceReader):\n  def read(self, p):\n    yield (1, 'a')\n    yield (2, 'b')\n    \
+         time.sleep(600)\n    yield (3, 'c')\n\
          class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
          def schema(self): return 'a bigint, s string'\n  \
          def reader(self, schema): return R()",
@@ -504,23 +505,15 @@ fn a_dropped_read_kills_its_worker() {
     let instance = create(&udfs, &source, &[]).expect("create");
     let planned = block_on(instance.plan(&[], false)).expect("plan");
     assert_eq!(pool.snapshot().idle, 1, "the planned source's worker waits");
-    // Poll the read until it has taken that worker (it is busy in `time.sleep`, so the idle reaper cannot
-    // be what removes it), then drop the stream: only the cancel path can end the worker now.
+    // The first batch (two rows, the limit) shows that the worker runs the read: a stream dropped before that may
+    // end its call before it starts, which gives the worker back unused. The worker then sleeps, so the idle
+    // reaper cannot be what removes it: only the cancel path can end it now.
     let mut pending = planned.open(0, limits()).expect("open");
-    let waker = futures::task::noop_waker();
-    let mut cx = std::task::Context::from_waker(&waker);
-    let started = std::time::Instant::now();
-    while pool.snapshot().idle > 0 {
-        assert!(
-            pending.poll_next_unpin(&mut cx).is_pending(),
-            "the read cannot finish: it sleeps"
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "the read never took the worker"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let first = block_on(pending.next())
+        .expect("a batch")
+        .expect("no error");
+    assert_eq!(first.num_rows(), 2);
+    assert_eq!(pool.snapshot().idle, 0, "the read took that worker");
     assert_eq!(pool.live_workers(), 1, "the worker is busy with the read");
     drop(pending);
     let dropped = std::time::Instant::now();
@@ -1063,7 +1056,9 @@ mod runtime {
     fn recover(sink: &PythonStreamSink) {
         let cleanup = StagedCleanup {
             generation: 1,
+            writer: krishiv_stream::WriterId([1; 16]),
             committed_through: None,
+            closed_through: None,
             floor: None,
             keep: &[],
             writers: &std::collections::BTreeSet::new(),

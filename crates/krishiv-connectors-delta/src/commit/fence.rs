@@ -7,7 +7,7 @@
 //!
 //! A table whose `delta.setTransactionRetentionDuration` drops old `txn`s forgets a token that
 //! no commit renewed for that long: the check then has nothing to compare with. A restore, which
-//! undoes what a newer run wrote, looks in the commit files too ([`FenceTxn::check_txns`]).
+//! undoes what a newer run wrote, looks in the commit files too (`FenceTxn::check_txns`).
 
 use delta_kernel::Snapshot;
 use krishiv_common::error::KrishivError;

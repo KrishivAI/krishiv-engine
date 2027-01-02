@@ -355,10 +355,7 @@ impl<C: Catalog> TableChanger<C> {
         rows: &StructType,
         rules: Rules,
     ) -> Result<Option<Vec<TableChange>>, Refusal> {
-        if let Some((key, value)) = &self.policy.required
-            && meta.properties().get(key) != Some(value)
-        {
-            let reason = format!("it does not have the property {key}={value}");
+        if let Some(reason) = lacks(meta.properties(), self.policy.required.as_ref()) {
             return Err(conflict(name, &reason));
         }
         let changes = match fit(meta.current_schema().as_struct(), rows, rules) {
@@ -374,6 +371,17 @@ impl<C: Catalog> TableChanger<C> {
         let reason = format!("the rows need a change of {columns}, and dynamicEvolve is none");
         Err(conflict(name, &reason))
     }
+}
+
+/// Why a table with `properties` may not be written: it does not have the property that
+/// `dynamicRequireTableProperty` asks for.
+pub(super) fn lacks(
+    properties: &HashMap<String, String>,
+    required: Option<&(String, String)>,
+) -> Option<String> {
+    let (key, value) = required?;
+    (properties.get(key) != Some(value))
+        .then(|| format!("it does not have the property {key}={value}"))
 }
 
 /// The column that a change of [`fit`] adds or widens.

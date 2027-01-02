@@ -32,6 +32,7 @@ fn mark(epoch: Option<i64>) -> Mark {
         epoch,
         writer: Some("run-1".into()),
         token: None,
+        made: false,
     }
 }
 
@@ -220,4 +221,63 @@ fn the_ddl_names_every_column() {
         grant_text("\"s\".\"m\"", "\"u\""),
         "GRANT SELECT, INSERT, UPDATE ON \"s\".\"m\" TO \"u\""
     );
+}
+
+/// The marks that no longer say what this query committed, each with what is there instead.
+fn replaced() -> [(Mark, Replaced); 2] {
+    let mut theirs = mark(Some(9));
+    theirs.query_id = "query-b".into();
+    theirs.writer = Some("run-1".into());
+    let mut missing = mark(None);
+    missing.made = true;
+    [
+        (theirs, Replaced::By("query-b".into())),
+        (missing, Replaced::Missing),
+    ]
+}
+
+/// The checkpoint may not know that the group was committed, so `committed_through` shows nothing.
+#[test]
+fn a_replaced_mark_stops_a_recovered_group_unless_the_user_chose() {
+    let group = Group {
+        committed_through: None,
+        ..RECOVERED
+    };
+    for (mark, found) in replaced() {
+        let fail = step(&mark, group, OnLostMark::Fail);
+        assert_eq!(fail, Err(Refusal::Replaced { found, epoch: 5 }));
+        let skip = step(&mark, group, OnLostMark::Skip);
+        assert_eq!(skip, Ok(Step::MarkOnly));
+        let apply = Ok(Step::Apply { above: None });
+        assert_eq!(step(&mark, group, OnLostMark::Commit), apply);
+        let fresh = Group {
+            committed_through: None,
+            ..FRESH
+        };
+        assert_eq!(step(&mark, fresh, OnLostMark::Fail), apply);
+    }
+}
+
+#[test]
+fn a_claim_of_a_replaced_mark_answers_for_the_rows_that_wait() {
+    let claim = |mark: &Mark, newest, on_lost| {
+        let waiting = Waiting {
+            newest,
+            unsaid: None,
+        };
+        claim(mark, &ours(), &RUNS, waiting, on_lost)
+    };
+    let all = [OnLostMark::Fail, OnLostMark::Skip, OnLostMark::Commit];
+    for (mark, found) in replaced() {
+        let refused = Refusal::Replaced { found, epoch: 5 };
+        assert_eq!(claim(&mark, Some(5), OnLostMark::Fail), Err(refused));
+        assert_eq!(claim(&mark, Some(5), OnLostMark::Skip), Ok(Some(5)));
+        assert_eq!(claim(&mark, Some(5), OnLostMark::Commit), Ok(None));
+        for on_lost in all {
+            assert_eq!(claim(&mark, None, on_lost), Ok(None));
+        }
+    }
+    for on_lost in all {
+        assert_eq!(claim(&mark(None), Some(5), on_lost), Ok(None));
+    }
 }

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::attempt::{OnLost, Order, Table, TableState, commit_table};
 use super::defer::{self, DeferError, Deferred, Files};
 use super::group::Failure;
-use super::intent::{IntentId, TableIntent};
+use super::intent::{Floor, IntentId, TableIntent};
 
 /// The share that commits a table. The same table always goes to the same share.
 pub(crate) fn share_of(uuid: &str, committers: usize) -> usize {
@@ -43,7 +43,7 @@ pub(crate) struct Request<F> {
     pub(crate) name: String,
     pub(crate) uuid: String,
     pub(crate) branch: String,
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     pub(crate) fresh: bool,
     pub(crate) on_lost: OnLost,
     /// The sections that waited, by group. Pairs, as a JSON map has no number keys.

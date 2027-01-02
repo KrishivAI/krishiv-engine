@@ -8,7 +8,7 @@
 //! The rule that both keep: a mark `m` means that every section of this query and sink with an
 //! epoch up to `m` is in the table or was dropped by rule, and is never committed later.
 
-use super::intent::{IntentId, Landed, TableIntent};
+use super::intent::{Floor, IntentId, Landed, TableIntent};
 
 /// A snapshot of the branch's history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +109,7 @@ pub(crate) struct Known<'a> {
     pub(crate) intent: Option<(IntentId, &'a TableIntent)>,
     /// The floor of the intents. `None` when there is no floor file, or when any intent could not
     /// be read: then a section above it proves nothing.
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     /// Whether the intent's group is closed (`commits/<group>` exists): its sections were in the
     /// table then, or deferred.
     pub(crate) closed: bool,
@@ -148,8 +148,9 @@ impl Known<'_> {
     /// first and holds only epochs up to the group, and an intent goes without a successor only
     /// after the floor was raised to its group.
     fn not_tried(&self, section: Section) -> bool {
-        let above_all = |floor| {
-            section.epoch > floor && self.intent.is_none_or(|(id, _)| section.epoch > id.group)
+        let above_all = |floor: Floor| {
+            floor.is_below(section.epoch)
+                && self.intent.is_none_or(|(id, _)| section.epoch > id.group)
         };
         section.unsent || self.floor.is_some_and(above_all)
     }

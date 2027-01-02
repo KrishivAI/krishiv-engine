@@ -118,6 +118,7 @@ impl Setup {
             LocalTask {
                 ctx: StreamTaskContext {
                     released: Default::default(),
+                    first_epoch: krishiv_types::stream::EpochId(0),
                     query: QueryId(7),
                     task: *task,
                     generation: 1,

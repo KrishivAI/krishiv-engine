@@ -33,6 +33,7 @@ use self::payload::Payload;
 use self::writer::{Target, TaskWriter};
 use super::sink::io_clock;
 use super::table::IcebergTable;
+use super::validate::SeenHistory;
 
 /// How a streaming query writes a table.
 #[derive(Debug, Clone)]
@@ -124,6 +125,7 @@ impl IcebergTable {
         }
         let branch = "main".to_owned();
         let mark = SinkMark::new(options.query_id.to_string(), options.sink_id.as_str())?;
+        let seen = SeenHistory::default().with(metadata, &branch, &mark);
         Ok(IcebergStreamSink {
             committer: Committer {
                 registered: self.registered.clone(),
@@ -147,6 +149,7 @@ impl IcebergTable {
                     OnIncompatible::Fail
                 },
                 lost: Mutex::new(None),
+                seen: Mutex::new(Arc::new(seen)),
             },
             target: Target {
                 registered: self.registered.clone(),
@@ -193,6 +196,10 @@ impl StreamSink for IcebergStreamSink {
         true
     }
 
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        !payload::foreign(txn)
+    }
+
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>, KrishivError> {
         self.own(ctx.query, &self.target.sink)?;
         Ok(Box::new(TaskWriter {
@@ -200,7 +207,13 @@ impl StreamSink for IcebergStreamSink {
             partition: ctx.task.partition,
             staged: Staged {
                 generation: ctx.generation,
-                epoch: ctx.released.get().map_or(0, |e| e.0.saturating_add(1)),
+                // No epoch up to the restored one is written again, also when none is released
+                // yet: a lower number would make a later start keep the file as a committed one's.
+                epoch: ctx
+                    .released
+                    .get()
+                    .map_or(0, |e| e.0.saturating_add(1))
+                    .max(ctx.first_epoch.0),
                 writer: ctx.writer.hex(),
             },
             exec: Arc::clone(&ctx.exec),
@@ -215,10 +228,7 @@ impl StreamSink for IcebergStreamSink {
     ) -> BoxFuture<'_, Result<StreamCommitOutcome, KrishivError>> {
         async move {
             self.own(key.query_id, &key.sink_id)?;
-            let payloads = txns
-                .iter()
-                .map(Payload::of)
-                .collect::<Result<Vec<_>, _>>()?;
+            let payloads = Payload::all(&txns)?;
             let group = Group {
                 epoch: key.c.0,
                 committed_through: key.committed_through.map(|e| e.0),

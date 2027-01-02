@@ -33,6 +33,13 @@ use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
 
 const TABLE: &str = "/v1/namespaces/db/tables/t";
 
+/// The catalog offers the table's load and commit, and the planning of its scans.
+const CONFIG: &str = r#"{"defaults": {}, "overrides": {}, "endpoints": [
+    "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+    "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/plan"
+]}"#;
+
 /// What the fake catalog does with the next commit.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Fault {
@@ -40,6 +47,8 @@ pub(super) enum Fault {
     Answer,
     /// Applied; the connection closes without an answer.
     LostAfterApply,
+    /// Not applied: a 503.
+    Unavailable,
     /// Not applied: a 403 with a `krishiv_error_class` ([`LEASE_LOST`]).
     RefusedWithClass,
 }
@@ -57,6 +66,10 @@ pub(super) struct Lake {
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// `loadTable` says that the catalog plans the table's scans.
+    pub(super) server_planned: bool,
+    /// Whether the catalog offers the planning call ([`CONFIG`]).
+    offers_plan: bool,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -89,7 +102,11 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
-            "config": {},
+            "config": if self.server_planned {
+                serde_json::json!({"scan-planning-mode": "server"})
+            } else {
+                serde_json::json!({})
+            },
         })
         .to_string()
     }
@@ -112,6 +129,9 @@ impl Lake {
             }});
             return Reply::Json(403, error.to_string());
         }
+        if matches!(fault, Fault::Unavailable) {
+            return Reply::Json(503, "{}".to_owned());
+        }
         self.version += 1;
         let next = format!(
             "{}/metadata/v{}-rest.metadata.json",
@@ -123,8 +143,10 @@ impl Lake {
                 self.location = next;
                 match fault {
                     Fault::Answer => Reply::Json(200, self.load_body()),
-                    // `RefusedWithClass` returned above.
-                    Fault::LostAfterApply | Fault::RefusedWithClass => Reply::Raw(Vec::new()),
+                    // The other two returned above.
+                    Fault::LostAfterApply | Fault::Unavailable | Fault::RefusedWithClass => {
+                        Reply::Raw(Vec::new())
+                    }
                 }
             }
             Err(refusal) => Reply::Json(refusal.status, refusal.body()),
@@ -142,6 +164,8 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         script: script.iter().copied().collect(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -157,6 +181,8 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     })
 }
 
@@ -179,6 +205,8 @@ pub(super) fn catalog_of_two(t: &WrittenTable, u: &WrittenTable) -> Server {
             script: VecDeque::new(),
             overtaking: None,
             rival: None,
+            server_planned: false,
+            offers_plan: true,
         })
     });
     serve(move |r: &Seen| {
@@ -223,6 +251,8 @@ pub(super) fn catalog_beside(
         script: VecDeque::new(),
         overtaking: None,
         rival: None,
+        server_planned: false,
+        offers_plan: true,
     };
     serve_lake_at(lake, at, Some(beside))
 }
@@ -236,7 +266,14 @@ fn serve_lake_at(
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
     let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
-        (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
+        (_, "/v1/config") => {
+            let mut config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+            if !state.lock().unwrap().offers_plan {
+                let endpoints = config["endpoints"].as_array_mut().unwrap();
+                endpoints.retain(|e| !e.as_str().unwrap().ends_with("/plan"));
+            }
+            Reply::Json(200, config.to_string())
+        }
         ("GET", p) if p == at => Reply::Json(200, state.lock().unwrap().load_body()),
         ("GET", p) if Some(p) == beside => Reply::Json(200, other.clone()),
         ("POST", p) if p == at => state.lock().unwrap().commit(r.body.as_bytes()),
@@ -452,6 +489,54 @@ fn a_409_after_a_foreign_commit_is_rebased() {
         read_back(&server),
         pairs(&[(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")])
     );
+}
+
+/// The catalog takes over the planning of the table's scans after a write began: the write does not go on to read
+/// the table's manifests itself. Not applied after a conflict; unknown, its files kept, after a lost answer.
+#[test]
+fn a_write_stops_when_the_catalog_takes_over_the_planning() {
+    let data_files =
+        |dir: &std::path::Path| std::fs::read_dir(dir.join("db/t/data")).unwrap().count();
+    let faults = [None, Some(Fault::LostAfterApply), Some(Fault::Unavailable)];
+    // A catalog that offers no planning call has another error for such a table.
+    for (fault, offers_plan) in faults.iter().flat_map(|f| [(*f, true), (*f, false)]) {
+        let lost = fault.is_some();
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = write_table(dir.path()).unwrap();
+        for (key, value) in [
+            ("num-retries", "1"),
+            ("min-wait-ms", "1"),
+            ("max-wait-ms", "1"),
+        ] {
+            table.metadata["properties"][format!("commit.status-check.{key}")] = value.into();
+        }
+        let (server, lake) = catalog(&table, fault.as_slice());
+        lake.lock().unwrap().offers_plan = offers_plan;
+        let io = LocalIo::new(dir.path()).unwrap();
+        let cat = built(&server, Some("true")).unwrap();
+        let writer = open(&cat, &io);
+        if !lost {
+            append(&*open(&cat, &io), &[(4, "d")]).unwrap();
+        }
+        let (sent, files) = (commits(&server), data_files(dir.path()));
+        lake.lock().unwrap().server_planned = true;
+        let e = append(&*writer, &[(5, "e")]).unwrap_err();
+        // Never sent again: a request that was not applied the first time would commit now.
+        assert_eq!(commits(&server), sent + 1, "{fault:?}, {offers_plan}: {e}");
+        let why = if offers_plan {
+            "whose scans the catalog plans"
+        } else {
+            "server-side scan planning"
+        };
+        assert!(e.to_string().contains(why), "{e}");
+        if lost {
+            assert_eq!(
+                e.error_class(),
+                ErrorClass::KrishivIcebergCommitStateUnknown
+            );
+            assert!(data_files(dir.path()) > files, "the files were deleted");
+        }
+    }
 }
 
 /// A landed commit drops the table's cached `loadTable` answer: with a 30 s TTL a writer opened

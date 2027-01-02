@@ -176,6 +176,10 @@ impl Lake {
     }
 
     fn start(&self, generation: u32) -> Process<'_> {
+        self.start_with(generation, &[])
+    }
+
+    fn start_with(&self, generation: u32, more: &[(&str, &str)]) -> Process<'_> {
         for (_, catalog) in self.catalogs() {
             catalog.requests.store(0, Ordering::SeqCst);
         }
@@ -183,12 +187,14 @@ impl Lake {
         let sink = DynamicSink::new(Start {
             query: QueryId(5),
             id: sink_id(),
-            options: options(&[]),
+            options: options(more),
             schema: schema(ArrowType::Utf8),
             tables: Arc::clone(&self.names) as Arc<dyn SinkTables>,
             io: self.storage.io.clone(),
             folder: self.storage.paths.locate(&folder).unwrap(),
             case_sensitive: false,
+            dialect: ReadDialect::Current,
+            wap: WriteBranchRequest::default(),
             grammar: TypeGrammar::default(),
             zone: Arc::new(FixedOffset(0)),
             spill: Some(self.spill.manager.scope().unwrap()),
@@ -213,9 +219,13 @@ impl Lake {
 
     /// The data files that the newest snapshot of `catalog` reads.
     fn live(&self, catalog: &Catalog) -> Vec<PathBuf> {
+        self.live_on(catalog, "main")
+    }
+
+    fn live_on(&self, catalog: &Catalog, branch: &str) -> Vec<PathBuf> {
         let io = self.env.reg.file_io();
         let metadata = catalog.now();
-        let Some(snapshot) = metadata.current_snapshot() else {
+        let Some(snapshot) = metadata.snapshot_for_ref(branch) else {
             return Vec::new();
         };
         self.run(async {
@@ -234,6 +244,10 @@ impl Lake {
 
     /// Every table has the rows of `epochs`, each once.
     fn check(&self, epochs: &[i64]) {
+        self.check_on("main", epochs);
+    }
+
+    fn check_on(&self, branch: &str, epochs: &[i64]) {
         let tasks = 0..i64::from(TASKS);
         let wanted = epochs
             .iter()
@@ -245,7 +259,7 @@ impl Lake {
                 0,
                 "table {at} did not get to its kill point"
             );
-            let files = self.live(catalog);
+            let files = self.live_on(catalog, branch);
             let mut ids: Vec<i64> = files.iter().flat_map(|file| ids(file)).collect();
             ids.sort_unstable();
             assert_eq!(ids, wanted, "table {at}");
@@ -350,6 +364,7 @@ impl Process<'_> {
             generation: self.generation,
             writer: writer(self.generation),
             committed_through: None,
+            closed_through: None,
             floor: None,
             keep,
             writers: &writers,
@@ -362,14 +377,196 @@ impl Process<'_> {
 
 /// The next process finds `txns` in the manifest of epoch 1, and the query goes on.
 fn recovers(lake: &Lake, txns: &[PreparedTxn]) {
+    recovers_at(lake, 1, txns);
+}
+
+fn recovers_at(lake: &Lake, epoch: u32, txns: &[PreparedTxn]) {
+    let (first, second) = (i64::from(epoch), i64::from(epoch) + 1);
     let next = lake.start(2);
-    next.commit(1, true, txns).unwrap();
-    lake.check(&[1]);
+    next.commit(u64::from(epoch), true, txns).unwrap();
+    lake.check(&[first]);
     next.recover(txns);
-    next.close(1);
-    next.epoch(2);
-    lake.check(&[1, 2]);
+    next.close(u64::from(epoch));
+    next.epoch(u64::from(epoch) + 1);
+    lake.check(&[first, second]);
     lake.check_no_orphans();
+}
+
+/// The epochs of a query can start at 0.
+#[test]
+fn the_first_epoch_can_have_the_number_zero() {
+    let lake = Lake::new();
+    let txns = lake.start(1).prepare(0);
+    recovers_at(&lake, 0, &txns);
+
+    // It was committed, and its marker is not there yet.
+    let lake = Lake::new();
+    let first = lake.start(1);
+    let txns = first.prepare(0);
+    first.commit(0, false, &txns).unwrap();
+    drop(first);
+    recovers_at(&lake, 0, &txns);
+}
+
+/// Each table has its own folder below a `write.data.path` that they share, so the cleanup of one
+/// leaves the files of the others.
+#[test]
+fn tables_with_one_data_path_keep_each_other_s_files() {
+    for in_manifest in [true, false] {
+        let lake = Lake::new();
+        for (_, catalog) in lake.catalogs() {
+            catalog.set("write.data.path", &lake.env.at("shared"));
+        }
+        let txns = lake.start(1).prepare(1);
+        if in_manifest {
+            recovers(&lake, &txns);
+            continue;
+        }
+        let next = lake.start(2);
+        next.epoch(1);
+        next.recover(&[]);
+        lake.check(&[1]);
+        lake.check_no_orphans();
+    }
+}
+
+/// The files wait for the branch that they were written for, also when the next run writes
+/// another one.
+#[test]
+fn a_deferred_group_goes_to_the_branch_it_was_written_for() {
+    let lake = Lake::new();
+    let first = lake.start(1);
+    first.epoch(1);
+    first.close(1);
+    drop(first);
+    let down = |down| {
+        for (_, catalog) in lake.catalogs() {
+            catalog.down.store(down, Ordering::SeqCst);
+        }
+    };
+    for (_, catalog) in lake.catalogs() {
+        catalog.branch("audit");
+    }
+    let second = lake.start_with(2, &[("branch", "audit")]);
+    let txns = second.prepare(2);
+    down(true);
+    second.commit(2, false, &txns).unwrap();
+    second.close(2);
+    drop(second);
+    down(false);
+
+    let third = lake.start(3);
+    third.epoch(3);
+    let left = third.sink.coordinator().settle(Settle::Finish);
+    assert_eq!(lake.run(left).unwrap(), Vec::<String>::new());
+    lake.check_on("audit", &[1, 2]);
+    lake.check(&[1, 3]);
+}
+
+/// A commit and its loads are calls to the catalog as well as the opening of a table.
+#[test]
+fn a_table_s_own_calls_wait_for_the_catalog_s_gate() {
+    let lake = Lake::with(1);
+    let gate = Arc::new(CatalogGate::new(1));
+    let gated = Gated {
+        tables: Arc::clone(&lake.names) as Arc<dyn SinkTables>,
+        gate: Arc::clone(&gate),
+    };
+    lake.run(async {
+        let opened = gated.open(&["db".to_owned()], "t00").await.unwrap();
+        let NamedTable::Table(table) = opened else {
+            panic!("no table");
+        };
+        let table = table.committer.unwrap();
+        let wait = Duration::from_millis(50);
+        let call = gate.enter().await;
+        assert!(tokio::time::timeout(wait, table.load(false)).await.is_err());
+        let located = table.load_located(false);
+        assert!(tokio::time::timeout(wait, located).await.is_err());
+        let commit = table.commit(Vec::new(), Vec::new());
+        assert!(tokio::time::timeout(wait, commit).await.is_err());
+        drop(call);
+        table.load(false).await.unwrap();
+        let commit = table.commit(Vec::new(), Vec::new()).await;
+        assert!(matches!(commit, CommitOutcome::Committed(_)));
+    });
+    let (_, catalog) = lake.catalogs().next().unwrap();
+    assert_eq!(catalog.requests.load(Ordering::SeqCst), 1);
+}
+
+/// The branch of a load by `dialect`, with what the table and the session say.
+fn branch_of(
+    lake: &Lake,
+    dialect: ReadDialect,
+    option: Option<&str>,
+    wap: Option<&str>,
+) -> Result<String> {
+    let rules = LoadRules {
+        required: None,
+        dialect,
+        branch: WriteBranchRequest {
+            option: option.map(str::to_owned),
+            wap_branch: wap.map(str::to_owned),
+            ..WriteBranchRequest::default()
+        },
+    };
+    let tables = Arc::clone(&lake.names) as Arc<dyn SinkTables>;
+    let catalog = SinkCatalog::new(tables, None, rules);
+    let found = lake.run(Loader::load(&catalog, &t00()))?;
+    Ok(found.unwrap().table.branch)
+}
+
+fn t00() -> Target {
+    Target {
+        namespace: vec!["db".to_owned()],
+        table: "t00".to_owned(),
+    }
+}
+
+#[test]
+fn a_table_with_write_audit_publish_gets_the_session_s_branch() {
+    let lake = Lake::with(1);
+    let (_, catalog) = lake.catalogs().next().unwrap();
+    let (current, legacy) = (ReadDialect::Current, ReadDialect::Legacy);
+    for dialect in [current, legacy] {
+        let branch = |option, wap| branch_of(&lake, dialect, option, wap).unwrap();
+        assert_eq!(branch(None, None), "main");
+        assert_eq!(branch(None, Some("audit")), "main");
+        assert_eq!(branch(Some("b"), Some("audit")), "b");
+    }
+    catalog.set("write.wap.enabled", "true");
+    for dialect in [current, legacy] {
+        let branch = |option, wap| branch_of(&lake, dialect, option, wap).unwrap();
+        assert_eq!(branch(None, None), "main");
+        assert_eq!(branch(None, Some("audit")), "audit");
+    }
+    let both = (Some("b"), Some("audit"));
+    assert_eq!(branch_of(&lake, current, both.0, both.1).unwrap(), "b");
+    let error = branch_of(&lake, legacy, both.0, both.1).unwrap_err();
+    assert!(error.to_string().contains("WAP branch"), "{error}");
+}
+
+#[test]
+fn a_table_without_the_required_property_is_refused() {
+    let lake = Lake::with(1);
+    let (_, catalog) = lake.catalogs().next().unwrap();
+    let rules = LoadRules {
+        required: Some(("owner".to_owned(), "stream".to_owned())),
+        dialect: ReadDialect::Current,
+        branch: WriteBranchRequest::default(),
+    };
+    let tables = Arc::clone(&lake.names) as Arc<dyn SinkTables>;
+    let sink = SinkCatalog::new(tables, None, rules);
+    let refused = || {
+        let found = lake.run(Loader::load(&sink, &t00())).unwrap().unwrap();
+        found.refused.map(|error| error.to_string())
+    };
+    let missing = refused().unwrap();
+    assert!(missing.contains("does not have the property"), "{missing}");
+    catalog.set("owner", "other");
+    assert!(refused().is_some());
+    catalog.set("owner", "stream");
+    assert_eq!(refused(), None);
 }
 
 #[test]
@@ -556,7 +753,12 @@ fn two_coordinators(old_first: bool) {
         let (older, newer, ()) = join3(older, newer, order).await;
         (older, newer)
     });
-    older.unwrap();
+    if old_first {
+        older.unwrap();
+    } else {
+        let class = older.unwrap_err().error_class();
+        assert_eq!(class, ErrorClass::KrishivSinkWriterFencedReplaced);
+    }
     newer.unwrap();
     lake.check(&[1]);
     new.epoch(2);
@@ -606,11 +808,12 @@ fn a_request_that_lands_after_its_timeout_counts_once() {
 #[test]
 fn a_group_whose_marks_are_gone_is_refused_and_not_written_again() {
     // With all of the sink's records, without the intents, and without their floor.
-    for removed in [None, Some("intents"), Some("intents/floor")] {
+    let removals = [None, Some("intents"), Some("intents/floor")];
+    for (number, removed) in [0, 1].into_iter().flat_map(|n| removals.map(|r| (n, r))) {
         let lake = Lake::new();
         let first = lake.start(1);
-        let txns = first.prepare(1);
-        first.commit(1, false, &txns).unwrap();
+        let txns = first.prepare(number);
+        first.commit(number, false, &txns).unwrap();
         drop(first);
         for (_, catalog) in lake.catalogs() {
             catalog.compact();
@@ -621,10 +824,10 @@ fn a_group_whose_marks_are_gone_is_refused_and_not_written_again() {
             std::fs::remove_dir_all(folder).unwrap();
         }
         let second = lake.start(2);
-        let error = second.commit(1, true, &txns).unwrap_err();
+        let error = second.commit(number, true, &txns).unwrap_err();
         let class = ErrorClass::KrishivStreamCommitMarkLost;
-        assert_eq!(error.error_class(), class, "{removed:?}: {error}");
-        lake.check(&[1]);
+        assert_eq!(error.error_class(), class, "{number} {removed:?}: {error}");
+        lake.check(&[i64::try_from(number).unwrap()]);
     }
 }
 

@@ -135,7 +135,9 @@ pub(super) fn constants_of(e: &DataFileEntry) -> [ScalarValue; 2] {
 /// The second refusal is Krishiv's own, not a cited Java or spec rule (the
 /// spec reserves the field ids, not the names; no Java check was supplied):
 /// the scan's output and a rewrite's batches would hold two columns of one
-/// name, which its by-name projection cannot tell apart.
+/// name, which its by-name projection cannot tell apart. The same holds for the
+/// names of the inner scan's inputs ([`INPUTS`]), whose values would replace
+/// the column's.
 ///
 /// # Errors
 /// `KRISHIV_UNSUPPORTED_FEATURE`.
@@ -149,11 +151,10 @@ pub(crate) fn check_table(format_version: u8, columns: &Schema) -> Result<(), Kr
         }
         .into());
     }
-    if let Some(f) = columns
-        .fields()
-        .iter()
-        .find(|f| f.name() == ROW_ID || f.name() == LAST_UPDATED)
-    {
+    if let Some(f) = columns.fields().iter().find(|f| {
+        let name = f.name().as_str();
+        name == ROW_ID || name == LAST_UPDATED || INPUTS.contains(&name)
+    }) {
         return Err(KrishivUnsupportedFeature {
             feature: format!(
                 "the Iceberg row lineage columns on a table with a column named {}",

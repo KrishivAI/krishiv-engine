@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use krishiv_common::config::{ConfigValue, IO_STRICT_OPTIONS};
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
+use krishiv_connectors_iceberg::plan::ReadDialect;
 use krishiv_connectors_iceberg::{
     CreateOutcome, DynamicSinkOptions, DynamicSinkStart, NamedTable, SinkTables, dynamic_sink,
 };
@@ -18,6 +19,7 @@ use krishiv_session::catalog_registry::{
 };
 use serde_json::Value;
 
+use super::iceberg_read::dialect;
 use super::table::RestCatalog;
 use super::table::sink_tables::RestSinkTables;
 
@@ -26,6 +28,7 @@ use super::table::sink_tables::RestSinkTables;
 struct Target {
     options: DynamicSinkOptions,
     tables: Arc<dyn SinkTables>,
+    dialect: ReadDialect,
 }
 
 /// The target that `options` describe in `catalog`. Makes no request.
@@ -44,10 +47,12 @@ pub(super) fn open(
         Some(ConfigValue::Bool(true))
     );
     let options = DynamicSinkOptions::parse(options, strict)?;
+    let dialect = dialect(caller.profile);
     let tables = RestSinkTables::new(catalog.clone(), caller.clone(), inputs)?;
     Ok(Arc::new(Target {
         options,
         tables: Arc::new(tables),
+        dialect,
     }))
 }
 
@@ -84,6 +89,8 @@ impl DynamicTarget for Target {
             io: write.io,
             folder: write.folder,
             case_sensitive: write.case_sensitive,
+            dialect: self.dialect,
+            wap: write.wap,
             grammar: write.grammar,
             zone: write.zone,
             spill: write.spill,

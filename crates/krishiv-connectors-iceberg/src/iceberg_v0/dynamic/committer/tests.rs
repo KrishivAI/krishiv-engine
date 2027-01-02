@@ -180,6 +180,7 @@ impl Setup {
             generation: 2,
             writer: WRITER,
             committed_through: Some(EpochId(3)),
+            closed_through: None,
             floor: None,
             keep,
             writers,
@@ -305,12 +306,12 @@ fn intents_are_deleted_once_no_kept_manifest_needs_them() {
         let groups: Vec<u64> = intents.records.keys().map(|id| id.group).collect();
         (groups, intents.proven_floor())
     };
-    assert_eq!(groups(), (vec![1, 2], Some(0)));
+    assert_eq!(groups(), (vec![1, 2], Some(Floor::Start)));
     // A manifest of epoch 2 is kept. The table's newer intent replaces the one of group 1.
     setup.run(committer.clean_intents(2, 2)).unwrap();
-    assert_eq!(groups(), (vec![2], Some(0)));
+    assert_eq!(groups(), (vec![2], Some(Floor::Start)));
     setup.run(committer.clean_intents(3, 2)).unwrap();
-    assert_eq!(groups(), (vec![], Some(2)));
+    assert_eq!(groups(), (vec![], Some(Floor::Group(2))));
 
     let next = setup.committer(2);
     let txns = [setup.txn(0, 3, setup.world.files(3))];

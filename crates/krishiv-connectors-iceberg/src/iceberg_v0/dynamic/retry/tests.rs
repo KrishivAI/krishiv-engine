@@ -9,7 +9,7 @@ use krishiv_common::error::InternalError;
 
 use super::super::attempt::{History, OnLost, Refused};
 use super::super::decide::Node;
-use super::super::defer::{Deferred, Files, Skipped};
+use super::super::defer::{Deferred, Files, Skipped, table_key};
 use super::super::group::Failure;
 use super::super::intent::{IntentId, TableIntent};
 use super::super::records::{Intents, RecordsError};
@@ -199,7 +199,7 @@ async fn behind<'a>(names: &[&str], clock: &'a Clock, max_age: Duration) -> Tabl
     };
     let found = names
         .iter()
-        .map(|name| ((*name).to_owned(), BTreeMap::from([(3, record(name))])));
+        .map(|name| (table_key(name, "main"), BTreeMap::from([(3, record(name))])));
     tables.restore(found.collect(), Intents::default()).await;
     tables
 }

@@ -12,7 +12,8 @@ use futures::future::BoxFuture;
 use tokio_postgres::types::Type;
 
 use super::mark::{
-    FORMAT, Group, Lineage, Mark, OnLostMark, Owner, Refusal, Step, admit, decide, epoch_of,
+    FORMAT, Group, Lineage, Mark, OnLostMark, Owner, Refusal, Step, Waiting, claim, decide,
+    epoch_of,
 };
 use crate::write::encode::Parameter;
 use crate::write::session::{CommitError, ServerError};
@@ -187,7 +188,11 @@ impl MarkRow<'_> {
             Some(owner.writer.as_str()),
             token.as_deref(),
         ];
-        session.ask(&insert, &values).await.map_err(before)?;
+        let made = !session
+            .ask(&insert, &values)
+            .await
+            .map_err(before)?
+            .is_empty();
         // The insert holds its lock on the table, so the name means this table until the end.
         let select = format!(
             "SELECT format::text, query_id::text, target_oid::text, epoch::text, writer, token::text, \
@@ -228,6 +233,7 @@ impl MarkRow<'_> {
             epoch: optional(epoch, "epoch")?,
             writer: writer.clone(),
             token: optional(token, "token")?,
+            made,
         })
     }
 
@@ -258,46 +264,53 @@ impl MarkRow<'_> {
     /// Makes this run the owner of the row, and gives the epoch it finds: after this no earlier run
     /// can commit, so the epoch is final.
     ///
-    /// `prove`: the newest epoch with rows that wait and do not say which mark they were staged for.
-    /// Only a row that holds the epoch shows that they are stored.
+    /// `waiting` are the rows that a commit would still write ([`claim`]). When the row cannot answer
+    /// for them and `on_lost` leaves them out, it gets their epoch in the same step: no later start
+    /// can write them then, also when this one stops before its first commit.
     ///
     /// # Errors
-    /// When the row belongs to a run this one did not take over from, it does not hold `prove`,
+    /// When the row belongs to a run this one did not take over from, it cannot answer for `waiting`,
     /// or the server fails.
     pub async fn claim(
         &self,
         mut session: Session,
         limits: &Limits,
-        prove: Option<i64>,
+        waiting: Waiting,
+        on_lost: OnLostMark,
     ) -> Result<(Session, Option<i64>), Failure> {
         session.begin(limits).await.map_err(before)?;
         let mark = self.lock(&mut *session).await?;
-        admit(&mark, self.owner, self.lineage)?;
-        if prove.is_some() && epoch_of(&mark, self.owner) < prove {
-            return Err(Refusal::Unproven.into());
-        }
         let owner = self.owner;
+        let skipped = claim(&mark, owner, self.lineage, waiting, on_lost)?;
+        let skipped_text = skipped.map(|epoch| epoch.to_string());
+        let oid = owner.target_oid.to_string();
         let token = owner.token.map(|token| token.to_string());
         // The row of a query that this one replaces becomes this query's in the same step. With the
         // new token beside the old query id, the next commit would refuse its own row. In a SET list
         // the columns on the right still have their old values.
-        self.update(
-            &mut *session,
-            "epoch = CASE WHEN query_id = $3::uuid THEN epoch END, query_id = $3::uuid, writer = $4, \
-             token = $5::bigint",
-            "",
-            &[
-                Some(&owner.scope),
-                Some(&owner.sink_id),
-                Some(&owner.query_id),
-                Some(&owner.writer),
-                token.as_deref(),
-            ],
-        )
-        .await?;
+        let mut set = "epoch = CASE WHEN query_id = $3::uuid THEN epoch END, query_id = $3::uuid, writer = $4, \
+                       token = $5::bigint";
+        let mut values = vec![
+            Some(owner.scope.as_str()),
+            Some(owner.sink_id.as_str()),
+            Some(owner.query_id.as_str()),
+            Some(owner.writer.as_str()),
+            token.as_deref(),
+        ];
+        if skipped.is_some() {
+            // With the table: an epoch counts only beside the one it is for.
+            set = "query_id = $3::uuid, writer = $4, token = $5::bigint, epoch = $6::bigint, \
+                   target_oid = $7::oid, target_name = $8";
+            values.extend([
+                skipped_text.as_deref(),
+                Some(oid.as_str()),
+                Some(owner.target_name.as_str()),
+            ]);
+        }
+        self.update(&mut *session, set, "", &values).await?;
         end(session)
             .await
-            .map(|session| (session, epoch_of(&mark, owner)))
+            .map(|session| (session, skipped.or_else(|| epoch_of(&mark, owner))))
     }
 
     /// Commits `group` with its rows, once however often it is asked.

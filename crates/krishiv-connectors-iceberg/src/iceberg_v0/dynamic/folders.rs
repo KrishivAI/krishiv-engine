@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Where the sink's data files go, and the record of it that recovery needs.
 //!
-//! The files of an epoch are at `<data path>/krishiv-stream/<query id>/<sink id>/
+//! The files of an epoch are at `<data path>/krishiv-stream/<query id>/<sink id>/<table uuid>/
 //! g<generation>-<writer id>/e<epoch>/` in each table, below it in the partition's folder. They
-//! stay there when they are committed. The writer id is new in every generation: a copied
+//! stay there when they are committed. The uuid keeps two tables with one data path apart:
+//! recovery deletes in a table's folder what that table does not name. The writer id is new in every generation: a copied
 //! checkpoint root has the same query id and counts the same generations, and recovery in one root
 //! must not delete the files of the other. A table with `write.object-storage.enabled` gets the same
-//! folders, without a hash in the path: recovery finds the files of a crashed epoch by listing one
-//! prefix.
+//! folders below its `write.object-storage.path`, without a hash in the path: recovery finds the
+//! files of a crashed epoch by listing one prefix.
 //!
 //! A task calls [`Folders::enter`] before it opens the first file in a table. The
 //! [`Touched`] record that this writes tells a later generation where to look ([`super::clean`]).
@@ -32,6 +33,7 @@ use super::route::Target;
 type Result<T> = std::result::Result<T, KrishivError>;
 
 const DATA_PATH: &str = "write.data.path";
+const OBJECT_STORE_PATH: &str = "write.object-storage.path";
 
 /// The folders of one task attempt in one generation.
 pub(crate) struct Folders {
@@ -126,8 +128,18 @@ impl Folders {
 
     /// The sink's folder in the table, with its `/`.
     fn prefix(&self, metadata: &TableMetadata) -> Result<String> {
+        let folder = format!("{}{}/", self.folder, metadata.uuid());
+        let properties = metadata.properties();
+        let hashed = properties.get(OBJECT_STORE_ENABLED);
+        // The default generator does not know the root that the hashed paths have.
+        if hashed.is_some_and(|on| on.eq_ignore_ascii_case("true"))
+            && !properties.contains_key(DATA_PATH)
+            && let Some(root) = properties.get(OBJECT_STORE_PATH)
+        {
+            return Ok(format!("{}/{folder}", root.trim_end_matches('/')));
+        }
         let data = DefaultLocationGenerator::new(metadata).map_err(from_iceberg)?;
-        Ok(data.generate_location(None, &self.folder))
+        Ok(data.generate_location(None, &folder))
     }
 
     fn lock(&self) -> MutexGuard<'_, Entered> {

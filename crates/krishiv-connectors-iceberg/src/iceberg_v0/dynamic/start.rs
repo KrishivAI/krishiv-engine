@@ -13,12 +13,14 @@ use krishiv_exec::files::LocatedPath;
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_memory::SpillScope;
+use krishiv_plan::WriteBranchRequest;
 use krishiv_stream::sink::StreamSink;
 use krishiv_types::TypeGrammar;
 use krishiv_types::stream::{QueryId, SinkId};
 
 use super::options::DynamicOptions;
 use super::sink::{DynamicSink, Start};
+use crate::plan::version::ReadDialect;
 use crate::sink_tables::SinkTables;
 
 /// The checked options of a streaming write to the tables that a column names.
@@ -99,6 +101,11 @@ pub struct DynamicSinkStart {
     pub folder: LocatedPath,
     /// `spark.sql.caseSensitive`.
     pub case_sensitive: bool,
+    /// The Spark version whose rules choose a table's branch.
+    pub dialect: ReadDialect,
+    /// The session's write-audit-publish settings (`spark.wap.branch`, `spark.wap.id`), which a
+    /// table with `write.wap.enabled` follows. Its `option` is not read.
+    pub wap: WriteBranchRequest,
     /// The types that the session's Spark version can name.
     pub grammar: TypeGrammar,
     /// The session's time zone.
@@ -132,6 +139,8 @@ pub fn dynamic_sink(start: DynamicSinkStart) -> Result<Arc<dyn StreamSink>, Kris
         io: start.io,
         folder: start.folder,
         case_sensitive: start.case_sensitive,
+        dialect: start.dialect,
+        wap: start.wap,
         grammar: start.grammar,
         zone: start.zone,
         spill: start.spill,

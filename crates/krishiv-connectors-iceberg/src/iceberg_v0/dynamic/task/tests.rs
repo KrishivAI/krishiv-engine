@@ -80,10 +80,12 @@ impl Loader for Arc<Tables> {
         Ok(found.map(|metadata| Found {
             uuid: metadata.uuid().to_string(),
             schema: metadata.current_schema().as_struct().clone(),
+            refused: None,
             table: OpenTable {
                 metadata: Arc::new(metadata.clone()),
                 registered: self.registered.clone(),
                 target: None,
+                branch: "main".to_owned(),
             },
         }))
     }

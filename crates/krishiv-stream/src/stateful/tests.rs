@@ -307,6 +307,7 @@ fn context(key_groups: std::ops::Range<u32>) -> StreamTaskContext {
         conf: Arc::new(BTreeMap::new()),
         key_groups,
         released: crate::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: krishiv_exec::testing::standalone_task_context().unwrap(),
     }
 }

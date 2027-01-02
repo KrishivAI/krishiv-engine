@@ -1,0 +1,2674 @@
+{
+ "_oracle": {
+  "iceberg": "1.12.0",
+  "spark": "4.1.0"
+ },
+ "tables": {
+  "geography": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     },
+     "record_count": 3,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0400000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0500000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        2147483540,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        2147483539,
+        1
+       ],
+       [
+        2147483540,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        2147483540,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        2147483539,
+        1
+       ],
+       [
+        2147483540,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 1,
+     "file_format": "PUFFIN",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 1,
+     "upper_bounds": null,
+     "value_counts": null
+    },
+    {
+     "content": 1,
+     "file_format": "PUFFIN",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 2,
+     "upper_bounds": null,
+     "value_counts": null
+    }
+   ],
+   "iceberg_types": {
+    "g": "geography(OGC:CRS84, spherical)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geography/metadata/v5.metadata.json",
+   "rows": [
+    [
+     2,
+     null
+    ],
+    [
+     3,
+     null
+    ],
+    [
+     4,
+     [
+      "010100000000000000000024400000000000003440",
+      4326
+     ]
+    ],
+    [
+     5,
+     [
+      "010700000000000000",
+      4326
+     ]
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geography(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geography (id BIGINT, g GEOGRAPHY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geography SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_geogfromwkb(X'0101000000000000000000F03F0000000000000040')), (2, NULL), (3, st_geogfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'))"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geography SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_geogfromwkb(X'010100000000000000000024400000000000003440')), (5, st_geogfromwkb(X'010700000000000000'))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geography WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geography SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geography_added": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "g": "geography(OGC:CRS84, spherical)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geography_added/metadata/v4.metadata.json",
+   "rows": [
+    [
+     1,
+     null
+    ],
+    [
+     2,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      4326
+     ]
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geography(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geography_added (id BIGINT) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geography_added SELECT /*+ COALESCE(1) */ * FROM VALUES (1)"
+    },
+    {
+     "ok": true,
+     "statement": "ALTER TABLE o.db.geography_added ADD COLUMN g GEOGRAPHY(4326)"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geography_added SELECT /*+ COALESCE(1) */ * FROM VALUES (2, st_geogfromwkb(X'0101000000000000000000F03F0000000000000040'))"
+    }
+   ]
+  },
+  "geography_any": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "java.lang.UnsupportedOperationException",
+      "message": "Cannot convert Spark geography with mixed SRID to Iceberg",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.UnsupportedOperationException",
+       "message": "Cannot convert Spark geography with mixed SRID to Iceberg"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geography_any (id BIGINT, g GEOGRAPHY(ANY)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geography_avro": {
+   "files": [],
+   "iceberg_types": {
+    "g": "geography(OGC:CRS84, spherical)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geography_avro/metadata/v3.metadata.json",
+   "rows": [],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geography(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geography_avro (id BIGINT, g GEOGRAPHY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='avro', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.ClassCastException",
+       "message": "class org.apache.spark.unsafe.types.GeographyVal cannot be cast to class [B (org.apache.spark.unsafe.types.GeographyVal is in unnamed module of loader 'app'; [B is in module java.base of loader 'bootstrap')"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geography_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_geogfromwkb(X'0101000000000000000000F03F0000000000000040')), (2, NULL), (3, st_geogfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'))"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.ClassCastException",
+       "message": "class org.apache.spark.unsafe.types.GeographyVal cannot be cast to class [B (org.apache.spark.unsafe.types.GeographyVal is in unnamed module of loader 'app'; [B is in module java.base of loader 'bootstrap')"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geography_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_geogfromwkb(X'010100000000000000000024400000000000003440')), (5, st_geogfromwkb(X'010700000000000000'))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geography_avro WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geography_avro SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geography_bucketed": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Invalid source type geography(OGC:CRS84, spherical) for transform: bucket[4]",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "org.apache.iceberg.exceptions.ValidationException",
+       "message": "Invalid source type geography(OGC:CRS84, spherical) for transform: bucket[4]"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geography_bucketed (id BIGINT, g GEOGRAPHY(4326)) USING iceberg PARTITIONED BY (bucket(4, g)) TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geography_nested": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        5,
+        {
+         "binary": "01000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        5,
+        1
+       ],
+       [
+        6,
+        2
+       ]
+      ]
+     },
+     "record_count": 3,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        5,
+        {
+         "binary": "03000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        3
+       ],
+       [
+        5,
+        3
+       ],
+       [
+        6,
+        3
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "arr": {
+     "element": "geography(OGC:CRS84, spherical)",
+     "element-id": 7,
+     "element-required": false,
+     "type": "list"
+    },
+    "id": "long",
+    "m": {
+     "key": "string",
+     "key-id": 8,
+     "type": "map",
+     "value": "geography(OGC:CRS84, spherical)",
+     "value-id": 9,
+     "value-required": false
+    },
+    "st": {
+     "fields": [
+      {
+       "id": 5,
+       "name": "x",
+       "required": false,
+       "type": "int"
+      },
+      {
+       "id": 6,
+       "name": "g",
+       "required": false,
+       "type": "geography(OGC:CRS84, spherical)"
+      }
+     ],
+     "type": "struct"
+    }
+   },
+   "metadata": "file:/wh/db/geography_nested/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     1,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      4326
+     ],
+     [
+      [
+       "0101000000000000000000f03f0000000000000040",
+       4326
+      ],
+      null,
+      [
+       "01020000000200000000000000000000000000000000000000000000000000f03f000000000000f03f",
+       4326
+      ]
+     ],
+     [
+      [
+       "k",
+       [
+        "010100000000000000000024400000000000003440",
+        4326
+       ]
+      ],
+      [
+       "n",
+       null
+      ]
+     ]
+    ],
+    [
+     2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     3,
+     3,
+     null,
+     [],
+     []
+    ]
+   ],
+   "select": [
+    "id",
+    "st.x",
+    "IF(st.g IS NULL, NULL, struct(lower(hex(st_asbinary(st.g))), st_srid(st.g)))",
+    "transform(arr, e -> IF(e IS NULL, NULL, struct(lower(hex(st_asbinary(e))), st_srid(e))))",
+    "transform(map_entries(m), e -> struct(e.key, IF(e.value IS NULL, NULL, struct(lower(hex(st_asbinary(e.value))), st_srid(e.value)))))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "st",
+     "struct<x:int,g:geography(4326)>"
+    ],
+    [
+     "arr",
+     "array<geography(4326)>"
+    ],
+    [
+     "m",
+     "map<string,geography(4326)>"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geography_nested (id BIGINT, st STRUCT<x: INT, g: GEOGRAPHY(4326)>, arr ARRAY<GEOGRAPHY(4326)>, m MAP<STRING, GEOGRAPHY(4326)>) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geography_nested SELECT /*+ COALESCE(1) */ * FROM VALUES (1, named_struct('x', 1, 'g', st_geogfromwkb(X'0101000000000000000000F03F0000000000000040')), array(st_geogfromwkb(X'0101000000000000000000F03F0000000000000040'), NULL, st_geogfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F')), map('k', st_geogfromwkb(X'010100000000000000000024400000000000003440'), 'n', NULL)), (2, NULL, NULL, NULL), (3, named_struct('x', 3, 'g', NULL), array(), map())"
+    }
+   ]
+  },
+  "geography_orc": {
+   "files": [],
+   "iceberg_types": {
+    "g": "geography(OGC:CRS84, spherical)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geography_orc/metadata/v3.metadata.json",
+   "rows": [],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geography(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geography_orc (id BIGINT, g GEOGRAPHY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='orc', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Unhandled type GEOGRAPHY"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geography_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_geogfromwkb(X'0101000000000000000000F03F0000000000000040')), (2, NULL), (3, st_geogfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'))"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Unhandled type GEOGRAPHY"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geography_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_geogfromwkb(X'010100000000000000000024400000000000003440')), (5, st_geogfromwkb(X'010700000000000000'))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geography_orc WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geography_orc SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geography_partitioned": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Invalid source type geography(OGC:CRS84, spherical) for transform: identity",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "org.apache.iceberg.exceptions.ValidationException",
+       "message": "Invalid source type geography(OGC:CRS84, spherical) for transform: identity"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geography_partitioned (id BIGINT, g GEOGRAPHY(4326)) USING iceberg PARTITIONED BY (g) TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geography_v2": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "java.lang.IllegalStateException",
+      "message": "Invalid schema for v2:",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalStateException",
+       "message": "Invalid schema for v2:\n- Invalid type for g: geography(OGC:CRS84, spherical) is not supported until v3"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geography_v2 (id BIGINT, g GEOGRAPHY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geometry": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     },
+     "record_count": 3,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        3
+       ],
+       [
+        2,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0400000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0500000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        2147483540,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        2147483539,
+        1
+       ],
+       [
+        2147483540,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        2147483540,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ],
+       [
+        2147483539,
+        1
+       ],
+       [
+        2147483540,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 1,
+     "file_format": "PUFFIN",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 1,
+     "upper_bounds": null,
+     "value_counts": null
+    },
+    {
+     "content": 1,
+     "file_format": "PUFFIN",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 2,
+     "upper_bounds": null,
+     "value_counts": null
+    }
+   ],
+   "iceberg_types": {
+    "g": "geometry(OGC:CRS84)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry/metadata/v5.metadata.json",
+   "rows": [
+    [
+     2,
+     null
+    ],
+    [
+     3,
+     null
+    ],
+    [
+     4,
+     [
+      "010100000000000000000024400000000000003440",
+      4326
+     ]
+    ],
+    [
+     5,
+     [
+      "010700000000000000",
+      4326
+     ]
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry (id BIGINT, g GEOMETRY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326)), (2, NULL), (3, st_setsrid(st_geomfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'), 4326))"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_setsrid(st_geomfromwkb(X'010100000000000000000024400000000000003440'), 4326)), (5, st_setsrid(st_geomfromwkb(X'010700000000000000'), 4326))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geometry WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geometry SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geometry_0": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "g": "geometry(SRID:0)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry_0/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      0
+     ]
+    ],
+    [
+     2,
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(0)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_0 (id BIGINT, g GEOMETRY(0)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry_0 SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 0)), (2, NULL)"
+    },
+    {
+     "error": {
+      "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+      "java_class": null,
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`geometry_0`: Cannot safely cast `g` \"GEOMETRY(4326)\" to \"GEOMETRY(0)\". SQLSTATE: KD000",
+      "parameters": {
+       "colName": "`g`",
+       "srcType": "\"GEOMETRY(4326)\"",
+       "tableName": "`o`.`db`.`geometry_0`",
+       "targetType": "\"GEOMETRY(0)\""
+      },
+      "root_cause": {
+       "java_class": "org.apache.spark.sql.AnalysisException",
+       "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`geometry_0`: Cannot safely cast `g` \"GEOMETRY(4326)\" to \"GEOMETRY(0)\". SQLSTATE: KD000"
+      },
+      "sqlstate": "KD000"
+     },
+     "statement": "INSERT INTO o.db.geometry_0 SELECT /*+ COALESCE(1) */ * FROM VALUES (3, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326))"
+    }
+   ]
+  },
+  "geometry_3857": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        2,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "g": "geometry(EPSG:3857)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry_3857/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      3857
+     ]
+    ],
+    [
+     2,
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(3857)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_3857 (id BIGINT, g GEOMETRY(3857)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry_3857 SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 3857)), (2, NULL)"
+    },
+    {
+     "error": {
+      "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+      "java_class": null,
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`geometry_3857`: Cannot safely cast `g` \"GEOMETRY(4326)\" to \"GEOMETRY(3857)\". SQLSTATE: KD000",
+      "parameters": {
+       "colName": "`g`",
+       "srcType": "\"GEOMETRY(4326)\"",
+       "tableName": "`o`.`db`.`geometry_3857`",
+       "targetType": "\"GEOMETRY(3857)\""
+      },
+      "root_cause": {
+       "java_class": "org.apache.spark.sql.AnalysisException",
+       "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`geometry_3857`: Cannot safely cast `g` \"GEOMETRY(4326)\" to \"GEOMETRY(3857)\". SQLSTATE: KD000"
+      },
+      "sqlstate": "KD000"
+     },
+     "statement": "INSERT INTO o.db.geometry_3857 SELECT /*+ COALESCE(1) */ * FROM VALUES (3, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326))"
+    }
+   ]
+  },
+  "geometry_added": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "g": "geometry(OGC:CRS84)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry_added/metadata/v4.metadata.json",
+   "rows": [
+    [
+     1,
+     null
+    ],
+    [
+     2,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      4326
+     ]
+    ]
+   ],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_added (id BIGINT) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry_added SELECT /*+ COALESCE(1) */ * FROM VALUES (1)"
+    },
+    {
+     "ok": true,
+     "statement": "ALTER TABLE o.db.geometry_added ADD COLUMN g GEOMETRY(4326)"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry_added SELECT /*+ COALESCE(1) */ * FROM VALUES (2, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326))"
+    }
+   ]
+  },
+  "geometry_any": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "java.lang.UnsupportedOperationException",
+      "message": "Cannot convert Spark geometry with mixed SRID to Iceberg",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.UnsupportedOperationException",
+       "message": "Cannot convert Spark geometry with mixed SRID to Iceberg"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geometry_any (id BIGINT, g GEOMETRY(ANY)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geometry_avro": {
+   "files": [],
+   "iceberg_types": {
+    "g": "geometry(OGC:CRS84)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry_avro/metadata/v3.metadata.json",
+   "rows": [],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_avro (id BIGINT, g GEOMETRY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='avro', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.ClassCastException",
+       "message": "class org.apache.spark.unsafe.types.GeometryVal cannot be cast to class [B (org.apache.spark.unsafe.types.GeometryVal is in unnamed module of loader 'app'; [B is in module java.base of loader 'bootstrap')"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geometry_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326)), (2, NULL), (3, st_setsrid(st_geomfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'), 4326))"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.ClassCastException",
+       "message": "class org.apache.spark.unsafe.types.GeometryVal cannot be cast to class [B (org.apache.spark.unsafe.types.GeometryVal is in unnamed module of loader 'app'; [B is in module java.base of loader 'bootstrap')"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geometry_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_setsrid(st_geomfromwkb(X'010100000000000000000024400000000000003440'), 4326)), (5, st_setsrid(st_geomfromwkb(X'010700000000000000'), 4326))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geometry_avro WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geometry_avro SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geometry_bucketed": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Invalid source type geometry(OGC:CRS84) for transform: bucket[4]",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "org.apache.iceberg.exceptions.ValidationException",
+       "message": "Invalid source type geometry(OGC:CRS84) for transform: bucket[4]"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geometry_bucketed (id BIGINT, g GEOMETRY(4326)) USING iceberg PARTITIONED BY (bucket(4, g)) TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geometry_nested": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        5,
+        {
+         "binary": "01000000"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        5,
+        1
+       ],
+       [
+        6,
+        2
+       ]
+      ]
+     },
+     "record_count": 3,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0300000000000000"
+        }
+       ],
+       [
+        5,
+        {
+         "binary": "03000000"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        3
+       ],
+       [
+        5,
+        3
+       ],
+       [
+        6,
+        3
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "arr": {
+     "element": "geometry(OGC:CRS84)",
+     "element-id": 7,
+     "element-required": false,
+     "type": "list"
+    },
+    "id": "long",
+    "m": {
+     "key": "string",
+     "key-id": 8,
+     "type": "map",
+     "value": "geometry(OGC:CRS84)",
+     "value-id": 9,
+     "value-required": false
+    },
+    "st": {
+     "fields": [
+      {
+       "id": 5,
+       "name": "x",
+       "required": false,
+       "type": "int"
+      },
+      {
+       "id": 6,
+       "name": "g",
+       "required": false,
+       "type": "geometry(OGC:CRS84)"
+      }
+     ],
+     "type": "struct"
+    }
+   },
+   "metadata": "file:/wh/db/geometry_nested/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     1,
+     [
+      "0101000000000000000000f03f0000000000000040",
+      4326
+     ],
+     [
+      [
+       "0101000000000000000000f03f0000000000000040",
+       4326
+      ],
+      null,
+      [
+       "01020000000200000000000000000000000000000000000000000000000000f03f000000000000f03f",
+       4326
+      ]
+     ],
+     [
+      [
+       "k",
+       [
+        "010100000000000000000024400000000000003440",
+        4326
+       ]
+      ],
+      [
+       "n",
+       null
+      ]
+     ]
+    ],
+    [
+     2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     3,
+     3,
+     null,
+     [],
+     []
+    ]
+   ],
+   "select": [
+    "id",
+    "st.x",
+    "IF(st.g IS NULL, NULL, struct(lower(hex(st_asbinary(st.g))), st_srid(st.g)))",
+    "transform(arr, e -> IF(e IS NULL, NULL, struct(lower(hex(st_asbinary(e))), st_srid(e))))",
+    "transform(map_entries(m), e -> struct(e.key, IF(e.value IS NULL, NULL, struct(lower(hex(st_asbinary(e.value))), st_srid(e.value)))))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "st",
+     "struct<x:int,g:geometry(4326)>"
+    ],
+    [
+     "arr",
+     "array<geometry(4326)>"
+    ],
+    [
+     "m",
+     "map<string,geometry(4326)>"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_nested (id BIGINT, st STRUCT<x: INT, g: GEOMETRY(4326)>, arr ARRAY<GEOMETRY(4326)>, m MAP<STRING, GEOMETRY(4326)>) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.geometry_nested SELECT /*+ COALESCE(1) */ * FROM VALUES (1, named_struct('x', 1, 'g', st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326)), array(st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326), NULL, st_setsrid(st_geomfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'), 4326)), map('k', st_setsrid(st_geomfromwkb(X'010100000000000000000024400000000000003440'), 4326), 'n', NULL)), (2, NULL, NULL, NULL), (3, named_struct('x', 3, 'g', NULL), array(), map())"
+    }
+   ]
+  },
+  "geometry_orc": {
+   "files": [],
+   "iceberg_types": {
+    "g": "geometry(OGC:CRS84)",
+    "id": "long"
+   },
+   "metadata": "file:/wh/db/geometry_orc/metadata/v3.metadata.json",
+   "rows": [],
+   "select": [
+    "id",
+    "IF(g IS NULL, NULL, struct(lower(hex(st_asbinary(g))), st_srid(g)))"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "g",
+     "geometry(4326)"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.geometry_orc (id BIGINT, g GEOMETRY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='orc', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Unhandled type GEOMETRY"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geometry_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (1, st_setsrid(st_geomfromwkb(X'0101000000000000000000F03F0000000000000040'), 4326)), (2, NULL), (3, st_setsrid(st_geomfromwkb(X'01020000000200000000000000000000000000000000000000000000000000F03F000000000000F03F'), 4326))"
+    },
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Job aborted due to stage failure",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Unhandled type GEOMETRY"
+      },
+      "sqlstate": null
+     },
+     "statement": "INSERT INTO o.db.geometry_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (4, st_setsrid(st_geomfromwkb(X'010100000000000000000024400000000000003440'), 4326)), (5, st_setsrid(st_geomfromwkb(X'010700000000000000'), 4326))"
+    },
+    {
+     "ok": true,
+     "statement": "DELETE FROM o.db.geometry_orc WHERE id = 1"
+    },
+    {
+     "ok": true,
+     "statement": "UPDATE o.db.geometry_orc SET g = NULL WHERE id = 3"
+    }
+   ]
+  },
+  "geometry_partitioned": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "org.apache.iceberg.exceptions.ValidationException",
+      "message": "Invalid source type geometry(OGC:CRS84) for transform: identity",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "org.apache.iceberg.exceptions.ValidationException",
+       "message": "Invalid source type geometry(OGC:CRS84) for transform: identity"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geometry_partitioned (id BIGINT, g GEOMETRY(4326)) USING iceberg PARTITIONED BY (g) TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "geometry_v2": {
+   "steps": [
+    {
+     "error": {
+      "class": null,
+      "java_class": "java.lang.IllegalStateException",
+      "message": "Invalid schema for v2:",
+      "parameters": {},
+      "root_cause": {
+       "java_class": "java.lang.IllegalStateException",
+       "message": "Invalid schema for v2:\n- Invalid type for g: geometry(OGC:CRS84) is not supported until v3"
+      },
+      "sqlstate": null
+     },
+     "statement": "CREATE TABLE o.db.geometry_v2 (id BIGINT, g GEOMETRY(4326)) USING iceberg  TBLPROPERTIES ('format-version'='2', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    }
+   ]
+  },
+  "unknown_api_avro": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "AVRO",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 1,
+     "upper_bounds": null,
+     "value_counts": null
+    },
+    {
+     "content": 0,
+     "file_format": "AVRO",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 1,
+     "upper_bounds": null,
+     "value_counts": null
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_api_avro/metadata/v4.metadata.json",
+   "rows": [
+    [
+     1,
+     "a",
+     null
+    ],
+    [
+     2,
+     "b",
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "s",
+    "u"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "s",
+     "string"
+    ],
+    [
+     "u",
+     "void"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_api_avro (id BIGINT, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='avro', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (1, 'a')"
+    },
+    {
+     "ok": true,
+     "statement": "Java: updateSchema().addColumn('u', unknown)"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (2, 'b', NULL)"
+    },
+    {
+     "ok": true,
+     "statement": "SELECT id FROM o.db.unknown_api_avro WHERE u IS NULL"
+    }
+   ]
+  },
+  "unknown_api_orc": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "ORC",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "ORC",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "62"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "62"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_api_orc/metadata/v4.metadata.json",
+   "rows": [
+    [
+     1,
+     "a",
+     null
+    ],
+    [
+     2,
+     "b",
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "s",
+    "u"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "s",
+     "string"
+    ],
+    [
+     "u",
+     "void"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_api_orc (id BIGINT, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='orc', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (1, 'a')"
+    },
+    {
+     "ok": true,
+     "statement": "Java: updateSchema().addColumn('u', unknown)"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (2, 'b', NULL)"
+    },
+    {
+     "ok": true,
+     "statement": "SELECT id FROM o.db.unknown_api_orc WHERE u IS NULL"
+    }
+   ]
+  },
+  "unknown_api_parquet": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "62"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        2,
+        0
+       ]
+      ]
+     },
+     "record_count": 1,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        2,
+        {
+         "binary": "62"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        1
+       ],
+       [
+        2,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_api_parquet/metadata/v4.metadata.json",
+   "rows": [
+    [
+     1,
+     "a",
+     null
+    ],
+    [
+     2,
+     "b",
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "s",
+    "u"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "s",
+     "string"
+    ],
+    [
+     "u",
+     "void"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_api_parquet (id BIGINT, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_parquet SELECT /*+ COALESCE(1) */ * FROM VALUES (1, 'a')"
+    },
+    {
+     "ok": true,
+     "statement": "Java: updateSchema().addColumn('u', unknown)"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_api_parquet SELECT /*+ COALESCE(1) */ * FROM VALUES (2, 'b', NULL)"
+    },
+    {
+     "ok": true,
+     "statement": "SELECT id FROM o.db.unknown_api_parquet WHERE u IS NULL"
+    }
+   ]
+  },
+  "unknown_avro": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "AVRO",
+     "lower_bounds": null,
+     "null_value_counts": null,
+     "record_count": 2,
+     "upper_bounds": null,
+     "value_counts": null
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_avro/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     null,
+     "a"
+    ],
+    [
+     2,
+     null,
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "u",
+    "s"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "u",
+     "void"
+    ],
+    [
+     "s",
+     "string"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_avro (id BIGINT, u VOID, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='avro', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (1, NULL, 'a'), (2, NULL, NULL)"
+    },
+    {
+     "error": {
+      "class": "_LEGACY_ERROR_TEMP_2045",
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Unsupported table change: Cannot change column type: u: unknown -> int",
+      "parameters": {
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "sqlstate": null
+     },
+     "statement": "ALTER TABLE o.db.unknown_avro ALTER COLUMN u TYPE INT"
+    },
+    {
+     "error": {
+      "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+      "java_class": null,
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_avro`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000",
+      "parameters": {
+       "colName": "`u`",
+       "srcType": "\"INT\"",
+       "tableName": "`o`.`db`.`unknown_avro`",
+       "targetType": "\"VOID\""
+      },
+      "root_cause": {
+       "java_class": "org.apache.spark.sql.AnalysisException",
+       "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_avro`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000"
+      },
+      "sqlstate": "KD000"
+     },
+     "statement": "INSERT INTO o.db.unknown_avro SELECT /*+ COALESCE(1) */ * FROM VALUES (3, 7, 'c')"
+    }
+   ]
+  },
+  "unknown_orc": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "ORC",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        3,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        3,
+        1
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        3,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        3,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_orc/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     null,
+     "a"
+    ],
+    [
+     2,
+     null,
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "u",
+    "s"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "u",
+     "void"
+    ],
+    [
+     "s",
+     "string"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_orc (id BIGINT, u VOID, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='orc', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (1, NULL, 'a'), (2, NULL, NULL)"
+    },
+    {
+     "error": {
+      "class": "_LEGACY_ERROR_TEMP_2045",
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Unsupported table change: Cannot change column type: u: unknown -> int",
+      "parameters": {
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "sqlstate": null
+     },
+     "statement": "ALTER TABLE o.db.unknown_orc ALTER COLUMN u TYPE INT"
+    },
+    {
+     "error": {
+      "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+      "java_class": null,
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_orc`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000",
+      "parameters": {
+       "colName": "`u`",
+       "srcType": "\"INT\"",
+       "tableName": "`o`.`db`.`unknown_orc`",
+       "targetType": "\"VOID\""
+      },
+      "root_cause": {
+       "java_class": "org.apache.spark.sql.AnalysisException",
+       "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_orc`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000"
+      },
+      "sqlstate": "KD000"
+     },
+     "statement": "INSERT INTO o.db.unknown_orc SELECT /*+ COALESCE(1) */ * FROM VALUES (3, 7, 'c')"
+    }
+   ]
+  },
+  "unknown_parquet": {
+   "files": [
+    {
+     "content": 0,
+     "file_format": "PARQUET",
+     "lower_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0100000000000000"
+        }
+       ],
+       [
+        3,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "null_value_counts": {
+      "map": [
+       [
+        1,
+        0
+       ],
+       [
+        3,
+        1
+       ]
+      ]
+     },
+     "record_count": 2,
+     "upper_bounds": {
+      "map": [
+       [
+        1,
+        {
+         "binary": "0200000000000000"
+        }
+       ],
+       [
+        3,
+        {
+         "binary": "61"
+        }
+       ]
+      ]
+     },
+     "value_counts": {
+      "map": [
+       [
+        1,
+        2
+       ],
+       [
+        3,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "iceberg_types": {
+    "id": "long",
+    "s": "string",
+    "u": "unknown"
+   },
+   "metadata": "file:/wh/db/unknown_parquet/metadata/v2.metadata.json",
+   "rows": [
+    [
+     1,
+     null,
+     "a"
+    ],
+    [
+     2,
+     null,
+     null
+    ]
+   ],
+   "select": [
+    "id",
+    "u",
+    "s"
+   ],
+   "spark_types": [
+    [
+     "id",
+     "bigint"
+    ],
+    [
+     "u",
+     "void"
+    ],
+    [
+     "s",
+     "string"
+    ]
+   ],
+   "steps": [
+    {
+     "ok": true,
+     "statement": "CREATE TABLE o.db.unknown_parquet (id BIGINT, u VOID, s STRING) USING iceberg  TBLPROPERTIES ('format-version'='3', 'write.format.default'='parquet', 'write.delete.mode'='merge-on-read', 'write.update.mode'='merge-on-read')"
+    },
+    {
+     "ok": true,
+     "statement": "INSERT INTO o.db.unknown_parquet SELECT /*+ COALESCE(1) */ * FROM VALUES (1, NULL, 'a'), (2, NULL, NULL)"
+    },
+    {
+     "error": {
+      "class": "_LEGACY_ERROR_TEMP_2045",
+      "java_class": "org.apache.spark.SparkException",
+      "message": "Unsupported table change: Cannot change column type: u: unknown -> int",
+      "parameters": {
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "root_cause": {
+       "java_class": "java.lang.IllegalArgumentException",
+       "message": "Cannot change column type: u: unknown -> int"
+      },
+      "sqlstate": null
+     },
+     "statement": "ALTER TABLE o.db.unknown_parquet ALTER COLUMN u TYPE INT"
+    },
+    {
+     "error": {
+      "class": "INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST",
+      "java_class": null,
+      "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_parquet`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000",
+      "parameters": {
+       "colName": "`u`",
+       "srcType": "\"INT\"",
+       "tableName": "`o`.`db`.`unknown_parquet`",
+       "targetType": "\"VOID\""
+      },
+      "root_cause": {
+       "java_class": "org.apache.spark.sql.AnalysisException",
+       "message": "[INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST] Cannot write incompatible data for the table `o`.`db`.`unknown_parquet`: Cannot safely cast `u` \"INT\" to \"VOID\". SQLSTATE: KD000"
+      },
+      "sqlstate": "KD000"
+     },
+     "statement": "INSERT INTO o.db.unknown_parquet SELECT /*+ COALESCE(1) */ * FROM VALUES (3, 7, 'c')"
+    }
+   ]
+  }
+ }
+}

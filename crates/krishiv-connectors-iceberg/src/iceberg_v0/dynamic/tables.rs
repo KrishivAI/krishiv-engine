@@ -17,19 +17,19 @@ use serde::de::DeserializeOwned;
 use super::super::commit::CommitClock;
 use super::attempt::{History, OnLost, Order, Refused, Table, TableState, commit_table};
 use super::decide::walk;
-use super::defer::{Deferred, Files, Lag, Skipped, join};
+use super::defer::{Deferred, Files, Lag, Skipped, join, table_key, uuid_of};
 use super::group::{Failure, TableCommits, TableLocks};
-use super::intent::{IntentId, Landed, TableIntent};
+use super::intent::{Floor, IntentId, Landed, TableIntent};
 use super::records::{Intents, Records, RecordsError};
 use super::shares::{Request, ShareRunner};
 use super::table::records_failure;
 
-/// Where the records of deferred and skipped sections are kept.
+/// Where the records of deferred and skipped sections are kept. A `key` is a [`table_key`].
 pub(crate) trait DeferStore<F>: Sync {
     /// Writes the record, or keeps the one that is there. It gives the one on disk.
     fn write(
         &self,
-        uuid: &str,
+        key: &str,
         group: u64,
         record: Deferred<F>,
     ) -> impl Future<Output = Result<Deferred<F>, RecordsError>> + Send;
@@ -37,14 +37,14 @@ pub(crate) trait DeferStore<F>: Sync {
     /// Deletes the records of these groups.
     fn delete(
         &self,
-        uuid: &str,
+        key: &str,
         groups: &[u64],
     ) -> impl Future<Output = Result<(), RecordsError>> + Send;
 
     /// Writes down which rows were left out.
     fn skip(
         &self,
-        uuid: &str,
+        key: &str,
         group: u64,
         record: Skipped,
     ) -> impl Future<Output = Result<(), RecordsError>> + Send;
@@ -68,19 +68,19 @@ pub(crate) struct Newest {
 impl<F: Serialize + DeserializeOwned + Send + Sync> DeferStore<F> for Records {
     async fn write(
         &self,
-        uuid: &str,
+        key: &str,
         group: u64,
         record: Deferred<F>,
     ) -> Result<Deferred<F>, RecordsError> {
-        self.write_deferred(uuid, group, record).await
+        self.write_deferred(key, group, record).await
     }
 
-    async fn delete(&self, uuid: &str, groups: &[u64]) -> Result<(), RecordsError> {
-        self.delete_deferred(uuid, groups).await
+    async fn delete(&self, key: &str, groups: &[u64]) -> Result<(), RecordsError> {
+        self.delete_deferred(key, groups).await
     }
 
-    async fn skip(&self, uuid: &str, group: u64, record: Skipped) -> Result<(), RecordsError> {
-        self.write_skipped(uuid, group, record).await.map(drop)
+    async fn skip(&self, key: &str, group: u64, record: Skipped) -> Result<(), RecordsError> {
+        self.write_skipped(key, group, record).await.map(drop)
     }
 
     async fn newest_intent(&self, uuid: &str, branch: &str) -> Result<Newest, RecordsError> {
@@ -110,14 +110,21 @@ pub(crate) struct Due<T: Table> {
     /// The group and its sections. `None`: a retry.
     pub(crate) group: Option<(u64, Vec<Files<T::File>>)>,
     /// The floor of the intents, if it proves anything.
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     /// Whether this run prepared the group.
     pub(crate) fresh: bool,
     /// What happens to sections whose commit mark is lost.
     pub(crate) on_lost: OnLost,
 }
 
-/// What is known about one table between its commits.
+impl<T: Table> Due<T> {
+    /// What its records and its lock are kept under.
+    fn key(&self) -> String {
+        table_key(&self.uuid, &self.branch)
+    }
+}
+
+/// What is known about one table's branch between its commits.
 #[derive(Debug)]
 struct Behind<T: Table> {
     state: TableState<T::Loaded>,
@@ -168,6 +175,13 @@ pub(crate) struct Waiting {
     pub(crate) error: String,
 }
 
+impl Waiting {
+    /// The table and its branch: after a restart that changed the branch, a table can wait for both.
+    pub(crate) fn key(&self) -> String {
+        table_key(&self.uuid, &self.branch)
+    }
+}
+
 /// The clock of a [`SinkTables`]: the caller's, or one that a long-lived owner holds with it.
 enum Clock<'a> {
     Borrowed(&'a dyn CommitClock),
@@ -180,8 +194,9 @@ pub(crate) struct SinkTables<'a, T: Table, D> {
     clock: Clock<'a>,
     /// The option `dynamicMaxDeferAge`.
     max_age: Duration,
+    /// By [`table_key`], as `waiting`.
     locks: TableLocks<Behind<T>>,
-    /// The deferred tables by uuid, readable while a table is locked.
+    /// The deferred tables, readable while a table is locked.
     waiting: Mutex<BTreeMap<String, Waiting>>,
     /// The newest intents of earlier runs by uuid and branch, until the table's next commit.
     earlier: Mutex<BTreeMap<(String, String), (IntentId, TableIntent)>>,
@@ -229,7 +244,7 @@ where
         &self,
         work: &Due<T>,
         behind: &mut Behind<T>,
-    ) -> Result<(Option<u64>, bool), RecordsError> {
+    ) -> Result<(Option<Floor>, bool), RecordsError> {
         let key = (work.uuid.clone(), work.branch.clone());
         let found = {
             let mut earlier = self.earlier.lock().unwrap_or_else(PoisonError::into_inner);
@@ -265,7 +280,7 @@ where
         shares: &dyn ShareRunner<T::File>,
         work: &Due<T>,
         behind: &mut Behind<T>,
-        (floor, fresh): (Option<u64>, bool),
+        (floor, fresh): (Option<Floor>, bool),
     ) -> Result<Vec<u64>, Failure<KrishivError>> {
         let deferred = behind.deferred.iter();
         let request = Request {
@@ -310,11 +325,11 @@ where
                 }
             }
         }
-        for (uuid, deferred) in found {
-            let mut behind = self.locks.lock(&uuid).await;
+        for (key, deferred) in found {
+            let mut behind = self.locks.lock(&key).await;
             behind.lag = Lag::of(&deferred);
             behind.deferred = deferred;
-            self.note(&uuid, &behind, None);
+            self.note(&key, &behind, None);
         }
     }
 
@@ -328,17 +343,17 @@ where
 
     /// Brings the list of deferred tables up to date. `error` is the last one, if it is newer
     /// than the records.
-    fn note(&self, uuid: &str, behind: &Behind<T>, error: Option<&KrishivError>) {
+    fn note(&self, key: &str, behind: &Behind<T>, error: Option<&KrishivError>) {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let (Some((_, last)), Some(lag)) = (behind.deferred.last_key_value(), behind.lag) else {
-            waiting.remove(uuid);
+            waiting.remove(key);
             return;
         };
         waiting.insert(
-            uuid.to_owned(),
+            key.to_owned(),
             Waiting {
                 table: last.table.clone(),
-                uuid: uuid.to_owned(),
+                uuid: uuid_of(key).to_owned(),
                 branch: last.branch.clone(),
                 since_ms: lag.since_ms,
                 error: error.map_or_else(|| last.error.clone(), ToString::to_string),
@@ -356,21 +371,21 @@ where
 
     /// Forgets the deferred `groups` and deletes their records. A record that stays is harmless:
     /// the table's mark says that its sections are in. The next commit tries the deletion again.
-    async fn done(&self, uuid: &str, behind: &mut Behind<T>, groups: Vec<u64>) {
+    async fn done(&self, key: &str, behind: &mut Behind<T>, groups: Vec<u64>) {
         for group in groups {
             behind.deferred.remove(&group);
             behind.stale.insert(group);
         }
         behind.lag = Lag::of(&behind.deferred);
-        self.note(uuid, behind, None);
+        self.note(key, behind, None);
         if behind.stale.is_empty() {
             return;
         }
         let stale: Vec<u64> = behind.stale.iter().copied().collect();
-        match self.store.delete(uuid, &stale).await {
+        match self.store.delete(key, &stale).await {
             Ok(()) => behind.stale.clear(),
             Err(error) => {
-                tracing::debug!(%error, uuid, "deferred records of committed sections stay");
+                tracing::debug!(%error, uuid = uuid_of(key), "deferred records of committed sections stay");
             }
         }
     }
@@ -436,7 +451,7 @@ where
     type Error = KrishivError;
 
     async fn commit(&self, work: &Due<T>) -> Result<(), Failure<KrishivError>> {
-        let mut behind = self.locks.lock(&work.uuid).await;
+        let mut behind = self.locks.lock(&work.key()).await;
         if work.group.is_none() {
             behind.retried = behind.deferred.keys().copied().collect();
         }
@@ -449,7 +464,7 @@ where
             let taken = self
                 .commit_in_share(shares, work, &mut behind, (floor, fresh))
                 .await?;
-            self.done(&work.uuid, &mut behind, taken).await;
+            self.done(&work.key(), &mut behind, taken).await;
             return Ok(());
         }
         let order = Order {
@@ -463,7 +478,7 @@ where
         let deferred = behind.deferred.clone();
         let group = work.group.clone();
         let taken = commit_table(&work.table, &mut behind.state, order, deferred, group).await?;
-        self.done(&work.uuid, &mut behind, taken).await;
+        self.done(&work.key(), &mut behind, taken).await;
         Ok(())
     }
 
@@ -480,7 +495,7 @@ where
         denied: bool,
         error: KrishivError,
     ) -> Result<(), KrishivError> {
-        let mut behind = self.locks.lock(&work.uuid).await;
+        let mut behind = self.locks.lock(&work.key()).await;
         if behind.outran(work) {
             return Ok(());
         }
@@ -494,7 +509,7 @@ where
                 error: error.to_string(),
                 sections: sections.clone(),
             };
-            let written = self.store.write(&work.uuid, *group, record).await;
+            let written = self.store.write(&work.key(), *group, record).await;
             let written = written.map_err(|e| error_of(records_failure(e)))?;
             behind.stale.remove(group);
             if behind.deferred.is_empty() {
@@ -507,7 +522,7 @@ where
         }
         let lag = Lag::failed(behind.lag, now_ms, denied);
         behind.lag = Some(lag);
-        self.note(&work.uuid, &behind, Some(&error));
+        self.note(&work.key(), &behind, Some(&error));
         if lag.too_long(now_ms, self.max_age) {
             let waited = now_ms.saturating_sub(lag.since_ms) / 1000;
             return Err(table_failed(
@@ -519,7 +534,7 @@ where
     }
 
     async fn skip(&self, work: &Due<T>, error: KrishivError) -> Result<(), KrishivError> {
-        let mut behind = self.locks.lock(&work.uuid).await;
+        let mut behind = self.locks.lock(&work.key()).await;
         if behind.outran(work) {
             return Ok(());
         }
@@ -547,7 +562,7 @@ where
         }
         if !sections.is_empty() {
             let record = Skipped::new(&work.name, &sections, &error.to_string());
-            let written = self.store.skip(&work.uuid, batch.mark, record).await;
+            let written = self.store.skip(&work.key(), batch.mark, record).await;
             written.map_err(|e| error_of(records_failure(e)))?;
             tracing::warn!(table = %work.name, group = batch.mark, %error, "rows left out");
         }
@@ -561,7 +576,7 @@ where
                 Err(failure) => return Err(error_of(failure)),
             }
         }
-        self.done(&work.uuid, &mut behind, batch.taken).await;
+        self.done(&work.key(), &mut behind, batch.taken).await;
         Ok(())
     }
 }

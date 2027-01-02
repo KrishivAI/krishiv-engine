@@ -31,7 +31,6 @@ impl Run {
                 task: 2,
                 attempt: 0,
             },
-            branch: "main".to_owned(),
         };
         let writer = SinkWriter::new(parts, typed_input());
         Self { world, writer }

@@ -55,6 +55,8 @@ class DataFrameReader:
         self._session = session
         self._format = "parquet"
         self._options: list[tuple[str, str]] = []
+        # The options that name a secret, as (option, scope, key); no name is also in `_options`.
+        self._secrets: list[tuple[str, str, str]] = []
         # The user's schema as (JSON of a StructType, DDL string): one of them, or neither.
         self._schema: tuple[str | None, str | None] = (None, None)
 
@@ -79,7 +81,25 @@ class DataFrameReader:
 
     def option(self, key: str, value: object) -> DataFrameReader:
         """Adds one reader option."""
-        self._options.append((key, _option_text(value)))
+        text = _option_text(value)
+        self._secrets = [s for s in self._secrets if s[0].lower() != key.lower()]
+        self._options.append((key, text))
+        return self
+
+    def option_secret(self, option: str, scope: str, key: str) -> DataFrameReader:
+        """Sets ``option`` to the secret ``key`` of the secret scope ``scope``, by name: the engine reads the
+        value when it opens the source, and no plan or message shows it.
+
+        A Krishiv extension, not an Apache Spark API. Only a connector registered with the engine follows the
+        reference, and a connector is registered from Rust: a file format, a table and a Python data source
+        refuse it (``KRISHIV_UNSUPPORTED_FEATURE``).
+        """
+        for name, value in (("option", option), ("scope", scope), ("key", key)):
+            if not isinstance(value, str):
+                raise not_expected_type(name, "str", value)
+        self._options = [o for o in self._options if o[0].lower() != option.lower()]
+        self._secrets = [s for s in self._secrets if s[0].lower() != option.lower()]
+        self._secrets.append((option, scope, key))
         return self
 
     def options(self, **options: object) -> DataFrameReader:
@@ -103,6 +123,10 @@ class DataFrameReader:
 
         entry = datasource.registered(self._session, self._format) if isinstance(self._format, str) else None
         if entry is not None:
+            if self._secrets:
+                raise unsupported_feature(
+                    f"a secret reference in the option `{self._secrets[0][0]}` of a Python data source"
+                )
             opts = CaseInsensitiveDict(self._options)
             if path is not None:
                 if isinstance(path, list) and len(path) != 1:
@@ -116,7 +140,7 @@ class DataFrameReader:
             raise not_expected_type("path", "str or list of str", path)
         paths = [path] if isinstance(path, str) else list(path)
         schema_json, schema_ddl = self._schema
-        native = self._session._native.read(self._format, paths, self._options, schema_json, schema_ddl)
+        native = self._session._native.read(self._format, paths, self._options, schema_json, schema_ddl, self._secrets)
         native.schema()  # as Spark resolves the relation at the read: a missing path raises here (PY-080)
         return DataFrame(native, self._session)
 
@@ -317,7 +341,7 @@ class DataFrameReader:
             raise not_expected_type("tableName", "str", tableName)
         if self._schema != (None, None):
             raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "table"})
-        return DataFrame(self._session._native.table(tableName, self._options), self._session)
+        return DataFrame(self._session._native.table(tableName, self._options, self._secrets), self._session)
 
     def changes(self, tableName: str) -> DataFrame:
         """The row-level changes of the table ``tableName``, over the range the options ``startingVersion`` and

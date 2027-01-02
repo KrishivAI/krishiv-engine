@@ -923,6 +923,23 @@ async fn an_epoch_with_no_new_data_writes_nothing() {
 }
 
 #[tokio::test]
+async fn another_writers_marker_is_a_concurrent_update() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    // A newer start found the epoch durable and committed it before this run's marker.
+    let theirs = store
+        .put_if_absent(&marker_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut run = new_loop(&io, &store);
+    let taken = run.run_epoch(10, &[]).await.err();
+    assert_eq!(
+        taken.map(|e| e.error_class()),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
+    );
+}
+
+#[tokio::test]
 async fn another_writers_record_ends_the_attempt_and_the_loop_refuses_later_calls() {
     let io = FakeIo::new(5);
     let store = MemoryCheckpointStore::new();

@@ -1186,6 +1186,7 @@ impl Session {
                 }
                 self.refuse_session_objects(&name.quoted(), plan.root(), &env)
                     .await?;
+                crate::lerobot::refuse_in_views(std::iter::once(plan.root()))?;
                 crate::char_write::refuse_indeterminate_schema(&analysis.analyzed)?;
                 changed.columns = crate::char_write::output_columns(&analysis.analyzed, None);
                 let query_columns = analysis
@@ -1860,6 +1861,8 @@ mod declared_ddl;
 mod declared_views;
 mod declared_writes;
 pub(crate) use declared_writes::wap_branch;
+#[cfg(feature = "streaming")]
+pub(crate) use declared_writes::write_branch;
 #[cfg(feature = "unstable-ir")]
 mod insert_parameters;
 mod view_insert;

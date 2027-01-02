@@ -4,7 +4,8 @@
 //! `intents/e<group>/g<generation>-<n>` in the sink's checkpoint folder, created only if absent,
 //! holds up to [`MAX_TABLES`] tables. The newest intent of a table bounds the walk over its
 //! history ([`super::decide`]). `intents/floor/<group>-g<generation>` says that the intents up to
-//! that group may be deleted; the highest group counts.
+//! that group may be deleted; the highest group counts. `intents/floor/start-g<generation>` says that
+//! none was deleted yet.
 
 use std::fmt;
 
@@ -131,20 +132,47 @@ impl IntentId {
     }
 }
 
+/// Up to which group intents may be gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Floor {
+    /// None is gone: every attempt since the sink's first start has its intent. The first group can
+    /// be 0, so a number cannot say it.
+    Start,
+    /// Those of this group and the ones before it.
+    Group(u64),
+}
+
+impl Floor {
+    /// Whether an attempt with a section of `epoch` left an intent for sure.
+    pub(crate) fn is_below(self, epoch: u64) -> bool {
+        match self {
+            Self::Start => true,
+            Self::Group(group) => group < epoch,
+        }
+    }
+}
+
 /// The path of a floor file below `intents/`.
-pub(crate) fn floor_path(group: u64, generation: u64) -> String {
-    format!("floor/{group}-g{generation}")
+pub(crate) fn floor_path(floor: Floor, generation: u64) -> String {
+    match floor {
+        Floor::Start => format!("floor/start-g{generation}"),
+        Floor::Group(group) => format!("floor/{group}-g{generation}"),
+    }
 }
 
 /// The floor that the files below `intents/` give. `None`: there is no floor file, so an intent
 /// may be missing without a trace.
-pub(crate) fn floor<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<u64> {
-    let group = |path: &str| {
+pub(crate) fn floor<'a>(paths: impl IntoIterator<Item = &'a str>) -> Option<Floor> {
+    let floor = |path: &str| {
         let (group, generation) = path.strip_prefix("floor/")?.split_once("-g")?;
         number(generation)?;
-        number(group)
+        match group {
+            "start" => Some(Floor::Start),
+            group => number(group).map(Floor::Group),
+        }
     };
-    paths.into_iter().filter_map(group).max()
+    paths.into_iter().filter_map(floor).max()
 }
 
 /// A number as this module writes it: digits only, no leading zero.
@@ -240,9 +268,15 @@ mod tests {
 
     #[test]
     fn the_highest_floor_counts() {
-        let paths = [floor_path(0, 1), floor_path(12, 2), floor_path(9, 3)];
+        let path = |group, generation| floor_path(Floor::Group(group), generation);
+        let start = floor_path(Floor::Start, 1);
+        assert_eq!(start, "floor/start-g1");
+        assert_eq!(floor([start.as_str()]), Some(Floor::Start));
+        let zero = path(0, 1);
+        assert_eq!(floor([start.as_str(), &zero]), Some(Floor::Group(0)));
+        let paths = [start, zero, path(12, 2), path(9, 3)];
         let all = paths.iter().map(String::as_str).chain(["e99/g1-0"]);
-        assert_eq!(floor(all), Some(12));
+        assert_eq!(floor(all), Some(Floor::Group(12)));
         assert_eq!(floor(["e99/g1-0", "floor/x-g1", "floor/3"]), None);
     }
 

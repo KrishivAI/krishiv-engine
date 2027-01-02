@@ -134,8 +134,22 @@ fn unknown_store_name_fails_cleanly() {
     let (_sched, reg) = local(dir.path());
     let name = reg.name().to_owned();
     drop(reg);
-    let factory: &dyn iceberg::io::StorageFactory = &KrishivStorageFactory { name };
+    let factory: &dyn iceberg::io::StorageFactory = &KrishivStorageFactory::named(name);
     assert!(factory.build(&iceberg::io::StorageConfig::new()).is_err());
+}
+
+/// iceberg-rust builds the storage at the first request. A commit's first request can come after
+/// the one that loaded the table dropped its registration.
+#[tokio::test]
+async fn a_file_io_works_after_its_registration_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_sched, reg) = local(dir.path());
+    let io = reg.file_io();
+    drop(reg);
+    let file = krishiv_exec::files::file_url(&dir.path().join("late"));
+    let out = io.new_output(&file).unwrap();
+    out.write(bytes::Bytes::from_static(b"x")).await.unwrap();
+    assert!(io.exists(&file).await.unwrap());
 }
 
 #[test]
@@ -195,9 +209,7 @@ async fn make_table(reg: &StorageRegistration, warehouse: &std::path::Path) -> (
     use iceberg::transaction::{ApplyTransactionAction, Transaction};
     use iceberg::{Catalog, CatalogBuilder, NamespaceIdent, TableCreation};
 
-    let factory = Arc::new(KrishivStorageFactory {
-        name: reg.name().to_owned(),
-    });
+    let factory = Arc::new(KrishivStorageFactory::named(reg.name().to_owned()));
     let catalog = iceberg::memory::MemoryCatalogBuilder::default()
         .with_storage_factory(factory)
         .with_runtime(reg.runtime().unwrap())
@@ -431,7 +443,7 @@ fn names_differ_from_another_process() {
         "krishiv-{:016x}-{n}",
         u64::from_str_radix(token, 16).unwrap() ^ 1
     );
-    let factory: &dyn iceberg::io::StorageFactory = &KrishivStorageFactory { name: other };
+    let factory: &dyn iceberg::io::StorageFactory = &KrishivStorageFactory::named(other);
     assert!(factory.build(&iceberg::io::StorageConfig::new()).is_err());
 }
 

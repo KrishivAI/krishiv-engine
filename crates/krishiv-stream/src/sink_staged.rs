@@ -90,7 +90,11 @@ impl StagedFiles {
             paths.into_iter().filter(|path| !kept(path)).collect()
         };
         for path in gone {
-            self.delete(&path).await;
+            // A manifest is read back from the store: a name that is not the coordinator's is
+            // never one to delete.
+            if TxnFile::parse(&self.sink, &path).is_some() {
+                self.delete(&path).await;
+            }
         }
     }
 

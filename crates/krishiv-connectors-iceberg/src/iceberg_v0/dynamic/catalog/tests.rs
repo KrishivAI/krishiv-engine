@@ -97,6 +97,14 @@ fn the_request_is_the_create_table_body_of_the_specification() {
     );
 }
 
+fn rules(required: Option<(&str, &str)>) -> LoadRules {
+    LoadRules {
+        required: required.map(|(k, v)| (k.to_owned(), v.to_owned())),
+        dialect: ReadDialect::Current,
+        branch: WriteBranchRequest::default(),
+    }
+}
+
 #[test]
 fn a_view_is_no_table_and_outcomes_are_passed_on() {
     let catalog = SinkCatalog::new(
@@ -104,6 +112,7 @@ fn a_view_is_no_table_and_outcomes_are_passed_on() {
             table: || Ok(NamedTable::Missing),
         }),
         None,
+        rules(None),
     );
     block_on(async {
         let view = catalog.open(&target("v")).await;
@@ -141,7 +150,7 @@ fn a_table_without_a_commit_endpoint_is_refused() {
             &Config::new(),
         )?)))
     };
-    let catalog = SinkCatalog::new(Arc::new(Fixed { table: read_only }), None);
+    let catalog = SinkCatalog::new(Arc::new(Fixed { table: read_only }), None, rules(None));
     let errors = [
         block_on(catalog.open(&target("t"))).err().unwrap(),
         block_on(catalog.load(&target("t"))).err().unwrap(),

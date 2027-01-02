@@ -29,6 +29,7 @@ use crate::checkpoint_log::{HINT_DIR, hint_path, hint_slot};
 use crate::data_loss::LossTally;
 use crate::late_rows::LateRowsTally;
 use crate::log_entry::{EntryBody, EntryHeader, encode_entry, entry_path};
+use crate::marker::marker_path;
 use crate::record::{cut_path, record_path};
 use crate::recovery::token::replaced;
 use crate::source::ReadUnit;
@@ -859,7 +860,7 @@ impl<'a> LoopCore<'a> {
     }
 
     /// Checks a finished write: only `Created` goes on (R13). A taken log slot belongs to a newer
-    /// start or a fence, so this run was replaced (ADR 0085). A taken record or cut is
+    /// start or a fence, so this run was replaced (ADR 0085). A taken record, cut or marker is
     /// `CONCURRENT_STREAM_LOG_UPDATE`: the driver restarts in place while this run is the newest
     /// start ([`crate::recovery::WriterClaim::name_taken`]).
     pub(crate) fn on_write(&self, done: WriteDone) -> Result<(EpochId, WriteKind), KrishivError> {
@@ -879,10 +880,8 @@ impl<'a> LoopCore<'a> {
             CreateOutcome::AlreadyExists if done.kind == WriteKind::Cut => {
                 Err(concurrent_update(&cut_path(done.epoch)))
             }
-            CreateOutcome::AlreadyExists => Err(internal(format!(
-                "the {:?} file of epoch {} was created by another writer",
-                done.kind, done.epoch.0
-            ))),
+            // A newer start commits the epochs it finds, this one's too.
+            CreateOutcome::AlreadyExists => Err(concurrent_update(&marker_path(done.epoch))),
             CreateOutcome::Unknown(e) => Err(e),
         }
     }

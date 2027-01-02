@@ -386,9 +386,9 @@ async fn plan_prunes_and_time_travels() {
 
     let dir = tempfile::tempdir().unwrap();
     let (_sched, reg) = local(dir.path());
-    let factory = Arc::new(super::storage::KrishivStorageFactory {
-        name: reg.name().to_owned(),
-    });
+    let factory = Arc::new(super::storage::KrishivStorageFactory::named(
+        reg.name().to_owned(),
+    ));
     let catalog = iceberg::memory::MemoryCatalogBuilder::default()
         .with_storage_factory(factory)
         .with_runtime(reg.runtime().unwrap())

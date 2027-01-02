@@ -16,6 +16,7 @@ use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::datetime::resolve_zone;
 use krishiv_memory::SpillScope;
+use krishiv_plan::WriteBranchRequest;
 use krishiv_plan::analyzer::{Privilege, Securable, SecurableUse};
 use krishiv_sql::StatementClass;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
@@ -27,6 +28,7 @@ use crate::Session;
 use crate::dataframe::Analysis;
 use crate::stream_target::{DynamicTarget, DynamicWrite, TableRights};
 use crate::streaming::unsupported;
+use crate::table_commands::write_branch;
 
 const NAMESPACE: &str = "dynamicNamespace";
 
@@ -36,6 +38,7 @@ pub(super) struct DynamicTables {
     rights: TableRights,
     io: IoContext,
     case_sensitive: bool,
+    wap: WriteBranchRequest,
     grammar: TypeGrammar,
     zone: Arc<dyn TimeZoneRules>,
     spill: SpillScope,
@@ -90,6 +93,7 @@ pub(super) async fn open(
         Arc::clone(&session.state.principal),
         catalog,
         case_sensitive,
+        &*target,
     );
     let uses = uses(&*target, &rights);
     for needed in &uses {
@@ -113,6 +117,7 @@ pub(super) async fn open(
         rights,
         io,
         case_sensitive,
+        wap: write_branch(&mut BTreeMap::new(), &env.config),
         grammar: TypeGrammar::new(env.parser.spark_4_3)
             .with_nanos(env.parser.timestamp_nanos_types),
         zone: Arc::new(resolve_zone(zone)?),
@@ -143,6 +148,7 @@ impl DynamicTables {
                 io: self.io,
                 folder,
                 case_sensitive: self.case_sensitive,
+                wap: self.wap,
                 grammar: self.grammar,
                 zone: self.zone,
                 spill: Some(self.spill),

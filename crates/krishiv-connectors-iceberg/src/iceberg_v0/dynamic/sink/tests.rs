@@ -33,6 +33,7 @@ pub(super) static TASK: LazyLock<StreamTaskContext> = LazyLock::new(|| StreamTas
     conf: Arc::default(),
     key_groups: 0..1,
     released: krishiv_stream::ReleasedThrough::default(),
+    first_epoch: EpochId(0),
     exec: standalone_task_context().unwrap(),
 });
 
@@ -93,6 +94,8 @@ fn start(setup: &Setup, spill: &Spill) -> Start {
         io: setup.world.storage.io.clone(),
         folder: setup.world.storage.paths.locate(&folder).unwrap(),
         case_sensitive: false,
+        dialect: ReadDialect::Current,
+        wap: WriteBranchRequest::default(),
         grammar: TypeGrammar::default(),
         zone: Arc::new(FixedOffset(0)),
         spill: Some(spill.manager.scope().unwrap()),
@@ -190,6 +193,27 @@ fn a_column_that_an_option_names_must_be_there_once_and_as_a_string() {
     ];
     let payload = refused(&|start| start.options = options(&shape_b));
     assert!(payload.contains("dynamicPayloadColumn"), "{payload}");
+
+    // Names that differ in letter case are one column, or two in a case-sensitive session.
+    for (payload, schemas) in [("TARGET", "name"), ("name", "TARGET"), ("name", "NAME")] {
+        let named = [
+            ("dynamicPayloadColumn", payload),
+            ("dynamicSchemaColumn", schemas),
+        ];
+        let same = refused(&|start| start.options = options(&named));
+        let reason = "another option names the same column";
+        assert!(same.contains(reason), "{same}");
+    }
+    let mut start = start(&setup, &spill);
+    let field = |name| Field::new(name, ArrowType::Utf8, true);
+    let fields = ["target", "TARGET", "name"].map(field);
+    start.schema = Arc::new(Schema::new(fields.to_vec()));
+    start.options = options(&[
+        ("dynamicPayloadColumn", "TARGET"),
+        ("dynamicSchemaColumn", "name"),
+    ]);
+    start.case_sensitive = true;
+    DynamicSink::new(start).unwrap();
 }
 
 #[test]
@@ -232,7 +256,7 @@ async fn the_catalog_gets_no_more_calls_at_once_than_the_option_allows() {
     let slow = Arc::new(Slow::default());
     let gated = Gated {
         tables: Arc::clone(&slow) as Arc<dyn SinkTables>,
-        gate: CatalogGate::new(2),
+        gate: Arc::new(CatalogGate::new(2)),
     };
     let calls = (0..8).map(|_| gated.open(&[], "t"));
     for answer in futures::future::join_all(calls).await {

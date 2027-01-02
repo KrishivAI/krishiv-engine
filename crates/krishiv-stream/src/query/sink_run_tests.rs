@@ -49,6 +49,9 @@ type Log = Arc<Mutex<Vec<String>>>;
 /// `files` is set.
 struct Deferring {
     defers: bool,
+    /// Holds rows back only the first times it is asked.
+    defers_until: Option<usize>,
+    asked: AtomicUsize,
     files: bool,
     /// Commits to refuse before one is let through.
     failing: AtomicUsize,
@@ -77,6 +80,8 @@ impl Default for Deferring {
     fn default() -> Self {
         Self {
             defers: true,
+            defers_until: None,
+            asked: AtomicUsize::new(0),
             files: false,
             failing: AtomicUsize::new(0),
             unprepared: Arc::default(),
@@ -151,7 +156,8 @@ impl StreamSink for Deferring {
     }
 
     fn defers_rows(&self) -> bool {
-        self.defers
+        let asked = self.asked.fetch_add(1, Ordering::SeqCst);
+        self.defers && self.defers_until.is_none_or(|until| asked < until)
     }
 
     fn open(&self, run: SinkRun) -> BoxFuture<'_, Result<(), KrishivError>> {
@@ -574,6 +580,38 @@ async fn rows_that_wait_for_a_sink_the_query_lost_refuse_the_start() {
         assert!(sink.take().is_empty());
         assert_eq!(query.names("log/").await, before);
     }
+}
+
+/// Rows that appear between the first look and the start's generation: the run ends with the same
+/// error before its sink is opened, and is recorded as failed.
+#[tokio::test]
+async fn rows_that_came_before_the_generation_was_taken_refuse_the_run() {
+    let query = Query::new();
+    let first = Arc::new(Deferring::default());
+    query.source.add(rows(&[1])).unwrap();
+    first.available_now(&query).await.unwrap();
+    let waiting = format!("sinks/{}/deferred/a", sink_id());
+    query.root.create(&waiting, b"rows".to_vec()).await.unwrap();
+    let before = query.names("log/").await.len();
+
+    // Passes the first look only, as a file that is not there yet does.
+    let sink = Arc::new(Deferring {
+        defers: true,
+        defers_until: Some(1),
+        ..Deferring::default()
+    });
+    let error = sink.available_now(&query).await.unwrap_err();
+    let class = error.error_class().name();
+    assert_eq!(class, "KRISHIV_STREAM_SINK_ROWS_DEFERRED", "{error}");
+    assert!(sink.take().is_empty());
+    assert!(query.names("log/").await.len() > before, "no generation");
+    // The next start needs no more than a sink that holds rows back.
+    first.take();
+    let next = Arc::new(Deferring {
+        defers: true,
+        ..Deferring::default()
+    });
+    next.available_now(&query).await.unwrap();
 }
 
 /// Both tasks are told, though one split feeds only one of them. The epoch that failed before its

@@ -18,7 +18,7 @@ use krishiv_exec::{
     Executor, LocalState, Operator, OperatorId, OperatorOutput, QueryContext, TaskContext,
 };
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{QueryId, TaskId};
+use krishiv_types::stream::{EpochId, QueryId, TaskId};
 
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
@@ -60,6 +60,8 @@ impl fmt::Debug for LoweredQuery {
 pub struct TaskRun {
     /// How far the run's epochs are released; every task reads this one cell.
     pub released: ReleasedThrough,
+    /// The first epoch the run can write ([`StreamTaskContext::first_epoch`]).
+    pub first_epoch: EpochId,
     /// The query id of the checkpoint.
     pub query_id: QueryId,
     /// The run's restore generation.
@@ -166,6 +168,7 @@ impl LoweredQuery {
                 key_groups: 0..0,
                 exec: Arc::new(context(0, "StreamTask")),
                 released: run.released.clone(),
+                first_epoch: run.first_epoch,
             },
             stages: (self.operators.iter())
                 .map(|op| Stage::Stateless(Arc::clone(op)))

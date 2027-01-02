@@ -119,7 +119,7 @@ impl SinkTables for RestSinkTables {
             Err(true) => return Ok(NamedTable::View),
             Err(false) => return Ok(NamedTable::Missing),
         };
-        let loaded = catalog.keep(namespace, name, found, drops)?;
+        let loaded = catalog.keep(namespace, name, found, drops, false)?;
         // One per call: it keeps the storage registration of every table that it opens, and a
         // query that runs for months opens its tables again and again. The sink uses the I/O
         // that the table holds, never the registered name.

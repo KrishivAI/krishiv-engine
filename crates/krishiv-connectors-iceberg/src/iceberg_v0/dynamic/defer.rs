@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Sections of prepared files that wait because their table could not take them.
 //!
-//! `deferred/<table uuid>/e<group>` in the sink's checkpoint folder, created only if absent,
-//! holds a table's sections of a group whose commit to that table failed with an error that can
-//! pass. `skipped/<table uuid>/e<group>` names the rows that never went in because the table is
+//! `deferred/<table uuid>/<branch>/e<group>` in the sink's checkpoint folder, created only if
+//! absent, holds a table's sections of a group whose commit to that table failed with an error that
+//! can pass. The branch, in hexadecimal since its name can hold any character, is in the path
+//! because a restarted query may write another one: each branch of a table has its own mark, and
+//! rows go to the branch they were prepared for. `skipped/<table uuid>/<branch>/e<group>` names the rows that never went in because the table is
 //! gone or no longer fits, when the query may go on without them.
 
 use std::collections::BTreeMap;
@@ -124,17 +126,37 @@ pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DeferError> 
     Ok(serde_json::from_slice(bytes)?)
 }
 
-/// The path of a record below `deferred/` or `skipped/`.
-pub(crate) fn path(uuid: &str, group: u64) -> String {
-    format!("{uuid}/e{group}")
+/// The key of a table's branch, `<uuid>/<branch in hexadecimal>`: what is deferred together.
+pub(crate) fn table_key(uuid: &str, branch: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut key = format!("{uuid}/");
+    for byte in branch.bytes() {
+        // Writing to a string does not fail.
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
 }
 
-/// Reads a path below `deferred/` or `skipped/`: the table's uuid and the group. `None` for any
+/// The table's uuid in a [`table_key`].
+pub(crate) fn uuid_of(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(uuid, _)| uuid)
+}
+
+/// The path of a record below `deferred/` or `skipped/`. `key` is a [`table_key`].
+pub(crate) fn path(key: &str, group: u64) -> String {
+    format!("{key}/e{group}")
+}
+
+/// Reads a path below `deferred/` or `skipped/`: the [`table_key`] and the group. `None` for any
 /// other file.
 pub(crate) fn parse_path(path: &str) -> Option<(&str, u64)> {
-    let (uuid, group) = path.split_once("/e")?;
-    (!uuid.is_empty()).then_some(())?;
-    Some((uuid, number(group)?))
+    // From the end: the hexadecimal branch can start with an `e` too.
+    let (key, group) = path.rsplit_once("/e")?;
+    let (uuid, branch) = key.split_once('/')?;
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (!uuid.is_empty() && !branch.is_empty() && branch.bytes().all(hex)).then_some(())?;
+    Some((key, number(group)?))
 }
 
 /// What one commit to a table takes.

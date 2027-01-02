@@ -162,6 +162,7 @@ impl Coordinator {
             generation,
             writer,
             committed_through,
+            closed_through,
             floor,
             ..
         } = cleanup;
@@ -170,6 +171,7 @@ impl Coordinator {
                 generation,
                 writer,
                 committed_through,
+                closed_through,
                 floor,
                 keep: &keep,
                 writers: &writers,

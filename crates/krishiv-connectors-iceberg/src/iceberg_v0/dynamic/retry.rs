@@ -32,7 +32,7 @@ struct Next {
     told: bool,
 }
 
-/// When each deferred table is tried again, by uuid.
+/// When each deferred table is tried again, by [`Waiting::key`].
 #[derive(Debug, Default)]
 pub(crate) struct Retries(BTreeMap<String, Next>);
 
@@ -45,7 +45,7 @@ impl Retries {
             at_ms: 0,
             told: true,
         };
-        Self(waiting.iter().map(|w| (w.uuid.clone(), next(w))).collect())
+        Self(waiting.iter().map(|w| (w.key(), next(w))).collect())
     }
 
     /// Follows the list of deferred tables. It gives the tables that are newly deferred, each once;
@@ -59,7 +59,7 @@ impl Retries {
         self.update(waiting, clock);
         let mut new = Vec::new();
         for table in waiting {
-            if let Some(next) = self.0.get_mut(&table.uuid).filter(|next| !next.told) {
+            if let Some(next) = self.0.get_mut(&table.key()).filter(|next| !next.told) {
                 next.told = true;
                 new.push(table);
             }
@@ -71,7 +71,7 @@ impl Retries {
     fn update(&mut self, waiting: &[Waiting], clock: &dyn CommitClock) {
         let mut before = std::mem::take(&mut self.0);
         for table in waiting {
-            let known = before.remove(&table.uuid);
+            let known = before.remove(&table.key());
             let next = known
                 .filter(|next| next.since_ms == table.since_ms)
                 .unwrap_or_else(|| Next {
@@ -80,7 +80,7 @@ impl Retries {
                     at_ms: after(clock, 0),
                     told: false,
                 });
-            self.0.insert(table.uuid.clone(), next);
+            self.0.insert(table.key(), next);
         }
     }
 
@@ -99,7 +99,7 @@ impl Retries {
         let now_ms = now(clock);
         let mut due = Vec::new();
         for table in waiting {
-            let Some(next) = self.0.get_mut(&table.uuid) else {
+            let Some(next) = self.0.get_mut(&table.key()) else {
                 continue;
             };
             if next.at_ms <= now_ms {

@@ -84,9 +84,7 @@ pub(super) fn env_in(
         let _entered = rt.enter();
         local_on(dir.path(), store, config)
     };
-    let factory = Arc::new(KrishivStorageFactory {
-        name: reg.name().to_owned(),
-    });
+    let factory = Arc::new(KrishivStorageFactory::named(reg.name().to_owned()));
     let catalog = rt.block_on(async {
         let catalog = iceberg::memory::MemoryCatalogBuilder::default()
             .with_storage_factory(factory)
@@ -339,10 +337,11 @@ impl Session {
 
 /// One value as text (`NULL` for null).
 pub(super) fn cell(a: &dyn Array, row: usize) -> String {
-    if a.is_null(row) {
+    if a.is_null(row) || *a.data_type() == A::Null {
         return "NULL".to_owned();
     }
     match a.data_type() {
+        A::Boolean => a.as_boolean().value(row).to_string(),
         A::Int32 => a.as_primitive::<Int32Type>().value(row).to_string(),
         A::Int64 => a.as_primitive::<Int64Type>().value(row).to_string(),
         A::Date32 => a.as_primitive::<Date32Type>().value(row).to_string(),

@@ -120,9 +120,9 @@ fn iceberg_scan_over_abfss_with_a_bearer_token() {
     let (wsched, wpaths, wreg) = registration(&rt, &writer);
     let location = rt.block_on(async {
         let catalog = iceberg::memory::MemoryCatalogBuilder::default()
-            .with_storage_factory(Arc::new(KrishivStorageFactory {
-                name: wreg.name().to_owned(),
-            }))
+            .with_storage_factory(Arc::new(KrishivStorageFactory::named(
+                wreg.name().to_owned(),
+            )))
             .with_runtime(wreg.runtime().unwrap())
             .load(
                 "mem",

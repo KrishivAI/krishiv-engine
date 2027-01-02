@@ -27,9 +27,9 @@ use super::super::storage::{Registered, warn_left};
 use super::attempt::{OnLost, Refused, Table};
 use super::catalog::read_only;
 use super::clean::{Bounds, Folder, orphans, plan_intents};
-use super::defer::Files;
+use super::defer::{Files, uuid_of};
 use super::group::{Failure, Rules, commit_group};
-use super::intent::{IntentId, TableIntent};
+use super::intent::{Floor, IntentId, TableIntent};
 use super::intent_writer::IntentWriter;
 use super::prepared::{Section, sections};
 use super::records::{PARALLEL, Records, RecordsError};
@@ -234,7 +234,7 @@ pub(crate) struct Committer {
     /// Set once the records of earlier runs were taken over.
     restored: OnceCell<()>,
     /// The floor of the intents, if it proves anything.
-    floor: Mutex<Option<u64>>,
+    floor: Mutex<Option<Floor>>,
 }
 
 impl Committer {
@@ -266,7 +266,7 @@ impl Committer {
     pub(crate) async fn first_start(&self) -> Result<()> {
         let written = self
             .records
-            .write_floor(0, u64::from(self.generation))
+            .write_floor(Floor::Start, u64::from(self.generation))
             .await;
         written.map_err(failed)
     }
@@ -402,15 +402,21 @@ impl Committer {
             .deferred::<StagedFile>()
             .await
             .map_err(failed)?;
-        for (uuid, records) in deferred {
+        for (key, records) in deferred {
             let sections = records.into_values().flat_map(|record| record.sections);
             let files = sections.flat_map(|s| s.files);
             let files = files.map(|f| f.location().to_owned());
-            keep.entry(uuid).or_default().extend(files);
+            let keep = keep.entry(uuid_of(&key).to_owned());
+            keep.or_default().extend(files);
         }
         let bounds = Bounds {
             generation,
-            committed_through: cleanup.committed_through.map(|e| e.0),
+            // The files become part of the tables where they are, so those of a group that closed
+            // before the query changed to another sink and back stay too.
+            committed_through: cleanup
+                .committed_through
+                .max(cleanup.closed_through)
+                .map(|e| e.0),
             floor: cleanup.floor.map(|(g, e)| (u64::from(g), e.0)),
         };
 
@@ -607,11 +613,11 @@ impl Committer {
         }
     }
 
-    fn floor(&self) -> Option<u64> {
+    fn floor(&self) -> Option<Floor> {
         *self.floor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_floor(&self, floor: Option<u64>) {
+    fn set_floor(&self, floor: Option<Floor>) {
         *self.floor.lock().unwrap_or_else(PoisonError::into_inner) = floor;
     }
 }

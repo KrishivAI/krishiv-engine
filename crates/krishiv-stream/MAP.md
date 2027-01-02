@@ -34,6 +34,25 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   more tasks, a full pool; `aggregate/tests/goldens.rs` replays the plain runs and the functions of
   `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`; windows and sessions are skipped by name.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+- `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
+  that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
+  yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not
+  counted. A row is late by its **own** window, before the merge, also beside an open session, in both modes (Spark filters where
+  it restores the sessions), but only in a query with a watermark (`watermark` in the spec: without one the view is 0 too,
+  and would drop the sessions that end before 1970); append mode without one is refused; complete mode evicts nothing. Windows that overlap or touch merge, in the order of their starts, the stored one first at a tie.
+  `layout.rs`: the stored form, version 1, which is fixed (the names end in the key format, `.k1`): `session` holds
+  `[group][slot][key][start]` -> flag, schema id, format byte, end, partial row (the id right after the flag, where
+  `StatePlace::start_value` puts it); `session_expiry_index` holds `[group][slot][end][key][start]` -> flag and the size class of the
+  session's value (no schema id), so that a barrier reserves the memory of the closing sessions before it reads them; the entry is
+  written again when the class changes. A session that grows deletes its old index entry, and its
+  old session entry when the start moved, also when they are only in the overlay. Both states are in the operator's one handle: a barrier stages both and
+  commits once, so a task acks one snapshot, and an idle epoch writes nothing and acks the last one again. The mode and the gap are not in the
+  state, so both may change at a restart; what append mode emitted has left the state, so complete mode does not show it
+  after such a change (`restart_session_append_to_complete` is Spark's run of it). A batch over the prefetch budget is taken in slices of whole keys (never a key's rows in two), and
+  a prefetch holds only the stored sessions that a new window touches; the sessions one merge joins must fit in memory
+  together. A barrier step that the pool refuses is tried with half the sessions, down to one.
+  `merge.rs`: which stored sessions and new windows become one. `tests.rs`: against a reference model, restores, two
+  tasks from one, a full pool, the stored bytes; `tests/goldens.rs` replays Spark 4.2.0's session runs of `tests/fixtures/spark-4.2.0/stream-aggregation/aggregation.json`.
 - `task/lookup_join.rs` + `task/lookup_cache.rs` (0.4 S18 part B): the processing-time lookup join as a `FrameInput`
   adaptor (async calls, capacity backpressure, timeout and retries) and its per-task cache.
 - `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
@@ -56,14 +75,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
   `Delivery` (S0 §6.2); `StagedCleanup` (`recover` deletes staged files only of the `writers` that started in this
-  root, below the floor; `writer` is the run that recovers, for a sink that fences older runs in its target) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`).
+  root, below the floor; `writer` is the run that recovers, for a sink that fences older runs in its target) and `LeftStaged` (what it left); `enforces_writer_token` (default `false`); `stages_as` (default `true`): whether a transaction of the
+  checkpoint is of this kind of sink; `TxnPayload::is_json` tells the sinks that write JSON from the binary ones.
 - `sink_run.rs`: what a run gives its sink at `StreamSink::open`: `SinkRun` (query, sink id, generation, `SinkFolder`, and
   `known`, the commits its checkpoint can name), `Settle` (`Finish` when the trigger is done, `Stop` when the query is stopped), `TxnFile`.
   A sink whose `defers_rows()` is true may keep rows of a committed epoch in its folder; `refuse_deferred_rows` refuses a
   start that takes such a sink away, or gives its id to one that defers nothing (`KRISHIV_STREAM_SINK_ROWS_DEFERRED`),
-  before anything is written to the log. `closed` is called only after the epoch's commit marker, and again after a restart.
+  before anything is written to the log and again after the start has taken the generation, as the run before may have added rows until then. `closed` is called only after the epoch's commit marker, and again after a restart.
   An error of `background()` fails the query, also while no epoch runs.
-- `sink_staged.rs`: the files a sink stages in its folder: which paths are refused, and when each is deleted.
+- `sink_staged.rs`: the files a sink stages in its folder: which paths are refused, and when each is deleted. Only a path that is a staged file's
+  name of the sink (`TxnFile::parse`) is deleted, whatever a manifest names.
 - `checkpoint_file.rs` (+ `checkpoint_file/tests.rs`): the file form of every checkpoint file (header line: kind,
   format version, length, `writer`, CRC32C of the body and, last, of the header itself, so a damaged body still
   leaves a readable header); `WriterId` (design D6); a newer
@@ -168,6 +189,16 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `sources/clean_policy.rs`, `clean_log.rs`, `cleaner.rs`, `path_glob.rs`: `cloudFiles.cleanSource` and the loose path
   patterns: the options and the move target; commit times and progress beside the source log; the deletes and moves
   (best effort: a failed file is tried again at the next start). `FileSource` runs them from its `committed` hook.
+- `inbox.rs` + `inbox/` (+ `*/tests.rs`; design 0.4-queues §3): the durable buffer in the checkpoint for sources whose
+  broker forgets a confirmed message, `sources/<id>/inbox/<lane>/<seq>.seg`. `segment.rs` the file format; `lane.rs`
+  `LaneWriter` (one writer per lane; list after the PUT and before the confirmation fences an older generation, the
+  highest segment is never deleted, `roll` and `delete_below` empty an idle lane); `receive.rs` `Receiver` (what a connector implements),
+  `InboxLane::run` (collect, write, then confirm; stops at the first error, and so does the source), `InboxLimits`;
+  `source.rs` `Inbox::open` -> `InboxSource` (a `StreamSource`: lane = split, offset = next `seq`, segment = read unit)
+  and one `InboxLane` per receiver; `state.rs` what both share (backlog, committed offsets, failure); `testkit.rs` a
+  fake broker, a faulty store and a clock that skips waits. `options.rs` `InboxLimits::from_options` (`inboxMax*`) and
+  `refuse_start_options`; `StreamSource::refuses_bounded_triggers` is `true` here (no `AvailableNow` or `Once`). A missing or damaged segment is
+  `KRISHIV_STREAM_INBOX_DATA_LOSS`, never a skip.
 - `sinks.rs` + `sinks/`: `console.rs` (Spark's `show` text), `memory.rs` (named in-process tables, output modes, restart rule), `foreach.rs` (`foreach` row-scoped, `foreachBatch` batch-scoped).
   `file/log.rs` (+ `file/log/tests.rs`): the format of `_spark_metadata` (file names, compaction interval, compaction,
   expiry, Krishiv's commit mark and `krishiv.json`), a port of Spark's rules without I/O; change it only with a golden.
@@ -207,6 +238,8 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   For staged sinks `local_start` splits the restored manifest's transactions by the newest marker: those above it are
   committed again, all of them are kept by `recover`; a rolled back checkpoint is refused for such a sink. A sink that
   stages nothing is refused (`KRISHIV_STREAM_SINK_CHANGED`) while the checkpoint holds uncommitted staged rows of the one before.
+  After a change to another kind of staging sink (`goes_on`: the newest transactions are not its own), `committed_through` is `None`; `StagedCleanup::closed_through` still
+  names the newest closed group, so that `recover` deletes no file that the sink committed before the change.
 - `stateful/` (G19, T033): the operator of `transformWithState` and `applyInPandasWithState`; the user's code is behind
   `ProcessorCaller` (`mod.rs`). `operator.rs` buffers an epoch's rows and calls the code at the barrier (initial state,
   data by key, timers or timed-out groups, complete), `server.rs` answers the code's state requests (value, list, map),
@@ -328,3 +361,28 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   summary of the analyzed join condition; tested against every join plan of `tests/spark-golden/streaming/join/`).
 - `join_key_first.rs` (+ `join_key_first/tests.rs`): `KeyFirstSide`, `KeyFirstSnapshot` (design 0.4-S8, D7; a join side
   stored key first on `krishiv_state::wide`, read and evicted in chunks so a wide key does not grow the memory in use).
+- `columns.rs`: what the stateful operators read from a batch: key columns (a window by its fields) and event times.
+- `dedup.rs` (P4-T032): `StreamDedup`, `dropDuplicates` and `dropDuplicatesWithinWatermark` (`DedupKind`): the first row
+  of a key passes, an entry leaves when its time (or expiry) is at or below the watermark, after the batch's rows; written at
+  a checkpoint through the join's overlay. An empty key list is refused. `dedup/tests.rs`: against a reference model,
+  restores, more tasks, fewer tasks refused, a full pool; `dedup/tests/goldens.rs` replays `tests/spark-golden/streaming/dedup/spark-4.2.0.json`.
+  `dedup/lower.rs`: `dedup_spec`, the plan node to a `StreamDedupSpec`.
+  `dedup/arrival.rs`: `ArrivalDedup`, the file source's `krishiv.fileSource.dedupKeys`: `StreamDedup` with the hidden
+  arrival column as its event time. A key is new again `dedupWindow` after its first row (not extended by later rows); a
+  row with a null key passes; the watermark is ignored. An idle source leaves the state in place until the next batch.
+- `limit.rs` (P4-T034): `StreamLimit`, the first `n` rows to arrive over the query's life; one count, on the task that
+  owns the empty key's group, written at a checkpoint when it changed. `limit/tests/goldens.rs` replays the limit runs of
+  `tests/spark-golden/streaming/limit/spark-4.2.0.json`; the shapes that need more than a limit are skipped by name.
+  `limit/lower.rs`: `limit_spec`, the plan node to a `StreamLimitSpec`.
+- `topn.rs` (P4-T034): `StreamTopN`, the rows of each partition whose `row_number`, `rank` or `dense_rank` is at most `n`
+  (`TopNOutput`: changes, the whole result, or once when a partition closes). Insert-only input keeps only the top rows
+  (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
+  all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
+  the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+- `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
+  from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
+  partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
+  under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
+  `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
+  more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.

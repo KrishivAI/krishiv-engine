@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::iceberg_v0::dynamic::defer;
-use crate::iceberg_v0::dynamic::intent::{Landed, floor_path};
+use crate::iceberg_v0::dynamic::intent::{Floor, Landed, floor_path};
 
 const PREFIX: &str = "s3://b/t/data/krishiv-stream/s1/";
 
@@ -179,7 +179,7 @@ fn an_intent_goes_when_each_of_its_tables_has_a_newer_one() {
         (id(8, 2, 0), &["a"]),
     ]);
     // Group 7 is still needed for `b`; both of group 8 are newer than it for `a`.
-    let plan = plan_intents(&all, 7, &uuids(&[]), Some(0), 8);
+    let plan = plan_intents(&all, 7, &uuids(&[]), Some(Floor::Group(0)), 8);
     assert_eq!(plan.superseded, [id(8, 1, 0)]);
     assert_eq!((plan.floor, plan.expired), (None, vec![]));
 }
@@ -189,7 +189,7 @@ fn an_intent_of_another_branch_is_not_a_newer_one() {
     let mut all = intents(&[(id(7, 1, 0), &["a"]), (id(8, 1, 0), &["a"])]);
     all.get_mut(&id(8, 1, 0)).unwrap()[0].branch = "audit".into();
     assert_eq!(
-        plan_intents(&all, 7, &uuids(&[]), Some(0), 8),
+        plan_intents(&all, 7, &uuids(&[]), Some(Floor::Group(0)), 8),
         IntentPlan::default()
     );
 }
@@ -203,14 +203,24 @@ fn an_intent_behind_the_oldest_manifest_goes_after_the_floor_was_raised() {
         (id(6, 1, 0), &["e"]),
     ]);
     // `c` has deferred files, and a fall-back can still go to manifest 6.
-    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(1), 9);
+    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(Floor::Group(1)), 9);
     assert_eq!(plan.superseded, []);
-    assert_eq!(plan.floor, Some(5));
+    assert_eq!(plan.floor, Some(Floor::Group(5)));
     assert_eq!(plan.expired, [id(3, 1, 0), id(5, 1, 0)]);
     // A floor that is high enough is not written again.
-    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(5), 9);
+    let plan = plan_intents(&all, 6, &uuids(&["c"]), Some(Floor::Group(5)), 9);
     assert_eq!(plan.floor, None);
     assert_eq!(plan.expired.len(), 2);
+}
+
+#[test]
+fn the_floor_goes_from_the_start_to_group_zero() {
+    let all = intents(&[(id(0, 1, 0), &["a"])]);
+    let plan = plan_intents(&all, 1, &uuids(&[]), Some(Floor::Start), 0);
+    assert_eq!(plan.floor, Some(Floor::Group(0)));
+    assert_eq!(plan.expired, [id(0, 1, 0)]);
+    let plan = plan_intents(&all, 0, &uuids(&[]), Some(Floor::Start), 0);
+    assert_eq!(plan, IntentPlan::default());
 }
 
 #[test]
@@ -218,16 +228,16 @@ fn a_missing_floor_comes_back_at_the_last_group_tried() {
     let all = intents(&[(id(3, 1, 0), &["a"])]);
     for oldest_manifest in [2, 6] {
         let plan = plan_intents(&all, oldest_manifest, &uuids(&[]), None, 9);
-        assert_eq!(plan.floor, Some(9));
+        assert_eq!(plan.floor, Some(Floor::Group(9)));
     }
 }
 
 #[test]
 fn only_floors_below_the_highest_go() {
     let paths = [
-        floor_path(0, 1),
-        floor_path(7, 1),
-        floor_path(7, 2),
+        floor_path(Floor::Group(0), 1),
+        floor_path(Floor::Group(7), 1),
+        floor_path(Floor::Group(7), 2),
         "e1/g1-0".into(),
         "floor/x".into(),
     ];

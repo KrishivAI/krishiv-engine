@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::decide::{Action, End, Known, Node, Section, Walk, walk};
 use super::defer::{Batch, Deferred, Files, join};
 use super::group::Failure;
-use super::intent::{IntentId, Landed, TableIntent};
+use super::intent::{Floor, IntentId, Landed, TableIntent};
 
 /// The branch's history in a loaded table.
 pub(crate) trait History {
@@ -128,7 +128,7 @@ pub(crate) struct Order<'a> {
     /// The branch that the sink writes.
     pub(crate) branch: &'a str,
     /// The floor of the intents, if it proves anything.
-    pub(crate) floor: Option<u64>,
+    pub(crate) floor: Option<Floor>,
     /// Whether the group was prepared by this run and not taken over from an earlier one.
     pub(crate) fresh: bool,
     /// What happens to sections whose commit mark is lost.

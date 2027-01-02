@@ -11,11 +11,15 @@
   "jdbc": "JDBC (PostgreSQL, MySQL, SQL Server)",
   "postgresql-streaming-sink": "PostgreSQL streaming sink",
   "sdk": "Connector SDK (Rust)",
+  "cloud-files": "cloudFiles: file notifications",
   "kafka": "Kafka",
   "fluss": "Apache Fluss",
   "kinesis": "Amazon Kinesis",
   "pulsar": "Apache Pulsar",
   "nats": "NATS JetStream",
   "redis-streams": "Redis Streams",
+  "mqtt": "MQTT",
+  "pubsub": "Google Cloud Pub/Sub",
+  "rabbitmq": "RabbitMQ",
   "cdc": "Change data capture"
 }

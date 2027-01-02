@@ -392,6 +392,8 @@ const ANALYZED: &[&str] = &[
     "SELECT sum(b) FROM t GROUP BY ALL",
     "SELECT a, sum(b) + a FROM t GROUP BY ALL",
     "SELECT count(1), count(a, b), count(DISTINCT a, b), count(*) FILTER (WHERE true) FROM t",
+    // The precision left out is a constant, which the rewrite of a filtered DISTINCT leaves in the call.
+    "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c) FROM t",
     "SELECT avg(c), sum(c), stddev(a), variance(a), corr(a, b), covar_pop(a, b), regr_slope(a, b), kurtosis(a), skewness(a) FROM t",
     "SELECT bool_and(a > 1), every(a > 1), some(a > 1), bit_and(a), bit_or(a), bit_xor(a), any_value(c) FROM t",
     "SELECT array_agg(a), collect_list(DISTINCT a), first_value(a), last_value(a) FROM t",
@@ -734,7 +736,7 @@ const REJECTED: &[(&str, ErrorClass)] = &[
         ErrorClass::InvalidAggregateFilterNotBoolean,
     ),
     (
-        "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c) FROM t",
+        "SELECT count(DISTINCT a) FILTER (WHERE b > 1), approx_count_distinct(c, b) FROM t",
         ErrorClass::LegacyErrorTemp1104,
     ),
     (
