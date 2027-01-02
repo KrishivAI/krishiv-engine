@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``krishiv.ml``: plans, batches, resume and refusals. PyTorch is needed by one test only: the others read the
-DLPack capsules with numpy."""
+"""``krishiv.ml``: plans, batches, resume and refusals. The tests of ``torch_dataset`` need PyTorch, which CI
+installs on its coverage leg; the others read the DLPack capsules with numpy."""
 
 from __future__ import annotations
 
+import pickle
 import stat
 import subprocess
 import sys
 from itertools import chain
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -292,3 +294,110 @@ def test_a_dataset_works_in_a_torch_data_loader(spark, table):
     assert dataset.state_dict()["step"] == len(batches)
     with pytest.raises(Exception, match="num_workers=0"):
         list(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=1))
+
+
+def _torch_ids(batches: Any) -> list[list[int]]:
+    return [batch["id"].tolist() for batch in batches]
+
+
+def test_a_dataset_hands_over_tensors_and_arrow_columns(spark, table):
+    torch = pytest.importorskip("torch")
+    df = spark.read.parquet(str(table)).select("id", "v", "name")
+    batch = next(iter(torch_dataset(loader_plan(df, global_batch_size=64, lanes=4, keep_arrow=["name"]))))
+    assert (batch["id"].dtype, batch["v"].dtype) == (torch.int64, torch.float32)
+    assert batch["v"].shape == (64, 3)
+    assert torch.equal(batch["v"], batch["id"].float()[:, None].expand(64, 3))
+    assert batch["name"].to_pylist() == [f"n{i}" for i in batch["id"].tolist()]
+
+
+def test_a_dataset_resumes_and_moves_to_another_epoch(spark, table):
+    pytest.importorskip("torch")
+    plan = _plan(spark, table)
+    dataset = torch_dataset(plan)
+    whole = _torch_ids(dataset)
+    rows = iter(dataset)
+    first = [next(rows) for _ in range(5)]
+    assert _torch_ids(first) == whole[:5]
+    other = torch_dataset(plan)
+    other.load_state_dict(dataset.state_dict())
+    assert _torch_ids(other) == whole[5:]
+    pq.write_table(pq.read_table(table / "part-0.parquet"), table / "part-2.parquet")
+    with pytest.warns(UserWarning, match="1 files were added"):
+        dataset.set_epoch(1)
+    moved = _torch_ids(dataset)
+    assert len(moved) == len(whole)
+    assert moved != whole
+
+
+def test_a_dataset_is_refused_in_a_worker_process(spark, table, monkeypatch):
+    data = pytest.importorskip("torch.utils.data")
+    with pytest.raises(Exception, match="num_workers=0"):
+        pickle.dumps(torch_dataset(_plan(spark, table)))
+    monkeypatch.setattr(data, "get_worker_info", lambda: SimpleNamespace(id=0))
+    with pytest.raises(Exception, match="num_workers=0"):
+        iter(torch_dataset(_plan(spark, table)))
+
+
+def test_the_process_group_gives_rank_and_ranks(spark, table, monkeypatch):
+    pytest.importorskip("torch.utils.data")
+    plan = _plan(spark, table)
+    group = SimpleNamespace(
+        is_available=lambda: True, is_initialized=lambda: True, get_rank=lambda: 1, get_world_size=lambda: 2
+    )
+    monkeypatch.setitem(sys.modules, "torch.distributed", group)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")  # as torchrun sets it
+    assert _torch_ids(torch_dataset(plan)) == _ids(_open(plan, 1, 2))
+    assert _torch_ids(torch_dataset(plan, rank=0, ranks=2)) == _ids(_open(plan, 0, 2))
+
+
+def test_rank_and_ranks_belong_together(spark, table):
+    plan = _plan(spark, table)
+    for given in ({"rank": 0}, {"ranks": 1}):
+        with pytest.raises(ValueError, match="rank and ranks together"):
+            torch_dataset(plan, **given)
+
+
+def test_a_dataset_without_torch_names_the_package(spark, table, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch.utils.data", None)
+    with pytest.raises(ImportError, match="install the package torch"):
+        torch_dataset(_plan(spark, table))
+
+
+def test_a_plan_shows_its_settings_and_does_not_change(spark, table):
+    plan = _plan(spark, table, shuffle=False)
+    settings = {"global_batch_size": 64, "lanes": 4, "window_units": 2, "seed": 7, "shuffle": False}
+    assert {name: getattr(plan, name) for name in settings} == settings
+    assert repr(plan) == "LoaderPlan(global_batch_size=64, lanes=4, window_units=2, seed=7, shuffle=False)"
+    assert "64" in plan.describe()
+    for name in (*settings, "plan_hash"):
+        with pytest.raises(AttributeError):
+            setattr(plan, name, 1)
+
+
+def test_a_failed_save_leaves_no_file(spark, table, tmp_path):
+    folder = tmp_path / "plans"
+    (folder / "run.plan").mkdir(parents=True)
+    with pytest.raises((IsADirectoryError, PermissionError)):  # the second on Windows
+        _plan(spark, table).save(folder / "run.plan")
+    assert [path.name for path in folder.iterdir()] == ["run.plan"]
+    with pytest.raises(ValueError, match="local path"):
+        _plan(spark, table).save("s3://bucket/run.plan")
+
+
+def test_the_ranks_on_this_machine_come_from_torchrun(spark, table, monkeypatch):
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    assert _plan(spark, table, ranks=2).lanes == 4
+    for wrong in ("0", "two"):
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", wrong)
+        with pytest.raises(ValueError, match="LOCAL_WORLD_SIZE"):
+            _plan(spark, table)
+
+
+def test_other_sessions_and_private_names_are_refused():
+    import krishiv.ml
+
+    connect: Any = SimpleNamespace(sparkSession=object())
+    with pytest.raises(Exception, match="Spark Connect session"):
+        loader_plan(connect, global_batch_size=64)
+    with pytest.raises(AttributeError, match="_missing"):
+        krishiv.ml._missing  # noqa: B018
