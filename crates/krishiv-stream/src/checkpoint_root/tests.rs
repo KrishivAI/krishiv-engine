@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::checkpoint_file::{self, WriterId};
+use crate::log_entry::entry_path;
 
 #[derive(Serialize)]
 struct Record {
@@ -42,6 +43,8 @@ struct Faults {
     unlisted: Option<&'static str>,
     /// After this many more listings another run writes [`WRITTEN`].
     write_after: Option<usize>,
+    /// In each of so many more listings of `log/` another run adds the next entry after it.
+    grows: usize,
 }
 
 /// What a run writes for a checkpoint, in its order: each file speaks of those before it.
@@ -155,6 +158,18 @@ impl ObjectStore for FaultStore {
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
         let mut listed = self.inner.list_with_delimiter(prefix).await?;
+        if let Some(log) = prefix.filter(|p| p.as_ref().ends_with(LOG_DIR))
+            && self.faults.lock().is_ok_and(|mut f| {
+                let grows = f.grows > 0;
+                f.grows = f.grows.saturating_sub(1);
+                grows
+            })
+        {
+            let next = entry_path(listed.objects.len() as u64);
+            let name = next.rsplit('/').next().unwrap_or_default();
+            let path = log.clone().join(name);
+            self.inner.put(&path, "x".into()).await?;
+        }
         if let Some(name) = self.faults.lock().ok().and_then(|f| f.unlisted) {
             listed
                 .objects
@@ -209,6 +224,22 @@ pub(crate) fn root_with_a_late_listing(name: &'static str) -> (CheckpointRoot, i
         );
     };
     (root, hide)
+}
+
+/// A root on which another run adds an entry to `log/` in each of the next so many listings of it, from
+/// the call of the function with that number on.
+pub(crate) fn root_that_grows_when_listed() -> (CheckpointRoot, impl Fn(usize)) {
+    let (store, root) = root();
+    let grow = move |grows| {
+        set(
+            &store,
+            Faults {
+                grows,
+                ..Faults::default()
+            },
+        );
+    };
+    (root, grow)
 }
 
 fn set(store: &FaultStore, f: Faults) {
@@ -427,17 +458,25 @@ async fn a_list_after_a_name_leaves_out_that_name_and_other_directories() {
     assert_eq!(names, ["2", "3"]);
 }
 
-/// A disk whose found files need a sync, which always works.
-#[derive(Debug)]
-struct Disk;
+/// A disk whose found files need a sync, which always works. It notes them in the order of their syncs.
+#[derive(Debug, Default)]
+struct Disk(Mutex<Vec<String>>);
 
-impl SyncFound for Disk {
-    fn sync_found<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+impl Disk {
+    fn note(&self, files: &[Path]) -> BoxFuture<'_, object_store::Result<()>> {
+        let files = files.iter().map(Path::to_string);
+        self.0.lock().unwrap().extend(files);
         Box::pin(std::future::ready(Ok(())))
     }
+}
 
-    fn sync_all(&self, _: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
-        Box::pin(std::future::ready(Ok(())))
+impl SyncFound for Disk {
+    fn sync_found<'a>(&'a self, file: &'a Path) -> BoxFuture<'a, object_store::Result<()>> {
+        self.note(std::slice::from_ref(file))
+    }
+
+    fn sync_all(&self, files: Vec<Path>, _: Vec<Path>) -> BoxFuture<'_, object_store::Result<()>> {
+        self.note(&files)
     }
 }
 
@@ -447,7 +486,7 @@ impl SyncFound for Disk {
 async fn a_found_file_comes_after_those_it_speaks_of() {
     for lists in 1..=DIRS.len() {
         let (store, root) = root();
-        let root = root.with_sync(Arc::new(Disk));
+        let root = root.with_sync(Arc::new(Disk::default()));
         let f = Faults {
             write_after: Some(lists),
             ..Faults::default()
@@ -462,5 +501,33 @@ async fn a_found_file_comes_after_those_it_speaks_of() {
         let again = root.found().await.unwrap();
         let names: Vec<&str> = again.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(names, WRITTEN, "after {lists} lists");
+    }
+}
+
+/// A file that came after the start's sync is read: it may speak of any file before it, so none of those
+/// is synced after it.
+#[tokio::test]
+async fn a_file_that_is_read_is_synced_after_those_it_speaks_of() {
+    for (at, rel) in WRITTEN.iter().enumerate() {
+        let (_, root) = root();
+        let disk = Arc::new(Disk::default());
+        let root = root.with_sync(Arc::clone(&disk) as _);
+        root.sync_all_found(Vec::new(), false).await.unwrap();
+        // Another run: this root does not know its files.
+        let other = CheckpointRoot::new(Arc::clone(&root.store), root.root.clone());
+        for rel in WRITTEN.iter().chain(&["metadata", "epochs/10.json"]) {
+            other.create(rel, b"x".to_vec()).await.unwrap();
+        }
+        assert!(root.get(rel).await.unwrap().is_some());
+        let mut want = vec!["metadata"];
+        want.extend(&WRITTEN[..=at]);
+        if at > 1 {
+            want.insert(3, "epochs/10.json");
+        }
+        let want: Vec<String> = want.iter().map(|rel| format!("ckpt/q1/{rel}")).collect();
+        assert_eq!(*disk.0.lock().unwrap(), want, "{rel}");
+        // Known from now on.
+        assert!(root.get(rel).await.unwrap().is_some());
+        assert_eq!(disk.0.lock().unwrap().len(), want.len(), "{rel}");
     }
 }

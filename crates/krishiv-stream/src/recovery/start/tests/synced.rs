@@ -170,9 +170,11 @@ async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
 /// gets its slot.
 #[tokio::test]
 async fn a_live_run_that_outruns_the_syncs_is_an_error_and_not_an_endless_start() {
+    // More than it can write before the start gives up.
+    const LAST: u64 = 200;
     let store = ran_at(SYNCED_LEVEL - 1).await;
     let (synced, log) = on_disk(&store);
-    for slot in 2..=100 {
+    for slot in 2..=LAST {
         // A checkpoint of two epochs: two records and two source entries.
         let mut files = live_checkpoint(&store, slot);
         for rel in [format!("sources/0/x{slot}"), format!("epochs/x{slot}")] {
@@ -185,13 +187,13 @@ async fn a_live_run_that_outruns_the_syncs_is_an_error_and_not_an_endless_start(
     assert!(chain(&e).contains("Stop that run"), "{e}");
     let left = synced.live.lock().unwrap().len() as u64;
     assert!(left > 0, "the live run still writes");
-    let slots: Vec<u64> = (0..=100 - left).collect();
+    let slots: Vec<u64> = (0..=LAST - left).collect();
     wrote_nothing(&log, &slots, 0).await;
 
     synced.live.lock().unwrap().clear();
     let s = start(&log, &config(), &Fake::default()).await.unwrap();
-    assert_eq!((s.generation, s.start_slot), (1, 101 - left));
-    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(100 - left)));
+    assert_eq!((s.generation, s.start_slot), (1, LAST + 1 - left));
+    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(LAST - left)));
 }
 
 /// A live run whose checkpoint comes in each look, after the start has read the log: the sync before the
@@ -258,6 +260,25 @@ async fn files_that_the_start_does_not_read_are_synced_before_its_entry() {
         .chain([hint_path(2), hint_path(3)]);
     let want: Vec<String> = want.map(|rel| format!("q/{rel}")).collect();
     assert_eq!(late, want);
+}
+
+/// A live run that writes an entry between any two listings of the log: the first look has no end of its
+/// own, and the start gives up in it.
+#[tokio::test]
+async fn a_live_run_that_outruns_the_listings_is_an_error_and_not_an_endless_start() {
+    let (root, outrun) = crate::checkpoint_root::tests::root_that_grows_when_listed();
+    let log = CheckpointLog::new(root.clone(), W);
+    root.create("metadata", b"{}".to_vec()).await.unwrap();
+    append(&log, 0, &headers(&[])[0], &start_body()).await;
+    // It pauses in time: the list settles.
+    outrun(5);
+    assert_eq!(log.slots(None).await.unwrap(), [0, 1, 2, 3, 4, 5]);
+    outrun(usize::MAX);
+    let e = start(&log, &config(), &Fake::default()).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::ConcurrentStreamLogUpdate);
+    assert!(chain(&e).contains("Stop that run"), "{e}");
+    outrun(0);
+    assert!(log.newest_generation().await.unwrap().is_none());
 }
 
 /// A run of this build and its checkpoint, then a run of an older one that died before its first: only

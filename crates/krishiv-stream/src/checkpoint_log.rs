@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use futures::StreamExt as _;
-use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
+use krishiv_common::error::{InternalError, KrishivError, StreamingCheckpointMissingMetadataFile};
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
 
 use crate::checkpoint_file::{CheckpointFileError, WriterId, concurrent_update};
@@ -67,6 +67,23 @@ fn stored_record(epoch: EpochId, bytes: &[u8]) -> Result<StoredRecord, Checkpoin
         header: RecordHeader::decode(epoch, bytes)?,
         record: decode_record(epoch, bytes)?.body,
     })
+}
+
+/// How many times a caller lists `log/` while a live run adds entries: [`CheckpointLog::slots`] until two
+/// lists agree.
+pub(crate) const MAX_LISTS: u32 = 32;
+
+/// The error of a caller that a live run keeps from reading the log or from taking a slot, the last
+/// time at `slot`.
+pub(crate) fn outrun(slot: Option<u64>) -> KrishivError {
+    let message = "another run of this query is alive and writes checkpoints faster than they can \
+                   be read and synced here, so this run gave up. Stop that run (a lower commit rate \
+                   also helps) and start again";
+    let file = slot.map_or_else(|| LOG_DIR.to_owned(), entry_path);
+    let cause = InternalError {
+        message: message.to_owned(),
+    };
+    concurrent_update(&file).with_cause(cause.into())
 }
 
 /// A checkpoint root as one generation sees it: every file it creates carries `writer`.
@@ -162,16 +179,18 @@ impl CheckpointLog {
     /// is not one moment's.
     ///
     /// # Errors
-    /// The store's error.
+    /// The store's error; [`outrun`] when a live run has added an entry between any two of
+    /// [`MAX_LISTS`] lists, since a list that is not settled may miss one.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
         let mut last = self.list_slots(from).await?;
-        loop {
+        for _ in 1..MAX_LISTS {
             let again = self.list_slots(from).await?;
             if again.last() == last.last() {
                 return Ok(again);
             }
             last = again;
         }
+        Err(outrun(last.last().copied()))
     }
 
     async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {

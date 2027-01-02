@@ -51,13 +51,13 @@ use super::sinks::PlanSinks;
 use super::token::{FormatVersions, NamedOutcome, StartReport, WriterClaim};
 use crate::checkpoint_file::{CheckpointFileError, concurrent_update, refused_file};
 use crate::checkpoint_level::{CHECKPOINT_LEVEL, SYNCED_LEVEL, level_of};
-use crate::checkpoint_log::{Above, CheckpointLog};
+use crate::checkpoint_log::{Above, CheckpointLog, outrun};
 use crate::coordinator::retention::fall_back_limit;
 use crate::generation::{
     EndReason, FallBack, GenerationEnd, GenerationFiles, GenerationRestore, GenerationStart,
     OnCorruptCheckpoint, SkippedManifest, VerifyDepth, VerifyOutcome,
 };
-use crate::log_entry::{EntryBody, EntryHeader, LOG_DIR, StartBody, entry_path};
+use crate::log_entry::{EntryBody, EntryHeader, StartBody, entry_path};
 use crate::log_view::LogView;
 use crate::manifest::Manifest;
 use crate::record::record_path;
@@ -472,19 +472,6 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
     }
-}
-
-/// The error of a start that a live run overtook [`MAX_OVERTAKEN`] times, the last time at the slot
-/// `tried`. It reads nothing: a listing that waits for that run to pause might never end.
-fn outrun(tried: Option<u64>) -> KrishivError {
-    let message = "another run of this query is alive and writes checkpoints faster than this \
-                   start can sync them to the local disk, so this start gave up. Stop that run (a \
-                   lower commit rate also helps) and start again";
-    let file = tried.map_or_else(|| LOG_DIR.to_owned(), entry_path);
-    let cause = InternalError {
-        message: message.to_owned(),
-    };
-    concurrent_update(&file).with_cause(cause.into())
 }
 
 /// Every check a start can make without writing: a start refused here leaves no trace, so the

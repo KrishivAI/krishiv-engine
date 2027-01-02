@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use krishiv_common::error::{InternalError, KrishivError};
 
-use crate::checkpoint_log::CheckpointLog;
+use crate::checkpoint_log::{CheckpointLog, MAX_LISTS, outrun};
 use crate::log_entry::entry_path;
 use crate::manifest::Manifest;
 
@@ -37,9 +37,10 @@ enum Named {
 /// falls back.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` when one checkpoint names two stores, and the store's error.
+/// `INTERNAL_ERROR` when one checkpoint names two stores; `CONCURRENT_STREAM_LOG_UPDATE` when a live run
+/// adds entries faster than they can be read; the store's error.
 pub async fn recorded_store(log: &CheckpointLog) -> Result<Option<RecordedStore>, KrishivError> {
-    'view: loop {
+    'view: for _ in 0..MAX_LISTS {
         let mut view = log.view().await?;
         let mut index = 0;
         loop {
@@ -62,6 +63,7 @@ pub async fn recorded_store(log: &CheckpointLog) -> Result<Option<RecordedStore>
             }
         }
     }
+    Err(outrun(None))
 }
 
 fn named(manifest: &Manifest, checkpoint: &str) -> Result<Named, KrishivError> {

@@ -29,7 +29,7 @@ use crate::metadata::METADATA_PATH;
 /// a name that is not ours (`lost+found`) is left alone. Synced in this order, so a file comes after
 /// those it speaks of: an epoch record after its sources' entries, a log entry after both. Listed in
 /// the opposite order, so that those a listed file speaks of, which were written before it, are in the
-/// lists too, also when a run writes both between two of them.
+/// lists too, also when a run writes both between two of them. The metadata comes before them all.
 const DIRS: [&str; 6] = [
     "sources",
     "epochs",
@@ -172,20 +172,37 @@ impl CheckpointRoot {
         if !self.needs_syncs() {
             return Ok(Vec::new());
         }
-        let mut lists = Vec::with_capacity(dirs.len());
+        let mut lists = Vec::with_capacity(dirs.len() + 1);
         for dir in dirs.iter().rev() {
-            lists.push(self.list_below(&format!("{dir}/")).await?);
+            let mut list = self.list_below(&format!("{dir}/")).await?;
+            // By number, `9` before `10`: a record speaks of the epoch before its own.
+            list.sort_by(|a, b| (a.rel.len(), &a.rel).cmp(&(b.rel.len(), &b.rel)));
+            lists.push(list);
         }
-        let mut found: Vec<FoundFile> = lists.into_iter().rev().flatten().collect();
         match self.store.head(&self.path(METADATA_PATH)).await {
-            Ok(meta) => found.push(FoundFile {
+            Ok(meta) => lists.push(vec![FoundFile {
                 rel: METADATA_PATH.to_owned(),
                 tag: meta.e_tag,
-            }),
+            }]),
             Err(object_store::Error::NotFound { .. }) => {}
             Err(e) => return Err(store_error("read", METADATA_PATH, &e)),
         }
-        Ok(found)
+        Ok(lists.into_iter().rev().flatten().collect())
+    }
+
+    /// Makes durable what came before `rel`, a file that is not known to be: it may speak of any of
+    /// these, and a power failure must not leave it without them.
+    async fn sync_those_before(&self, rel: &str) -> Result<(), KrishivError> {
+        let dir = rel.split_once('/').map_or("", |(dir, _)| dir);
+        let Some(at) = DIRS.iter().position(|d| *d == dir) else {
+            return Ok(());
+        };
+        let mut found = self.found_in(&DIRS[..=at]).await?;
+        if let Some(own) = found.iter().position(|f| f.rel == rel) {
+            found.truncate(own);
+        }
+        self.sync_added(&found).await?;
+        Ok(())
     }
 
     /// Makes durable what a start `found` in the root, before it writes anything that rests on it:
@@ -407,7 +424,8 @@ impl CheckpointRoot {
     }
 
     /// Reads `rel`; `None` when it does not exist. After a start has synced what it found, a file
-    /// that another process added or wrote again since is synced before it is returned.
+    /// that another process added or wrote again since is synced before it is returned, and before
+    /// it those that it may speak of.
     ///
     /// # Errors
     /// The store's error (after its retries).
@@ -419,6 +437,7 @@ impl CheckpointRoot {
             return Ok(Some(bytes));
         };
         while self.needs_sync(&file) {
+            self.sync_those_before(rel).await?;
             match sync.sync_found(&self.path(rel)).await {
                 Ok(()) => {}
                 // The retention of a run that still writes deleted it since.
