@@ -116,6 +116,16 @@ fn a_coalesce_over_distribute_by_keeps_its_expressions() {
     assert_eq!(error(&s, sql).0, "CAST_INVALID_INPUT", "{sql}");
 }
 
+/// A repartition shuffles, so it drops the `DISTRIBUTE BY` below it, as in Spark.
+#[test]
+fn a_repartition_over_distribute_by_drops_it() {
+    let s = session();
+    for hint in ["REPARTITION(1)", "REPARTITION(3)"] {
+        let sql = format!("SELECT /*+ {hint} */ * FROM (SELECT x FROM t DISTRIBUTE BY x + 'a')");
+        assert_eq!(sorted(&s, &sql), ["0", "1"], "{hint}");
+    }
+}
+
 /// Any expression a projection allows partitions: a column the select list
 /// dropped, a map, an array, a literal, `rand()`.
 #[test]

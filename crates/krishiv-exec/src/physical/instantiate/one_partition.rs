@@ -5,7 +5,8 @@
 //! scan splits, so a function or `spark_partition_id()` above it would see the
 //! input's partitions. The operator that reads such an input therefore runs
 //! with one driver, over batches that belong to no split: partition 0. A union
-//! has one pipeline per branch, so its rows are collected at a breaker first.
+//! has one pipeline per branch, and a join runs in its probe side's, so the rows
+//! of either are collected at a breaker first.
 
 use std::sync::Arc;
 
@@ -54,21 +55,36 @@ pub(super) fn gathered(node: &PhysNode, input: Built, scope: Option<&SpillScope>
 /// exchange does not count: what is above it keeps its input's splits, which
 /// order its rows.
 fn one_partition_of(mut node: &PhysNode) -> Option<Option<&PhysNode>> {
-    let mut limited = false;
+    let mut parent = None;
     loop {
-        node = match node {
+        let next = match node {
             PhysNode::Exchange(e) => {
-                let own = limited && matches!(*e.input, PhysNode::Limit { .. });
+                let own = parent.is_some_and(|p| limits_twice(p, &e.input));
                 return (e.partitioning == Partitioning::Single && !own).then_some(Some(&*e.input));
             }
             PhysNode::ExchangeSource { partitioning, .. } => {
                 return (*partitioning == Partitioning::Single).then_some(None);
             }
-            _ => {
-                limited |= matches!(node, PhysNode::Limit { .. });
-                narrow_input(node)?
-            }
+            _ => narrow_input(node)?,
         };
+        parent = Some(node);
+        node = next;
+    }
+}
+
+/// Whether `global` and `local` are the two halves of one global limit, the
+/// exchange between them gathering for it.
+fn limits_twice(global: &PhysNode, local: &PhysNode) -> bool {
+    match (global, local) {
+        (
+            PhysNode::Limit { offset, limit, .. },
+            PhysNode::Limit {
+                offset: 0,
+                limit: first,
+                ..
+            },
+        ) => offset.checked_add(*limit) == Some(*first),
+        _ => false,
     }
 }
 
@@ -87,12 +103,17 @@ fn narrow_input(node: &PhysNode) -> Option<&PhysNode> {
     }
 }
 
-/// Whether a union feeds the pipeline of `node`.
+/// Whether the pipeline of `node` may run as several tasks: a union feeds it, or
+/// a join, which passes on its probe side's tasks and may add its own.
 fn unions(mut node: &PhysNode) -> bool {
     loop {
         node = match node {
-            PhysNode::Union { .. } => return true,
+            PhysNode::Union { .. }
+            | PhysNode::HashJoin(_)
+            | PhysNode::SortMergeJoin(_)
+            | PhysNode::NestedLoopJoin(_) => return true,
             PhysNode::Exchange(e) => &e.input,
+            PhysNode::Expand { input, .. } => input,
             _ => match narrow_input(node) {
                 Some(input) => input,
                 None => return false,

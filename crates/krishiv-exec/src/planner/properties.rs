@@ -392,8 +392,10 @@ impl Planner<'_> {
         exprs: &[Arc<Expr>],
     ) -> Result<Planned> {
         let input = self.plan(input)?;
+        // An exchange even over one partition: it says that the rows are to be read
+        // as one, which those of a global limit need not be.
         if exprs.is_empty() {
-            return self.require(input, Distribution::Single);
+            return self.exchange(input, Partitioning::Single);
         }
         let width = input.layout.len();
         let (keyed, keys) = self.with_columns(input, exprs)?;

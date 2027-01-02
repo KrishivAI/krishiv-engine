@@ -177,16 +177,20 @@ impl Hints {
             // Checked by the resolver; one node has no partitions to set, except
             // one: code that runs once per partition must then run once, and a
             // write is one file ([`single_partition`]).
+            // A repartition shuffles, so it drops the repartitions under it;
+            // `COALESCE` keeps them, as Spark's `CollapseRepartition` does.
+            let spread = if name.eq_ignore_ascii_case("COALESCE") {
+                None
+            } else {
+                unshuffled(input)?
+            };
             if asks_one(params) {
-                return Ok(gathered(input, root));
+                return Ok(gathered(spread.as_ref().unwrap_or(input), root));
             }
             self.warnings
                 .push(format!("Hint {shown} has no effect in a single-node plan."));
-            // `REPARTITION(3)` over one partition makes several again, as Spark's
-            // `CollapseRepartition` does; `COALESCE` never adds any.
-            if !name.eq_ignore_ascii_case("COALESCE")
-                && let Some(spread) = ungathered(input)?
-            {
+            // `REPARTITION(3)` over one partition makes several again.
+            if let Some(spread) = spread {
                 return Ok(spread);
             }
             return Ok(Arc::clone(input));
@@ -327,19 +331,22 @@ fn hinted(input: &Arc<LogicalPlan>, strategy: JoinStrategy) -> Arc<LogicalPlan> 
     )
 }
 
-/// `p` without the one partition [`gathered`] made, if only aliases and column
-/// selections are over it: nothing runs in that partition.
-fn ungathered(p: &Arc<LogicalPlan>) -> R<Option<Arc<LogicalPlan>>> {
+/// `p` without the repartitions under it ([`gathered`]'s and `DISTRIBUTE BY`'s),
+/// through aliases and column selections: Spark's `CollapseRepartition` drops
+/// them under a repartition that shuffles. `None` if there is none.
+fn unshuffled(p: &Arc<LogicalPlan>) -> R<Option<Arc<LogicalPlan>>> {
     let column = |e: &Arc<Expr>| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)));
     let below = match &p.node {
-        PlanNode::Repartition { input, exprs } if exprs.is_empty() => {
-            return Ok(Some(Arc::clone(input)));
+        PlanNode::Repartition { input, .. } => {
+            return Ok(Some(
+                unshuffled(input)?.unwrap_or_else(|| Arc::clone(input)),
+            ));
         }
         PlanNode::SubqueryAlias { input, .. } => input,
         PlanNode::Project { input, exprs } if exprs.iter().all(column) => input,
         _ => return Ok(None),
     };
-    let Some(spread) = ungathered(below)? else {
+    let Some(spread) = unshuffled(below)? else {
         return Ok(None);
     };
     Arc::clone(p)
