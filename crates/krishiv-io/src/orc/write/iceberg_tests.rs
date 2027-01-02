@@ -525,19 +525,23 @@ fn statistics_of_dictionaries() {
     );
     let s = DictionaryArray::new(keys(), Arc::new(values));
     let n = DictionaryArray::new(keys(), Arc::new(Int64Array::from(vec![21, 22])));
+    // A dictionary of a dictionary.
+    let d = DictionaryArray::new(keys(), Arc::new(n.clone()));
     let after: ArrayRef = Arc::new(Int64Array::from(vec![11, 12, 13]));
     let stats = statistics_of(vec![
         (with_id("s", s.data_type().clone(), 1), Arc::new(s)),
         (with_id("n", n.data_type().clone(), 4), Arc::new(n)),
+        (with_id("d", d.data_type().clone(), 6), Arc::new(d)),
         (with_id("after", DataType::Int64, 5), after),
     ]);
     let of = |c: &str| (stats[c].null_count.exact().copied(), bounds_of(&stats[c]));
     let int = |min, max| Some((ScalarValue::Int32(min), ScalarValue::Int32(max)));
     let long = |min, max| Some((ScalarValue::Int64(min), ScalarValue::Int64(max)));
-    assert_eq!(stats.len(), 4);
+    assert_eq!(stats.len(), 5);
     assert_eq!(of("s.x"), (Some(1), int(5, 6)));
     assert_eq!(of("s.y"), (Some(1), int(70, 80)));
     assert_eq!(of("n"), (Some(1), long(21, 22)));
+    assert_eq!(of("d"), (Some(2), long(22, 22)));
     assert_eq!(of("after"), (Some(0), long(11, 13)));
 }
 

@@ -589,3 +589,37 @@ fn a_left_join_of_an_aggregate_and_a_computed_column_is_a_fixed_point() {
          WHERE (x2.c0 <> x2.c0 AND x2.c1 <> x4.c0) GROUP BY x4.c1) AS x1 WHERE x1.c0 <= x1.c0",
     );
 }
+
+/// Proptest seed 16848862821020117898 (CI job 164643307717): a disjunction over both inputs
+/// implies `b IS NOT NULL` twice on one of them, `P or P`. The rule did not find it in the
+/// `P` that was there and added it again.
+#[test]
+fn a_disjunction_that_implies_one_condition_twice_adds_it_once() {
+    let sql = "SELECT x1.b AS c0, count(*) AS c1 FROM t AS x1 \
+         JOIN u AS x2 ON x1.a = x2.a AND NOT (x1.c > x1.c) \
+         WHERE (x1.b IS NOT NULL OR (x1.b IS NOT NULL AND x2.a IS NULL)) GROUP BY x1.b";
+    assert_fixed_point(sql);
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    let shown = once.root().to_string();
+    assert!(
+        !shown.contains("krishiv_cse_"),
+        "the filter is there twice:\n{shown}"
+    );
+}
+
+/// Proptest seed 2292448294196142704 (#1609, 01-01): three filters read one scan, one of them
+/// `false` (`count(*) IS NULL`). The shared definition started as `false or ..`, which hid a
+/// condition that the two others share until the `false` was folded away.
+#[test]
+fn a_reader_that_keeps_nothing_is_not_in_the_shared_condition() {
+    let sql = "SELECT x1.c0 + 1 AS c0 FROM \
+         (SELECT x2.a AS c0, count(*) AS c1 FROM u AS x2 WHERE x2.d = x2.d GROUP BY x2.a) AS x1 \
+         LEFT SEMI JOIN (SELECT x4.d AS c0, x4.a AS c1 FROM u AS x4 \
+         FULL JOIN u AS x5 ON x4.a = x5.a WHERE (x5.a <=> 3 AND x4.a IN (3, 0))) AS x3 \
+         ON x1.c0 = x3.c1 AND x3.c1 <> 0 WHERE x1.c1 IS NULL";
+    assert_fixed_point(sql);
+    let plan = support::resolve(sql, &support::ctx());
+    let once = optimize_with_udfs(&plan, &Large, &UdfLibrary::new(), &config(true)).unwrap();
+    assert!(shared(&once) > 0, "{}", once.root());
+}

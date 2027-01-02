@@ -10,6 +10,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
 use arrow_array::{Array, ArrayRef, Int32Array};
 use arrow_schema::{DataType, Field};
+use krishiv_kernels::{KernelCtx, SparkVersion};
 
 use super::{BindArg, BindOptions, bind_scalar, bind_with, col};
 
@@ -220,4 +221,43 @@ fn subscript_reads_a_map_by_key_and_misses_are_null() {
         BindArg::from(DataType::Int32),
     ];
     assert!(bind_scalar("__subscript", &wrong, &BindOptions::new()).is_err());
+}
+
+#[test]
+fn element_at_int_min_fails_before_4_3_whatever_ansi_says() {
+    let a = lists(&[Some(ONE_TWO_THREE)]);
+    let i = idx(&[Some(i32::MIN)]);
+    let legacy = |version| {
+        BindOptions::new()
+            .with_ansi(false)
+            .with_kernel(KernelCtx::new().with_spark_version(version))
+    };
+    for name in ["element_at", "try_element_at"] {
+        let err = run(name, &legacy(SparkVersion::V4_2), &[&a, &i]).unwrap_err();
+        assert!(
+            err.starts_with("INVALID_ARRAY_INDEX_IN_ELEMENT_AT"),
+            "{err}"
+        );
+        let out = run(name, &legacy(SparkVersion::V4_3), &[&a, &i]).unwrap();
+        assert_eq!(ints(&out), [None]);
+    }
+}
+
+#[test]
+fn element_at_int_min_is_checked_row_by_row() {
+    let a = lists(&[
+        Some(ONE_TWO_THREE),
+        Some(ONE_TWO_THREE),
+        Some(ONE_TWO_THREE),
+    ]);
+    let legacy = BindOptions::new()
+        .with_ansi(false)
+        .with_kernel(KernelCtx::new().with_spark_version(SparkVersion::V4_2));
+    // The index past the array stays NULL, so the zero after it is what fails.
+    let zero = idx(&[Some(4), Some(0), Some(i32::MIN)]);
+    let err = run("element_at", &legacy, &[&a, &zero]).unwrap_err();
+    assert!(err.starts_with("INVALID_INDEX_OF_ZERO"), "{err}");
+    let min = idx(&[Some(4), Some(i32::MIN), None]);
+    let err = run("element_at", &legacy, &[&a, &min]).unwrap_err();
+    assert!(err.contains("-2147483648"), "{err}");
 }
