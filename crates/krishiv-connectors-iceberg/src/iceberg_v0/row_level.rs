@@ -223,6 +223,12 @@ impl RowLevelTable for IcebergRowLevel {
         let mut c = RowLevelCapabilities::copy_on_write(CardinalityRule::SparkMergeCardinality);
         // A mode that cannot be read is the statement's error, raised by `scan` (`check_mode`).
         c.idempotent_commit = true;
+        c.row_lineage = self
+            .lineage
+            .then_some(krishiv_exec::planner::RowLineage::new(
+                super::lineage::ROW_ID,
+                super::lineage::LAST_UPDATED,
+            ));
         c.merge_on_read = self.provider.write_target().is_some_and(|t| {
             matches!(
                 super::row_delta::row_level_mode(t.base.properties(), self.op),
@@ -251,18 +257,6 @@ impl RowLevelTable for IcebergRowLevel {
 
     fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         self.check_mode()?;
-        // A v3 merge-on-read UPDATE would need new row ids (design §8 item 3): refuse before the
-        // table is read, not at the rewrite after the scan.
-        if self.lineage && self.op == RowLevelOperation::Update && self.capabilities().merge_on_read
-        {
-            return Err(KrishivUnsupportedFeature {
-                feature:
-                    "UPDATE of an Iceberg format version 3 table in merge-on-read mode, which \
-                          would need new row ids"
-                        .to_owned(),
-            }
-            .into());
-        }
         let inner = self.provider.row_level_scan(self.lineage, None)?;
         Ok(Arc::new(RowIdScan::new(inner)?))
     }
@@ -301,7 +295,7 @@ impl RowLevelTable for IcebergRowLevel {
                 .get(INSERT_ONLY_OPTION)
                 .is_some_and(|v| v == "true")
         {
-            self.require_lineage(request)?;
+            // No lineage columns: an appended row takes its row id from its file, as an INSERT's.
             if !request.touched.is_empty() {
                 return Err(krishiv_common::error::InternalError {
                     message: "an insert-only MERGE that replaces files".to_owned(),

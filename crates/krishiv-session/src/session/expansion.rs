@@ -8,7 +8,7 @@ impl Session {
     /// `plan` with its views inlined. Expansion does no I/O: it names the catalog views it misses, they are loaded
     /// here, and the original plan is expanded again until none is missing. Nothing a load answered is raised
     /// before the caller authorized [`Expansion::reads`].
-    pub(super) async fn expand_plan(
+    pub(crate) async fn expand_plan(
         &self,
         plan: &Arc<LogicalPlan>,
         env: &QueryEnv,

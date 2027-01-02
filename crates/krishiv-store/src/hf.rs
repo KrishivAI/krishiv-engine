@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -22,6 +23,7 @@ use object_store::{
 };
 
 use crate::StagedStore;
+use crate::TransientError;
 use crate::hf_write::{HubUpload, Staged};
 
 const STORE: &str = "hf";
@@ -63,6 +65,18 @@ struct Entry {
     size: Option<u64>,
     /// The git object id: what tells two versions of a listed file apart.
     oid: Option<String>,
+}
+
+/// Where a listing stands: the page to ask for next.
+struct Cursor {
+    commit: String,
+    /// What was listed, as errors name it.
+    path: String,
+    prefix: Option<Path>,
+    origin: url::Origin,
+    next: Option<String>,
+    pages: usize,
+    bytes: usize,
 }
 
 /// One listing: the commit it was read at, and its entries.
@@ -196,6 +210,15 @@ impl Tree {
                     source: "the Hub answered 403".into(),
                 });
             }
+            // Asked again by the reader, no sooner than the Hub says.
+            429 | 502 | 503 | 504 => {
+                return Err(Error::Generic {
+                    store: STORE,
+                    source: Box::new(TransientError {
+                        retry_after: retry_after(response.headers()),
+                    }),
+                });
+            }
             _ => return Err(failed(format!("listing: the Hub answered {status}"))),
         }
         let next = response
@@ -234,16 +257,27 @@ impl Tree {
 
     /// Every entry below `prefix`. A prefix the revision does not hold has none.
     async fn entries(&self, prefix: Option<&Path>, recursive: bool) -> Result<Listing> {
-        let path = prefix.map(ToString::to_string).unwrap_or_default();
         let mut listing = Listing {
             commit: String::new(),
             entries: Vec::new(),
         };
-        let Some(commit) = self.commit(&path).await? else {
+        let Some(mut at) = self.listing_at(prefix, recursive).await? else {
             return Ok(listing);
         };
+        listing.commit.clone_from(&at.commit);
+        while let Some(mut entries) = self.page(&mut at).await? {
+            listing.entries.append(&mut entries);
+        }
+        Ok(listing)
+    }
+
+    /// The start of the listing of `prefix`, or `None` when the Hub has no such revision.
+    async fn listing_at(&self, prefix: Option<&Path>, recursive: bool) -> Result<Option<Cursor>> {
+        let path = prefix.map(ToString::to_string).unwrap_or_default();
+        let Some(commit) = self.commit(&path).await? else {
+            return Ok(None);
+        };
         let mut url = format!("{}/tree/{commit}", self.api);
-        listing.commit = commit;
         // One encoded segment, slashes included, as `huggingface_hub` writes it.
         if let Some(prefix) = prefix.filter(|p| !p.as_ref().is_empty()) {
             url.push('/');
@@ -258,43 +292,51 @@ impl Tree {
         } else {
             "?recursive=false"
         });
-        let mut next = Some(url);
-        let mut bytes = 0;
-        for page in 0..MAX_PAGES {
-            let Some(url) = next.take() else {
-                return Ok(listing);
-            };
-            let Some((link, body)) = self.get(&url, &path).await? else {
-                return match page {
-                    0 => Ok(listing),
-                    _ => Err(failed("listing: a next page is gone")),
-                };
-            };
-            // The client sends the token with every request: only to the listing's own host.
-            if let Some(link) = &link
-                && !url::Url::parse(link).is_ok_and(|l| l.origin() == origin)
-            {
-                return Err(failed("listing: the next page is on another host"));
-            }
-            next = link;
-            bytes += body.len();
-            if bytes > MAX_LISTING_BYTES {
-                return Err(failed("listing: the listing is too large"));
-            }
-            let parsed = listing.entries.len();
-            parse_page(&body, &mut listing.entries)?;
-            if let Some(prefix) = prefix
-                && listing.entries[parsed..]
-                    .iter()
-                    .any(|e| !e.path.prefix_matches(prefix))
-            {
-                return Err(failed("listing: an entry is outside the listed directory"));
-            }
-        }
-        if next.is_some() {
+        Ok(Some(Cursor {
+            commit,
+            path,
+            prefix: prefix.cloned(),
+            origin,
+            next: Some(url),
+            pages: 0,
+            bytes: 0,
+        }))
+    }
+
+    /// The entries of the next page of `at`, or `None` after the last one.
+    async fn page(&self, at: &mut Cursor) -> Result<Option<Vec<Entry>>> {
+        let Some(url) = at.next.take() else {
+            return Ok(None);
+        };
+        if at.pages == MAX_PAGES {
             return Err(failed(format!("listing: more than {MAX_PAGES} pages")));
         }
-        Ok(listing)
+        let Some((link, body)) = self.get(&url, &at.path).await? else {
+            return match at.pages {
+                0 => Ok(None),
+                _ => Err(failed("listing: a next page is gone")),
+            };
+        };
+        at.pages += 1;
+        // The client sends the token with every request: only to the listing's own host.
+        if let Some(link) = &link
+            && !url::Url::parse(link).is_ok_and(|l| l.origin() == at.origin)
+        {
+            return Err(failed("listing: the next page is on another host"));
+        }
+        at.next = link;
+        at.bytes += body.len();
+        if at.bytes > MAX_LISTING_BYTES {
+            return Err(failed("listing: the listing is too large"));
+        }
+        let mut entries = Vec::new();
+        parse_page(&body, &mut entries)?;
+        if let Some(prefix) = &at.prefix
+            && entries.iter().any(|e| !e.path.prefix_matches(prefix))
+        {
+            return Err(failed("listing: an entry is outside the listed directory"));
+        }
+        Ok(Some(entries))
     }
 }
 
@@ -337,6 +379,20 @@ fn parse_page(body: &[u8], out: &mut Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
+/// A `Retry-After` in seconds (the Hub sends no date).
+fn retry_after(headers: &http::HeaderMap) -> Option<Duration> {
+    let value = headers.get(http::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse().ok().map(Duration::from_secs)
+}
+
+/// The files among `entries`, listed at `commit`.
+fn files_of(entries: Vec<Entry>, commit: &str) -> Vec<ObjectMeta> {
+    entries
+        .into_iter()
+        .filter_map(|e| e.size.map(|size| meta(e.path, size, commit, e.oid)))
+        .collect()
+}
+
 fn meta(location: Path, size: u64, commit: &str, oid: Option<String>) -> ObjectMeta {
     ObjectMeta {
         location,
@@ -366,6 +422,7 @@ impl ObjectStore for HfStore {
                 implementer: "HfStore".to_owned(),
             });
         }
+        crate::hf_write::check_file_size(payload.content_length())?;
         staged
             .put(&self.tree, location, Bytes::from(payload))
             .await?;
@@ -389,6 +446,7 @@ impl ObjectStore for HfStore {
             tree: Arc::clone(&self.tree),
             path: location.clone(),
             parts: Vec::new(),
+            held: 0,
         }))
     }
 
@@ -440,19 +498,36 @@ impl ObjectStore for HfStore {
 
     fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
         let tree = Arc::clone(&self.tree);
-        let writes = self.writes.clone();
         let prefix = prefix.cloned();
-        stream::once(async move {
-            let Listing { commit, entries } = tree.entries(prefix.as_ref(), true).await?;
-            let mut files: Vec<ObjectMeta> = entries
-                .into_iter()
-                .filter_map(|e| e.size.map(|size| meta(e.path, size, &commit, e.oid)))
-                .collect();
-            if let Some(staged) = writes {
+        // A write job's listing lays its staged files over the whole of the branch's.
+        if let Some(staged) = self.writes.clone() {
+            return stream::once(async move {
+                let Listing { commit, entries } = tree.entries(prefix.as_ref(), true).await?;
+                let mut files = files_of(entries, &commit);
                 staged.overlay(prefix.as_ref(), &mut files);
-            }
-            Ok::<_, Error>(stream::iter(files.into_iter().map(Ok)))
+                Ok::<_, Error>(stream::iter(files.into_iter().map(Ok)))
+            })
+            .try_flatten()
+            .boxed();
+        }
+        // Page by page, so that the reader charges and cancels as the entries arrive.
+        stream::once(async move {
+            let at = tree.listing_at(prefix.as_ref(), true).await?;
+            Ok::<_, Error>(stream::try_unfold(
+                (tree, at),
+                |(tree, mut at)| async move {
+                    let Some(cursor) = at.as_mut() else {
+                        return Ok::<_, Error>(None);
+                    };
+                    let Some(entries) = tree.page(cursor).await? else {
+                        return Ok(None);
+                    };
+                    let files = files_of(entries, &cursor.commit);
+                    Ok(Some((stream::iter(files.into_iter().map(Ok)), (tree, at))))
+                },
+            ))
         })
+        .try_flatten()
         .try_flatten()
         .boxed()
     }
@@ -476,5 +551,26 @@ impl ObjectStore for HfStore {
 
     async fn copy_opts(&self, _: &Path, _: &Path, _: CopyOptions) -> Result<()> {
         read_only()
+    }
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+
+    #[test]
+    fn seconds_are_read_and_anything_else_is_not() {
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("30"),
+        );
+        assert_eq!(retry_after(&headers), Some(Duration::from_secs(30)));
+        headers.insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("soon"),
+        );
+        assert_eq!(retry_after(&headers), None);
     }
 }

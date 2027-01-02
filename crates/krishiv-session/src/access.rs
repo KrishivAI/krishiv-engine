@@ -1104,6 +1104,25 @@ impl Session {
         Ok(())
     }
 
+    /// `Usage` on `System("udf")` before a metadata analysis that calls a client's Python or WebAssembly
+    /// function is planned: planning prepares the function, which can start a worker. A denial is audited.
+    pub(crate) async fn authorize_planned_functions(
+        &self,
+        analysis: &crate::dataframe::Analysis,
+    ) -> Result<(), KrishivError> {
+        if !krishiv_plan::runs_client_function(analysis.analyzed.plan.root()) {
+            return Ok(());
+        }
+        let r = authorize(
+            &*self.state.policy,
+            &self.state.principal,
+            &Securable::System(crate::auth::SYSTEM_UDF.to_owned()),
+            Privilege::Usage,
+        )
+        .await;
+        audit(self, StatementClass::Read, r)
+    }
+
     /// Checks that this session's principal holds `privilege` on `securable` under the
     /// session's policy, outside any statement: what a server checks for a request before it
     /// runs one (the Connect request classes of ADR 0046 §3b). Fails closed as every check
@@ -1602,17 +1621,35 @@ pub(crate) async fn authorize_checked(
     privileges: &[Privilege],
     class: StatementClass,
 ) -> Result<(), KrishivError> {
+    let record = |r| audit(session, class, r);
+    authorize_by(session, &*session.state.policy, checked, privileges, record).await
+}
+
+/// [`authorize_checked`] of `Select` inside a query's analysis: its policy, and no audit record
+/// in a trial analysis ([`audit_read`]).
+pub(crate) async fn authorize_read(
+    session: &Session,
+    env: &QueryEnv,
+    checked: &Checked,
+) -> Result<(), KrishivError> {
+    let record = |r| audit_read(session, env, r);
+    let policy = &*env.analysis.policy;
+    authorize_by(session, policy, checked, &[Privilege::Select], record).await
+}
+
+/// The body of [`authorize_checked`]: asks `policy`, and `record`s each answer.
+async fn authorize_by(
+    session: &Session,
+    policy: &dyn AccessPolicy,
+    checked: &Checked,
+    privileges: &[Privilege],
+    record: impl Fn(Result<(), KrishivError>) -> Result<(), KrishivError>,
+) -> Result<(), KrishivError> {
     session.fresh_access_stage().await;
     let asked = Securable::Path(OptionValue::from_user("path", checked.at.display.clone()));
     for privilege in privileges {
-        let r = authorize(
-            &*session.state.policy,
-            &session.state.principal,
-            &asked,
-            *privilege,
-        )
-        .await;
-        if let Err(e) = audit(session, class, r) {
+        let r = authorize(policy, &session.state.principal, &asked, *privilege).await;
+        if let Err(e) = record(r) {
             // Re-issued with the caller's text and the same class: `authorize` names the securable only
             // in a 42501 and in the `UNSUPPORTED_FEATURE` of a filtered `Select`; any other error names
             // no path and passes as it is.

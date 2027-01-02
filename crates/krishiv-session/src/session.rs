@@ -1441,9 +1441,6 @@ impl Session {
         // Views inline as subqueries, so the analyzer sees one plan however the view was made.
         let plan = &crate::read_files_call::rewrite_calls(plan)?;
         let mut expansion = self.expand_plan(plan, env).await?;
-        // After the views, so a temporary view over a `lerobot` read is rewritten too. A plan
-        // without one comes back as the same nodes (views are trusted by node identity).
-        expansion.plan = self.expand_lerobot(&expansion.plan, env).await?;
         #[cfg(feature = "delta")]
         let feed_conflict = (env.catalog.delta.feed_reads)
             .record(&expansion.plan, env.analysis.conf.case_sensitive)
@@ -1465,6 +1462,25 @@ impl Session {
             let e = self.view_text_failure(&views, env, e).await;
             return crate::access::audit_read(self, env, Err(e));
         }
+        // Only now, so a principal who may not read a view learns nothing from a LeRobot read in
+        // its text. After the views, so a temporary view over such a read is rewritten too; only one
+        // with a default collation is refused, as a permanent view is. A plan
+        // without one comes back as the same nodes (views are trusted by node identity).
+        crate::lerobot::refuse_in_views(
+            (expansion.stored_reads.iter().map(|r| &r.query))
+                .chain(expansion.definers.iter().filter_map(|d| d.query.as_ref()))
+                .chain(expansion.catalog_reads.iter().map(|r| &r.query))
+                .chain(
+                    (expansion.temp_collations.iter())
+                        .filter(|(c, _)| *c != krishiv_types::Collation::UTF8_BINARY)
+                        .map(|(_, query)| query),
+                ),
+        )?;
+        let mut rebuilt = Vec::new();
+        expansion.plan = self
+            .expand_lerobot(&expansion.plan, env, &mut rebuilt)
+            .await?;
+        crate::lerobot::follow_rebuilt(&mut expansion, &rebuilt);
         // A change-feed conflict can name a table in a view's text: raised only now.
         #[cfg(feature = "delta")]
         if let Some(e) = feed_conflict {
@@ -1608,7 +1624,7 @@ impl Session {
         // Analysis checks every read: its denials are the reads' denials.
         let mut analyzed = crate::access::audit_read(self, env, analyzed)?;
         // (Boxed: see `round`.)
-        Box::pin(self.authorize_client_sources(env, &mut analyzed)).await?;
+        Box::pin(self.authorize_client_code(env, &mut analyzed)).await?;
         // Spark's `ViewSyncSchemaToMetaStore`: once the query analyzed, evolved views store their new schema. A
         // concurrent change of the view wins (its entry is no longer the one the read found).
         // A difference from Spark (ADR 0008: explicit): a metadata analysis (Connect `AnalyzePlan`, for every
@@ -1911,7 +1927,7 @@ pub(crate) use writes::partition_overwrite_is_dynamic;
 use writes::*;
 mod ops;
 
-mod planning;
+pub(crate) mod planning;
 pub(crate) use planning::Planned;
 
 #[cfg(feature = "unstable-ir")]
