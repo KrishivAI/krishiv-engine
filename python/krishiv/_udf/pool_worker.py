@@ -192,14 +192,19 @@ def _read_batch(fd: int, length: int) -> Any:
     return pa.ipc.open_stream(_read_memfd(fd, length)).read_next_batch()
 
 
-def _write_batch(batch: Any) -> tuple[int, int]:
-    """``batch`` as an Arrow stream (uncompressed) in a new memfd, and its length."""
+def _stream(batch: Any) -> Any:
+    """``batch`` as an Arrow stream (uncompressed), in a buffer of its own."""
     import pyarrow as pa
 
     sink = pa.BufferOutputStream()
     with pa.ipc.new_stream(sink, batch.schema) as writer:
         writer.write_batch(batch)
-    return _write_memfd(memoryview(sink.getvalue()))
+    return sink.getvalue()
+
+
+def _write_batch(batch: Any) -> tuple[int, int]:
+    """``batch`` as an Arrow stream (uncompressed) in a new memfd, and its length."""
+    return _write_memfd(memoryview(_stream(batch)))
 
 
 def _write_memfd(data: memoryview) -> tuple[int, int]:
@@ -299,6 +304,8 @@ class _Source:
 DEFAULT_MAX_ROWS = 10_000
 #: The most bytes of batches joined into one result.
 MAX_JOINED_BYTES = 16 * 1024 * 1024
+#: The most batches joined into one result; it also bounds batches without rows.
+MAX_JOINED_BATCHES = 10_000
 
 
 class _Foreach:
@@ -387,7 +394,11 @@ class _Results:
     worker next asks for a frame (or ends); other kinds' batches go at once, so a map's output streams while
     its input does.
 
-    ``max_rows`` and :data:`MAX_JOINED_BYTES` bound one joined result; a single larger batch goes alone.
+    ``max_rows``, :data:`MAX_JOINED_BYTES` and :data:`MAX_JOINED_BATCHES` bound one joined result; a batch that
+    reaches a limit by itself goes alone, at once.
+
+    A batch that waits is a copy: the function may write to its buffers again after the ``yield``, and a small
+    slice would keep the whole of them in memory.
 
     A result's descriptor stays in flight until the server reads it, so each is sent only after the server
     answered the one before (:meth:`settle`)."""
@@ -403,22 +414,28 @@ class _Results:
         self.unanswered = False
 
     def add(self, batch: Any) -> None:
-        # What the stream writes: a slice's own part of its buffers, but every data buffer of a view column.
-        size = batch.nbytes
-        if self.rows + batch.num_rows > self.max_rows or self.bytes + size > MAX_JOINED_BYTES:
+        import pyarrow as pa
+
+        # `nbytes` is what the stream writes: a slice's own part, but every data buffer of a view column.
+        if not self.join or batch.num_rows >= self.max_rows or batch.nbytes >= MAX_JOINED_BYTES:
             self.flush()
-        self.pending.append(batch)
+            self.send("result", batch)
+            return
+        data = _stream(batch)
+        if self.rows + batch.num_rows > self.max_rows or self.bytes + data.size > MAX_JOINED_BYTES:
+            self.flush()
+        self.pending.append(pa.ipc.open_stream(data).read_next_batch())
         self.rows += batch.num_rows
-        self.bytes += size
-        if not self.join or self.rows >= self.max_rows or self.bytes >= MAX_JOINED_BYTES:
+        self.bytes += data.size
+        if self.rows >= self.max_rows or self.bytes >= MAX_JOINED_BYTES or len(self.pending) >= MAX_JOINED_BATCHES:
             self.flush()
 
     def flush(self) -> None:
-        import pyarrow as pa
+        from krishiv._udf.relations import _concat_batches
 
         if not self.pending:
             return
-        batch = self.pending[0] if len(self.pending) == 1 else pa.concat_batches(self.pending)
+        batch = self.pending[0] if len(self.pending) == 1 else _concat_batches(self.pending)
         self.pending = []
         self.rows = 0
         self.bytes = 0

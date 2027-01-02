@@ -660,11 +660,47 @@ def test_joined_results_stay_within_the_rows_and_the_bytes(
     # A batch that does not fit starts the next result; one over the cap goes alone.
     assert [r for _m, r in _collect(server)] == [[1, 2], [3, 4, 5], [6, 7, 8, 9]]
 
-    monkeypatch.setattr(pool_worker, "MAX_JOINED_BYTES", 2 * longs(1).nbytes)
+    monkeypatch.setattr(pool_worker, "MAX_JOINED_BYTES", 2 * pool_worker._stream(longs(1)).size)
     with (sized := pool_worker._Results(worker, 0, join=True)).task():
         for i in range(5):
             sized.add(longs(i))
     assert [r for _m, r in _collect(server)] == [[0, 1], [2, 3], [4]]
+
+
+def test_a_joined_result_keeps_the_values_of_a_buffer_written_again(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    server, worker = pair
+    data = bytearray(8)
+    results = pool_worker._Results(worker, 0, join=True)
+    for i in range(3):
+        data[0] = i
+        column = pa.Array.from_buffers(pa.int64(), 1, [None, pa.py_buffer(data)])
+        results.add(pa.record_batch([column], names=["_0"]))
+    data[0] = 9
+    results.flush()
+    assert [rows for _m, rows in _collect(server)] == [[0, 1, 2]]
+
+
+def test_batches_that_wait_keep_only_their_own_rows_and_are_limited(
+    monkeypatch: pytest.MonkeyPatch, pair: tuple[socket.socket, socket.socket]
+) -> None:
+    server, worker = pair
+    results = pool_worker._Results(worker, 0, join=True)
+    before = pa.total_allocated_bytes()
+    for _ in range(20):
+        results.add(pa.record_batch([pa.array([7] * (1 << 16), pa.int64())], names=["_0"]).slice(5, 1))
+    assert results.rows == 20
+    assert pa.total_allocated_bytes() - before < 1 << 18  # one whole batch is 512 KiB
+    results.flush()
+    _taken(server)
+
+    # Batches without rows are sent too, once enough of them wait.
+    monkeypatch.setattr(pool_worker, "MAX_JOINED_BATCHES", 4)
+    for _ in range(6):
+        results.add(pa.record_batch([pa.array([], pa.int64())], names=["_0"]))
+    assert len(results.pending) == 2
+    assert [rows for _m, rows in _collect(server)] == [[7] * 20, []]
 
 
 def test_a_result_is_sent_only_after_the_one_before_was_taken(
@@ -1039,9 +1075,16 @@ def test_a_udtf_task_runs_eval_per_row_and_terminate(
     assert _result_rows(sent) == [[1, 2], [-1]]
 
 
+@pytest.mark.parametrize("old_pyarrow", [False, True])
 def test_the_rows_of_many_input_rows_travel_in_few_results(
-    fake_pyspark: types.ModuleType, relation_conf: None, pair: tuple[socket.socket, socket.socket]
+    monkeypatch: pytest.MonkeyPatch,
+    fake_pyspark: types.ModuleType,
+    relation_conf: None,
+    pair: tuple[socket.socket, socket.socket],
+    old_pyarrow: bool,
 ) -> None:
+    if old_pyarrow:  # before 19
+        monkeypatch.delattr(pa, "concat_batches", raising=False)
     server, worker = pair
     _send(server, *_udtf(_Pairs))
     task, data = _udtf_task()

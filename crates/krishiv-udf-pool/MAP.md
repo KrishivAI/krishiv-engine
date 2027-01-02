@@ -43,7 +43,7 @@ Paths are relative to this crate.
   driver on a call thread that holds one worker for the task (wire `task`: frames on the worker's `want`, results
   as they come, each answered with `next` once the operator took it, `done`). So a worker has one result's
   descriptor in flight: the kernel refuses more than the open file limit (256) per user (`ETOOMANYREFS`). The
-  worker joins an aggregate's and a UDTF's batches up to `max_rows` and 16 MiB (`pool_worker.py` `_Results`); `send`/`next` are two bounded channels (`send` resolves once the thread took the frame);
+  worker joins an aggregate's and a UDTF's batches up to `max_rows`, 16 MiB and 10,000 batches, each copied as it arrives (`pool_worker.py` `_Results`); `send`/`next` are two bounded channels (`send` resolves once the thread took the frame);
   dropping the task cancels it; a thread that ends without `done` or a failure (a panic, a job dropped unrun) is
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
