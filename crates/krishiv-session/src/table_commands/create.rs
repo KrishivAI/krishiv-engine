@@ -1452,22 +1452,10 @@ impl Session {
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.
         #[cfg(feature = "delta")]
-        let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
-            [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && super::delta_writes::is_delta_path(path)
-                    && self
-                        .state
-                        .catalog
-                        .store
-                        .table(&name.namespace, &name.name)
-                        .is_none() =>
-            {
-                // The path as written: a table name is case-folded, a path is not.
-                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
-            }
-            _ => None,
-        };
+        let by_path = self.delta_path_of(table, &name, env)?.map(|path| {
+            let quoted = format!("delta.`{}`", path.replace('`', "``"));
+            (path, quoted)
+        });
         #[cfg(not(feature = "delta"))]
         let by_path: Option<(String, String)> = None;
         let quoted = match by_path {
@@ -1501,6 +1489,58 @@ impl Session {
             }
         };
         Ok(Ok((name, quoted)))
+    }
+
+    /// The path in `` delta.`/path` `` when `written` (the table `name`) names a Delta table so and the catalog
+    /// has no table of that name. As written: a table name is case-folded, a path is not.
+    #[cfg(feature = "delta")]
+    fn delta_path_of(
+        &self,
+        written: &DdlName,
+        name: &TableName,
+        env: &QueryEnv,
+    ) -> Result<Option<String>, KrishivError> {
+        Ok(match crate::access::ddl_parts(written, env)?.as_slice() {
+            [format, path]
+                if format.eq_ignore_ascii_case("delta")
+                    && super::delta_writes::is_delta_path(path)
+                    && self
+                        .state
+                        .catalog
+                        .store
+                        .table(&name.namespace, &name.name)
+                        .is_none() =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether `statement` changes a Delta table that it names by its path: its run asks `Modify` on the path
+    /// ([`Self::row_level_target`]), where its targets name a table.
+    ///
+    /// # Errors
+    /// The checks of a target's name.
+    pub(crate) fn changes_delta_path(
+        &self,
+        statement: &krishiv_sql::ast::Statement,
+        env: &QueryEnv,
+    ) -> Result<bool, KrishivError> {
+        #[cfg(feature = "delta")]
+        for target in krishiv_sql::statement_targets(statement) {
+            if let krishiv_sql::TargetObject::Table(written) = target.object
+                && target.privilege.changes()
+                && self.declared_write_parts(written, env)?.is_none()
+                && let Ok(name) = self.table_name(written, env)
+                && self.delta_path_of(written, &name, env)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+        #[cfg(not(feature = "delta"))]
+        let _ = (statement, env);
+        Ok(false)
     }
 
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark

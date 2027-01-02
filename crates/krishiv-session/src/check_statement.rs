@@ -21,7 +21,7 @@ use krishiv_plan::analyzer::{
     SparkProfile,
 };
 use krishiv_sql::ast::{CacheKind, DdlName, MergeSource, Statement};
-use krishiv_sql::{CheckRule, IncompleteReason, OwnOptions, check_rule};
+use krishiv_sql::{CheckRule, IncompleteReason, OwnOptions, StatementClass, check_rule};
 use sha2::{Digest as _, Sha256};
 
 use crate::Session;
@@ -256,19 +256,25 @@ impl Check {
                 .map_err(|e| CheckRefused::Request(e.to_string()))?;
         }
         let env = self.session.query_env();
-        let read = self
-            .read_text(&request.sql, &env)
-            .await
-            .map_err(CheckRefused::Statement)?;
-        let class = self.session.statement_class(&read.statement, &env).name();
-        let found = match self.enter(&request.catalog, &request.namespace).await {
-            Ok(()) => self.find(read).await,
-            Err(e) => self.failed(e).map(|reasons| Found {
-                incomplete: reasons,
+        let (class, found) = match self.read_text(&request.sql, &env).await {
+            Ok(read) => {
+                let class = self.session.statement_class(&read.statement, &env);
+                let found = match self.enter(&request.catalog, &request.namespace).await {
+                    Ok(()) => self.find(read).await,
+                    Err(e) => Err(e),
+                };
+                (class, found)
+            }
+            // The class of a text that is not known: a `${env:..}` left as written may not parse.
+            Err(e) => (StatementClass::Admin, Err(e)),
+        };
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => Found {
+                incomplete: self.failed(e).map_err(CheckRefused::Statement)?,
                 ..Found::default()
-            }),
-        }
-        .map_err(CheckRefused::Statement)?;
+            },
+        };
         Ok(StatementCheckAnswer {
             sha256: Sha256::digest(request.sql.as_bytes())
                 .iter()
@@ -278,7 +284,7 @@ impl Check {
             namespace: request.namespace,
             profile,
             settings: request.settings,
-            class,
+            class: class.name(),
             objects: found.objects,
             incomplete: found.incomplete,
             warnings: found.warnings,
@@ -373,7 +379,8 @@ impl Check {
         let changed_store = self.session.store_options_asked(std::iter::empty());
         let reason = reason.or(changed_store.then_some(IncompleteReason::Other));
         // A name to compute, or a text that is not final, is known only when the statement runs.
-        let dynamic = computed || self.merge_changes(&statement, &text)?;
+        let dynamic =
+            computed || self.merge_changes(&statement, &text)? || self.names_environment();
         if let Some(reason) = reason.or(dynamic.then_some(IncompleteReason::DynamicSql)) {
             return self.targets_only(&statement, &env, reason);
         }
@@ -399,8 +406,11 @@ impl Check {
             }
         };
         let mut incomplete = self.policy.notes().refused;
-        if computed {
+        if computed || self.names_environment() {
             incomplete.insert(IncompleteReason::DynamicSql);
+        }
+        if self.session.changes_delta_path(&statement, &env)? {
+            incomplete.insert(IncompleteReason::PathRead);
         }
         if self.delegated() {
             incomplete.insert(IncompleteReason::CatalogIdentity);
@@ -515,10 +525,23 @@ impl Check {
             .is_some_and(|notes| notes.named_delegated())
     }
 
+    /// Whether the statement names a variable of the process environment that its run reads: the check, which
+    /// reads none, has another text.
+    fn names_environment(&self) -> bool {
+        self.session
+            .state
+            .check
+            .as_ref()
+            .is_some_and(|notes| notes.named_environment())
+    }
+
     /// The reasons an analysis failed for when the check itself is the cause; otherwise the error, which a run
     /// gives too.
     fn failed(&self, error: KrishivError) -> Result<BTreeSet<IncompleteReason>, KrishivError> {
         let mut reasons = self.policy.notes().refused;
+        if self.names_environment() {
+            reasons.insert(IncompleteReason::DynamicSql);
+        }
         // With no refusal of the check's own policy, a denial is a catalog's answer to the service.
         if self.delegated()
             || (reasons.is_empty()

@@ -639,6 +639,104 @@ fn a_merge_with_a_variable_left_in_it_is_incomplete() {
     assert!(lines(&a).contains(&t), "{:?}", lines(&a));
 }
 
+/// A run reads the process environment where its session may; the check reads none and says that the text is
+/// another one, without the value.
+#[test]
+fn a_variable_of_the_environment_that_a_run_reads_is_incomplete() {
+    use krishiv_session::EngineRuntime;
+    use krishiv_session::catalog_decl::DeclMode;
+    use krishiv_session::catalog_registry::CatalogSetup;
+    let made = |s: Session| {
+        for sql in ["CREATE TABLE t (a INT)", "CREATE TABLE m (a INT)"] {
+            block_on(s.sql(sql)).unwrap();
+        }
+        s
+    };
+    let served = |on: &str| {
+        let rt = EngineRuntime::builder()
+            .catalogs(CatalogSetup::new(DeclMode::Server))
+            .config("krishiv.server.sql.substituteEnvironment", on)
+            .build()
+            .unwrap();
+        let base = Session::builder().runtime(rt).build().unwrap();
+        made(base.new_session_as(service(), Arc::new(Asked::default())))
+    };
+    let asked = |s: &Session, sql: &str, substitute: &str| {
+        let mut r = request(sql);
+        for (k, v) in [("a", "$"), ("spark.sql.variable.substitute", substitute)] {
+            r.settings.insert(k.to_owned(), v.to_owned());
+        }
+        block_on(s.check_statement(service(), r, ())).unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+    };
+    let value = std::env::var("PATH").unwrap();
+    let (on, off) = (served("true"), served("false"));
+    for s in [&on, &made(session(Arc::new(Asked::default())))] {
+        for sql in [
+            "SELECT '${env:PATH}'",
+            "SELECT '${system:PATH}' FROM t",
+            // It does not parse until the value is in it.
+            "SELECT * FROM ${env:PATH}",
+            // No table has the name as written.
+            "SELECT * FROM `${env:PATH}`",
+            "WITH `${a}{env:PATH}` AS (SELECT 1) SELECT * FROM IDENTIFIER('`${env:PATH}`')",
+            "MERGE INTO m USING (SELECT a FROM `${a}{env:PATH}`) AS s ON m.a = s.a WHEN MATCHED THEN DELETE",
+            "EXECUTE IMMEDIATE 'SELECT \"${env:PATH}\"'",
+        ] {
+            let a = asked(s, sql, "true");
+            assert_eq!(codes(&a), ["DYNAMIC_SQL"], "{sql}");
+            assert!(!format!("{a:?}").contains(&value), "{sql}");
+        }
+        let a = asked(s, "SELECT '${env:PATH}' FROM t", "false");
+        assert!(a.complete(), "{:?}", codes(&a));
+    }
+    // A run of this session leaves the reference as written too.
+    let a = asked(&off, "SELECT '${env:PATH}' FROM t", "true");
+    assert!(a.complete(), "{:?}", codes(&a));
+}
+
+/// A statement that changes a Delta table named by its path asks for the path when it runs, whatever it reads.
+#[cfg(feature = "delta")]
+#[test]
+#[cfg_attr(windows, ignore = "the paths have no drive")]
+fn a_change_of_a_delta_table_by_path_is_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = sql_path(&dir.path().join("d"));
+    let policy = Arc::new(Asked::default());
+    let s = session(Arc::<Asked>::clone(&policy));
+    for sql in [
+        format!("CREATE TABLE d (a INT) USING delta LOCATION '{at}'"),
+        "INSERT INTO d VALUES (1)".to_owned(),
+        "CREATE TABLE src (a INT)".to_owned(),
+    ] {
+        block_on(s.sql(&sql)).unwrap();
+    }
+    for sql in [
+        format!(
+            "MERGE INTO delta.`{at}` AS m USING IDENTIFIER('src') AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
+        ),
+        format!(
+            "MERGE INTO delta.`{at}` AS m USING src AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
+        ),
+        format!(
+            "MERGE INTO DELTA.`{at}` AS m USING (SELECT a FROM src) AS s ON m.a = s.a WHEN MATCHED THEN DELETE"
+        ),
+        format!("UPDATE delta.`{at}` SET a = 2"),
+        format!("DELETE FROM delta.`{at}` WHERE a = 7"),
+        format!("INSERT INTO delta.`{at}` SELECT a FROM src"),
+    ] {
+        policy.take();
+        let a = check(&s, &sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        assert_eq!(codes(&a), ["PATH_READ"], "{sql}");
+        assert!(policy.take().is_empty(), "{sql}");
+        block_on(async { s.sql(&sql).await?.collect().await }).unwrap();
+        let path = |(_, o): &(String, Securable)| matches!(o, Securable::Path(_));
+        assert!(policy.take().iter().any(path), "{sql}");
+    }
+    let sql = "MERGE INTO d USING src AS s ON d.a = s.a WHEN MATCHED THEN DELETE";
+    let a = check(&s, sql).unwrap();
+    assert!(a.complete(), "{:?}", codes(&a));
+}
+
 /// Design section 1: the check sees no object of the session it starts from, so a temporary view is not found, and
 /// one that shadows a table does not hide the table.
 #[test]
