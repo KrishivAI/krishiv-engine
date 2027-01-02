@@ -23,7 +23,8 @@
 //! - a word is one of `pwd`, `passwd`, `sas`, `sig`, `signature`, `jwt`; or
 //! - the words joined contain `password`, `passphrase`, `secret`, `token`,
 //!   `credential`, `accesskey`, `accountkey`, `privatekey`, `apikey`,
-//!   `keystorekey`, `sessionkey`, `jaasconfig` or `authorization`.
+//!   `keystorekey`, `sessionkey`, `jaasconfig`, `authorization` or
+//!   `connectionstring`.
 //!
 //! So `password`, `fs.s3a.access.key`, `sasl.jaas.config`, `apiKey` and
 //! `fs.azure.account.key.x` are secrets. The list errs towards hiding: an

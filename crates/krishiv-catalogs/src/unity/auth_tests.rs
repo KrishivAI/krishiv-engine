@@ -303,6 +303,7 @@ fn delegated(token_endpoint: Option<Url>) -> RestAuth {
         token_endpoint,
         scope: None,
         actor: None,
+        client: None,
         limits: DelegationLimits::default(),
     }
 }
@@ -365,6 +366,32 @@ fn a_delegated_exchange_with_an_actor_is_refused_at_declaration() {
     ];
     assert!(uc_refuses(&actor_only));
     assert!(!uc_refuses(&actor_only[..4]));
+}
+
+/// The server's own exchange has no place for a client login, so a configuration that names one is refused; an
+/// identity provider's endpoint takes it.
+#[test]
+fn a_client_login_needs_a_declared_endpoint() {
+    for (endpoint, taken) in [(None, false), (Some("http://127.0.0.1:1/token"), true)] {
+        let mut auth = delegated(endpoint.map(|e| Url::parse(e).unwrap()));
+        if let RestAuth::Delegated { client, .. } = &mut auth {
+            *client = Some(("krishiv".into(), SecretString::new("hidden")));
+        }
+        let mut c = UnityConfig::new("http://127.0.0.1:1", "main").unwrap();
+        c.allow_http = true;
+        c.auth = auth;
+        let Err(e) = c.validate() else {
+            assert!(taken, "{endpoint:?}");
+            continue;
+        };
+        assert!(!taken, "{e}");
+        assert_eq!(class(&e), ErrorClass::KrishivInvalidConfigValue);
+        let text = e.to_string();
+        assert!(
+            text.contains("clientId") && !text.contains("hidden"),
+            "{text}"
+        );
+    }
 }
 
 /// Review 58e797d8d F3: a declared `tokenEndpoint` is an RFC 8693 endpoint (an IdP), not Unity Catalog's

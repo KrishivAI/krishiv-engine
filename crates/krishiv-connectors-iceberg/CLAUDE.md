@@ -24,7 +24,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `table.rs` `IcebergTable`
 - `view.rs` `IcebergViewMetadata`
 - `view_write.rs` `ViewDocument`, a view's next metadata document
-- `rest_plan.rs`, `plan/server_plan.rs`, `plan/single_value.rs` a scan planned by its REST catalog
+- `rest_plan.rs`, `plan/server_plan.rs`, `plan/rest_filter.rs`, `plan/residual.rs`, `plan/single_value.rs`, `iceberg_v0/server_read.rs` a scan planned by its REST catalog, with the query's filter
 - `rest_commit.rs` `RestCommitTable`, the production `CommitTable` over a `RestCommitTransport`
 - `metastore_commit.rs` `MetastoreCommit`, the `CommitTable` of a metastore catalog's table
 - `provider.rs` `IcebergTableProvider`: a pinned snapshot's data files as the file list of `krishiv-exec`'s `FileScan`
@@ -52,6 +52,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`
 - `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `stored.rs` a Parquet or ORC data file's columns: the table's without the `unknown` ones
+- `geo_bounds.rs` the bounding box of each written file's geometry and geography columns, as manifest bounds
 - `write.rs` `DataFileWriter`, one task's data files for an append
 - `iceberg_v0/dynamic/` the dynamic streaming sink, many tables from one query: routing, evolution, records, commits, task writer
 - `lineage.rs` v3 row lineage: `_row_id` and `_last_updated_sequence_number` as the spec's "Row Lineage" rules

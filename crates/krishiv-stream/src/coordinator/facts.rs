@@ -19,6 +19,9 @@ pub struct EpochFacts {
     pub late_rows: BTreeMap<StatefulOpId, u64>,
     /// Rows dated too far ahead per watermark over the query's life, this epoch's among them.
     pub future_rows: BTreeMap<WatermarkId, u64>,
+    /// The global watermark after this epoch, microseconds, under every watermark id
+    /// ([`WatermarkTracker::manifest_values`](super::watermark::WatermarkTracker::manifest_values)).
+    pub watermarks: BTreeMap<WatermarkId, i64>,
     /// Records left out (`onBadRecord`) over the query's life, this epoch's among them.
     pub bad_records: u64,
     /// What each split lost over the query's life, this epoch's gaps among them.

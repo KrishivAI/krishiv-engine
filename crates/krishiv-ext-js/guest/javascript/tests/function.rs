@@ -292,7 +292,12 @@ fn a_struct_field_may_have_any_name() {
 #[test]
 fn a_field_the_object_lacks_is_null_even_with_an_inherited_name() {
     let names = ["constructor", "toString", "__proto__"];
-    let to = DataType::Struct(names.map(|n| Field::new(n, DataType::Utf8, true)).to_vec().into());
+    let to = DataType::Struct(
+        names
+            .map(|n| Field::new(n, DataType::Utf8, true))
+            .to_vec()
+            .into(),
+    );
     let row = one("() => ({})", to.clone()).unwrap();
     for column in row.as_struct().columns() {
         assert!(column.is_null(0));

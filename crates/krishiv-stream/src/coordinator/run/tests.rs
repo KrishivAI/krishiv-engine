@@ -24,7 +24,7 @@ use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention};
-use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
+use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutFault};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
@@ -130,10 +130,14 @@ fn ack(epoch: EpochId, task: TaskId) -> BarrierAck {
     }
 }
 
+mod commit_retry;
+
 struct FakeWriter {
     commits: AtomicUsize,
     /// Sends `Cancel` on the commit, once.
     cancel_on_commit: Mutex<Option<mpsc::UnboundedSender<CoordinatorEvent>>>,
+    /// The errors of the next commits, the last one first.
+    failures: Mutex<Vec<KrishivError>>,
 }
 
 impl CheckpointWriter for FakeWriter {
@@ -155,7 +159,8 @@ impl CheckpointWriter for FakeWriter {
         if let Some(tx) = self.cancel_on_commit.lock().ok().and_then(|mut c| c.take()) {
             let _sent = tx.send(CoordinatorEvent::Cancel);
         }
-        Box::pin(async { Ok(()) })
+        let failure = self.failures.lock().ok().and_then(|mut f| f.pop());
+        Box::pin(async { failure.map_or(Ok(()), Err) })
     }
 }
 
@@ -345,6 +350,7 @@ impl FakeIo {
             writer: FakeWriter {
                 commits: AtomicUsize::new(0),
                 cancel_on_commit: Mutex::new(None),
+                failures: Mutex::default(),
             },
             hook: None,
             limits: Mutex::new(Vec::new()),
@@ -667,11 +673,13 @@ fn config(writer: WriterId) -> LoopConfig {
             name: None,
         }],
         tasks: vec![task(0), task(1)],
+        task_sources: BTreeMap::new(),
         aligned_tasks: Vec::new(),
         limit: ReadLimit::All,
         conf: BTreeMap::new(),
         commit_every: 1,
         close_timeout: Duration::from_secs(10),
+        commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
         destructive_hold_back: false,
@@ -1234,6 +1242,36 @@ async fn a_durable_checkpoint_leaves_its_hint_and_the_one_before_it() {
     assert_eq!(hints().await, [hint(1), hint(2)]);
 }
 
+/// An entry is deleted, and its epoch released, only once a hint above it is there: a start or a fence that takes
+/// its slot then finds that hint. While the hints fail, every entry stays and the run goes on.
+#[tokio::test]
+async fn no_entry_is_deleted_while_the_hint_to_a_newer_one_fails() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    let hint = |e: u64| hint_path(checkpoint(e).slot);
+    for e in [1, 2] {
+        store.inject(&hint(e), PutFault::Lost);
+    }
+    for e in 0..3 {
+        next_epoch(&mut run, &io, e).await;
+    }
+    for e in 0..3 {
+        assert!(store.get(&manifest_path(e)).is_some(), "{e}");
+    }
+    assert!(io.releases().is_empty());
+    next_epoch(&mut run, &io, 3).await;
+    assert!(store.get(&hint(3)).is_some());
+    for e in 0..3 {
+        assert_eq!(store.get(&manifest_path(e)), None, "{e}");
+    }
+    assert!(store.get(&manifest_path(3)).is_some());
+    assert_eq!(
+        io.releases(),
+        vec![(task(0), EpochId(2)), (task(1), EpochId(2))]
+    );
+}
+
 /// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a
 /// run that found manifests starts it just before the oldest.
 #[tokio::test]
@@ -1604,6 +1642,55 @@ async fn a_retry_replays_the_pending_record_and_asks_no_start_again() {
     assert_eq!(retry.stale_losses(), 1);
 }
 
+// R2, R9: a restart loads the durable epoch's record only, which does not name the start of a split
+// an earlier record resolved. That split is not new: its start is not asked for again, and no epoch
+// runs until there is new data.
+#[tokio::test]
+async fn a_restart_after_epoch_one_runs_no_epoch_without_new_data() {
+    let first = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&first, &store);
+    assert_eq!(
+        run.run_epoch(10, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(0)))
+    );
+    first.end.store(8, Ordering::SeqCst);
+    assert_eq!(
+        run.run_epoch(20, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(1)))
+    );
+
+    let second = FakeIo::new(8);
+    second.generation.store(GEN + 1, Ordering::SeqCst);
+    let cfg = LoopConfig {
+        generation: GEN + 1,
+        start_header: EntryHeader::start(None, None, GEN + 1),
+        ..config(WriterId([u8::try_from(GEN + 1).unwrap_or(u8::MAX); 16]))
+    };
+    let mut records = stored_records(&store, 10);
+    records.retain(|r| r.context.epoch == EpochId(1));
+    let mut restarted = match new_loop_with(&second, &store, cfg).resume(Resume {
+        records,
+        durable: Some(EpochId(1)),
+        ..Resume::default()
+    }) {
+        Ok(run) => run,
+        Err(e) => panic!("resume: {}", message(&e)),
+    };
+    log_after(&mut restarted, Some(EpochId(1)));
+    assert_eq!(
+        restarted.run_epoch(30, &[]).await.ok(),
+        Some(EpochOutcome::NoData)
+    );
+    assert_eq!(second.initial_calls.load(Ordering::SeqCst), 0);
+    second.end.store(9, Ordering::SeqCst);
+    assert_eq!(
+        restarted.run_epoch(40, &[]).await.ok(),
+        Some(EpochOutcome::Ran(EpochId(2)))
+    );
+    assert_eq!(ranges(&second), vec![(8, 9)]);
+}
+
 // R11, R16 (a): an older generation's loss does not fail this one; its dead worker is skipped
 // only by the wait for that generation's close, not by this generation's own close wait.
 #[tokio::test(start_paused = true)]
@@ -1850,6 +1937,7 @@ mod driven;
 mod facts;
 mod fall_back;
 mod groups;
+mod no_data;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

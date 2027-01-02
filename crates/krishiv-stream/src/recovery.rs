@@ -22,6 +22,7 @@ pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
 pub use entry::{StartEntry, StartObserver, StartOutcome, Unobserved};
+pub use krishiv_state::StateCache;
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };
@@ -35,8 +36,8 @@ pub use start::{
     start_named, start_with_entry,
 };
 pub use state::{
-    CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState, StateClaim,
-    StatePlan, StateStart, instance_budget,
+    AssignedState, CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState,
+    StateAssignment, StateClaim, StatePlan, StateStart, instance_budget,
 };
 pub use token::{FormatVersions, NamedOutcome, StartReport, StateFormatUpgrade, WriterClaim};
 

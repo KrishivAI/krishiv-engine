@@ -110,6 +110,13 @@ static SPECS: LazyLock<Vec<OptionSpec>> = LazyLock::new(|| {
             )
         },
         OptionSpec {
+            metadata_key: false,
+            ..spec(
+                "schemaName",
+                "The Protobuf message name of a typed write, `package.Name` of at most 255 bytes (default `krishiv.Message`). Foxglove picks its panels by this name, such as `foxglove.CompressedImage` or `foxglove.LocationFix`; the `message` struct's fields must be that schema's.",
+            )
+        },
+        OptionSpec {
             name: "compression",
             kind: OptionKind::Enum(&["zstd", "none"]),
             default: OptionDefault::Str("zstd"),

@@ -20,7 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/pipelines.rs` declarative pipelines: `Session::pipelines`, `deploy`, `run` (`pipelines/run.rs`, the refresher `pipelines/refresh.rs`) and the lifecycle calls (`pipelines/lifecycle.rs`); `pipelines/writer.rs` `RunWriter`, the token, scope and request id of a run an orchestrator starts; `pipelines/flow_start.rs` a streaming flow started with the run's token; `pipelines/work.rs` the work of a run that can still write; `pipelines/marker.rs` the marker at a pipeline's storage; `pipelines/run_state.rs` `Pipelines::run_state`, one run with its writer, flows and whether it may still write; `pipelines/roots.rs` `Pipelines::roots`, the checkpoint of each streaming flow and the head of its log
 - `src/pipelines/catalog_file.rs` `CatalogFile`, the pipeline catalog in files (`catalog_file/{files,format,clean}.rs`, `store/image.rs`); `pipelines/durable.rs` its one writer and the start of a server on it; `access/pipeline_catalog.rs` keeps every session away from its files
 - `src/pipeline_graph.rs` the dataflow graph a Pipelines client defines before it runs: `PipelineGraphBuilder`
-- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresh.rs` full refresh into Delta, skipped when nothing changed; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
+- `src/mv.rs` materialized views (design `0.4-M3-lake-mvs.md`): `mv/store.rs` `MvStore`, `MemoryMvStore`; `mv/refresher.rs` `MvRefresher`, the only way a view is refreshed; `mv/choose.rs` skip, incremental or full, and why; `mv/pending.rs` the root of a full refresh, and one a crash left; `mv/maintain.rs` refreshes from the sources' changes, on saved state; `mv/create.rs` `CREATE MATERIALIZED VIEW`; `mv/refresh.rs` full refresh into Delta; `mv/data_time.rs` up to when a view is complete; `mv/refresh/drift.rs` the drift check and repair; `mv/checks.rs` `system.materialized_view_checks`
 - `src/delta/pins.rs` `Pins`: the Delta versions a piece of work must read
 - `src/rows_reservation.rs` `RowsReservation`: the memory charge of the rows a refresh holds until its commit
 - `tests/it.rs` the one integration-test binary
@@ -39,7 +39,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/profile_history.rs` the persisted query history
 - `src/records/` the in-memory record store behind `system.query_history` and `system.usage`, fed by the event bus
 - `src/sessions.rs` the runtime's session registry
-- `src/streams.rs` the runtime's streaming query registry behind `system.streams`
+- `src/streams.rs` the runtime's streaming query registry behind `system.streams` (S16: metrics, `freshness_ms`, `backfill_ratio`, `state_hint` from `streams/advisor.rs`) and `register_gauges`, the aggregate `krishiv.stream.*` scrape gauges
 - `src/ingest_streams.rs` the runtime's push ingest calls behind `system.ingest_streams`
 - `src/stream/mod.rs` (feature `streaming`) `StreamingQuery`, its status and progress, `Session::streams`
 - `src/stream/registry.rs` the process's active streaming queries: admission, the query's thread, how a run ends
