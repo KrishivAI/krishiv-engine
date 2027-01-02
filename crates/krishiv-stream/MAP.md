@@ -275,7 +275,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `epoch_batched_adapts` (`krishiv.experimental.stream.adaptEpochs`),
   `commit_retry.rs` (`run/tests/commit_retry.rs`, `continuous/tests/commit_retry.rs`) `GroupCommit`: a group's sink commit,
   repeated with a doubling wait (100 ms to 10 s) until `krishiv.stream.sinkCommitRetryTimeout` has passed since the first
-  failure; a lost query or target (`CONCURRENT_STREAM_LOG_UPDATE`, a fenced writer, a lost commit mark, another sink) is never repeated; a cancel ends the wait, a stop does not,
+  failure; a lost query or target (`CONCURRENT_STREAM_LOG_UPDATE`, a fenced writer, another run that owns the mark, a lost commit mark, another sink) is never repeated; a cancel ends the wait, a stop does not,
   `source_commit.rs` (+ `source_commit/tests.rs`) `SourceCommits`: which manifest's positions a source's `committed`
   gets after a commit marker (its own epoch's; one manifest behind for a destructive source under
   `destructive_hold_back`), and the one repeat after a restart (S0 §5.4 step 3a, §6.1).

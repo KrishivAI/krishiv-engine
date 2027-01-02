@@ -204,7 +204,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     };
     let guarantee = resolve(requested, &effective([source_facts], delivery))
         .map_err(|unmet| unmet.into_error(asked_by))?;
-    // A replay writes the same rows only from the same plan.
+    // A replay writes the same rows only from the same plan in the same output mode.
     let replays = match &request.target {
         Target::Connector(_) => true,
         #[cfg(feature = "jdbc")]
@@ -212,8 +212,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         _ => false,
     };
     let plan_identity = if replays {
-        krishiv_plan_codec::identity(&plan)
-            .map_err(|e| crate::partitions::internal(e.to_string()))?
+        let identity = krishiv_plan_codec::identity(&plan)
+            .map_err(|e| crate::partitions::internal(e.to_string()))?;
+        in_mode(identity, request.mode)
     } else {
         Vec::new()
     };
@@ -549,6 +550,17 @@ fn described_sink(target: &Target) -> (&str, bool) {
     }
 }
 
+/// The identity of a plan run in `mode`. An aggregate writes every group in complete mode and only the changed ones in
+/// update mode, and the plan does not say which. Complete mode alone adds to the bytes: it needs an aggregate, append
+/// mode refuses one, and without one update writes what append does.
+fn in_mode(mut identity: Vec<u8>, mode: OutputMode) -> Vec<u8> {
+    match mode {
+        OutputMode::Append | OutputMode::Update => {}
+        OutputMode::Complete => identity.extend_from_slice(b"\0complete"),
+    }
+    identity
+}
+
 /// The output mode as the runtime names it.
 fn sink_mode(mode: OutputMode) -> MemoryMode {
     match mode {
@@ -745,4 +757,17 @@ pub(crate) fn plain(
             ))),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_mode_is_part_of_a_replayed_plan() {
+        let of = |mode| in_mode(b"plan".to_vec(), mode);
+        assert_eq!(of(OutputMode::Append), b"plan");
+        assert_eq!(of(OutputMode::Update), b"plan");
+        assert_ne!(of(OutputMode::Complete), b"plan");
+    }
 }

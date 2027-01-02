@@ -407,3 +407,50 @@ async fn exactly_once_is_refused_where_it_cannot_hold() {
     assert!(e.to_string().contains("`krishiv.delivery` asks"), "{e}");
     assert!(s.streams().active().is_empty());
 }
+
+/// A replayed epoch in another output mode would leave out groups the first attempt wrote, or add some.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "an aggregate needs the feature krishiv-session/streaming-state"]
+async fn an_epoch_without_a_checkpoint_is_not_replayed_in_another_output_mode() {
+    let broker = FakeBroker::start().await.expect("broker");
+    broker.create_topic("t", 2);
+    broker.create_topic("out", 1);
+    let folder = tempfile::tempdir().expect("a folder");
+    let checkpoint = folder.path().join("c").display().to_string();
+    let count = |s: &Session, mode: &str| {
+        read(s, &broker, &[("maxOffsetsPerTrigger", "4")])
+            .select_expr(["n % 2 AS k"])
+            .expect("select")
+            .group_by(["k"])
+            .count()
+            .select_expr(["CAST(count AS STRING) AS value"])
+            .expect("select")
+            .write_stream()
+            .format("kafka")
+            .output_mode(mode)
+            .option("kafka.bootstrap.servers", &broker.bootstrap_servers())
+            .option("topic", "out")
+            .option("checkpointLocation", &checkpoint)
+            .trigger(Trigger::AvailableNow)
+    };
+    send(&broker, 0, 10).await;
+    run(count(&session(&[EXACTLY_ONCE]), "complete")).await;
+    let before = written(&broker).await;
+    assert!(before.ends_with(&[5, 5]), "{before:?}");
+    forget_the_last_epoch(Path::new(&checkpoint));
+
+    let s = session(&[EXACTLY_ONCE]);
+    let query = count(&s, "update").start().await;
+    let end = match query {
+        Ok(query) => tokio::time::timeout(WAIT, query.await_termination())
+            .await
+            .expect("the query ends"),
+        Err(e) => Err(e),
+    };
+    let e = end.expect_err("another output mode").to_string();
+    assert!(e.contains("in another output mode"), "{e}");
+    assert_eq!(written(&broker).await, before);
+
+    run(count(&session(&[EXACTLY_ONCE]), "complete")).await;
+    assert_eq!(written(&broker).await, before);
+}
