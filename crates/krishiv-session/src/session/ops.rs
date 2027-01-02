@@ -1073,12 +1073,15 @@ impl Session {
                 krishiv_stream::checkpoint_root::CheckpointRoot::new(Arc::new(anchored), root);
             return Ok((root, checked.at.display, place));
         }
-        let place = match checked.at.display.strip_prefix("file:") {
-            Some(dir) => krishiv_stream::recovery::CheckpointLocation::Directory(dir.into()),
-            None => krishiv_stream::recovery::CheckpointLocation::Remote {
+        let place = if checked.at.display.starts_with("file:") {
+            // `file:/C:/x` must become `C:/x`, which stripping the prefix alone does not do.
+            let dir = krishiv_exec::files::native_path(&checked.at.display);
+            krishiv_stream::recovery::CheckpointLocation::Directory(dir)
+        } else {
+            krishiv_stream::recovery::CheckpointLocation::Remote {
                 registry: self.scoped_stores(&self.state.conf.query_snapshot().0),
                 url: Box::new(parse_object_url(text)?),
-            },
+            }
         };
         let root = krishiv_stream::checkpoint_root::CheckpointRoot::new(
             self.state.io.object_store(&checked.at.store)?,

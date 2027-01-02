@@ -80,7 +80,8 @@ platform = ["dep:krishiv-client"]
 # Strictly additive (ADR 0027); each forwards to the facade crate.
 iceberg = ["krishiv/iceberg"]
 delta = ["krishiv/delta"]
-streaming = ["krishiv/streaming"]
+streaming = ["krishiv/streaming", "krishiv-connect-server?/streaming"]
+streaming-state = ["streaming", "krishiv/streaming-state"]
 # Vortex files; needs a C++17 compiler and libclang on Linux, so it is opt-in and not in `full`.
 vortex = ["krishiv/vortex"]
 jdbc = ["krishiv/jdbc"]

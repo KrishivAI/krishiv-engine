@@ -88,6 +88,9 @@ query = (
 )
 ```
 
+The state of `dropDuplicates`, `distinct` and aggregations is kept in the checkpoint too, so counts and sums go on from
+where they stopped.
+
 The query goes on after the last batch it committed. It keeps its `id` and gets a new `runId`. A batch that was written
 but not committed comes again with the same number and the same rows. `spark.sql.streaming.checkpointLocation` names a
 parent folder for all queries instead; give each query a `queryName`, because a query without one gets a new folder at

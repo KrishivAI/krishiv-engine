@@ -175,12 +175,12 @@ fn subscribe(telemetry: &Telemetry) {
     if layers.is_empty() {
         return;
     }
-    if let Err(e) = tracing_subscriber::registry().with(layers).try_init() {
+    let enabled = tracing_subscriber::registry().with(layers).try_init();
+    if let Err(e) = &enabled {
         eprintln!("krishiv: telemetry not enabled: {e}");
-        return;
     }
     #[cfg(feature = "telemetry-logs")]
-    if log_rate.is_some() {
+    if enabled.is_ok() && log_rate.is_some() {
         krishiv_session::logging::mark_log_levels_read();
     }
 }

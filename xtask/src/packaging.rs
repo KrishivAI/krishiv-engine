@@ -281,25 +281,19 @@ const ROWS: &[Row] = &[
         source: Source::Crate("krishiv-connectors-kafka"),
         everywhere: None,
         reasons: &[
-            (
-                "wheel",
-                "the Python package cannot start a streaming query yet",
-            ),
+            ("wheel", "the Python package does not enable `kafka` yet"),
             (
                 "wheel-cp314t",
-                "the Python package cannot start a streaming query yet",
+                "the Python package does not enable `kafka` yet",
             ),
-            (
-                "cli-release",
-                "the server cannot start a streaming query yet",
-            ),
-            ("docker", "the server cannot start a streaming query yet"),
+            ("cli-release", "the server does not enable `kafka` yet"),
+            ("docker", "the server does not enable `kafka` yet"),
             (
                 "cargo-install",
-                "the CLI cannot start a streaming query yet",
+                "the CLI does not enable `kafka` by default",
             ),
             ("crate", "opt-in feature `kafka`"),
-            ("npm", "the addon cannot start a streaming query yet"),
+            ("npm", "the addon does not enable `kafka` yet"),
         ],
     },
     Row {

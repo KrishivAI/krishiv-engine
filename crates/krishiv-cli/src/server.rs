@@ -507,6 +507,13 @@ fn serve(args: &ServerArgs) -> Result<(), String> {
         )
         .await;
         // The last push, and the last handle on the engine runtime.
+        #[cfg_attr(
+            not(feature = "telemetry-otlp"),
+            expect(
+                clippy::drop_non_drop,
+                reason = "without the exporter the handle is empty"
+            )
+        )]
         drop(metrics);
         served
     });

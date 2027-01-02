@@ -192,3 +192,10 @@ fn a_plain_connection_is_asked_for_twice() {
     let plain = [("topics", "a"), ("url", "mqtt://broker"), ("tls", "false")];
     assert!(source(&plain).connection.tls.is_none());
 }
+
+#[test]
+fn a_source_that_tolerates_data_loss_may_lose_rows() {
+    let fail = |value| source(&[("topics", "a"), ("failOnDataLoss", value)]).may_lose();
+    assert!(!fail("true"));
+    assert!(fail("false"));
+}
