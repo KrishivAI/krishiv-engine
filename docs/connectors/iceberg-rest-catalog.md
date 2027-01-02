@@ -40,11 +40,11 @@ several people use, declare the catalog as in [Let the catalog decide who may re
 | `token`, `clientSecret` | none | a secret by reference: `env:NAME` or `file:/path`, never the value |
 | `clientId`, `tokenEndpoint`, `scope`, `audience` | none | `client-credentials` needs `clientId`, `clientSecret`, `tokenEndpoint` |
 | `delegation` | `exchange` | with `auth = delegated`: `exchange` (RFC 8693, needs `tokenEndpoint` and `audience`) or `forward` (the caller's own token; needs `audience`) |
-| `actorToken` | `client-credentials` | for `exchange`: how the server authenticates as the actor |
+| `actorToken` | `client-credentials` | for `exchange`: `client-credentials` sends a token of the server's own client (`clientId`, `clientSecret`) as the actor; `none` sends no actor token. With `none`, `clientId` and `clientSecret` are optional, and when set the server logs in as that client on the exchange request itself, which [Keycloak needs](#exchange-tokens-with-keycloak) |
 | `storage` | `vended` | `vended`: reads use the credentials the catalog hands out; a table the catalog gives no vended credential for, and a file outside the vended prefixes, are refused |
 | `tenants` | every tenant | the tenants that may use the catalog |
 | `allowInsecure` | `false` | allows an `http://` uri; server mode only |
-| `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is ignored, so set the store's endpoint in the session (`fs.s3a.endpoint`) |
+| `allowConfigKeys` | none | catalog-supplied config keys that may be applied. The declaration accepts it, but no key is applied yet: a vended `s3.endpoint` is never used, so set the store's endpoint in the session (`fs.s3a.endpoint`); without it, vended keys for a store that is not AWS are refused |
 | `option.prefix` | none | the REST path prefix (`v1/<prefix>/...`): plain segments separated by `/`. A `prefix` in the server's `/v1/config` `overrides` wins over it; it wins over one in `defaults` |
 | `option.write` | `false` | `true` lets `INSERT`, the DataFrame appends and the [DDL below](#schemas-and-tables) change the catalog; `false` keeps it read-only |
 | `option.signingName` | | turns on AWS SigV4 signing of catalog requests for this service name; needs `option.region`, `option.accessKeyId` and `option.secretAccessKey` (optional `option.sessionToken`; secrets are `env:NAME` or `file:/path`), cannot be combined with another auth setting, and is required for Amazon S3 Tables |
@@ -53,10 +53,27 @@ several people use, declare the catalog as in [Let the catalog decide who may re
 bound one request, one piece of metadata and one schema. With `auth = delegated` every request carries the calling user's identity, so the
 catalog decides what that user may see. `delegation` and `vended` are reserved names, not catalogs.
 
+## Exchange tokens with Keycloak
+
+Keycloak exchanges a token only for a client that logs in on the same request, and takes no actor token:
+
+```text
+krishiv.catalog.lake.auth          = delegated
+krishiv.catalog.lake.delegation    = exchange
+krishiv.catalog.lake.actorToken    = none
+krishiv.catalog.lake.tokenEndpoint = https://keycloak.example.com/realms/lake/protocol/openid-connect/token
+krishiv.catalog.lake.audience      = lakekeeper
+krishiv.catalog.lake.clientId      = krishiv
+krishiv.catalog.lake.clientSecret  = env:KRISHIV_CLIENT_SECRET
+```
+
+In Keycloak, turn on "Standard token exchange" for the client `krishiv`, and make sure that the users' tokens name
+`krishiv` in their audience and that the client may ask for the catalog's audience.
+
 ## Let the catalog decide who may read
 
-On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user of Spark Connect when all four of
-these are true:
+On a shared server, the catalog's own rights (Lakekeeper with OpenFGA, for example) hold for each user of Spark Connect, Flight SQL and the SQL
+statement API when all four of these are true:
 
 1. Clients log in with OIDC, so every request carries the user's own token.
 2. The catalog has `auth = delegated`. The catalog then sees the user, not the server.
@@ -77,8 +94,8 @@ A user without the right to a table is then refused, and so is a read of the tab
 answers 404, as Lakekeeper does for a table the user may not see, the user gets `TABLE_OR_VIEW_NOT_FOUND`, as for a table that does not
 exist. When it answers 403, the user gets `KRISHIV_CATALOG_FAILURE` with that status, which tells them that the catalog refused the request.
 
-Flight SQL and the SQL statement API do not pass the user's token to a delegated catalog yet. Use Spark Connect for these tables: the other
-two answer `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`, also for users who have the right.
+A client that logs in with a static service token or a client certificate has no user token to pass on. A delegated catalog then refuses
+with `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`.
 
 **When the catalog's rights do not hold for each user.** In these setups Krishiv's roles decide, not the catalog's table rights:
 
@@ -90,8 +107,8 @@ two answer `KRISHIV_CATALOG_DELEGATION_UNAVAILABLE`, also for users who have the
 | No login on the server | There are no users to tell apart. A delegated catalog refuses, but listed paths are open to everyone |
 | An embedded session | The process holds the keys, so its user has the rights of those keys |
 
-**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user, so a user who has just read the table
-can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
+**After a right is taken away.** The server keeps a table's metadata for 30 seconds for each user and the claims of their token, so a
+user who has just read the table can read it for up to 30 seconds more. Storage credentials that were already handed out stay valid until they expire; the catalog sets
 that time.
 
 A permanent view made in Krishiv over such a table is not under the catalog's rights; see

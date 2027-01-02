@@ -184,6 +184,12 @@ fn rest_auth(
             Ok(krishiv_common::secret::SecretString::new(""))
         }
     };
+    let login = |c: &krishiv_session::catalog_decl::ActorClient| -> Result<_, KrishivError> {
+        Ok((
+            c.client_id.clone(),
+            secret(&c.client_secret, "clientSecret")?,
+        ))
+    };
     Ok(match &decl.auth {
         CatalogAuth::None if decl.options.contains_key("signingName") => sigv4_auth(decl, resolve)?,
         CatalogAuth::None => RestAuth::None,
@@ -223,18 +229,14 @@ fn rest_auth(
             token_endpoint,
             scope,
             actor,
+            client,
         } => RestAuth::Delegated {
             forward: *delegation == Delegation::Forward,
             audience: audience.clone(),
             token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
             scope: scope.clone(),
-            actor: match actor {
-                Some(a) => Some((
-                    a.client_id.clone(),
-                    secret(&a.client_secret, "clientSecret")?,
-                )),
-                None => None,
-            },
+            actor: actor.as_ref().map(login).transpose()?,
+            client: client.as_ref().map(login).transpose()?,
             limits: DelegationLimits {
                 max_exchanges_per_minute: deps.max_exchanges_per_minute,
                 max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
@@ -559,6 +561,8 @@ mod time_travel_tests;
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_live_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]

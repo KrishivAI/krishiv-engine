@@ -4,13 +4,13 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use krishiv_exec::physical::{OperatorId, PhysNode, StreamWatermarkPlan};
+use krishiv_exec::physical::{OperatorId, PhysNode, StreamDedupTime, StreamWatermarkPlan};
 use krishiv_plan::analyzer::testing::block_on;
 use krishiv_plan::analyzer::{Analyzer as _, DefaultAnalyzer};
 use krishiv_plan::{AttrId, Expr, LogicalPlan, Plan, PlanNode, ReadSource, SourceId, StreamScan};
 use krishiv_types::stream::WatermarkId;
 
-use super::stream_aggregate::planned_stream;
+use super::stream_aggregate::{aggregates, planned_stream};
 use super::{Env, env};
 
 fn lowered(sql: &str) -> Plan {
@@ -122,4 +122,54 @@ fn a_delay_that_does_not_fit_in_microseconds_is_an_error() {
     let sql = "SELECT * FROM (SELECT timestamp_seconds(b) AS ts FROM t) AS w";
     let e = planned_stream(&env, &marked(&env, sql, i64::MAX)).unwrap_err();
     assert!(e.to_string().contains("microseconds"), "{e}");
+}
+
+/// The event times of the aggregates in the plan of `sql`, with the grouping keys they are among.
+fn times(sql: &str) -> Vec<(Option<StreamDedupTime>, Vec<usize>)> {
+    let env = env();
+    let root = planned_stream(&env, &marked(&env, sql, 1_000)).unwrap();
+    (aggregates(&root).into_iter())
+        .map(|a| (a.time, a.aggregate.group_by))
+        .collect()
+}
+
+#[test]
+fn an_aggregate_names_the_grouping_key_with_the_watermark() {
+    let from = "FROM (SELECT a, timestamp_seconds(b) AS ts FROM t) AS w";
+    for (key, window) in [
+        ("ts", false),
+        ("window(ts, '10 seconds')", true),
+        ("window(ts, '10 seconds', '5 seconds')", true),
+    ] {
+        let sql = format!("SELECT a, {key}, count(*) {from} GROUP BY a, {key}");
+        let found = times(&sql);
+        let [(Some(time), keys)] = &found[..] else {
+            panic!("one aggregate by an event time: {found:?}")
+        };
+        assert_eq!(time.window, window, "{sql}");
+        assert_eq!(keys[1], time.column, "{sql}");
+    }
+
+    let by_a = times(&format!("SELECT a, count(*) {from} GROUP BY a"));
+    assert_eq!(by_a[0].0, None, "the watermark is on no key");
+}
+
+#[test]
+fn an_aggregate_by_two_event_times_is_refused() {
+    let env = env();
+    let sql = "SELECT ts, window(ts, '10 seconds'), count(*) \
+               FROM (SELECT timestamp_seconds(b) AS ts FROM t) AS w GROUP BY ts, window(ts, '10 seconds')";
+    let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
+    assert!(e.to_string().contains("more than one event time"), "{e}");
+}
+
+/// Session windows need an operator of their own, which merges them.
+#[test]
+fn a_session_window_over_a_stream_is_refused() {
+    let env = env();
+    let sql = "SELECT a, session_window(ts, '5 seconds'), count(*) \
+               FROM (SELECT a, timestamp_seconds(b) AS ts FROM t) AS w \
+               GROUP BY a, session_window(ts, '5 seconds')";
+    let e = planned_stream(&env, &marked(&env, sql, 0)).unwrap_err();
+    assert!(e.to_string().contains("a session window"), "{e}");
 }

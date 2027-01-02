@@ -113,7 +113,8 @@ pub use self::stores::{
 };
 pub use self::upload::Upload;
 use crate::error::{
-    Result, cancelled, changed, internal, read_failed, request_error, store_failed, write_failed,
+    Result, cancelled, changed, internal, read_failed, request_error, store_failed,
+    store_write_failed, write_failed,
 };
 use crate::format::{FileFormat, FileMetadata, MetadataNeeds, ReadAt};
 use crate::options::{FormatOptions, NoSecrets};
@@ -1603,7 +1604,7 @@ impl IoContext {
                 }
                 Ok(Some(Err(e))) => match transient(&e) {
                     Some(ra) => ra,
-                    None => return Err(write_failed(&display, &e.to_string())),
+                    None => return Err(store_write_failed(&display, &e)),
                 },
                 Err(_elapsed) => None,
             };

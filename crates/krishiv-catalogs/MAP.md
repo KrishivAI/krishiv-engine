@@ -79,7 +79,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `parse_limited`, `http/error.rs` `HttpError` (what the layer fails with; each catalog converts it, a status answer stays a response);
   `auth/tokens.rs` `RestAuth` and `Tokens`, the token source per request (static, or client-credentials reused until a tenth of its
   lifetime is left, the lifetime capped at a day, a 401 dropping only the token it refused; the default endpoint and scope come from the
-  catalog), `auth/delegated.rs` (described under `iceberg_rest`), `auth/oauth.rs` the token response and the OAuth `error` code.
+  catalog), `auth/delegated.rs` (described under `iceberg_rest`; `client`: the login of the exchange request itself, for Keycloak), `auth/oauth.rs` the token response and the OAuth `error` code.
 - `src/iceberg_sql/` (feature `sqlite`; IF-2a PR 1; no new dependency, the `rusqlite` of `sqlite`) Iceberg's JDBC ("SQL") catalog on a SQLite file, the one
   PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read: `views.rs` its views (rows with `iceberg_type = 'VIEW'`, V1 files only; a version 0 file has none): list, load (the row's metadata location, never the document) and drop, apart from tables, and `register_view`, `commit_view` (the row moves only when it still names the file the change was made from) and `rename_view`; `mod.rs` `IcebergSqlCatalog` (`open` / `open_read_only` / `open_in_memory`; namespaces as levels
   joined with `.`, a level with `.` refused, existence by a property row or a table at or below it, matched in Rust and never with `LIKE`; the reserved

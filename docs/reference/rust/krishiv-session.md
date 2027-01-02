@@ -1428,7 +1428,9 @@ holds no files, so it takes no `storage` and no `allowConfigKeys`.
 
 `auth = delegated` needs `.audience`; `exchange` needs `.tokenEndpoint`, and
 with `actorToken = client-credentials` also `.clientId` and `.clientSecret` (the server's own
-client, the exchange's actor). `forward` takes no token endpoint, client or actor setting. The
+client, the exchange's actor). With `actorToken = none` the two are optional, together: the server
+then logs in as that client on the exchange request itself and sends no actor token. `forward`
+takes no token endpoint, client or actor setting. The
 names `delegation` and `vended` are reserved: `krishiv.catalog.delegation.*` and
 `krishiv.catalog.vended.*` are engine settings, never a catalog.
 
@@ -1858,8 +1860,8 @@ The user's own token, when its audience names the catalog.
 - **WithSubscriber**
 #### Struct `ActorClient`
 
-The actor token of a token exchange: the server's own client credentials at the declared
-token endpoint.
+The server's own client credentials at the declared token endpoint of an exchange: for its actor
+token, or for the login of the exchange request itself.
 
 ```rust
 pub struct ActorClient {
@@ -1992,6 +1994,7 @@ pub enum CatalogAuth {
         token_endpoint: Option<String>,
         scope: Option<String>,
         actor: Option<ActorClient>,
+        client: Option<ActorClient>,
     },
 }
 ```
@@ -2039,6 +2042,7 @@ Fields:
 | `token_endpoint` | `Option<String>` | `tokenEndpoint` (required for `exchange`). |
 | `scope` | `Option<String>` | `scope`. |
 | `actor` | `Option<ActorClient>` | The actor of an exchange (`actorToken = client-credentials`); `None` sends none. |
+| `client` | `Option<ActorClient>` | The client the server logs in as on the exchange itself (`actorToken = none` with `clientId`<br>and `clientSecret`); `None` logs in as none. |
 
 ##### Implementations
 
@@ -12662,6 +12666,7 @@ pub struct DeployRequest {
     pub dry_run: bool,
     pub force: bool,
     pub adopt: bool,
+    // Some fields omitted
 }
 ```
 
@@ -12679,6 +12684,7 @@ pub struct DeployRequest {
 | `dry_run` | `bool` | Return the plan and write nothing. |
 | `force` | `bool` | Allow a full refresh that can lose data. |
 | `adopt` | `bool` | Adopt a storage location that already holds Krishiv content. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -13488,6 +13494,8 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
     pub trigger: RunTrigger,
+    pub writer: Option<RunWriter>,
+    // Some fields omitted
 }
 ```
 
@@ -13500,6 +13508,8 @@ pub struct RunRequest {
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `trigger` | `RunTrigger` | What started the run. Recorded with it; the run itself executes as the pipeline's owner. |
+| `writer` | `Option<RunWriter>` | The writer the run is started for, or `None` for a start that names none. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -14138,6 +14148,18 @@ pub use lifecycle::RunRecord;
 
 ```rust
 pub use run::RefreshKind;
+```
+
+#### Re-export `FirstSent`
+
+```rust
+pub use writer::FirstSent;
+```
+
+#### Re-export `RunWriter`
+
+```rust
+pub use writer::RunWriter;
 ```
 
 ## Module `resource_groups`

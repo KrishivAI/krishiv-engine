@@ -571,6 +571,42 @@ pub fn write_s3_table(
     .unwrap()
 }
 
+/// Whether this process has an S3 endpoint variable, which would stand in for the one a test leaves out and win over
+/// the one it sets. Then this runs the test binary's test `name` again without them, and the caller returns; this
+/// process's environment is never changed.
+#[cfg(test)]
+pub(crate) fn reran_without_s3_endpoint(name: &str) -> bool {
+    let set: Vec<_> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            let key = key.to_string_lossy().to_ascii_uppercase();
+            matches!(
+                &*key,
+                "AWS_ENDPOINT" | "AWS_ENDPOINT_URL" | "AWS_ENDPOINT_URL_S3"
+            )
+        })
+        .collect();
+    if set.is_empty() {
+        return false;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for key in set {
+        child.env_remove(key);
+    }
+    let out = child
+        .args(["--exact", name, "--nocapture"])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+    true
+}
+
 #[cfg(test)]
 #[test]
 fn completion_takes_only_the_parts_it_lists() {
