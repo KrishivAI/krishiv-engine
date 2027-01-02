@@ -20,7 +20,7 @@ use krishiv_exec::loader::{
 use krishiv_exec::physical::{PhysNode, ScanId, SplitFileRef};
 use krishiv_exec::planner::{FileTable, PhysicalPlan};
 use krishiv_exec::{ExecConfig, Executor, QueryContext, QueryId, WorkloadClass};
-use krishiv_io::{FormatOptions, IoConfig, IoContext, MetadataPins};
+use krishiv_io::{FormatOptions, IoConfig, IoContext, MetadataPins, StoreId};
 use krishiv_plan::analyzer::AnalyzedPlan;
 use object_store::path::Path;
 
@@ -312,7 +312,7 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
     for file in files {
         let parts: Vec<_> = file.path.parts().collect();
         // Deepest folder first; a folder that was looked at had its parents looked at too.
-        for depth in (0..parts.len()).rev() {
+        for depth in (top_folder(&file.store, cfg!(windows))..parts.len()).rev() {
             let folder: Path = parts.iter().take(depth).cloned().collect();
             if !seen.insert((file.store.clone(), folder.clone())) {
                 break;
@@ -336,6 +336,12 @@ async fn refuse_lake_folders(io: &IoContext, files: &[SplitFileRef]) -> Result<(
     Ok(())
 }
 
+/// How many parts the path of the topmost folder of `store` has: none, but on Windows a local path
+/// starts with its drive, and nothing lies above that.
+fn top_folder(store: &StoreId, windows: bool) -> usize {
+    usize::from(windows && store.key() == "file")
+}
+
 /// Whether `folder`, in the store of `file`, holds a file whose name ends with `suffix`.
 async fn holds(
     io: &IoContext,
@@ -356,4 +362,17 @@ fn not_files() -> KrishivError {
             .to_owned(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_topmost_local_folder_on_windows_is_a_drive() {
+        let (local, remote) = (StoreId::new("file"), StoreId::new("s3://bucket"));
+        assert_eq!(top_folder(&local, true), 1);
+        assert_eq!(top_folder(&local, false), 0);
+        assert_eq!(top_folder(&remote, true), 0);
+    }
 }
