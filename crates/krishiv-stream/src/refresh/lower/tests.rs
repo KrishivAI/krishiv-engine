@@ -213,6 +213,7 @@ pub(in crate::refresh) fn lower(
         restore: (restore.iter())
             .filter_map(|(id, snapshots)| Some((*id, RestoreFrom::for_tests(snapshots)?)))
             .collect(),
+        // The slots follow from the names, so every refresh of a plan has the same.
         layouts: BTreeMap::new(),
         eval: StreamAggregateEval::default(),
     };

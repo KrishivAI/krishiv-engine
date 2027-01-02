@@ -11,6 +11,7 @@
 #[path = "common/suites.rs"]
 mod suites;
 
+use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
     PhysNode, PhysicalPlan, WorkerContext, exchange_schemas, instantiate,
 };
@@ -172,4 +173,104 @@ fn a_barrier_plan_round_trips_without_its_guarded_scans() {
         "decode(encode(p)) != p without its set"
     );
     assert!(back != plan, "the guarded set is part of plan equality");
+}
+
+/// Whether a partial aggregate's states cross a join before a final aggregate
+/// merges them.
+fn partial_crosses_a_join(root: &PhysNode) -> bool {
+    let mut stack = vec![(root, false)];
+    while let Some((node, below)) = stack.pop() {
+        let below = match node {
+            PhysNode::Aggregate { aggregate, .. } => match aggregate.output {
+                AggregateOutput::Partial if below => return true,
+                AggregateOutput::Final => false,
+                _ => below,
+            },
+            PhysNode::HashJoin(_) | PhysNode::SortMergeJoin(_) | PhysNode::NestedLoopJoin(_) => {
+                true
+            }
+            _ => below,
+        };
+        stack.extend(node.children().into_iter().map(|c| (c, below)));
+    }
+    false
+}
+
+/// Rolling upgrades (ADR 0040): while a live worker lacks the optimization
+/// features, the planner masks them (`masked_config`). Every TPC-H and
+/// TPC-DS plan made for such a reader uses none of them, so the reader
+/// decodes it; planned for a full reader, the same queries use each
+/// maskable feature somewhere (else this test would prove nothing).
+#[test]
+fn plans_for_a_reader_without_optimizations_use_none_of_them() {
+    use std::collections::BTreeSet;
+
+    use krishiv_plan_codec::{
+        Feature, FeatureKind, Limits, ReaderFeatures, decode_with, mask_of, plan_features,
+    };
+
+    let old = ReaderFeatures::only(
+        Feature::ALL
+            .iter()
+            .copied()
+            .filter(|f| f.kind() == FeatureKind::Semantic),
+    );
+    let maskable: BTreeSet<Feature> = Feature::ALL
+        .iter()
+        .copied()
+        .filter(|f| mask_of(*f).is_some())
+        .collect();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut seen = BTreeSet::new();
+    for (suite_name, suite) in [("tpch", Suite::tpch(&rt)), ("tpcds", Suite::tpcds())] {
+        for (name, sql) in queries(suite_name) {
+            let Ok(full) = suite.plan(&sql) else {
+                continue;
+            };
+            seen.extend(plan_features(&full).intersection(&maskable).copied());
+            let plan = suite
+                .plan_for(&sql, &old)
+                .unwrap_or_else(|e| panic!("{suite_name} {name}: {e}"));
+            // The header also declares `partial_aggregate` for a two-phase
+            // aggregate under a join, which masking cannot remove: every
+            // released reader has the feature, and only a partial whose
+            // states cross a join before their merge is eager.
+            let used: Vec<_> = plan_features(&plan)
+                .into_iter()
+                .filter(|f| f.kind() == FeatureKind::Optimization)
+                .filter(|f| *f != Feature::PartialAggregate || partial_crosses_a_join(plan.root()))
+                .collect();
+            assert!(used.is_empty(), "{suite_name} {name} still uses {used:?}");
+            let reader = if plan_features(&plan).contains(&Feature::PartialAggregate) {
+                ReaderFeatures::only(
+                    Feature::ALL
+                        .iter()
+                        .copied()
+                        .filter(|f| f.kind() == FeatureKind::Semantic)
+                        .chain([Feature::PartialAggregate]),
+                )
+            } else {
+                old.clone()
+            };
+            let bytes = encode(&plan).unwrap();
+            decode_with(&bytes, &Limits::default(), &reader)
+                .unwrap_or_else(|e| panic!("{suite_name} {name}: the older reader refuses: {e}"));
+        }
+    }
+    // The fixture's tables are one scan unit each, so no plan late-fetches
+    // (a fetch of one unit is never cheaper); its mask, `maxRows` 0, refuses
+    // every top-N before anything else is checked.
+    let mut expected = maskable;
+    expected.remove(&Feature::LateFetch);
+    // The rollup chain finalising per set needs estimates of a parent of at
+    // least 100,000 rows that does not reduce (`krishiv-optimizer`
+    // `rollup_chain::MIN_PARENT_ROWS`), which these fixtures never give; its
+    // switch is checked by the optimizer's `tests/it/rollup_chain.rs`
+    // ("finalisation off") and the rows by `krishiv-exec`
+    // `tests/planner/rollup_chain.rs`.
+    expected.remove(&Feature::FinalizeState);
+    assert_eq!(seen, expected, "a maskable feature no suite query uses");
 }

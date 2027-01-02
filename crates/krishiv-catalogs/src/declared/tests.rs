@@ -59,7 +59,7 @@ pub(super) fn decl(pairs: &[(&str, &str)], mode: DeclMode) -> CatalogDecl {
     let mut d = CatalogDeclarations::parse(
         pairs.iter().copied(),
         mode,
-        &[CatalogType::IcebergRest],
+        &[CatalogType::IcebergRest, CatalogType::Unity],
         None,
     )
     .unwrap();

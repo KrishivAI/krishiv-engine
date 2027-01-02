@@ -4,8 +4,12 @@
 
 use std::ops::Range;
 
-use arrow_array::{Array, ArrayRef};
-use arrow_schema::{ArrowError, SchemaRef};
+use arrow_array::cast::AsArray;
+use arrow_array::{
+    Array, ArrayRef, BinaryViewArray, FixedSizeListArray, StringViewArray, StructArray,
+};
+use arrow_data::ArrayData;
+use arrow_schema::{ArrowError, DataType, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
@@ -51,6 +55,66 @@ pub(crate) fn resize(memory: &mut Reservation, bytes: usize) -> Option<usize> {
     }
     let missing = bytes - size;
     memory.try_grow(missing).is_err().then_some(missing)
+}
+
+/// The bytes of the rows of `batch`, their weights and the batch's own objects, which an operator charges when it holds
+/// a Δ.
+///
+/// The rows count with their own bytes, not with those of the buffers they are slices of: an exchange gives every
+/// partition a slice of the same batch, so the whole buffers would be charged once per task. The slices of all tasks add
+/// up to them. The array objects are not shared: each slice has its own, also for the children of a nested column, and
+/// they outweigh the rows of a small one.
+pub(crate) fn held_batch_bytes(batch: &Batch) -> usize {
+    let own = size_of::<Batch>() + batch.num_rows() * size_of::<i64>();
+    let columns = batch.data().columns().iter().map(held_array_bytes);
+    columns.fold(own, usize::saturating_add)
+}
+
+/// What an array takes besides its fields and buffers: the `Arc` that owns it, with its two counters.
+const ARRAY_OWNER: usize = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+
+/// The bytes of the rows of one column or child of a held batch, and of its array objects at every depth.
+fn held_array_bytes(array: &ArrayRef) -> usize {
+    let nulls = array.nulls().map_or(0, |_| array.len().div_ceil(8));
+    let views = array.len() * size_of::<u128>();
+    // Slicing a struct or a fixed-size list slices its children into new arrays, so they are counted one by one. A
+    // slice of views keeps all their text, so that is counted view by view.
+    match array.data_type() {
+        DataType::Struct(_) => {
+            let own = ARRAY_OWNER + size_of::<StructArray>() + nulls;
+            let children = array.as_struct().columns().iter().map(held_array_bytes);
+            children.fold(own, usize::saturating_add)
+        }
+        DataType::FixedSizeList(..) => {
+            let own = ARRAY_OWNER + size_of::<FixedSizeListArray>() + nulls;
+            own.saturating_add(held_array_bytes(array.as_fixed_size_list().values()))
+        }
+        DataType::Utf8View => {
+            let text = array.as_string_view().total_buffer_bytes_used();
+            ARRAY_OWNER + size_of::<StringViewArray>() + nulls + views + text
+        }
+        DataType::BinaryView => {
+            let text = array.as_binary_view().total_buffer_bytes_used();
+            ARRAY_OWNER + size_of::<BinaryViewArray>() + nulls + views + text
+        }
+        // The children of the other nested types may be shared between slices; they count for each of them.
+        _ => {
+            let data = array.to_data();
+            let rows = data
+                .get_slice_memory_size()
+                .unwrap_or_else(|_| array.get_array_memory_size());
+            let objects = array
+                .get_array_memory_size()
+                .saturating_sub(array.get_buffer_memory_size());
+            rows.saturating_add(objects)
+                .saturating_add(arrays_in(&data) * ARRAY_OWNER)
+        }
+    }
+}
+
+/// The arrays in `data`: itself and its children at every depth.
+fn arrays_in(data: &ArrayData) -> usize {
+    1 + data.child_data().iter().map(arrays_in).sum::<usize>()
 }
 
 /// What an epoch's Δ of `rows` rows in `pending_bytes` of batches needs before any state is read: its columns joined,
@@ -251,6 +315,11 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::types::Int64Type;
+    use arrow_array::{Int64Array, ListArray, RecordBatch, StringArray};
+    use arrow_schema::{Field, Fields};
     use krishiv_state::{StateSlot, ValueSchemaId};
 
     use super::*;
@@ -269,5 +338,93 @@ mod tests {
         weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
         weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
         weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
+    }
+
+    /// An exchange gives every task a slice of one batch: together they charge its rows once, text in views as well.
+    #[test]
+    fn slices_of_a_batch_charge_their_own_rows() {
+        let text: Vec<Option<String>> = (0..960)
+            .map(|i| (i % 5 != 0).then(|| format!("a text that is not inlined {i:04}")))
+            .collect();
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("n", Arc::new(Int64Array::from_iter_values(0..960))),
+            ("s", Arc::new(text.iter().cloned().collect::<StringArray>())),
+            ("v", Arc::new(text.iter().collect::<StringViewArray>())),
+            (
+                "b",
+                Arc::new(
+                    text.iter()
+                        .map(|t| t.as_ref().map(String::as_bytes))
+                        .collect::<BinaryViewArray>(),
+                ),
+            ),
+        ];
+        let data = RecordBatch::try_from_iter(columns).expect("a batch");
+        let bytes = |data: RecordBatch| {
+            let weights = Int64Array::from_value(1, data.num_rows());
+            held_batch_bytes(&Batch::with_weights(data, Weights::Column(weights)).expect("a delta"))
+        };
+        let whole = bytes(data.clone());
+        // 768 texts of 31 bytes in three columns, and 52 bytes of numbers, offsets and views in each row.
+        assert!(whole >= 3 * 768 * 31 + 960 * 52, "{whole}");
+        let objects = size_of::<Batch>() + 4 * 32;
+        assert!(
+            whole <= data.get_array_memory_size() + 960 * 8 + objects,
+            "{whole}"
+        );
+        let slices: usize = (0..24).map(|i| bytes(data.slice(i * 40, 40))).sum();
+        // Each slice has its own array objects and one more offset, as a slice without rows has.
+        assert_eq!(slices, whole + 23 * bytes(data.slice(0, 0)));
+    }
+
+    /// What a batch of one row of `column` charges.
+    fn one_row(column: &ArrayRef) -> usize {
+        let data = RecordBatch::try_from_iter([("c", column.slice(7, 1))]).expect("a batch");
+        let weights = Weights::Column(Int64Array::from_value(1, 1));
+        held_batch_bytes(&Batch::with_weights(data, weights).expect("a delta"))
+    }
+
+    /// The array objects of a slice are its own: a batch of one number takes far more than the number and its weight.
+    /// Every child of a nested column is an array with an owner too.
+    #[test]
+    fn a_small_slice_charges_its_array_objects() {
+        let numbers: ArrayRef = Arc::new(Int64Array::from_iter_values(0..960));
+        let owner = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+        let number = owner + size_of::<Int64Array>() + 8;
+        let batch = size_of::<Batch>() + 8;
+        assert_eq!(one_row(&numbers), batch + number);
+
+        let fields: Fields = (0..128)
+            .map(|i| Field::new(format!("n{i}"), DataType::Int64, true))
+            .collect();
+        let wide = StructArray::new(fields, vec![Arc::clone(&numbers); 128], None);
+        let wide_bytes = batch + owner + size_of::<StructArray>() + 128 * number;
+        assert_eq!(one_row(&(Arc::new(wide) as ArrayRef)), wide_bytes);
+
+        let item = Arc::new(Field::new("item", DataType::Int64, true));
+        let pairs = FixedSizeListArray::new(item, 2, Arc::clone(&numbers), None);
+        let pair_bytes = batch + owner + size_of::<FixedSizeListArray>() + number + 8;
+        assert_eq!(one_row(&(Arc::new(pairs) as ArrayRef)), pair_bytes);
+
+        let lists = (0..9).map(|i| Some(vec![Some(i)]));
+        let lists = ListArray::from_iter_primitive::<Int64Type, _, _>(lists);
+        let list_bytes = batch + owner + size_of::<ListArray>() + 2 * 4 + number;
+        assert!(one_row(&(Arc::new(lists) as ArrayRef)) >= list_bytes);
+    }
+
+    /// Text in views inside a struct is counted view by view, as it is in a column: not all of it for every slice.
+    #[test]
+    fn a_slice_of_nested_views_charges_its_own_text() {
+        let text: StringViewArray = (0..960)
+            .map(|i| Some(format!("a text that is not inlined {i:04}")))
+            .collect();
+        let text: ArrayRef = Arc::new(text);
+        let field = Arc::new(Field::new("v", DataType::Utf8View, true));
+        let nested: ArrayRef = Arc::new(StructArray::from(vec![(field, Arc::clone(&text))]));
+        let owner = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+        assert_eq!(
+            one_row(&nested),
+            one_row(&text) + owner + size_of::<StructArray>()
+        );
     }
 }

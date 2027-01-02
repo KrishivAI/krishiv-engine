@@ -32,8 +32,8 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, Table, arrow_error, concat, epoch_scratch, internal, own_group, refused, resize,
-    weight_value,
+    Evaluated, Table, arrow_error, concat, epoch_scratch, held_batch_bytes, internal, own_group,
+    refused, resize, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -484,7 +484,7 @@ impl StreamDeltaJoin {
         if batch.data().num_rows() == 0 {
             return Ok(OperatorOutput::NeedMoreInput(None));
         }
-        let bytes = batch.data().get_array_memory_size() + batch.data().num_rows() * 8;
+        let bytes = held_batch_bytes(batch);
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }

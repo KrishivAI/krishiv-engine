@@ -159,7 +159,8 @@ impl QueryState {
             CheckpointLocation::Directory(dir) => SlateDbBackend::local(dir, &options)?,
             #[cfg(unix)]
             CheckpointLocation::Anchored { store, root } => {
-                SlateDbBackend::new(StateStore::anchored(store.clone()), root.clone(), &options)
+                let store = StateStore::anchored(store.clone(), root.clone());
+                SlateDbBackend::new(store, object_store::path::Path::default(), &options)
             }
             CheckpointLocation::Remote { registry, url } => SlateDbBackend::new(
                 StateStore::remote(registry, url)?,
@@ -634,7 +635,7 @@ impl StateStart {
 
     /// Assigns the state of a start that passed its checks to the plan's operators, which open it
     /// themselves ([`StreamStateOp::local_state`](crate::operator::StreamStateOp::local_state)):
-    /// each one's id, the slots of its states and the snapshots it restores. Nothing is opened here.
+    /// each one's id, the slots of its states, and the snapshots it restores. Nothing is opened here.
     ///
     /// The claim moves into the [`StateAssignment`], which must live until the operators closed
     /// their state.
@@ -784,8 +785,7 @@ impl StateStart {
     }
 }
 
-/// The operators' ids of a start (`true`: restored) and their layouts, in the plan's order, the next free id and
-/// slot, and the partition count.
+/// The operators' ids (`true`: restored) and state slots of a start, the next free ones and the partition count.
 struct Assigned {
     ids: Vec<(StateOperatorId, bool)>,
     layouts: Vec<OperatorLayout>,
@@ -801,12 +801,12 @@ pub struct AssignedState {
     pub id: StateOperatorId,
     /// What it keeps.
     pub descriptor: OperatorDescriptor,
-    /// The slots of its states.
+    /// The slots of its states: those of the restored manifest, or new ones.
     pub layout: OperatorLayout,
-    /// Its states that the restored manifest does not have: they start empty.
+    /// The names of the states the restored manifest does not hold, which start empty.
     pub new_states: Vec<String>,
-    /// Its snapshots in the restored manifest, one per partition, none when it had no state; `None`
-    /// when no checkpoint was restored.
+    /// The restored checkpoint with the operator's snapshots in it, one per partition; none when
+    /// the operator starts with no state. `None` for a new query.
     pub restore: Option<RestoreFrom>,
 }
 

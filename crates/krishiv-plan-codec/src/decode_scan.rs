@@ -8,9 +8,12 @@ use krishiv_io::{ColumnPath, FilterId};
 use krishiv_plan::{Canonical, Pin, ReadSource, Scan, TableVersion, TimeTravel};
 
 use crate::arrow::type_from;
-use crate::decode::{Decoder, bound_column, layout, read_source, required};
+use crate::decode::{Decoder, bound_column, layout, required};
 use crate::error::{CodecError, Result};
+use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
+use crate::secrets::SecretSlots;
+use crate::source::decode_read_source;
 
 /// The version a table is read at. A schema id (feature `pinned_schema`) says which schema that version is read
 /// under, so one without a version is a damaged plan.
@@ -27,8 +30,11 @@ pub(crate) fn pin(version: Option<i64>, schema_id: Option<i32>) -> Result<Option
 }
 
 /// The source of a written table, with the branch it commits to (feature `table_write_branch`).
-pub(crate) fn write_source(table: &pb::TableRef) -> Result<ReadSource> {
-    let source = read_source(required(&table.source, "a written table's source")?)?;
+pub(crate) fn write_source(table: &pb::TableRef, secrets: &SecretSlots<'_>) -> Result<ReadSource> {
+    let source = decode_read_source(
+        required(&table.source, "a written table's source")?,
+        secrets,
+    )?;
     match (&table.branch, &source) {
         (None, _) => Ok(source),
         (Some(name), ReadSource::Table { .. }) if !name.is_empty() => {
@@ -40,7 +46,7 @@ pub(crate) fn write_source(table: &pb::TableRef) -> Result<ReadSource> {
     }
 }
 
-impl Decoder {
+impl Decoder<'_> {
     pub(crate) fn scan(&self, s: &pb::ScanNode) -> Result<ScanNode> {
         let filter = s
             .filter
@@ -54,10 +60,9 @@ impl Decoder {
             })
             .transpose()?;
         let row_stage = required(&s.row_stage, "the row stage settings")?;
-        Ok(ScanNode {
-            id: ScanId(s.id),
-            scan: Scan {
-                source: read_source(required(&s.source, "a scan source")?)?,
+        let scan = checked(
+            Scan {
+                source: decode_read_source(required(&s.source, "a scan source")?, &self.secrets)?,
                 output: s.output.iter().map(bound_column).collect::<Result<_>>()?,
                 version: pin(s.version, s.schema_id)?,
                 variant_requests: s
@@ -65,7 +70,13 @@ impl Decoder {
                     .iter()
                     .map(crate::decode_variant::variant_request)
                     .collect::<Result<_>>()?,
+                identity: decode_identity(s.identity.as_ref())?,
             },
+            None,
+        )?;
+        Ok(ScanNode {
+            id: ScanId(s.id),
+            scan,
             projection: s
                 .projection
                 .iter()

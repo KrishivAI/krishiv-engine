@@ -412,14 +412,16 @@ impl Session {
         // Drops only if the namespace still holds the entries the policy was asked about: a table
         // another session made meanwhile is never removed on an answer about another one.
         let dropped = self.with_view_names(|| {
-            let store = &self.state.catalog.store;
-            let tables = store.drop_namespace_matching(&name, cascade, held.as_deref())?;
-            let mut forgotten = Ok(());
-            for t in &tables {
-                forgotten = forgotten.and(self.forget_views_of(t));
+            // Read before anything goes: a store that cannot be read leaves the namespace as it was. The drop takes
+            // the entries of `held` or none.
+            let mut views = Vec::new();
+            for t in held.iter().flatten() {
+                views.extend(self.views_of(t)?);
             }
-            Ok((tables, forgotten))
-        });
+            let store = &self.state.catalog.store;
+            let dropped = store.drop_namespace_matching(&name, cascade, held.as_deref());
+            Ok::<_, KrishivError>(dropped.map(|tables| (tables, self.forget_views(&views))))
+        })?;
         match dropped {
             Ok((tables, forgotten)) => {
                 for t in &tables {
@@ -1905,6 +1907,7 @@ pub(crate) use delta_writes::{DeltaTarget, create_local_root, delta_source};
 
 pub(crate) mod ingest;
 mod merge;
+pub(crate) use merge::table_source_text;
 pub(crate) use merge::{ClauseKind, MergeFrameAction, MergeFrameClause, MergeFrameParts};
 mod merge_checks;
 mod merge_source;
