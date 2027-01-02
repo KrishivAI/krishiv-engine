@@ -61,7 +61,8 @@ fn get(c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     element_of("get", c)
 }
 
-/// `element_at` / `try_element_at`: the array element or the map value.
+/// `element_at` / `try_element_at`: the array element or the map value. Spark analyzes
+/// `try_element_at` as the `element_at` it stands for, so the errors of both name `element_at`.
 fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, KrishivError> {
     match c.data_type(0) {
         Some(DataType::Map(m))
@@ -69,8 +70,8 @@ fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, Kr
                 || no_common_type(m.key_type(), c.data_type(1)) =>
         {
             Err(DatatypeMismatchMapFunctionDiffTypes {
-                sql_expr: call_sql(name, c),
-                function_name: format!("`{name}`"),
+                sql_expr: call_sql("element_at", c),
+                function_name: "`element_at`".to_owned(),
                 data_type: "\"MAP\"".to_owned(),
                 left_type: quoted(c.data_type(0)),
                 right_type: quoted(c.data_type(1)),
@@ -81,14 +82,14 @@ fn element_at_named(name: &'static str, c: &CallTypes<'_>) -> Result<ArgType, Kr
         // Spark's `ElementAt` widens a `TINYINT` or `SMALLINT` index to
         // `INT`; a `BIGINT`, fraction or other type is not cast.
         Some(DataType::Array(_)) if !int_index(c.data_type(1)) => {
-            Err(unexpected(name, c, 1, "\"INT\""))
+            Err(unexpected("element_at", c, 1, "\"INT\""))
         }
         Some(DataType::Array(a)) if name == "element_at" => Ok(ArgType::new(
             a.element_type().clone(),
             array_element_nullable(c, a),
         )),
         Some(DataType::Array(_)) => element_of(name, c),
-        _ => Err(unexpected(name, c, 0, "(\"ARRAY\" or \"MAP\")")),
+        _ => Err(unexpected("element_at", c, 0, "(\"ARRAY\" or \"MAP\")")),
     }
 }
 

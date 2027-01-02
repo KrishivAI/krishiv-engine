@@ -4,7 +4,8 @@
 //! `element_at` counts from 1, negative indexes from the end; index 0 is
 //! `INVALID_INDEX_OF_ZERO` (also for `try_element_at`), and an index past
 //! the array is `INVALID_ARRAY_INDEX_IN_ELEMENT_AT` with ANSI on and NULL
-//! otherwise (always NULL for `try_element_at`). `get` counts from 0 and is
+//! otherwise (NULL for `try_element_at`). Before Spark 4.3 the index
+//! `Int.MinValue` fails in both, whatever ANSI says. `get` counts from 0 and is
 //! NULL out of range. On a map, a missing key is NULL. A NULL array, map,
 //! index or key is NULL.
 
@@ -45,13 +46,13 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
         ("get", [DataType::List(f), DataType::Int32]) => {
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, Access::Get, ansi)
+                by_index(x, Access::Get, ansi, false)
             }))
         }
         ("__subscript", [DataType::List(f), DataType::Int32]) => {
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, Access::Subscript, ansi)
+                by_index(x, Access::Subscript, ansi, false)
             }))
         }
         ("element_at" | "try_element_at" | "__subscript", [DataType::Map(entries, _), k]) => {
@@ -74,7 +75,7 @@ pub(super) fn bind(name: &str, args: &[BindArg], opts: &BindOptions) -> FamilyRe
             let min_fails = opts.kernel.spark_version() < SparkVersion::V4_3;
             let ty = f.data_type().clone();
             Ok(Binding::new(ty, move |x: &Inputs<'_>| {
-                by_index(x, access, ansi || (min_fails && reads_int_min(x)?))
+                by_index(x, access, ansi, min_fails)
             }))
         }
         _ => Err(bad_types(listed, args)),
@@ -98,13 +99,6 @@ fn array_size(x: &Inputs<'_>) -> Result<ArrayRef, KrishivError> {
     Ok(Arc::new(Int32Array::from(out)) as ArrayRef)
 }
 
-/// Whether a row with an array has the index `Int.MinValue`.
-fn reads_int_min(x: &Inputs<'_>) -> Result<bool, KrishivError> {
-    let (c, idx) = (x.column(0)?, x.column(1)?);
-    let idx = idx.as_primitive::<Int32Type>();
-    Ok((0..x.rows()).any(|r| !c.is_null(r) && !idx.is_null(r) && idx.value(r) == i32::MIN))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     /// `get`: from 0, NULL out of range.
@@ -117,8 +111,14 @@ enum Access {
     Try,
 }
 
-/// The element of each row's array at its index.
-fn by_index(x: &Inputs<'_>, access: Access, ansi: bool) -> Result<ArrayRef, KrishivError> {
+/// The element of each row's array at its index. With `min_fails`, a row whose index is
+/// `Int.MinValue` fails in `element_at` and `try_element_at` whatever ANSI says.
+fn by_index(
+    x: &Inputs<'_>,
+    access: Access,
+    ansi: bool,
+    min_fails: bool,
+) -> Result<ArrayRef, KrishivError> {
     let (c, idx) = (x.column(0)?, x.column(1)?);
     let list = c
         .as_list_opt::<i32>()
@@ -146,7 +146,10 @@ fn by_index(x: &Inputs<'_>, access: Access, ansi: bool) -> Result<ArrayRef, Kris
                 }
                 .into());
             }
-            if access == Access::ElementAt && ansi {
+            let int_min = min_fails && i == i64::from(i32::MIN);
+            if (access == Access::ElementAt && (ansi || int_min))
+                || (access == Access::Try && int_min)
+            {
                 return Err(InvalidArrayIndexInElementAt {
                     index_value: i.to_string(),
                     array_size: len.to_string(),

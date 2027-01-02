@@ -117,12 +117,19 @@ fn map_signatures() {
             e.error_class(),
             ErrorClass::DatatypeMismatchMapFunctionDiffTypes
         );
+        // Spark names `element_at` in the errors of both.
+        let message = e.to_string();
+        assert!(message.contains("`element_at`"), "{message}");
+        assert!(!message.contains("try_element_at"), "{message}");
         let array = ArgType::new(ArrayType::new(DataType::Integer, false).into(), false);
         let e = result(name, &[array, null_ty()], &[]).unwrap_err();
         assert_eq!(
             e.error_class(),
             ErrorClass::DatatypeMismatchUnexpectedInputType
         );
+        let message = e.to_string();
+        assert!(message.contains("element_at("), "{message}");
+        assert!(!message.contains("try_element_at"), "{message}");
     }
     // `map_keys`, `map_values`, `map_entries`: the projections.
     let m = ArgType::new(
