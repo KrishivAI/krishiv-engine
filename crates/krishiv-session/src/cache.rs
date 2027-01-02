@@ -1420,6 +1420,7 @@ impl RelationCache {
                     name: name.clone(),
                     table,
                     reads,
+                    guarded: node.reads_through_barrier(),
                 });
                 scans.push(CacheScan {
                     name: name.clone(),
@@ -1476,6 +1477,8 @@ pub(crate) struct SubstitutedTable {
     table: Arc<dyn TableProvider>,
     /// What it was filled from.
     reads: Arc<[crate::events::ReadIdentity]>,
+    /// The plan it was filled from reads through a security barrier.
+    guarded: bool,
 }
 
 /// One cached subplan a substitution replaced, as `EXPLAIN` shows it.
@@ -1521,8 +1524,14 @@ impl SnapshotLease {
             scans: Vec::new(),
             cache: Arc::downgrade(cache),
         };
-        for SubstitutedTable { name, table, reads } in tables {
-            catalog.pin_cached(name.clone(), Arc::clone(&table), reads);
+        for SubstitutedTable {
+            name,
+            table,
+            reads,
+            guarded,
+        } in tables
+        {
+            catalog.pin_cached(name.clone(), Arc::clone(&table), reads, guarded);
             lease.names.push(name);
             lease.tables.push(table);
         }

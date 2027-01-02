@@ -378,6 +378,8 @@ struct Pinned {
     table: Arc<dyn TableProvider>,
     /// What the snapshot was filled from.
     reads: Arc<[crate::events::ReadIdentity]>,
+    /// The cached plan reads through a security barrier.
+    guarded: bool,
     actions: usize,
 }
 
@@ -519,12 +521,14 @@ impl QueryCatalog {
             .clone()
     }
 
-    /// Keeps the snapshot `table` for this query's scans of the hidden `name`.
+    /// Keeps the snapshot `table` for this query's scans of the hidden `name`; `guarded` when the
+    /// plan it was filled from reads through a security barrier.
     pub(crate) fn pin_cached(
         &self,
         name: String,
         table: Arc<dyn TableProvider>,
         reads: Arc<[crate::events::ReadIdentity]>,
+        guarded: bool,
     ) {
         let mut pinned = self.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         let actions = pinned.get(&name).map_or(0, |p| p.actions) + 1;
@@ -533,6 +537,7 @@ impl QueryCatalog {
             Pinned {
                 table,
                 reads,
+                guarded,
                 actions,
             },
         );
@@ -1401,6 +1406,17 @@ impl QueryCatalog {
 }
 
 impl TableProviderResolver for QueryCatalog {
+    fn withholds_estimates(&self, scan: &Scan) -> bool {
+        let ReadSource::Table { name, .. } = &scan.source else {
+            return false;
+        };
+        self.pinned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name.last().map_or("", String::as_str))
+            .is_some_and(|p| p.guarded)
+    }
+
     fn bind_scan(
         &self,
         bound: Arc<dyn krishiv_exec::BoundScan>,

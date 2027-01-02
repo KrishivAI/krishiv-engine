@@ -1367,13 +1367,13 @@ impl Resolver<'_> {
             PlanNode::SecurityBarrier {
                 input,
                 policy,
-                query_selective,
+                query_filters,
             } => {
                 let c = self.child(input, env)?;
                 let node = PlanNode::SecurityBarrier {
                     input: Arc::clone(&c.plan),
                     policy: policy.clone(),
-                    query_selective: *query_selective,
+                    query_filters: query_filters.clone(),
                 };
                 // No widen: a parent sees only the barrier's output, never a
                 // column its input's projection dropped (sorting by a hidden

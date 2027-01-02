@@ -516,9 +516,16 @@ impl Teardown {
                 self.exprs
                     .extend(order_by.into_iter().map(|SortOrder { expr, .. }| expr));
             }
+            PlanNode::SecurityBarrier {
+                input,
+                query_filters,
+                ..
+            } => {
+                self.plans.push(input);
+                self.exprs.extend(query_filters);
+            }
             PlanNode::SubqueryAlias { input, .. }
             | PlanNode::Shift { input, .. }
-            | PlanNode::SecurityBarrier { input, .. }
             | PlanNode::JoinHint { input, .. }
             | PlanNode::Sample { input, .. }
             | PlanNode::ColumnNames { input, .. }

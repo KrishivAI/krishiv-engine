@@ -875,11 +875,11 @@ impl<'k, 'a> Encoder<'k, 'a> {
             }
             PlanNode::SecurityBarrier {
                 policy,
-                query_selective,
+                query_filters,
                 ..
             } => {
                 self.policy(policy);
-                self.bool(*query_selective);
+                self.exprs(query_filters);
             }
             PlanNode::Union {
                 inputs,

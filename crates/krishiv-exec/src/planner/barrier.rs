@@ -110,7 +110,7 @@ fn mark(
         let PlanNode::SecurityBarrier {
             input,
             policy,
-            query_selective,
+            query_filters,
         } = &node.node
         else {
             return Ok(node);
@@ -121,7 +121,7 @@ fn mark(
             LogicalPlan::new(PlanNode::SecurityBarrier {
                 input,
                 policy: policy.clone(),
-                query_selective: *query_selective,
+                query_filters: query_filters.clone(),
             })
             .with_origin(node.origin),
         ))

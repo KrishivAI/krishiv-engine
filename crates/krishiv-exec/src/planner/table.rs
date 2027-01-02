@@ -287,6 +287,14 @@ pub trait TableProviderResolver: Send + Sync + fmt::Debug {
     /// `KRISHIV_UNSUPPORTED_FEATURE` for a source the resolver cannot open.
     fn provider(&self, scan: &Scan) -> Result<Arc<dyn TableProvider>>;
 
+    /// Whether what `scan` reads was itself computed through a security barrier (a cached relation
+    /// of such a plan): its size then shows in no text of the plan and picks no runtime filter.
+    /// `false` by default.
+    fn withholds_estimates(&self, scan: &Scan) -> bool {
+        let _ = scan;
+        false
+    }
+
     /// Keeps `bound` for this plan and names it.
     ///
     /// # Errors

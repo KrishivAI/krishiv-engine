@@ -487,9 +487,10 @@ pub enum PlanNode {
         input: Arc<LogicalPlan>,
         /// The policy applied.
         policy: crate::PolicyRef,
-        /// Whether the optimizer moved a likely selective filter of the query into `input`. What
-        /// the policy's own filter is does not count, and the analyzer leaves it `false`.
-        query_selective: bool,
+        /// The query's own conjuncts the optimizer moved into `input`, each once, over its output
+        /// as it was then. A note for the optimizer, never evaluated: a column may be pruned
+        /// since, so [`LogicalPlan::for_each_expr`] leaves them out. Empty after the analyzer.
+        query_filters: Vec<Arc<Expr>>,
     },
     /// `UNION ALL`, `df.union`, `df.unionByName`: the rows of every input.
     /// Columns match by position, or by name with `by_name` (then a column
@@ -1214,7 +1215,7 @@ impl LogicalPlan {
         Self::new(PlanNode::SecurityBarrier {
             input: Arc::new(self),
             policy,
-            query_selective: false,
+            query_filters: Vec::new(),
         })
     }
 

@@ -601,8 +601,8 @@ pub(crate) fn moved_into_barrier(
 
 /// `movable` at a security barrier: each conjunct moves into `input` if [`moved_into_barrier`]
 /// says so; any other stays above the barrier in its original form. Whether the push outside is
-/// guarded does not matter: the trial always is. The barrier records that a likely selective one
-/// moved in, also when `input` held the same filter already.
+/// guarded does not matter: the trial always is. The barrier notes each one that moved in, also when
+/// `input` held the same filter already.
 fn barrier(
     plan: &Arc<LogicalPlan>,
     input: &Arc<LogicalPlan>,
@@ -610,28 +610,32 @@ fn barrier(
 ) -> (Arc<LogicalPlan>, Vec<Arc<Expr>>) {
     let mut inner = Arc::clone(input);
     let mut stay = Vec::new();
-    let mut moved_selective = false;
+    let mut moved = Vec::new();
     for c in movable {
         match moved_into_barrier(&inner, &c) {
             Some(out) => {
                 inner = out;
-                moved_selective |= crate::dpp::is_likely_selective(&c);
+                moved.push(c);
             }
             None => stay.push(c),
         }
     }
-    if Arc::ptr_eq(&inner, input) && !moved_selective {
+    if moved.is_empty() {
         return (Arc::clone(plan), stay);
     }
     let mut out = LogicalPlan::clone(plan);
     if let PlanNode::SecurityBarrier {
         input,
-        query_selective,
+        query_filters,
         ..
     } = &mut out.node
     {
         *input = inner;
-        *query_selective |= moved_selective;
+        for c in moved {
+            if !query_filters.iter().any(|f| same_conjunct(f, &c)) {
+                query_filters.push(c);
+            }
+        }
     }
     (Arc::new(out), stay)
 }

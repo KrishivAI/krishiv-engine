@@ -22,6 +22,10 @@ impl TableProviderResolver for Withheld {
     fn provider(&self, scan: &Scan) -> krishiv_exec::Result<Arc<dyn TableProvider>> {
         Ok(Arc::new(ScanOnly(self.0.provider(scan)?)))
     }
+
+    fn withholds_estimates(&self, scan: &Scan) -> bool {
+        self.0.withholds_estimates(scan)
+    }
 }
 
 /// A provider that delegates only [`TableProvider::scan`] and [`TableProvider::identity`], which

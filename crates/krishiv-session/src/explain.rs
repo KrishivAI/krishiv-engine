@@ -7,7 +7,6 @@
 
 mod incremental;
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use krishiv_exec::planner::{
 };
 use krishiv_optimizer::PlanStats;
 use krishiv_plan::analyzer::SparkProfile;
-use krishiv_plan::{LogicalPlan, Plan, PlanNode, ReadSource};
+use krishiv_plan::{LogicalPlan, Plan};
 use krishiv_sql::StatementClass;
 use krishiv_sql::ast::{Explain, SetKind, Statement, TimeZone};
 
@@ -27,6 +26,7 @@ use crate::cache::CacheScan;
 use crate::dataframe::{Analysis, DataFrame, ExplainMode};
 use crate::session::Session;
 
+mod guarded;
 mod ordering;
 pub(crate) mod withheld;
 
@@ -513,8 +513,9 @@ pub(crate) fn estimate_of(
         }
     }
     let root = optimized.root();
-    // Neither number for a read through a policy: both count the rows it hides (E14).
-    let guarded = root.reads_through_barrier();
+    // Neither number for a read through a policy, a cached one included: both count the rows it
+    // hides (E14).
+    let guarded = !guarded::Open::of(root, &**catalog).contains(root);
     if guarded {
         scan_bytes = None;
     }
@@ -635,19 +636,7 @@ impl DataFrame {
         let stats = ProviderStatistics(
             Arc::clone(&planned.analysis.env.catalog) as Arc<dyn TableProviderResolver>
         );
-        // A cached relation is a plain scan in the plan that runs; what its own plan reads decides.
-        let guarded_scans: HashSet<&str> = lease
-            .scans
-            .iter()
-            .filter(|s| s.node.reads_through_barrier())
-            .map(|s| s.name.as_str())
-            .collect();
-        let mut text = krishiv_exec::profile::dense_ids(&render(
-            mode,
-            &parsed,
-            &planned,
-            (&stats, &guarded_scans),
-        ));
+        let mut text = krishiv_exec::profile::dense_ids(&render(mode, &parsed, &planned, &stats));
         if substituted.is_some() {
             text = in_memory_nodes(&text);
         }
@@ -820,7 +809,7 @@ impl DataFrame {
             physical,
         };
         // Nothing was replaced by a cached relation here.
-        let mut text = render(mode, &parsed, &planned, (&stats, &HashSet::new()));
+        let mut text = render(mode, &parsed, &planned, &stats);
         let _ = write!(text, "\n{WITHHELD_NOTE}\n");
         Ok(text)
     }
@@ -868,56 +857,15 @@ fn analyzed_section(parsed_analysis: &Analysis) -> String {
 /// each node, as Spark's `EXPLAIN COST` prints it: the estimates of one
 /// pass over the plan (`PlanStats`), rows scaled by the optimizer's
 /// selectivities and sizes by Spark's default column widths.
-///
-/// `guarded` names the cached relations whose own plan reads through a security barrier.
-fn costed(optimized: &Plan, stats: &ProviderStatistics, guarded: &HashSet<&str>) -> String {
+fn costed(optimized: &Plan, stats: &ProviderStatistics) -> String {
     let estimates = PlanStats::compute(optimized.root(), stats);
     // At and above a security barrier the numbers come from the rows its policy hides (E14).
-    let note = |p: &LogicalPlan| {
-        (!p.reads_through_barrier() && !scans_guarded(p, guarded))
-            .then(|| estimates.describe(p))
-            .flatten()
-    };
+    let open = guarded::Open::of(optimized.root(), &*stats.0);
+    let note = |p: &LogicalPlan| open.contains(p).then(|| estimates.describe(p)).flatten();
     optimized.root().display_with(&note).to_string()
 }
 
-/// Whether `plan`, subquery plans included, scans a relation in `guarded`.
-fn scans_guarded(plan: &LogicalPlan, guarded: &HashSet<&str>) -> bool {
-    if guarded.is_empty() {
-        return false;
-    }
-    let is_guarded = |p: &LogicalPlan| {
-        matches!(&p.node, PlanNode::Scan(s)
-            if matches!(&s.source, ReadSource::Table { name, .. }
-                if name.last().is_some_and(|n| guarded.contains(n.as_str()))))
-    };
-    let below = |p: &LogicalPlan, out: &mut Vec<Arc<LogicalPlan>>| {
-        p.for_each_child(&mut |c| out.push(Arc::clone(c)));
-        p.for_each_expr(&mut |e| crate::recursion::subquery_plans(e, out));
-    };
-    if is_guarded(plan) {
-        return true;
-    }
-    let mut stack = Vec::new();
-    below(plan, &mut stack);
-    let mut seen = HashSet::new();
-    while let Some(p) = stack.pop() {
-        if is_guarded(&p) {
-            return true;
-        }
-        if seen.insert(Arc::as_ptr(&p)) {
-            below(&p, &mut stack);
-        }
-    }
-    false
-}
-
-fn render(
-    mode: ExplainMode,
-    parsed: &str,
-    p: &Planned,
-    (stats, guarded): (&ProviderStatistics, &HashSet<&str>),
-) -> String {
+fn render(mode: ExplainMode, parsed: &str, p: &Planned, stats: &ProviderStatistics) -> String {
     match mode {
         ExplainMode::Extended => [
             format!("== Parsed Logical Plan ==\n{parsed}"),
@@ -928,7 +876,7 @@ fn render(
         .join("\n"),
         ExplainMode::Cost => format!(
             "== Optimized Logical Plan ==\n{}\n{}",
-            costed(&p.optimized, stats, guarded),
+            costed(&p.optimized, stats),
             physical_section(&p.physical)
         ),
         ExplainMode::Formatted => formatted(&p.physical),

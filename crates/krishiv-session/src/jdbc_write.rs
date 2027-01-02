@@ -137,6 +137,7 @@ impl Session {
             return Err(unsupported("partitionBy on a JDBC write"));
         }
         let analysis = df.action_analysis().await?;
+        crate::access::refuse_guarded_write(self, &analysis.analyzed)?;
         let config = &analysis.env.config;
         // A key promises that a second run writes nothing, which these transactions cannot keep.
         if crate::session::writes::write_idempotency_key(config, options)?.is_some() {

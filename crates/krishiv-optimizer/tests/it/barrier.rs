@@ -1064,7 +1064,13 @@ fn joined_barrier(columns: &str, filter: &str, on: &str, above: &str) -> Arc<Log
         "SELECT x.a, y.b FROM (SELECT {columns} FROM t WHERE {filter}) x JOIN t y ON {on} \
          WHERE {above}"
     );
-    let plan = resolve_in(&sql, &support::ctx());
+    guarded_projection(&sql)
+}
+
+/// `sql` optimized with its one filtered projection of a table behind a barrier; a second run
+/// changes nothing.
+fn guarded_projection(sql: &str) -> Arc<LogicalPlan> {
+    let plan = resolve_in(sql, &support::ctx());
     let mut guarded = 0;
     let root = Arc::clone(plan.root())
         .transform_up(&mut |p| {
@@ -1144,6 +1150,67 @@ fn a_barrier_is_selective_by_the_querys_filter_only() {
         assert!(
             !selective(filter, "x.b = y.b", "x.a IS NOT NULL"),
             "{filter}"
+        );
+    }
+}
+
+/// Nor does a filter a window function keeps above it depend on the policy's filter: what the
+/// barrier holds is what the query moved in, not what the policy's filter says.
+#[test]
+fn a_filter_inferred_above_a_window_does_not_depend_on_the_policy_filter() {
+    let outside = |filter: &str, over: &str, on: &str, above: &str| {
+        let sql = format!(
+            "SELECT x.a, x.rn FROM (SELECT a, b, row_number() OVER ({over}) AS rn \
+             FROM (SELECT a, b FROM t WHERE {filter}) p) x JOIN t y ON {on} WHERE {above}"
+        );
+        let plan = guarded_projection(&sql);
+        let mut exprs = Vec::new();
+        outside_exprs(&plan, &mut exprs);
+        let mut out: Vec<String> = exprs.iter().map(ToString::to_string).collect();
+        out.sort();
+        out
+    };
+    for (over, above) in [
+        // Nothing of the query reaches the barrier.
+        ("ORDER BY b", "true"),
+        // `b = 'k'` does, `a = 7` stays above the window.
+        ("PARTITION BY b ORDER BY b", "x.b = 'k' AND y.a = 7"),
+    ] {
+        let plain = outside("b LIKE 'x%'", over, "x.a = y.a", above);
+        for filter in ["a IS NOT NULL", "a > 0", "a = 7", "false"] {
+            assert_eq!(
+                outside(filter, over, "x.a = y.a", above),
+                plain,
+                "{filter}: {above}"
+            );
+        }
+    }
+}
+
+/// The barrier notes each conjunct of the query that moved in once, also one the policy holds.
+#[test]
+fn a_barrier_notes_the_filters_of_the_query() {
+    for filter in ["true", "a = 3", "b LIKE 'x%'"] {
+        let root = joined_barrier("a, b", filter, "x.b = y.b", "x.a = 3 AND x.a = 3");
+        let mut all = Vec::new();
+        nodes(&root, &mut all);
+        let noted: Vec<Vec<String>> = all
+            .iter()
+            .filter_map(|p| match &p.node {
+                PlanNode::SecurityBarrier { query_filters, .. } => {
+                    Some(query_filters.iter().map(ToString::to_string).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        let [noted] = noted.as_slice() else {
+            panic!("one barrier: {root}")
+        };
+        let equal = noted.iter().filter(|e| e.contains('3')).count();
+        assert_eq!(equal, 1, "{filter}: {noted:?}");
+        assert!(
+            !noted.iter().any(|e| e.contains("x%")),
+            "{filter}: {noted:?}"
         );
     }
 }

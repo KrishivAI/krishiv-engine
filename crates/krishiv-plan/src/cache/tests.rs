@@ -985,7 +985,7 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     let barrier = |url: &str| {
         LogicalPlan::new(PlanNode::SecurityBarrier {
             input: Arc::new(scan(&[1], &["a"])),
-            query_selective: false,
+            query_filters: Vec::new(),
             policy: crate::PolicyRef::new(
                 crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
                     "path", url,
@@ -1004,14 +1004,17 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     assert_eq!(hash(&one), hash(&barrier("s3://u:pw1@host/x")));
 }
 
-/// The flag is part of a plan's key, but no part of a definition: a stored fingerprint of a
-/// guarded table stays as it was before the flag existed (the pinned value).
+/// The noted conjuncts are part of a plan's key, but no part of a definition: a stored fingerprint
+/// of a guarded table stays as it was before they existed (the pinned value).
 #[test]
-fn a_barriers_flag_keys_the_plan_and_not_its_definition() {
-    let barrier = |query_selective: bool| {
+fn a_barriers_query_filters_key_the_plan_and_not_its_definition() {
+    let barrier = |above: Option<i32>| {
         LogicalPlan::new(PlanNode::SecurityBarrier {
             input: Arc::new(scan(&[1], &["a"])),
-            query_selective,
+            query_filters: above
+                .map(|v| Arc::new(gt(rcol(1, "a"), v)))
+                .into_iter()
+                .collect(),
             policy: crate::PolicyRef::new(
                 crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
                     "path",
@@ -1025,11 +1028,12 @@ fn a_barriers_flag_keys_the_plan_and_not_its_definition() {
             ),
         })
     };
-    assert_ne!(hash(&barrier(false)), hash(&barrier(true)));
-    let definition = |flag| fingerprint_digest(&barrier(flag), None);
-    assert_eq!(definition(false), definition(true));
+    assert_ne!(hash(&barrier(None)), hash(&barrier(Some(1))));
+    assert_ne!(hash(&barrier(Some(2))), hash(&barrier(Some(1))));
+    let definition = |above| fingerprint_digest(&barrier(above), None);
+    assert_eq!(definition(None), definition(Some(1)));
     assert_eq!(
-        definition(false),
+        definition(None),
         76_444_693_380_964_907_783_502_779_637_442_207_499
     );
 }
@@ -1076,7 +1080,7 @@ fn the_shape_of_a_plan_leaves_out_an_inline_secret() {
     let barrier = |url: &str| {
         LogicalPlan::new(PlanNode::SecurityBarrier {
             input: Arc::new(scan(&[1], &["a"])),
-            query_selective: false,
+            query_filters: Vec::new(),
             policy: crate::PolicyRef::new(
                 crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
                     "path", url,

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
@@ -1147,6 +1147,43 @@ fn explain_cost_of_a_cached_read_shows_no_statistics_of_a_guarded_table() {
     }
 }
 
+/// Nor does a reference to a `WITH` definition that reads the table, nested in another one or not,
+/// and the estimate of a query over the cached table holds no number of it.
+#[test]
+fn explain_cost_of_a_shared_read_shows_no_statistics_of_a_guarded_table() {
+    for cache in [None, Some("CACHE LAZY TABLE t"), Some("CACHE TABLE t")] {
+        let s = session(Arc::new(OnlyT(secret_policy())));
+        if let Some(cache) = cache {
+            run(&s, cache).unwrap();
+        }
+        let mut shared = 0;
+        for query in [
+            "WITH w AS (SELECT a, sum(b) AS s FROM t GROUP BY a) \
+             SELECT x.a FROM w x JOIN w y ON x.a = y.a",
+            "WITH w AS (SELECT a, rand(1) AS r FROM t) \
+             SELECT x.a FROM w x JOIN w y ON x.a = y.a",
+            "WITH v AS (SELECT a, rand(1) AS r FROM t), \
+             w AS (SELECT x.a, rand(2) AS r FROM v x JOIN v y ON x.a = y.a) \
+             SELECT x.a FROM w x JOIN w y ON x.a = y.a",
+        ] {
+            let text = text_of(&run(&s, &format!("EXPLAIN COST {query}")).unwrap());
+            shared += usize::from(text.contains("CteRef"));
+            assert!(!text.contains("Statistics("), "{cache:?}: {query}: {text}");
+            let estimate = block_on(async { s.sql(query).await?.estimate().await }).unwrap();
+            assert_eq!(
+                (
+                    estimate.scan_bytes,
+                    estimate.rows,
+                    estimate.peak_memory_bytes
+                ),
+                (None, None, None),
+                "{cache:?}: {query}"
+            );
+        }
+        assert!(shared >= 2, "the queries read a shared definition");
+    }
+}
+
 /// [`Later`] with one version for both answers, as a provider whose answer can change without it.
 struct SameVersion(Arc<Later>);
 
@@ -1357,6 +1394,69 @@ fn the_dataframe_api_reads_through_the_policy() {
     let cached = s.table("t").cache();
     assert_eq!(ints(&collect(cached.select([col("a")]))), [2, 3]);
     assert_eq!(ints(&collect(cached.select([col("b")]))), [0, 0]);
+}
+
+/// One of `.answers` at a time, all under one version; `None` allows the read as it is.
+struct Answers {
+    now: AtomicUsize,
+    answers: Vec<Option<Arc<Filtered>>>,
+}
+
+impl AccessPolicy for Answers {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        match &self.answers[self.now.load(Ordering::SeqCst)] {
+            Some(policy) => policy.check(principal, securable, privilege),
+            None => Box::pin(std::future::ready(Ok(AccessDecision::Allow))),
+        }
+    }
+}
+
+/// A DataFrame derived from one already analyzed, and SQL text run before, read through the
+/// policy's answer of now.
+#[test]
+fn a_derived_dataframe_reads_through_the_current_policy() {
+    use krishiv_session::functions::{col, lit};
+    let answers = Arc::new(Answers {
+        now: AtomicUsize::new(0),
+        answers: vec![
+            None,
+            Some(policy(Some("a > 1"), &[])),
+            Some(policy(Some("a > 2"), &[])),
+            Some(policy(None, &[("b", "b * 0")])),
+            Some(policy(None, &[("b", "b * 0 + 1")])),
+            None,
+        ],
+    });
+    let s = session(Arc::clone(&answers) as Arc<dyn AccessPolicy>);
+    let collect = |df: krishiv_session::DataFrame| ints(&block_on(df.collect()).unwrap());
+    let df = s.table("t");
+    for (now, a, b) in [
+        (0, vec![1, 2, 3], vec![10, 20, 30]),
+        (1, vec![2, 3], vec![20, 30]),
+        (2, vec![3], vec![30]),
+        (3, vec![1, 2, 3], vec![0, 0, 0]),
+        (4, vec![1, 2, 3], vec![1, 1, 1]),
+        (5, vec![1, 2, 3], vec![10, 20, 30]),
+    ] {
+        answers.now.store(now, Ordering::SeqCst);
+        let above = df.filter(col("a").gt(lit(0)));
+        assert_eq!(collect(above.select([col("a")])), a, "{now}");
+        assert_eq!(collect(above.select([col("b")])), b, "{now}");
+        assert_eq!(collect(df.select([col("b")])), b, "{now}");
+        assert_eq!(ints(&run(&s, "SELECT a FROM t").unwrap()), a, "{now}");
+        assert_eq!(ints(&run(&s, "SELECT b FROM t").unwrap()), b, "{now}");
+        // The base is analyzed under this answer for the next one.
+        block_on(df.collect()).unwrap();
+    }
 }
 
 /// F5-MD: `count`, `min` and `max` of a whole table come from its file footers only for a table
