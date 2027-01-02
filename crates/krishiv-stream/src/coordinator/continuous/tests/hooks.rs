@@ -4,6 +4,7 @@
 use super::*;
 use crate::coordinator::continuous::EpochHooks;
 use crate::coordinator::run::EpochRows;
+use crate::data_loss::SourceGap;
 use std::sync::atomic::AtomicU64;
 
 /// Logs each call. `before_epoch` allows this many epochs, then refuses or never answers.
@@ -296,6 +297,112 @@ async fn a_position_past_a_cut_log_does_not_answer_a_call() {
     let log = lines(&log);
     assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
     assert!(index_of(&log, "commit end 4") < index_of(&log, "processed 1"));
+}
+
+/// The cut log grows to the old position before its reader notices: that number is still a place in
+/// the old log, and the new rows below it are not read yet.
+#[tokio::test(start_paused = true)]
+async fn a_cut_log_refilled_to_the_position_does_not_answer_a_call() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    io.ordered.store(true, Ordering::SeqCst);
+    *io.latest.lock().unwrap() = [(split(0), off(5)), (split(1), off(5))].into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    // Epochs without rows ask for the offsets again. e3 went back, e4 is at the new end.
+    acked_later(
+        &io,
+        &start,
+        &[(1, 100), (0, 100), (0, 100), (1, 3), (1, 100)],
+    );
+    let call = async {
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        hooks.wanted.store(1, Ordering::SeqCst);
+        // After e1, whose tick asked for the first time.
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(io.latest_asked.load(Ordering::SeqCst) > 0);
+        *io.latest.lock().unwrap() = [(split(0), off(100)), (split(1), off(100))].into();
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_secs(8)), call);
+    let log = lines(&log);
+    assert!(io.latest_asked.load(Ordering::SeqCst) > 1, "asked again");
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 4") < index_of(&log, "processed 1"));
+}
+
+/// A reader that went back and read up to the same number within one epoch says so with its gap:
+/// the call does not wait for a position that will not move.
+#[tokio::test(start_paused = true)]
+async fn a_reported_gap_ends_the_wait_at_the_same_position() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    io.ordered.store(true, Ordering::SeqCst);
+    *io.latest.lock().unwrap() = [(split(0), off(5)), (split(1), off(5))].into();
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    acked_later(&io, &start, &[(1, 100), (0, 100)]);
+    for (task, units) in &start.units {
+        let positions = (units.iter())
+            .map(|(split, unit)| (split.clone(), unit.clone(), off(100)))
+            .collect();
+        let source_gaps = (units.iter())
+            .map(|(split, _)| SourceGap {
+                split: split.clone(),
+                from: off(100),
+                missing: None,
+            })
+            .collect();
+        let acked = BarrierAck {
+            rows_in: 100,
+            source_gaps,
+            ..ack(EpochId(2), *task, positions)
+        };
+        let after = Duration::from_millis(3_500);
+        send_after(&io, after, CoordinatorEvent::Ack(acked));
+    }
+    let call = async {
+        tokio::time::sleep(Duration::from_millis(1_700)).await;
+        hooks.wanted.store(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert!(io.latest_asked.load(Ordering::SeqCst) > 0);
+        *io.latest.lock().unwrap() = [(split(0), off(100)), (split(1), off(100))].into();
+    };
+    let ((), ()) = tokio::join!(run_for(&mut lp, Duration::from_secs(6)), call);
+    let log = lines(&log);
+    assert_eq!(starting(&log, "processed"), ["processed 1"], "{log:?}");
+    assert!(index_of(&log, "commit end 2") < index_of(&log, "processed 1"));
+}
+
+/// The source's own listing is cached (Kafka's `partition.metadata.cache.ttl.ms`) and leaves out a
+/// new split with rows: the call asks past the cache, and waits for them.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_call_sees_a_split_the_cached_listing_leaves_out() {
+    let log = Log::default();
+    let io = FakeIo::new(&log);
+    io.auto_ack.store(false, Ordering::SeqCst);
+    *io.latest.lock().unwrap() =
+        [(split(0), off(0)), (split(1), off(0)), (split(7), off(1))].into();
+    io.uncached.lock().unwrap().push(split(7));
+    let store = LogStore::new(Arc::clone(&log));
+    let hooks = Told::new(&log, usize::MAX);
+    hooks.wanted.store(1, Ordering::SeqCst);
+    let cadence = cadence(Duration::ZERO, 8, 1);
+    let mut lp = new_loop(&io, &store, &cadence).with_hooks(&hooks);
+    let start = started(&mut lp, &io).await;
+    acked_later(&io, &start, &[(0, 0), (0, 0), (0, 0)]);
+    run_for(&mut lp, Duration::from_secs(5)).await;
+    let log = lines(&log);
+    assert!(io.latest_asked.load(Ordering::SeqCst) > 0);
+    assert!(index_of(&log, "commit end 2") > 0);
+    assert!(starting(&log, "processed").is_empty(), "{log:?}");
 }
 
 /// Nobody waits: the sources are not asked.

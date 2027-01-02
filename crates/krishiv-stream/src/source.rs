@@ -70,6 +70,13 @@ pub trait StreamSource: Send + Sync + fmt::Debug {
     /// The current splits, re-listed for each epoch record.
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>>;
 
+    /// [`splits`](Self::splits) as they are now, for a caller that must not miss one added a
+    /// moment ago (`process_all_available()`). A source that keeps a listing for a while asks
+    /// anew, and its next `splits` know what this one found. Default: `splits`.
+    fn splits_now(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+        self.splits()
+    }
+
     /// The query has read these splits up to the given positions, and
     /// [`splits`](Self::splits) no longer lists them although they had not ended: `Ok` when the
     /// query may go on without them. Asked by the continuous profile at a restart; an epoch-batched

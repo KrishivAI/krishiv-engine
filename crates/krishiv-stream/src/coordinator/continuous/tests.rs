@@ -268,6 +268,8 @@ struct FakeIo {
     /// Splits `splits` lists besides `s0` and `s1` once that many barrier requests were sent,
     /// counted per task (added to the source while the query runs).
     added: Mutex<Vec<(usize, SourceSplit)>>,
+    /// Splits only `splits_now` lists: a source whose own listing is cached.
+    uncached: Mutex<Vec<SourceSplit>>,
     /// Each request's new units: (request epoch, task partition, split).
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
     /// Each request's splits without rows: (request epoch, task partition, split).
@@ -335,6 +337,7 @@ impl FakeIo {
             initial: Mutex::new(off(0)),
             initial_asked: AtomicUsize::new(0),
             at_start: Mutex::default(),
+            uncached: Mutex::default(),
             hidden: Mutex::default(),
             lost: Mutex::default(),
             loss_fails: AtomicBool::new(false),
@@ -513,6 +516,17 @@ impl CoordinatorIo for FakeIo {
             if !takes.is_zero() {
                 tokio::time::sleep(takes).await;
             }
+            Ok(listed)
+        })
+    }
+
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async move {
+            let mut listed = self.splits(source).await?;
+            listed.extend(self.uncached.lock().map(|s| s.clone()).unwrap_or_default());
             Ok(listed)
         })
     }

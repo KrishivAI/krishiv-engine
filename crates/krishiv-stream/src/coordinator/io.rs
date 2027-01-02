@@ -149,6 +149,18 @@ pub trait CoordinatorIo: Send + Sync {
     /// The source's error.
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>>;
 
+    /// `source`'s splits, past any listing the source keeps for a while
+    /// ([`StreamSource::splits_now`](crate::source::StreamSource::splits_now)).
+    ///
+    /// # Errors
+    /// The source's error.
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        self.splits(source)
+    }
+
     /// `source` no longer lists these splits, which the query has read up to the given positions:
     /// [`StreamSource::splits_lost`](crate::StreamSource::splits_lost). `Ok`: the query goes on
     /// without them. Default: `Ok`.

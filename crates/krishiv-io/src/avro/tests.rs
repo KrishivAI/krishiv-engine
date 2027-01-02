@@ -535,3 +535,4 @@ fn a_named_type_used_twice_is_not_recursion() {
 mod part1;
 mod part2;
 mod part3;
+mod rescue;

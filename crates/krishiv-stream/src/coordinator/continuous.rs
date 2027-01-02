@@ -137,11 +137,12 @@ struct Goal {
     call: u64,
     /// The sources' latest offsets, asked after the call was made.
     offsets: Offsets,
-    /// The splits that were cut back below their position when the offsets were asked
-    /// ([`CoordinatorIo::cut_back`]): a position in the old log says nothing about the rows of the
-    /// new one, so these are not reached. The offsets are asked again at each aligned epoch until
-    /// the readers went back.
-    cut_back: BTreeSet<SourceSplit>,
+    /// The splits whose log was cut back below their position when the offsets were asked
+    /// ([`CoordinatorIo::cut_back`]), with that position: it is a place in the old log and says
+    /// nothing about the rows of the new one, so these are not reached. A split leaves when its
+    /// position moved or its reader reported the gap. Not when the offsets are asked again: the
+    /// new log may have grown to the old position by then, with its rows unread.
+    cut_back: Offsets,
     /// The newest aligned epoch when the positions reached `offsets`: once the rows up to it are
     /// committed, the call is answered.
     met: Option<EpochId>,
@@ -246,9 +247,9 @@ pub struct ContinuousLoop<'a> {
     aligned: Option<EpochId>,
     /// What the calls not answered yet wait for.
     goal: Option<Goal>,
-    /// An epoch without rows did not reach `goal`, or a split of it was cut back: its offsets are
-    /// asked again. Opaque offsets only compare as equal, and a position may have passed such a
-    /// goal between two cuts.
+    /// An epoch without rows did not reach `goal`: its offsets are asked again. Opaque offsets only
+    /// compare as equal, and a position may have passed such a goal between two cuts; a log cut
+    /// back may end below it.
     goal_stale: bool,
     /// The newest call answered ([`EpochHooks::processed`]).
     answered: u64,
@@ -587,7 +588,7 @@ impl<'a> ContinuousLoop<'a> {
             .filter(|(split, _)| split.source == source)
             .map(|(split, at)| (split.clone(), at.clone()))
             .collect();
-        let mut listed = raced!(self.core, io.splits(source), Ok(None));
+        let mut listed = raced!(self.core, io.splits_now(source), Ok(None));
         let found = self.core.found.iter().filter(|s| s.source == source);
         listed.extend(found.cloned());
         for split in listed {
@@ -629,15 +630,18 @@ impl<'a> ContinuousLoop<'a> {
         }
         let io = self.core.io;
         let mut offsets = Offsets::new();
-        let mut cut_back = BTreeSet::new();
+        let mut cut_back =
+            (self.goal.as_ref()).map_or_else(Offsets::new, |goal| goal.cut_back.clone());
         for source in self.core.config.sources.clone() {
             let Some(at) = self.standing(source.id).await? else {
                 return Ok(());
             };
             let latest = io.latest_offset(source.id, &at, &ReadLimit::All);
             for (split, latest) in raced!(self.core, latest, Ok(())) {
-                if (at.get(&split)).is_some_and(|at| io.cut_back(&split, at, &latest)) {
-                    let _new = cut_back.insert(split.clone());
+                if let Some(at) = at.get(&split)
+                    && io.cut_back(&split, at, &latest)
+                {
+                    let _old = cut_back.insert(split.clone(), at.clone());
                 }
                 let _old = offsets.insert(split, latest);
             }
@@ -665,7 +669,7 @@ impl<'a> ContinuousLoop<'a> {
             let positions = &self.positions;
             let reached = goal.offsets.iter().all(|(split, latest)| {
                 core.ended_splits.contains(split)
-                    || (!goal.cut_back.contains(split)
+                    || (!goal.cut_back.contains_key(split)
                         && (positions.get(split))
                             .is_some_and(|at| core.io.reached(split, at, latest)))
             });
@@ -1386,9 +1390,15 @@ impl<'a> ContinuousLoop<'a> {
             let _new = self.with_rows.insert(epoch);
         }
         self.aligned = Some(epoch);
+        if let Some(goal) = &mut self.goal {
+            for gap in (self.core.tracker.acks(epoch)).flat_map(|ack| &ack.source_gaps) {
+                let _went_back = goal.cut_back.remove(&gap.split);
+            }
+            let positions = &self.positions;
+            (goal.cut_back).retain(|split, was| positions.get(split).is_none_or(|at| at == was));
+        }
         self.settle_goal();
-        self.goal_stale |=
-            (self.goal.as_ref()).is_some_and(|goal| rows.rows_in == 0 || !goal.cut_back.is_empty());
+        self.goal_stale |= self.goal.is_some() && rows.rows_in == 0;
         let checkpoint = self.core.tracker.is_checkpoint(epoch) == Some(true);
         if checkpoint {
             self.core.source_commits.note(epoch, positions.clone());

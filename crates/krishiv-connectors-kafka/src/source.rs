@@ -143,16 +143,18 @@ impl KafkaSource {
 
     /// The partitions the strategy reads now, sorted.
     async fn partitions(&self) -> Result<Vec<Tp>> {
-        self.with_retries(|| self.describe()).await
+        self.with_retries(|| self.describe(false)).await
     }
 
-    /// The partitions, listed again when the last listing is `partition.metadata.cache.ttl.ms` old.
-    async fn describe(&self) -> Result<Vec<Tp>> {
+    /// The partitions, listed again when the last listing is `partition.metadata.cache.ttl.ms` old,
+    /// or `anew` in any case; the listing is then kept.
+    async fn describe(&self, anew: bool) -> Result<Vec<Tp>> {
         let Some(ttl) = self.options.partition_cache_ttl else {
             return self.discover().await;
         };
         let mut listed = self.listed.lock().await;
-        if let Some((at, partitions)) = &*listed
+        if !anew
+            && let Some((at, partitions)) = &*listed
             && at.elapsed() < ttl
         {
             return Ok(partitions.clone());
@@ -695,6 +697,7 @@ impl KafkaSource {
         let reader = KafkaReader::open(
             kafka,
             &self.options,
+            self.id,
             tp,
             from,
             to,
@@ -816,6 +819,12 @@ impl KafkaSource {
     }
 }
 
+fn split_ids(partitions: &[Tp]) -> Vec<SplitId> {
+    (partitions.iter())
+        .map(|tp| SplitId::new(&name(tp)))
+        .collect()
+}
+
 impl StreamSource for KafkaSource {
     fn id(&self) -> SourceId {
         self.id
@@ -847,12 +856,13 @@ impl StreamSource for KafkaSource {
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
+        async move { Ok(split_ids(&self.partitions().await?)) }.boxed()
+    }
+
+    fn splits_now(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {
         async move {
-            let partitions = self.partitions().await?;
-            Ok(partitions
-                .iter()
-                .map(|tp| SplitId::new(&name(tp)))
-                .collect())
+            let partitions = self.with_retries(|| self.describe(true)).await?;
+            Ok(split_ids(&partitions))
         }
         .boxed()
     }
