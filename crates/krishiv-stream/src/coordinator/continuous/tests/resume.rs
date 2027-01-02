@@ -207,7 +207,11 @@ async fn a_replayed_epoch_without_rows_does_not_answer_a_waiting_call() {
     let store = LogStore::new(Arc::clone(&log));
     let (mut resume, restored, durable) = first_run(&log, &store, &[]).await;
     let replayed = durable.next().unwrap();
-    died_after(&store, &mut resume, replayed).await;
+    // The epoch after it was open: a record and no cut.
+    let open = replayed.next().unwrap();
+    died_after(&store, &mut resume, open).await;
+    store.delete(&cut_path(open)).await.unwrap();
+    resume.cuts.retain(|c| c.epoch <= replayed);
     for cut in &mut resume.cuts {
         for (split, at) in &mut cut.positions {
             *at = restored[split].clone();
