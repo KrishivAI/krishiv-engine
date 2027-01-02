@@ -14,9 +14,11 @@ use std::sync::{Arc, PoisonError};
 use krishiv_common::config::{
     Config, ConfigEntry, ConfigValue, PIPELINES_REQUEST_ID, STREAM_RECOVERY_MAX_ANCESTORS,
     STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
-    STREAM_RECOVERY_VERIFY_STATE, STREAM_STATE_FORMAT_UPGRADE, STREAM_WRITER_TOKEN,
+    STREAM_RECOVERY_VERIFY_STATE, STREAM_STATE_FORMAT_UPGRADE, STREAM_WRITER_SCOPE,
+    STREAM_WRITER_TOKEN,
 };
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{InvalidConfValueRequirement, KrishivError};
+use krishiv_exec::mv_table::SinkFence;
 use krishiv_exec::{ExecConfig, QueryContext, QueryId, WorkloadClass};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_memory::{SpillConfig, SpillManager, SystemClock};
@@ -58,7 +60,17 @@ const STATE_SCHEMA_CHECK: &str = "spark.sql.streaming.stateStore.stateSchemaChec
 /// Makes the sink on the query's thread, where a `foreachBatch` function can be told whose thread
 /// it runs on ([`Launch::enter`]).
 pub(super) type SinkFactory =
-    Box<dyn FnOnce(&Launch) -> Result<Arc<dyn StreamSink>, KrishivError> + Send>;
+    Box<dyn FnOnce(&Launch, SinkRun) -> Result<Arc<dyn StreamSink>, KrishivError> + Send>;
+
+/// The run a sink is made for, as a lake table records it.
+pub(super) struct SinkRun {
+    /// The query's id from its checkpoint.
+    pub(super) query_id: krishiv_types::stream::QueryId,
+    /// `krishiv.stream.writerToken`, the one the checkpoint compares too.
+    pub(super) token: Option<u64>,
+    /// `krishiv.stream.writerScope`.
+    pub(super) scope: Option<String>,
+}
 
 /// Where a query keeps its checkpoint.
 pub(super) enum Checkpoint {
@@ -80,6 +92,8 @@ pub(super) struct Starting {
     pub(super) trigger: StreamTrigger,
     /// The plan's text, for `explain()`.
     pub(super) plan: String,
+    /// The encoded physical plan, for a sink whose replay must write the same rows; empty for the others.
+    pub(super) plan_identity: Vec<u8>,
     pub(super) checkpoint: Checkpoint,
     /// Its rights, checked between epochs.
     pub(super) rights: Rights,
@@ -181,13 +195,14 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         plan_features: ReaderFeatures::all(),
         // The query has one source, and the API has no source names yet.
         sources: PlanSources::Unnamed(1),
+        txn_ids: Vec::new(),
         started_at_ms,
         claim: writer_claim(config),
     }
 }
 
-/// The writer the session's settings name for the query. Its scope belongs to a pipeline: a query
-/// has its checkpoint location.
+/// The writer the session's settings name for the query's checkpoint location. The scope is not
+/// part of it: only the sink's table needs one ([`writer_scope`]).
 fn writer_claim(config: &Config) -> WriterClaim {
     WriterClaim {
         token: config
@@ -209,6 +224,25 @@ fn writer_claim(config: &Config) -> WriterClaim {
     }
 }
 
+/// `krishiv.stream.writerScope`, refused when no sink could record it.
+fn writer_scope(config: &Config) -> Result<Option<String>, KrishivError> {
+    let Some(scope) = config
+        .get(&STREAM_WRITER_SCOPE)
+        .and_then(ConfigValue::as_str)
+    else {
+        return Ok(None);
+    };
+    if SinkFence::is_scope(scope) {
+        return Ok(Some(scope.to_owned()));
+    }
+    Err(InvalidConfValueRequirement {
+        conf_value: scope.to_owned(),
+        conf_name: STREAM_WRITER_SCOPE.key.to_owned(),
+        conf_requirement: "The scope must be 1 to 128 letters, digits, `_` or `-`.".to_owned(),
+    }
+    .into())
+}
+
 /// Starts a query and returns once its source and sink are open.
 ///
 /// # Errors
@@ -227,6 +261,7 @@ pub(super) async fn start(
         guarantee,
         trigger,
         plan,
+        plan_identity,
         checkpoint,
         rights,
         reported,
@@ -235,6 +270,7 @@ pub(super) async fn start(
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
     // Before the checkpoint is touched; the run checks it again.
     trigger.check_at_start(&settings)?;
+    let scope = writer_scope(&config)?;
     lowered.check_at_start(&settings)?;
     let started_at_ms = crate::system::now_ms();
     let run_id = new_query_id().to_string();
@@ -305,6 +341,11 @@ pub(super) async fn start(
             Some(StateStart::new(query_state, plan, budget, pool, None)),
         )
     };
+    let sink_run = SinkRun {
+        query_id: metadata.query_id,
+        token: start.claim.token,
+        scope,
+    };
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
@@ -331,7 +372,7 @@ pub(super) async fn start(
         });
         let run = QueryRun {
             lowered,
-            sink: sink(&launch)?,
+            sink: sink(&launch, sink_run)?,
             sink_id: SinkId::default_single(),
             trigger,
             source,
@@ -339,6 +380,7 @@ pub(super) async fn start(
             parallelism,
             settings,
             spark_line,
+            plan_identity,
             root,
             metadata,
             start,

@@ -93,6 +93,7 @@ impl Graph {
         self.tasks.push(LocalTask {
             ctx: StreamTaskContext {
                 released: Default::default(),
+                first_epoch: EpochId(0),
                 query: QueryId(7),
                 task,
                 generation: 1,

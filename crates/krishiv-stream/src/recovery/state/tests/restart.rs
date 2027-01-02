@@ -263,6 +263,7 @@ impl Cluster {
             close_timeout: Duration::from_secs(10),
             commit_retry: Duration::from_secs(60),
             previous: None,
+            replay: None,
             cancel_grace_period: Duration::from_secs(30),
             released: crate::ReleasedThrough::default(),
             destructive_hold_back: false,

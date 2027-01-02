@@ -18,7 +18,7 @@ use super::{CloseOutcome, EpochBatchedLoop, EpochOutcome, LoopConfig, PreviousGe
 use crate::ack::BarrierAck;
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::hint_path;
-use crate::coordinator::cut::{NoDataRule, OperatorNoData};
+use crate::coordinator::cut::{Assignment, NoDataRule, OperatorNoData};
 use crate::coordinator::facts::EpochFacts;
 use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
@@ -682,6 +682,7 @@ fn config(writer: WriterId) -> LoopConfig {
         commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
         destructive_hold_back: false,
         released: crate::ReleasedThrough::default(),
     }
@@ -926,6 +927,23 @@ async fn an_epoch_with_no_new_data_writes_nothing() {
     assert_eq!(
         run.run_epoch(30, &[]).await.ok(),
         Some(EpochOutcome::Ran(EpochId(1)))
+    );
+}
+
+#[tokio::test]
+async fn another_writers_marker_is_a_concurrent_update() {
+    let io = FakeIo::new(5);
+    let store = MemoryCheckpointStore::new();
+    // A newer start found the epoch durable and committed it before this run's marker.
+    let theirs = store
+        .put_if_absent(&marker_path(EpochId(0)), b"not ours")
+        .await;
+    assert!(theirs.is_ok());
+    let mut run = new_loop(&io, &store);
+    let taken = run.run_epoch(10, &[]).await.err();
+    assert_eq!(
+        taken.map(|e| e.error_class()),
+        Some(ErrorClass::ConcurrentStreamLogUpdate)
     );
 }
 
@@ -1757,6 +1775,7 @@ fn resume_refuses_a_missing_durable_record_and_a_record_past_the_next_epoch() {
         static_versions: BTreeMap::new(),
         checkpoint: true,
         conf: BTreeMap::new(),
+        replay: None,
     };
     let past = new_loop(&io, &store).resume(Resume {
         records: vec![ahead.clone()],
@@ -1908,6 +1927,7 @@ mod facts;
 mod fall_back;
 mod groups;
 mod no_data;
+mod owners;
 mod source_told;
 
 /// The calls so far: each manifest's epoch and the position it gives for the split.

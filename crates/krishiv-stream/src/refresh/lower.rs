@@ -390,6 +390,7 @@ impl Fragment {
                 },
                 exec: Arc::new(exec),
                 released: run.released.clone(),
+                first_epoch: run.first_epoch,
             },
             input: self.input.clone(),
             output: self.output.clone(),

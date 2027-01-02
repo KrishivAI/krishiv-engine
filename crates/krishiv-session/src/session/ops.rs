@@ -1039,12 +1039,13 @@ impl Session {
     }
 
     /// A streaming query's checkpoint folder at `text`, authorized as a
-    /// directory write, and the location as errors show it. A local one is anchored
-    /// as those writes are.
+    /// directory write and for the privileges in `also`, and the location as errors show it.
+    /// A local one is anchored as those writes are.
     #[cfg(feature = "streaming")]
     pub(crate) async fn checkpoint_root(
         &self,
         text: &str,
+        also: &[Privilege],
         env: &QueryEnv,
     ) -> Result<
         (
@@ -1059,6 +1060,7 @@ impl Session {
         self.authorize_write_options(&options, &options).await?;
         let checked = self.locate_write_path(text, &options, env)?;
         self.authorize_write_path(&checked).await?;
+        crate::access::authorize_checked(self, &checked, also, StatementClass::Write).await?;
         crate::access::still_physical(self, &checked, Privilege::Modify, StatementClass::Write)?;
         // The state files go through the same open directory as the checkpoint's own, so a link put in the path
         // after this check is followed for neither.

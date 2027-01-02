@@ -265,3 +265,19 @@ fn barrier_positions_refuse_a_unit_twice_or_under_another_split() {
         .unwrap_or_default();
     assert!(err.contains("under split"), "{err}");
 }
+
+/// A replayed epoch's split goes back to the task that read it, never to one that is gone.
+#[test]
+fn a_split_is_placed_with_the_task_its_record_names() {
+    let mut a = Assignment::new([task(0), task(1)]);
+    assert_eq!(a.assign(split("a")).ok(), Some(task(0)));
+    assert!(a.place(&split("a"), task(1)).is_ok());
+    assert!(a.place(&split("b"), task(1)).is_ok());
+    assert_eq!(a.splits_of(task(0)).count(), 0);
+    assert_eq!(
+        a.splits_of(task(1)).cloned().collect::<Vec<_>>(),
+        vec![split("a"), split("b")]
+    );
+    assert!(a.place(&split("a"), task(2)).is_err());
+    assert_eq!(a.owner(&split("a")), Some(task(1)));
+}

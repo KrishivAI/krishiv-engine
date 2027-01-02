@@ -583,6 +583,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
         plan_features: ReaderFeatures::all(),
         // The refresh names them from its plan.
         sources: PlanSources::Unnamed(1),
+        txn_ids: Vec::new(),
         started_at_ms,
         claim: WriterClaim::default(),
     }

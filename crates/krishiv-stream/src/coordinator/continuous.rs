@@ -680,6 +680,7 @@ impl<'a> ContinuousLoop<'a> {
             static_versions: BTreeMap::new(),
             checkpoint,
             conf: self.core.config.conf.clone(),
+            replay: self.core.config.new_record_replay(),
         };
         let header = RecordHeader::new(self.core.config.start_slot, self.prev_epoch);
         let bytes = encode_record(&record, &header, self.core.config.writer)

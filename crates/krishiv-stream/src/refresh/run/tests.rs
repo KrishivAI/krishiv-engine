@@ -184,6 +184,14 @@ impl MvSink for View {
         });
         ready(done.map(DeltaAttempt::Done)).boxed()
     }
+
+    fn admit_fence<'a>(
+        &'a self,
+        _commit: &'a MvCommit,
+        _table_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        ready(Ok(())).boxed()
+    }
 }
 
 #[derive(Default)]
@@ -327,6 +335,7 @@ impl Mv {
                 key_groups: 4096,
                 plan_features: krishiv_plan_codec::ReaderFeatures::all(),
                 sources: PlanSources::Unnamed(1),
+                txn_ids: Vec::new(),
                 started_at_ms: 1_765_000_000_000,
                 claim: WriterClaim::default(),
             },

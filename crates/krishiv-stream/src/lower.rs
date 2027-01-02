@@ -28,7 +28,7 @@ use krishiv_exec::{
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
+use krishiv_types::stream::{EpochId, QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts, aggregate_time};
@@ -144,6 +144,8 @@ impl fmt::Debug for LoweredQuery {
 pub struct TaskRun {
     /// How far the run's epochs are released; every task reads this one cell.
     pub released: ReleasedThrough,
+    /// The first epoch the run can write ([`StreamTaskContext::first_epoch`]).
+    pub first_epoch: EpochId,
     /// The query id of the checkpoint.
     pub query_id: QueryId,
     /// The run's restore generation.
@@ -589,6 +591,7 @@ impl LoweredQuery {
                     key_groups: key_groups.clone(),
                     exec: Arc::new(exec),
                     released: run.released.clone(),
+                    first_epoch: run.first_epoch,
                 },
                 input: LocalInput::Source(self.source.id()),
                 output: LocalOutput::Sink,

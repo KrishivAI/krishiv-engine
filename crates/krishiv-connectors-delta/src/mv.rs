@@ -41,6 +41,7 @@ use crate::features::snapshot_error;
 
 mod changes;
 mod delta_apply;
+mod restore;
 #[cfg(test)]
 pub(crate) mod test_hooks {
     //! A hook run just before an MV overwrite commits, for the tests of the windows around it.

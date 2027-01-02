@@ -102,8 +102,8 @@ impl WriterClaim {
         }
     }
 
-    /// Whether `error` is a taken epoch record, cut or source-log name that an in-run restart may
-    /// pass: nothing stands above `last_slot`, the newest entry this run wrote, so this run is
+    /// Whether `error` is a taken epoch record, cut, marker or source-log name that an in-run restart
+    /// may pass: nothing stands above `last_slot`, the newest entry this run wrote, so this run is
     /// still the newest start. The driver then takes it as
     /// [`crate::coordinator::attempts::FailureKind::Retryable`], which counts towards
     /// `krishiv.stream.maxEpochAttempts`; the restart numbers its epochs above every name. A taken

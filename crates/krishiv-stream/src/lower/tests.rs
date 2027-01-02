@@ -143,6 +143,7 @@ fn task_run() -> TaskRun {
     let (query, executor) = runtime();
     TaskRun {
         released: Default::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         query_id: QueryId(7),
         generation: 1,
         writer: crate::checkpoint_file::WriterId([3; 16]),

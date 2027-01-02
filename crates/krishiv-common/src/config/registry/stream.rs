@@ -172,8 +172,8 @@ pub static STREAM_DELIVERY: ConfigEntry = ConfigEntry {
           `krishiv.delivery` sets it for one sink and wins over this key. `auto` takes what the \
           sink provides: `exactly_once` for the two-phase-commit sinks (Iceberg, Delta), \
           `at_least_once` for the others (Kafka, `foreach`, `foreachBatch`, console, memory). \
-          `exactly_once` on a sink that provides only at-least-once delivery fails the query at \
-          start. `at_least_once` is a lower bound: a two-phase-commit sink still commits exactly \
+          `exactly_once` makes a Kafka sink write in transactions, and fails the query at start \
+          when its source, plan, trigger or sink cannot give it. `at_least_once` is a lower bound: a two-phase-commit sink still commits exactly \
           once.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
@@ -375,11 +375,13 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
      refused, and an older run of the query stops at its next checkpoint. An equal number is a \
      restart of the same deployment; when both starts have a `krishiv.pipelines.requestId`, the \
      two must be the same. Once a location has a token, every start needs one. Unset, \
-     the later of two runs replaces the earlier one, as in Spark.",
+     the later of two runs replaces the earlier one, as in Spark. An Iceberg table the query \
+     writes (`toTable`) stores the number too, and refuses the commits of a run with a lower one \
+     under the same `krishiv.stream.writerScope`. The mark row of a `postgresql` sink does the same.",
     None,
 );
 
-/// The pipeline a writer token belongs to.
+/// The pipeline a writer token belongs to, and the scope it holds in on a table a query writes.
 pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     "krishiv.stream.writerScope",
     // As the token: it belongs to one start, and a pipeline must not store one.
@@ -389,7 +391,11 @@ pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
     "What `krishiv.stream.writerToken` counts the starts of: the id of the pipeline that is \
      started. The first start of a pipeline chooses the id: a UUID in lower case that no pipeline \
      has. A pipeline run is refused when it names another pipeline, and when only some of the \
-     token, this key and `krishiv.pipelines.requestId` are set.",
+     token, this key and `krishiv.pipelines.requestId` are set. A streaming query that writes an \
+     Iceberg table (`toTable`) or a PostgreSQL table (`format(\"postgresql\")`) orders its token \
+     under this name in the table, so that a run with a new query id (after a full refresh) still \
+     refuses the commits of the run before it: letters, digits, `_` and `-`, at most 128. Unset, \
+     the query's id is the scope there.",
     None,
 );
 

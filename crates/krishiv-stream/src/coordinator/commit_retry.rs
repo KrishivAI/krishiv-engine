@@ -8,8 +8,9 @@
 //! [`MAX_WAIT`]; the first failure after the limit, counted from the first failure, is returned.
 //!
 //! Every error is repeated, also `INTERNAL_ERROR`, because a sink may wrap a store's failure in
-//! it: a failure that cannot go away ends the query only at the limit. The exception is that
-//! another writer took over the query ([`is_final`]), which is returned at once.
+//! it: a failure that cannot go away ends the query only at the limit. The exceptions are
+//! that another writer took over the query or its target and that the target lost or changed the
+//! query's commit mark ([`is_final`]), which are returned at once.
 
 use std::future::poll_fn;
 use std::task::{Context, Poll};
@@ -119,14 +120,74 @@ impl<'a> GroupCommit<'a> {
     }
 }
 
-/// Whether another writer owns the query now, so no attempt of this one may follow.
+/// Whether another writer owns the query or its target now, or the target no longer has the query's commit mark:
+/// no attempt of this run may follow.
 fn is_final(error: &KrishivError) -> bool {
     matches!(
         error.error_class(),
         ErrorClass::ConcurrentStreamLogUpdate
+            | ErrorClass::KrishivSinkWriterConflict
+            | ErrorClass::KrishivSinkWriterFencedLowerToken
+            | ErrorClass::KrishivSinkWriterFencedReplaced
+            | ErrorClass::KrishivSinkWriterFencedTokenRequired
+            | ErrorClass::KrishivStreamCommitMarkLost
+            | ErrorClass::KrishivStreamCommitMarkReplaced
+            | ErrorClass::KrishivStreamSinkChanged
             | ErrorClass::KrishivStreamWriterFencedLowerToken
             | ErrorClass::KrishivStreamWriterFencedReplaced
             | ErrorClass::KrishivStreamWriterFencedSealed
             | ErrorClass::KrishivStreamWriterFencedTokenRequired
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use krishiv_common::error::{
+        InternalError, KrishivSinkWriterConflict, KrishivSinkWriterFencedReplaced,
+        KrishivStreamCommitMarkLost, KrishivStreamSinkChanged,
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_target_that_another_writer_or_sink_has_is_not_tried_again() {
+        let text = || "x".to_owned();
+        let errors: [KrishivError; 4] = [
+            KrishivSinkWriterConflict {
+                table: text(),
+                sink: text(),
+                stored: text(),
+                writer: text(),
+            }
+            .into(),
+            KrishivSinkWriterFencedReplaced {
+                table: text(),
+                sink: text(),
+                scope: text(),
+                generation: text(),
+                max_generation: text(),
+            }
+            .into(),
+            KrishivStreamCommitMarkLost {
+                table: text(),
+                query: text(),
+                sink: text(),
+                group: text(),
+                stored: text(),
+                expected: text(),
+            }
+            .into(),
+            KrishivStreamSinkChanged {
+                epoch: text(),
+                staged: text(),
+                now: text(),
+            }
+            .into(),
+        ];
+        for error in &errors {
+            assert!(is_final(error), "{error}");
+        }
+        let away = InternalError { message: text() };
+        assert!(!is_final(&away.into()));
+    }
 }

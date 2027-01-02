@@ -149,6 +149,14 @@ impl MvSink for Table {
         let done = self.land(commit, what);
         async move { Ok(DeltaAttempt::Done(done)) }.boxed()
     }
+
+    fn admit_fence<'a>(
+        &'a self,
+        _commit: &'a MvCommit,
+        _table_id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        async { Ok(()) }.boxed()
+    }
 }
 
 struct Setup {
@@ -196,6 +204,7 @@ fn task(partition: u32, generation: u32, writer: WriterId) -> StreamTaskContext 
     let (query, executor) = runtime();
     StreamTaskContext {
         released: Default::default(),
+        first_epoch: EpochId(0),
         query: QUERY,
         task: TaskId {
             fragment: 1,
@@ -564,7 +573,9 @@ async fn recovery_deletes_only_what_no_manifest_and_no_other_root_needs() {
     let writers = BTreeSet::from([WRITER]);
     let cleanup = StagedCleanup {
         generation: 3,
+        writer: WRITER,
         committed_through: None,
+        closed_through: None,
         floor: Some((1, EpochId(4))),
         keep: &keep,
         writers: &writers,

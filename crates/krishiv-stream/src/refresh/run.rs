@@ -438,6 +438,7 @@ async fn run_generation(
             query: Arc::clone(&run.query),
             executor: Arc::clone(&run.executor),
             released: released.clone(),
+            first_epoch: restored.map_or(EpochId(0), |m| EpochId(m.epoch.0.saturating_add(1))),
         },
         count,
     )?;
@@ -473,6 +474,8 @@ async fn run_generation(
         commit_retry: Duration::ZERO,
         aligned_tasks,
         previous: None,
+        // The view's sink commits here, never in a task.
+        replay: None,
         destructive_hold_back: true,
         released,
         cancel_grace_period: cadence.cancel_grace_period,
@@ -501,7 +504,8 @@ async fn run_generation(
             operators: stored_operators(assignment)?,
             plan_features: run.plan_features,
         },
-        start: local_start(restored, &sink_id),
+        start: local_start(restored, &sink_id, &[], None),
+        marks: None,
     }
     .start()?;
     on_started(inner.canceller());
@@ -596,7 +600,9 @@ async fn clean_staged(
         let writers = log.start_writers().await?;
         let cleanup = StagedCleanup {
             generation,
+            writer: log.writer(),
             committed_through: io.committed_through(),
+            closed_through: io.committed_through(),
             floor: None,
             keep: &keep,
             writers: &writers,

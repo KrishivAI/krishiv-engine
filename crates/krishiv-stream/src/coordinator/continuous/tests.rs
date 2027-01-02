@@ -566,6 +566,7 @@ fn config() -> LoopConfig {
         commit_retry: Duration::from_secs(60),
         previous: None,
         cancel_grace_period: Duration::from_secs(30),
+        replay: None,
         destructive_hold_back: false,
         released: crate::ReleasedThrough::default(),
     }

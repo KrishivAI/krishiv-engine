@@ -7,6 +7,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod marks;
 mod operator;
 mod replay;
 mod sinks;
@@ -21,6 +22,7 @@ pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
 pub use krishiv_state::StateCache;
+pub(crate) use marks::{MarkReplay, ReplayOf, check_replay};
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
 };

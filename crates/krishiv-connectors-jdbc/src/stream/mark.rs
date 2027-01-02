@@ -2,6 +2,8 @@
 //! The row of `krishiv_sink_marks` that makes a group commit happen once: what it holds, and what
 //! a commit does after it has locked and read it. No I/O here; `stream/group.rs` runs the SQL.
 
+use std::fmt;
+
 /// The version of the mark table's rows. A row of another version is refused, never ignored.
 pub const FORMAT: i16 = 1;
 
@@ -85,6 +87,40 @@ pub struct Mark {
     pub writer: Option<String>,
     /// Its fencing token.
     pub token: Option<i64>,
+    /// Whether the row was missing and this transaction made it.
+    pub made: bool,
+}
+
+impl Mark {
+    /// Whether the row no longer says what the query of `ours` committed, and who replaced it. Every
+    /// start of a query makes the row before its first epoch, so a missing one was removed.
+    fn replaced(&self, ours: &Owner) -> Option<Replaced> {
+        if self.made {
+            Some(Replaced::Missing)
+        } else if self.query_id == ours.query_id {
+            None
+        } else {
+            Some(Replaced::By(self.query_id.clone()))
+        }
+    }
+}
+
+/// What is in the place of a query's mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replaced {
+    /// The row of this other query of the scope.
+    By(String),
+    /// Nothing.
+    Missing,
+}
+
+impl fmt::Display for Replaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::By(query) => write!(f, "now belongs to query {query}"),
+            Self::Missing => f.write_str("is missing"),
+        }
+    }
 }
 
 /// Whether the run that a mark names may be followed by the committing run.
@@ -106,6 +142,19 @@ pub enum OnLostMark {
     Commit,
 }
 
+/// What the staged rows of a group say about the mark that they were staged for. The greatest of
+/// its rows' answers is the group's: one transaction writes them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StagedFor {
+    /// The mark that the commit reads.
+    Here,
+    /// The rows up to this epoch do not say, in an older format. A mark that holds the epoch has
+    /// them stored; one below it says nothing, as it may be a copy from before they were stored.
+    Unsaid(i64),
+    /// Another one, which alone says whether the rows are stored.
+    Elsewhere,
+}
+
 /// The group that a commit is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group {
@@ -117,6 +166,8 @@ pub struct Group {
     pub recovered: bool,
     /// Whether any recovered group holds rows.
     pub recovered_has_rows: bool,
+    /// Which mark its rows were staged for.
+    pub staged_for: StagedFor,
 }
 
 /// What a commit does after it has read the mark.
@@ -162,6 +213,58 @@ pub enum Refusal {
         /// The epoch the checkpoint says is committed.
         expected: i64,
     },
+    /// Nothing shows that the rows that wait were staged for this mark.
+    #[error("nothing in the mark table shows that the staged rows were meant for this table")]
+    Unproven,
+    /// The mark that says whether the rows that wait are stored is gone.
+    #[error("the mark row {found}, so nothing shows whether the rows of epoch {epoch} are stored")]
+    Replaced {
+        /// What is there now.
+        found: Replaced,
+        /// The newest epoch whose rows wait.
+        epoch: i64,
+    },
+}
+
+/// The rows that wait when a run claims the mark row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Waiting {
+    /// The newest epoch of all that are not known to be committed, whichever mark they were staged
+    /// for: the row may be that mark's under another address.
+    pub newest: Option<i64>,
+    /// The newest epoch of those that do not say which mark they were staged for, and that only a
+    /// row which holds it can answer for.
+    pub unsaid: Option<i64>,
+}
+
+/// What a claim stores as the epoch: that of `Some`, which leaves the rows up to it out for ever;
+/// `None` keeps the epoch of a row that is this query's already.
+///
+/// A row that another query took over, or that is missing, is judged here and never again: the claim
+/// makes it look like the row of a query that committed nothing yet.
+///
+/// # Errors
+/// When [`admit`] refuses the row, or nothing shows whether the waiting rows are stored and `on_lost`
+/// is [`OnLostMark::Fail`]. The row must then stay as it is, so that the next start is refused too.
+pub fn claim(
+    mark: &Mark,
+    ours: &Owner,
+    lineage: &dyn Lineage,
+    waiting: Waiting,
+    on_lost: OnLostMark,
+) -> Result<Option<i64>, Refusal> {
+    admit(mark, ours, lineage)?;
+    if waiting.unsaid.is_some() && epoch_of(mark, ours) < waiting.unsaid {
+        return Err(Refusal::Unproven);
+    }
+    let (Some(found), Some(epoch)) = (mark.replaced(ours), waiting.newest) else {
+        return Ok(None);
+    };
+    match on_lost {
+        OnLostMark::Fail => Err(Refusal::Replaced { found, epoch }),
+        OnLostMark::Skip => Ok(Some(epoch)),
+        OnLostMark::Commit => Ok(None),
+    }
 }
 
 /// Whether `ours` may write the row that holds `mark`: the rules of a claim, and the first ones
@@ -204,7 +307,8 @@ pub fn epoch_of(mark: &Mark, ours: &Owner) -> Option<i64> {
 /// What the commit of `group` does with the locked row `mark`.
 ///
 /// # Errors
-/// When [`admit`] refuses the row, or it is lost and `on_lost` is [`OnLostMark::Fail`].
+/// When [`admit`] refuses the row, it is lost and `on_lost` is [`OnLostMark::Fail`], or the rows may
+/// belong to another mark and `on_lost` does not settle that.
 pub fn decide(
     mark: &Mark,
     ours: &Owner,
@@ -218,18 +322,37 @@ pub fn decide(
         return Ok(Step::Done);
     }
     let apply = Step::Apply { above: stored };
-    let Some(expected) = group
-        .committed_through
-        .filter(|through| stored < Some(*through))
-    else {
-        return Ok(apply);
+    let proven = match group.staged_for {
+        StagedFor::Here => true,
+        // Those rows are stored then, and `apply` leaves them out.
+        StagedFor::Unsaid(epoch) => stored >= Some(epoch),
+        StagedFor::Elsewhere => false,
     };
+    match on_lost {
+        // This mark cannot say that the rows are stored, whatever it holds below the group.
+        OnLostMark::Skip if !proven => return Ok(Step::MarkOnly),
+        OnLostMark::Fail if !proven => return Err(Refusal::Unproven),
+        _ => {}
+    }
     // A fresh group was never tried, so its rows are not in the table whatever the mark says.
     if !group.recovered || !group.recovered_has_rows {
         return Ok(apply);
     }
+    let lost = group
+        .committed_through
+        .filter(|through| stored < Some(*through))
+        .map(|expected| Refusal::Lost { stored, expected });
+    // A start can commit a group before it claims the row.
+    let replaced = || {
+        let epoch = group.epoch;
+        mark.replaced(ours)
+            .map(|found| Refusal::Replaced { found, epoch })
+    };
+    let Some(refusal) = lost.or_else(replaced) else {
+        return Ok(apply);
+    };
     match on_lost {
-        OnLostMark::Fail => Err(Refusal::Lost { stored, expected }),
+        OnLostMark::Fail => Err(refusal),
         OnLostMark::Skip => Ok(Step::MarkOnly),
         OnLostMark::Commit => Ok(apply),
     }

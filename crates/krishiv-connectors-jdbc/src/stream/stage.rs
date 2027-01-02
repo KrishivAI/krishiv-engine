@@ -10,8 +10,9 @@
 //! carries the lowest epoch it can belong to. Both forms hold Arrow IPC streams of the written columns
 //! in the target's order, the delete column last when there is one.
 //!
-//! Format version 1 of a prepared transaction, integers in little-endian order: fragment `u32`,
-//! partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
+//! Format version 3 of a prepared transaction starts with where its rows are to go and what they mean
+//! (`stream/destination.rs`), version 2 with where they go, and version 1 has only what follows; both are
+//! still read. Then, integers in little-endian order: fragment `u32`, partition `u32`, number of chunks `u32`, then per chunk its form `u8` (0 inline, 1 file), its rows
 //! `u64`, the length of its stream `u64`, and the stream itself or the file's path (length `u16`).
 
 use std::collections::BTreeSet;
@@ -38,7 +39,9 @@ use crate::clock::{Clock, SparkLine};
 use crate::write::transaction::MAX_INSERT_BYTES;
 
 /// The format version this module writes.
-pub const FORMAT: u8 = 1;
+pub const FORMAT: u8 = 3;
+/// The oldest version it reads: rows alone, without their destination and meaning.
+pub const OLDEST: u8 = 1;
 /// Up to this many bytes a task's rows travel in its prepared transaction.
 pub const INLINE_BYTES: usize = 64 << 10;
 
@@ -60,7 +63,7 @@ pub enum StageError {
     #[error("a staged transaction is damaged: {0}")]
     Damaged(&'static str),
     /// A prepared transaction of a later engine.
-    #[error("a staged transaction has format version {0}, this engine reads version 1")]
+    #[error("a staged transaction has format version {0}, this engine reads {OLDEST} to {FORMAT}")]
     Version(u8),
     /// The target or the query changed between staging and applying.
     #[error("rows were staged for the columns ({staged}), the sink now writes ({now})")]
@@ -264,7 +267,7 @@ impl Staged {
         !self.chunks.is_empty()
     }
 
-    /// The bytes of a prepared transaction, format version [`FORMAT`].
+    /// The bytes of the rows in a prepared transaction; the same in every format version so far.
     ///
     /// # Errors
     /// [`StageError::Damaged`] when a part is too long for the format.
@@ -298,12 +301,12 @@ impl Staged {
         Ok(out)
     }
 
-    /// Reads a prepared transaction of format `version`.
+    /// Reads the rows of a prepared transaction of format `version`.
     ///
     /// # Errors
     /// [`StageError::Version`], [`StageError::Damaged`].
     pub fn decode(version: u8, mut bytes: &[u8]) -> Result<Self, StageError> {
-        if version != FORMAT {
+        if !(OLDEST..=FORMAT).contains(&version) {
             return Err(StageError::Version(version));
         }
         let from = &mut bytes;
@@ -345,13 +348,13 @@ impl Staged {
 
 const SHORT: StageError = StageError::Damaged("it ends too early");
 
-fn take<'a>(from: &mut &'a [u8], length: usize) -> Result<&'a [u8], StageError> {
+pub(super) fn take<'a>(from: &mut &'a [u8], length: usize) -> Result<&'a [u8], StageError> {
     let (head, rest) = from.split_at_checked(length).ok_or(SHORT)?;
     *from = rest;
     Ok(head)
 }
 
-fn array<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], StageError> {
+pub(super) fn array<const N: usize>(from: &mut &[u8]) -> Result<[u8; N], StageError> {
     take(from, N)?.try_into().map_err(|_| SHORT)
 }
 

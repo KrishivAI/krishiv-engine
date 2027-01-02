@@ -13,16 +13,24 @@ use krishiv_types::stream::{EpochId, QueryId, SinkId};
 
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::marked::MarkedSink;
 
 /// Which staged objects of a sink a recovery deletes: those of a writer in `writers`, of a
 /// generation before `generation`, in an epoch above `committed_through`, that are neither in
-/// `keep` nor under `floor`.
+/// `keep` nor under `floor`. A sink whose staged objects become part of its target where they are
+/// (data files of a table) must also keep those of the epochs up to `closed_through`.
 #[derive(Debug, Clone, Copy)]
 pub struct StagedCleanup<'a> {
     /// The generation that recovers.
     pub generation: u32,
+    /// Its writer id, which a sink that fences older runs stores in its target.
+    pub writer: WriterId,
     /// The newest epoch the sink is known to have committed.
     pub committed_through: Option<EpochId>,
+    /// The newest epoch whose commit group this checkpoint closed, by whichever sink the query had
+    /// then. It can be above `committed_through`, which is `None` after a change to another kind of
+    /// sink: this sink's target may still hold what it committed before the change.
+    pub closed_through: Option<EpochId>,
     /// Staged data of a generation `<= floor.0` at an epoch `<= floor.1` stays.
     pub floor: Option<(u32, EpochId)>,
     /// The transactions a manifest still holds.
@@ -54,11 +62,26 @@ pub trait StreamSink: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether a sink of this kind prepared `txn`, a transaction of a checkpoint that an earlier run
+    /// wrote. Asked before [`Self::recover`]. When the newest ones are of another kind, the query
+    /// changed its sink, and what the sink before committed says nothing about this sink's target.
+    /// `true` unless the sink can tell them apart.
+    fn stages_as(&self, txn: &PreparedTxn) -> bool {
+        let _ = txn;
+        true
+    }
+
     /// A writer for one task.
     ///
     /// # Errors
     /// When the writer cannot be built.
     fn writer(&self, ctx: &StreamTaskContext) -> Result<Box<dyn StreamSinkWriter>>;
+
+    /// The sink's transactional side, when it is exactly-once by committing in its tasks: its
+    /// tasks then write through [`MarkedSink::task_writer`], never through [`Self::writer`].
+    fn marks(&self) -> Option<&dyn MarkedSink> {
+        None
+    }
 
     /// Commits lake-commit group `key.c` as one table commit, merged by output mode. Idempotent by
     /// the stored mark of (query id, sink id): a no-op when it is `>= c`, otherwise only the txns
@@ -196,6 +219,18 @@ pub enum TxnPayload {
     Staged(Arc<str>),
 }
 
+impl TxnPayload {
+    /// Whether the content is inline and looks like a compact JSON object, also one that was cut off.
+    /// It tells the sinks that write JSON from those that write a binary form: such a form can start
+    /// with the same two bytes, but its lengths and flags are control bytes, and JSON holds none
+    /// outside its white space.
+    #[must_use]
+    pub fn is_json(&self) -> bool {
+        matches!(self, Self::Inline(bytes)
+            if bytes.starts_with(b"{\"") && !bytes.iter().any(u8::is_ascii_control))
+    }
+}
+
 /// What the crate root re-exports from this module.
 pub(crate) mod exports {
     pub use super::{
@@ -217,6 +252,18 @@ mod tests {
         assert!(Delivery::AtLeastOnceRow.allowed_in_continuous());
         assert!(Delivery::Idempotent.allowed_in_continuous());
         assert!(!Delivery::AtLeastOnceBatch.allowed_in_continuous());
+    }
+
+    #[test]
+    fn json_is_told_from_a_binary_form_that_starts_like_it() {
+        let inline = |bytes: &[u8]| TxnPayload::Inline(bytes.into());
+        assert!(inline(br#"{"table":"t"}"#).is_json());
+        assert!(inline(br#"{"table":"#).is_json(), "cut off");
+        for other in [&b""[..], b"[1]", b"\x07\0\0\0", b"{\"\x01\0\x09\0\0\0"] {
+            assert!(!inline(other).is_json(), "{other:?}");
+        }
+        assert!(!TxnPayload::None.is_json());
+        assert!(!TxnPayload::Staged("{\"".into()).is_json());
     }
 
     #[expect(dead_code, reason = "compile-time object-safety check")]

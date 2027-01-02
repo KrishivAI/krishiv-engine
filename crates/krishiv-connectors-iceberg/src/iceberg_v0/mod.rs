@@ -43,6 +43,7 @@ pub(crate) mod metastore_commit;
 pub(crate) mod mor_sink;
 pub(crate) mod mv;
 pub(crate) mod mv_delta;
+mod mv_restore;
 pub(crate) mod mv_sink;
 pub(crate) mod overwrite;
 pub(crate) mod provider;
@@ -60,6 +61,7 @@ pub(crate) mod statistics_file;
 pub(crate) mod stats;
 pub(crate) mod storage;
 mod stored;
+pub(crate) mod stream_sink;
 pub(crate) mod stream_source;
 #[cfg(test)]
 #[cfg(unix)]
@@ -94,6 +96,8 @@ mod cherrypick_golden_tests;
 mod commit_history_tests;
 #[cfg(test)]
 mod commit_ingest_tests;
+#[cfg(test)]
+mod commit_keep_tests;
 #[cfg(test)]
 mod commit_tests;
 #[cfg(all(test, unix))]
@@ -147,9 +151,13 @@ mod mv_delta_interop_tests;
 #[cfg(test)]
 mod mv_delta_tests;
 #[cfg(test)]
+mod mv_fence_tests;
+#[cfg(test)]
 mod mv_overwrite_tests;
 #[cfg(test)]
 mod mv_race_tests;
+#[cfg(test)]
+mod mv_restore_tests;
 #[cfg(test)]
 mod mv_schema_tests;
 #[cfg(test)]

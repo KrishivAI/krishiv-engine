@@ -56,6 +56,7 @@ pub struct SinkLedger {
 
 #[derive(Debug)]
 struct Cleanup {
+    writer: WriterId,
     writers: BTreeSet<WriterId>,
     floor: Option<(u32, EpochId)>,
     /// Per sink, step 4's `committed_through` and the restored manifest's transactions.
@@ -155,6 +156,7 @@ impl SinkLedger {
             log.start_writers().await?
         };
         let cleanup = Cleanup {
+            writer: log.writer(),
             writers,
             floor,
             sinks: sinks
@@ -316,17 +318,19 @@ impl SinkLedger {
             // Cloned: no lock is held across the wait.
             let next = lock(&self.cleanup).as_ref().and_then(|c| {
                 let (id, (through, keep)) = c.sinks.first_key_value()?;
-                let args = (c.writers.clone(), c.floor, *through, keep.clone());
+                let args = (c.writer, c.writers.clone(), c.floor, *through, keep.clone());
                 Some((id.clone(), args))
             });
-            let Some((id, (writers, floor, committed_through, keep))) = next else {
+            let Some((id, (writer, writers, floor, committed_through, keep))) = next else {
                 *lock(&self.cleanup) = None;
                 return Ok(());
             };
             if let Some(sink) = self.sinks.get(&id) {
                 let cleanup = StagedCleanup {
                     generation: self.generation,
+                    writer,
                     committed_through,
+                    closed_through: committed_through,
                     floor,
                     keep: &keep,
                     writers: &writers,

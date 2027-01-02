@@ -199,6 +199,7 @@ fn context() -> StreamTaskContext {
         conf: Arc::default(),
         key_groups: 0..KEY_GROUPS,
         released: crate::released::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: standalone_task_context().unwrap(),
     }
 }

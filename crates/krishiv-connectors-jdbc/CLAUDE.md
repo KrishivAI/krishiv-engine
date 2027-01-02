@@ -43,7 +43,10 @@ ADR 0068 (krishiv-internal).
 - `stream/` (feature `postgres`), the streaming sink `format("postgresql")`, design `design/0.4-stream-pg-sink.md`:
   - `sink.rs`: the engine's `StreamSink`; staging in the tasks, one transaction per commit group in the coordinator.
   - `options.rs`: its options. `checks.rs`: what is checked on the target before the first epoch. `types.rs`: which column type takes which field, and the value checks in the task.
-  - `mark.rs`: the mark row, who may change it, and what a group does given what it says. `group.rs`: a group and its mark in one transaction. `retry.rs`: which failures are tried again, and how an unknown `COMMIT` is settled from the mark.
+  - `mark.rs`: the mark row, who may change it, and what a group does given what it says and which mark its rows were staged for; `claim` judges a row that another query took over, or that is missing, before the start overwrites it (`Refusal::Replaced`; `skip` stores the epoch of the waiting rows with the claim). `group.rs`: a group and its mark in one transaction, which also checks that the mark table is still the one the start checked (object id). `retry.rs`: which failures are tried again, and how an unknown `COMMIT` is settled from the mark.
+  - `destination.rs`: the server, table and mark table staged rows are for, in front of each payload; a restart that writes elsewhere is refused while rows wait. Format 1 rows do not name it: they count as staged for elsewhere unless the mark row holds their epoch (`StagedFor::Unsaid`), and then the newer rows of their group are written. Format 3 also names the mark's scope (query id, or `<pipeline>/<table>`) and
+    the `Meaning` of the rows (key columns, delete column): another one is refused while the rows would be applied; older rows, which do not
+    say it, are refused where a delete column could be meant. An epoch without rows and a closed group are never read.
   - `stage.rs`: the staged files under the checkpoint root. `statement.rs`: the upsert and delete text and parameters. `server.rs`: what the sink dials.
 - `write/postgres_golden_tests.rs`: the write against what real Spark ran (`tests/scripts/gen_jdbc_write_postgres_goldens.py`).
 - `partition.rs`: Spark's partition `WHERE` clauses (`decimal.rs`: its `BigDecimal` rounding).

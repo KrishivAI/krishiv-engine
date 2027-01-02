@@ -49,7 +49,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
 - push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
-- `validate.rs` commit validation as Java's `MergingSnapshotProducer`
+- `validate.rs` commit validation as Java's `MergingSnapshotProducer`; `Validation::fence` the writer token of a sink commit, checked at every attempt
 - `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
 - `stored.rs` a Parquet or ORC data file's columns: the table's without the `unknown` ones
 - `geo_bounds.rs` the bounding box of each written file's geometry and geography columns, as manifest bounds
@@ -61,6 +61,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `row_level.rs` `IcebergRowLevel`, copy-on-write DELETE/UPDATE/MERGE as Spark's `SparkWrite` CoW
 - `row_delta.rs` merge-on-read DELETE/UPDATE/MERGE as Spark's `SparkPositionDeltaWrite`
 - `mor_sink.rs` the `Sink` of a merge-on-read statement
+- `mv_restore.rs` a stream sink's table put back to an earlier snapshot, one commit with the mark and the writer token
 - `delete_write.rs` the delete files: `dv_puffin`, `dv_file`, `write_position_deletes`, `partition_struct`
 - `sink.rs` `IcebergWriteSink`, an append as `krishiv-exec`'s `FileWriteSink`
 - `deletes.rs` reads each position delete file once per scan and each DV by range, into one `RowSelection` per data file
@@ -80,6 +81,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `strict.rs` the overwrite row filter: `Pred`, `RowFilter::rows_must_match`/`rows_might_match` on the residual after the partition
 - `prune.rs` `Pruner`, the might-match evaluator over summaries, partition tuples and metrics
 - `tests.rs`, `prop_tests.rs`. Type goldens: `tests/fixtures/iceberg-1.12.0/types.json` at the repository root
+- `iceberg_v0/stream_sink/` the streaming sink of one table: append mode, exactly once, tests in `stream_sink/tests.rs`
 - `iceberg_v0/stream_source.rs` the Iceberg streaming source, tests in `stream_source_tests.rs`
 - `iceberg_v0/changelog.rs`: the files each snapshot of a range added, removed or changed the deletes; `changelog/range.rs`: the options and range of a `t.changes` read
 
@@ -125,6 +127,8 @@ result. Pending: a `MERGE` on Spark's `mor2`/`mor3` files. Concurrent writers: `
   a commit found as a replay under another id (`clean_committed`). A replay found on the base before any
   request (`drive`) is the exception: nothing of it can be in the table, so it deletes the files it wrote and answers
   with the found metadata.
+  With `NewManifests::keep_data_files` no failure deletes the data or delete files: the caller prepared them and commits
+  them again (a streaming epoch), so only the attempt's own manifests are cleaned up.
   A 409 leaves the write unresolved until the own-key search has run on a successful load (a duplicated request lands
   and answers 409). A `commit_append` dropped or cancelled after its first request is an unknown outcome too: the
   caller (`sink.rs`'s finalize, whose guard is disarmed before the loop) must not delete the write's files. Only

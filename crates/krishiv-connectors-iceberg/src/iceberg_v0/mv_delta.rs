@@ -144,7 +144,10 @@ impl IcebergMvTable {
         // A group that committed this epoch after the caller's mark check is on the ref already:
         // its keys are in the table, so resolving positions would call them a mismatch. Found on
         // the metadata loaded for this attempt, before any row is read.
-        if let Some(replay) = data_changed_since(commit, head).replay_in(&base, &self.ref_name) {
+        // A fenced writer is refused before that search: it must not hear `NoOp`.
+        let since = data_changed_since(commit, head);
+        since.admit_fence(&base, &self.committer.name())?;
+        if let Some(replay) = since.replay_in(&base, &self.ref_name) {
             return Ok(DeltaAttempt::Done(SinkCommit::NoOp {
                 version: version_at(&base, &self.ref_name, Some(replay.snapshot_id())),
             }));
@@ -184,6 +187,7 @@ impl IcebergMvTable {
                 extra,
                 own_mark: (commit.mark().clone(), commit.epoch()),
                 writer: commit.writer().cloned(),
+                fence: commit.fence().cloned(),
                 start: Some(head_id),
             },
         )?;

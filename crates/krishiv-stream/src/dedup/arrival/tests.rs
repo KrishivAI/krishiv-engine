@@ -80,6 +80,7 @@ fn context(memory: Option<usize>, key_groups: Range<u32>) -> StreamTaskContext {
         generation: 0,
         conf: Arc::default(),
         key_groups,
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: exec.expect("a task context"),
     }
 }

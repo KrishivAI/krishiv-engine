@@ -76,6 +76,7 @@ async fn assigned(
         key_groups: 4096,
         plan_features: krishiv_plan_codec::ReaderFeatures::all(),
         sources: PlanSources::Unnamed(1),
+        txn_ids: Vec::new(),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
     };

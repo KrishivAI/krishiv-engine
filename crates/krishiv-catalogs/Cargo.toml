@@ -41,6 +41,8 @@ session = [
     "dep:uuid",
     "tokio/rt",
 ]
+# A declared Iceberg table as the target of a streaming query, when the session is built (feature `session`).
+streaming = ["krishiv-session?/streaming"]
 # Declared `unity` catalogs on the session's registry (design 0.4-unity §3).
 unity-session = [
     "session",

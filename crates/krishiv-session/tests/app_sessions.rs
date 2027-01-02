@@ -211,6 +211,34 @@ fn a_checkpoint_to_a_directory_writes_nothing() {
     assert!(to.exists());
 }
 
+/// A stream keeps its checkpoint in a temporary folder of the engine or not at all: the folder an app
+/// names is neither made nor read.
+#[cfg(feature = "streaming")]
+#[test]
+fn a_stream_names_no_checkpoint_folder() {
+    let f = Fixture::new();
+    let to = f.path("stream-checkpoint");
+    let start = |s: &Session, options: &[(&str, &str)]| {
+        let rows = s.read_stream().format("rate").load()?;
+        let mut writer = rows.write_stream().format("noop");
+        for (key, value) in options {
+            writer = writer.option(key, value);
+        }
+        block_on(writer.start())
+    };
+    is_refusal(start(&f.app, &[("checkpointLocation", &to)]), "checkpoint");
+    assert!(!std::path::Path::new(&to).exists());
+    is_refusal(start(&f.app, &[("mergeSchema", "true")]), "schema change");
+    block_on(start(&f.app, &[]).unwrap().stop()).unwrap();
+    block_on(
+        start(&f.person, &[("checkpointLocation", &to)])
+            .unwrap()
+            .stop(),
+    )
+    .unwrap();
+    assert!(std::path::Path::new(&to).exists());
+}
+
 /// Nor does a streaming query's: its checkpoint is a write like any other.
 #[cfg(feature = "streaming")]
 #[test]

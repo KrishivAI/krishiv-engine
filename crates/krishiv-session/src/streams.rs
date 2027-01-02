@@ -76,6 +76,27 @@ pub enum DeliveryGuarantee {
     AtLeastOnce,
     /// Each record's effect happens once.
     ExactlyOnce,
+    /// A record may be written more than once; the final state per key is right.
+    Idempotent,
+    /// A record may be lost; none is written twice.
+    AtMostOnce,
+    /// A record may be lost, and may be written twice.
+    None,
+}
+
+#[cfg(feature = "streaming")]
+impl From<krishiv_stream::guarantee::Guarantee> for DeliveryGuarantee {
+    fn from(given: krishiv_stream::guarantee::Guarantee) -> Self {
+        use krishiv_stream::guarantee::Guarantee;
+        match given {
+            Guarantee::ExactlyOnce => Self::ExactlyOnce,
+            Guarantee::Idempotent => Self::Idempotent,
+            Guarantee::AtLeastOnce => Self::AtLeastOnce,
+            Guarantee::AtMostOnce => Self::AtMostOnce,
+            // `Guarantee` is non-exhaustive: an unknown one promises nothing.
+            _ => Self::None,
+        }
+    }
 }
 
 impl DeliveryGuarantee {
@@ -85,6 +106,9 @@ impl DeliveryGuarantee {
         match self {
             Self::AtLeastOnce => "at_least_once",
             Self::ExactlyOnce => "exactly_once",
+            Self::Idempotent => "idempotent",
+            Self::AtMostOnce => "at_most_once",
+            Self::None => "none",
         }
     }
 }

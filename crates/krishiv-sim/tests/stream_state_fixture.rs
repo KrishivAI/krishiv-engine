@@ -291,6 +291,7 @@ impl Op {
             exec: standalone_task_context().unwrap(),
             writer: WriterId([1; 16]),
             released: ReleasedThrough::default(),
+            first_epoch: krishiv_types::stream::EpochId(0),
         };
         let local = op.local_state(&context).await.unwrap();
         Self { op, local }
@@ -706,6 +707,7 @@ fn start_config(state: &QueryState) -> StartConfig {
         sources: PlanSources::Unnamed(1),
         started_at_ms: 1_765_000_000_000,
         claim: WriterClaim::default(),
+        txn_ids: Vec::new(),
     }
 }
 
@@ -898,6 +900,7 @@ async fn run(dir: &DirPath, process: u8, until: u64, compare: bool) -> Report {
         close_timeout: Duration::from_secs(10),
         commit_retry: Duration::from_secs(60),
         previous: None,
+        replay: None,
         cancel_grace_period: Duration::from_secs(30),
         released: ReleasedThrough::default(),
         destructive_hold_back: false,

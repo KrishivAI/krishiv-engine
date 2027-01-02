@@ -240,6 +240,7 @@ pub(in crate::refresh) async fn run(
     let (query, executor) = runtime();
     let task_run = TaskRun {
         released: ReleasedThrough::default(),
+        first_epoch: EpochId(0),
         query_id: QueryId(7),
         generation: 1,
         writer: WriterId([1; 16]),
@@ -280,6 +281,7 @@ pub(in crate::refresh) async fn run(
             plan_features: Default::default(),
         },
         start: LocalStart::default(),
+        marks: None,
     }
     .start()
     .unwrap();
@@ -468,6 +470,7 @@ fn a_refresh_needs_a_task_and_no_more_than_the_key_groups() {
     let (query, executor) = runtime();
     let task_run = TaskRun {
         released: ReleasedThrough::default(),
+        first_epoch: EpochId(0),
         query_id: QueryId(7),
         generation: 1,
         writer: WriterId([1; 16]),

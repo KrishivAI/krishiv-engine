@@ -206,7 +206,7 @@ fn start(table: &str, writer: &str, open: Arc<dyn Open>, more: &[(&str, &str)]) 
     Start {
         id: sink_id(table),
         query: QUERY,
-        scope: QUERY.to_string(),
+        scope: None,
         options: SinkOptions::parse(base.into_iter().chain(more.iter().copied())).unwrap(),
         fields: fields(more.iter().any(|(name, _)| *name == "deleteColumn")),
         unique: vec![vec![0]],
@@ -259,6 +259,7 @@ async fn stage(sink: &PostgresSink, epoch: u64, batch: &Batch) -> PreparedTxn {
         conf: Arc::default(),
         key_groups: 0..1,
         released: krishiv_stream::ReleasedThrough::default(),
+        first_epoch: krishiv_types::stream::EpochId(0),
         exec: krishiv_exec::testing::standalone_task_context().unwrap(),
     };
     let mut writer = sink.writer(&context).unwrap();
@@ -374,7 +375,9 @@ async fn a_new_run_fences_the_old_one_off() {
     let writers = BTreeSet::from([WriterId([1; 16])]);
     let cleanup = StagedCleanup {
         generation: 1,
+        writer: WriterId([2; 16]),
         committed_through: Some(EpochId(1)),
+        closed_through: Some(EpochId(1)),
         floor: None,
         keep: &[],
         writers: &writers,

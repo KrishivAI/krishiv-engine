@@ -270,6 +270,8 @@ mod sink {
     struct Fake {
         own: Option<OwnCommit>,
         check: TableCheck,
+        /// The fence text the table stores.
+        stored: Option<String>,
         writes: Mutex<Vec<String>>,
     }
 
@@ -278,6 +280,7 @@ mod sink {
             Self {
                 own,
                 check,
+                stored: None,
                 writes: Mutex::new(Vec::new()),
             }
         }
@@ -307,6 +310,17 @@ mod sink {
     }
 
     impl MvSink for Fake {
+        fn admit_fence<'a>(
+            &'a self,
+            commit: &'a MvCommit,
+            table_id: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            let admitted = commit.fence().map_or(Ok(()), |fence| {
+                fence.admit_text(table_id, self.stored.as_deref())
+            });
+            async move { admitted }.boxed()
+        }
+
         fn append<'a>(
             &'a self,
             commit: &'a MvCommit,
@@ -388,6 +402,101 @@ mod sink {
             out.expect("append"),
             SinkCommit::Committed { version: v(9) }
         );
+    }
+
+    /// The tag of the sink's newest commit refuses a writer below its token before the epoch is
+    /// compared, unless that commit was found in another table.
+    #[tokio::test]
+    async fn a_commit_with_a_higher_token_is_refused_whatever_its_epoch() {
+        let fence = |token| SinkFence::new(mark(Q, "s0"), Some("pipe"), token, 1).expect("fence");
+        let ours = |token| commit(5).with_fence(fence(token));
+        let own = |epoch, token| {
+            let tags = vec![(SINK_FENCE.to_owned(), fence(token).to_tag())];
+            OwnCommit::new(v(7), epoch, tags)
+        };
+        for own_epoch in [4, 5, 6] {
+            let t = Fake::new(
+                Some(own(own_epoch, Some(8))),
+                TableCheck::Clean { head: v(7) },
+            );
+            for (token, class) in [
+                (Some(7), "KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN"),
+                (None, "KRISHIV_SINK_WRITER_FENCED.TOKEN_REQUIRED"),
+            ] {
+                let append = commit_append(&t, &ours(token), v(7), "t", rows(1)).await;
+                let overwrite = commit_overwrite(&t, &ours(token), "t", schema(), rows(1)).await;
+                for e in [
+                    append.expect_err("append"),
+                    overwrite.expect_err("overwrite"),
+                ] {
+                    assert_eq!(e.error_class().name(), class);
+                }
+            }
+            assert!(t.writes().is_empty());
+        }
+        // An equal or lower token, or no tag at all, leaves the epoch to decide.
+        for own in [
+            own(5, Some(8)),
+            own(5, Some(7)),
+            own(5, None),
+            OwnCommit::new(v(7), 5, Vec::new()),
+        ] {
+            let t = Fake::new(Some(own), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &ours(Some(8)), v(7), "t", rows(1)).await;
+            assert_eq!(out.expect("append"), SinkCommit::NoOp { version: v(7) });
+        }
+        // So does a higher token of another scope; a tag that cannot be read refuses.
+        let scoped = SinkFence::new(mark(Q, "s0"), Some("other"), Some(9), 1).expect("fence");
+        for (tag, class) in [
+            (scoped.to_tag(), None),
+            (
+                "v9:x".to_owned(),
+                Some("KRISHIV_SINK_WRITER_FENCED.UNREADABLE"),
+            ),
+        ] {
+            let tagged = OwnCommit::new(v(7), 5, vec![(SINK_FENCE.to_owned(), tag)]);
+            let t = Fake::new(Some(tagged), TableCheck::Clean { head: v(7) });
+            let out = commit_append(&t, &ours(Some(8)), v(7), "t", rows(1)).await;
+            assert_eq!(out.err().map(|e| e.error_class().name()), class);
+            assert!(t.writes().is_empty());
+        }
+        let elsewhere = own(5, Some(8)).with_table_id("other");
+        let t = Fake::new(Some(elsewhere), TableCheck::Clean { head: v(7) });
+        let out = commit_append(&t, &ours(Some(7)), v(7), "t", rows(1)).await;
+        assert_eq!(
+            out.expect("append"),
+            SinkCommit::Committed { version: v(9) }
+        );
+    }
+
+    /// Another query of the scope wrote with a higher token after this query's newest commit,
+    /// whose tag does not show it: neither answer without a commit is given.
+    #[tokio::test]
+    async fn a_higher_token_of_another_query_refuses_a_replay_and_an_empty_group() {
+        const OTHER: &str = "8f2c1d6e-0b6a-4c1e-9d2f-5a7b3c4d5e70";
+        let fence = |query, token| {
+            SinkFence::new(mark(query, "s0"), Some("pipe"), Some(token), 1).expect("fence")
+        };
+        let ours = commit(5).with_fence(fence(Q, 8));
+        for (stored, class) in [
+            (9, Some("KRISHIV_SINK_WRITER_FENCED.LOWER_TOKEN")),
+            (8, None),
+        ] {
+            let tags = vec![(SINK_FENCE.to_owned(), fence(Q, 8).to_tag())];
+            let landed = OwnCommit::new(v(7), 5, tags);
+            for (own, n, answer) in [
+                (Some(landed), 1, SinkCommit::NoOp { version: v(7) }),
+                (None, 0, SinkCommit::SkippedEmpty),
+            ] {
+                let mut t = Fake::new(own, TableCheck::Clean { head: v(7) });
+                t.stored = Some(fence(OTHER, stored).to_text());
+                match commit_append(&t, &ours, v(7), "t", rows(n)).await {
+                    Ok(done) => assert_eq!((class, done), (None, answer)),
+                    Err(e) => assert_eq!(Some(e.error_class().name()), class),
+                }
+                assert!(t.writes().is_empty());
+            }
+        }
     }
 
     #[tokio::test]

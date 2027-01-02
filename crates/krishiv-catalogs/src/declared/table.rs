@@ -77,6 +77,8 @@ use krishiv_session::catalog_registry::{
     LoadedDeclared, ScanInputs,
 };
 
+#[cfg(feature = "streaming")]
+use krishiv_session::catalog_registry::StreamTarget;
 use krishiv_store::CredentialScope;
 use krishiv_store::RemoteSigner;
 
@@ -1161,7 +1163,7 @@ impl ProcedureTables for RestProcedureTables {
 }
 
 /// One loaded table of a declared REST catalog at one snapshot: what its scans open.
-struct RestTable {
+pub(super) struct RestTable {
     relation: String,
     /// What a `storage = vended` read needs (`None` for `allowed-prefixes`).
     vended: Option<VendedRead>,
@@ -1289,6 +1291,20 @@ impl DeclaredTable for RestTable {
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         self.open_with(inputs, true)
     }
+
+    #[cfg(feature = "streaming")]
+    fn open_stream_target(
+        self: Arc<Self>,
+        inputs: ScanInputs,
+    ) -> BoxFuture<'static, Result<Option<Arc<dyn StreamTarget>>, KrishivError>> {
+        Box::pin(async move {
+            // Without a committer the provider refuses every write; say so before a query starts.
+            self.check_open(&inputs, true)?;
+            let (provider, registration) = self.open_files(&inputs, true, None).await?;
+            self.keep(registration);
+            Ok(Some(super::stream_target::open(self, provider)))
+        })
+    }
 }
 
 impl RestTable {
@@ -1300,32 +1316,7 @@ impl RestTable {
         write: bool,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            if self.loaded.signing && self.signer.is_none() {
-                return Err(no_signer(&self.relation));
-            }
-            if write && self.planner.is_some() {
-                return Err(unsupported(format!(
-                    "writing the Iceberg REST table {}, whose scans the catalog plans",
-                    self.relation
-                )));
-            }
-            // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
-            // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
-            if let Some(host) = &self.loaded.store_endpoint
-                && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
-                    .is_none()
-                && !self.loaded.endpoint_warned.swap(true, Ordering::Relaxed)
-            {
-                tracing::warn!(
-                    target: "krishiv::catalog",
-                    table = self.relation.as_str(),
-                    catalog_endpoint_host = host.as_str(),
-                    "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
-                     store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
-                     server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
-                     never from the catalog"
-                );
-            }
+            self.check_open(&inputs, write)?;
             if self.planner.is_some() {
                 return self.planned_by_catalog(inputs);
             }
@@ -1333,6 +1324,37 @@ impl RestTable {
             self.keep(registration);
             Ok(Arc::new(provider) as Arc<dyn TableProvider>)
         })
+    }
+
+    /// What is refused or warned about before the table is opened, for a statement and a stream alike.
+    fn check_open(&self, inputs: &ScanInputs, write: bool) -> Result<(), KrishivError> {
+        if self.loaded.signing && self.signer.is_none() {
+            return Err(no_signer(&self.relation));
+        }
+        if write && self.planner.is_some() {
+            return Err(unsupported(format!(
+                "writing the Iceberg REST table {}, whose scans the catalog plans",
+                self.relation
+            )));
+        }
+        // SK3 E2: the catalog's endpoint is never used; the store endpoint comes from fs.s3a.endpoint or
+        // the process's AWS_* endpoint variables, and a store that is not there fails with no hint of why.
+        if let Some(host) = &self.loaded.store_endpoint
+            && krishiv_store::StoreSettings::lookup(&*inputs.config, krishiv_store::S3_ENDPOINT)
+                .is_none()
+            && !self.loaded.endpoint_warned.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                target: "krishiv::catalog",
+                table = self.relation.as_str(),
+                catalog_endpoint_host = host.as_str(),
+                "the catalog names an S3 endpoint for the table, which Krishiv does not use: the \
+                 store endpoint comes from server config (fs.s3a.endpoint, unset here) or the \
+                 server's AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 / AWS_ENDPOINT environment, \
+                 never from the catalog"
+            );
+        }
+        Ok(())
     }
 
     /// The provider of a table whose scans the catalog plans: the catalog is asked when a scan runs.

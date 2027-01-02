@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::super::mark::StagedFor;
 use super::*;
 
 /// What the server of a test holds, shared by its sessions.
@@ -47,11 +48,19 @@ impl Transactions for Fake {
             let mut store = self.0.lock().unwrap();
             let value = |at: usize| values[at].map(str::to_owned);
             Ok(match text.split(' ').next().unwrap() {
+                "INSERT" if store.mark.is_some() => vec![],
                 "INSERT" => {
-                    store.mark.get_or_insert_with(|| {
-                        vec![value(2), value(3), value(4), None, value(6), value(7)]
-                    });
-                    vec![]
+                    let oid = Some("9".to_owned());
+                    store.mark = Some(vec![
+                        value(2),
+                        value(3),
+                        value(4),
+                        None,
+                        value(6),
+                        value(7),
+                        oid,
+                    ]);
+                    vec![vec![value(0)]]
                 }
                 "SELECT" => store.mark.clone().into_iter().collect(),
                 "UPDATE" if store.update_misses => vec![],
@@ -111,6 +120,7 @@ const GROUP: Group = Group {
     committed_through: Some(4),
     recovered: false,
     recovered_has_rows: false,
+    staged_for: StagedFor::Here,
 };
 
 fn mark(epoch: Option<&str>) -> Option<Vec<Option<String>>> {
@@ -124,6 +134,7 @@ fn mark(epoch: Option<&str>) -> Option<Vec<Option<String>>> {
         epoch,
         Some(run),
         None,
+        Some("9".into()),
     ])
 }
 
@@ -153,6 +164,7 @@ async fn commit(store: Store, follows: bool) -> (Result<Outcome, Failure>, Strin
     let owner = owner();
     let row = MarkRow {
         table: "m",
+        oid: 9,
         owner: &owner,
         lineage: &Follows(follows),
     };
@@ -258,13 +270,86 @@ async fn a_claim_gives_the_epoch_and_touches_no_row_of_the_target() {
     let owner = owner();
     let row = MarkRow {
         table: "m",
+        oid: 9,
         owner: &owner,
         lineage: &Follows(true),
     };
     let limits = limits();
     let session = Box::new(Fake(Arc::clone(&store)));
-    let (_, epoch) = row.claim(session, &limits).await.unwrap();
+    let (_, epoch) = row
+        .claim(session, &limits, unsaid(Some(4)), OnLostMark::Fail)
+        .await
+        .unwrap();
     assert_eq!(epoch, Some(4));
     let log = store.lock().unwrap().log.join(" ");
     assert_eq!(log, "BEGIN INSERT SELECT UPDATE COMMIT");
+}
+
+fn unsaid(unsaid: Option<i64>) -> Waiting {
+    Waiting {
+        newest: unsaid,
+        unsaid,
+    }
+}
+
+/// Claims the row of a mark table that the sink checked as `oid`.
+async fn claim(
+    store: Store,
+    oid: u32,
+    prove: Option<i64>,
+) -> (Result<Option<i64>, Failure>, String) {
+    let store = Arc::new(Mutex::new(store));
+    let owner = owner();
+    let row = MarkRow {
+        table: "m",
+        oid,
+        owner: &owner,
+        lineage: &Follows(true),
+    };
+    let session = Box::new(Fake(Arc::clone(&store)));
+    let limits = limits();
+    let done = row
+        .claim(session, &limits, unsaid(prove), OnLostMark::Fail)
+        .await;
+    let log = store.lock().unwrap().log.join(" ");
+    (done.map(|(_, epoch)| epoch), log)
+}
+
+#[tokio::test]
+async fn a_claim_that_needs_a_proof_makes_no_row() {
+    let (done, log) = claim(Store::default(), 9, Some(4)).await;
+    let refused = matches!(done, Err(Failure::Refused(Refusal::Unproven)));
+    assert!(refused, "{done:?}");
+    assert_eq!(log, "BEGIN INSERT SELECT", "the new row is not committed");
+
+    let (done, _) = claim(Store::default(), 9, None).await;
+    assert_eq!(done.unwrap(), None);
+    // A row that is there proves only what it holds: it may be a copy from before the commit.
+    for (stored, proven) in [(None, false), (Some("3"), false), (Some("4"), true)] {
+        let there = Store {
+            mark: mark(stored),
+            ..Store::default()
+        };
+        let (done, log) = claim(there, 9, Some(4)).await;
+        assert_eq!(done.is_ok(), proven, "{stored:?} {done:?}");
+        assert_eq!(log.contains("COMMIT"), proven, "{stored:?} {log}");
+    }
+}
+
+#[tokio::test]
+async fn a_mark_table_made_again_is_not_the_one_that_was_checked() {
+    let made_again = || {
+        let mut row = mark(None).unwrap();
+        row[6] = Some("10".into());
+        Store {
+            mark: Some(row),
+            ..Store::default()
+        }
+    };
+    let (claimed, log) = claim(made_again(), 9, None).await;
+    assert!(matches!(claimed, Err(Failure::Table(_))), "{claimed:?}");
+    assert_eq!(log, "BEGIN INSERT SELECT");
+    let (committed, log) = commit(made_again(), true).await;
+    assert!(matches!(committed, Err(Failure::Table(_))), "{committed:?}");
+    assert_eq!(log, "BEGIN INSERT SELECT");
 }

@@ -191,6 +191,10 @@ name = "jdbc_write_live"
 required-features = ["jdbc"]
 
 [[test]]
+name = "jdbc_stream_live"
+required-features = ["jdbc", "streaming"]
+
+[[test]]
 name = "jdbc_write_secrets"
 required-features = ["jdbc"]
 
