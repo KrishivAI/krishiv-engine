@@ -407,6 +407,37 @@ pub fn folds_names(catalogs: &dyn CatalogResolver, catalog: &str, case_sensitive
     !case_sensitive || catalogs.catalog(catalog).is_some_and(|c| c.folds_names())
 }
 
+/// The name `ident` is asked about besides the one written: folded as its catalog, in this session, looks
+/// it up ([`folds_names`], [`Catalog::folds_table_names`](super::Catalog::folds_table_names)); `ident`
+/// itself when the catalog tells names apart by letter case. The catalog part is kept.
+#[must_use]
+pub fn folded_table(
+    catalogs: &dyn CatalogResolver,
+    ident: &TableIdent,
+    case_sensitive: bool,
+) -> TableIdent {
+    if !folds_names(catalogs, &ident.catalog, case_sensitive) {
+        return ident.clone();
+    }
+    let folds_table = !case_sensitive
+        || catalogs
+            .catalog(&ident.catalog)
+            .is_none_or(|c| c.folds_table_names(&ident.namespace));
+    TableIdent {
+        catalog: ident.catalog.clone(),
+        namespace: ident
+            .namespace
+            .iter()
+            .map(|s| krishiv_types::fold_name(s))
+            .collect(),
+        name: if folds_table {
+            krishiv_types::fold_name(&ident.name)
+        } else {
+            ident.name.clone()
+        },
+    }
+}
+
 /// The namespace the name `parts` names, as [`Securable::Namespace`]
 /// parts: the catalog, then the namespace (a first part naming a catalog
 /// qualifies it, under that catalog's own name, otherwise the current
@@ -833,6 +864,10 @@ mod tests {
                 self.0
             }
 
+            fn folds_table_names(&self, namespace: &[String]) -> bool {
+                namespace != ["Kept"]
+            }
+
             fn load_table<'a>(
                 &'a self,
                 _: &'a TableIdent,
@@ -859,6 +894,26 @@ mod tests {
                 folds,
                 "{catalog_folds} {case_sensitive}"
             );
+            let name = |namespace: &str, name: &str| TableIdent {
+                catalog: "lake".to_owned(),
+                namespace: vec![namespace.to_owned()],
+                name: name.to_owned(),
+            };
+            let folded =
+                |namespace, table| folded_table(&catalogs, &name(namespace, table), case_sensitive);
+            let expected = if folds {
+                name("db", "t")
+            } else {
+                name("DB", "T")
+            };
+            assert_eq!(folded("DB", "T"), expected);
+            // The tables of `Kept` follow their own rule, unless the session folds every name.
+            let kept = match (case_sensitive, catalog_folds) {
+                (false, _) => name("kept", "t"),
+                (true, true) => name("kept", "T"),
+                (true, false) => name("Kept", "T"),
+            };
+            assert_eq!(folded("Kept", "T"), kept);
         }
         // A catalog the session does not have answers nothing of its own.
         let none = crate::analyzer::testing::OneCatalog(std::sync::Arc::new(Lake(true)), vec![]);

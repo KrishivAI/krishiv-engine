@@ -314,3 +314,77 @@ fn a_not_null_column_is_refused_before_the_query_runs() {
     );
     assert_eq!(snapshots(&server), 0);
 }
+
+/// Deploys `p`, case sensitive, with a materialized view named `target`, from a session that is not.
+fn deploy_case_sensitive(s: &Session, target: [&str; 3]) -> Result<(), KrishivError> {
+    let name = target.map(str::to_owned).to_vec();
+    let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
+    member.source = Some(Definition::Sql("SELECT 1L AS id, 'x' AS name".to_owned()));
+    let mut graph = PipelineGraph::default();
+    graph.members.push(member);
+    let mut request = DeployRequest::new(key(), Surface::Api, graph);
+    request
+        .analysis
+        .conf
+        .insert("spark.sql.caseSensitive".to_owned(), "true".to_owned());
+    block_on(s.pipelines().deploy(request)).map(|_| ())
+}
+
+fn is_refusal(result: Result<(), KrishivError>) -> bool {
+    result.is_err_and(|e| e.error_class() == ErrorClass::KrishivInsufficientPermissions)
+}
+
+/// The names of a case-sensitive pipeline are asked about as stored: `T` of a catalog that tells `T` and
+/// `t` apart is not asked about as `t`, whatever the deploying session's own setting is.
+#[test]
+fn a_case_sensitive_pipeline_asks_about_its_own_target_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
+    let policy = Arc::new(Revocable(Arc::new(AtomicBool::new(true))));
+    let s = session_of(Some(policy), &server, warehouse.path(), "true", &[]);
+    assert!(is_refusal(deploy_case_sensitive(&s, ["lake", "db", "t"])));
+    assert!(!is_refusal(deploy_case_sensitive(&s, ["lake", "db", "T"])));
+}
+
+/// A catalog that ignores letter case is asked about the folded name too, at the deploy and at each run.
+#[cfg(feature = "hive-session")]
+#[test]
+fn a_run_asks_about_the_folded_name_of_a_hive_target() {
+    use super::hive_write_tests::{fake, pointer};
+    use krishiv_session::EngineRuntime;
+    use krishiv_session::catalog_registry::CatalogSetup;
+    let dir = tempfile::tempdir().unwrap();
+    let warehouse = tempfile::tempdir().unwrap();
+    let table = optional_table(dir.path());
+    let fake = fake(&table, crate::hive::fake_metastore::State::default());
+    let setup = CatalogSetup::new(DeclMode::Embedded)
+        .factory(Arc::new(super::HiveFactory))
+        .setting("krishiv.catalog.hms.type", "hive")
+        .setting(
+            "krishiv.catalog.hms.uri",
+            format!("thrift://{}", fake.address),
+        )
+        .setting("krishiv.catalog.hms.option.write", "true");
+    let rt = EngineRuntime::builder()
+        .config(
+            "spark.sql.warehouse.dir",
+            warehouse.path().to_str().unwrap(),
+        )
+        .catalogs(setup)
+        .build()
+        .unwrap();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let s = Session::builder()
+        .runtime(rt)
+        .access_policy(Arc::new(Revocable(Arc::clone(&revoked))))
+        .build()
+        .unwrap();
+    deploy_case_sensitive(&s, ["hms", "DB", "T"]).unwrap();
+
+    revoked.store(true, Ordering::SeqCst);
+    let before = pointer(&fake);
+    assert!(is_refusal(run(&s).map(drop)));
+    assert_eq!(pointer(&fake), before, "nothing was committed");
+    assert!(is_refusal(deploy_case_sensitive(&s, ["hms", "DB", "T"])));
+}

@@ -1599,6 +1599,15 @@ impl Catalog for SystemCatalog {
         true
     }
 
+    /// The tables of `system.jobs` are the records catalog's, found by its rule.
+    fn folds_table_names(&self, namespace: &[String]) -> bool {
+        let records = self
+            .records
+            .as_ref()
+            .filter(|_| matches!(namespace, [schema] if schema.eq_ignore_ascii_case(JOBS)));
+        records.is_none_or(|records| records.folds_names())
+    }
+
     fn epoch(&self) -> u64 {
         self.records.as_ref().map_or(0, |records| records.epoch())
     }

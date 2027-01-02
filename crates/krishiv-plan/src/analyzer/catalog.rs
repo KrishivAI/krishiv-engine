@@ -232,6 +232,13 @@ pub trait Catalog: Send + Sync {
     fn folds_names(&self) -> bool {
         false
     }
+    /// Of a catalog whose [`Self::folds_names`] is `true`: whether that holds for the names of the
+    /// tables in `namespace` as well. `false` for a namespace whose tables another catalog holds, one
+    /// that tells `T` and `t` apart. The default is `true`.
+    fn folds_table_names(&self, namespace: &[String]) -> bool {
+        let _ = namespace;
+        true
+    }
     /// What the catalog supports; the DDL commands check it before calling a
     /// method. A catalog that declares nothing is read-only.
     fn capabilities(&self) -> super::CatalogCapabilities {

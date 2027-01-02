@@ -19,7 +19,8 @@ use krishiv_exec::files::{LocatedPath, PathLocator};
 use krishiv_io::StoreId;
 use krishiv_plan::analyzer::{
     AccessPolicy, NameForm, Principal, Privilege, Securable, SecurableUse, TableIdent, authorize,
-    authorize_quietly, folds_names, insufficient_permissions, namespace_parts, table_ident,
+    authorize_quietly, folded_table, folds_names, insufficient_permissions, namespace_parts,
+    table_ident,
 };
 use krishiv_plan::{SourceId, TableRead};
 use krishiv_sql::ast::{DdlName, ExprKind, Literal, Statement, TableOption};
@@ -199,7 +200,7 @@ impl Session {
             return self.add_targets(securables, &stored, env, skip_unplaced);
         }
         for target in required_targets(statement, &env.parser) {
-            let placed = match self.securables_of(target.object, env) {
+            let placed = match self.securables_in(statement, target.object, env) {
                 Ok(placed) => placed,
                 Err(_) if skip_unplaced => continue,
                 Err(e) => return Err(e),
@@ -573,9 +574,15 @@ impl Session {
         let targets = required_targets(statement, &env.parser);
         let mut checked: Vec<(Securable, Privilege)> = Vec::new();
         for target in targets {
-            let securables = self.securables_of(target.object, env).map_err(denied)?;
+            let securables = self
+                .securables_in(statement, target.object, env)
+                .map_err(denied)?;
             // The last one is the folded name when folding changes it: one write, not one per spelling.
-            let last = securables.len().saturating_sub(1);
+            // A global temporary view asked about besides a declared catalog's table is not written.
+            let last = securables
+                .iter()
+                .rposition(|s| !is_global_temp(s))
+                .unwrap_or(securables.len().saturating_sub(1));
             // A session's own view is no catalog object: only the others are writes.
             let own_view = self.targets_own_view(statement, target.object, env);
             for (i, securable) in securables.into_iter().enumerate() {
@@ -780,11 +787,9 @@ impl Session {
             let ident =
                 table_ident(catalogs, &read.written).ok_or_else(|| unplaceable("an empty name"))?;
             let mut securables = vec![Securable::Table(ident.clone())];
-            if folds_names(catalogs, &ident.catalog, case_sensitive) {
-                let lower = folded(&ident);
-                if lower != ident {
-                    securables.push(Securable::Table(lower));
-                }
+            let lower = folded_table(catalogs, &ident, case_sensitive);
+            if lower != ident {
+                securables.push(Securable::Table(lower));
             }
             if let Some(parts) = &read.view {
                 let view =
@@ -1275,29 +1280,91 @@ impl Session {
             })
     }
 
+    /// Whether `statement` changes the session's registry of global temporary views when it names
+    /// `global_temp.x`, also while a declared catalog is current: `DROP VIEW` and `ALTER VIEW` always do,
+    /// `ALTER TABLE ... RENAME TO` does when there is such a view.
+    fn changes_global_views(&self, statement: &Statement, env: &QueryEnv) -> bool {
+        match statement {
+            Statement::DropPermanentView(_) => true,
+            Statement::AlterView(a) => {
+                ddl_parts(&a.name, env).is_ok_and(|parts| names_global_temp(&parts))
+            }
+            Statement::AlterTable(a) => {
+                matches!(
+                    a.action,
+                    krishiv_sql::ast::AlterTableAction::RenameTo { .. }
+                ) && ddl_parts(&a.table, env).is_ok_and(|parts| self.is_global_view(&parts, env))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `parts` is `global_temp.x` and the session's registry has the view `x`.
+    fn is_global_view(&self, parts: &[String], env: &QueryEnv) -> bool {
+        names_global_temp(parts)
+            && self.state.catalog.exists(
+                &crate::catalog::global_key(&parts[1]),
+                env.analysis.conf.case_sensitive,
+            )
+    }
+
+    /// The securables the target `object` of `statement` stands for, the one it changes first.
+    pub(crate) fn securables_in(
+        &self,
+        statement: &Statement,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+    ) -> Result<Vec<Securable>, KrishivError> {
+        self.place(object, env, self.changes_global_views(statement, env))
+    }
+
     /// The securables `object` stands for: as written, then folded.
     pub(crate) fn securables_of(
         &self,
         object: TargetObject<'_>,
         env: &QueryEnv,
     ) -> Result<Vec<Securable>, KrishivError> {
+        self.place(object, env, false)
+    }
+
+    /// [`Self::securables_of`]; with `global_views`, a table or view `global_temp.x` is the session's
+    /// global temporary view whatever catalog is current.
+    fn place(
+        &self,
+        object: TargetObject<'_>,
+        env: &QueryEnv,
+        global_views: bool,
+    ) -> Result<Vec<Securable>, KrishivError> {
         let catalogs = &*env.analysis.catalogs;
         let case_sensitive = env.analysis.conf.case_sensitive;
         let parts = |name: &DdlName| ddl_parts(name, env);
         let table = |parts: &[String]| {
             let ident = table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
-            // `global_temp.x` belongs to the session catalog's registry, whatever catalog is current.
-            Ok::<TableIdent, KrishivError>(
-                if parts.len() == 2 && parts[0].eq_ignore_ascii_case(GLOBAL_TEMP) {
-                    TableIdent {
-                        catalog: crate::catalog::CATALOG.to_owned(),
-                        namespace: vec![GLOBAL_TEMP.to_owned()],
-                        ..ident
-                    }
-                } else {
-                    ident
-                },
-            )
+            Ok::<TableIdent, KrishivError>(if names_global_temp(parts) {
+                TableIdent {
+                    catalog: crate::catalog::CATALOG.to_owned(),
+                    namespace: vec![GLOBAL_TEMP.to_owned()],
+                    ..ident
+                }
+            } else {
+                ident
+            })
+        };
+        // `global_temp.x` is a table of the declared catalog that is current, as the statements that
+        // write it read it (`declared_parts`); a global temporary view of that name is asked about too.
+        // Otherwise it belongs to the session catalog's registry.
+        let relations = |parts: &[String]| {
+            let session = table(parts)?;
+            if global_views
+                || !names_global_temp(parts)
+                || self.declared_parts(parts.to_vec(), env).is_none()
+            {
+                return Ok::<Vec<TableIdent>, KrishivError>(vec![session]);
+            }
+            let declared =
+                table_ident(catalogs, parts).ok_or_else(|| unplaceable("an empty name"))?;
+            let view = self.is_global_view(parts, env).then_some(session);
+            Ok(std::iter::once(declared).chain(view).collect())
         };
         let current_catalog = || catalogs.current_catalog().to_owned();
         let tables = |ident: TableIdent, view: bool| {
@@ -1309,13 +1376,14 @@ impl Session {
                 }
             };
             let mut out = vec![make(ident.clone())];
-            if folds_names(catalogs, &ident.catalog, case_sensitive) {
-                let folded = folded(&ident);
-                if folded != ident {
-                    out.push(make(folded));
-                }
+            let folded = folded_table(catalogs, &ident, case_sensitive);
+            if folded != ident {
+                out.push(make(folded));
             }
             out
+        };
+        let all = |idents: Vec<TableIdent>, view: bool| {
+            idents.into_iter().flat_map(|i| tables(i, view)).collect()
         };
         let namespaces = |parts: Vec<String>| {
             let mut out = vec![Securable::Namespace(parts.clone())];
@@ -1329,16 +1397,18 @@ impl Session {
             out
         };
         Ok(match object {
-            TargetObject::Table(name) => tables(table(&self.temp_first(parts(name)?, env))?, false),
+            TargetObject::Table(name) => {
+                all(relations(&self.temp_first(parts(name)?, env))?, false)
+            }
             TargetObject::TableIn {
                 table: t,
                 namespace,
             } => {
                 let mut p = parts(namespace)?;
                 p.extend(parts(t)?.pop());
-                tables(table(&p)?, false)
+                all(relations(&p)?, false)
             }
-            TargetObject::View(name) => tables(table(&self.temp_first(parts(name)?, env))?, true),
+            TargetObject::View(name) => all(relations(&self.temp_first(parts(name)?, env))?, true),
             TargetObject::GlobalTempView(name) => {
                 let name = parts(name)?
                     .pop()
@@ -1352,14 +1422,16 @@ impl Session {
                     true,
                 )
             }
-            TargetObject::ParentOf(name) => {
-                let ident = table(&parts(name)?)?;
-                namespaces(
-                    std::iter::once(ident.catalog)
-                        .chain(ident.namespace)
-                        .collect(),
-                )
-            }
+            TargetObject::ParentOf(name) => relations(&parts(name)?)?
+                .into_iter()
+                .flat_map(|ident| {
+                    namespaces(
+                        std::iter::once(ident.catalog)
+                            .chain(ident.namespace)
+                            .collect(),
+                    )
+                })
+                .collect(),
             TargetObject::Function(name) => {
                 let ident = table(&object_parts(name))?;
                 let mut full = vec![ident.catalog];
@@ -1406,8 +1478,12 @@ impl Session {
                     return Ok(namespaces(vec![crate::system::SYSTEM.to_owned()]));
                 }
                 let mut p = namespace_parts(catalogs, &written);
-                // The `global_temp` registry belongs to the session catalog, whatever catalog is current.
-                if p.len() == 2 && p[1].eq_ignore_ascii_case(GLOBAL_TEMP) {
+                // The `global_temp` registry belongs to the session catalog, whatever catalog is current;
+                // `lake.global_temp` is the namespace of the declared catalog written.
+                let of_declared = written.len() > 1
+                    && p.first()
+                        .is_some_and(|c| self.declared_catalogs().canonical(c).is_some());
+                if p.len() == 2 && p[1].eq_ignore_ascii_case(GLOBAL_TEMP) && !of_declared {
                     p = vec![crate::catalog::CATALOG.to_owned(), GLOBAL_TEMP.to_owned()];
                 }
                 namespaces(p)
@@ -1446,6 +1522,24 @@ impl Session {
             // A target this session cannot place fails closed.
             _ => return Err(unplaceable("this statement target")),
         })
+    }
+}
+
+/// Whether `parts` is `global_temp.x`.
+fn names_global_temp(parts: &[String]) -> bool {
+    matches!(parts, [first, _] if first.eq_ignore_ascii_case(GLOBAL_TEMP))
+}
+
+/// Whether `securable` is a global temporary view, or the namespace of them.
+fn is_global_temp(securable: &Securable) -> bool {
+    match securable {
+        Securable::Table(t) | Securable::View(t) => {
+            t.catalog == crate::catalog::CATALOG && t.namespace == [GLOBAL_TEMP]
+        }
+        Securable::Namespace(parts) => {
+            matches!(parts.as_slice(), [c, n] if c == crate::catalog::CATALOG && n == GLOBAL_TEMP)
+        }
+        _ => false,
     }
 }
 

@@ -21,7 +21,7 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{LocatedPath, ObjectPaths, PathLocator as _};
 use krishiv_io::StoreId;
 use krishiv_plan::FINGERPRINT_VERSION;
-use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent, folds_names};
+use krishiv_plan::analyzer::{AccessDecision, Privilege, Securable, TableIdent, folded_table};
 use krishiv_types::DataType;
 
 use super::analysis::{
@@ -757,6 +757,22 @@ pub(super) async fn require(
     ))
 }
 
+/// Asks `MODIFY` on the declared catalog's table `ident` a pipeline writes, at its deployment and again at
+/// each refresh: under the name stored, then folded when the catalog ignores letter case. A pipeline that
+/// is not case sensitive stores its names folded, so the letter case rule of the session asking, which is
+/// not the pipeline's, plays no part.
+pub(super) async fn require_modify(
+    session: &Session,
+    ident: TableIdent,
+) -> Result<(), KrishivError> {
+    let catalogs = session.query_env().analysis.catalogs;
+    let folded = Some(folded_table(&*catalogs, &ident, true)).filter(|f| *f != ident);
+    for ident in std::iter::once(ident).chain(folded) {
+        require(session, &Securable::Table(ident), Privilege::Modify).await?;
+    }
+    Ok(())
+}
+
 /// Refuses a caller who may not write the location or manage the pipeline, before any plan is
 /// built. For a location both refusals read the same: they must not tell whether a pipeline is
 /// there.
@@ -934,8 +950,6 @@ async fn check_targets(
     let store = &session.state.runtime.catalog_store;
     let id = existing.map(|e| e.id.as_str());
     let mut targets = Targets::default();
-    let analysis = session.query_env().analysis;
-    let (catalogs, case_sensitive) = (analysis.catalogs, analysis.conf.case_sensitive);
     for member in prepared
         .request
         .graph
@@ -958,11 +972,7 @@ async fn check_targets(
                 namespace: vec![namespace.clone()],
                 name: name.clone(),
             };
-            let folded = Some(crate::access::folded(&ident))
-                .filter(|f| *f != ident && folds_names(&*catalogs, catalog, case_sensitive));
-            for ident in std::iter::once(ident).chain(folded) {
-                require(session, &Securable::Table(ident), Privilege::Modify).await?;
-            }
+            require_modify(session, ident).await?;
             session.declared_insert_target(&member.name).await?;
             if owned_by_other() {
                 return Err(dataset_owned(&member.name));

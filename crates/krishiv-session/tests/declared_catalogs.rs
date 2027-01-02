@@ -64,7 +64,7 @@ impl Catalog for OneTable {
         Box::pin(async move {
             Ok(((id.namespace == ["db"] && id.name == "t")
                 || (id.namespace == ["default"] && id.name == "bare")
-                || (id.namespace == ["jobs"] && id.name == "runs")
+                || (id.namespace == ["jobs"] && matches!(&*id.name, "runs" | "Orders"))
                 || (id.namespace == ["billing"] && id.name == "usage"))
                 .then(|| TableMeta {
                     ident: id.clone(),
@@ -87,11 +87,16 @@ pub(crate) struct Fake {
     fail_first: usize,
     delay: std::time::Duration,
     shape: Arc<Shape>,
+    folds: bool,
 }
 
 impl CatalogFactory for Fake {
     fn kind(&self) -> CatalogType {
         CatalogType::Memory
+    }
+
+    fn folds_names(&self, _: &CatalogDecl) -> bool {
+        self.folds
     }
 
     fn build(
@@ -1193,10 +1198,15 @@ fn a_statement_uses_its_own_requests_token() {
 
 /// A runtime with `lake` declared and named by `krishiv.system.catalog` (E10).
 fn records_runtime(tenants: &[(&str, &str)]) -> Arc<EngineRuntime> {
+    records_runtime_over(tenants, Arc::default())
+}
+
+/// [`records_runtime`] whose catalog `fake` builds.
+fn records_runtime_over(tenants: &[(&str, &str)], fake: Arc<Fake>) -> Arc<EngineRuntime> {
     let pairs: Vec<_> = LAKE.iter().chain(tenants).copied().collect();
     EngineRuntime::builder()
         .config("krishiv.system.catalog", "LAKE")
-        .catalogs(setup(DeclMode::Server, &pairs, Arc::default()))
+        .catalogs(setup(DeclMode::Server, &pairs, fake))
         .build()
         .unwrap()
 }
@@ -1232,6 +1242,60 @@ fn a_three_part_jobs_name_under_system_reads_the_named_catalog() {
             .unwrap()
             .starts_with(&["worker_id", "path", "parent", "kind", "query_id"].map(String::from))
     );
+}
+
+/// Denies reading `system.jobs.orders`, of exactly this spelling.
+struct NotOrders;
+
+impl krishiv_session::AccessPolicy for NotOrders {
+    fn version(&self) -> PolicyVersion {
+        PolicyVersion(1)
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a Principal,
+        securable: &'a krishiv_session::Securable,
+        _: krishiv_session::Privilege,
+    ) -> BoxFuture<'a, Result<krishiv_session::AccessDecision, KrishivError>> {
+        use krishiv_session::{AccessDecision, Securable};
+        let denied = matches!(securable, Securable::Table(t) if t.name == "orders");
+        let decision = if denied {
+            AccessDecision::Deny {
+                reason: "test".to_owned(),
+            }
+        } else {
+            AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A table of `system.jobs` is asked about by the letter case rule of the catalog that holds it.
+#[test]
+fn a_jobs_table_follows_the_letter_case_rule_of_its_catalog() {
+    for folds in [false, true] {
+        let rt = records_runtime_over(
+            &[],
+            Arc::new(Fake {
+                folds,
+                ..Fake::default()
+            }),
+        );
+        let base = Session::builder().runtime(rt).build().unwrap();
+        let s = base.new_session_as(
+            Principal::new("u", PrincipalKind::User),
+            Arc::new(NotOrders),
+        );
+        s.conf().set("spark.sql.caseSensitive", "true").unwrap();
+        let read = schema_of(&s, "SELECT * FROM system.jobs.Orders");
+        if folds {
+            let e = read.expect_err("the name folds");
+            assert_eq!(e.error_class().name(), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+        } else {
+            assert_eq!(read.unwrap(), ["x"]);
+        }
+    }
 }
 
 #[test]

@@ -770,19 +770,23 @@ impl Session {
             Statement::DropFunction(f) if !f.temporary => (O::Function(&f.name), false),
             Statement::AlterTable(a) => match &a.action {
                 krishiv_sql::ast::AlterTableAction::RenameTo { name, .. } => {
-                    return self.renamed(O::Table(&a.table), name, false, env);
+                    return self.renamed(statement, O::Table(&a.table), name, false, env);
                 }
                 _ => return None,
             },
             Statement::AlterView(a) => match &a.action {
                 krishiv_sql::ast::AlterViewAction::RenameTo { name, .. } => {
-                    return self.renamed(O::View(&a.name), name, true, env);
+                    return self.renamed(statement, O::View(&a.name), name, true, env);
                 }
                 _ => return None,
             },
             _ => return None,
         };
-        let securable = self.securables_of(object, env).ok()?.into_iter().next()?;
+        let securable = self
+            .securables_in(statement, object, env)
+            .ok()?
+            .into_iter()
+            .next()?;
         Some(if created {
             OwnerChange::Created(securable)
         } else {
@@ -840,12 +844,17 @@ impl Session {
     /// as Spark's session catalog renames).
     fn renamed(
         &self,
+        statement: &krishiv_sql::ast::Statement,
         object: krishiv_sql::TargetObject<'_>,
         to: &krishiv_sql::ast::DdlName,
         view: bool,
         env: &QueryEnv,
     ) -> Option<OwnerChange> {
-        let from = self.securables_of(object, env).ok()?.into_iter().next()?;
+        let from = self
+            .securables_in(statement, object, env)
+            .ok()?
+            .into_iter()
+            .next()?;
         let (Securable::Table(old) | Securable::View(old)) = &from else {
             return None;
         };
@@ -855,6 +864,17 @@ impl Session {
                 name: name.clone(),
                 ..old.clone()
             },
+            // A global temporary view stays one, whatever catalog is current.
+            [namespace, name]
+                if old.catalog == crate::catalog::CATALOG
+                    && old.namespace == [crate::catalog::GLOBAL_NAMESPACE]
+                    && namespace.eq_ignore_ascii_case(crate::catalog::GLOBAL_NAMESPACE) =>
+            {
+                TableIdent {
+                    name: name.clone(),
+                    ..old.clone()
+                }
+            }
             _ => table_ident(&*env.analysis.catalogs, &parts)?,
         };
         let to = if view {

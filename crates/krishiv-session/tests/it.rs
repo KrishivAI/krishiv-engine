@@ -294,6 +294,8 @@ mod generate_dataframe;
 mod geo_cast_goldens;
 #[path = "geo_functions.rs"]
 mod geo_functions;
+#[path = "global_temp_access.rs"]
+mod global_temp_access;
 #[path = "global_temp_view_api.rs"]
 mod global_temp_view_api;
 #[path = "global_temp_views_shared.rs"]

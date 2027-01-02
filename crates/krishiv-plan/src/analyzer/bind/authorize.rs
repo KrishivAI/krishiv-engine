@@ -21,20 +21,9 @@ pub(in crate::analyzer) fn securable_ident(ident: &TableIdent) -> TableIdent {
 }
 
 /// `ident` as a catalog resolving case-insensitively sees it; as it is when its catalog, in this
-/// session, tells names apart by letter case ([`crate::analyzer::folds_names`]).
+/// session, tells names apart by letter case ([`crate::analyzer::folded_table`]).
 pub(super) fn fold(ctx: &AnalysisContext, ident: &TableIdent) -> TableIdent {
-    if !crate::analyzer::folds_names(&*ctx.catalogs, &ident.catalog, ctx.conf.case_sensitive) {
-        return ident.clone();
-    }
-    TableIdent {
-        catalog: ident.catalog.clone(),
-        namespace: ident
-            .namespace
-            .iter()
-            .map(|s| krishiv_types::fold_name(s))
-            .collect(),
-        name: krishiv_types::fold_name(&ident.name),
-    }
+    crate::analyzer::folded_table(&*ctx.catalogs, ident, ctx.conf.case_sensitive)
 }
 
 /// Asks the policy about the read of `securable` (a catalog table or view) once per query, as the

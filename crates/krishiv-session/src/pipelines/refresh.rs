@@ -23,7 +23,7 @@ use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
 use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
 use krishiv_memory::MemoryPool;
-use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
+use krishiv_plan::analyzer::TableIdent;
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
@@ -154,12 +154,12 @@ async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), Krish
             quoted(&member.ident)
         )));
     };
-    let table = Securable::Table(TableIdent {
+    let table = TableIdent {
         catalog: catalog.clone(),
         namespace: vec![namespace.clone()],
         name: name.clone(),
-    });
-    super::deploy::require(owner, &table, Privilege::Modify).await
+    };
+    super::deploy::require_modify(owner, table).await
 }
 
 /// Refuses a member this refresher does not compute.
