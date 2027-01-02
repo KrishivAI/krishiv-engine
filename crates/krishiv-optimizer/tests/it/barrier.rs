@@ -1057,9 +1057,9 @@ pub(crate) fn behind_barrier(p: Arc<LogicalPlan>) -> Arc<LogicalPlan> {
     Arc::new(Arc::unwrap_or_clone(p).security_barrier(policy()))
 }
 
-/// The expressions above a barrier are the same whatever the policy's own filter holds: one that
-/// already implies an inferred filter does not drop it there. `columns` are the barrier's.
-fn outside_of(columns: &str, filter: &str, on: &str, above: &str) -> Vec<String> {
+/// The optimized join of `t`'s `columns` under `filter` behind a barrier (`x`) with `t` (`y`);
+/// a second run changes nothing.
+fn joined_barrier(columns: &str, filter: &str, on: &str, above: &str) -> Arc<LogicalPlan> {
     let sql = format!(
         "SELECT x.a, y.b FROM (SELECT {columns} FROM t WHERE {filter}) x JOIN t y ON {on} \
          WHERE {above}"
@@ -1079,8 +1079,14 @@ fn outside_of(columns: &str, filter: &str, on: &str, above: &str) -> Vec<String>
     let once = optimize(&Plan::try_new(root).unwrap()).unwrap();
     let twice = optimize(&once).unwrap();
     assert!(once.structurally_eq(&twice), "{sql}\n{once}\n{twice}");
+    Arc::clone(once.root())
+}
+
+/// The expressions above a barrier are the same whatever the policy's own filter holds: one that
+/// already implies an inferred filter does not drop it there. `columns` are the barrier's.
+fn outside_of(columns: &str, filter: &str, on: &str, above: &str) -> Vec<String> {
     let mut exprs = Vec::new();
-    outside_exprs(once.root(), &mut exprs);
+    outside_exprs(&joined_barrier(columns, filter, on, above), &mut exprs);
     let mut out: Vec<String> = exprs.iter().map(ToString::to_string).collect();
     out.sort();
     out
@@ -1114,5 +1120,29 @@ fn a_filter_that_moves_into_a_barrier_shows_nothing_above_it() {
     let plain = outside("b LIKE 'x%'");
     for filter in ["a IS NOT NULL", "a > 0", "a = 7", "false"] {
         assert_eq!(outside(filter), plain, "{filter}");
+    }
+}
+
+/// A barrier counts as selective in Spark's pruning test when a filter of the query moved into
+/// it, whatever the policy's own filter is, and not because of the policy's filter.
+#[test]
+fn a_barrier_is_selective_by_the_querys_filter_only() {
+    let selective = |filter: &str, on: &str, above: &str| {
+        let root = joined_barrier("a, b", filter, on, above);
+        let mut found = Vec::new();
+        barriers(&root, &mut found);
+        assert_eq!(found.len(), 1, "{root}");
+        krishiv_optimizer::has_selective_predicate(&found[0])
+    };
+    for filter in ["true", "a IS NOT NULL", "a = 3", "a > 0"] {
+        // The query's own filter, and one inferred from the other side's.
+        assert!(selective(filter, "x.b = y.b", "x.a = 3"), "{filter}");
+        assert!(selective(filter, "x.a = y.a", "y.a = 3"), "{filter}");
+        // No selective filter of the query on this side.
+        assert!(!selective(filter, "x.b = y.b", "y.a = 3"), "{filter}");
+        assert!(
+            !selective(filter, "x.b = y.b", "x.a IS NOT NULL"),
+            "{filter}"
+        );
     }
 }

@@ -1529,3 +1529,54 @@ fn the_input_file_functions_show_no_file_of_a_guarded_table() {
         assert_eq!(ints(&run(&s, sql).unwrap()), [0], "{sql}");
     }
 }
+
+/// A hinted broadcast join with the query's filter on the build plans Spark's partition pruning
+/// with a row policy as without one: the cast never reads the partition it would refuse. A
+/// policy's filter alone plans none.
+#[test]
+fn a_query_filter_prunes_partitions_under_a_row_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("fact");
+    let root = root.to_str().unwrap();
+    let pruned = "SELECT /*+ BROADCAST(d) */ count(*) FROM fact f JOIN dim d ON f.p = d.k \
+                  WHERE d.tag = 10 AND CAST(f.v AS INT) >= 0";
+    let unfiltered = "SELECT /*+ BROADCAST(d) */ count(*) FROM fact f JOIN dim d ON f.p = d.k";
+    let explain = |s: &Session, sql: &str| {
+        let df = block_on(s.sql(sql)).unwrap();
+        block_on(df.explain(krishiv_session::ExplainMode::Simple)).unwrap()
+    };
+    for filter in [None, Some("true"), Some("a > 0"), Some("b = 10")] {
+        let s = session(Arc::new(OnlyT(policy(filter, &[]))));
+        block_on(async {
+            s.sql(
+                "SELECT CASE WHEN id % 4 = 2 THEN 'x' ELSE CAST(id AS STRING) END AS v, \
+                 CAST(id % 4 AS INT) AS p FROM range(400)",
+            )
+            .await?
+            .write()
+            .mode("overwrite")
+            .partition_by(["p"])
+            .parquet(root)
+            .await
+        })
+        .unwrap();
+        for sql in [
+            &format!("CREATE TEMPORARY VIEW fact AS SELECT * FROM parquet.`{root}`"),
+            "CREATE TEMPORARY VIEW dim AS SELECT a AS k, b AS tag FROM t",
+        ] {
+            block_on(async { s.sql(sql).await?.collect().await }).unwrap();
+        }
+        let text = explain(&s, pruned);
+        assert!(text.contains("(dpp)"), "{filter:?}\n{text}");
+        let rows = block_on(async { s.sql(pruned).await?.collect().await }).unwrap();
+        assert_eq!(rows[0].column(0).as_primitive::<Int64Type>().value(0), 100);
+        let text = explain(&s, unfiltered);
+        assert!(!text.contains("(dpp)"), "{filter:?}\n{text}");
+        // Without pruning the cast reads the other partition's value.
+        s.conf()
+            .set("krishiv.runtimeFilter.enabled", "false")
+            .unwrap();
+        let err = block_on(async { s.sql(pruned).await?.collect().await }).unwrap_err();
+        assert!(err.to_string().contains("CAST_INVALID_INPUT"), "{err}");
+    }
+}

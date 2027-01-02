@@ -576,7 +576,8 @@ impl Session {
                 };
                 // A declared catalog's table (design P3-T067 §3.5): its metadata cache entry goes
                 // and the catalog's epoch moves, so frames and plans reading it analyze again. The
-                // cached relations reading it go too, as for the session's own tables below.
+                // cached relations reading it go too, as for the session's own tables below
+                // (matched by the last part of the name, so those over another `t` go as well).
                 if let [catalog, _, _, ..] = parts.as_slice()
                     && let Some(built) = self.declared_catalogs().built(catalog)
                 {

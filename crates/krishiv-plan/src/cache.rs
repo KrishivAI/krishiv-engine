@@ -1280,8 +1280,13 @@ impl Encoder {
                 self.tag(stable::join_strategy(*strategy));
                 self.plan(input, bias);
             }
-            PlanNode::SecurityBarrier { input, policy } => {
+            PlanNode::SecurityBarrier {
+                input,
+                policy,
+                query_selective,
+            } => {
                 self.tag("SecurityBarrier");
+                self.tag(if *query_selective { "selective" } else { "" });
                 // A path as its option value, as the canonical encoding does:
                 // its display redacts secrets, so two paths that differ only
                 // in a credential would print (and key) the same.

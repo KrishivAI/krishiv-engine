@@ -1352,11 +1352,16 @@ impl Resolver<'_> {
                 r.widen = Some(Arc::new(Widen::Through { child: c }));
                 Ok(r)
             }
-            PlanNode::SecurityBarrier { input, policy } => {
+            PlanNode::SecurityBarrier {
+                input,
+                policy,
+                query_selective,
+            } => {
                 let c = self.child(input, env)?;
                 let node = PlanNode::SecurityBarrier {
                     input: Arc::clone(&c.plan),
                     policy: policy.clone(),
+                    query_selective: *query_selective,
                 };
                 // No widen: a parent sees only the barrier's output, never a
                 // column its input's projection dropped (sorting by a hidden

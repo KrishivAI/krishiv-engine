@@ -702,7 +702,7 @@ fn open_for_write_defaults_to_open() {
 }
 
 /// `REFRESH TABLE` of a declared table drops the cached relations that read it: the next query
-/// opens the table again. Other cached relations stay.
+/// opens the table again.
 #[test]
 fn refresh_table_reads_a_cached_declared_table_again() {
     let lake = Arc::new(Lake::default());

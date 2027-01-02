@@ -107,7 +107,12 @@ fn mark(
 ) -> std::result::Result<Arc<LogicalPlan>, Infallible> {
     Arc::clone(plan).transform_up(&mut |node: Arc<LogicalPlan>| {
         let node = node.map_expressions(|e| mark_expr(e, inside, done))?;
-        let PlanNode::SecurityBarrier { input, policy } = &node.node else {
+        let PlanNode::SecurityBarrier {
+            input,
+            policy,
+            query_selective,
+        } = &node.node
+        else {
             return Ok(node);
         };
         // Its subquery plans are separate rewrites: a plan read inside and outside is not shared.
@@ -116,6 +121,7 @@ fn mark(
             LogicalPlan::new(PlanNode::SecurityBarrier {
                 input,
                 policy: policy.clone(),
+                query_selective: *query_selective,
             })
             .with_origin(node.origin),
         ))

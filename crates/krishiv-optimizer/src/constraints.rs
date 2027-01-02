@@ -405,9 +405,14 @@ fn held_under(
             // A security barrier too, for a filter that moves into it: an
             // earlier run put it there, and a second one must find it. One
             // that stays above is decided above, whatever the policy's own
-            // filter says.
-            PlanNode::SecurityBarrier { input, .. }
-                if crate::pushdown::moved_into_barrier(input, &p).is_some() =>
+            // filter says. A likely selective one is only held when the
+            // barrier says such a filter moved in: else it is the policy's.
+            PlanNode::SecurityBarrier {
+                input,
+                query_selective,
+                ..
+            } if (*query_selective || !crate::dpp::is_likely_selective(&p))
+                && crate::pushdown::moved_into_barrier(input, &p).is_some() =>
             {
                 stack.push((input, p, known));
             }

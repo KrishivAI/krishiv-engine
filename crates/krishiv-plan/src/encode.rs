@@ -853,7 +853,14 @@ impl<'k, 'a> Encoder<'k, 'a> {
             PlanNode::JoinHint { strategy, .. } => {
                 self.str(strategy.name());
             }
-            PlanNode::SecurityBarrier { policy, .. } => self.policy(policy),
+            PlanNode::SecurityBarrier {
+                policy,
+                query_selective,
+                ..
+            } => {
+                self.policy(policy);
+                self.bool(*query_selective);
+            }
             PlanNode::Union {
                 inputs,
                 by_name,

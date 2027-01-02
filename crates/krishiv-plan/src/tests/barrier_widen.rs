@@ -41,6 +41,7 @@ fn barrier(input: LogicalPlan) -> LogicalPlan {
     let principal = Principal::new("alice".to_owned(), PrincipalKind::User);
     LogicalPlan::new(PlanNode::SecurityBarrier {
         input: Arc::new(input),
+        query_selective: false,
         policy: PolicyRef::new(
             Securable::System("t".to_owned()),
             PrincipalKey::of(&principal),

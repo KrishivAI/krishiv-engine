@@ -985,6 +985,7 @@ fn barrier_paths_that_differ_only_in_a_credential_hash_apart() {
     let barrier = |url: &str| {
         LogicalPlan::new(PlanNode::SecurityBarrier {
             input: Arc::new(scan(&[1], &["a"])),
+            query_selective: false,
             policy: crate::PolicyRef::new(
                 crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
                     "path", url,
@@ -1045,6 +1046,7 @@ fn the_shape_of_a_plan_leaves_out_an_inline_secret() {
     let barrier = |url: &str| {
         LogicalPlan::new(PlanNode::SecurityBarrier {
             input: Arc::new(scan(&[1], &["a"])),
+            query_selective: false,
             policy: crate::PolicyRef::new(
                 crate::analyzer::Securable::Path(krishiv_common::secret::OptionValue::from_user(
                     "path", url,

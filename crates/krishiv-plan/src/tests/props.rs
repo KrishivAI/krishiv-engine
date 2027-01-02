@@ -659,6 +659,7 @@ impl Gen<'_> {
             },
             37 => PlanNode::SecurityBarrier {
                 input: self.input(d),
+                query_selective: false,
                 policy: crate::PolicyRef::new(
                     crate::analyzer::Securable::System(self.name()),
                     krishiv_common::PrincipalKey::of(&crate::analyzer::Principal::new(
@@ -1833,7 +1834,12 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             name,
             params,
         } => m_string(name, w) || m_exprs(params, w) || m_plan(input, w),
-        PlanNode::SecurityBarrier { input, policy } => {
+        PlanNode::SecurityBarrier {
+            input,
+            policy,
+            query_selective,
+        } => {
+            site!(w, *query_selective = !*query_selective);
             site!(w, policy.version += 1);
             site!(w, policy.principal.name.push('x'));
             m_plan(input, w)

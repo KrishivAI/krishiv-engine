@@ -31,9 +31,16 @@ fn search(plan: &LogicalPlan, seen: &mut std::collections::HashSet<*const Logica
     if !seen.insert(std::ptr::from_ref(plan)) {
         return false;
     }
-    // A policy's filter is not the query's: nothing below a security barrier is looked at.
-    if folds_to_local_relation(plan) || matches!(plan.node, PlanNode::SecurityBarrier { .. }) {
+    if folds_to_local_relation(plan) {
         return false;
+    }
+    // A policy's filter is not the query's: nothing below a security barrier is looked at, and
+    // the barrier says whether a filter of the query moved into it.
+    if let PlanNode::SecurityBarrier {
+        query_selective, ..
+    } = &plan.node
+    {
+        return *query_selective;
     }
     if let PlanNode::Filter { predicate, .. } = &plan.node
         && is_likely_selective(predicate)

@@ -570,7 +570,7 @@ impl<'a> Planner<'a> {
                 let input = self.plan(input)?;
                 self.sort(logical, input, order, *global)
             }
-            PlanNode::SecurityBarrier { input, policy } => self.barrier(input, policy),
+            PlanNode::SecurityBarrier { input, policy, .. } => self.barrier(input, policy),
             PlanNode::JoinHint { input, strategy } => {
                 if !self.consumed_hints.contains(&(Arc::as_ptr(p) as usize)) {
                     self.warnings.push(format!(
