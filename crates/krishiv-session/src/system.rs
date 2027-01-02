@@ -1234,6 +1234,11 @@ impl QueryLog {
     /// # Errors
     /// `INVALID_HANDLE.OPERATION_ALREADY_EXISTS` while another execution of
     /// this session runs under the same operation id.
+    /// An id for a query that gets no row ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) fn unlisted_id(&self) -> String {
+        self.history.mint(now_ms())
+    }
+
     pub(crate) fn begin_as(
         &self,
         policy: TextPolicy,

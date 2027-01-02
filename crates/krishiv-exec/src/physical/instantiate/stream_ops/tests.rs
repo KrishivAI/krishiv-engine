@@ -2,14 +2,14 @@
 //! Unit tests of the per-epoch operators of a streaming plan.
 
 use arrow_array::cast::AsArray as _;
-use arrow_array::types::{Int64Type, TimestampMicrosecondType};
-use arrow_array::{Int64Array, RecordBatch};
-use arrow_schema::Schema;
+use arrow_array::types::{Int32Type, Int64Type, TimestampMicrosecondType};
+use arrow_array::{Int64Array, ListArray, RecordBatch};
+use arrow_schema::{Field, Schema};
 use krishiv_plan::{
     BoundColumn, Builtin, ExprNode, FunctionId, FunctionKind, Literal, ResolvedExpr,
     ResolvedFunction,
 };
-use krishiv_types::DataType;
+use krishiv_types::{ArrayType, DataType};
 
 use super::*;
 use crate::physical::{ExprEnv, RangeNode, SubqueryId, SubqueryValueKind};
@@ -91,6 +91,28 @@ fn project(input: PhysNode, expr: Expr) -> PhysNode {
     }
 }
 
+/// `posexplode_outer(a)`, or another generator, over `id, a`.
+fn generate(input: PhysNode, kind: GeneratorKind) -> PhysNode {
+    PhysNode::Generate {
+        input: Box::new(input),
+        layout: vec![AttrId(0), AttrId(1)],
+        kind,
+        outer: true,
+        arg: Arc::new(Expr::new(ExprNode::Resolved(ResolvedExpr::Column(
+            BoundColumn {
+                id: AttrId(1),
+                name: "a".to_owned(),
+                data_type: DataType::Array(std::sync::Arc::new(ArrayType::new(
+                    DataType::Long,
+                    true,
+                ))),
+                nullable: true,
+            },
+        )))),
+        subqueries: Vec::new(),
+    }
+}
+
 fn plan(root: PhysNode) -> PhysicalPlan {
     PhysicalPlan::new(
         root,
@@ -164,6 +186,48 @@ fn current_timestamp_is_the_epochs_batch_time() {
     }
 }
 
+/// A generator runs like the other steps: the array is read, not carried, and an outer one keeps
+/// the row without elements.
+#[test]
+fn a_generator_makes_a_row_per_element() {
+    let arrays = ListArray::from_iter_primitive::<Int64Type, _, _>([
+        Some(vec![Some(10), None]),
+        None,
+        Some(vec![Some(30)]),
+    ]);
+    let input = Arc::new(Schema::new(vec![
+        Field::new("id", arrow_schema::DataType::Int64, false),
+        Field::new("a", arrow_array::Array::data_type(&arrays).clone(), true),
+    ]));
+    let plan = plan(generate(source(), GeneratorKind::PosExplode));
+    let worker = WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    let lowered = stream_operators(&plan, &worker, |_| Ok(Arc::clone(&input))).unwrap();
+    let [op] = &lowered.operators[..] else {
+        panic!("one operator, not {}", lowered.operators.len());
+    };
+    assert_eq!(op.name(), "Generate");
+    assert!(op.stream_safe());
+    let ids = Int64Array::from(vec![1, 2, 3]);
+    let rows = RecordBatch::try_new(input, vec![Arc::new(ids), Arc::new(arrays)]).unwrap();
+    for micros in [1_000_000, 2_000_000] {
+        let mut local = op.local_state(&epoch(micros)).unwrap();
+        let out = op.execute(&Batch::new(rows.clone()), &mut local).unwrap();
+        let OperatorOutput::NeedMoreInput(Some(out)) = out else {
+            panic!("{out:?}");
+        };
+        assert_eq!(out.schema(), op.schema());
+        let out = out.data();
+        assert_eq!(
+            out.column(0).as_primitive::<Int64Type>().values(),
+            &[1, 1, 2, 3]
+        );
+        let pos: Vec<_> = out.column(1).as_primitive::<Int32Type>().iter().collect();
+        assert_eq!(pos, [Some(0), Some(1), None, Some(0)]);
+        let col: Vec<_> = out.column(2).as_primitive::<Int64Type>().iter().collect();
+        assert_eq!(col, [Some(10), None, None, Some(30)]);
+    }
+}
+
 #[test]
 fn a_source_alone_has_no_operators() {
     let plan = plan(source());
@@ -207,6 +271,10 @@ fn what_a_stream_cannot_run_is_refused() {
         (project(source(), random()), "streaming query's Project"),
         (filter(source(), random()), "streaming query's Filter"),
         (filter(limit, above_one()), "this node"),
+        (
+            generate(source(), GeneratorKind::PythonUdtf),
+            "a Python UDTF in a streaming query",
+        ),
     ] {
         let plan = plan(root);
         let error = lower(&plan).err().unwrap().to_string();

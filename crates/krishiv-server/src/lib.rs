@@ -43,6 +43,7 @@ pub mod guard;
 pub mod internal;
 #[cfg(feature = "mcp-http")]
 pub mod mcp_http;
+mod mvs;
 pub mod pages;
 #[cfg(feature = "access-check")]
 mod platform_http;

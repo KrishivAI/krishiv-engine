@@ -45,6 +45,7 @@ fn continuous_defaults() {
             max_epoch_attempts: 4,
             cancel_grace_period: ms(30_000),
             close_timeout: ms(10_000),
+            commit_retry: ms(60_000),
         }
     );
 }
@@ -61,6 +62,7 @@ fn continuous_set_values() {
             ("krishiv.stream.maxEpochAttempts", "1"),
             ("krishiv.stream.cancelGracePeriod", "0s"),
             ("krishiv.stream.recovery.closeTimeout", "1500ms"),
+            ("krishiv.stream.sinkCommitRetryTimeout", "0s"),
         ]),
         Profile::Continuous,
     )
@@ -79,6 +81,7 @@ fn continuous_set_values() {
     );
     assert_eq!(c.cancel_grace_period, Duration::ZERO);
     assert_eq!(c.close_timeout, ms(1500));
+    assert_eq!(c.commit_retry, Duration::ZERO);
     // The default ceiling is lowered to a shorter checkpoint interval.
     let c = Cadence::from_conf(
         &conf(&[("krishiv.checkpointInterval", "3s")]),

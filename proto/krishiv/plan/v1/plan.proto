@@ -245,6 +245,8 @@ message Node {
     StreamMatchJoinNode stream_match_join = 50;
     // feature: stream_source
     StreamSourceNode stream_source = 51;
+    // feature: stream_watermark_v1
+    StreamWatermarkNode stream_watermark = 53;
   }
 }
 
@@ -633,6 +635,18 @@ message StreamLimitNode {
   uint32 operator_id = 1;
   uint32 input = 2;
   uint64 limit = 3;
+}
+
+// feature: stream_watermark_v1
+// The event time of a stream and how late its rows may come (`withWatermark`, 0.4 S1). The rows pass unchanged.
+message StreamWatermarkNode {
+  // Which of the query's watermarks it is, from 0.
+  uint32 id = 1;
+  uint32 input = 2;
+  // The event-time column's position in the input: a timestamp or a window.
+  uint64 column = 3;
+  // How far the watermark stays behind the greatest event time, in microseconds; never negative.
+  int64 delay_us = 4;
 }
 
 // feature: stream_topn_v1

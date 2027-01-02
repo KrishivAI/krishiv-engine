@@ -55,6 +55,7 @@ krishiv-ext-js = 5
 krishiv-ext-wasm = 5
 krishiv-connectors-kafka = 5
 krishiv-connectors-kinesis = 5
+krishiv-connectors-cloudfiles = 5
 krishiv-connectors-pulsar = 5
 krishiv-connectors-nats = 5
 krishiv-connectors-redis = 5

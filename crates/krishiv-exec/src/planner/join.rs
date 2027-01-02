@@ -744,7 +744,7 @@ impl Planner<'_> {
     /// canonical carrier `to` of its Spark type, and the new column. The
     /// cast is over the key column itself, so runtime-filter sites still
     /// resolve through it to the scan's column.
-    fn recast_key(
+    pub(super) fn recast_key(
         &mut self,
         input: Planned,
         key: usize,

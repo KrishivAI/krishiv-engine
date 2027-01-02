@@ -16,6 +16,8 @@ use super::*;
 use crate::proto::v4_3::expression::{self, ExprType, literal::LiteralType};
 use crate::proto::v4_3::{aggregate, join, read, relation::RelType};
 
+mod event_time;
+
 fn input() -> Option<Box<Relation>> {
     boxed(read_table("t"))
 }
@@ -1417,7 +1419,7 @@ fn sample_bounds_must_span_at_most_the_unit_interval() {
 }
 
 #[test]
-fn deduplicate_over_all_columns_is_distinct() {
+fn deduplicate_names_its_columns_and_the_watermark_form() {
     let dedup = |all: Option<bool>, names: &[&str], watermark: Option<bool>| {
         relation(RelType::Deduplicate(Box::new(pb::Deduplicate {
             input: input(),
@@ -1426,10 +1428,14 @@ fn deduplicate_over_all_columns_is_distinct() {
             within_watermark: watermark,
         })))
     };
-    assert!(matches!(
-        node(&dedup(Some(true), &[], None)),
-        PlanNode::Distinct { .. }
-    ));
+    let op = |rel: &pb::Relation| match node(rel) {
+        PlanNode::ColumnNames { op, .. } => op,
+        other => panic!("a deduplication is a ColumnNames node, not {other:?}"),
+    };
+    assert_eq!(
+        op(&dedup(Some(true), &[], None)),
+        ColumnNamesOp::DeduplicateAll
+    );
     assert_eq!(
         code(&dedup(None, &[], None)),
         ErrorClass::ConnectInvalidPlanDeduplicateRequiresColumnsOrAll
@@ -1469,18 +1475,21 @@ fn deduplicate_over_all_columns_is_distinct() {
         ErrorClass::ConnectInvalidPlanDeduplicateRequiresColumnsOrAll
     );
     // A subset is a node the analyzer lowers over the input's columns.
-    let PlanNode::ColumnNames { op, .. } = node(&dedup(None, &["a"], None)) else {
-        panic!("a subset is a ColumnNames node");
-    };
     assert_eq!(
-        op,
+        op(&dedup(None, &["a"], Some(false))),
         ColumnNamesOp::Deduplicate {
             subset: vec!["a".to_owned()]
         }
     );
     assert_eq!(
-        code(&dedup(Some(true), &[], Some(true))),
-        ErrorClass::KrishivUnsupportedFeature
+        op(&dedup(Some(true), &[], Some(true))),
+        ColumnNamesOp::DeduplicateWithinWatermark { subset: None }
+    );
+    assert_eq!(
+        op(&dedup(None, &["a"], Some(true))),
+        ColumnNamesOp::DeduplicateWithinWatermark {
+            subset: Some(vec!["a".to_owned()])
+        }
     );
 }
 
@@ -1602,18 +1611,6 @@ fn star_input() -> Option<Box<Relation>> {
     boxed(project(vec![expr(ExprType::UnresolvedStar(
         Default::default(),
     ))]))
-}
-
-#[test]
-fn dedup_over_all_columns_plans_as_select_distinct() {
-    let rel = relation(RelType::Deduplicate(Box::new(pb::Deduplicate {
-        input: star_input(),
-        column_names: vec![],
-        all_columns_as_keys: Some(true),
-        within_watermark: None,
-    })));
-    let (translated, parsed) = plans(&rel, "SELECT DISTINCT * FROM t");
-    assert_eq!(translated, parsed);
 }
 
 #[test]

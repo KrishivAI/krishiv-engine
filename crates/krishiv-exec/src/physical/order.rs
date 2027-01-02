@@ -111,6 +111,7 @@ impl PhysNode {
             | Self::StreamTopN(_)
             | Self::StreamWindow(_)
             | Self::StreamSource(_)
+            | Self::StreamWatermark(_)
             // The same: what it emits is the change against the rows and match counts its state
             // held before the epoch, and it writes that state.
             | Self::StreamMatchJoin(_)
