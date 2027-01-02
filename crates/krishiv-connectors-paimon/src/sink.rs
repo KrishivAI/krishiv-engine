@@ -149,15 +149,34 @@ impl Job {
         Ok(None)
     }
 
-    /// Refuses a write whose compaction may read older files and convert them in the library's
-    /// zone. The library compacts after a commit unless the table is `write-only`; an overwrite
-    /// leaves no older file.
+    /// Refuses a new append whose compaction may read older files and convert them in the
+    /// library's zone. The library compacts after a commit unless the table is `write-only`; an
+    /// overwrite leaves no older file.
     async fn check_compaction(&self) -> Result<(), KrishivError> {
         let options = CoreOptions::new(self.table.schema().options());
         if self.mode != Mode::Append || options.write_only().map_err(|e| self.error(&e))? {
             return Ok(());
         }
         check_history(&self.table, &self.name).await
+    }
+
+    /// Whether the library's compaction after the snapshot `first` is there: it commits it under a
+    /// user name that extends the write's own.
+    async fn compacted(&self, first: i64) -> Result<bool, KrishivError> {
+        let Some(key) = &self.idempotency_key else {
+            return Ok(false);
+        };
+        let user = format!("{}-auto-compact-", keyed_user(key));
+        let snapshots = self.table.snapshot_manager();
+        let ids = snapshots.list_all_ids().await.map_err(|e| self.error(&e))?;
+        for id in ids.into_iter().filter(|id| *id > first) {
+            let snapshot = snapshots.get_snapshot(id).await;
+            let snapshot = snapshot.map_err(|e| self.error(&e))?;
+            if snapshot.commit_user().starts_with(&user) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Commits everything the drivers wrote as one snapshot.
@@ -167,20 +186,27 @@ impl Job {
             return Ok(());
         }
         let commit = self.committer()?;
-        if let Err(error) = self.check_compaction().await {
-            commit.abort(&written).await.map_err(|e| self.error(&e))?;
-            return Err(error);
-        }
         // Nothing has seen the files yet, so they may go when this fails or finds a repeat.
-        match self.repeated().await {
-            Ok(None) => self.send(&commit, written).await,
-            Ok(Some(first)) if self.hidden => self.recover(&commit, written, first).await,
-            other => {
-                let aborted = commit.abort(&written).await;
-                other?;
-                aborted.map_err(|e| self.error(&e))
-            }
-        }
+        let failed = match self.repeated().await {
+            Ok(None) => match self.check_compaction().await {
+                Ok(()) => return self.send(&commit, written).await,
+                Err(error) => Err(error),
+            },
+            // The repeat may have to finish the compaction, whatever the mode.
+            Ok(Some(first)) if self.hidden => match check_history(&self.table, &self.name).await {
+                Ok(()) => return self.recover(&commit, written, first).await,
+                Err(error) => match self.compacted(first).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(error),
+                    Err(error) => Err(error),
+                },
+            },
+            Ok(Some(_)) => Ok(()),
+            Err(error) => Err(error),
+        };
+        let aborted = commit.abort(&written).await;
+        failed?;
+        aborted.map_err(|e| self.error(&e))
     }
 
     /// Hands the files to the library, which compacts after the commit. With an idempotency key it

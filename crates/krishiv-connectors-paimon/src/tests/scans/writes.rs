@@ -323,9 +323,21 @@ async fn an_append_that_would_compact_converted_files_is_refused() {
     // Without compaction nothing is converted.
     let write_only = next.replace("\"owner\" : \"spark\"", "\"write-only\" : \"true\"");
     std::fs::write(folder.join("schema/schema-1"), write_only).unwrap();
-    store(&folder, WriteMode::Append, vec![rows()])
-        .await
-        .unwrap();
+    let keyed = || {
+        store_with(
+            &folder,
+            WriteMode::Append,
+            vec![rows()],
+            End::Done,
+            Some("a"),
+        )
+    };
+    keyed().await.unwrap();
+    // A repeat of a finished append has nothing left to compact.
+    std::fs::write(folder.join("schema/schema-1"), &next).unwrap();
+    let stored = files(&folder);
+    keyed().await.unwrap();
+    assert_eq!(files(&folder), stored);
     // An overwrite leaves no older file.
     std::fs::write(folder.join("schema/schema-1"), &next).unwrap();
     store(&folder, WriteMode::Truncate, vec![rows()])
@@ -572,6 +584,45 @@ async fn a_repeated_write_finishes_the_compaction() {
         let stored = files(&folder);
         write().await.unwrap();
         assert_eq!(files(&folder), stored, "nothing is left to do");
+    }
+}
+
+/// A repeat that has to finish the compaction converts files as a new write would.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_that_would_compact_converted_files_is_refused() {
+    for mode in [WriteMode::Append, WriteMode::Truncate] {
+        let (_dir, folder) = fresh(&[("write-only", "true")]);
+        let write = || {
+            let rows = vec![kv(0..10, "a")];
+            store_with(&folder, mode.clone(), rows, End::Done, Some("job/1"))
+        };
+        write().await.unwrap();
+        set_options(&folder, &[("merge-engine", "first-row")]);
+        let now = std::fs::read_to_string(folder.join("schema/schema-0")).unwrap();
+        // `v` was a TIMESTAMP_LTZ in the schema before this one.
+        let convert = || {
+            let next = now.replace(r#""id": 0, "fields""#, r#""id": 1, "fields""#);
+            let old = now.replace(r#""STRING""#, r#""TIMESTAMP(6) WITH LOCAL TIME ZONE""#);
+            std::fs::write(folder.join("schema/schema-1"), next).unwrap();
+            std::fs::write(folder.join("schema/schema-0"), old).unwrap();
+        };
+        convert();
+        let stored = files(&folder);
+        let refused = write().await.unwrap_err();
+        assert!(
+            refused.to_string().contains("column `v` changed"),
+            "{refused}"
+        );
+        assert_eq!(files(&folder), stored);
+        // The compaction done, the same repeat has nothing to convert.
+        std::fs::remove_file(folder.join("schema/schema-1")).unwrap();
+        std::fs::write(folder.join("schema/schema-0"), &now).unwrap();
+        write().await.unwrap();
+        assert_eq!(latest(&folder).await.snapshot_id(), Some(2));
+        convert();
+        let stored = files(&folder);
+        write().await.unwrap();
+        assert_eq!(files(&folder), stored);
     }
 }
 
