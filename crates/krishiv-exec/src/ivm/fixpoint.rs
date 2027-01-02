@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use arrow_array::ArrayRef;
 use arrow_schema::Fields;
 use krishiv_common::error::{
-    KrishivError, KrishivIvmWeightOverflow, RecursionLevelLimitExceeded, RecursionRowLimitExceeded,
+    KrishivError, KrishivIvmLateRetraction, KrishivIvmWeightOverflow, RecursionLevelLimitExceeded,
+    RecursionRowLimitExceeded,
 };
 use krishiv_types::DataType;
 
@@ -164,6 +165,15 @@ impl LoopState {
         }
     }
 
+    /// The state of operator `operator_id` whose levels have `levels` rows, the anchor's first.
+    #[must_use]
+    pub fn from_levels(operator_id: u32, levels: Vec<u64>) -> Self {
+        Self {
+            operator_id,
+            levels,
+        }
+    }
+
     /// The number of rows of each level, up to the last one that has any.
     #[must_use]
     pub fn levels(&self) -> &[u64] {
@@ -177,7 +187,7 @@ impl LoopState {
     ///
     /// # Errors
     /// `RECURSION_LEVEL_LIMIT_EXCEEDED` and `RECURSION_ROW_LIMIT_EXCEEDED` when the changed recursion passes
-    /// `bounds`; those of the term; `KRISHIV_IVM_WEIGHT_OVERFLOW`; `INTERNAL_ERROR` when a level would have
+    /// `bounds`; those of the term; `KRISHIV_IVM_WEIGHT_OVERFLOW`; `KRISHIV_IVM_LATE_RETRACTION` when a level would have
     /// fewer than no rows (a change of rows the loop never had).
     pub fn refresh(
         &mut self,
@@ -185,56 +195,104 @@ impl LoopState {
         term: &mut dyn LoopTerm,
         bounds: LoopBounds,
     ) -> Result<LoopDelta> {
-        let base_changed = term.base_changed();
-        let mut out = LoopDelta::default();
+        let mut epoch = self.begin(term.base_changed(), bounds);
         let mut delta = anchor;
-        let mut below: u64 = 0;
-        let mut level: u32 = 0;
-        for at in 0_usize.. {
-            let old = self.levels.get(at).copied().unwrap_or(0);
-            if delta.is_empty() && (old == 0 || !base_changed) {
-                break;
-            }
-            let rows = i128::from(old) + delta.total();
-            if rows < 0 {
-                return Err(internal(format!(
-                    "loop {}: level {at} would have fewer than no rows",
-                    self.operator_id
-                )));
-            }
-            let rows = u64::try_from(rows).map_err(|_| too_many_rows(bounds))?;
-            if at < self.levels.len() {
-                self.levels[at] = rows;
-            } else {
-                self.levels.push(rows);
-            }
-            below = below
-                .checked_add(rows)
-                .ok_or_else(|| too_many_rows(bounds))?;
-            // Checked level by level, so a new cycle stops here and not after its rows filled the memory.
-            check(below, (rows > 0).then_some(level), bounds)?;
-            for (row, weight) in delta.rows() {
-                out.add(self.operator_id, row.to_vec(), weight)?;
-            }
+        while let Some(level) = epoch.enter(&delta)? {
             delta = term.step(level, &delta)?;
-            level = level.saturating_add(1);
         }
-        while self.levels.last() == Some(&0) {
-            self.levels.pop();
+        epoch.finish()
+    }
+
+    /// An epoch whose levels the caller enters in order, when the recursive term cannot run as a [`LoopTerm`].
+    /// `base_changed` is [`LoopTerm::base_changed`].
+    pub fn begin(&mut self, base_changed: bool, bounds: LoopBounds) -> LoopEpoch<'_> {
+        LoopEpoch {
+            state: self,
+            base_changed,
+            bounds,
+            below: 0,
+            at: 0,
+            out: LoopDelta::default(),
+        }
+    }
+}
+
+/// One epoch of a loop, entered level by level ([`LoopState::begin`]).
+///
+/// It changes the [`LoopState`] as it goes: after an error the state must be dropped.
+#[derive(Debug)]
+pub struct LoopEpoch<'a> {
+    state: &'a mut LoopState,
+    base_changed: bool,
+    bounds: LoopBounds,
+    /// The rows of the levels entered so far.
+    below: u64,
+    /// The next level.
+    at: usize,
+    out: LoopDelta,
+}
+
+impl LoopEpoch<'_> {
+    /// Takes the change `delta` of the next level, the anchor's first. Returns that level, over whose change the term
+    /// gives the next one's; `None` when neither it nor a level above it can change.
+    ///
+    /// # Errors
+    /// Those of [`LoopState::refresh`], except the term's.
+    pub fn enter(&mut self, delta: &LoopDelta) -> Result<Option<u32>> {
+        let at = self.at;
+        let old = self.state.levels.get(at).copied().unwrap_or(0);
+        if delta.is_empty() && (old == 0 || !self.base_changed) {
+            return Ok(None);
+        }
+        let rows = i128::from(old) + delta.total();
+        if rows < 0 {
+            // A level's count has no row that `warn_drop` could drop, so this is an error under every policy.
+            return Err(KrishivIvmLateRetraction {
+                operator_id: self.state.operator_id.to_string(),
+                state_name: LEVELS.to_owned(),
+            }
+            .into());
+        }
+        let rows = u64::try_from(rows).map_err(|_| too_many_rows(self.bounds))?;
+        match self.state.levels.get_mut(at) {
+            Some(level) => *level = rows,
+            None => self.state.levels.push(rows),
+        }
+        self.below = self
+            .below
+            .checked_add(rows)
+            .ok_or_else(|| too_many_rows(self.bounds))?;
+        let level = u32::try_from(at).unwrap_or(u32::MAX);
+        // Checked level by level, so a new cycle stops here and not after its rows filled the memory.
+        check(self.below, (rows > 0).then_some(level), self.bounds)?;
+        for (row, weight) in delta.rows() {
+            self.out.add(self.state.operator_id, row.to_vec(), weight)?;
+        }
+        self.at += 1;
+        Ok(Some(level))
+    }
+
+    /// The change of the loop's result, after [`Self::enter`] gave `None`.
+    ///
+    /// # Errors
+    /// The limits' errors, as in [`LoopState::refresh`].
+    pub fn finish(self) -> Result<LoopDelta> {
+        let levels = &mut self.state.levels;
+        while levels.last() == Some(&0) {
+            levels.pop();
         }
         // The levels above the last changed one count too, and the bounds may have been lowered since.
-        let rows = self
-            .levels
+        let rows = levels
             .iter()
             .try_fold(0_u64, |n, &l| n.checked_add(l))
-            .ok_or_else(|| too_many_rows(bounds))?;
-        let last = self.levels.len().checked_sub(1);
+            .ok_or_else(|| too_many_rows(self.bounds))?;
+        let last = levels.len().checked_sub(1);
         check(
             rows,
             last.map(|l| u32::try_from(l).unwrap_or(u32::MAX)),
-            bounds,
+            self.bounds,
         )?;
-        Ok(out)
+        Ok(self.out)
     }
 }
 

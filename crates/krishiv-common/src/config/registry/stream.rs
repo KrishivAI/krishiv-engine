@@ -280,8 +280,10 @@ pub static STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT: ConfigEntry = per_query(
      a file cut short or lost): `previous` restarts from the newest retained checkpoint that \
      verifies and replays its input from there, logging each one it skipped; `fail` stops with an \
      error, as Spark does. Unset, queries started through the Spark API use `fail` and pipelines, \
-     materialized views and Krishiv-API streams use `previous`. A file from a newer Krishiv \
-     version and an object-store error are never treated as damage.",
+     materialized views and Krishiv-API streams use `previous`. A materialized view never goes on \
+     from an older checkpoint: under `previous` the same refresh recomputes it (an `INCREMENTAL \
+     ALWAYS` view fails), under `fail` the refresh fails. A file from a newer Krishiv version and \
+     an object-store error are never treated as damage.",
     None,
 );
 

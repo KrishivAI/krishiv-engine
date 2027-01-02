@@ -3,9 +3,9 @@
 //! aggregate and UNION ALL queries, each planned by `ivm::incrementalize` and recomputed in full after every
 //! epoch of random inserts, updates and deletes.
 //!
-//! What is compared today: the rewrite agrees with `classify`, and every key the incremental plan promises
-//! (`unique_keys`, `output_key`) holds in the recomputed result after every epoch. No code on main executes a
-//! whole ΔQ yet (M3's refresher), so incremental refresh against full refresh is not compared here.
+//! What is compared: the rewrite agrees with `classify`, and every key the incremental plan promises
+//! (`unique_keys`, `output_key`) holds in the recomputed result after every epoch. `refresh.rs` compares an
+//! incremental refresh of the same queries with a full one.
 
 use std::collections::BTreeSet;
 
@@ -23,7 +23,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use crate::changes::{Bag, Changes, Rng, apply, fixed_seeds, seeds};
 use crate::reference::{Batch, Col, Table, Ty};
 
-const T: [Col; 2] = [
+pub(crate) const T: [Col; 2] = [
     Col {
         name: "k",
         ty: Ty::Int,
@@ -33,7 +33,7 @@ const T: [Col; 2] = [
         ty: Ty::Int,
     },
 ];
-const U: [Col; 2] = [
+pub(crate) const U: [Col; 2] = [
     Col {
         name: "k",
         ty: Ty::Int,
@@ -48,7 +48,7 @@ const QUERIES_PER_SEED: usize = 8;
 const EPOCHS: usize = 4;
 
 /// One random query over `t` and `u`.
-fn query(rng: &mut Rng) -> String {
+pub(crate) fn query(rng: &mut Rng) -> String {
     let (from, value) = match rng.below(4) {
         0 => ("t JOIN u ON t.k = u.k", "u.x"),
         1 => ("t LEFT JOIN u ON t.k = u.k", "u.x"),
@@ -132,7 +132,7 @@ fn plan(sql: &str) -> Plan {
 
 /// The keys the incremental plan of `sql` promises; empty when every refresh recomputes. Panics when the
 /// rewrite disagrees with `classify`.
-fn promised_keys(sql: &str) -> Option<Vec<Vec<usize>>> {
+pub(crate) fn promised_keys(sql: &str) -> Option<Vec<Vec<usize>>> {
     let plan = plan(sql);
     let Ok(rewrite) = incrementalize(&plan, &IvmOptions::default()) else {
         panic!("incremental rewrite failed: {sql}")

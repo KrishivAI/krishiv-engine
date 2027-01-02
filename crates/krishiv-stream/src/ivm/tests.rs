@@ -16,8 +16,8 @@ use krishiv_exec::TokioClock;
 use krishiv_exec::aggregate::{AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamDeltaJoinPlan,
-    StreamDistinctPlan, StreamMatchJoinPlan,
+    AggregatePlan, DeltaJoinInput, RangeNode, Residual, StreamAggregatePlan, StreamAsOfJoinPlan,
+    StreamDeltaJoinPlan, StreamDistinctPlan, StreamMatchJoinPlan,
 };
 use krishiv_exec::planner::MemoryTables;
 use krishiv_exec::testing::standalone_task_context;
@@ -87,6 +87,7 @@ fn operator_of(node: &PhysNode) -> OperatorId {
             plan.operator_id
         }
         PhysNode::StreamDistinct(plan) => plan.operator_id,
+        PhysNode::StreamAsOfJoin(plan) => plan.operator_id,
         _ => OperatorId(0),
     }
 }
@@ -107,24 +108,21 @@ fn build(
             .or_default()
             .push(snapshot.clone());
     }
-    let layouts = ivm_state_names(node, &inputs)
-        .map(|names| BTreeMap::from([(operator_of(node), test_layout(&names))]))
-        .unwrap_or_default();
-    ivm_operator(
-        node,
-        inputs,
-        &IvmEnv {
-            expr: &expr,
-            worker: &worker,
-            late: LateRetraction::Error,
-            eval: StreamAggregateEval::default(),
-            backend: Arc::clone(backend),
-            layouts,
-            restore: (by_operator.into_iter())
-                .filter_map(|(id, snapshots)| Some((id, RestoreFrom::for_tests(&snapshots)?)))
-                .collect(),
-        },
-    )
+    let mut env = IvmEnv {
+        expr: &expr,
+        worker: &worker,
+        late: LateRetraction::Error,
+        eval: StreamAggregateEval::default(),
+        backend: Arc::clone(backend),
+        layouts: BTreeMap::new(),
+        restore: (by_operator.into_iter())
+            .filter_map(|(id, snapshots)| Some((id, RestoreFrom::for_tests(&snapshots)?)))
+            .collect(),
+    };
+    if let Ok(names) = ivm_state_names(node, &inputs, &env) {
+        env.layouts.insert(operator_of(node), test_layout(&names));
+    }
+    ivm_operator(node, inputs, &env)
 }
 
 fn backend() -> Arc<dyn StateBackend> {
@@ -476,6 +474,64 @@ async fn a_match_join_reads_its_condition_over_both_sides_and_returns_its_own_co
     }
     // `(1, 5)` has a match with a greater `b`, `(1, 20)` only one with a lesser, `(2, 1)` none.
     let expected = Rows::from([(vec![Some(1), Some(20)], 1), (vec![Some(2), Some(1)], 1)]);
+    assert_eq!(rows, expected);
+}
+
+/// The projection keeps the output's columns; the compared value and the key are read from the input.
+#[tokio::test]
+async fn an_as_of_join_pads_a_row_without_a_match_and_returns_the_projected_columns() {
+    let PhysNode::StreamDeltaJoin(plan) = join(vec![1]) else {
+        panic!("a delta join");
+    };
+    let node = PhysNode::StreamAsOfJoin(StreamAsOfJoinPlan {
+        operator_id: plan.operator_id,
+        inputs: plan.inputs,
+        left_value: 1,
+        right_value: 1,
+        ties: vec![1],
+        forward: false,
+        allow_exact: true,
+        left_outer: true,
+        residual: None,
+    });
+    let (left, right) = (longs(&["k", "a"]), longs(&["k", "b"]));
+    let inputs = vec![Arc::clone(&left), Arc::clone(&right)];
+    let operator = build(&node, inputs, &backend(), &[]).unwrap();
+    let schema = operator.schema();
+    let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+    assert_eq!(names, ["k", "a", "b"]);
+    let task = context();
+    let mut local = operator.local_state(&task).await.unwrap();
+    let start = EmitTrigger::EpochStart(epoch(0));
+    while !matches!(
+        operator.emit(&start, &mut local).await.unwrap(),
+        EmitStep::Done(_)
+    ) {}
+    let sides = [
+        pairs(left, &[(1, 5), (1, 20), (2, 1)]),
+        pairs(right, &[(1, 10), (1, 18), (3, 9)]),
+    ];
+    for (input, batch) in (0..).zip(&sides) {
+        operator.process(input, batch, &mut local).unwrap();
+    }
+    let barrier = EmitTrigger::Barrier(BarrierFrame {
+        epoch: EpochId(0),
+        kind: BarrierKind::Checkpoint,
+    });
+    let mut rows = Rows::new();
+    loop {
+        match operator.emit(&barrier, &mut local).await.unwrap() {
+            EmitStep::Batch(batch) => add(&mut rows, &batch),
+            EmitStep::Continue => {}
+            EmitStep::NeedMemory { bytes } => panic!("no memory for {bytes} bytes"),
+            EmitStep::Done(_) => break,
+        }
+    }
+    let expected = Rows::from([
+        (vec![Some(1), Some(5), None], 1),
+        (vec![Some(1), Some(20), Some(18)], 1),
+        (vec![Some(2), Some(1), None], 1),
+    ]);
     assert_eq!(rows, expected);
 }
 

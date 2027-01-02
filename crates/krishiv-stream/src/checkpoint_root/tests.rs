@@ -234,6 +234,8 @@ async fn a_failed_read_back_is_the_stores_error() {
                 && e.to_string().contains("503")),
         "{e:?}"
     );
+    let store = ErrorClass::KrishivObjectStoreRequestFailed;
+    assert!(e.is_some_and(|e| e.causes().any(|cause| cause.error_class() == store)));
 }
 
 #[tokio::test]

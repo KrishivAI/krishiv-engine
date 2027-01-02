@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
 use krishiv_common::config::{
-    Config, ConfigEntry, ConfigValue, IVM_SNAPSHOT_BYTES_PER_EPOCH, STREAM_RECOVERY_MAX_ANCESTORS,
-    STREAM_RECOVERY_MAX_FAILED_STARTS, STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
-    STREAM_RECOVERY_VERIFY_STATE,
+    Config, ConfigEntry, ConfigValue, IVM_LATE_RETRACTION, IVM_SNAPSHOT_BYTES_PER_EPOCH,
+    STREAM_RECOVERY_MAX_ANCESTORS, STREAM_RECOVERY_MAX_FAILED_STARTS,
+    STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, STREAM_RECOVERY_VERIFY_STATE,
 };
-use krishiv_common::error::{ErrorClass, KrishivError};
+use krishiv_common::error::{ErrorClass, KrishivError, KrishivObjectStoreRequestFailed};
 use krishiv_exec::change_source::ChangeSource;
+use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::mv_table::{MvSink, MvTarget, TableVersion};
 use krishiv_exec::physical::{PhysNode, PhysicalPlan, stream_aggregate_rules};
 use krishiv_exec::planner::{PlanningContext, TableProviderResolver, plan_incremental};
@@ -37,7 +38,7 @@ use krishiv_stream::recovery::{
 use krishiv_stream::refresh::lost::{has_checkpoint_of, lost_operators};
 use krishiv_stream::refresh::lower::SourceRange;
 use krishiv_stream::refresh::run::{RefreshEnd, RefreshRun, RefreshSource, run_refresh};
-use krishiv_stream::refresh::start::{source_names, state_does_not_fit};
+use krishiv_stream::refresh::start::{source_names, state_does_not_fit, state_is_damaged};
 use krishiv_stream::sinks::mv::{MvSinkSpec, MvWrite};
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_types::stream::SinkId;
@@ -191,12 +192,28 @@ pub(super) fn lost_source(state: &MvState, maintained: &Maintained) -> Option<Re
     (!maintained.sources.iter().all(goes_on)).then_some(RefreshReason::ExpiredSourceSnapshot)
 }
 
+/// The session's `krishiv.ivm.lateRetraction`.
+pub(super) fn late_retraction(config: &Config) -> Result<LateRetraction, KrishivError> {
+    (config.get(&IVM_LATE_RETRACTION))
+        .and_then(ConfigValue::as_str)
+        .map_or(Ok(LateRetraction::Error), LateRetraction::from_config)
+}
+
 /// Why a refresh that failed with `error` can still succeed as a recompute with new state, if it can.
-pub(super) fn recompute_after(error: &KrishivError) -> Option<RefreshReason> {
-    if state_does_not_fit(error) {
+/// Damaged state is not read again: with `krishiv.stream.recovery.onCorruptCheckpoint` = `fail` the refresh fails.
+pub(super) fn recompute_after(
+    error: &KrishivError,
+    late: LateRetraction,
+    config: &Config,
+) -> Option<RefreshReason> {
+    if state_does_not_fit(error) || (state_is_damaged(error) && !fails_on_damage(config)) {
         return Some(RefreshReason::MissingOperatorState);
     }
     match error.error_class() {
+        // Also under `warn_drop`: an operator that raises it, such as an aggregate, has no row it could drop.
+        ErrorClass::KrishivIvmLateRetraction if late != LateRetraction::Error => {
+            Some(RefreshReason::LateRetractionFullRefresh)
+        }
         ErrorClass::KrishivStreamCommitMarkLost => Some(RefreshReason::MissingOperatorState),
         ErrorClass::DeltaMissingChangeData | ErrorClass::DeltaLogFileNotFound => {
             Some(RefreshReason::ExpiredSourceSnapshot)
@@ -257,7 +274,7 @@ impl Session {
     ) -> Result<Option<Maintained>, KrishivError> {
         let env = &analysis.env;
         if let Err(e) = source_names(&plan) {
-            tracing::debug!(target: "krishiv::mv", "a view is recomputed: {e}");
+            tracing::info!(target: "krishiv::mv", "a view is recomputed: {e}");
             return Ok(None);
         }
         let mut scans = Vec::new();
@@ -340,8 +357,7 @@ impl Session {
     ) -> Result<RefreshRun, KrishivError> {
         let state = &self.state;
         let folder = Path::new(job.root);
-        std::fs::create_dir_all(folder)
-            .map_err(|e| internal(format!("the view's checkpoint folder cannot be made: {e}")))?;
+        std::fs::create_dir_all(folder).map_err(|e| folder_error("made", folder, &e))?;
         let root = checkpoint_root(folder)?;
         let stream_id = uuid::Uuid::try_parse(job.query_id)
             .map_err(|e| internal(format!("the id of a view's checkpoint: {e}")))?;
@@ -395,6 +411,7 @@ impl Session {
         };
         Ok(RefreshRun {
             eval,
+            late: late_retraction(&config)?,
             sources: sources.collect(),
             sink: MvSinkSpec {
                 mv: job.mv,
@@ -447,8 +464,8 @@ impl Session {
         })
     }
 
-    /// Whether the checkpoint in `folder` names state files that are gone, and no damaged ones: only then may the view
-    /// be recomputed without hiding a fault.
+    /// Whether the checkpoint in `folder` names state files that are gone, and no damaged ones: the view is then
+    /// recomputed whatever `krishiv.stream.recovery.onCorruptCheckpoint` says.
     ///
     /// # Errors
     /// The checkpoint cannot be read.
@@ -482,8 +499,7 @@ impl Session {
         epoch: u64,
     ) -> Result<bool, KrishivError> {
         let folder = Path::new(folder);
-        let exists = (folder.try_exists())
-            .map_err(|e| internal(format!("the view's checkpoint folder cannot be read: {e}")))?;
+        let exists = (folder.try_exists()).map_err(|e| folder_error("read", folder, &e))?;
         Ok(!exists || !has_checkpoint_of(&checkpoint_root(folder)?, epoch).await?)
     }
 
@@ -501,12 +517,23 @@ impl Session {
     }
 }
 
+/// The error of a checkpoint folder that cannot be `done`. Its cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, says that the
+/// files stood in the way: the saved state is kept for the next refresh.
+fn folder_error(done: &str, folder: &Path, e: &dyn std::fmt::Display) -> KrishivError {
+    let failed = KrishivError::from(KrishivObjectStoreRequestFailed {
+        path: folder.display().to_string(),
+        attempts: "1".to_owned(),
+        reason: e.to_string(),
+    });
+    internal(format!(
+        "the view's checkpoint folder cannot be {done}: {e}"
+    ))
+    .with_cause(failed)
+}
+
 fn checkpoint_root(folder: &Path) -> Result<CheckpointRoot, KrishivError> {
-    let files = LocalFileSystem::new_with_prefix(folder).map_err(|e| {
-        internal(format!(
-            "the view's checkpoint folder cannot be opened: {e}"
-        ))
-    })?;
+    let files =
+        LocalFileSystem::new_with_prefix(folder).map_err(|e| folder_error("opened", folder, &e))?;
     Ok(CheckpointRoot::new(
         Arc::new(files),
         object_store::path::Path::default(),
@@ -637,7 +664,15 @@ impl DriverEnv for Surroundings {
     }
 }
 
-/// How the checkpoint of a view is opened, from the settings a streaming query uses.
+/// Whether a refresh fails on damaged state instead of recomputing the view.
+fn fails_on_damage(config: &Config) -> bool {
+    (config.get(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT)).and_then(ConfigValue::as_str)
+        == Some("fail")
+}
+
+/// How the checkpoint of a view is opened, from the settings a streaming query uses. Unset, `onCorruptCheckpoint` is
+/// `previous` for a view. No refresh runs from the older checkpoint: [`recompute_after`] turns its refusal into a
+/// recompute with new state.
 fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
     let text = |entry: &ConfigEntry, value: &str| {
         config.get(entry).and_then(ConfigValue::as_str) == Some(value)
@@ -647,7 +682,7 @@ fn start_config(config: &Config, started_at_ms: i64) -> StartConfig {
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0)
     };
-    let previous = text(&STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT, "previous");
+    let previous = !fails_on_damage(config);
     StartConfig {
         on_corrupt_checkpoint: if previous {
             OnCorruptCheckpoint::Previous

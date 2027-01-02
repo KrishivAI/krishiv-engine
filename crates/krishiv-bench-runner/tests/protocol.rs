@@ -570,6 +570,26 @@ fn conf_is_applied_after_the_memory_limit_and_unknown_keys_are_rejected() {
 }
 
 #[test]
+fn managed_tables_go_to_the_warehouse_folder_of_the_conf() {
+    let (data, warehouse) = (data_dir(), tempfile::tempdir().unwrap());
+    let text = |dir: &tempfile::TempDir| dir.path().to_str().unwrap().to_owned();
+    let r = Runner::new(&RunnerConfig {
+        data: text(&data),
+        threads: 1,
+        io_threads: None,
+        memory_limit: "1g".to_owned(),
+        tables: Vec::new(),
+        conf: vec![("spark.sql.warehouse.dir".to_owned(), text(&warehouse))],
+    })
+    .unwrap();
+    let sql = data.path().join("create.sql");
+    std::fs::write(&sql, "CREATE TABLE made USING parquet AS SELECT 1 AS a").unwrap();
+    let reply = reply_for(&r, "RUN", &sql);
+    assert!(reply.starts_with("OK"), "{reply}");
+    assert!(warehouse.path().join("made").is_dir());
+}
+
+#[test]
 fn table_arguments_register_views_over_urls() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/tpch/q1-lineitem.parquet");

@@ -162,6 +162,8 @@ registry! {
     (indeterminate_collation, IndeterminateCollation, POST_MIGRATION_READER_VERSION, Semantic, "STRING types of the INDETERMINATE collation (`string collate null`: a mixed expression's operands' collations conflict), by its name `null`, alone or inside a nested type."),
     (ingest_mark, IngestMark, POST_MIGRATION_READER_VERSION, Semantic, "An append that writes the offset of a push ingest stream in the commit of its rows (the write option `krishiv.write.ingestMark`, design 0.4-push-ingest §4). A reader without it would write the rows and lose the offset, so a client that resumes would send them again."),
     (interval_types, IntervalTypes, POST_MIGRATION_READER_VERSION, Semantic, "The year-month, day-time and calendar interval types, with their fields; calendar literals, and year-month and day-time literals as a cast or function argument. A bare year-month or day-time literal stays baseline."),
+    (ivm_asof_join_v1, IvmAsofJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's as-of join: two change streams, their value and tie columns, the direction and the condition a right row must pass, with its stable operator id."),
+    (ivm_loop_v1, IvmLoopV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's recursive common table expression: its change streams, the recursive term that runs once per level and the bounds of the recursion, with its stable operator id."),
     (ivm_match_join_v1, IvmMatchJoinV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream node of an incremental refresh's outer, semi, anti or existence join: two change streams, the join type and the condition that decides a match, with its stable operator id."),
     (ivm_v1, IvmV1, POST_MIGRATION_READER_VERSION, Semantic, "The stream nodes of an incremental refresh (0.4 M1): a source's change feed between two table versions, the n-way delta join, the incremental and recompute-per-group aggregates and the distinct weight counter, each stateful one with its stable operator id."),
     (join_build_preserved, JoinBuildPreserved, POST_MIGRATION_READER_VERSION, Optimization, "Joins that build their preserved side (`RightSemi`, `RightAnti`, `RightOuter`); without it the planner builds the other side (`LeftSemi`, `LeftAnti`, `LeftOuter`)."),
@@ -716,6 +718,8 @@ pub fn feature_of(construct: Construct<'_>) -> Option<Feature> {
             | PhysNode::StreamDistinct(_)
             | PhysNode::StreamRecomputeGroups(_) => Some(Feature::IvmV1),
             PhysNode::StreamMatchJoin(_) => Some(Feature::IvmMatchJoinV1),
+            PhysNode::StreamAsOfJoin(_) => Some(Feature::IvmAsofJoinV1),
+            PhysNode::StreamDeltaLoop(_) => Some(Feature::IvmLoopV1),
             PhysNode::StreamSymmetricJoin(_) => Some(Feature::StreamJoinV1),
             PhysNode::StreamSource(_) => Some(Feature::StreamSource),
             PhysNode::StreamDedup(_) => Some(Feature::StreamDedupV1),
@@ -1218,6 +1222,8 @@ fn constructs_of<'a>(node: &'a PhysNode, f: &mut impl FnMut(Construct<'a>)) {
         | PhysNode::Union { .. }
         | PhysNode::StreamDeltaJoin(_)
         | PhysNode::StreamMatchJoin(_)
+        | PhysNode::StreamAsOfJoin(_)
+        | PhysNode::StreamDeltaLoop(_)
         | PhysNode::StreamSymmetricJoin(_)
         | PhysNode::StreamDedup(_)
         | PhysNode::StreamLimit(_)
@@ -1466,6 +1472,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         PhysNode::StreamDeltaScan(s) => roots.extend(s.scan.filter.iter().map(|f| &f.predicate)),
         PhysNode::StreamDeltaJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
         PhysNode::StreamMatchJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
+        PhysNode::StreamAsOfJoin(j) => roots.extend(j.residual.iter().flat_map(|r| &r.conjuncts)),
         PhysNode::StreamSymmetricJoin(j) => roots.extend(
             [&j.left.predicate, &j.right.predicate, &j.residual]
                 .into_iter()
@@ -1520,6 +1527,7 @@ fn exprs_of<'a>(node: &'a PhysNode) -> Vec<&'a Arc<Expr>> {
         | PhysNode::SharedRead { .. }
         | PhysNode::LateFetch { .. }
         | PhysNode::UnionLoop { .. }
+        | PhysNode::StreamDeltaLoop(_)
         | PhysNode::LoopRef { .. }
         | PhysNode::Limit { .. }
         | PhysNode::Tail { .. }

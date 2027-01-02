@@ -302,6 +302,54 @@ fn a_view_reads_the_tables_it_did_when_it_was_created() {
     assert_eq!(w.ok("SELECT * FROM default.v"), 3);
 }
 
+/// The analysis of a query does not read these; its evaluation does.
+#[test]
+fn a_view_keeps_the_evaluation_settings_it_was_created_under() {
+    let w = world();
+    w.ok("SET krishiv.sql.legacy.statisticalAggregate = true");
+    // One row: `NaN` under the legacy setting, else `NULL`.
+    w.ok("CREATE MATERIALIZED VIEW v INCREMENTAL AUTO AS SELECT a, stddev(a) AS d FROM src GROUP BY a");
+    let old = w.session.meaning_settings();
+    let rows = w.ok("SELECT * FROM v WHERE isnan(d)");
+    assert!(rows > 0);
+    w.ok("SET krishiv.sql.legacy.statisticalAggregate = false");
+    w.ok("SET krishiv.io.text.secondOffsets = false");
+    w.ok("SET krishiv.sql.binaryOutputStyle = HEX");
+    w.ok("INSERT INTO src VALUES (3, 'z')");
+    w.ok("REFRESH MATERIALIZED VIEW v");
+    assert_eq!(w.ok("SELECT * FROM v WHERE isnan(d)"), rows + 1);
+    assert_eq!(w.ok("SELECT * FROM v WHERE d IS NULL"), 0);
+
+    assert_ne!(w.session.meaning_settings(), old);
+    let other = w.session.with_meaning_settings(&old).unwrap();
+    assert_eq!(other.meaning_settings(), old);
+    assert_eq!(other.conf().get("krishiv.sql.binaryOutputStyle"), None);
+}
+
+/// The record of a view that an older version made has no setting that only the evaluation reads.
+#[test]
+fn a_view_of_an_older_version_is_evaluated_under_the_settings_of_the_session() {
+    let w = world();
+    let mut old = w.session.meaning_settings();
+    let evaluation = [
+        "krishiv.sql.legacy.statisticalAggregate",
+        "krishiv.io.text.secondOffsets",
+    ];
+    for key in evaluation {
+        assert!(old.remove(key).is_some());
+    }
+    w.ok("SET krishiv.sql.legacy.statisticalAggregate = true");
+    w.ok("SET krishiv.sql.binaryOutputStyle = HEX");
+    w.ok("SET spark.sql.caseSensitive = true");
+    let other = w.session.with_meaning_settings(&old).unwrap();
+    let get = |key| other.conf().get(key);
+    assert_eq!(get(evaluation[0]).as_deref(), Some("true"));
+    assert_eq!(get("krishiv.sql.binaryOutputStyle").as_deref(), Some("HEX"));
+    // The others are those of the record, in which this one was not set.
+    assert_eq!(old.get("spark.sql.caseSensitive"), None);
+    assert_eq!(get("spark.sql.caseSensitive"), None);
+}
+
 /// Spark 3.5 casts without errors, which no setting of the session says.
 #[test]
 fn a_view_keeps_the_defaults_of_the_release_it_was_created_under() {

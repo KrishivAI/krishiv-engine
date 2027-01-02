@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use krishiv_common::config::Config;
 use krishiv_optimizer::ivm::{
-    Classification, IvmOptions, Rewrite, classify, incrementalize, output_key, total_order,
-    unique_keys,
+    Classification, IvmOptions, Rewrite, classify, incrementalize, maintained_join_condition,
+    output_key, total_order, unique_keys,
 };
 use krishiv_optimizer::{Options, optimize_with_udfs_options};
 use krishiv_plan::Plan;
@@ -74,6 +74,21 @@ fn a_limited_sort_gets_a_total_order_once() {
             "{sql}"
         );
     }
+}
+
+/// `total_order` adds every right column to the order of an as-of join's right rows, once, and only where the join is
+/// maintained: both kinds of refresh then take the same one of several rows with the nearest value.
+#[test]
+fn an_as_of_join_gets_a_total_order_once() {
+    let sql = "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a >= u.a) ON t.b = u.d";
+    let plan = super::as_of::resolve(sql);
+    let total = total_order(plan.root()).unwrap();
+    assert!(!Arc::ptr_eq(&total, plan.root()));
+    assert!(Arc::ptr_eq(&total_order(&total).unwrap(), &total));
+    // A forward match on numbers has a distance, so its refreshes are full ones.
+    let sql = "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.a <= u.a) ON t.b = u.d";
+    let plan = super::as_of::resolve(sql);
+    assert!(Arc::ptr_eq(&total_order(plan.root()).unwrap(), plan.root()));
 }
 
 /// ΔQ per operator rule, as `EXPLAIN INCREMENTAL` prints it.
@@ -157,6 +172,35 @@ const SHAPES: &[(&str, &str)] = &[
          SELECT CAST(u.d AS INT) FROM r JOIN u ON r.x = u.a) SELECT * FROM r",
     ),
 ];
+
+/// A join without an equality has no key slot, and its whole condition is the residual.
+#[test]
+fn a_join_without_an_equality_keeps_its_whole_condition() {
+    for (sql, conjuncts) in [
+        (
+            "SELECT t.a, u.d FROM t JOIN u ON t.a < u.a AND t.b < u.d",
+            2,
+        ),
+        ("SELECT t.a, u.d FROM t CROSS JOIN u", 0),
+    ] {
+        let Rewrite::Incremental(inc) = rewrite(&subset(sql), sql) else {
+            panic!("{sql}: not incremental");
+        };
+        let mut joins = Vec::new();
+        let mut stack = vec![inc.delta()];
+        while let Some(node) = stack.pop() {
+            if matches!(node.op(), IvmOp::DeltaThetaJoin) {
+                joins.push(maintained_join_condition(node).unwrap());
+            }
+            stack.extend(node.inputs());
+        }
+        let [join] = joins.as_slice() else {
+            panic!("{sql}: {joins:?}");
+        };
+        assert!(join.null_safe.is_empty(), "{sql}");
+        assert_eq!(join.residual.len(), conjuncts, "{sql}");
+    }
+}
 
 #[test]
 fn delta_plans_follow_the_rule_table() {

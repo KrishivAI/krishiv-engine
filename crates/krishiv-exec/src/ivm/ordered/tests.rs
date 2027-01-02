@@ -332,9 +332,11 @@ fn columns_must_match_the_state() {
 #[test]
 fn a_corrupt_entry_is_an_error() {
     assert!(split(&[1, 2]).is_err());
-    assert!(split(&[1, 0, 0, 0, 2]).is_err());
-    let entry = split(&[7, 8, 9, 0, 0, 0, 1]).expect("splits");
-    assert_eq!((entry.code, entry.row), (&[7][..], &[8, 9][..]));
+    assert!(split(&[1, 0, 0, 0, 1]).is_err());
+    assert!(split(&[1, 0, 0, 0, 0, 0, 0, 0, 2]).is_err());
+    assert!(split(&[1, 0, 0, 0, 1, 0, 0, 0, 1]).is_err());
+    let entry = split(&[7, 8, 9, 0, 0, 0, 1, 0, 0, 0, 1]).expect("splits");
+    assert_eq!((entry.code, entry.row), (&[7][..], &[9][..]));
 }
 
 const TOLERANCE: i64 = 2;
@@ -354,7 +356,7 @@ fn judge(options: AsOfOptions, left: &Row, right: &Row) -> Candidate {
 }
 
 fn asof(options: AsOfOptions) -> AsOf {
-    AsOf::new(6, &[bigint()], &bigint(), options).expect("state")
+    AsOf::new(6, &[bigint()], &bigint(), &[bigint()], options).expect("state")
 }
 
 fn asof_prepare(
@@ -364,7 +366,12 @@ fn asof_prepare(
     policy: LateRetraction,
 ) -> Result<AsOfDelta> {
     let ((l, lw), (r, rw)) = (columns(left, 3), columns(right, 3));
-    s.prepare(&batch_of(&l, &lw), &batch_of(&r, &rw), policy)
+    // The third column orders the right rows of one value.
+    let right = OrderedBatch {
+        sort: &r[1..3],
+        ..batch_of(&r, &rw)
+    };
+    s.prepare(&batch_of(&l, &lw), &right, policy)
 }
 
 fn batch_of<'a>(columns: &'a [ArrayRef], weights: &'a [i64]) -> OrderedBatch<'a> {
@@ -411,7 +418,7 @@ fn asof_oracle(options: AsOfOptions, left: &Rows, right: &Rows) -> Rows {
                     && (side || (options.allow_exact && lv == rv))
                     && judge(options, l, r) == Candidate::Match
             })
-            // Tied rows differ in c2 alone, whose bytes order as its small values do.
+            // Tied rows differ in c2 alone, the tie column.
             .min_by_key(|r| {
                 let key = (r[1], r[2]);
                 if options.forward {

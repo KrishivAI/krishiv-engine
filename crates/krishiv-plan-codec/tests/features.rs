@@ -3297,6 +3297,8 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                 pb::node::Kind::StreamDeltaScan(_)
                     | pb::node::Kind::StreamDeltaJoin(_)
                     | pb::node::Kind::StreamMatchJoin(_)
+                    | pb::node::Kind::StreamAsOfJoin(_)
+                    | pb::node::Kind::StreamDeltaLoop(_)
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
@@ -3561,6 +3563,118 @@ fn malformed_stream_nodes_are_refused_at_encode() {
     zero.operator_id = krishiv_exec::physical::OperatorId(0);
     refused(zero, "a stream operator with id 0 (the serving-index slot)");
     encode(&plan_of(PhysNode::StreamDeltaJoin(inventory::delta_join()))).unwrap();
+    // A join without an equality has no key, and that is not malformed.
+    let mut keyless = inventory::delta_join();
+    keyless.inputs.iter_mut().for_each(|i| i.keys.clear());
+    keyless.null_safe.clear();
+    let plan = plan_of(PhysNode::StreamDeltaJoin(keyless));
+    assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+}
+
+/// An as-of join survives the codec under `ivm_asof_join_v1`, with a key or without one, in both directions; the encoder
+/// refuses what the decoder calls corrupt.
+#[test]
+fn as_of_joins_of_change_streams_survive_the_codec_or_are_refused() {
+    use pb::node::Kind;
+    let corrupt = |e: CodecError, expected: &str| {
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    assert_eq!(Feature::IvmAsofJoinV1.kind(), FeatureKind::Semantic);
+    let mut keyless = inventory::as_of_join();
+    for side in &mut keyless.inputs {
+        side.keys.clear();
+    }
+    (keyless.ties, keyless.residual) = (Vec::new(), None);
+    (keyless.forward, keyless.allow_exact, keyless.left_outer) = (true, false, false);
+    for join in [inventory::as_of_join(), keyless] {
+        let plan = plan_of(PhysNode::StreamAsOfJoin(join));
+        assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+    }
+
+    let refused = |change: fn(&mut krishiv_exec::physical::StreamAsOfJoinPlan), expected: &str| {
+        let mut join = inventory::as_of_join();
+        change(&mut join);
+        let e = encode(&plan_of(PhysNode::StreamAsOfJoin(join))).unwrap_err();
+        assert!(e.to_string().contains(expected), "{e}");
+    };
+    refused(
+        |j| j.inputs.truncate(1),
+        "a stream as-of join of other than two inputs",
+    );
+    refused(
+        |j| j.inputs[1].keys.truncate(1),
+        "a stream as-of join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_as_of_join", |k| {
+            if let Kind::StreamAsOfJoin(j) = k {
+                j.inputs[1].keys.pop();
+            }
+        }),
+        "a stream as-of join whose key lists differ in length",
+    );
+    corrupt(
+        corrupted("ivm_as_of_join", |k| {
+            if let Kind::StreamAsOfJoin(j) = k {
+                j.operator_id = 0;
+            }
+        }),
+        "a stream operator with id 0",
+    );
+}
+
+/// A recursive CTE of change streams survives the codec under `ivm_loop_v1`; the encoder refuses what the decoder
+/// calls corrupt.
+#[test]
+fn recursions_over_change_streams_survive_the_codec_or_are_refused() {
+    use krishiv_exec::physical::StreamDeltaLoopPlan;
+    use pb::node::Kind;
+    let corrupt = |e: CodecError, expected: &str| {
+        assert_eq!(e, CodecError::Corrupt(expected.to_owned()));
+    };
+    assert_eq!(Feature::IvmLoopV1.kind(), FeatureKind::Semantic);
+    let plan = plan_of(PhysNode::StreamDeltaLoop(inventory::delta_loop()));
+    assert_eq!(decode(&encode(&plan).unwrap()).unwrap(), plan);
+
+    let refused = |change: fn(&mut StreamDeltaLoopPlan), expected: &str| {
+        let mut recursion = inventory::delta_loop();
+        change(&mut recursion);
+        let e = encode(&plan_of(PhysNode::StreamDeltaLoop(recursion))).unwrap_err();
+        assert!(e.to_string().contains(expected), "{e}");
+    };
+    refused(
+        |l| l.inputs.clear(),
+        "a stream delta loop without an anchor",
+    );
+    refused(
+        |l| l.nullable.truncate(1),
+        "a stream delta loop whose column lists differ in length",
+    );
+    refused(
+        |l| l.limits.pushed_limit = Some(1),
+        "a stream delta loop with a limit on its rows",
+    );
+    let changed = |change: fn(&mut pb::StreamDeltaLoopNode), expected: &str| {
+        corrupt(
+            corrupted("ivm_delta_loop", |k| {
+                if let Kind::StreamDeltaLoop(l) = k {
+                    change(l);
+                }
+            }),
+            expected,
+        );
+    };
+    changed(
+        |l| {
+            l.nullable.pop();
+        },
+        "a stream delta loop whose column lists differ in length",
+    );
+    changed(
+        |l| l.limits = None,
+        "a stream delta loop's limits is missing",
+    );
+    changed(|l| l.operator_id = 0, "a stream operator with id 0");
 }
 
 /// A match join of every join type that keeps match counts survives the codec under `ivm_match_join_v1`; the encoder
@@ -3785,8 +3899,14 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
     plan(|t| t.order_by.clear(), no_order);
 
     let unbounded = "a stream top-N over input that takes rows back, without an event time";
-    wire("stream_topn_changes", |t| t.time = None, unbounded);
-    plan(|t| t.time = None, unbounded);
+    wire("stream_topn_global", |t| t.retracts = true, unbounded);
+    plan(
+        |t| {
+            t.time = None;
+            t.output = StreamTopNOutput::Complete;
+        },
+        unbounded,
+    );
 
     let never_closes = "a stream top-N in append mode without an event time";
     wire("stream_topn_append", |t| t.time = None, never_closes);
@@ -3864,8 +3984,8 @@ fn malformed_stream_windows_are_refused() {
             "a stream window without a function",
         ),
         (
-            |w| w.time = None,
-            |w| w.time = None,
+            |w| (w.time, w.retracts) = (None, false),
+            |w| (w.time, w.retracts) = (None, false),
             "a stream window without an event time",
         ),
         (
@@ -3887,6 +4007,20 @@ fn malformed_stream_windows_are_refused() {
             wire(change),
             CodecError::Corrupt("an unknown stream window output".to_owned())
         );
+    }
+}
+
+/// The windows and top-Ns of a view's refresh have no event time and send changes.
+#[test]
+fn a_refresh_has_windows_and_top_ns_without_an_event_time() {
+    let mut window = inventory::stream_window();
+    (window.time, window.retracts) = (None, true);
+    let mut topn = inventory::stream_topn();
+    (topn.time, topn.retracts) = (None, true);
+    for node in [PhysNode::StreamWindow(window), PhysNode::StreamTopN(topn)] {
+        let plan = plan_of(node);
+        let read = decode(&encode(&plan).unwrap()).unwrap();
+        assert_eq!(read.root(), plan.root());
     }
 }
 

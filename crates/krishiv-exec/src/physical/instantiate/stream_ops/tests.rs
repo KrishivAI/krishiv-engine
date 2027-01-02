@@ -281,3 +281,28 @@ fn what_a_stream_cannot_run_is_refused() {
         assert!(error.contains(want), "{error}");
     }
 }
+
+/// Plain streams hash no generator or expansion into their definition, so only a plan over changes takes them.
+#[test]
+fn only_a_plan_over_changes_takes_an_expansion() {
+    let column = || ProjectItemPlan::Column {
+        index: 0,
+        name: None,
+    };
+    let root = PhysNode::Expand {
+        input: Box::new(source()),
+        layout: vec![AttrId(0)],
+        projections: vec![vec![column()], vec![column()]],
+        nullable: vec![false],
+        subqueries: Vec::new(),
+    };
+    let plan = plan(root);
+    let error = lower(&plan).err().unwrap().to_string();
+    assert!(error.contains("this node"), "{error}");
+
+    let worker = WorkerContext::new(Arc::new(crate::planner::MemoryTables::new()));
+    let chain = change_operators_over(plan.root(), plan.env(), &worker, |_| Ok(schema())).unwrap();
+    let names: Vec<_> = chain.operators.iter().map(|o| o.name()).collect();
+    assert_eq!(names, ["Expand"]);
+    assert!(chain.operators[0].stream_safe());
+}

@@ -30,7 +30,8 @@ use crate::delta_join::{
     Joined, StreamDeltaJoin, StreamDeltaJoinSpec, Task, Touched, Writes, build_bytes,
     counted_batch, joined_size, task_of, write_bytes, writes,
 };
-use crate::ivm_state::{Evaluated, Table, internal, resize};
+use crate::ivm_state::{Evaluated, Table, internal, resize, take_dropped};
+use crate::late_rows::LateRows;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 
 pub mod lower;
@@ -184,11 +185,9 @@ impl StreamMatchJoin {
 
     /// The table of each preserved side's match counts, empty.
     fn count_tables(&self) -> Result<Vec<Table>> {
-        let layout = &self.join.spec.layout;
-        self.counts(&self.join.arrangements()?)?
-            .iter()
-            .map(|counts| Ok(Table::new(layout.place(counts.state_name())?)))
-            .collect()
+        let counts = self.counts(&self.join.arrangements()?)?;
+        self.join
+            .tables_of(counts.iter().map(MatchCounts::state_name))
     }
 
     /// Empty match counts, one for each preserved side: none without a residual.
@@ -501,14 +500,6 @@ impl StreamMatchJoin {
         }
         Ok(EmitStep::Done(Some(task.commit(frame.epoch).await?)))
     }
-
-    /// The late retractions dropped so far, under a policy that drops them.
-    ///
-    /// # Errors
-    /// An internal error when `local` is not this operator's state.
-    pub fn late_dropped(&self, local: &mut LocalState) -> Result<u64> {
-        Ok(task_of(local)?.late_dropped)
-    }
 }
 
 /// The output columns of a join of `left` and `right`.
@@ -581,5 +572,12 @@ impl StreamStateOp for StreamMatchJoin {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn take_late(&self, local: &mut LocalState) -> Vec<LateRows> {
+        task_of(local).map_or_else(
+            |_| Vec::new(),
+            |task| take_dropped(self.join.spec.operator, &mut task.late_dropped),
+        )
     }
 }

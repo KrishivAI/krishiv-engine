@@ -50,7 +50,8 @@ krishiv-workspace-hack = { path = "../krishiv-workspace-hack" }
 # The batch == stream check runs a real streaming query.
 arrow-cast.workspace = true
 futures = { workspace = true, features = ["executor"] }
-krishiv-session = { path = "../krishiv-session", features = ["streaming"] }
+# `delta` and `streaming-state`: the IVM oracle refreshes materialized views from their sources' changes.
+krishiv-session = { path = "../krishiv-session", features = ["delta", "streaming", "streaming-state"] }
 insta = { workspace = true }
 # The built-in function registry, for its function-matrix coverage test.
 krishiv-functions = { path = "../krishiv-functions" }

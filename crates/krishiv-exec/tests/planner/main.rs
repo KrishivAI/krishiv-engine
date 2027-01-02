@@ -240,9 +240,12 @@ fn env_of(n: i32) -> Env {
 
 impl Env {
     fn analyzed(&self, sql: &str) -> krishiv_plan::analyzer::AnalyzedPlan {
-        let plan =
-            krishiv_sql::parse_and_lower(sql, &krishiv_sql::ParserOptions::default(), SourceId(0))
-                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let options = krishiv_sql::ParserOptions {
+            asof_join: true,
+            ..krishiv_sql::ParserOptions::default()
+        };
+        let plan = krishiv_sql::parse_and_lower(sql, &options, SourceId(0))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
         block_on(DefaultAnalyzer.analyze(&plan, &self.ctx)).unwrap_or_else(|e| panic!("{sql}: {e}"))
     }
 

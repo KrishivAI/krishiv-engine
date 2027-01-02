@@ -2,8 +2,11 @@
 //! From the physical plan of an incremental refresh to the tasks that run it.
 //!
 //! The plan is cut into fragments below each stateful operator: an operator's inputs come over an exchange that
-//! hashes them by the operator's key, so each key has one task and one state. The filters and projections above
-//! an operator, or above a change scan, run in its fragment. The root's fragment writes to the view.
+//! hashes them by the operator's key, so each key has one task and one state. The stateless nodes above an operator,
+//! or above a change scan or a constant relation, run in its fragment. The root's fragment writes to the view.
+//!
+//! A `UNION ALL` has no fragment: each of its inputs runs the nodes above the union itself. So an operator can read
+//! one input over several edges, and several fragments can write to the view.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -16,18 +19,20 @@ use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::ivm::weighted::LateRetraction;
 use krishiv_exec::physical::{
     DeltaJoinInput, OperatorId, PhysNode, PhysicalPlan, StreamDeltaScanPlan, StreamExchangePlan,
-    WorkerContext, stream_operators_over,
+    WorkerContext, change_operators_over, union_relabel,
 };
-use krishiv_exec::{Result, TaskContext};
+use krishiv_exec::{Operator, Result, TaskContext};
 use krishiv_kernels::hash::routing::{KEY_GROUPS, key_group_range};
 use krishiv_plan::TableVersion;
 use krishiv_state::StateBackend;
 use krishiv_types::stream::{EdgeId, SourceId, TaskId};
 
-use super::state::{Input, Rows, describe};
+use super::constant::Constant;
+use super::inputs::InputsOfEdges;
+use super::state::{Input, Rows, below_stateless, describe, describe_loop};
 use crate::aggregate::lower::StreamAggregateEval;
 use crate::context::StreamTaskContext;
-use crate::delta_scan::delta_scan;
+use crate::delta_scan::{StreamDeltaScan, delta_scan};
 use crate::ivm::{IvmEnv, ivm_operator, ivm_state_names};
 use crate::ivm_state::internal;
 use crate::local::{LocalInput, LocalOutput, LocalTask};
@@ -49,7 +54,7 @@ pub struct SourceRange {
     pub to: TableVersion,
 }
 
-/// The change source of a plan's scan.
+/// The change source of a plan's scan or constant relation.
 #[derive(Debug, Clone)]
 pub struct ChangeBinding {
     /// The scan's id in the checkpoint; two scans of one table have two.
@@ -72,13 +77,15 @@ pub struct RefreshState {
     pub layouts: BTreeMap<OperatorId, OperatorLayout>,
     /// How aggregates are evaluated.
     pub eval: StreamAggregateEval,
+    /// What a retraction the state does not hold does.
+    pub late: LateRetraction,
 }
 
 /// A refresh, ready to be cut into tasks.
 #[derive(Clone)]
 pub struct LoweredRefresh {
     sources: Vec<Arc<dyn StreamSource>>,
-    /// Numbered by their place: a fragment comes after the ones it reads, the root's is the last.
+    /// Numbered by their place: a fragment comes after the ones it reads, those that write to the view are the last.
     fragments: Vec<Fragment>,
     operators: Vec<(OperatorId, OperatorDescriptor)>,
     schema: SchemaRef,
@@ -111,23 +118,23 @@ impl fmt::Debug for Fragment {
     }
 }
 
-/// Lowers `plan`, whose leaves are change scans; `bind` answers the source of each, left to right.
+/// Lowers `plan`, whose leaves are change scans and constant relations; `bind` answers the source of each, left to
+/// right.
 ///
 /// # Errors
-/// Those of `bind`; `KRISHIV_UNSUPPORTED_FEATURE` for a node that is neither stateless, a change scan nor an
-/// incremental operator, and for an expression a stream cannot evaluate; `INTERNAL_ERROR` when a source does not
+/// Those of `bind`; `KRISHIV_UNSUPPORTED_FEATURE` for a node that is neither stateless, a change scan, a
+/// constant relation nor an incremental operator, and for an expression a stream cannot evaluate; `INTERNAL_ERROR` when a source does not
 /// have its scan's columns or when the plan does not fit together.
 pub fn lower_refresh(
     plan: &PhysicalPlan,
     worker: &WorkerContext,
     state: &RefreshState,
-    bind: impl FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>,
+    bind: impl FnMut(&PhysNode) -> Result<ChangeBinding>,
 ) -> Result<LoweredRefresh> {
     let env = IvmEnv {
         expr: plan.env(),
         worker,
-        // The view would be wrong from here on: the refresh fails, and the next one is full.
-        late: LateRetraction::Error,
+        late: state.late,
         eval: state.eval.clone(),
         backend: Arc::clone(&state.backend),
         restore: state.restore.clone(),
@@ -141,9 +148,11 @@ pub fn lower_refresh(
         operators: Vec::new(),
         edges: 0,
     };
-    let root = cut.fragment(plan.root())?;
+    let root = cut.branches(plan.root())?;
     let schema = Arc::clone(&root.schema);
-    cut.close(root, LocalOutput::Sink);
+    for open in root.open {
+        cut.close(open, LocalOutput::Sink);
+    }
     let operators = (cut.operators.into_iter())
         .map(|operator| operator.ok_or_else(|| internal("a refresh's operator has no descriptor")))
         .collect::<Result<_>>()?;
@@ -160,6 +169,21 @@ struct Open {
     input: LocalInput,
     stages: Vec<(&'static str, Stage)>,
     schema: SchemaRef,
+}
+
+impl Open {
+    fn then(&mut self, operator: Arc<dyn Operator>) {
+        self.schema = operator.schema();
+        let stage = (operator.name(), Stage::Stateless(operator));
+        self.stages.push(stage);
+    }
+}
+
+/// The fragments that give the rows of one node together: several when a union is below it.
+struct Branches {
+    open: Vec<Open>,
+    /// The columns each of them has.
+    schema: SchemaRef,
     rows: Rows,
 }
 
@@ -173,34 +197,76 @@ struct Cut<'a, B> {
     edges: u32,
 }
 
-impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
-    /// The fragment that ends with `node`; the ones it reads are closed.
-    fn fragment(&mut self, node: &PhysNode) -> Result<Open> {
-        let (expr, worker) = (self.env.expr, self.env.worker);
-        let mut start = None;
-        let chain = stream_operators_over(node, expr, worker, |node| {
-            let open = self.start(node)?;
+impl<B: FnMut(&PhysNode) -> Result<ChangeBinding>> Cut<'_, B> {
+    /// The fragments that end with `node`; the ones they read are closed.
+    fn branches(&mut self, node: &PhysNode) -> Result<Branches> {
+        let start = below_stateless(node);
+        let mut branches = match start {
+            PhysNode::Union { inputs } => self.union(inputs)?,
+            start => self.start(start)?,
+        };
+        let mut above = None;
+        for open in &mut branches.open {
+            // Every fragment has its own operators: they keep what they compiled for an epoch.
             let schema = Arc::clone(&open.schema);
-            start = Some(open);
-            Ok(schema)
-        })?;
-        let mut open =
-            start.ok_or_else(|| internal("a refresh fragment was lowered without its start"))?;
-        for operator in chain.operators {
-            open.schema = operator.schema();
-            open.stages
-                .push((operator.name(), Stage::Stateless(operator)));
+            let chain =
+                change_operators_over(node, self.env.expr, self.env.worker, |_| Ok(schema))?;
+            let widths = chain.operators.iter().map(|o| o.schema().fields().len());
+            above.get_or_insert_with(|| widths.collect::<Vec<_>>());
+            for operator in chain.operators {
+                open.then(operator);
+            }
+            branches.schema = Arc::clone(&open.schema);
         }
-        open.rows = open.rows.above(node)?;
-        Ok(open)
+        branches.rows = branches.rows.above(node, &above.unwrap_or_default())?;
+        Ok(branches)
+    }
+
+    /// The fragments of every input of a union, with the columns of the first.
+    fn union(&mut self, inputs: &[PhysNode]) -> Result<Branches> {
+        let mut open = Vec::with_capacity(inputs.len());
+        let mut rows = Vec::with_capacity(inputs.len());
+        let mut schema: Option<SchemaRef> = None;
+        for input in inputs {
+            let branches = self.branches(input)?;
+            let schema = schema.get_or_insert_with(|| Arc::clone(&branches.schema));
+            for mut branch in branches.open {
+                if let Some(relabel) = union_relabel(schema, &branch.schema)? {
+                    branch.then(relabel);
+                }
+                open.push(branch);
+            }
+            rows.push(branches.rows);
+        }
+        Ok(Branches {
+            open,
+            schema: schema.ok_or_else(|| internal("a refresh's union has no input"))?,
+            rows: Rows::union(&rows)?,
+        })
     }
 
     /// The fragment that starts with `node`.
-    fn start(&mut self, node: &PhysNode) -> Result<Open> {
+    fn start(&mut self, node: &PhysNode) -> Result<Branches> {
+        let partition: Vec<usize> = match node {
+            PhysNode::StreamWindow(plan) => {
+                plan.partition_by.iter().map(|key| key.column).collect()
+            }
+            PhysNode::StreamTopN(plan) => plan.partition_by.iter().map(|key| key.column).collect(),
+            _ => Vec::new(),
+        };
+        if let Some(constant) = Constant::of(node) {
+            return self.constant(node, constant);
+        }
         let (id, inputs): (OperatorId, Vec<(&PhysNode, &[usize])>) = match node {
-            PhysNode::StreamDeltaScan(scan) => return self.scan(scan),
+            PhysNode::StreamDeltaScan(scan) => return self.scan(node, scan),
             PhysNode::StreamDeltaJoin(join) => (join.operator_id, sides(&join.inputs)),
             PhysNode::StreamMatchJoin(join) => (join.operator_id, sides(&join.inputs)),
+            PhysNode::StreamAsOfJoin(join) => (join.operator_id, sides(&join.inputs)),
+            // A level's joins need the rows of every other task's level before it, so one task has all of them.
+            PhysNode::StreamDeltaLoop(plan) => {
+                let inputs = plan.inputs.iter().map(|input| (input, &[][..]));
+                (plan.operator_id, inputs.collect())
+            }
             PhysNode::StreamIncAggregate(plan) | PhysNode::StreamRecomputeGroups(plan) => {
                 let input = (&*plan.input, &plan.aggregate.group_by[..]);
                 (plan.operator_id, vec![input])
@@ -210,6 +276,10 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
             PhysNode::StreamDistinct(plan) => {
                 (plan.operator_id, vec![(&*plan.input, &plan.keys[..])])
             }
+            PhysNode::StreamWindow(plan) => {
+                (plan.operator_id, vec![(&*plan.input, &partition[..])])
+            }
+            PhysNode::StreamTopN(plan) => (plan.operator_id, vec![(&*plan.input, &partition[..])]),
             other => {
                 return Err(unsupported(&format!(
                     "the operator {} in an incremental refresh",
@@ -220,41 +290,48 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
         let at = self.operators.len();
         self.operators.push(None);
         let mut edges = Vec::with_capacity(inputs.len());
+        // The input of the operator that each edge has rows of.
+        let mut input_of = Vec::with_capacity(inputs.len());
         let mut read = Vec::with_capacity(inputs.len());
         let mut schemas = Vec::with_capacity(inputs.len());
-        for (input, keys) in inputs {
-            let open = self.fragment(input)?;
-            let edge = EdgeId(self.edges);
-            self.edges += 1;
-            let schema = Arc::clone(&open.schema);
+        for (at, (input, keys)) in (0..).zip(inputs) {
+            let Branches { open, schema, rows } = self.branches(input)?;
             if let Some(key) = keys.iter().find(|key| **key >= schema.fields().len()) {
                 return Err(internal(format!(
                     "a refresh routes rows by column {key} of {}",
                     schema.fields().len()
                 )));
             }
-            let exchange = StreamExchangePlan {
-                edge,
-                // The fragment's stages are the input; nothing reads this one.
-                input: Box::new(PhysNode::OneRow),
-                keys: keys.to_vec(),
-                schema: Arc::clone(&schema),
-            };
+            for open in open {
+                let edge = EdgeId(self.edges);
+                self.edges += 1;
+                let exchange = StreamExchangePlan {
+                    edge,
+                    // The fragment's stages are the input; nothing reads this one.
+                    input: Box::new(PhysNode::OneRow),
+                    keys: keys.to_vec(),
+                    schema: Arc::clone(&schema),
+                };
+                self.close(open, LocalOutput::Exchange(Arc::new(exchange)));
+                edges.push(edge);
+                input_of.push(at);
+            }
             read.push(Input {
-                rows: open.rows.clone(),
+                rows,
                 schema: Arc::clone(&schema),
             });
-            self.close(open, LocalOutput::Exchange(Arc::new(exchange)));
-            edges.push(edge);
             schemas.push(schema);
         }
-        let mut names = ivm_state_names(node, &schemas)?;
+        let mut names = ivm_state_names(node, &schemas, &self.env)?;
         if let Entry::Vacant(layout) = self.env.layouts.entry(id) {
             let names = names.iter().map(String::as_str);
             layout.insert(OperatorLayout::assign(names, &BTreeMap::new(), &mut 0)?);
         }
-        let operator = ivm_operator(node, schemas, &self.env)?;
-        let (descriptor, rows) = describe(node, &read, &operator.schema())?;
+        let operator = InputsOfEdges::over(ivm_operator(node, schemas, &self.env)?, input_of);
+        let (descriptor, rows) = match node {
+            PhysNode::StreamDeltaLoop(plan) => describe_loop(plan, &read, &self.env)?,
+            _ => describe(node, &read, &operator.schema())?,
+        };
         // The slots of the next refresh are given by the names of the descriptor.
         names.sort_unstable();
         if !descriptor.states.keys().eq(&names) {
@@ -266,31 +343,61 @@ impl<B: FnMut(&StreamDeltaScanPlan) -> Result<ChangeBinding>> Cut<'_, B> {
         if let Some(place) = self.operators.get_mut(at) {
             *place = Some((id, descriptor));
         }
-        Ok(Open {
-            rows,
+        let schema = operator.schema();
+        let open = Open {
             input: LocalInput::Edges(edges),
-            schema: operator.schema(),
+            schema: Arc::clone(&schema),
             stages: vec![(stage_name(node), Stage::Stateful(operator))],
+        };
+        Ok(Branches {
+            open: vec![open],
+            schema,
+            rows,
         })
     }
 
-    fn scan(&mut self, plan: &StreamDeltaScanPlan) -> Result<Open> {
-        let ChangeBinding { id, source, range } = (self.bind)(plan)?;
+    fn constant(&mut self, node: &PhysNode, constant: Constant) -> Result<Branches> {
+        let ChangeBinding { id, source, range } = (self.bind)(node)?;
+        let source = StreamDeltaScan::new(id, source, range.from, range.to);
+        let rows = Rows::constant(constant, source.schema().fields().len());
+        let source: Arc<dyn StreamSource> = Arc::new(source);
+        self.source(id, &source, stage_name(node), rows)
+    }
+
+    fn scan(&mut self, node: &PhysNode, plan: &StreamDeltaScanPlan) -> Result<Branches> {
+        let ChangeBinding { id, source, range } = (self.bind)(node)?;
         let plan = StreamDeltaScanPlan {
             scan: plan.scan.clone(),
             from: range.from,
             to: Some(range.to),
         };
-        let source: Arc<dyn StreamSource> = Arc::new(delta_scan(&plan, id, source)?);
+        let source = delta_scan(&plan, id, source)?;
+        let rows = Rows::scan(&plan.scan, &source.schema())?;
+        let source: Arc<dyn StreamSource> = Arc::new(source);
+        self.source(id, &source, "StreamDeltaScan", rows)
+    }
+
+    /// The fragment that reads `source`, whose rows are `rows`.
+    fn source(
+        &mut self,
+        id: SourceId,
+        source: &Arc<dyn StreamSource>,
+        name: &'static str,
+        rows: Rows,
+    ) -> Result<Branches> {
         // A task needs a stage, and a scan may have none above it.
         let all = (0..source.schema().fields().len()).collect();
         let select = Select::new(&source.schema(), all)?;
-        self.sources.push(Arc::clone(&source));
-        Ok(Open {
-            rows: Rows::scan(&plan.scan, &source.schema())?,
+        self.sources.push(Arc::clone(source));
+        let open = Open {
             input: LocalInput::Source(id),
             schema: source.schema(),
-            stages: vec![("StreamDeltaScan", Stage::Stateless(Arc::new(select)))],
+            stages: vec![(name, Stage::Stateless(Arc::new(select)))],
+        };
+        Ok(Branches {
+            open: vec![open],
+            schema: source.schema(),
+            rows,
         })
     }
 
@@ -313,14 +420,20 @@ const fn stage_name(node: &PhysNode) -> &'static str {
     match node {
         PhysNode::StreamDeltaJoin(_) => "StreamDeltaJoin",
         PhysNode::StreamMatchJoin(_) => "StreamMatchJoin",
+        PhysNode::StreamAsOfJoin(_) => "StreamAsOfJoin",
+        PhysNode::StreamDeltaLoop(_) => "StreamDeltaLoop",
         PhysNode::StreamIncAggregate(_) => "StreamIncAggregate",
         PhysNode::StreamRecomputeGroups(_) => "StreamRecomputeGroups",
+        PhysNode::StreamWindow(_) => "StreamWindow",
+        PhysNode::StreamTopN(_) => "StreamTopN",
+        PhysNode::OneRow => "OneRow",
+        PhysNode::Range(_) => "Range",
         _ => "StreamDistinct",
     }
 }
 
 impl LoweredRefresh {
-    /// The change scans, left to right.
+    /// The change scans and constant relations, left to right.
     #[must_use]
     pub fn sources(&self) -> &[Arc<dyn StreamSource>] {
         &self.sources

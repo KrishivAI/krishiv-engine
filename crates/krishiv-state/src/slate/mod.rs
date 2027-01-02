@@ -58,7 +58,7 @@ use futures::stream::{self, BoxStream, StreamExt as _, TryStreamExt as _};
 use krishiv_common::config::{Config, ConfigValue, STATE_BLOCK_CACHE_BYTES};
 use krishiv_common::error::{
     CannotLoadStateStoreUncategorized, CannotLoadStateStoreUnexpectedVersion,
-    CannotWriteStateStoreCannotCommit, KrishivError,
+    CannotWriteStateStoreCannotCommit, KrishivError, KrishivObjectStoreRequestFailed,
 };
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_types::stream::EpochId;
@@ -491,18 +491,18 @@ impl SlateDbBackend {
             };
             clone.build().await.map_err(|e| {
                 let epoch = restored.map_or(0, |e| e.0);
-                load_err(&format!("restore of {ns:?} at epoch {epoch}"), &e)
+                db_err(&format!("restore of {ns:?} from checkpoint e{epoch}"), &e)
             })?;
         }
         let db = self
             .open_writer(&rel)
             .await
-            .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+            .map_err(|e| db_err(&format!("open of {ns:?}"), &e))?;
         let mut snapshots = VecDeque::new();
         if let Some(epoch) = restored {
             let snap = db
                 .snapshot()
-                .map_err(|e| load_err(&format!("open of {ns:?}"), &e))?;
+                .map_err(|e| db_err(&format!("open of {ns:?}"), &e))?;
             let hidden = Arc::new(pending.clone());
             snapshots.push_back((epoch, View { snap, hidden }));
         }
@@ -630,17 +630,47 @@ fn load_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
         .with_cause(internal(format!("SlateDB state {what}: {why}")))
 }
 
-/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so.
+/// [`load_err`] for a request the object store at `what` failed: nothing says that the state is damaged, and the next
+/// cause, `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, tells so.
+fn store_err(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    let cause = internal(format!("SlateDB state {what}: {why}"));
+    KrishivError::from(CannotLoadStateStoreUncategorized {})
+        .with_cause(cause.with_cause(request_failed(what, why)))
+}
+
+fn request_failed(what: &str, why: &dyn fmt::Display) -> KrishivError {
+    KrishivError::from(KrishivObjectStoreRequestFailed {
+        path: format!("SlateDB state {what}"),
+        attempts: "1".to_owned(),
+        reason: why.to_string(),
+    })
+}
+
+/// The error of a read SlateDB failed: [`store_err`] when it could not reach its data, else [`load_err`].
+fn db_err(what: &str, e: &::slatedb::Error) -> KrishivError {
+    if e.kind() == ErrorKind::Unavailable {
+        store_err(what, e)
+    } else {
+        load_err(what, e)
+    }
+}
+
+/// `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT`, caused by `what: e`; a fenced writer says so, and a store that failed the
+/// request is the next cause, as in [`store_err`].
 fn write_err(what: &str, e: &::slatedb::Error) -> KrishivError {
     let why = if e.kind() == ErrorKind::Closed(CloseReason::Fenced) {
         format!("SlateDB state {what}: fenced, a newer writer opened this instance: {e}")
     } else {
         format!("SlateDB state {what}: {e}")
     };
+    let mut cause = internal(why);
+    if e.kind() == ErrorKind::Unavailable {
+        cause = cause.with_cause(request_failed(what, e));
+    }
     KrishivError::from(CannotWriteStateStoreCannotCommit {
         provider_class: PROVIDER.to_owned(),
     })
-    .with_cause(internal(why))
+    .with_cause(cause)
 }
 
 impl StateBackend for SlateDbBackend {
@@ -987,7 +1017,7 @@ impl SlateDbHandle {
                 }
             })
             .buffered(GET_CONCURRENCY)
-            .map_err(|e| load_err(&format!("read of {:?}", self.ns), &e))
+            .map_err(|e| db_err(&format!("read of {:?}", self.ns), &e))
             .try_collect()
             .await?;
         places
@@ -1177,7 +1207,7 @@ impl StateHandle for SlateDbHandle {
                 state => state,
             };
             let row = state.next().await;
-            let row = row.map_err(|e| load_err(&format!("scan of {ns:?}"), &e))?;
+            let row = row.map_err(|e| db_err(&format!("scan of {ns:?}"), &e))?;
             Ok(row.map(|(kv, rest)| ((kv.key, kv.value), rest)))
         })
         .boxed()

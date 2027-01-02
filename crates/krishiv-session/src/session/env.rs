@@ -4,6 +4,10 @@
 use super::*;
 #[cfg(feature = "delta")]
 use krishiv_common::config::SQL_DEFAULT_PATH;
+#[cfg(feature = "delta")]
+use krishiv_common::config::{
+    BINARY_OUTPUT_STYLE, IO_TEXT_SECOND_OFFSETS, LEGACY_STATISTICAL_AGGREGATE,
+};
 
 /// The parser's configs (`ParserOptions::from_conf` reads these).
 pub(super) const PARSER_KEYS: [&str; 26] = [
@@ -106,16 +110,26 @@ pub(super) fn conf_values<'k>(config: &Config, keys: &[&'k str]) -> BTreeMap<&'k
         .collect()
 }
 
+/// The settings that only the evaluation of an expression reads, and that change its result.
+#[cfg(feature = "delta")]
+const EVALUATION_KEYS: [&str; 3] = [
+    LEGACY_STATISTICAL_AGGREGATE.key,
+    IO_TEXT_SECOND_OFFSETS.key,
+    BINARY_OUTPUT_STYLE.key,
+];
+
 #[cfg(feature = "delta")]
 impl Session {
-    /// The settings that say what the text of a query means, as its queries see them now: the parser's and name
-    /// resolution's, with the defaults of the session's Spark release and the local time zone. The SQL path, also
-    /// one of `SET PATH`, is the value of `krishiv.sql.defaultPath`; the release is that of [`RELEASE`].
+    /// The settings that say what the text of a query means, as its queries see them now: the parser's, name
+    /// resolution's and those of evaluation, with the defaults of the session's Spark release and the local time
+    /// zone. The SQL path, also one of `SET PATH`, is the value of `krishiv.sql.defaultPath`; the release is that of
+    /// [`RELEASE`].
     pub(crate) fn meaning_settings(&self) -> BTreeMap<String, String> {
         let config = self.state.conf.effective();
         let values = conf_values(&config, &PARSER_KEYS)
             .into_iter()
-            .chain(conf_values(&config, &ResolutionConf::KEYS));
+            .chain(conf_values(&config, &ResolutionConf::KEYS))
+            .chain(conf_values(&config, &EVALUATION_KEYS));
         let mut settings: BTreeMap<String, String> =
             values.map(|(key, value)| (key.to_owned(), value)).collect();
         let path = self.state.catalog.stored_path().unwrap_or_else(|| {
@@ -143,6 +157,12 @@ impl Session {
         if self.meaning_settings() == *settings {
             return Ok(self.clone());
         }
+        // Older versions recorded no key of `EVALUATION_KEYS`: a refresh evaluated under the settings of its session,
+        // and still does. A record of this version has the ones with a default, so there a missing key was not set.
+        let evaluates = EVALUATION_KEYS
+            .iter()
+            .any(|key| settings.contains_key(*key));
+        let kept = |key: &str| !evaluates && EVALUATION_KEYS.contains(&key);
         // Settings recorded without a release keep the session's.
         let profile = match settings.get(RELEASE) {
             Some(line) => SparkProfile::from_line(line)
@@ -161,7 +181,10 @@ impl Session {
         copy.inbound_baggage = Arc::clone(&self.inbound_baggage);
         copy.request_inbound = self.inbound();
         copy.state.conf.update(|config| {
-            for key in now.keys().filter(|key| !settings.contains_key(*key)) {
+            for key in now
+                .keys()
+                .filter(|key| !settings.contains_key(*key) && !kept(key))
+            {
                 config.unset(key);
             }
             for (key, value) in settings

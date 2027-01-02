@@ -353,12 +353,15 @@ impl Runner {
         // `SessionBuilder::build` drops configuration warnings; an unknown key would leave the A/B sides
         // identical without saying so, so reject it here.
         // `fs.*` keys are the object stores' (Hadoop names, read by the store builders),
-        // not registry entries, so they are not checked here.
+        // not registry entries, so they are not checked here. Nor is the folder of the managed tables, which the
+        // session reads under Spark's name.
         let pairs = std::iter::once(("krishiv.memory.limit", config.memory_limit.as_str())).chain(
             config
                 .conf
                 .iter()
-                .filter(|(k, _)| !k.to_ascii_lowercase().starts_with("fs."))
+                .filter(|(k, _)| {
+                    !k.to_ascii_lowercase().starts_with("fs.") && k != "spark.sql.warehouse.dir"
+                })
                 .map(|(k, v)| (k.as_str(), v.as_str())),
         );
         let (merged, warnings) = Config::from_pairs(pairs)?;

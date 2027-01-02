@@ -58,6 +58,7 @@ use self::entry::{Entry, KEY_ROW, Stored, TAG_ROW, encode_result, result_copy, r
 use crate::columns::{event_times, key_column};
 use crate::context::StreamTaskContext;
 use crate::dedup::{DedupKeyPart, DedupTime};
+use crate::ivm_state::{taken_back, unreadable};
 use crate::join::layout::NULL_TIME;
 use crate::join::overlay::{Overlay, Span};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -66,7 +67,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 use crate::topn::order_key::OrderKeyEncoder;
 
 /// The state table's base name.
-const STATE_NAME: &str = "window_rows";
+pub(crate) const STATE_NAME: &str = "window_rows";
 /// Reads see the last committed state.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 /// Bytes a scan reads first; every later read doubles, up to [`STEP_BYTES`].
@@ -338,8 +339,8 @@ impl WindowTask {
     }
 }
 
-/// Every input column that a window function reads.
-fn columns_read(f: &WindowFunctionPlan) -> Vec<usize> {
+/// Every input column that a window function reads, its filter first.
+pub(crate) fn columns_read(f: &WindowFunctionPlan) -> Vec<usize> {
     let mut columns: Vec<usize> = f.filter.into_iter().collect();
     match &f.function {
         WindowFunction::Aggregate(a) => columns.extend(a.args.iter().copied().chain(a.mask)),
@@ -526,6 +527,26 @@ impl StreamWindow {
         Ok(name_of(&partition, &order))
     }
 
+    /// `error` of the entry stored under `key`, as this operator reports it.
+    fn unreadable(&self, key: &[u8], error: KrishivError) -> KrishivError {
+        let closes = self.spec.time.is_some();
+        unreadable(
+            self.spec.operator,
+            &name_of(&self.partition, &self.order),
+            closes,
+            key,
+            error,
+        )
+    }
+
+    /// Stored rows as columns.
+    fn decode(&self, fields: &Fields, rows: &[&[u8]]) -> Result<Vec<ArrayRef>> {
+        decode_rows(fields, rows).map_err(|e| {
+            let error = corrupt(format!("a stored row is unreadable: {e}"));
+            self.unreadable(&[], error)
+        })
+    }
+
     /// Partitions close, so rows can be late.
     fn closes(&self) -> bool {
         self.spec.time.is_some()
@@ -686,7 +707,8 @@ impl StreamWindow {
         for (index, (key, entry)) in cursor.entries.iter_mut().enumerate() {
             match task.overlay.get(key) {
                 Some(Some(value)) => {
-                    cursor.were_negative += combine(self.place, entry, value)?;
+                    cursor.were_negative +=
+                        combine(self.place, entry, value).map_err(|e| self.unreadable(key, e))?;
                 }
                 Some(None) => {}
                 None => unknown.push(index),
@@ -701,8 +723,9 @@ impl StreamWindow {
             let read = task.handle.multi_get(&keys, LAST_COMMIT);
             let values = read.await?;
             for (index, value) in unknown.into_iter().zip(values) {
-                if let (Some((_, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
-                    cursor.were_negative += combine(self.place, entry, &value)?;
+                if let (Some((key, entry)), Some(value)) = (cursor.entries.get_mut(index), value) {
+                    cursor.were_negative +=
+                        combine(self.place, entry, &value).map_err(|e| self.unreadable(key, e))?;
                 }
             }
         }
@@ -941,7 +964,7 @@ impl StreamWindow {
                     && walk.current.as_mut().is_none_or(|c| feed.fill(c, c.copies));
                 return Ok(Some((feed, over)));
             };
-            match Stored::decode(self.place, value)? {
+            match Stored::decode(self.place, value).map_err(|e| self.unreadable(key, e))? {
                 Stored::Row(entry) => {
                     if let Some(current) = &mut walk.current
                         && !feed.fill(current, current.copies)
@@ -953,9 +976,8 @@ impl StreamWindow {
                     }
                     let row = entry.partition as usize + 1 + entry.order as usize;
                     if row >= key.len() || key.last() != Some(&KEY_ROW) || entry.copies < 0 {
-                        return Err(corrupt(
-                            "an entry of a stream window does not match its key",
-                        ));
+                        let error = corrupt("an entry of a stream window does not match its key");
+                        return Err(self.unreadable(key, error));
                     }
                     if entry.copies == 0 {
                         feed.cost += key.len() + HELD_OVERHEAD;
@@ -972,7 +994,8 @@ impl StreamWindow {
                     let current = walk.current.as_mut().filter(|_| changelog);
                     let found = current.and_then(|c| Some((result_copy(&c.base, key)?, c)));
                     let Some((copy, current)) = found else {
-                        return Err(corrupt("a result of a stream window has no row"));
+                        let error = corrupt("a result of a stream window has no row");
+                        return Err(self.unreadable(key, error));
                     };
                     if !feed.fill(current, copy.min(current.copies)) {
                         break;
@@ -1022,7 +1045,7 @@ impl StreamWindow {
         task.feed_bytes = feed.rows.iter().map(feed_cost).sum();
 
         let values = feed.rows.iter().map(|(base, row, ..)| &base[*row..]);
-        let mut arrays = decode(self.spec.schema.fields(), &values.collect::<Vec<_>>())?;
+        let mut arrays = self.decode(self.spec.schema.fields(), &values.collect::<Vec<_>>())?;
         if self.spec.output == WindowOutput::Changelog {
             let mut keys = Vec::with_capacity(feed.rows.len());
             for (base, row, ..) in &feed.rows {
@@ -1037,7 +1060,8 @@ impl StreamWindow {
             let sent = feed.rows.iter().map(|(.., sent)| sent.as_deref());
             arrays.push(Arc::new(sent.collect::<BinaryArray>()));
         }
-        let data = record_batch(&self.feed_schema, arrays, feed.rows.len())?;
+        let data = record_batch(&self.feed_schema, arrays, feed.rows.len())
+            .map_err(|e| self.unreadable(&[], e))?;
         Ok(Some(Batch::new(data)))
     }
 
@@ -1120,10 +1144,11 @@ impl StreamWindow {
         task.unsent_bytes -= bytes;
         task.settle_memory();
         let values = rows.iter().map(|(row, ..)| row.as_ref());
-        let mut arrays = decode(self.spec.schema.fields(), &values.collect::<Vec<_>>())?;
+        let mut arrays = self.decode(self.spec.schema.fields(), &values.collect::<Vec<_>>())?;
         let values = rows.iter().map(|(_, results, _)| results.as_ref());
-        arrays.extend(decode(&self.results, &values.collect::<Vec<_>>())?);
-        let data = record_batch(&self.output, arrays, rows.len())?;
+        arrays.extend(self.decode(&self.results, &values.collect::<Vec<_>>())?);
+        let data =
+            record_batch(&self.output, arrays, rows.len()).map_err(|e| self.unreadable(&[], e))?;
         let weights = rows.iter().map(|(.., weight)| *weight);
         let weights = Weights::Column(Int64Array::from_iter_values(weights));
         Batch::with_weights(data, weights)
@@ -1141,10 +1166,12 @@ impl StreamWindow {
                 )));
             }
             if task.negative > 0 {
-                return Err(internal(format!(
-                    "{} rows of a stream window were taken back more often than they came",
-                    task.negative
-                )));
+                return Err(taken_back(
+                    self.spec.operator,
+                    name_of(&self.partition, &self.order),
+                    self.spec.time.is_some(),
+                    task.negative,
+                ));
             }
             task.emission = Some(Emission {
                 phase: Phase::Touched,
@@ -1271,10 +1298,6 @@ fn shrink_budget(walk: &mut Walk, needed: usize) -> Step {
     }
     walk.budget = (walk.budget / 4).max(LEAST_READ_BYTES);
     Step::Read(SCAN_BYTES)
-}
-
-fn decode(fields: &Fields, rows: &[&[u8]]) -> Result<Vec<ArrayRef>> {
-    decode_rows(fields, rows).map_err(|e| corrupt(format!("a stored row is unreadable: {e}")))
 }
 
 fn record_batch(schema: &SchemaRef, arrays: Vec<ArrayRef>, rows: usize) -> Result<RecordBatch> {

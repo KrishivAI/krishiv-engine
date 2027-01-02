@@ -7,9 +7,9 @@
 //! emitted. With a condition besides the `=` keys, a nearer right row can fail it and hide nothing; the range then
 //! runs to the end of the key ([`AsOfOptions::conditional`]).
 //!
-//! Right rows of one as-of value are tied; Spark's pick depends on the rows' order (`min_by` over the distance).
-//! Here it is the last in `RowValue` order going backward and the first going forward, a function of the stored
-//! rows alone.
+//! Right rows of one as-of value are tied; Spark's pick depends on the rows' order. Here it is the last by the tie
+//! columns going backward and the first going forward, a function of the stored rows alone, and the order a full
+//! refresh sorts them in (`krishiv_optimizer::ivm::total_order`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +77,12 @@ impl AsOfDelta {
         self.left.is_empty() && self.right.is_empty()
     }
 
+    /// The left and the right input's change.
+    #[must_use]
+    pub fn sides(&self) -> [&PreparedDelta; 2] {
+        [&self.left, &self.right]
+    }
+
     /// The rows not stored because they match nothing: a NULL in an `=` key or the as-of value (right rows, and
     /// left rows of an inner join).
     #[must_use]
@@ -115,7 +121,9 @@ fn concat(a: &[u8], b: &[u8]) -> Vec<u8> {
 impl AsOf {
     /// The state of operator `operator_id`: state names `asof_left.k1` and `asof_right.k1`, with `.c1` when an
     /// `=` key is collated. `key_types` are the `=` keys (none for a join on the match condition alone), and
-    /// `value_type` the common type of the two as-of values.
+    /// `value_type` the common type of the two as-of values. `tie_types` are the right columns that order the right
+    /// rows of one value, ascending with NULLs first; the right Δ's [`OrderedBatch::sort`] holds them after the
+    /// value.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for a type that is never a key.
@@ -123,20 +131,29 @@ impl AsOf {
         operator_id: u32,
         key_types: &[DataType],
         value_type: &DataType,
+        tie_types: &[DataType],
         options: AsOfOptions,
     ) -> Result<Self> {
-        let side = |base: &str| -> Result<OrderedSet> {
-            let code = SortCode::new(vec![SortColumn {
-                data_type: value_type.clone(),
+        let ascending = |types: &[DataType]| {
+            let column = |t: &DataType| SortColumn {
+                data_type: t.clone(),
                 descending: false,
                 nulls_first: true,
-            }])?;
-            let key = NormKeyEncoder::new(key_types)?;
-            Ok(OrderedSet::new(operator_id, base, key, code))
+            };
+            SortCode::new(types.iter().map(column).collect())
+        };
+        let side = |base: &str, ties: &[DataType]| -> Result<OrderedSet> {
+            Ok(OrderedSet::with_ties(
+                operator_id,
+                base,
+                NormKeyEncoder::new(key_types)?,
+                ascending(std::slice::from_ref(value_type))?,
+                ascending(ties)?,
+            ))
         };
         Ok(Self {
-            left: side("asof_left")?,
-            right: side("asof_right")?,
+            left: side("asof_left", &[])?,
+            right: side("asof_right", tie_types)?,
             options,
         })
     }
@@ -145,6 +162,21 @@ impl AsOf {
     #[must_use]
     pub fn state_names(&self) -> [&str; 2] {
         [self.left.set.state_name(), self.right.set.state_name()]
+    }
+
+    /// Takes a stored entry of the left state, as it was read.
+    pub fn load_left(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.left.set.load(state_key, weight);
+    }
+
+    /// Takes a stored entry of the right state, as it was read.
+    pub fn load_right(&mut self, state_key: Vec<u8>, weight: i64) {
+        self.right.set.load(state_key, weight);
+    }
+
+    /// The weights of a left and a right state key, zero for one that is not stored.
+    pub fn weights(&self) -> [impl Fn(&[u8]) -> i64 + '_; 2] {
+        [&self.left, &self.right].map(|side| |state_key: &[u8]| side.set.weight(state_key))
     }
 
     /// Consolidates a Δ batch of each input and checks both against the stored rows (check before emit).
@@ -157,7 +189,10 @@ impl AsOf {
         right: &OrderedBatch<'_>,
         policy: LateRetraction,
     ) -> Result<AsOfDelta> {
-        let matches = |b: &OrderedBatch<'_>, row| !has_null(b.key, row) && !has_null(b.sort, row);
+        // A NULL tie column orders its row; only the value, which is first, must be there.
+        let matches = |b: &OrderedBatch<'_>, row| {
+            !has_null(b.key, row) && !has_null(b.sort.get(..1).unwrap_or_default(), row)
+        };
         Ok(AsOfDelta {
             left: self.left.prepare(left, policy, |row| {
                 self.options.left_outer || matches(left, row)

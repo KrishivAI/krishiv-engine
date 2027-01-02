@@ -105,8 +105,12 @@ fn spec(
     } else {
         Vec::new()
     };
-    let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types).expect("the names");
+    // The distinct rows' states too, which `distinct_spec` uses.
+    let distinct = [DataType::Long];
+    let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types, Some(&distinct))
+        .expect("the names");
     StreamIncAggregateSpec {
+        distinct: vec![false; aggregates.len()],
         operator: StateOperatorId(6),
         aggregate: AggregateSpec {
             input: schema(),
@@ -126,6 +130,19 @@ fn spec(
         layout: test_layout(&names),
         restore: None,
     }
+}
+
+/// `every_aggregate`, then `count(DISTINCT v), sum(DISTINCT v)`.
+fn distinct_spec(backend: &Arc<MemoryBackend>, keyed: bool) -> StreamIncAggregateSpec {
+    let mut aggregates = every_aggregate();
+    aggregates.extend([
+        AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "values"),
+        AggregateExpr::new(AggregateFunction::Sum, 1, ArrowType::Int64, "total"),
+    ]);
+    let mut spec = spec(backend, keyed, aggregates);
+    let plain = spec.distinct.len() - 2;
+    spec.distinct[plain..].fill(true);
+    spec
 }
 
 fn context(memory: Option<usize>) -> StreamTaskContext {
@@ -391,6 +408,30 @@ async fn a_global_aggregate_always_has_one_row() {
     assert_eq!(run.sink, empty);
 }
 
+/// The same with `DISTINCT` calls, whose own state has nothing to say about the row before any input.
+#[tokio::test]
+async fn a_global_aggregate_of_distinct_values_always_has_one_row() {
+    let backend = Arc::new(MemoryBackend::default());
+    let all = || distinct_spec(&backend, false);
+    let (zero, two) = (Some("0"), Some("2"));
+    let empty = sink(&[&[None, None, zero, zero, zero, None, None, zero, None]]);
+    let mut run = Run::new(all()).await;
+    let snapshots = run.checkpoint(&[]).await;
+    assert_eq!(run.sink, empty, "before any input");
+    let mut run = run.restart(all(), snapshots).await;
+    assert_eq!(run.step(&[]).await, 0, "a restored task has sent its row");
+    run.step(&[&[(A, Some(12), 1), (B, Some(12), 1), (B, Some(2), 1)]])
+        .await;
+    let (sum, avg) = (Some("26"), Some("4.33333"));
+    let (halves, half) = (Some("13.0"), Some("4.333333333333333"));
+    let three = Some("3");
+    let row = [sum, avg, three, three, two, halves, half, two, Some("14")];
+    assert_eq!(run.sink, sink(&[&row]));
+    run.step(&[&[(A, Some(12), -1), (B, Some(12), -1), (B, Some(2), -1)]])
+        .await;
+    assert_eq!(run.sink, empty, "after the last row left");
+}
+
 /// A `sum` whose rows pass the `bigint` range one way while the total is in it: an order of the rows would fail in
 /// Spark's ANSI mode, so the group is counted.
 #[tokio::test]
@@ -487,7 +528,8 @@ async fn an_aggregate_without_arguments_counts_rows() {
 async fn equal_keys_that_are_not_identical_are_one_group() {
     let backend = Arc::new(MemoryBackend::default());
     let lcase = vec![parse_data_type("string collate utf8_lcase").expect("a type")];
-    let names = StreamIncAggregate::state_names(StateOperatorId(6), &lcase).expect("the names");
+    let names =
+        StreamIncAggregate::state_names(StateOperatorId(6), &lcase, None).expect("the names");
     assert_eq!(names.len(), 2, "the groups, and the keys sent");
     let collated = || StreamIncAggregateSpec {
         key_types: lcase.clone(),
@@ -506,6 +548,47 @@ async fn equal_keys_that_are_not_identical_are_one_group() {
         sink(&[&[upper, Some("2")]]),
         "until no row has it"
     );
+}
+
+/// A value under two spellings of one key is one `DISTINCT` value of one group until its last row leaves.
+#[tokio::test]
+async fn a_distinct_value_is_counted_once_over_the_spellings_of_its_key() {
+    let backend = Arc::new(MemoryBackend::default());
+    let key = parse_data_type("string collate utf8_lcase").expect("a type");
+    // As a plan has it: the collation is in the input's field too, where the distinct values read it.
+    let mut fields: Vec<Field> = schema()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    fields[0] = key.to_arrow_field("k", true);
+    let input = Arc::new(Schema::new(fields));
+    let collated = || {
+        let mut spec = counted(&backend);
+        spec.aggregate.input = Arc::clone(&input);
+        spec.key_types = vec![key.clone()];
+        let distinct = [DataType::Long];
+        let names =
+            StreamIncAggregate::state_names(spec.operator, &spec.key_types, Some(&distinct))
+                .expect("the names");
+        assert_eq!(
+            names.len(),
+            4,
+            "the groups, the keys sent and the distinct rows' two"
+        );
+        spec.layout = test_layout(&names);
+        spec
+    };
+    let (upper, one, two) = (Some("A"), Some("1"), Some("2"));
+    let mut run = Run::new(collated()).await;
+    run.step(&[&[(A, Some(5), 1)]]).await;
+    let snapshots = run.checkpoint(&[&[(upper, Some(5), 1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, one, two]]));
+    let mut run = run.restart(collated(), snapshots).await;
+    run.step(&[&[(A, Some(5), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[upper, one, one]]));
+    run.step(&[&[(upper, Some(5), -1)]]).await;
+    assert_eq!(run.sink, Sink::new());
 }
 
 #[tokio::test]
@@ -640,6 +723,102 @@ async fn a_key_longer_than_the_store_takes_is_refused() {
 }
 
 /// The output schema of a float inside a grouping column is that of the plan, not of the normalized key.
+/// `count(DISTINCT v), count(*)` by `k`.
+fn counted(backend: &Arc<MemoryBackend>) -> StreamIncAggregateSpec {
+    let mut spec = spec(backend, true, vec![count(), AggregateExpr::count_star("c")]);
+    spec.distinct = vec![true, false];
+    spec
+}
+
+#[tokio::test]
+async fn a_distinct_value_counts_until_its_last_row_leaves() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(counted(&backend)).await;
+    run.step(&[&[(A, Some(1), 2), (A, Some(2), 1)], &[(A, None, 1)]])
+        .await;
+    assert_eq!(run.sink, sink(&[&[A, Some("2"), Some("4")]]));
+    let snapshots = run.checkpoint(&[&[(A, Some(1), -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("2"), Some("3")]]));
+    let mut run = run.restart(counted(&backend), snapshots).await;
+    run.step(&[&[(A, Some(1), -1), (B, Some(1), 1)]]).await;
+    assert_eq!(
+        run.sink,
+        sink(&[&[A, Some("1"), Some("2")], &[B, Some("1"), Some("1")]])
+    );
+    run.step(&[&[(A, Some(2), -1), (A, None, -1)]]).await;
+    assert_eq!(run.sink, sink(&[&[B, Some("1"), Some("1")]]));
+}
+
+#[tokio::test]
+async fn a_late_distinct_value_is_an_error_under_every_policy() {
+    for late in [
+        LateRetraction::Error,
+        LateRetraction::FullRefresh,
+        LateRetraction::WarnDrop,
+    ] {
+        let backend = Arc::new(MemoryBackend::default());
+        let mut run = Run::new(StreamIncAggregateSpec {
+            late,
+            ..counted(&backend)
+        })
+        .await;
+        run.step(&[&[(A, Some(1), 2)]]).await;
+        // The group has the rows, but none with this value.
+        run.epoch(&[&[(A, Some(2), -1)]], BarrierKind::EpochOnly)
+            .await
+            .expect_err("a row that was never there");
+    }
+}
+
+/// A pool of every size between too small and large enough: wherever the memory ends, before, in or after the
+/// distinct rows' own step, the same barrier may be asked again and the epoch is folded once.
+#[tokio::test]
+async fn a_distinct_epoch_that_ran_out_of_memory_is_folded_once() {
+    let rows: Vec<Change> = (0..200).map(|v| (A, Some(v % 50), 1)).collect();
+    let mut refused_barriers = 0;
+    let mut passed = 0;
+    for limit in (16..=512).step_by(8).map(|kib| kib * 1024) {
+        let backend = Arc::new(MemoryBackend::default());
+        let op = StreamIncAggregate::new(counted(&backend)).expect("an operator");
+        let ctx = context(Some(limit));
+        let mut local = op.local_state(&ctx).await.expect("a task");
+        op.emit(&epoch_start(1), &mut local)
+            .await
+            .expect("an epoch");
+        let taken = op.process(0, &batch(&rows), &mut local).expect("a step");
+        if matches!(taken, OperatorOutput::NeedMemory { .. }) {
+            let task = task_of(&mut local).expect("the task");
+            assert!(task.pending.is_empty() && task.memory.size() == 0);
+            continue;
+        }
+        let barrier = barrier(1, BarrierKind::EpochOnly);
+        let mut counted = None;
+        // A refusal is repeated without more memory: it must not change what the next try sees.
+        for _ in 0..3 {
+            match op.emit(&barrier, &mut local).await.expect("a step") {
+                EmitStep::NeedMemory { .. } => refused_barriers += 1,
+                EmitStep::Batch(output) => {
+                    let values = output
+                        .data()
+                        .column(1)
+                        .as_primitive::<arrow_array::types::Int64Type>();
+                    assert!(counted.replace(values.value(0)).is_none(), "one row");
+                }
+                EmitStep::Done(_) => break,
+                other @ EmitStep::Continue => panic!("unexpected step {other:?}"),
+            }
+        }
+        if let Some(counted) = counted {
+            assert_eq!(counted, 50);
+            passed += 1;
+        }
+    }
+    assert!(
+        refused_barriers > 0 && passed > 0,
+        "{refused_barriers} {passed}"
+    );
+}
+
 #[test]
 fn a_nested_float_key_is_taken() {
     let backend = Arc::new(MemoryBackend::default());
@@ -696,6 +875,24 @@ fn a_spec_that_does_not_fit_together_is_refused() {
     refused(
         &|s| s.aggregate.aggregates[0].mask = Some(5),
         "a filter that is not there",
+    );
+    refused(&|s| s.distinct.clear(), "a call without its DISTINCT flag");
+    refused(
+        &|s| {
+            s.distinct = vec![true];
+            s.aggregate.aggregates[0].mask = Some(3);
+        },
+        "a DISTINCT call under a filter",
+    );
+    refused(
+        &|s| {
+            let mut other = s.aggregate.aggregates[0].clone();
+            other.args = vec![2];
+            other.arg_type = ArrowType::Float64;
+            s.aggregate.aggregates.push(other);
+            s.distinct = vec![true; 2];
+        },
+        "DISTINCT calls over different columns",
     );
     let half = |function| AggregateExpr::new(function, 2, ArrowType::Float64, "half");
     for function in [AggregateFunction::Min, AggregateFunction::Max] {
@@ -758,8 +955,14 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
 }
 
 #[test]
+fn a_distinct_call_keeps_its_flag() {
+    let spec = lower(&plan(vec![0], true, AggregateOutput::Final)).expect("a spec");
+    assert_eq!(spec.distinct, [true]);
+    StreamIncAggregate::new(spec).expect("an operator");
+}
+
+#[test]
 fn a_plan_the_planner_must_not_make_is_refused() {
-    assert!(lower(&plan(vec![0], true, AggregateOutput::Final)).is_err());
     assert!(lower(&plan(vec![0], false, AggregateOutput::Partial)).is_err());
     assert!(lower(&plan(vec![5], false, AggregateOutput::Final)).is_err());
 }
@@ -770,8 +973,8 @@ const VALUES: [Option<i64>; 4] = [None, Some(3), Some(8), Some(15)];
 /// The copies of each row, by key and value.
 type Copies = [[i64; VALUES.len()]; KEYS.len()];
 
-/// `every_aggregate` over the rows of `copies`, the way the operator must have kept it.
-fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
+/// `every_aggregate`, or with `distinct` the calls of `distinct_spec`, over the rows of `copies`, the way the operator must have kept it.
+fn full_group_by(copies: &Copies, keyed: bool, distinct: bool) -> Sink {
     let mut groups: BTreeMap<Option<&str>, Vec<Option<i64>>> = BTreeMap::new();
     if !keyed {
         groups.insert(None, Vec::new());
@@ -806,6 +1009,11 @@ fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
                 format!("{:?}", half(sum) / count)
             }),
         ]);
+        if distinct {
+            let values: std::collections::BTreeSet<i64> = values.into_iter().collect();
+            row.push(Some(values.len().to_string()));
+            row.push((!values.is_empty()).then(|| values.iter().sum::<i64>().to_string()));
+        }
         (row, 1)
     };
     groups.into_iter().map(row).collect()
@@ -818,6 +1026,7 @@ proptest! {
     #[test]
     fn the_sink_holds_the_full_group_by(
         keyed in any::<bool>(),
+        distinct in any::<bool>(),
         epochs in prop::collection::vec(
             (
                 prop::collection::vec((0..KEYS.len(), 0..VALUES.len(), any::<bool>()), 0..12),
@@ -829,7 +1038,11 @@ proptest! {
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         runtime.block_on(async {
             let backend = Arc::new(MemoryBackend::default());
-            let spec = spec(&backend, keyed, every_aggregate());
+            let spec = if distinct {
+                distinct_spec(&backend, keyed)
+            } else {
+                spec(&backend, keyed, every_aggregate())
+            };
             let mut run = Run::new(spec.clone()).await;
             let mut copies: Copies = Copies::default();
             for (changes, kind) in epochs {
@@ -852,8 +1065,42 @@ proptest! {
                         run = run.restart(spec.clone(), snapshots).await;
                     }
                 }
-                assert_eq!(run.sink, full_group_by(&copies, keyed));
+                assert_eq!(run.sink, full_group_by(&copies, keyed, distinct));
             }
         });
+    }
+}
+
+/// A damaged group, spelling of a collated key or count of a DISTINCT value fails the epoch that reads it.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    let class = krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt;
+    // Only the states these two have: `spec` adds those of the distinct rows.
+    let plain = |key_types: Vec<DataType>| {
+        let names = StreamIncAggregate::state_names(StateOperatorId(6), &key_types, None);
+        StreamIncAggregateSpec {
+            layout: test_layout(&names.expect("the names")),
+            ..spec(&Arc::default(), !key_types.is_empty(), vec![sum()])
+        }
+    };
+    let global = || plain(Vec::new());
+    let collated = || {
+        let key_types = vec![parse_data_type("string collate utf8_lcase").expect("a type")];
+        StreamIncAggregateSpec {
+            key_types: key_types.clone(),
+            ..plain(key_types)
+        }
+    };
+    let distinct = || distinct_spec(&Arc::default(), true);
+    let cases: [(usize, &dyn Fn() -> StreamIncAggregateSpec); 3] =
+        [(1, &global), (2, &collated), (3, &distinct)];
+    for (states, of) in cases {
+        crate::ivm_state::damage::refuses_damage(states, class, async |backend| {
+            let mut run = Run::new(StreamIncAggregateSpec { backend, ..of() }).await;
+            let kind = BarrierKind::Checkpoint;
+            run.epoch(&[&[(A, Some(3), 2)]], kind).await?;
+            run.epoch(&[&[(A, Some(3), -1)]], kind).await.map(drop)
+        })
+        .await;
     }
 }

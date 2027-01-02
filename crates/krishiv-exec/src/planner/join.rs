@@ -1072,7 +1072,7 @@ pub(super) fn conjuncts_of(e: &Arc<Expr>, out: &mut Vec<Arc<Expr>>) {
     }
 }
 
-fn split_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+pub(super) fn split_and<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match builtin(e) {
         Some((Builtin::And, [l, r])) => {
             split_and(l, out);
@@ -1116,7 +1116,7 @@ fn split_or<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
 }
 
 /// `l = r` or `l <=> r` (null-safe).
-fn equality(e: &Expr) -> Option<(&Arc<Expr>, &Arc<Expr>, bool)> {
+pub(super) fn equality(e: &Expr) -> Option<(&Arc<Expr>, &Arc<Expr>, bool)> {
     match builtin(e)? {
         (Builtin::Eq, [l, r]) => Some((l, r, false)),
         (Builtin::EqNullSafe, [l, r]) => Some((l, r, true)),
@@ -1156,7 +1156,7 @@ pub(super) fn reads(e: &Expr, out: &mut HashSet<AttrId>) {
 
 /// `(probe side, build side)` of an equality, when each operand reads only
 /// one side.
-fn sides(
+pub(super) fn sides(
     l: &Arc<Expr>,
     r: &Arc<Expr>,
     probe: &HashSet<AttrId>,

@@ -32,10 +32,11 @@ use crate::delta_scan::tests::MemoryChanges;
 use crate::generation::OnCorruptCheckpoint;
 use crate::local::tests::{runtime, sink_id};
 use crate::recovery::WriterClaim;
-use crate::refresh::lower::tests::{Rows, distinct, joined, physical, rows, scan};
+use crate::refresh::lower::tests::{Rows, distinct, joined, numbers, physical, rows, scan, union};
 use crate::refresh::start::state_does_not_fit;
 use crate::sinks::mv::MvWrite;
 use crate::source_ids::PlanSources;
+use krishiv_common::error::ErrorClass;
 use krishiv_exec::change_source::{ChangeReader, ChangeUnit};
 
 const TABLE: &str = "table-1";
@@ -231,6 +232,7 @@ struct Mv {
     state: QueryState,
     env: Env,
     snapshot_bytes: Option<u64>,
+    late: LateRetraction,
 }
 
 /// What a refresh of the test asks for.
@@ -244,13 +246,16 @@ enum Ask {
 impl Mv {
     /// A view of `plan` over as many tables as it has scans, with the versions 0, 1 and 2.
     fn new(plan: fn() -> PhysNode, tables: usize) -> Self {
+        let versions: [&[(i64, i64)]; 3] =
+            [&[(1, 1), (2, 2), (3, 1)], &[(2, -2), (4, 1)], &[(5, 1)]];
+        Self::over(plan, tables, &versions)
+    }
+
+    /// Like [`Mv::new`], over tables whose versions change these values by these weights.
+    fn over(plan: fn() -> PhysNode, tables: usize, versions: &[&[(i64, i64)]]) -> Self {
         let table = || {
             Arc::new(Changes {
-                inner: MemoryChanges::sized(&[
-                    &[(1, 1), (2, 2), (3, 1)],
-                    &[(2, -2), (4, 1)],
-                    &[(5, 1)],
-                ]),
+                inner: MemoryChanges::sized(versions),
                 broken: AtomicBool::new(false),
                 readable: AtomicUsize::new(usize::MAX),
             })
@@ -263,6 +268,7 @@ impl Mv {
             state: QueryState::memory(),
             env: Env::default(),
             snapshot_bytes: None,
+            late: LateRetraction::Error,
         }
     }
 
@@ -291,6 +297,7 @@ impl Mv {
             plan: physical((self.plan)()),
             worker: WorkerContext::new(Arc::new(MemoryTables::new())),
             eval: StreamAggregateEval::default(),
+            late: self.late,
             sources: self.tables.iter().map(source).collect(),
             sink: MvSinkSpec {
                 mv: "`db`.`mv`".to_owned(),
@@ -414,6 +421,101 @@ async fn a_refresh_reads_what_changed_since_the_one_before() {
     }
     let warns = mv.env.warns.lock().unwrap().clone();
     assert!(warns.is_empty(), "{warns:?}");
+}
+
+/// Version 1 takes back a 9 that no version added.
+const TAKES_BACK_TOO_MUCH: [&[(i64, i64)]; 3] = [&[(1, 1), (2, 1)], &[(9, -1), (4, 1)], &[(2, -1)]];
+
+#[tokio::test]
+async fn only_the_last_two_checkpoints_are_kept() {
+    let versions: [&[(i64, i64)]; 6] = [
+        &[(1, 1)],
+        &[(2, 1)],
+        &[(3, 1)],
+        &[(4, 1)],
+        &[(5, 1)],
+        &[(6, 1)],
+    ];
+    let mv = Mv::over(distinct_values, 1, &versions);
+    mv.refresh(Ask::Overwrite, 0).await;
+    for to in 1..6 {
+        mv.refresh(Ask::Delta, to).await;
+    }
+    let log = CheckpointLog::new(mv.root.clone(), WriterId::random());
+    let mut view = log.view().await.unwrap();
+    log.extend(&mut view).await.unwrap();
+    while log.read_next(&mut view).await.unwrap() {}
+    assert_eq!(view.candidates().count(), 2);
+    assert_eq!(mv.view.rows(), values(&[1, 2, 3, 4, 5, 6]));
+}
+
+/// The state instances under `dir`, each with a file in it.
+#[cfg(feature = "slatedb")]
+fn instances(dir: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let mut level = vec![dir.to_path_buf()];
+    // state / operator / key groups / instance
+    for _ in 0..4 {
+        level = (level.iter())
+            .flat_map(|dir| std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+    }
+    // A local store leaves the empty folders of deleted files.
+    let has_files = |path: &std::path::PathBuf| {
+        (std::fs::read_dir(path.join("manifest"))).is_ok_and(|mut files| files.next().is_some())
+    };
+    level.into_iter().filter(has_files).collect()
+}
+
+/// Each refresh opens its state anew, so a failed one leaves state that nothing reads: the next one deletes it.
+#[cfg(feature = "slatedb")]
+#[tokio::test]
+async fn the_state_of_a_failed_refresh_is_deleted_by_the_next_one() {
+    use krishiv_state::{SlateDbBackend, SlateDbOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let options = SlateDbOptions::default();
+    let mut mv = Mv::over(distinct_values, 1, &TAKES_BACK_TOO_MUCH);
+    mv.state = QueryState::slatedb(SlateDbBackend::local(dir.path(), &options).unwrap());
+    mv.refresh(Ask::Overwrite, 0).await;
+    let first = instances(dir.path());
+    mv.try_refresh(Ask::Delta, 1).await.unwrap_err();
+    let after_failure = instances(dir.path());
+    let failed: Vec<_> = after_failure.difference(&first).collect();
+    assert!(!failed.is_empty(), "the failed refresh opened its state");
+
+    mv.late = LateRetraction::WarnDrop;
+    mv.refresh(Ask::Delta, 1).await;
+    let now = instances(dir.path());
+    assert!(failed.iter().all(|path| !now.contains(*path)), "{now:?}");
+    assert!(first.is_subset(&now), "the kept checkpoint still needs it");
+    assert_eq!(mv.view.rows(), values(&[1, 2, 4]));
+}
+
+#[tokio::test]
+async fn a_late_retraction_fails_the_refresh_unless_it_may_be_dropped() {
+    for late in [LateRetraction::Error, LateRetraction::FullRefresh] {
+        let mut mv = Mv::over(distinct_values, 1, &TAKES_BACK_TOO_MUCH);
+        mv.late = late;
+        mv.refresh(Ask::Overwrite, 0).await;
+        let error = mv.try_refresh(Ask::Delta, 1).await.unwrap_err();
+        assert_eq!(error.error_class(), ErrorClass::KrishivIvmLateRetraction);
+        assert_eq!(mv.view.rows(), values(&[1, 2]), "nothing is committed");
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_late_retraction_is_counted_and_told_once() {
+    let mut mv = Mv::over(distinct_values, 1, &TAKES_BACK_TOO_MUCH);
+    mv.late = LateRetraction::WarnDrop;
+    assert_eq!(mv.refresh(Ask::Overwrite, 0).await.late_dropped, 0);
+    assert_eq!(mv.refresh(Ask::Delta, 1).await.late_dropped, 1);
+    assert_eq!(mv.view.rows(), values(&[1, 2, 4]));
+    assert_eq!(mv.refresh(Ask::Delta, 2).await.late_dropped, 0, "not again");
+    assert_eq!(mv.view.rows(), values(&[1, 4]));
+    let warns = mv.env.warns.lock().unwrap().clone();
+    assert_eq!(warns.len(), 1, "{warns:?}");
+    assert!(warns[0].contains("dropped 1 late"), "{warns:?}");
 }
 
 #[tokio::test]
@@ -677,6 +779,28 @@ async fn a_plan_with_more_scans_than_sources_is_an_internal_error() {
     mv.try_refresh(Ask::Overwrite, 0).await.unwrap_err();
     let mv = Mv::new(distinct_values, 2);
     mv.try_refresh(Ask::Overwrite, 0).await.unwrap_err();
+}
+
+/// Only the tables have versions and rows read; the constant's rows come once, also when the tables take several
+/// epochs.
+#[tokio::test]
+async fn a_constant_relation_is_read_by_the_first_refresh_only() {
+    fn plan() -> PhysNode {
+        distinct(union(vec![numbers(1), scan()]))
+    }
+    for snapshot_bytes in [None, Some(10)] {
+        let mut mv = Mv::new(plan, 1);
+        mv.snapshot_bytes = snapshot_bytes;
+        mv.refresh(Ask::Overwrite, 0).await;
+        assert_eq!(mv.view.rows(), values(&[0, 1, 2, 3]));
+        let second = mv.refresh(Ask::Delta, 1).await;
+        assert_eq!(second.rows_read, [2], "the changes of the table");
+        assert_eq!(mv.view.rows(), values(&[0, 1, 3, 4]));
+        let versions: Vec<_> = mv.commits().into_iter().map(|(_, v)| v).collect();
+        assert_eq!(versions, ["t0@0", "t0@1"]);
+        // Nothing changed since.
+        assert_eq!(mv.refresh(Ask::Delta, 1).await.epoch, None);
+    }
 }
 
 /// A first refresh in several epochs writes the table once, with the rows of one that reads all at once.

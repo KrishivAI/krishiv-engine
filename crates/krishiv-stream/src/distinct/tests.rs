@@ -22,6 +22,7 @@ use krishiv_types::stream::{EpochContext, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::ivm_state::dropped;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change: a row of two nullable strings and its weight.
@@ -219,7 +220,7 @@ async fn a_late_retraction_follows_the_policy() {
         .await
         .expect("dropped");
     assert_eq!(out, Vec::<i64>::new());
-    assert_eq!(run.op.late_dropped(&mut run.local).expect("the task"), 1);
+    assert_eq!(dropped(&run.op.take_late(&mut run.local)), 1);
 }
 
 #[tokio::test]
@@ -364,7 +365,7 @@ async fn state_groups(spec: StreamDistinctSpec, changes: &[Change]) -> Vec<u32> 
     let mut held = Vec::new();
     for group in 0..KEY_GROUPS {
         let key_group = KeyGroup::new(group).expect("a key group");
-        let entries = task.rows.entries(&*task.handle, &[], key_group).await;
+        let entries = task.rows.rows.entries(&*task.handle, &[], key_group).await;
         if !entries.expect("the entries").is_empty() {
             held.push(group);
         }
@@ -419,14 +420,15 @@ async fn a_distinct_aggregates_state_is_in_its_group_keys_key_group() {
     let mut run = Run::new(aggregate_spec(&backend, Vec::new(), vec![0]).expect("a spec")).await;
     assert_eq!(run.op.schema().fields().len(), 1);
     let task = task_of(&mut run.local).expect("the task");
-    task.epoch = Some(EpochId(1));
-    run.op.hold(&batch(&changes), task).expect("held");
-    let Evaluated::Done(Some(output)) = run.op.evaluate(task).await.expect("an epoch") else {
+    task.rows.epoch = Some(EpochId(1));
+    run.op.hold(&batch(&changes), &mut task.rows).expect("held");
+    let evaluated = run.op.evaluate(&*task.handle, &mut task.rows).await;
+    let Evaluated::Done(Some(output)) = evaluated.expect("an epoch") else {
         panic!("no rows");
     };
     assert_eq!(output.num_rows(), changes.len());
     let empty_key = KeyGroup::new(579).expect("a key group");
-    let entries = task.rows.entries(&*task.handle, &[], empty_key).await;
+    let entries = task.rows.rows.entries(&*task.handle, &[], empty_key).await;
     assert_eq!(entries.expect("the entries").len(), changes.len());
 }
 
@@ -718,4 +720,22 @@ async fn representatives_are_read_in_charged_slices() {
         "{reads:?}"
     );
     assert_eq!(sink.len(), values.len());
+}
+
+/// A damaged weight, spelling or representative fails the epoch that reads it.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    let class = ErrorClass::KrishivIvmStateCorrupt;
+    crate::ivm_state::damage::refuses_damage(2, class, async |backend| {
+        let mut run = Run::new(StreamDistinctSpec {
+            backend,
+            ..spec(&Arc::default())
+        })
+        .await;
+        let mut sink = Sink::new();
+        let kind = BarrierKind::Checkpoint;
+        run.epoch(&[&[X]], kind, &mut sink).await?;
+        run.epoch(&[&[NOT_X]], kind, &mut sink).await.map(drop)
+    })
+    .await;
 }

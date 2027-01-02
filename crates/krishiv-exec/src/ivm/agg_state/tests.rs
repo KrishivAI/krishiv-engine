@@ -1029,3 +1029,33 @@ fn a_void_argument_is_null() {
     let column: ArrayRef = Arc::new(arrow_array::NullArray::new(2));
     assert_eq!(count.value_at(&column, 1).expect("void"), None);
 }
+
+/// A change of the distinct arguments moves only the calls it has values for, and never the row count.
+#[test]
+fn distinct_changes_do_not_count_as_rows() {
+    let mut g = GroupState::new(&integers(2));
+    // Three rows, two of them with the same distinct value 7.
+    g.apply_deltas(
+        &[(&[Some(1), None], 1), (&[Some(2), None], 2)],
+        &[(&[None, Some(7)], 1), (&[None, Some(9)], 1)],
+    )
+    .expect("in range");
+    let mut want = GroupState::new(&integers(2));
+    want.apply(&[Some(1), Some(7)], 1).expect("in range");
+    want.apply(&[Some(2), Some(9)], 1).expect("in range");
+    want.apply(&[Some(2), None], 1).expect("in range");
+    assert_eq!(g, want);
+
+    // The last row with 9 leaves, one with 7 stays.
+    g.apply_deltas(&[(&[Some(2), None], -2)], &[(&[None, Some(9)], -1)])
+        .expect("in range");
+    let mut want = GroupState::new(&integers(2));
+    want.apply(&[Some(1), Some(7)], 1).expect("in range");
+    assert_eq!(g, want);
+
+    // More distinct values than rows cannot be.
+    let before = g.clone();
+    g.apply_deltas(&[], &[(&[None, Some(3)], 1)])
+        .expect_err("two values of one row");
+    assert_eq!(g, before);
+}

@@ -19,6 +19,9 @@ use crate::{Statistics, Trace, prune_and_tidy};
 /// Call it once, when the view's state is created, and store the plan it gives with the view: the state of every
 /// later refresh has that plan's shape. [`super::incrementalize`] reads no statistics, so it keeps the order.
 ///
+/// `stats` may hold row counts alone. A join column without a distinct count then has at most as many values as the
+/// smallest table among the columns it equals has rows, so two foreign keys to one small table are not taken for a key.
+///
 /// A tree with an input of unknown size keeps its order. An outer, semi or anti join is an input of the tree above
 /// it and keeps its place; the inner joins on each side of it may be ordered. The estimate counts every
 /// intermediate result, also one that [`super::incrementalize`] does not arrange because the joins on both sides

@@ -739,12 +739,12 @@ fn join_op(kind: JoinKind, left: &LogicalPlan, right: &LogicalPlan) -> Option<No
     }
 }
 
-fn attrs(plan: &LogicalPlan) -> Option<Attrs> {
+pub(super) fn attrs(plan: &LogicalPlan) -> Option<Attrs> {
     Some(plan.resolved_output()?.into_iter().map(|c| c.id).collect())
 }
 
 /// Whether `c` is `x = y` or `x <=> y` with `x` reading only one side and `y` only the other.
-fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
+pub(super) fn is_equi(c: &Expr, left: &Attrs, right: &Attrs) -> bool {
     let Some((op, [x, y], _)) = expr::builtin(c) else {
         return false;
     };

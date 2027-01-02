@@ -5,7 +5,7 @@
 //!
 //! - [`check`] is the kernel's `ensure_data_types` in its `TypesAndNames` mode: a primitive
 //!   matches its own Arrow type or one the reader may widen from (an integer to a wider one or
-//!   to a double, a float to a double, an upcastable decimal, `Date32` to `timestamp_ntz`,
+//!   to a double, a float to a double, an upcastable decimal on any carrier, `Date32` to `timestamp_ntz`,
 //!   `Int32` to `date`, `Int64` to `timestamp`, any timestamp unit or zone label); a string or
 //!   binary matches its large and view forms; a struct matches by field name (extra Arrow
 //!   fields are ignored).
@@ -35,7 +35,10 @@ fn incorrect(expected: &dyn std::fmt::Display, got: &ArrowType) -> KernelError {
 
 /// Whether a reader may widen `from` to `to` (both primitive Arrow types).
 fn widens(from: &ArrowType, to: &ArrowType) -> bool {
-    use ArrowType::{Date32, Decimal128, Float32, Float64, Int8, Int16, Int32, Int64, Timestamp};
+    use ArrowType::{
+        Date32, Decimal32, Decimal64, Decimal128, Float32, Float64, Int8, Int16, Int32, Int64,
+        Timestamp,
+    };
     match (from, to) {
         (a, b) if a == b => true,
         (Timestamp(..), Timestamp(..))
@@ -47,7 +50,8 @@ fn widens(from: &ArrowType, to: &ArrowType) -> bool {
         | (Int64, Timestamp(TimeUnit::Microsecond, _)) => true,
         (_, Decimal128(p, s)) => {
             let (sp, ss) = match from {
-                Decimal128(p, s) => (*p, *s),
+                // krishiv-io reads a decimal on the narrowest carrier of its precision.
+                Decimal32(p, s) | Decimal64(p, s) | Decimal128(p, s) => (*p, *s),
                 Int8 => (3, 0),
                 Int16 => (5, 0),
                 Int32 => (10, 0),

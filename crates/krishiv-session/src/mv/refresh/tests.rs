@@ -563,6 +563,35 @@ fn a_limit_keeps_the_same_tied_rows_whatever_their_order() {
     }
 }
 
+/// Of the right rows tied on the nearest value, a view's as-of join takes the last by the other columns, whatever
+/// order the table holds them in.
+#[test]
+fn an_as_of_join_takes_the_same_tied_row_whatever_their_order() {
+    for values in ["(1, 9), (1, 3), (1, 7)", "(1, 3), (1, 7), (1, 9)"] {
+        let dir = tempfile::tempdir().unwrap();
+        let session = Session::new().unwrap();
+        sql(&session, "SET spark.sql.join.asofJoin.enabled = true").unwrap();
+        let source = format!("delta.`{}`", dir.path().join("source").display());
+        let create = format!("CREATE TABLE {source} (a INT, b INT) USING delta");
+        sql(&session, &create).unwrap();
+        sql(&session, &format!("INSERT INTO {source} VALUES {values}")).unwrap();
+        let query = format!(
+            "SELECT r.b FROM (SELECT 2 AS a) l ASOF JOIN {source} r MATCH_CONDITION (l.a >= r.a)"
+        );
+        let definition = definition(&session, &query, "auto");
+        let table = dir.path().join("mv");
+        block_on(session.create_materialized_view(&["v".to_owned()], definition, &table)).unwrap();
+        assert_eq!(
+            ints(
+                &session,
+                &format!("SELECT b FROM {}", view_table(dir.path()))
+            ),
+            [9],
+            "{values}"
+        );
+    }
+}
+
 /// The view's table as [`view_over_source`] stores it.
 fn view_table(dir: &Path) -> String {
     format!("delta.`{}`", dir.join("mv").display())

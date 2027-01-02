@@ -401,6 +401,25 @@ both sides run once and their rows must match (type-aware, as `abba`); a mismatc
 bootstrap 95% CI, the spread of each side ((max - min) / median), CPU time per side and its B/A ratio (as `abba`), the geomean and the load. The JSON records per side the runner path,
 `--conf` list, `--a-sha`/`--b-sha` and the runner's `--build-info` (stored as `null` for runners that predate it).
 
+## Materialized view refreshes (`ivm`)
+What a refresh from the changes of its sources costs against a full recompute, on one build. Each TPC-H query becomes two
+views over the same Delta tables. A step deletes a share of the orders with their lines and inserts as many new ones (TPC-H
+RF2 and RF1), then one view is refreshed from the changes and the other recomputed, in alternating order. Both must hold the
+same rows after every step. A query with no view, or whose view was recomputed, is listed with the reason.
+```bash
+# the runner needs Delta and the saved view state; other flags as for `ab`
+RUSTFLAGS="-C target-cpu=x86-64-v3 -C llvm-args=-x86-branches-within-32B-boundaries" cargo build --profile dist -p krishiv-bench-runner --features ivm
+uv run krishiv-bench ivm --sf 10 --runner $R                      # steps of 0.01%, 0.1%, 1% and 10%, three of each
+uv run krishiv-bench ivm --sf 1 --churn 86400 --rates 0.001 --runner $R   # one day of 0.1% steps
+```
+- Cost gates, per view: at 0.1% the refresh takes at most 5% of the recompute; from 0.1% to 10% its time grows at most twice as
+  fast as the change.
+- Churn gates: the rows are equal at every check (`--check-every`, default 20 steps), and from the second to the last quarter of
+  the run the p99 refresh time grows at most 1.5 times and the saved state of the refreshed views at most 1.25 times.
+- The cost rule that turns a large refresh into a recompute is off (`krishiv.ivm.recomputeThreshold.*Percent=100`). The deletes
+  and inserts themselves are not timed. Krishiv deletes only whole partitions of a table with a change feed, so `orders` and
+  `lineitem` are partitioned by the step that deletes the row.
+
 ## Groupby and join suites (`h2o-groupby`, `h2o-join`)
 The 10 groupby and 5 join questions of the open-source `db-benchmark` project (MPL-2.0, <https://github.com/duckdblabs/db-benchmark>),
 written here as portable SQL in `queries/h2o-groupby/` and `queries/h2o-join/` (our own text; only the question definitions and the

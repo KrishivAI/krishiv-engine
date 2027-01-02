@@ -9,6 +9,11 @@
 //! The grouping columns of the output are the group's representative, stored in its [`GroupState`]. It changes only
 //! when the last row that spells the key that way leaves.
 //!
+//! `DISTINCT` calls, which must share one set of arguments, read the changes of that set instead of the rows: a
+//! [`StreamDistinct`] over the grouping columns and the arguments runs inside this operator, under its id, with its
+//! own two state tables. An argument counts when its first row comes and stops counting when its last row leaves;
+//! the other calls and the row count still read the rows.
+//!
 //! The input Δ of an epoch is held until the barrier and folded as one, so a retraction that arrives before its
 //! insertion in the same epoch is not late. The held batches are charged to the task's reservation and do not
 //! spill. Only the keys the Δ touches are read. Writes stay in the [`Overlay`] until a checkpoint barrier commits
@@ -26,7 +31,7 @@ use arrow_schema::{Fields, SchemaRef};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivIvmWeightOverflow};
-use krishiv_exec::aggregate::AggregateSpec;
+use krishiv_exec::aggregate::{AggregateSpec, distinct_arguments};
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::ivm::agg_state::{AggStateError, GroupState, IvmAggSpec, emit_array};
 use krishiv_exec::ivm::variants::{KeyVariants, VariantsState};
@@ -43,9 +48,10 @@ use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
+use crate::distinct::{DistinctState, StreamDistinct, StreamDistinctSpec};
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, Table, arrow_error, concat, corrupt, epoch_scratch, final_schema,
-    held_batch_bytes, internal, own_group, refused, weight_value,
+    Evaluated, LAST_COMMIT, Table, arrow_error, concat, epoch_scratch, final_schema,
+    held_batch_bytes, internal, own_group, refused, state_corrupt, unreadable, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -67,6 +73,8 @@ pub struct StreamIncAggregateSpec {
     pub operator: StateOperatorId,
     /// The aggregate over the input: final output, no spill.
     pub aggregate: AggregateSpec,
+    /// Whether each call of `aggregate` is over its `DISTINCT` arguments.
+    pub distinct: Vec<bool>,
     /// The types of `aggregate.group_by`.
     pub key_types: Vec<DataType>,
     /// `krishiv.ivm.lateRetraction`. A total has no row to drop, so `warn_drop` acts as `full_refresh` here.
@@ -88,9 +96,26 @@ pub struct StreamIncAggregate {
     key_fields: Fields,
     calls: Vec<IvmAggSpec>,
     encoder: NormKeyEncoder,
+    distinct: Option<DistinctCalls>,
     agg: StatePlace,
-    /// The state of the key spellings, for collated grouping columns.
-    agg_keys: Option<StatePlace>,
+}
+
+/// The part of the operator its `DISTINCT` calls read.
+#[derive(Debug)]
+struct DistinctCalls {
+    /// The distinct rows of the grouping columns and `arguments`, in that order.
+    rows: StreamDistinct,
+    /// The input columns the calls read.
+    arguments: Vec<usize>,
+}
+
+/// One task's share of [`DistinctCalls`].
+struct DistinctChanges {
+    /// The distinct rows, in the aggregate's state handle.
+    rows: DistinctState,
+    /// What the epoch's Δ changed in the distinct rows. Kept until the epoch is folded, since the distinct operator
+    /// gives it once. Not charged before the fold, which charges it with its other working memory.
+    batches: Vec<Batch>,
 }
 
 /// One task's state.
@@ -103,6 +128,7 @@ struct IncAggregateTask {
     agg: Table,
     /// `agg_keys`, for collated grouping columns.
     keys: Option<Table>,
+    distinct: Option<DistinctChanges>,
     /// The epoch's input Δ.
     pending: Vec<Batch>,
     pending_bytes: usize,
@@ -115,14 +141,22 @@ struct IncAggregateTask {
 /// The change of one row, per call: `None` for a row the call skips.
 type Values = Vec<Option<i128>>;
 
+/// The argument values of a changed row, and its weight.
+type NetChange<'a> = (&'a [Option<i128>], i64);
+
+/// A net change: weight per distinct argument values. Wide, since the changes of one epoch may leave 64 bits on the
+/// way to a net change that fits.
+type Changes = BTreeMap<Values, i128>;
+
 /// A group the epoch touches.
 #[derive(Default)]
 struct Touched {
     /// The group's key as routed; [`KeyGroup`] does not give it back.
     raw_group: u16,
-    /// The group's net change: weight per distinct argument values. Wide, since the changes of one epoch may leave
-    /// 64 bits on the way to a net change that fits.
-    changes: BTreeMap<Values, i128>,
+    /// The net change of its rows, without values for the `DISTINCT` calls.
+    changes: Changes,
+    /// The net change of its distinct arguments, with values only for the `DISTINCT` calls.
+    distinct: Changes,
     /// A row of the Δ with this key.
     row: Option<usize>,
 }
@@ -143,6 +177,19 @@ fn task_of(local: &mut LocalState) -> Result<&mut IncAggregateTask> {
         .ok_or_else(|| internal("an incremental aggregate was given another operator's state"))
 }
 
+/// What `call` reads of a row: `None` when an argument is NULL. `count(*)` has no argument; `count(a, b)` counts the
+/// rows where none is NULL.
+fn value_of(call: &IvmAggSpec, args: &[&ArrayRef], row: usize) -> Result<Option<i128>> {
+    let mut value = Some(0);
+    for arg in args {
+        value = call.value_at(arg, row)?;
+        if value.is_none() {
+            break;
+        }
+    }
+    Ok(value)
+}
+
 fn encode(columns: &[ArrayRef], row: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     encode_row(columns, row, &mut bytes).map_err(|e| internal(e.to_string()))?;
@@ -155,6 +202,15 @@ impl IncAggregateTask {
         self.pending_bytes
             + self.agg.overlay.held_bytes()
             + self.keys.as_ref().map_or(0, |t| t.overlay.held_bytes())
+    }
+
+    /// The bytes and rows of the distinct rows' changes.
+    fn distinct_size(&self) -> (usize, usize) {
+        let batches = self.distinct.iter().flat_map(|d| &d.batches);
+        batches.fold((0, 0), |(bytes, rows), batch| {
+            let held = batch.data().get_array_memory_size() + batch.num_rows() * size_of::<i64>();
+            (bytes + held, rows + batch.num_rows())
+        })
     }
 
     fn refused(&mut self, missing: usize) -> Evaluated {
@@ -174,7 +230,7 @@ impl StreamIncAggregate {
     /// # Errors
     /// `INTERNAL_ERROR` for a column the input does not have or a grouping type that is never a key;
     /// `KRISHIV_UNSUPPORTED_FEATURE` for an aggregate that has no inverse; the errors of
-    /// [`AggregateSpec::output_schema`].
+    /// [`AggregateSpec::output_schema`], [`distinct_arguments`] and [`StreamDistinct::new`].
     pub fn new(spec: StreamIncAggregateSpec) -> Result<Self> {
         let aggregate = &spec.aggregate;
         if spec.key_types.len() != aggregate.group_by.len() {
@@ -206,22 +262,43 @@ impl StreamIncAggregate {
             .take(spec.key_types.len())
             .cloned()
             .collect();
-        let mut places = Self::state_names(spec.operator, &spec.key_types)?
-            .iter()
-            .map(|name| spec.layout.place(name))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter();
-        let agg =
-            (places.next()).ok_or_else(|| internal("an incremental aggregate has no state"))?;
-        let agg_keys = places.next();
+        let arguments = distinct_arguments(&aggregate.aggregates, &spec.distinct)?;
+        let distinct = match arguments {
+            None => None,
+            Some(arguments) => {
+                let columns = aggregate.group_by.iter().chain(arguments);
+                Some(DistinctCalls {
+                    rows: StreamDistinct::new(StreamDistinctSpec {
+                        operator: spec.operator,
+                        schema: Arc::clone(&aggregate.input),
+                        columns: columns.copied().collect(),
+                        group_columns: aggregate.group_by.len(),
+                        late: match spec.late {
+                            LateRetraction::WarnDrop => LateRetraction::FullRefresh,
+                            late => late,
+                        },
+                        backend: Arc::clone(&spec.backend),
+                        layout: spec.layout.clone(),
+                        // The aggregate opens the one handle.
+                        restore: None,
+                    })?,
+                    arguments: arguments.to_vec(),
+                })
+            }
+        };
+        // `StreamDistinct::new` checked its own states.
+        for name in Self::state_names(spec.operator, &spec.key_types, None)? {
+            spec.layout.place(&name)?;
+        }
+        let agg = spec.layout.place(&encoder.state_name("agg"))?;
         Ok(Self {
             spec,
             schema,
             key_fields,
             calls,
             encoder,
+            distinct,
             agg,
-            agg_keys,
         })
     }
 
@@ -235,16 +312,25 @@ impl StreamIncAggregate {
     }
 
     /// The names of the states of an aggregate grouped by keys of `key_types`: the groups, then the key spellings
-    /// of collated keys.
+    /// of collated keys, then those of the distinct rows of the keys and `distinct`, the types of the arguments of
+    /// its `DISTINCT` calls when it has any.
     ///
     /// # Errors
-    /// `INTERNAL_ERROR` when a key's type has no state key.
-    pub fn state_names(operator: StateOperatorId, key_types: &[DataType]) -> Result<Vec<String>> {
+    /// `INTERNAL_ERROR` when a key's or an argument's type has no state key.
+    pub fn state_names(
+        operator: StateOperatorId,
+        key_types: &[DataType],
+        distinct: Option<&[DataType]>,
+    ) -> Result<Vec<String>> {
         let encoder = NormKeyEncoder::new(key_types)?;
         let mut names = vec![encoder.state_name("agg")];
         if encoder.collated() {
             let variants = KeyVariants::new(operator.0, key_types, VariantsState::AggKeys)?;
             names.push(variants.state_name().to_owned());
+        }
+        if let Some(arguments) = distinct {
+            let types = [key_types, arguments].concat();
+            names.extend(StreamDistinct::state_names(operator, &types)?);
         }
         Ok(names)
     }
@@ -263,6 +349,21 @@ impl StreamIncAggregate {
 
     async fn start(&self, ctx: &StreamTaskContext) -> Result<IncAggregateTask> {
         let spec = &self.spec;
+        let agg = Table::new(spec.operator, &spec.layout, &self.agg_name())?;
+        let keys = if self.encoder.collated() {
+            let variants = self.variants()?;
+            let name = variants.state_name();
+            Some(Table::new(spec.operator, &spec.layout, name)?)
+        } else {
+            None
+        };
+        let distinct = match &self.distinct {
+            None => None,
+            Some(calls) => Some(DistinctChanges {
+                rows: calls.rows.state(ctx)?,
+                batches: Vec::new(),
+            }),
+        };
         let backend = spec.backend.as_ref();
         let handle = open_state(
             backend,
@@ -278,8 +379,9 @@ impl StreamIncAggregate {
             epoch: None,
             handle,
             released: ctx.released.clone(),
-            agg: Table::new(self.agg),
-            keys: self.agg_keys.map(Table::new),
+            agg,
+            keys,
+            distinct,
             pending: Vec::new(),
             pending_bytes: 0,
             range_guard_groups: 0,
@@ -309,6 +411,19 @@ impl StreamIncAggregate {
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
+        if let (Some(calls), Some(distinct)) = (&self.distinct, &mut task.distinct) {
+            let taken = calls.rows.hold(batch, &mut distinct.rows);
+            if !matches!(taken, Ok(OperatorOutput::NeedMoreInput(None))) {
+                // The batch comes again once there is memory.
+                task.memory.shrink(bytes);
+                return match taken? {
+                    refused @ OperatorOutput::NeedMemory { .. } => Ok(refused),
+                    _ => Err(internal(
+                        "the distinct rows of an aggregate gave output before the barrier",
+                    )),
+                };
+            }
+        }
         task.pending_bytes += bytes;
         task.pending.push(batch.clone());
         Ok(OperatorOutput::NeedMoreInput(None))
@@ -328,8 +443,19 @@ impl StreamIncAggregate {
                 .get(index)
                 .ok_or_else(|| internal(format!("the change has no column {index}")))
         };
-        let mut calls: Vec<(Option<&BooleanArray>, Vec<&ArrayRef>)> = Vec::new();
-        for call in &self.spec.aggregate.aggregates {
+        // `None` for a `DISTINCT` call: `touch_distinct` gives its values.
+        let mut calls: Vec<Option<(Option<&BooleanArray>, Vec<&ArrayRef>)>> = Vec::new();
+        for (call, distinct) in self
+            .spec
+            .aggregate
+            .aggregates
+            .iter()
+            .zip(&self.spec.distinct)
+        {
+            if *distinct {
+                calls.push(None);
+                continue;
+            }
             let mask =
                 match call.mask {
                     None => None,
@@ -338,7 +464,7 @@ impl StreamIncAggregate {
                     })?),
                 };
             let args = call.args.iter().map(|&arg| column(arg));
-            calls.push((mask, args.collect::<Result<_>>()?));
+            calls.push(Some((mask, args.collect::<Result<_>>()?)));
         }
         let mut touched: BTreeMap<Vec<u8>, Touched> = BTreeMap::new();
         let rows = norm_keys.into_iter().zip(raw_groups).zip(weights);
@@ -349,32 +475,96 @@ impl StreamIncAggregate {
             let values = calls
                 .iter()
                 .zip(&self.calls)
-                .map(|((mask, args), call)| {
+                .map(|(read, call)| {
+                    let Some((mask, args)) = read else {
+                        return Ok(None);
+                    };
                     if mask.is_some_and(|m| !(m.is_valid(row) && m.value(row))) {
                         return Ok(None);
                     }
-                    // `count(*)` has no argument; `count(a, b)` counts the rows where none is NULL.
-                    let mut value = Some(0);
-                    for arg in args {
-                        value = call.value_at(arg, row)?;
-                        if value.is_none() {
-                            break;
-                        }
-                    }
-                    Ok(value)
+                    value_of(call, args, row)
                 })
                 .collect::<Result<Values>>()?;
             let group = touched.entry(norm_key).or_insert_with(|| Touched {
                 raw_group,
-                changes: BTreeMap::new(),
                 row: Some(row),
+                ..Touched::default()
             });
-            let held = group.changes.entry(values).or_insert(0);
-            *held = held
-                .checked_add(weight.into())
-                .ok_or_else(|| self.weight_overflow())?;
+            self.add_change(&mut group.changes, values, weight)?;
         }
         Ok(touched)
+    }
+
+    fn add_change(&self, changes: &mut Changes, values: Values, weight: i64) -> Result<()> {
+        let held = changes.entry(values).or_insert(0);
+        *held = held
+            .checked_add(weight.into())
+            .ok_or_else(|| self.weight_overflow())?;
+        Ok(())
+    }
+
+    /// Adds `batches`, the changes of the distinct rows, to the groups they belong to.
+    fn touch_distinct(
+        &self,
+        calls: &DistinctCalls,
+        batches: &[Batch],
+        touched: &mut BTreeMap<Vec<u8>, Touched>,
+    ) -> Result<()> {
+        if batches.is_empty() {
+            return Ok(());
+        }
+        let keys = self.spec.key_types.len();
+        let (columns, weights) = concat(batches, keys + calls.arguments.len())?;
+        let (group_by, arguments) = columns
+            .split_at_checked(keys)
+            .ok_or_else(|| internal("the distinct rows lack a grouping column"))?;
+        let mut reads: Vec<Option<Vec<&ArrayRef>>> = Vec::new();
+        for (call, distinct) in self
+            .spec
+            .aggregate
+            .aggregates
+            .iter()
+            .zip(&self.spec.distinct)
+        {
+            if !*distinct {
+                reads.push(None);
+                continue;
+            }
+            let args = call.args.iter().map(|arg| {
+                let at = calls.arguments.iter().position(|column| column == arg);
+                at.and_then(|at| arguments.get(at))
+                    .ok_or_else(|| internal("a DISTINCT call reads a column outside its set"))
+            });
+            reads.push(Some(args.collect::<Result<_>>()?));
+        }
+        let norm_keys = self.encoder.encode(group_by, weights.len())?;
+        for (row, (norm_key, &weight)) in norm_keys.iter().zip(&weights).enumerate() {
+            let values = reads
+                .iter()
+                .zip(&self.calls)
+                .map(|(args, call)| match args {
+                    Some(args) => value_of(call, args, row),
+                    None => Ok(None),
+                })
+                .collect::<Result<Values>>()?;
+            let group = touched.get_mut(norm_key).ok_or_else(|| {
+                internal("distinct rows changed in a group without a changed row")
+            })?;
+            self.add_change(&mut group.distinct, values, weight)?;
+        }
+        Ok(())
+    }
+
+    /// The changes that are left of `changes`.
+    fn net<'a>(&self, changes: &'a Changes) -> Result<Vec<NetChange<'a>>> {
+        changes
+            .iter()
+            .filter(|(_, weight)| **weight != 0)
+            .map(|(values, &weight)| {
+                let weight = i64::try_from(weight).map_err(|_| self.weight_overflow())?;
+                Ok((values.as_slice(), weight))
+            })
+            .collect()
     }
 
     /// The stored states of `keys`, the waiting writes over the committed ones; `None` for a new group.
@@ -435,15 +625,22 @@ impl StreamIncAggregate {
         error.into_error(self.spec.operator.0, &self.agg_name(), raw_group)
     }
 
+    /// The error of a group's state in key group `raw_group` that cannot be read.
+    fn unreadable(&self, raw_group: u16, reason: &str) -> KrishivError {
+        let key = raw_group.to_be_bytes();
+        state_corrupt(self.spec.operator, &self.agg_name(), &key, reason)
+    }
+
     fn decode(&self, value: &[u8], raw_group: u16) -> Result<GroupState> {
-        let body = self.agg.read_value(value)?;
+        let name = self.agg_name();
+        let key = raw_group.to_be_bytes();
+        let body = (self.agg.read_value(value))
+            .map_err(|e| unreadable(self.spec.operator, &name, false, &key, e))?;
         let state =
             GroupState::decode(&self.calls, body).map_err(|e| self.state_error(e, raw_group))?;
         // Only the global group has no representative.
         if state.rep().is_empty() != self.spec.key_types.is_empty() {
-            return Err(corrupt(
-                "an aggregate's state whose key columns are not the operator's",
-            ));
+            return Err(self.unreadable(raw_group, "its key columns are not the operator's"));
         }
         Ok(state)
     }
@@ -468,24 +665,18 @@ impl StreamIncAggregate {
             let mut after = before
                 .clone()
                 .unwrap_or_else(|| GroupState::new(&self.calls));
-            let changes: Vec<(&[Option<i128>], i64)> = group
-                .changes
-                .iter()
-                .filter(|(_, weight)| **weight != 0)
-                .map(|(values, &weight)| {
-                    let weight = i64::try_from(weight).map_err(|_| self.weight_overflow())?;
-                    Ok((values.as_slice(), weight))
-                })
-                .collect::<Result<_>>()?;
             after
-                .apply_delta(&changes)
+                .apply_deltas(&self.net(&group.changes)?, &self.net(&group.distinct)?)
                 .map_err(|e| self.state_error(e, group.raw_group))?;
             let kept = !keyed || after.rows() != 0;
             if keyed && kept {
                 match (variants, group.row) {
                     (Some(variants), _) => {
                         let rep = variants.rep(norm_key).ok_or_else(|| {
-                            corrupt("a group with rows has no spelling of its key left")
+                            self.unreadable(
+                                group.raw_group,
+                                "a group with rows has no spelling of its key left",
+                            )
                         })?;
                         if rep != after.rep() {
                             after.set_rep(rep.to_vec());
@@ -548,7 +739,7 @@ impl StreamIncAggregate {
         } else {
             let reps: Vec<&[u8]> = rows.iter().map(|(rep, ..)| rep.as_slice()).collect();
             decode_rows(&self.key_fields, &reps)
-                .map_err(|e| corrupt(format!("a stored group key could not be decoded: {e}")))?
+                .map_err(|e| state_corrupt(self.spec.operator, &self.agg_name(), &[], e))?
         };
         for (at, call) in self.calls.iter().enumerate() {
             let values: Values = rows
@@ -567,8 +758,11 @@ impl StreamIncAggregate {
     async fn evaluate(&self, task: &mut IncAggregateTask, touch_global: bool) -> Result<Evaluated> {
         let fields = self.spec.aggregate.input.fields();
         let num_rows: usize = task.pending.iter().map(Batch::num_rows).sum();
+        let (distinct_bytes, distinct_rows) = task.distinct_size();
         let scratch = epoch_scratch(task.pending_bytes, num_rows)
-            + num_rows * self.calls.len() * size_of::<Option<i128>>();
+            + epoch_scratch(distinct_bytes, distinct_rows)
+            + distinct_bytes
+            + (num_rows + distinct_rows) * self.calls.len() * size_of::<Option<i128>>();
         if task.memory.try_grow(scratch).is_err() {
             return Ok(task.refused(scratch));
         }
@@ -590,6 +784,9 @@ impl StreamIncAggregate {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut touched = self.touched(&columns, &weights, &group_by)?;
+        if let (Some(calls), Some(distinct)) = (&self.distinct, &task.distinct) {
+            self.touch_distinct(calls, &distinct.batches, &mut touched)?;
+        }
         if touch_global {
             let raw_group = u16::try_from(EMPTY_KEY_GROUP)
                 .map_err(|_| internal("the global group's key group is out of range"))?;
@@ -689,9 +886,26 @@ impl StreamIncAggregate {
         task.range_guard_groups += result.range_guard_groups;
         task.pending.clear();
         task.pending_bytes = 0;
+        if let Some(distinct) = &mut task.distinct {
+            distinct.batches.clear();
+        }
         task.seeded = true;
         task.settle_memory();
         Ok(Evaluated::Done(output))
+    }
+
+    /// Takes what the epoch's Δ changes in the distinct rows; the bytes it lacks when there is no memory for it. A
+    /// second call in the epoch changes nothing.
+    async fn change_distinct(&self, task: &mut IncAggregateTask) -> Result<Option<usize>> {
+        let (Some(calls), Some(distinct)) = (&self.distinct, &mut task.distinct) else {
+            return Ok(None);
+        };
+        let handle = task.handle.as_ref();
+        match calls.rows.evaluate(handle, &mut distinct.rows).await? {
+            Evaluated::Done(batch) => distinct.batches.extend(batch),
+            Evaluated::NeedMemory(bytes) => return Ok(Some(bytes)),
+        }
+        Ok(None)
     }
 
     async fn barrier(&self, frame: BarrierFrame, task: &mut IncAggregateTask) -> Result<EmitStep> {
@@ -705,6 +919,11 @@ impl StreamIncAggregate {
         let touch_global = self.spec.key_types.is_empty()
             && !task.seeded
             && task.groups.contains(&EMPTY_KEY_GROUP);
+        if !task.pending.is_empty()
+            && let Some(bytes) = self.change_distinct(task).await?
+        {
+            return Ok(EmitStep::NeedMemory { bytes });
+        }
         if !task.pending.is_empty() || touch_global {
             match self.evaluate(task, touch_global).await? {
                 Evaluated::Done(Some(output)) => return Ok(EmitStep::Batch(output)),
@@ -720,7 +939,13 @@ impl StreamIncAggregate {
         if let Some(keys) = &mut task.keys {
             keys.stage(handle);
         }
+        if let Some(distinct) = &mut task.distinct {
+            distinct.rows.stage(handle);
+        }
         let snapshot = task.released.commit(handle, frame.epoch).await?;
+        if let Some(distinct) = &mut task.distinct {
+            distinct.rows.settle_memory();
+        }
         task.settle_memory();
         Ok(EmitStep::Done(Some(vec![snapshot])))
     }
@@ -762,7 +987,12 @@ impl StreamStateOp for StreamIncAggregate {
         Box::pin(async move {
             let task = task_of(local)?;
             match trigger {
-                EmitTrigger::EpochStart(epoch) => task.epoch = Some(epoch.epoch),
+                EmitTrigger::EpochStart(epoch) => {
+                    task.epoch = Some(epoch.epoch);
+                    if let Some(distinct) = &mut task.distinct {
+                        distinct.rows.begin(epoch.epoch);
+                    }
+                }
                 EmitTrigger::Barrier(frame) => return self.barrier(*frame, task).await,
                 EmitTrigger::Watermark(_) | EmitTrigger::ProcessingTime { .. } => {}
             }

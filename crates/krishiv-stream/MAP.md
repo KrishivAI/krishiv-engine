@@ -78,13 +78,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   (`n` a partition for `row_number`; `rank` and `dense_rank` keep every tie, without a bound), retracting input keeps
   all. `topn/order_key.rs`: ORDER BY as bytes that sort; `topn/partition.rs`: the state key and
   the ranking walk over one partition. `topn/tests.rs`: against a reference model, restores, more tasks, a full pool.
-  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`.
+  `topn/lower.rs`: `topn_spec`, the plan node to a `StreamTopNSpec`. A view's refresh runs it over weighted changes with no
+  event time.
 - `window.rs` (P4-T034): `StreamWindow`, the window functions of a stream: a barrier feeds each partition the epoch changed
   from state through krishiv-exec's `Window` and sends the rows whose values changed, or (`WindowOutput::Append`) a
   partition once, when it closes. Ties are ordered by the row's bytes. `spill` spills the exec window of the partition
   under way, so a partition may be larger than memory when the spec has a scope. An aggregate UDF is refused.
   `window/entry.rs`: the rows and the results sent, one table; `window/tests.rs`: against a reference model, restores,
   more tasks, a full pool, a spilled partition. `window/lower.rs`: `window_spec`, the plan node to a `StreamWindowSpec`.
+  A view's refresh runs it over weighted changes with no event time.
 - `source.rs`: `StreamSource`, `SplitReader`, `ReadLimit`, `ReadUnit`, `SplitEvent` (S0 §6.1; `SplitEnd`: the unit and its split ended, S2 R3);
   `identity`, `same_identity`, `high_water`, `is_behind`: what a restart compares (design 0.4-state-format-1 §5; default: nothing).
 - `sink.rs`: `StreamSink`, `StreamSinkWriter`, `PreparedTxn`, `TxnPayload`, `StreamCommit`, `StreamCommitOutcome`,
@@ -296,7 +298,7 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
 - `coordinator/sweep.rs` (+ `sweep/tests.rs`; design D3): `Sweeper`, the pass over the state backend that removes instances
   of older generations no retained checkpoint entry names; the first pass waits for this generation's first checkpoint,
   then one every `SWEEP_PERIOD`. An unreadable entry stops the pass, a newer generation's entry ends the run. `RunSweep`
-  is what `query.rs` makes of it for a query with durable state: `beside` sweeps in the coordinator's own task while the
+  is what `query.rs` makes of it for a query with durable state, and `refresh/run.rs` for a view: `beside` sweeps in the coordinator's own task while the
   epochs run and is dropped with them (the next sweep finishes a cut one), and `last` makes one pass, at most
   `LAST_SWEEP_LIMIT`, after a run that finished its data before any sweep, so that repeated bounded runs do not pile up
   state; a stopped or failed run makes none. A failure is a warning in the query's log, never its end.
@@ -372,6 +374,23 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   has changed nothing, so it runs again; the same holds for the three operators below. The residual sees net pairs only: a
   pair that no snapshot has never reaches it. `delta_join/lower.rs`: `delta_join_spec`, the
   plan node to a `StreamDeltaJoinSpec`. `delta_join/tests.rs`: against a full join, restores, a full pool.
+  A join with no equality is this operator with no key: all rows are one key group, so one task holds both inputs and the
+  condition is the residual of every pair. Limit: a refresh costs `|ΔL|·|R| + |L|·|ΔR|`; krishiv-exec's `ThetaJoin` with its
+  `Band` would read less, and no operator uses it yet. `delta_join/pairs.rs`: the pairs of a barrier in chunks.
+- `asof_join.rs` (0.4 M1): `StreamAsOfJoin`, the as-of join of two change streams over the delta join's task and barrier,
+  with krishiv-exec's `AsOf` as its state. Of right rows with the nearest value the last (backward) or first (forward) by the
+  plan's ties matches, as in a full refresh (`krishiv_optimizer::ivm::total_order`). The residual sees a left row's
+  candidates from the nearest on and stops at the match. Limit: it is evaluated pair by pair. `asof_join/lower.rs`:
+  `as_of_join_spec`, the plan node to a `StreamAsOfJoinSpec`. `asof_join/tests.rs`: against a full join for every way to
+  match, restores, a full pool.
+- `delta_loop.rs` (0.4 M1): `StreamDeltaLoop`, a `UNION ALL` recursive CTE over changing inputs. The sum of the levels is the
+  result; the term (`Term`: inputs, stateless chains, unions, delta joins) runs over the change of each level. States:
+  `loop_levels.k1` (level, 4 bytes big-endian, to its number of rows) and `loop_<join>_<side>` per side of each join of the
+  term, whose keys start with the level when the side reads the loop. All rows are in the one key group of rows without a
+  key. An epoch's rows are held until its barrier and every write is applied at the end, so a refused reservation or an
+  error leaves the state as it was and the barrier can be tried again. The bounds are those of the batch loop.
+  `delta_loop/lower.rs`: the spec from a `StreamDeltaLoopPlan`. `delta_loop/tests.rs`: epochs, restores and bounds, and a
+  proptest against the levels computed from the whole inputs.
 - `match_join.rs` (0.4 M1): `StreamMatchJoin`, the outer, left semi, left anti and existence join of two change streams over
   the delta join's state: a preserved row is shown, padded or flagged by whether it has a match, read before the epoch's
   changes are stored. A residual adds one state per preserved side, the match counts; other join types
@@ -379,11 +398,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   against a full join for every type and condition, restores, a full pool.
 - `recompute.rs` (0.4 M1): `StreamRecomputeGroups`, `GROUP BY` over a change stream with aggregates that cannot be inverted
   (`min`, `max`, a float `sum`): the groups an epoch touches are evaluated again from their stored rows at the barrier, a chunk
-  of rows at a time, a row with a large weight by doubling; two states, the rows and the last output. `recompute/lower.rs`: `recompute_spec`,
+  of rows at a time, a row with a large weight by doubling; two states, the rows and the last output. The `DISTINCT` calls are folded apart, over the
+  first stored row of each argument value, whatever its weight. `recompute/lower.rs`: `recompute_spec`,
   the plan node to a `StreamRecomputeSpec`. `recompute/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `aggregate/incremental.rs` (0.4 M1): `StreamIncAggregate`, `GROUP BY` over a change stream with aggregates that can take a
   row out (`count`, `sum`, `avg` and their `try_` forms, over exact types): a group's totals are changed at the barrier and
-  its old and new rows sent when they differ; one state, and one more for the spellings of a collated key. A late
+  its old and new rows sent when they differ; one state, and one more for the spellings of a collated key. `DISTINCT` calls share one set of arguments, kept by an inner `StreamDistinct`
+  on the group's keys and the arguments (two more states): its changes of weight 1 and -1 move those calls and never the
+  group's row count. A barrier refused for memory keeps what the inner one already gave, so a retry does not fold it twice. A late
   retraction is an error under every policy. `aggregate/incremental/lower.rs`: `inc_aggregate_spec`, the plan node to a
   `StreamIncAggregateSpec`. `aggregate/incremental/tests.rs`: against a full `GROUP BY`, restores, a full pool.
 - `distinct.rs` (0.4 M1): `StreamDistinct`, `SELECT DISTINCT` and `UNION` over a change stream: `+1` for a row's first copy,
@@ -403,10 +425,18 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `RefreshState` the backend, and the snapshots and state slots per operator; `LoweredRefresh::tasks` gives a stateful task its key-group
   range, so a later refresh may use another task count. `refresh/lower/tests.rs`: scans, joins, aggregates with and without
   keys over several refreshes and task counts, against the rows' summed weights.
+  A `UNION ALL` is no fragment: each branch sends to the operator above it over its own edge, or is its own output of the view.
+  `refresh/inputs.rs`: `InputsOfEdges` gives an operator whose input comes over several edges each batch under that input's number.
+  `refresh/constant.rs`: the rows of a `VALUES` or a one-row relation as a source that stays at version 0: insertions in the
+  first refresh, nothing after it, and no operator state.
+  `refresh/state/recursion.rs`: the descriptor of a recursive CTE: its inputs and the joins of its term are its lineage, its
+  bounds are no part. The joins of the term have no id of their own in a checkpoint.
   `refresh/state.rs`: the descriptor of each stateful operator (`LoweredRefresh::operators`, the one nearest the view
   first). Its hashes follow a column from its table's name, never from a source id or an attribute id, because the next
-  plan may order a join's inputs in another way; the hashes are stored, so a change of what is hashed needs a new
-  `LINEAGE_VERSION`. A pinned table or one with read options is refused: two scans of it would hash alike.
+  plan may order a join's inputs in another way. A window and a top-N keep whole rows by position, so their detail also
+  covers every column of their input in order; the hashes are stored, so a change of what is hashed needs a new
+  `LINEAGE_VERSION`. A column that two sides of a join have (a self-join) is hashed with its side (`told_apart`), so a
+  condition or an output that moves to the other side changes the hash. A pinned table or one with read options is refused: two scans of it would hash alike.
   `with_state_ids` gives a plan's operators the ids a checkpoint knows their state by. `refresh/state/tests.rs`: which
   changes change a hash, the named states against those written, and a refresh under an earlier plan's ids.
   `refresh/start.rs`: `source_names` (a scan's name in the checkpoint is its table's, `#2` for the second scan of one; a
@@ -415,9 +445,9 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   starts an operator the checkpoint does not have with no state; a refresh that reads only changes must not, since the
   view would be wrong with no error, so `lower_assigned` refuses it, and an operator with a state the checkpoint does
   not hold (`new_states`). `state_does_not_fit` tells such refusals, which a
-  full refresh solves, from other errors. `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
-  `refresh/lost.rs`: `has_checkpoint_of`: whether a root still has the checkpoint of an epoch; without it (gone, or an
-  older copy put back) a saved state must not be run on.
+  full refresh solves, from other errors; `state_is_damaged` tells an unreadable file of the state (not a request the object
+  store failed: its cause is `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, and the refresh fails and may be repeated), and a start that had
+  to pass a damaged checkpoint (`run_refresh` never goes on from an older one). `refresh/start/tests.rs`: two refreshes over one checkpoint, and the refusals.
   `refresh/run.rs`: `run_refresh` runs one refresh over a view's checkpoint, the only entry the session calls. What a
   crash left comes first and is then all it does (`RefreshEnd::finished_open`): a table commit whose marker is missing, or
   an epoch with a record and no checkpoint, at that record's versions; `RefreshRun::source_versions` names those. A scan
@@ -427,13 +457,15 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   commits them with its own, in one table commit. A failure to delete old staged files is a warning. It ends only after
   the state its tasks dropped is closed (`StateBackend::settled`): the caller may delete the view's folder right away.
   `refresh/lost.rs`: `lost_operators`, asked after a start that could not load its state: the operators of the newest
-  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: the caller recomputes a view for
-  lost state only, and a recompute would hide the damage. `has_checkpoint_of`:
+  manifest with files that are gone. Damaged files, alone or beside lost ones, give none: what is done for them is the
+  caller's choice (`krishiv.stream.recovery.onCorruptCheckpoint`). `has_checkpoint_of`:
   whether a root still has the checkpoint of an epoch; without it (gone, or an older copy put back) a saved state must
   not be run on. `refresh/lost/tests.rs`: lost, damaged and unreadable files. A write of changes
   over a checkpoint with no manifest is refused (`start::lost_checkpoint`): only a full refresh starts one, and reading the
   tables from nothing would add all their rows to the view again. `RunSweep` removes the state of older generations
   beside the epoch, and once more after a refresh too short for that.
+  A view keeps its newest two checkpoints (`KEPT_CHECKPOINTS`, fewer with `krishiv.stream.minEpochsToRetain = 1`), and that
+  sweep removes the state instances none of them names: every refresh opens new ones. A sweep that fails is a warning.
   `snapshot_bytes` bounds what one epoch of the first refresh reads of each table. Such a refresh runs epochs until every
   table is read to its end; they move the state and stage rows, and one table commit writes them all. The first epoch fixes
   the versions, and what a crash left is read on at those (`Work::FinishSnapshot`). Limit: that one commit still reads

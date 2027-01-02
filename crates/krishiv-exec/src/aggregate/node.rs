@@ -231,6 +231,43 @@ pub(crate) fn distinct_plan_keeping(
     })
 }
 
+/// The argument columns every `DISTINCT` call of `aggregates` reads, as the first one lists them; `None` without
+/// such a call. `distinct[i]` says whether call `i` is one.
+///
+/// An operator that keeps one set of distinct arguments per group asks this before it takes the calls. The analyzer
+/// rewrites several sets, and a `DISTINCT` under a `FILTER`, into plain calls over an expansion.
+///
+/// # Errors
+/// An unsupported-feature error for `DISTINCT` calls over different columns or under a filter; `INTERNAL_ERROR`
+/// when `distinct` does not have one flag per call.
+pub fn distinct_arguments<'a>(
+    aggregates: &'a [AggregateExpr],
+    distinct: &[bool],
+) -> Result<Option<&'a [usize]>> {
+    if aggregates.len() != distinct.len() {
+        return Err(internal(format!(
+            "{} DISTINCT flags for {} aggregates",
+            distinct.len(),
+            aggregates.len()
+        )));
+    }
+    let mut arguments: Option<&[usize]> = None;
+    for (call, _) in aggregates.iter().zip(distinct).filter(|(_, d)| **d) {
+        if call.mask.is_some() {
+            return Err(unsupported(
+                "a DISTINCT aggregate under a FILTER that is not expanded".to_owned(),
+            ));
+        }
+        if arguments.is_some_and(|first| !same_set(first, &call.args)) {
+            return Err(unsupported(
+                "DISTINCT aggregates over different arguments".to_owned(),
+            ));
+        }
+        arguments = arguments.or(Some(&call.args));
+    }
+    Ok(arguments)
+}
+
 /// Whether `a` and `b` hold the same column indices, in any order.
 fn same_set(a: &[usize], b: &[usize]) -> bool {
     let (mut a, mut b) = (a.to_vec(), b.to_vec());
@@ -264,4 +301,33 @@ pub fn union_distinct(
         udafs: None,
     };
     Ok(AggregateNode::new(input, HashAggregate::new(spec)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_schema::DataType as ArrowType;
+
+    use super::*;
+    use crate::aggregate::AggregateFunction;
+
+    fn count(args: &[usize]) -> AggregateExpr {
+        let mut call = AggregateExpr::new(AggregateFunction::Count, 0, ArrowType::Int64, "n");
+        call.args = args.to_vec();
+        call
+    }
+
+    #[test]
+    fn distinct_calls_share_one_set_of_arguments() {
+        let calls = [count(&[5]), count(&[2, 1]), count(&[1, 2])];
+        let arguments = |distinct: &[bool]| distinct_arguments(&calls, distinct);
+        assert!(matches!(arguments(&[false; 3]), Ok(None)));
+        assert!(matches!(arguments(&[false, true, true]), Ok(Some([2, 1]))));
+        assert!(arguments(&[true, true, false]).is_err(), "two sets");
+        assert!(arguments(&[true]).is_err(), "a flag per call");
+
+        let mut masked = count(&[1]);
+        masked.mask = Some(3);
+        assert!(distinct_arguments(&[masked.clone()], &[true]).is_err());
+        assert!(matches!(distinct_arguments(&[masked], &[false]), Ok(None)));
+    }
 }

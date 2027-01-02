@@ -512,6 +512,8 @@ impl Encoder {
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
             PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
+            PhysNode::StreamDeltaLoop(l) => Kind::StreamDeltaLoop(self.stream_delta_loop(l)?),
+            PhysNode::StreamAsOfJoin(j) => Kind::StreamAsOfJoin(self.stream_as_of_join(j)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
             PhysNode::StreamWatermark(w) => Kind::StreamWatermark(self.stream_watermark(w)?),

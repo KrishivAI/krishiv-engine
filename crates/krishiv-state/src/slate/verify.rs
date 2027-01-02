@@ -27,7 +27,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
 
 use super::handle_bytes::{SlateHandle, reads_format};
-use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, load_err};
+use super::{SLATEDB_BACKEND, SlateDbBackend, check_snapshot, store_err};
 use crate::snapshot::StateSnapshot;
 use crate::verify::{VerifyDepth, VerifyError};
 
@@ -191,7 +191,7 @@ impl SlateDbBackend {
             Err(e) if e.kind() == ErrorKind::Data => Err(damaged(e)),
             // Damage or the store: a copy of the object tells. Without a copy it is the store.
             Err(e) => {
-                let failed = || VerifyError::Store(load_err(&file(), &e));
+                let failed = || VerifyError::Store(store_err(&file(), &e));
                 let Ok(Some(path)) = self.manifest_path(root, id).await else {
                     return Err(failed());
                 };
@@ -313,7 +313,7 @@ fn read_failed(path: &Path, e: object_store::Error) -> VerifyError {
         object_store::Error::NotFound { .. } => VerifyError::Missing {
             file: path.to_string(),
         },
-        e => VerifyError::Store(load_err(&format!("file {path}"), &e)),
+        e => VerifyError::Store(store_err(&format!("file {path}"), &e)),
     }
 }
 

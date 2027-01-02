@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
+use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_types::stream::{EpochId, QueryId};
 
 use super::super::{
@@ -364,13 +365,22 @@ async fn cut_and_missing_manifests_are_not_store_failures() {
     }
 }
 
+/// The error names the store, so that nobody takes it for damaged state.
+fn assert_store_failed(got: Result<(), VerifyError>) {
+    let Err(VerifyError::Store(error)) = got else {
+        panic!("{got:?}");
+    };
+    let named = |e: &KrishivError| e.error_class() == ErrorClass::KrishivObjectStoreRequestFailed;
+    assert!(error.causes().any(named), "{error:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_is_not_damage() {
     let f = fixture().await;
     f.store.down.store(true, Ordering::SeqCst);
     for depth in DEPTHS {
         let got = f.verify(depth).await;
-        assert!(matches!(got, Err(VerifyError::Store(_))), "{got:?}");
+        assert_store_failed(got);
     }
 }
 
@@ -380,7 +390,7 @@ async fn an_unreadable_manifest_is_a_store_failure() {
     f.store.manifests_down.store(true, Ordering::SeqCst);
     for depth in DEPTHS {
         let got = f.verify(depth).await;
-        assert!(matches!(got, Err(VerifyError::Store(_))), "{got:?}");
+        assert_store_failed(got);
     }
 }
 

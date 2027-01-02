@@ -74,7 +74,8 @@ Streaming state store (SlateDB-backed first, then the native `krishiv-state` bac
   (epoch, groups, checkpoint id, pending ranges (at most 16 KiB), ancestry depth for S7's restart limit, instance path relative to the root, so a
   copied root restores; `SlateDbBackend::ancestry_depth`). `with_instance_ids` replaces the random uuid
   (deterministic simulation); an id must never repeat under one root. Errors:
-  `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` (open, restore, read; `UNEXPECTED_VERSION` for a newer format),
+  `CANNOT_LOAD_STATE_STORE.UNCATEGORIZED` (open, restore, read; `UNEXPECTED_VERSION` for a newer format;
+  a request the object store failed has the cause `KRISHIV_OBJECT_STORE_REQUEST_FAILED`, which damage never has),
   `CANNOT_WRITE_STATE_STORE.CANNOT_COMMIT` (flush, commit). `SlateDbBackend::local` fsyncs. `retention.rs`: the sweep
   removes instances of older generations no retained snapshot names, children first; one a clone still pins (an
   unnamed checkpoint without expiry) loses its named checkpoints and gets a collector pass with the backend's own

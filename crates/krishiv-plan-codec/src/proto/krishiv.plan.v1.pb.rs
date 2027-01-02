@@ -169,7 +169,7 @@ pub struct ExplainNode {
 pub struct Node {
     #[prost(
         oneof = "node::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 53"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 49, 44, 45, 46, 47, 48, 50, 51, 52, 53, 55"
     )]
     pub kind: ::core::option::Option<node::Kind>,
 }
@@ -316,9 +316,15 @@ pub mod node {
         /// feature: stream_source
         #[prost(message, tag = "51")]
         StreamSource(super::StreamSourceNode),
+        /// feature: ivm_asof_join_v1
+        #[prost(message, tag = "52")]
+        StreamAsOfJoin(super::StreamAsOfJoinNode),
         /// feature: stream_watermark_v1
         #[prost(message, tag = "53")]
         StreamWatermark(super::StreamWatermarkNode),
+        /// feature: ivm_loop_v1
+        #[prost(message, tag = "55")]
+        StreamDeltaLoop(super::StreamDeltaLoopNode),
     }
 }
 /// feature: nested_loop_split
@@ -661,6 +667,60 @@ pub struct StreamMatchJoinNode {
     pub null_safe: ::prost::alloc::vec::Vec<bool>,
     #[prost(message, optional, tag = "5")]
     pub residual: ::core::option::Option<Residual>,
+}
+/// feature: ivm_asof_join_v1
+/// The as-of join of two change streams: each left row with the nearest right
+/// row of its key. Exactly two inputs, left first, with key lists of one length
+/// (which may be 0); keys compare with `=`. The value and tie columns are
+/// columns of the inputs.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct StreamAsOfJoinNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    #[prost(message, repeated, tag = "2")]
+    pub inputs: ::prost::alloc::vec::Vec<DeltaJoinInput>,
+    #[prost(uint64, tag = "3")]
+    pub left_value: u64,
+    #[prost(uint64, tag = "4")]
+    pub right_value: u64,
+    /// Order the right rows of one value, ascending with NULLs first.
+    #[prost(uint64, repeated, tag = "5")]
+    pub ties: ::prost::alloc::vec::Vec<u64>,
+    /// The least value at or after the left one, not the greatest at or before.
+    #[prost(bool, tag = "6")]
+    pub forward: bool,
+    /// Whether equal values match.
+    #[prost(bool, tag = "7")]
+    pub allow_exact: bool,
+    /// Whether a left row without a match is kept, with NULLs.
+    #[prost(bool, tag = "8")]
+    pub left_outer: bool,
+    #[prost(message, optional, tag = "9")]
+    pub residual: ::core::option::Option<Residual>,
+}
+/// feature: ivm_loop_v1
+/// A recursive common table expression over change streams: the change of the
+/// sum of its levels. Level 0 is the anchor; the term makes each next level from
+/// the one before it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct StreamDeltaLoopNode {
+    /// The stateful operator's stable id in its query (at least 1).
+    #[prost(uint32, tag = "1")]
+    pub operator_id: u32,
+    /// The anchor, then the relations the term reads that do not read the loop.
+    #[prost(uint32, repeated, tag = "2")]
+    pub inputs: ::prost::alloc::vec::Vec<u32>,
+    /// Its LoopRefNodes read the previous level (id 0) or the input of that place.
+    #[prost(uint32, tag = "3")]
+    pub term: u32,
+    #[prost(uint64, repeated, tag = "4")]
+    pub layout: ::prost::alloc::vec::Vec<u64>,
+    #[prost(bool, repeated, tag = "5")]
+    pub nullable: ::prost::alloc::vec::Vec<bool>,
+    /// Never with a pushed limit.
+    #[prost(message, optional, tag = "6")]
+    pub limits: ::core::option::Option<LoopLimits>,
 }
 /// feature: ivm_v1
 /// An aggregate maintained per touched group (`stream_inc_aggregate`:

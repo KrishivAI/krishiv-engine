@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The stream nodes from their wire forms, checked on decode: an incremental plan (feature `ivm_v1`, 0.4 M1 design
-//! §8), a stream join (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication
+//! §8) with its outer, as-of and recursive operators (`ivm_match_join_v1`, `ivm_asof_join_v1`, `ivm_loop_v1`), a stream join (`stream_join_v1`), a streaming query's source (`stream_source`), a stream deduplication
 //! (`stream_dedup_v1`), a stream limit (`stream_limit_v1`), a stream top-N (`stream_topn_v1`), a lookup join
 //! (`lookup_join_v1`, 0.4 S18 part B) and a stream window (`stream_window_v1`). Kept out of `decode.rs`, which is
 //! near the file-size cap.
 
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{
-    AggregatePlan, DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, OperatorId,
-    PhysNode, StreamAggregatePlan, StreamDedupKey, StreamDedupKind, StreamDedupPlan,
-    StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound,
-    StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
-    StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
-    StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
+    AggregatePlan, DeltaJoinInput, LookupCachePlan, LookupJoinType, LookupOutputMode, LoopLimits,
+    OperatorId, PhysNode, StreamAggregatePlan, StreamAsOfJoinPlan, StreamDedupKey, StreamDedupKind,
+    StreamDedupPlan, StreamDedupTime, StreamDeltaJoinPlan, StreamDeltaLoopPlan,
+    StreamDeltaScanPlan, StreamDistinctPlan, StreamJoinBound, StreamJoinColumn, StreamJoinEnd,
+    StreamJoinKey, StreamJoinRange, StreamJoinSide, StreamJoinTime, StreamJoinType,
+    StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan, StreamSourcePlan,
+    StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan, StreamWatermarkPlan,
+    StreamWindowOutput, StreamWindowPlan,
 };
 use krishiv_plan::TableVersion;
 use krishiv_types::stream::WatermarkId;
 
 use crate::arrow::schema_from;
 use crate::decode::{
-    Decoder, aggregate, bound_column, enum_map, required, sort_keys, spark_type, usizes,
+    Decoder, aggregate, bound_column, enum_map, layout, required, sort_keys, spark_type, usizes,
 };
 use crate::decode_join::join_type;
 use crate::decode_window::{rank_like, window_function};
@@ -65,6 +66,28 @@ pub(crate) fn match_join_problem(j: &StreamMatchJoinPlan) -> Option<&'static str
         return Some("a match join of a type that keeps no match count");
     }
     None
+}
+
+/// What no plan of an as-of join of change streams holds; the encoder refuses it and the decoder calls it corrupt.
+pub(crate) fn as_of_join_problem(j: &StreamAsOfJoinPlan) -> Option<&'static str> {
+    let [left, right] = j.inputs.as_slice() else {
+        return Some("a stream as-of join of other than two inputs");
+    };
+    (left.keys.len() != right.keys.len())
+        .then_some("a stream as-of join whose key lists differ in length")
+}
+
+/// What no plan of a recursive CTE over change streams holds; the encoder refuses it and the decoder calls it corrupt.
+pub(crate) fn delta_loop_problem(l: &StreamDeltaLoopPlan) -> Option<&'static str> {
+    if l.inputs.is_empty() {
+        Some("a stream delta loop without an anchor")
+    } else if l.layout.len() != l.nullable.len() {
+        Some("a stream delta loop whose column lists differ in length")
+    } else if l.limits.pushed_limit.is_some() {
+        Some("a stream delta loop with a limit on its rows")
+    } else {
+        None
+    }
 }
 
 /// What makes a lookup join's settings invalid, if anything: no key column, a capacity of 0 or no attempt. The
@@ -189,6 +212,48 @@ impl Decoder<'_> {
         match match_join_problem(&plan) {
             Some(problem) => Err(corrupt(problem)),
             None => Ok(PhysNode::StreamMatchJoin(plan)),
+        }
+    }
+
+    /// An as-of join of two change streams, unless [`as_of_join_problem`] finds a problem.
+    pub(crate) fn stream_as_of_join(&mut self, j: &pb::StreamAsOfJoinNode) -> Result<PhysNode> {
+        let plan = StreamAsOfJoinPlan {
+            operator_id: operator_id(j.operator_id)?,
+            inputs: self.arranged_inputs(&j.inputs)?,
+            left_value: position(j.left_value)?,
+            right_value: position(j.right_value)?,
+            ties: usizes(&j.ties)?,
+            forward: j.forward,
+            allow_exact: j.allow_exact,
+            left_outer: j.left_outer,
+            residual: self.residual(j.residual.as_ref())?,
+        };
+        match as_of_join_problem(&plan) {
+            Some(problem) => Err(corrupt(problem)),
+            None => Ok(PhysNode::StreamAsOfJoin(plan)),
+        }
+    }
+
+    /// A recursive CTE over change streams, unless [`delta_loop_problem`] finds a problem.
+    pub(crate) fn stream_delta_loop(&mut self, l: &pb::StreamDeltaLoopNode) -> Result<PhysNode> {
+        let limits = required(&l.limits, "a stream delta loop's limits")?;
+        let plan = StreamDeltaLoopPlan {
+            operator_id: operator_id(l.operator_id)?,
+            inputs: (l.inputs.iter())
+                .map(|&input| Ok(*self.boxed(input)?))
+                .collect::<Result<_>>()?,
+            term: self.boxed(l.term)?,
+            layout: layout(&l.layout),
+            nullable: l.nullable.clone(),
+            limits: LoopLimits {
+                level: limits.level,
+                rows: limits.rows,
+                pushed_limit: limits.pushed_limit,
+            },
+        };
+        match delta_loop_problem(&plan) {
+            Some(problem) => Err(corrupt(problem)),
+            None => Ok(PhysNode::StreamDeltaLoop(plan)),
         }
     }
 

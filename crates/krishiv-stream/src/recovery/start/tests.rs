@@ -1322,7 +1322,11 @@ async fn a_damaged_newest_restore_refuses_the_start_and_names_the_file() {
     assert!(log.create_start(1, &gen_start(1)).await.is_ok());
     put_raw(&store, "generations/1.restore", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
-    let e = r.unwrap_err().to_string();
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::CannotLoadStateStoreUncategorized)
+    );
+    let e = format!("{:?}", r.unwrap_err());
     assert!(e.contains("generations/1.restore"), "{e}");
 }
 
@@ -1331,13 +1335,21 @@ async fn a_checkpoint_whose_source_ids_are_not_known_is_refused() {
     let (store, log) = ran(&[1]).await;
     let _ = store.delete(&Path::from("q/generations/0.restore")).await;
     let r = start(&log, &config(), &Fake::default()).await;
-    let e = r.unwrap_err().to_string();
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::CannotLoadStateStoreUncategorized)
+    );
+    let e = format!("{:?}", r.unwrap_err());
     assert!(e.contains("no `generations/<g>.restore`"), "{e}");
 
     let (store, log) = ran(&[1]).await;
     put_raw(&store, "epochs/1.json", b"x".to_vec()).await;
     let r = start(&log, &config(), &Fake::default()).await;
-    let e = r.unwrap_err().to_string();
+    assert_eq!(
+        class(&r),
+        Some(ErrorClass::CannotLoadStateStoreUncategorized)
+    );
+    let e = format!("{:?}", r.unwrap_err());
     assert!(e.contains("epoch record"), "{e}");
 }
 

@@ -93,11 +93,13 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `sources/fingerprint.rs`, `sources/notifications.rs`, `sources/file/notified.rs`, `sources/arrival.rs` `cloudFiles` content fingerprints, file notifications and the arrival column
 - `aggregate/incremental.rs` `StreamIncAggregate`: `GROUP BY` over a change stream with invertible aggregates
 - `delta_join.rs` `StreamDeltaJoin`: the inner join of change streams on one key
+- `asof_join.rs` + `asof_join/` `StreamAsOfJoin`: the as-of join of two change streams
+- `delta_loop.rs` + `delta_loop/` `StreamDeltaLoop`: a recursive CTE over changing inputs, level by level
 - `match_join.rs` `StreamMatchJoin`: the outer, semi, anti and existence join of two change streams
 - `recompute.rs` `StreamRecomputeGroups`: aggregates that cannot be inverted
 - `delta_scan.rs` `StreamDeltaScan`: a table's changes between two versions
 - `ivm.rs` `ivm_operator`: plan node to operator; `ivm_state.rs` the tables these operators share
-- `refresh.rs` + `refresh/` a view's refresh as a query of one epoch: `refresh/lower.rs` cuts a change plan into fragments; `refresh/state.rs` what its operators' state means, and the ids a plan takes from a checkpoint; `refresh/start.rs` a plan lowered over a checkpoint's state, refused when any is missing; `refresh/run.rs` `run_refresh`, one refresh from recovery to its end record; `refresh/io.rs` its coordinator's side of the view's table commits; `refresh/lost.rs` which operators' saved state is gone
+- `refresh.rs` + `refresh/` a view's refresh as a query of one epoch: `refresh/lower.rs` cuts a change plan into fragments; `refresh/inputs.rs` an input read over several edges; `refresh/state.rs` what its operators' state means, and the ids a plan takes from a checkpoint; `refresh/state/recursion.rs` the same for a recursive CTE; `refresh/start.rs` a plan lowered over a checkpoint's state, refused when any is missing; `refresh/run.rs` `run_refresh`, one refresh from recovery to its end record; `refresh/io.rs` its coordinator's side of the view's table commits; `refresh/lost.rs` which operators' saved state is gone
 
 ## ADRs (in `../krishiv-internal/adr/`)
 0015, 0016, 0017, 0018

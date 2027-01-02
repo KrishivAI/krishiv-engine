@@ -14,6 +14,7 @@ use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 
 use super::*;
+use crate::ivm_state::dropped;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change of one input: its key, its value and its weight.
@@ -82,6 +83,16 @@ fn spec(backend: &Arc<MemoryBackend>, inputs: usize) -> StreamDeltaJoinSpec {
         layout: test_layout(&names.expect("the names")),
         restore: None,
     }
+}
+
+/// A join of two inputs `(k, v)` with no key, which returns every column.
+fn keyless(backend: &Arc<MemoryBackend>) -> StreamDeltaJoinSpec {
+    let mut spec = spec(backend, 2);
+    for side in &mut spec.inputs {
+        side.keys = Vec::new();
+    }
+    spec.null_safe = Vec::new();
+    spec
 }
 
 fn batch(changes: &[Change]) -> Batch {
@@ -327,6 +338,170 @@ async fn the_residual_condition_never_sees_a_pair_of_no_snapshot() {
 }
 
 #[tokio::test]
+async fn without_a_key_every_row_meets_every_row() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(keyless(&backend)).await;
+    run.step(&[(0, &[(A, ONE, 1), (None, ONE, 2)])]).await;
+    assert_eq!(run.sink, Sink::new());
+    run.step(&[(1, &[(B, None, 3)])]).await;
+    let expected = sink(&[(&[A, ONE, B, None], 3), (&[None, ONE, B, None], 6)]);
+    assert_eq!(run.sink, expected);
+    // Both sides change: one row leaves, one comes, one loses a copy.
+    run.step(&[
+        (0, &[(A, ONE, -1), (B, TWO, 1)]),
+        (1, &[(B, None, -1), (A, TWO, 1)]),
+    ])
+    .await;
+    let expected = sink(&[
+        (&[None, ONE, B, None], 4),
+        (&[B, TWO, B, None], 2),
+        (&[None, ONE, A, TWO], 2),
+        (&[B, TWO, A, TWO], 1),
+    ]);
+    assert_eq!(run.sink, expected);
+}
+
+#[tokio::test]
+async fn without_a_key_the_condition_sees_the_pairs_of_a_snapshot_only() {
+    let backend = Arc::new(MemoryBackend::default());
+    let less = StreamDeltaJoinSpec {
+        residual: Some(Arc::new(FirstValueLess)),
+        ..keyless(&backend)
+    };
+    let mut run = Run::new(less).await;
+    run.step(&[
+        (0, &[(A, ONE, 1), (A, TWO, 1), (A, None, 1)]),
+        (1, &[(B, TWO, 1), (B, ONE, 1)]),
+    ])
+    .await;
+    assert_eq!(run.sink, sink(&[(&[A, ONE, B, TWO], 1)]));
+
+    let backend = Arc::new(MemoryBackend::default());
+    let fails = StreamDeltaJoinSpec {
+        residual: Some(Arc::new(FailsOnOneAndTwo)),
+        ..keyless(&backend)
+    };
+    let mut run = Run::new(fails).await;
+    run.step(&[(1, &[(A, TWO, 1)])]).await;
+    run.step(&[(0, &[(A, ONE, 1)]), (1, &[(A, TWO, -1), (B, ONE, 1)])])
+        .await;
+    assert_eq!(run.sink, sink(&[(&[A, ONE, B, ONE], 1)]));
+}
+
+/// 300 by 300 rows are more than ten chunks.
+#[tokio::test]
+async fn a_product_of_many_chunks_is_whole_and_keeps_only_what_passes() {
+    let names: Vec<String> = (0..300).map(|n| format!("{n:03}")).collect();
+    let data = |value: &dyn Fn(usize) -> String| {
+        let keys: StringArray = names.iter().map(Some).collect();
+        let values: StringArray = (0..names.len()).map(|n| Some(value(n))).collect();
+        let columns: Vec<ArrayRef> = vec![Arc::new(keys), Arc::new(values)];
+        let data = RecordBatch::try_new(strings(&["k", "v"]), columns).expect("a batch");
+        let weights = Int64Array::from(vec![1; names.len()]);
+        Batch::with_weights(data, Weights::Column(weights)).expect("a delta")
+    };
+    // Row n of the left is less than the rows after n of the right.
+    for (residual, expected) in [
+        (None, 300 * 300),
+        (
+            Some(Arc::new(FirstValueLess) as Arc<dyn Predicate>),
+            300 * 299 / 2,
+        ),
+    ] {
+        let backend = Arc::new(MemoryBackend::default());
+        let spec = StreamDeltaJoinSpec {
+            residual,
+            ..keyless(&backend)
+        };
+        let mut run = Run::new(spec).await;
+        run.op
+            .emit(&epoch_start(1), &mut run.local)
+            .await
+            .expect("an epoch");
+        for input in [0, 1] {
+            let batch = data(&|n| names[n].clone());
+            run.op
+                .process(input, &batch, &mut run.local)
+                .expect("a step");
+        }
+        let barrier = EmitTrigger::Barrier(BarrierFrame {
+            epoch: EpochId(1),
+            kind: BarrierKind::EpochOnly,
+        });
+        let (mut rows, mut seen) = (0, std::collections::BTreeSet::new());
+        loop {
+            match run.op.emit(&barrier, &mut run.local).await.expect("a step") {
+                EmitStep::Batch(output) => {
+                    let data = output.data();
+                    let (left, right) = (data.column(0), data.column(2));
+                    let pairs = left.as_string::<i32>().iter().zip(right.as_string::<i32>());
+                    seen.extend(pairs.map(|(l, r)| (l.map(str::to_owned), r.map(str::to_owned))));
+                    rows += data.num_rows();
+                }
+                EmitStep::Done(_) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!((rows, seen.len()), (expected, expected));
+    }
+}
+
+#[tokio::test]
+async fn a_restored_task_without_a_key_joins_the_committed_rows() {
+    let backend = Arc::new(MemoryBackend::default());
+    let mut run = Run::new(keyless(&backend)).await;
+    let snapshots = run
+        .epoch(
+            &[(0, &[(A, ONE, 1), (None, None, 1)]), (1, &[(B, ONE, 1)])],
+            BarrierKind::Checkpoint,
+        )
+        .await
+        .expect("a checkpoint");
+    let mut run = run.restart(keyless(&backend), snapshots).await;
+    run.step(&[(1, &[(B, ONE, -1), (B, TWO, 1)])]).await;
+    assert_eq!(
+        run.sink,
+        sink(&[(&[A, ONE, B, TWO], 1), (&[None, None, B, TWO], 1)])
+    );
+}
+
+/// The product does not fit: the task asks for memory, keeps its Δ and has not touched the state.
+#[tokio::test]
+async fn a_product_that_does_not_fit_the_pool_asks_for_memory() {
+    let backend = Arc::new(MemoryBackend::default());
+    let op = StreamDeltaJoin::new(keyless(&backend)).expect("an operator");
+    let limit = Some(1024 * 1024);
+    let mut local = op.local_state(&context(limit)).await.expect("a task");
+    op.emit(&epoch_start(1), &mut local)
+        .await
+        .expect("an epoch");
+    let names: Vec<&'static str> = (0..400)
+        .map(|n| &*Box::leak(format!("{n}").into_boxed_str()))
+        .collect();
+    let changes: Vec<Change> = names.iter().map(|n| (Some(*n), ONE, 1)).collect();
+    for input in [0, 1] {
+        let step = op
+            .process(input, &batch(&changes), &mut local)
+            .expect("a step");
+        assert!(
+            matches!(step, OperatorOutput::NeedMoreInput(None)),
+            "{step:?}"
+        );
+    }
+    let held = task_of(&mut local).expect("the task").memory.size();
+    let barrier = EmitTrigger::Barrier(BarrierFrame {
+        epoch: EpochId(1),
+        kind: BarrierKind::EpochOnly,
+    });
+    for _ in 0..2 {
+        let step = op.emit(&barrier, &mut local).await.expect("a step");
+        assert!(matches!(step, EmitStep::NeedMemory { .. }), "{step:?}");
+        let task = task_of(&mut local).expect("the task");
+        assert_eq!(task.memory.size(), held, "only the Δ is still held");
+    }
+}
+
+#[tokio::test]
 async fn only_the_projected_columns_are_returned() {
     let backend = Arc::new(MemoryBackend::default());
     let mut projected = spec(&backend, 2);
@@ -370,7 +545,7 @@ async fn a_late_retraction_follows_the_policy() {
     })
     .await;
     run.step(&[(0, &[(A, ONE, -1)]), (1, &[(A, TWO, 1)])]).await;
-    assert_eq!(run.op.late_dropped(&mut run.local).expect("the task"), 1);
+    assert_eq!(dropped(&run.op.take_late(&mut run.local)), 1);
     run.step(&[(0, &[(A, ONE, 1)])]).await;
     assert_eq!(run.sink, sink(&[(&[A, ONE, A, TWO], 1)]));
 }
@@ -544,6 +719,16 @@ fn a_spec_that_does_not_fit_together_is_refused() {
         "a flag without a key",
     );
     refused(
+        &|s| {
+            *s = spec(&backend, 3);
+            s.null_safe = Vec::new();
+            for side in &mut s.inputs {
+                side.keys = Vec::new();
+            }
+        },
+        "three inputs without a key",
+    );
+    refused(
         &|s| s.schema = strings(&["k"]),
         "an output of another width",
     );
@@ -636,5 +821,94 @@ proptest! {
                 }
             }
         });
+    }
+}
+
+/// Every pair of the two inputs' rows.
+fn product(inputs: &Copies) -> Sink {
+    let rows = |input: &[[i64; VALUES.len()]; KEYS.len()]| {
+        let mut rows = Vec::new();
+        for (key, copies) in KEYS.iter().zip(input) {
+            for (value, copies) in VALUES.iter().zip(copies) {
+                rows.push(([key.map(str::to_owned), value.map(str::to_owned)], *copies));
+            }
+        }
+        rows
+    };
+    let mut joined = Sink::new();
+    for (left, l) in rows(&inputs[0]) {
+        for (right, r) in rows(&inputs[1]) {
+            if l * r != 0 {
+                joined.insert([left.clone(), right].concat(), l * r);
+            }
+        }
+    }
+    joined
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// The same without a key: the sink holds the product of the inputs.
+    #[test]
+    fn without_a_key_the_sink_holds_the_product(
+        epochs in prop::collection::vec(
+            (
+                prop::collection::vec(
+                    (0..2_usize, 0..KEYS.len(), 0..VALUES.len(), any::<bool>()),
+                    0..12,
+                ),
+                0..3_u8,
+            ),
+            1..6,
+        )
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        runtime.block_on(async {
+            let backend = Arc::new(MemoryBackend::default());
+            let spec = keyless(&backend);
+            let mut run = Run::new(spec.clone()).await;
+            let mut copies: Copies = vec![[[0; VALUES.len()]; KEYS.len()]; 2];
+            for (changes, barrier) in epochs {
+                let changes: Vec<(u32, [Change; 1])> = changes
+                    .into_iter()
+                    .map(|(input, key, value, insert)| {
+                        let count = &mut copies[input][key][value];
+                        let weight = if insert || *count == 0 { 1 } else { -1 };
+                        *count += weight;
+                        let input = u32::try_from(input).expect("a small number");
+                        (input, [(KEYS[key], VALUES[value], weight)])
+                    })
+                    .collect();
+                let batches: Vec<Input<'_>> =
+                    changes.iter().map(|(input, change)| (*input, change.as_slice())).collect();
+                let kind = if barrier == 0 { BarrierKind::EpochOnly } else { BarrierKind::Checkpoint };
+                let snapshots = run.epoch(&batches, kind).await.expect("an epoch");
+                assert_eq!(run.sink, product(&copies));
+                if barrier == 2 {
+                    run = run.restart(spec.clone(), snapshots).await;
+                }
+            }
+        });
+    }
+}
+
+/// A damaged row of either side fails the epoch that reads it, with a key and without one.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    let class = krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt;
+    for of in [|b: &Arc<MemoryBackend>| spec(b, 2), keyless] {
+        crate::ivm_state::damage::refuses_damage(2, class, async |backend| {
+            let mut run = Run::new(StreamDeltaJoinSpec {
+                backend,
+                ..of(&Arc::default())
+            })
+            .await;
+            let rows: &[Change] = &[(A, ONE, 1)];
+            let kind = BarrierKind::Checkpoint;
+            run.epoch(&[(0, rows), (1, rows)], kind).await?;
+            run.epoch(&[(0, rows), (1, rows)], kind).await.map(drop)
+        })
+        .await;
     }
 }

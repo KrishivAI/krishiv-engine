@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use delta_kernel::StorageHandler as _;
 use krishiv_common::error::KrishivError;
 use serde_json::{Map, Value};
 
-use super::{DeltaMvTable, LogState, parse_schema};
-use crate::commit::winner::{FileAction, WinningCommit};
+use super::{DeltaMvTable, LogState, from_kernel, internal, parse_schema};
+use crate::commit::winner::{FileAction, WinningCommit, commit_url};
 
 const MAPPING: &str = "delta.columnMapping.mode";
 
@@ -93,7 +94,14 @@ impl DeltaMvTable {
         if head <= since && to.is_none() {
             return done(SourceChange::Unchanged);
         }
-        let start = self.state_at(since).await?;
+        let start = match self.state_at(since).await {
+            Ok(start) => start,
+            // A cleanup can leave the commit of `since` and take the older ones it builds on.
+            Err(_) if !self.can_be_built(since).await? => {
+                return done(SourceChange::HistoryExpired);
+            }
+            Err(e) => return Err(e),
+        };
         if start.id != table_id {
             return done(SourceChange::TableReplaced);
         }
@@ -109,6 +117,74 @@ impl DeltaMvTable {
         }
         done(walk.finish())
     }
+
+    /// Whether the log still has the files that a snapshot of `version` is built from.
+    async fn can_be_built(&self, version: u64) -> Result<bool, KrishivError> {
+        let root = self.label();
+        self.engine
+            .delta_blocking(move |e| -> Result<bool, KrishivError> {
+                let first = commit_url(e.table_root(), 0)?;
+                let log = (first.join("./")).map_err(|e| internal(format!("log folder: {e}")))?;
+                let listed =
+                    (e.storage().list_from(&log)).map_err(|err| from_kernel(&err, &root))?;
+                // The kernel passes over an empty checkpoint file, and reads an empty commit.
+                let mut names = Vec::new();
+                for file in listed {
+                    let file = file.map_err(|err| from_kernel(&err, &root))?;
+                    if let Some(name) = file.location.as_str().strip_prefix(log.as_str())
+                        && (file.size > 0 || !name.contains(".checkpoint."))
+                    {
+                        names.push(name.to_owned());
+                    }
+                }
+                Ok(log_builds(&names, version))
+            })
+            .await?
+    }
+}
+
+/// The number `field` of a log file's name is, written with `len` digits.
+fn digits(field: &str, len: usize) -> Option<u64> {
+    let is_number = field.len() == len && field.bytes().all(|b| b.is_ascii_digit());
+    field.parse().ok().filter(|_| is_number)
+}
+
+/// Whether a log of the files `names` builds `version`: from its newest complete checkpoint up to `version`, or from
+/// the first commit when it has none, every commit is there. A file counts only under a name the kernel reads too.
+pub(super) fn log_builds(names: &[String], version: u64) -> bool {
+    let mut commits = BTreeSet::new();
+    let mut checkpoints = BTreeSet::new();
+    let mut parts: HashMap<(u64, u64), BTreeSet<u64>> = HashMap::new();
+    for name in names {
+        let mut fields = name.split('.');
+        let Some(at) = fields.next().and_then(|at| digits(at, 20)) else {
+            continue;
+        };
+        match fields.collect::<Vec<_>>()[..] {
+            ["json"] => {
+                commits.insert(at);
+            }
+            // A classic checkpoint, or one named with a UUID.
+            ["checkpoint", "parquet"] => {
+                checkpoints.insert(at);
+            }
+            ["checkpoint", uuid, "parquet" | "json"] if uuid.len() == 36 => {
+                checkpoints.insert(at);
+            }
+            ["checkpoint", part, of, "parquet"] => {
+                if let (Some(part), Some(of)) = (digits(part, 10), digits(of, 10))
+                    && (1..=of).contains(&part)
+                {
+                    parts.entry((at, of)).or_default().insert(part);
+                }
+            }
+            _ => {}
+        }
+    }
+    let whole = (parts.iter()).filter(|((_, of), parts)| parts.len() as u64 == *of);
+    checkpoints.extend(whole.map(|((at, _), _)| *at));
+    let first = (checkpoints.range(..=version).next_back()).map_or(0, |at| at.saturating_add(1));
+    (first..=version).all(|v| commits.contains(&v))
 }
 
 /// What the commits read so far add up to.

@@ -150,12 +150,15 @@ A `NEAREST BY` join is ranked by such a window; the join it reads must itself be
 
 `ORDER BY` with a literal `LIMIT` or `OFFSET` keeps the sorted rows and updates the ones in range. Rows that tie on the
 `ORDER BY` columns are ordered by the remaining columns, so every refresh keeps the same rows. An `ASOF JOIN`
-that looks backward (`>=` or `>`) or forward (`<=` or `<`) on two values of one type updates the left rows whose
-match changed.
+that looks backward (`>=` or `>`) on two values of one type updates the left rows whose match changed. One that looks
+forward (`<=` or `<`) does so on strings, binary and booleans; on numbers, dates and times it needs a full refresh.
+Right rows that tie on the compared value are ordered by the remaining columns of the right side: the last of them
+matches looking backward, the first looking forward, in every refresh. Comparisons of columns are fine in `ON`; a
+condition that can raise an error, such as one with arithmetic or a division, needs a full refresh.
 
 An inner join without an equality, a cross join, and an uncorrelated scalar subquery over an aggregate without
-`GROUP BY` keep both inputs. A change to one side reads the rows of the other side it can match: with a range condition
-only that range, otherwise every row, so keep one side small.
+`GROUP BY` keep both inputs. A change to one side reads every row of the other side, also with a range condition, and
+the whole join runs in one task, so keep one side small.
 
 A recursive CTE with `UNION ALL` keeps the rows of every round and updates the rounds a change reaches. Its recursive
 term may filter, project and join the previous round with inner or cross joins. With a recursion limit, or with an
@@ -184,7 +187,7 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `limit` | LIMIT, OFFSET or TAIL with no ORDER BY | accept a full refresh |
 | `sort_limit` | ORDER BY with TAIL, with a LIMIT or OFFSET that is not a literal, or over a column without a total order | accept a full refresh |
 | `window` | a window function (no longer reported) | accept a full refresh |
-| `asof_join` | an as-of join that is nearest or within a tolerance, or compares two types | accept a full refresh |
+| `asof_join` | an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, has a condition besides its key equalities that may raise an error, or reads a right side with a column without a total order | accept a full refresh |
 | `nearest_by_join` | NEAREST BY join (no longer reported) | accept a full refresh |
 | `recursive_cte` | a recursive CTE with a limit, or whose recursive term reads the previous round other than row by row and through inner or cross joins | accept a full refresh |
 | `python_udtf` | a Python table function that is not deterministic, or that reads a TABLE argument or LATERAL columns, or mapInPandas, mapInArrow, applyInPandas or cogroup | accept a full refresh |
@@ -217,12 +220,12 @@ When several hold at once, the one listed first is reported first.
 | `non_deterministic_expression` | the query calls a function that is not deterministic outside the non-key columns of a view with a PRIMARY KEY, or one that could not be resolved | full refresh | refused at CREATE | full refresh |
 | `time_dependent_projection` | the query reads the current time outside a filter or join condition | full refresh | refused at CREATE | full refresh |
 | `definition_changed` | the view definition changed and was deployed with a full refresh | full refresh | full refresh | does not arise |
-| `missing_operator_state` | the saved incremental state is missing or unreadable | full refresh | refresh fails | does not arise |
+| `missing_operator_state` | the saved incremental state is missing or unreadable, or this version cannot maintain the view's query from changes | full refresh | refresh fails | does not arise |
 | `mv_table_history_expired` | commits after the recorded view version were cleaned up | full refresh | refresh fails | does not arise |
 | `mv_table_modified_externally` | someone else wrote to the view's table | full refresh | refresh fails | does not arise |
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
-| `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is full_refresh | full refresh | full refresh | does not arise |
+| `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is not error | full refresh | full refresh | does not arise |
 | `incremental_plan_failed` | building the plan of the incremental refresh failed | full refresh | refresh fails | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 

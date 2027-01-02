@@ -223,7 +223,7 @@ pub(crate) fn select(planned: Planned, output: &[BoundColumn], name: &str) -> Re
 }
 
 /// `range(start, end, step, numSlices)`: one `id BIGINT NOT NULL` column.
-pub(super) fn range_node(
+pub(crate) fn range_node(
     start: i64,
     end: i64,
     step: i64,
@@ -360,10 +360,21 @@ pub(crate) fn unsupported(feature: &str) -> KrishivError {
     .into()
 }
 
+/// The columns of a loop over an anchor of the schema `anchor`: the recursive term may make one nullable.
+pub(crate) fn loop_schema(anchor: &SchemaRef, output: &[BoundColumn]) -> SchemaRef {
+    let fields: Vec<arrow_schema::Field> = (anchor.fields().iter().zip(output))
+        .map(|(f, c)| {
+            arrow_schema::Field::new(c.name.clone(), f.data_type().clone(), c.nullable)
+                .with_metadata(f.metadata().clone())
+        })
+        .collect();
+    Arc::new(arrow_schema::Schema::new(fields))
+}
+
 /// The bounds of a loop: `MAX RECURSION LEVEL` over
 /// `spark.sql.cteRecursionLevelLimit`, and `spark.sql.cteRecursionRowLimit`
 /// (a negative value: none).
-pub(super) fn loop_limits(
+pub(crate) fn loop_limits(
     config: &krishiv_common::config::Config,
     max_level: Option<u32>,
 ) -> LoopLimits {

@@ -45,7 +45,7 @@ impl TopN {
     ) -> Result<Self> {
         let key = NormKeyEncoder::new(partition_types)?;
         Ok(Self {
-            rows: OrderedSet::new(operator_id, "topn_rows", key, sort),
+            rows: OrderedSet::new(operator_id, "topn_rows", key, sort)?,
             range,
         })
     }

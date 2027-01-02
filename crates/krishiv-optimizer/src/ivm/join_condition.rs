@@ -12,7 +12,7 @@ use super::rewrite::{equi_pairs, inner_join, internal, join_conjuncts, same_key_
 use crate::expr;
 
 /// The condition of an [`IvmOp::DeltaJoin`] or an [`IvmOp::DeltaMatchJoin`], apart from its key expressions, which
-/// its [`IvmOp::Arrange`] inputs hold.
+/// its [`IvmOp::Arrange`] inputs hold, or the whole condition of an [`IvmOp::DeltaThetaJoin`], which has no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaintainedJoinCondition {
     /// Per key slot, whether NULL equals NULL: every equality of the slot is `<=>`.
@@ -24,7 +24,7 @@ pub struct MaintainedJoinCondition {
 /// The condition of the join `join` maintains.
 ///
 /// # Errors
-/// An internal error when `join` is no `DeltaJoin` or `DeltaMatchJoin`, or when its inputs are not the ones the
+/// An internal error when `join` is no `DeltaJoin`, `DeltaMatchJoin` or `DeltaThetaJoin`, or when its inputs are not the ones the
 /// rewrite gives it.
 pub fn maintained_join_condition(join: &IvmPlan) -> Result<MaintainedJoinCondition, KrishivError> {
     let PlanNode::Join {
@@ -38,7 +38,7 @@ pub fn maintained_join_condition(join: &IvmPlan) -> Result<MaintainedJoinConditi
     };
     let merges = match join.op() {
         IvmOp::DeltaJoin => matches!(kind, JoinKind::Inner | JoinKind::Cross),
-        IvmOp::DeltaMatchJoin => false,
+        IvmOp::DeltaMatchJoin | IvmOp::DeltaThetaJoin => false,
         _ => return Err(internal("a join condition of an operator that is no join")),
     };
     let conjuncts = join_conjuncts(condition);
@@ -47,6 +47,9 @@ pub fn maintained_join_condition(join: &IvmPlan) -> Result<MaintainedJoinConditi
         null_safe: top.keys.iter().map(|k| k.null_safe).collect(),
         residual: top.residual,
     };
+    if matches!(join.op(), IvmOp::DeltaThetaJoin) && !out.null_safe.is_empty() {
+        return Err(internal("a join without an equality has one"));
+    }
     let (l, r): (Vec<_>, Vec<_>) = top.keys.into_iter().map(|k| (k.left, k.right)).unzip();
     // The walk of `join_leaves`: a child join on the same key tuple is part of this join.
     let mut leaves = 0;

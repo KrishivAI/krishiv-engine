@@ -31,6 +31,7 @@ pub use run::{
     AckKind, AckSink, FrameInput, FrameOutput, FrameStep, PassThrough, SourceCut, SourcePositions,
     StepInput, StreamTask, TaskMeter, TaskTimes,
 };
+pub(crate) use source::yield_once;
 pub use source::{
     ContinuousControl, ControlInput, DEFAULT_IDLE_BACKOFF, EpochSourceInput, SourceControl,
     SourceInput,

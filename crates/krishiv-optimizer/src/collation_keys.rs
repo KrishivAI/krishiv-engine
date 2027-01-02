@@ -36,7 +36,8 @@ use crate::restrict::max_id;
 
 type Res<T> = Result<T, KrishivError>;
 
-fn registry(name: &str) -> Res<FunctionId> {
+/// The built-in function `name`, as a resolved call names it.
+pub(crate) fn registry(name: &str) -> Res<FunctionId> {
     let profile = SparkProfile::ALL.into_iter().max();
     match profile.map(|p| builtins().lookup(name, p)) {
         Some(Lookup::Found(def)) => Ok(FunctionId::Registry {

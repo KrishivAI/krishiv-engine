@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Whether the checkpoint a saved state names is still in storage and not an older one, and which state it names that
-//! storage no longer has. A start fails the same way when state files are gone and when they are damaged; a view may be
-//! recomputed only after the first, since a recompute would hide the second.
+//! storage no longer has. A start fails the same way when state files are gone and when they are damaged; a view is always
+//! recomputed after the first, and after the second only when `krishiv.stream.recovery.onCorruptCheckpoint` allows it.
 
 use std::collections::BTreeSet;
 

@@ -45,6 +45,7 @@ fn tpcds_physical_plans() {
         let physical = DefaultPlanner
             .plan(&optimized, &planning)
             .unwrap_or_else(|e| panic!("q{q:02}: {e}"));
+        super::tpch::assert_no_stream_node(&physical, &format!("q{q:02}"));
         insta::assert_snapshot!(format!("q{q:02}"), physical.to_string());
     }
 }

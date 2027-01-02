@@ -18,8 +18,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom};
 /// The spec of `plan` over `input`.
 ///
 /// # Errors
-/// `INTERNAL_ERROR` for a DISTINCT aggregate, an output that is not final or a grouping column the input does not
-/// have; the error of a grouping column whose type has no Krishiv type.
+/// `INTERNAL_ERROR` for an output that is not final or a grouping column the input does not have; the error of a grouping column whose type has no Krishiv type.
 pub fn recompute_spec(
     plan: &StreamAggregatePlan,
     input: SchemaRef,
@@ -30,11 +29,6 @@ pub fn recompute_spec(
     restore: Option<RestoreFrom>,
 ) -> Result<StreamRecomputeSpec> {
     let aggregate = &plan.aggregate;
-    if aggregate.distinct.contains(&true) {
-        return Err(internal(
-            "a DISTINCT aggregate reached a stream recompute without its distinct step",
-        ));
-    }
     if !matches!(aggregate.output, AggregateOutput::Final) {
         return Err(internal("a stream recompute's aggregate is not final"));
     }
@@ -53,6 +47,7 @@ pub fn recompute_spec(
             unsorted_map_keys_from: aggregate.unsorted_map_keys_from.unwrap_or(usize::MAX),
             udafs: eval.udafs,
         },
+        distinct: aggregate.distinct.clone(),
         key_types,
         late,
         backend,

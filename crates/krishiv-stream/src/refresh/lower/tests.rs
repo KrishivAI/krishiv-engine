@@ -123,6 +123,45 @@ pub(in crate::refresh) fn scan() -> PhysNode {
     PhysNode::StreamDeltaScan(Box::new(scan_plan(None, None)))
 }
 
+/// `range(0, end)`.
+pub(in crate::refresh) fn range(end: i64) -> PhysNode {
+    PhysNode::Range(krishiv_exec::physical::RangeNode {
+        start: 0,
+        end,
+        step: 1,
+        num_slices: None,
+        output: krishiv_plan::AttrId(9),
+    })
+}
+
+/// `range(0, end)` with the column of [`scan`], so that a union takes both.
+pub(in crate::refresh) fn numbers(end: i64) -> PhysNode {
+    use krishiv_exec::physical::ProjectItemPlan;
+    let (index, name) = (0, Some("v".to_owned()));
+    PhysNode::Expand {
+        input: Box::new(range(end)),
+        layout: vec![krishiv_plan::AttrId(9)],
+        projections: vec![vec![ProjectItemPlan::Column { index, name }]],
+        nullable: vec![true],
+        subqueries: Vec::new(),
+    }
+}
+
+/// Every row of `left` with every row of `right`, and of each the columns listed.
+pub(in crate::refresh) fn product(left: (PhysNode, usize), right: (PhysNode, usize)) -> PhysNode {
+    let side = |(input, width)| DeltaJoinInput {
+        input,
+        keys: Vec::new(),
+        projection: (0..width).collect(),
+    };
+    PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
+        operator_id: JOIN,
+        inputs: vec![side(left), side(right)],
+        null_safe: Vec::new(),
+        residual: None,
+    })
+}
+
 pub(in crate::refresh) fn distinct(input: PhysNode) -> PhysNode {
     PhysNode::StreamDistinct(StreamDistinctPlan {
         input: Box::new(input),
@@ -179,6 +218,97 @@ pub(in crate::refresh) fn joined() -> PhysNode {
     aggregate(GROUPS, join, vec![0], vec![AggregateExpr::count_star("c")])
 }
 
+/// `SELECT v, sum(v) OVER (ORDER BY v ROWS …)`, or over each `v` when `by_value`.
+pub(in crate::refresh) fn windowed(input: PhysNode, by_value: bool) -> PhysNode {
+    use krishiv_exec::physical::{StreamDedupKey, StreamWindowOutput, StreamWindowPlan};
+    use krishiv_exec::window::{FrameUnits, WindowFrame, WindowFunction, WindowFunctionPlan};
+    let sum = AggregateExpr::new(AggregateFunction::Sum, 0, ArrowType::Int64, "s");
+    let key = StreamDedupKey {
+        column: 0,
+        field: None,
+        data_type: krishiv_types::DataType::Long,
+    };
+    PhysNode::StreamWindow(StreamWindowPlan {
+        operator_id: DISTINCT,
+        input: Box::new(input),
+        partition_by: if by_value { vec![key] } else { Vec::new() },
+        order_by: if by_value {
+            Vec::new()
+        } else {
+            vec![by(false)]
+        },
+        functions: vec![WindowFunctionPlan {
+            function: WindowFunction::Aggregate(sum),
+            frame: if by_value {
+                WindowFrame::whole(FrameUnits::Rows)
+            } else {
+                WindowFrame::running(FrameUnits::Rows)
+            },
+            filter: None,
+            name: "s".to_owned(),
+        }],
+        retracts: true,
+        time: None,
+        output: StreamWindowOutput::Changelog,
+    })
+}
+
+fn by(descending: bool) -> krishiv_exec::SortKey {
+    krishiv_exec::SortKey {
+        column: 0,
+        descending,
+        nulls_first: false,
+    }
+}
+
+/// `SELECT v … ORDER BY v DESC LIMIT limit`.
+pub(in crate::refresh) fn largest(input: PhysNode, limit: u64) -> PhysNode {
+    use krishiv_exec::physical::{StreamTopNOutput, StreamTopNPlan};
+    PhysNode::StreamTopN(StreamTopNPlan {
+        operator_id: GROUPS,
+        input: Box::new(input),
+        partition_by: Vec::new(),
+        order_by: vec![by(true)],
+        function: krishiv_exec::window::RankLike::RowNumber,
+        limit,
+        retracts: true,
+        time: None,
+        output: StreamTopNOutput::Changelog,
+    })
+}
+
+pub(in crate::refresh) fn union(inputs: Vec<PhysNode>) -> PhysNode {
+    PhysNode::Union { inputs }
+}
+
+/// `SELECT v, x`: of each row a copy with `v` and one with NULL, `x` 0 and 1.
+pub(in crate::refresh) fn expand(input: PhysNode) -> PhysNode {
+    use krishiv_exec::physical::ProjectItemPlan;
+    use krishiv_plan::{AttrId, Expr, ExprNode, Literal};
+    let set = |value: ProjectItemPlan, id: i64| {
+        let id = Arc::new(Expr::new(ExprNode::Literal(Literal::Long(id))));
+        let name = "x".to_owned();
+        vec![value, ProjectItemPlan::Expr { name, expr: id }]
+    };
+    let (index, name) = (0, None);
+    PhysNode::Expand {
+        input: Box::new(input),
+        layout: vec![AttrId(1)],
+        projections: vec![
+            set(ProjectItemPlan::Column { index, name }, 0),
+            set(
+                ProjectItemPlan::NullOf {
+                    index,
+                    name: "v".to_owned(),
+                },
+                1,
+            ),
+        ],
+        nullable: vec![true, false],
+        subqueries: Vec::new(),
+    }
+}
+
 pub(in crate::refresh) fn physical(root: PhysNode) -> PhysicalPlan {
     let env = ExprEnv {
         ansi: true,
@@ -216,13 +346,26 @@ pub(in crate::refresh) fn lower(
         // The slots follow from the names, so every refresh of a plan has the same.
         layouts: BTreeMap::new(),
         eval: StreamAggregateEval::default(),
+        late: LateRetraction::Error,
     };
     let worker = WorkerContext::new(Arc::new(MemoryTables::new()));
-    let mut tables = (0..).zip(tables);
-    lower_refresh(&physical(root), &worker, &state, |_| {
-        let (id, table) = tables.next().expect("a table for each scan");
+    let (mut ids, mut tables) = ((0..).map(SourceId), tables.iter());
+    lower_refresh(&physical(root), &worker, &state, |leaf| {
+        let id = ids.next().expect("an id for each source");
+        if let Some(constant) = Constant::of(leaf) {
+            let to = TableVersion(0);
+            return Ok(ChangeBinding {
+                id,
+                source: Arc::new(constant),
+                range: SourceRange {
+                    from: from.map(|_| to),
+                    to,
+                },
+            });
+        }
+        let table = tables.next().expect("a table for each scan");
         Ok(ChangeBinding {
-            id: SourceId(id),
+            id,
             source: Arc::clone(table) as Arc<dyn ChangeSource>,
             range: SourceRange {
                 from: from.map(TableVersion),
@@ -446,6 +589,161 @@ async fn the_next_refresh_may_run_in_another_number_of_tasks() {
     }
 }
 
+/// Three tables of the unions below: `v` with its weight, a whole read and its changes.
+fn three_tables() -> [Arc<MemoryChanges>; 3] {
+    [
+        Arc::new(MemoryChanges::new(&[&[(1, 1), (2, 2)], &[(2, -1), (4, 1)]])),
+        Arc::new(MemoryChanges::new(&[&[(1, 1), (3, 1)], &[(1, -1)]])),
+        Arc::new(MemoryChanges::new(&[&[(3, 2)], &[(3, -2), (5, 1)]])),
+    ]
+}
+
+#[tokio::test]
+async fn a_union_sends_the_rows_of_every_input_to_the_view() {
+    for nested in [
+        || union(vec![scan(), scan(), scan()]),
+        || union(vec![union(vec![scan(), scan()]), scan()]),
+        || union(vec![scan(), union(vec![scan(), scan()])]),
+    ] {
+        for count in [(1, 1), (3, 2)] {
+            let (before, after) = two_refreshes(nested, &three_tables(), count).await;
+            assert_eq!(before, rows(&[([1], 2), ([2], 2), ([3], 3)]), "{count:?}");
+            let expected = rows(&[([1], 1), ([2], 1), ([3], 1), ([4], 1), ([5], 1)]);
+            assert_eq!(after, expected, "{count:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_operator_reads_every_input_of_a_union_as_one() {
+    fn groups() -> PhysNode {
+        let input = union(vec![scan(), distinct(scan()), scan()]);
+        aggregate(GROUPS, input, vec![0], vec![AggregateExpr::count_star("c")])
+    }
+    for count in [(1, 1), (4, 4), (3, 1), (1, 3)] {
+        let (before, after) = two_refreshes(groups, &three_tables(), count).await;
+        let expected = rows(&[([1, 2], 1), ([2, 2], 1), ([3, 3], 1)]);
+        assert_eq!(before, expected, "{count:?}");
+        let expected = rows(&[
+            ([1, 1], 1),
+            ([2, 1], 1),
+            ([3, 1], 1),
+            ([4, 1], 1),
+            ([5, 1], 1),
+        ]);
+        assert_eq!(after, expected, "{count:?}");
+    }
+}
+
+/// A join tells its two inputs apart when one of them has several edges, whichever it is.
+#[tokio::test]
+async fn a_join_reads_a_union_as_one_of_its_inputs() {
+    fn of(left: PhysNode, right: PhysNode) -> PhysNode {
+        let side = |input| DeltaJoinInput {
+            input,
+            keys: vec![0],
+            projection: vec![0],
+        };
+        let join = PhysNode::StreamDeltaJoin(StreamDeltaJoinPlan {
+            operator_id: JOIN,
+            inputs: vec![side(left), side(right)],
+            null_safe: vec![false],
+            residual: None,
+        });
+        aggregate(GROUPS, join, vec![0], vec![AggregateExpr::count_star("c")])
+    }
+    // (1: 2, 2: 2, 3: 1) with (3: 2), then (1: 1, 2: 1, 3: 1, 4: 1) with (5: 1).
+    let left = || of(union(vec![scan(), scan()]), scan());
+    // (1: 1, 2: 2) with (1: 1, 3: 3), then (2: 1, 4: 1, 1: 1) with (3: 1, 5: 1).
+    let right = || of(scan(), union(vec![scan(), scan()]));
+    for count in [(1, 1), (3, 3)] {
+        let (before, after) = two_refreshes(left, &three_tables(), count).await;
+        assert_eq!(before, rows(&[([3, 2], 1)]), "{count:?}");
+        assert_eq!(after, Rows::new(), "{count:?}");
+        let (before, after) = two_refreshes(right, &three_tables(), count).await;
+        assert_eq!(before, rows(&[([1, 1], 1)]), "{count:?}");
+        assert_eq!(after, Rows::new(), "{count:?}");
+    }
+}
+
+/// Without a key every row goes to one task, however many run.
+#[tokio::test]
+async fn a_join_without_a_key_pairs_the_rows_of_all_tasks() {
+    fn cross() -> PhysNode {
+        product((scan(), 1), (scan(), 1))
+    }
+    // (1: 1, 2: 2) with (1: 1, 3: 1), then (1: 1, 2: 1, 4: 1) with (3: 1).
+    for count in [(1, 1), (4, 4), (3, 1), (1, 3)] {
+        let (before, after) = two_refreshes(cross, &three_tables()[..2], count).await;
+        let expected = rows(&[([1, 1], 1), ([1, 3], 1), ([2, 1], 2), ([2, 3], 2)]);
+        assert_eq!(before, expected, "{count:?}");
+        let expected = rows(&[([1, 3], 1), ([2, 3], 1), ([4, 3], 1)]);
+        assert_eq!(after, expected, "{count:?}");
+    }
+}
+
+/// A side that no column is read of still says how often the other side's rows come.
+#[tokio::test]
+async fn a_join_counts_the_rows_of_a_side_without_columns() {
+    for count in [(1, 1), (4, 4), (1, 3)] {
+        let cross = || product((scan(), 1), (scan(), 0));
+        let (before, after) = two_refreshes(cross, &three_tables()[..2], count).await;
+        assert_eq!(before, rows(&[([1], 2), ([2], 4)]), "{count:?}");
+        assert_eq!(after, rows(&[([1], 1), ([2], 1), ([4], 1)]), "{count:?}");
+    }
+}
+
+/// A constant gives its rows to the first refresh only, and a join keeps them for the later ones.
+#[tokio::test]
+async fn a_constant_relation_gives_its_rows_once() {
+    for count in [(1, 1), (4, 4), (3, 1), (1, 3)] {
+        let table = &three_tables()[..1];
+        let both = || union(vec![scan(), numbers(2)]);
+        let (before, after) = two_refreshes(both, table, count).await;
+        assert_eq!(before, rows(&[([0], 1), ([1], 2), ([2], 2)]), "{count:?}");
+        let expected = rows(&[([0], 1), ([1], 2), ([2], 1), ([4], 1)]);
+        assert_eq!(after, expected, "{count:?}");
+
+        let cross = || product((range(2), 1), (scan(), 1));
+        let (before, after) = two_refreshes(cross, table, count).await;
+        let expected = rows(&[([0, 1], 1), ([0, 2], 2), ([1, 1], 1), ([1, 2], 2)]);
+        assert_eq!(before, expected, "{count:?}");
+        let expected = [[0, 1], [0, 2], [0, 4], [1, 1], [1, 2], [1, 4]].map(|row| (row, 1));
+        assert_eq!(after, rows(&expected), "{count:?}");
+
+        let one = || product((PhysNode::OneRow, 0), (scan(), 1));
+        let (before, after) = two_refreshes(one, table, count).await;
+        assert_eq!(before, rows(&[([1], 1), ([2], 2)]), "{count:?}");
+        assert_eq!(after, rows(&[([1], 1), ([2], 1), ([4], 1)]), "{count:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_expansion_gives_every_copy_the_weight_of_its_row() {
+    fn plan() -> PhysNode {
+        let count = vec![AggregateExpr::count_star("c")];
+        aggregate(
+            GROUPS,
+            expand(union(vec![scan(), scan()])),
+            vec![0, 1],
+            count,
+        )
+    }
+    let expected = |values: &[(i64, i64)], all: i64| {
+        let mut expected: Rows = (values.iter())
+            .map(|(v, n)| (vec![Some(*v), Some(0), Some(*n)], 1))
+            .collect();
+        expected.insert(vec![None, Some(1), Some(all)], 1);
+        expected
+    };
+    for count in [(1, 1), (3, 2)] {
+        let (before, after) = two_refreshes(plan, &three_tables()[..2], count).await;
+        assert_eq!(before, expected(&[(1, 2), (2, 2), (3, 1)], 5), "{count:?}");
+        let after_changes = expected(&[(1, 1), (2, 1), (3, 1), (4, 1)], 4);
+        assert_eq!(after, after_changes, "{count:?}");
+    }
+}
+
 #[test]
 fn a_plan_that_cannot_be_refreshed_is_refused() {
     let table = [Arc::new(MemoryChanges::new(&[&[(1, 1)]]))];
@@ -453,7 +751,12 @@ fn a_plan_that_cannot_be_refreshed_is_refused() {
         let error = lower(root, &table, (None, 0), &backend(), &Restore::new()).unwrap_err();
         error.error_class().name().to_owned()
     };
-    assert_eq!(refused(PhysNode::OneRow), "KRISHIV_UNSUPPORTED_FEATURE");
+    let sample = PhysNode::Limit {
+        input: Box::new(scan()),
+        limit: 1,
+        offset: 0,
+    };
+    assert_eq!(refused(sample), "KRISHIV_UNSUPPORTED_FEATURE");
     // A key the input does not have.
     let count = vec![AggregateExpr::count_star("c")];
     assert_eq!(
@@ -479,4 +782,38 @@ fn a_refresh_needs_a_task_and_no_more_than_the_key_groups() {
     assert!(lowered.tasks(&task_run, 0).is_err());
     assert!(lowered.tasks(&task_run, KEY_GROUPS + 1).is_err());
     assert_eq!(lowered.tasks(&task_run, 2).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_window_computes_the_partitions_that_changed() {
+    let table = [Arc::new(MemoryChanges::new(&[
+        &[(1, 1), (2, 2), (3, 1)],
+        &[(2, -1), (4, 1)],
+    ]))];
+    for count in [(1, 1), (3, 2), (2, 4)] {
+        let (before, after) = two_refreshes(|| windowed(scan(), false), &table, count).await;
+        let expected = rows(&[([1, 1], 1), ([2, 3], 1), ([2, 5], 1), ([3, 8], 1)]);
+        assert_eq!(before, expected, "{count:?}");
+        let expected = rows(&[([1, 1], 1), ([2, 3], 1), ([3, 6], 1), ([4, 10], 1)]);
+        assert_eq!(after, expected, "{count:?}");
+
+        let (before, after) = two_refreshes(|| windowed(scan(), true), &table, count).await;
+        let expected = rows(&[([1, 1], 1), ([2, 4], 2), ([3, 3], 1)]);
+        assert_eq!(before, expected, "{count:?}");
+        let expected = rows(&[([1, 1], 1), ([2, 2], 1), ([3, 3], 1), ([4, 4], 1)]);
+        assert_eq!(after, expected, "{count:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_top_n_takes_the_next_row_when_one_leaves() {
+    let table = [Arc::new(MemoryChanges::new(&[
+        &[(1, 1), (2, 2), (3, 1)],
+        &[(3, -1), (2, -1)],
+    ]))];
+    for count in [(1, 1), (3, 2), (2, 4)] {
+        let (before, after) = two_refreshes(|| largest(scan(), 2), &table, count).await;
+        assert_eq!(before, rows(&[([3], 1), ([2], 1)]), "{count:?}");
+        assert_eq!(after, rows(&[([2], 1), ([1], 1)]), "{count:?}");
+    }
 }

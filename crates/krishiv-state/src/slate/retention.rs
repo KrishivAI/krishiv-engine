@@ -26,7 +26,7 @@ use object_store::path::Path;
 use uuid::Uuid;
 
 use super::handle_bytes::{SlateHandle, reads_format};
-use super::{SLATEDB_BACKEND, SlateDbBackend, load_err};
+use super::{SLATEDB_BACKEND, SlateDbBackend, load_err, store_err};
 use crate::backend::{Result, SweepReport};
 use crate::snapshot::StateSnapshot;
 
@@ -148,7 +148,7 @@ impl SlateDbBackend {
                     .store
                     .list_with_delimiter(Some(&self.full(rel)))
                     .await
-                    .map_err(|e| load_err("sweep: list instances", &e))?;
+                    .map_err(|e| store_err("sweep: list instances", &e))?;
                 next.extend(
                     listed
                         .common_prefixes

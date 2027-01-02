@@ -18,6 +18,7 @@ use proptest::prelude::*;
 use super::lower::{recompute_spec, recompute_state_names};
 use super::*;
 use crate::aggregate::lower::StreamAggregateEval;
+use crate::ivm_state::dropped;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 /// A change: its key, its value and its weight.
@@ -96,6 +97,7 @@ fn spec(
     let names =
         StreamRecomputeGroups::state_names(StateOperatorId(6), &key_types).expect("the names");
     StreamRecomputeSpec {
+        distinct: vec![false; aggregates.len()],
         operator: StateOperatorId(6),
         aggregate: AggregateSpec {
             input: schema(),
@@ -115,6 +117,19 @@ fn spec(
         layout: test_layout(&names),
         restore: None,
     }
+}
+
+/// `every_aggregate`, then `count(DISTINCT v), sum(DISTINCT v)`.
+fn distinct_spec(backend: &Arc<MemoryBackend>, keyed: bool) -> StreamRecomputeSpec {
+    let mut aggregates = every_aggregate();
+    aggregates.extend([
+        AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "values"),
+        AggregateExpr::new(AggregateFunction::Sum, 1, ArrowType::Int64, "total"),
+    ]);
+    let mut spec = spec(backend, keyed, aggregates);
+    let plain = spec.distinct.len() - 2;
+    spec.distinct[plain..].fill(true);
+    spec
 }
 
 fn context(memory: Option<usize>) -> StreamTaskContext {
@@ -458,7 +473,7 @@ async fn a_late_retraction_follows_the_policy() {
     })
     .await;
     run.step(&[&[(A, Some(1), -1), (B, Some(2), 1)]]).await;
-    assert_eq!(run.op.late_dropped(&mut run.local).expect("the task"), 1);
+    assert_eq!(dropped(&run.op.take_late(&mut run.local)), 1);
     run.step(&[&[(A, Some(1), 1)]]).await;
     assert_eq!(run.sink, sink(&[&[A, Some("1")], &[B, Some("2")]]));
 }
@@ -565,6 +580,46 @@ async fn an_unchanged_output_row_is_not_written_again() {
 }
 
 /// The output schema of a float inside a grouping column is that of the plan, not of the normalized key.
+#[tokio::test]
+async fn a_distinct_value_is_folded_once_whatever_its_weight() {
+    let backend = Arc::new(MemoryBackend::default());
+    let counted = || {
+        let count = AggregateExpr::new(AggregateFunction::Count, 1, ArrowType::Int64, "n");
+        let mut spec = spec(
+            &backend,
+            true,
+            vec![max(), count, AggregateExpr::count_star("c")],
+        );
+        spec.distinct = vec![false, true, false];
+        spec
+    };
+    let mut run = Run::new(counted()).await;
+    run.step(&[&[(A, Some(1), 20_000), (A, Some(2), 2)], &[(A, None, 1)]])
+        .await;
+    let row = [A, Some("2"), Some("2"), Some("20003")];
+    assert_eq!(run.sink, sink(&[&row]));
+    let snapshots = run.checkpoint(&[&[(A, Some(1), -19_999)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("2"), Some("2"), Some("4")]]));
+    let mut run = run.restart(counted(), snapshots).await;
+    run.step(&[&[(A, Some(2), -2)]]).await;
+    assert_eq!(run.sink, sink(&[&[A, Some("1"), Some("1"), Some("2")]]));
+}
+
+/// More values than one decoded chunk holds: a value seen in one chunk is known in the next.
+#[tokio::test]
+async fn distinct_values_are_compared_over_every_chunk() {
+    let backend = Arc::new(MemoryBackend::default());
+    // `big` is the distinct argument, so the stored rows of one value of it are far apart.
+    let mut big = AggregateExpr::new(AggregateFunction::Count, 3, ArrowType::Boolean, "n");
+    big.args = vec![3];
+    let mut spec = spec(&backend, false, vec![max(), big]);
+    spec.distinct = vec![false, true];
+    let mut run = Run::new(spec).await;
+    let rows: Vec<Change> = (0..20_000).map(|v| (A, Some(v), 1)).collect();
+    run.step(&[&rows]).await;
+    assert_eq!(run.sink, sink(&[&[Some("19999"), Some("2")]]));
+}
+
 #[test]
 fn a_nested_float_key_is_taken() {
     let backend = Arc::new(MemoryBackend::default());
@@ -627,6 +682,24 @@ fn a_spec_that_does_not_fit_together_is_refused() {
         &|s| s.aggregate.aggregates[0].mask = Some(4),
         "a filter that is not there",
     );
+    refused(&|s| s.distinct.clear(), "a call without its DISTINCT flag");
+    refused(
+        &|s| {
+            s.distinct = vec![true];
+            s.aggregate.aggregates[0].mask = Some(3);
+        },
+        "a DISTINCT call under a filter",
+    );
+    refused(
+        &|s| {
+            let mut other = s.aggregate.aggregates[0].clone();
+            other.args = vec![2];
+            other.arg_type = ArrowType::Float64;
+            s.aggregate.aggregates.push(other);
+            s.distinct = vec![true; 2];
+        },
+        "DISTINCT calls over different columns",
+    );
 }
 
 fn plan(group_by: Vec<usize>, distinct: bool, output: AggregateOutput) -> StreamAggregatePlan {
@@ -681,8 +754,14 @@ fn a_plan_node_becomes_the_spec_of_its_operator() {
 }
 
 #[test]
+fn a_distinct_call_keeps_its_flag() {
+    let spec = lower(&plan(vec![0], true, AggregateOutput::Final)).expect("a spec");
+    assert_eq!(spec.distinct, [true]);
+    StreamRecomputeGroups::new(spec).expect("an operator");
+}
+
+#[test]
 fn a_plan_the_planner_must_not_make_is_refused() {
-    assert!(lower(&plan(vec![0], true, AggregateOutput::Final)).is_err());
     assert!(lower(&plan(vec![0], false, AggregateOutput::Partial)).is_err());
     assert!(lower(&plan(vec![4], false, AggregateOutput::Final)).is_err());
 }
@@ -693,8 +772,8 @@ const VALUES: [Option<i64>; 4] = [None, Some(3), Some(8), Some(15)];
 /// The copies of each row, by key and value.
 type Copies = [[i64; VALUES.len()]; KEYS.len()];
 
-/// `every_aggregate` over the rows of `copies`, the way the operator must have kept it.
-fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
+/// `every_aggregate`, or with `distinct` the calls of `distinct_spec`, over the rows of `copies`, the way the operator must have kept it.
+fn full_group_by(copies: &Copies, keyed: bool, distinct: bool) -> Sink {
     let mut groups: BTreeMap<Option<&str>, Vec<Option<i64>>> = BTreeMap::new();
     if !keyed {
         groups.insert(None, Vec::new());
@@ -721,6 +800,11 @@ fn full_group_by(copies: &Copies, keyed: bool) -> Sink {
             Some(rows.len().to_string()),
             Some(values.iter().filter(|&&v| v > 10).count().to_string()),
         ]);
+        if distinct {
+            let values: std::collections::BTreeSet<i64> = values.into_iter().collect();
+            row.push(Some(values.len().to_string()));
+            row.push((!values.is_empty()).then(|| values.iter().sum::<i64>().to_string()));
+        }
         (row, 1)
     };
     groups.into_iter().map(row).collect()
@@ -733,6 +817,7 @@ proptest! {
     #[test]
     fn the_sink_holds_the_full_group_by(
         keyed in any::<bool>(),
+        distinct in any::<bool>(),
         epochs in prop::collection::vec(
             (
                 prop::collection::vec((0..KEYS.len(), 0..VALUES.len(), any::<bool>()), 0..12),
@@ -744,7 +829,11 @@ proptest! {
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         runtime.block_on(async {
             let backend = Arc::new(MemoryBackend::default());
-            let spec = spec(&backend, keyed, every_aggregate());
+            let spec = if distinct {
+                distinct_spec(&backend, keyed)
+            } else {
+                spec(&backend, keyed, every_aggregate())
+            };
             let mut run = Run::new(spec.clone()).await;
             let mut copies: Copies = Copies::default();
             for (changes, kind) in epochs {
@@ -767,8 +856,27 @@ proptest! {
                         run = run.restart(spec.clone(), snapshots).await;
                     }
                 }
-                assert_eq!(run.sink, full_group_by(&copies, keyed));
+                assert_eq!(run.sink, full_group_by(&copies, keyed, distinct));
             }
         });
+    }
+}
+
+/// A damaged input row or a damaged result of a group fails the epoch that reads it.
+#[tokio::test]
+async fn damaged_state_is_refused() {
+    let class = krishiv_common::error::ErrorClass::KrishivIvmStateCorrupt;
+    for keyed in [true, false] {
+        crate::ivm_state::damage::refuses_damage(2, class, async |backend| {
+            let mut run = Run::new(StreamRecomputeSpec {
+                backend,
+                ..spec(&Arc::default(), keyed, vec![max()])
+            })
+            .await;
+            let kind = BarrierKind::Checkpoint;
+            run.epoch(&[&[(A, Some(3), 1)]], kind).await?;
+            run.epoch(&[&[(A, Some(8), 1)]], kind).await.map(drop)
+        })
+        .await;
     }
 }

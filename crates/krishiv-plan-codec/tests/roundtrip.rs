@@ -77,6 +77,8 @@ variants!(
     StreamDeltaScan,
     StreamDeltaJoin,
     StreamMatchJoin,
+    StreamAsOfJoin,
+    StreamDeltaLoop,
     StreamSymmetricJoin,
     StreamDedup,
     StreamLimit,
@@ -134,6 +136,8 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamDeltaScan(_) => Variant::StreamDeltaScan,
         PhysNode::StreamDeltaJoin(_) => Variant::StreamDeltaJoin,
         PhysNode::StreamMatchJoin(_) => Variant::StreamMatchJoin,
+        PhysNode::StreamAsOfJoin(_) => Variant::StreamAsOfJoin,
+        PhysNode::StreamDeltaLoop(_) => Variant::StreamDeltaLoop,
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamDedup(_) => Variant::StreamDedup,
         PhysNode::StreamLimit(_) => Variant::StreamLimit,
@@ -865,6 +869,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "stream_aggregate_time"
             | "ivm_recompute_groups"
             | "ivm_match_join"
+            | "ivm_as_of_join"
             | "ivm_distinct"
             | "lookup_join_ordered_cached"
             | "lookup_join_left_unordered"

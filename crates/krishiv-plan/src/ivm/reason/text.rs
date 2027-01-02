@@ -113,7 +113,7 @@ impl NonIncrementalOp {
             ),
             Self::Window => ("a window function (no longer reported)", ACCEPT),
             Self::AsOfJoin => (
-                "an as-of join that is nearest or within a tolerance, or compares two types",
+                "an as-of join that is nearest or within a tolerance, looks forward on numbers, dates, times or nested values, compares two types, has a condition besides its key equalities that may raise an error, or reads a right side with a column without a total order",
                 ACCEPT,
             ),
             Self::NearestByJoin => ("NEAREST BY join (no longer reported)", ACCEPT),
@@ -168,7 +168,10 @@ impl RefreshReason {
             Self::DefinitionChanged => {
                 "the view definition changed and was deployed with a full refresh"
             }
-            Self::MissingOperatorState => "the saved incremental state is missing or unreadable",
+            Self::MissingOperatorState => {
+                "the saved incremental state is missing or unreadable, or this version cannot \
+                 maintain the view's query from changes"
+            }
             Self::MvTableHistoryExpired => {
                 "commits after the recorded view version were cleaned up"
             }
@@ -179,7 +182,7 @@ impl RefreshReason {
             }
             Self::LateRetractionFullRefresh => {
                 "a source change retracted a row the view's state does not hold and \
-                 krishiv.ivm.lateRetraction is full_refresh"
+                 krishiv.ivm.lateRetraction is not error"
             }
             Self::CostModelFull => "the cost model estimated that a full recompute is cheaper",
             Self::IncrementalPlanFailed => "building the plan of the incremental refresh failed",

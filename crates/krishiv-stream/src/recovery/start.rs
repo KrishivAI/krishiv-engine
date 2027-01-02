@@ -279,9 +279,9 @@ struct Choice {
 /// The refusal of a check, `KRISHIV_STREAM_WRITER_FENCED` or, without a writer token,
 /// `CONCURRENT_STREAM_LOG_UPDATE` when another run took the log, or a store error.
 ///
-/// `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest epoch record or
-/// `.restore` does not read, there are checkpoints or a record but no `.restore`, or the plan's
-/// sources do not match the checkpoint's. `CONCURRENT_STREAM_LOG_UPDATE` also when a later start may
+/// When the sources cannot get their ids (D9): `CANNOT_LOAD_STATE_STORE` if the newest epoch record or
+/// `.restore` is damaged, or there are checkpoints or a record but no `.restore`; `INTERNAL_ERROR` if the
+/// plan's sources do not match the checkpoint's. `CONCURRENT_STREAM_LOG_UPDATE` also when a later start may
 /// have given this one's new source ids too.
 pub async fn start<C: StartChecks + Sync>(
     log: &CheckpointLog,
@@ -809,27 +809,25 @@ async fn source_ids(
     config: &StartConfig,
     b_max: Option<u64>,
 ) -> Result<SourceMatch, KrishivError> {
-    let refused = |what: String| {
-        KrishivError::from(InternalError {
-            message: format!("{what} (checkpoint at {})", log.location()),
-        })
-    };
+    let located = |what: String| format!("{what} (checkpoint at {})", log.location());
     // The newest record, also when the start falls back to an older manifest: its ids are in use.
     let record = match log.newest_record().await? {
         None => None,
         Some((_, Ok(r))) => Some(r),
         Some((_, Err(e @ CheckpointFileError::Version { .. }))) => return Err(e.into()),
         Some((epoch, Err(e))) => {
-            return Err(refused(format!(
+            let message = located(format!(
                 "the newest epoch record, `{}`, holds the query's source ids and does not read: {e}",
                 record_path(epoch)
-            )));
+            ));
+            return Err(refused_file(message, Some(e)));
         }
     };
     let restore = match log.newest_restore().await? {
         None if b_max.is_some() => {
-            return Err(refused(
-                "there are checkpoints but no `generations/<g>.restore`".to_owned(),
+            return Err(refused_file(
+                located("there are checkpoints but no `generations/<g>.restore`".to_owned()),
+                None,
             ));
         }
         None => None,
@@ -837,17 +835,23 @@ async fn source_ids(
         Some((_, Err(e @ CheckpointFileError::Version { .. }))) => return Err(e.into()),
         // An older file could give an id that is in use again.
         Some((g, Err(e))) => {
-            return Err(refused(format!(
+            let message = located(format!(
                 "`{}` holds the query's source ids and does not read: {e}",
                 GenerationRestore::path(g)
-            )));
+            ));
+            return Err(refused_file(message, Some(e)));
         }
     };
     let restore = restore
         .as_ref()
         .map(|r| (r.sources.as_slice(), r.next_source_id));
     let record = record.as_ref().map(|r| r.sources.as_slice());
-    match_sources(&config.sources, record, restore).map_err(|e| refused(e.to_string()))
+    match_sources(&config.sources, record, restore).map_err(|e| {
+        InternalError {
+            message: located(e.to_string()),
+        }
+        .into()
+    })
 }
 
 /// `KRISHIV_STREAM_CHECKPOINT_PLAN_FEATURES` when the manifest in `file` names plan features

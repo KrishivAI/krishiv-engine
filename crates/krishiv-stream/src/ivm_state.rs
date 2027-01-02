@@ -11,18 +11,22 @@ use arrow_array::{
 use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType, SchemaRef};
 use bytes::Bytes;
-use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
+use krishiv_common::error::{
+    CannotLoadStateStoreUncategorized, ErrorClass, InternalError, KrishivError,
+    KrishivIvmLateRetraction, KrishivIvmStateCorrupt,
+};
 use krishiv_exec::Result;
 use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
 use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_memory::Reservation;
-use krishiv_state::key::encode_key;
-use krishiv_state::{KeyGroup, StateHandle};
+use krishiv_state::key::{encode_key, key_group_of};
+use krishiv_state::{KeyGroup, StateHandle, StateOperatorId};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
 use crate::join::overlay::{Overlay, Span};
-use crate::state_layout::StatePlace;
+use crate::late_rows::LateRows;
+use crate::state_layout::{OperatorLayout, StatePlace};
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
@@ -127,14 +131,49 @@ pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
 pub(crate) struct Table {
     pub(crate) place: StatePlace,
     pub(crate) overlay: Overlay,
+    /// Whose state it is, for the error of a value that cannot be read.
+    operator: StateOperatorId,
+    name: String,
 }
 
 impl Table {
-    pub(crate) fn new(place: StatePlace) -> Self {
-        Self {
-            place,
+    /// The state `name` of `operator`, which `layout` places, without writes.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when `layout` has no such state.
+    pub(crate) fn new(
+        operator: StateOperatorId,
+        layout: &OperatorLayout,
+        name: &str,
+    ) -> Result<Self> {
+        Ok(Self {
+            place: layout.place(name)?,
             overlay: Overlay::default(),
-        }
+            operator,
+            name: name.to_owned(),
+        })
+    }
+
+    /// The error of a value of this state that cannot be read. `key` is its state key, empty when not known.
+    pub(crate) fn corrupt(&self, key: &[u8], reason: impl std::fmt::Display) -> KrishivError {
+        state_corrupt(self.operator, &self.name, key, reason)
+    }
+
+    /// The operator's own bytes of the value stored under the state key `key`.
+    ///
+    /// # Errors
+    /// `KRISHIV_IVM_STATE_CORRUPT` for a value with another flag byte or schema id than the state's.
+    pub(crate) fn body<'a>(&self, key: &[u8], value: &'a [u8]) -> Result<&'a [u8]> {
+        (self.place.read_value(value)).map_err(|e| self.unreadable(key, e))
+    }
+
+    /// The weight stored under the state key `key`.
+    fn weight(&self, key: &[u8], value: &[u8]) -> Result<i64> {
+        weight_of(self.place, value).map_err(|e| self.unreadable(key, e))
+    }
+
+    fn unreadable(&self, key: &[u8], error: KrishivError) -> KrishivError {
+        unreadable(self.operator, &self.name, false, key, error)
     }
 
     /// Every entry whose state key starts with `norm_key`, without its key group and slot, and its weight; not charged.
@@ -165,10 +204,8 @@ impl Table {
             .entries
             .into_iter()
             .map(|(key, value)| {
-                Ok((
-                    key.get(skip..).unwrap_or(&[]).to_vec(),
-                    weight_of(self.place, &value)?,
-                ))
+                let weight = self.weight(&key, &value)?;
+                Ok((key.get(skip..).unwrap_or(&[]).to_vec(), weight))
             })
             .collect()
     }
@@ -207,10 +244,8 @@ impl Table {
                 return Ok(Some(bytes));
             }
             for (key, value) in chunk.entries {
-                each(
-                    key.get(skip..).unwrap_or(&[]).to_vec(),
-                    weight_of(self.place, &value)?,
-                );
+                let weight = self.weight(&key, &value)?;
+                each(key.get(skip..).unwrap_or(&[]).to_vec(), weight);
             }
             match chunk.next {
                 Some(next) => from = next,
@@ -245,6 +280,42 @@ pub(crate) fn final_schema(aggregate: &AggregateSpec) -> Result<SchemaRef> {
     aggregate.output_schema()
 }
 
+/// `rows` more rows of an operator's `state` were taken back than it holds. A stream whose partitions close, `closes`,
+/// cannot send such rows; in the refresh of a view the state does not match the source, which a full refresh repairs.
+pub(crate) fn taken_back(
+    operator: StateOperatorId,
+    state: String,
+    closes: bool,
+    rows: impl std::fmt::Display,
+) -> KrishivError {
+    if closes {
+        return internal(format!(
+            "{rows} rows of the stream state `{state}` were taken back more often than they came"
+        ));
+    }
+    KrishivIvmLateRetraction {
+        operator_id: operator.0.to_string(),
+        state_name: state,
+    }
+    .into()
+}
+
+/// Takes an operator's count of the late retractions it `dropped`, for [`StreamStateOp::take_late`].
+///
+/// [`StreamStateOp::take_late`]: crate::operator::StreamStateOp::take_late
+pub(crate) fn take_dropped(operator: StateOperatorId, dropped: &mut u64) -> Vec<LateRows> {
+    match std::mem::take(dropped) {
+        0 => Vec::new(),
+        rows => vec![LateRows {
+            operator: operator.0,
+            rows,
+            batch: None,
+            // A retraction is late against the state, not against a watermark.
+            watermark_us: i64::MIN,
+        }],
+    }
+}
+
 pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
     InternalError {
         message: message.into(),
@@ -252,8 +323,38 @@ pub(crate) fn internal(message: impl Into<String>) -> KrishivError {
     .into()
 }
 
-pub(crate) fn corrupt(message: impl Into<String>) -> KrishivError {
-    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
+/// The error of a value of an operator's `state` that cannot be read. `key` is its state key, which starts with the
+/// key group; empty when the value was taken from its key before.
+pub(crate) fn state_corrupt(
+    operator: StateOperatorId,
+    state: &str,
+    key: &[u8],
+    reason: impl std::fmt::Display,
+) -> KrishivError {
+    KrishivIvmStateCorrupt {
+        operator_id: operator.0.to_string(),
+        state_name: state.to_owned(),
+        key_group: key_group_of(key).map_or_else(|| "unknown".to_owned(), |g| g.get().to_string()),
+        reason: reason.to_string(),
+    }
+    .into()
+}
+
+/// `error` as the operator that read `state` reports it. A stream whose partitions close, `closes`, keeps Spark's
+/// class of an unreadable state store; the state of a view has its own, which names the refresh that repairs it. Any
+/// other error is returned as it is.
+pub(crate) fn unreadable(
+    operator: StateOperatorId,
+    state: &str,
+    closes: bool,
+    key: &[u8],
+    error: KrishivError,
+) -> KrishivError {
+    if closes || error.error_class() != ErrorClass::CannotLoadStateStoreUncategorized {
+        return error;
+    }
+    let reason = error.cause().unwrap_or(&error).to_string();
+    state_corrupt(operator, state, key, reason)
 }
 
 /// An Arrow kernel's failure on columns the operator built itself.
@@ -272,6 +373,11 @@ pub(crate) fn value_of(place: StatePlace, body: &[u8]) -> Bytes {
 
 pub(crate) fn weight_value(place: StatePlace, weight: i64) -> Bytes {
     value_of(place, &weight.to_be_bytes())
+}
+
+/// The error of a stored value that is not what the operator writes, before its state is known.
+pub(crate) fn corrupt(message: impl Into<String>) -> KrishivError {
+    KrishivError::from(CannotLoadStateStoreUncategorized {}).with_cause(internal(message))
 }
 
 pub(crate) fn weight_of(place: StatePlace, value: &[u8]) -> Result<i64> {
@@ -314,6 +420,14 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 }
 
 #[cfg(test)]
+pub(crate) mod damage;
+/// The weight of the retractions `late` counts.
+#[cfg(test)]
+pub(crate) fn dropped(late: &[LateRows]) -> u64 {
+    late.iter().map(|late| late.rows).sum()
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -323,6 +437,15 @@ mod tests {
     use krishiv_state::{StateSlot, ValueSchemaId};
 
     use super::*;
+
+    #[test]
+    fn dropped_retractions_are_told_once() {
+        let mut count = 3;
+        let told = take_dropped(StateOperatorId(7), &mut count);
+        assert_eq!((told[0].operator, told[0].rows), (7, 3));
+        assert!(told[0].batch.is_none());
+        assert!(take_dropped(StateOperatorId(7), &mut count).is_empty());
+    }
 
     #[test]
     fn only_a_positive_stored_weight_is_read() {
@@ -338,6 +461,30 @@ mod tests {
         weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
         weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
         weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
+    }
+
+    #[test]
+    fn only_the_state_of_a_view_gets_its_own_error() {
+        let key = encode_key(KeyGroup::new(7).expect("a key group"), StateSlot(6), b"k");
+        let stored = || {
+            KrishivError::from(CannotLoadStateStoreUncategorized {})
+                .with_cause(internal("cut short"))
+        };
+        let error = |closes, error| unreadable(StateOperatorId(3), "rows", closes, &key, error);
+
+        let of_a_view = error(false, stored());
+        assert_eq!(of_a_view.error_class(), ErrorClass::KrishivIvmStateCorrupt);
+        let text = of_a_view.to_string();
+        for part in ["rows", "operator 3", "key group 7", "cut short"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let of_a_stream = error(true, stored());
+        assert_eq!(
+            of_a_stream.error_class(),
+            ErrorClass::CannotLoadStateStoreUncategorized
+        );
+        let other = error(false, internal("a bug"));
+        assert_eq!(other.error_class(), ErrorClass::InternalError);
     }
 
     /// An exchange gives every task a slice of one batch: together they charge its rows once, text in views as well.
