@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Walks over a plan's nodes that [`PhysicalPlan`](super::PhysicalPlan) uses to number exchanges and
-//! check shared reads.
+//! Walks over a plan's nodes: [`PhysicalPlan`](super::PhysicalPlan) numbers exchanges and checks
+//! shared reads with them, and instantiation finds the scans under a sample.
 
 use std::collections::HashSet;
 
-use super::{ExchangeId, PhysNode, SharedId, SharedPlan, UnmatchedBuildPlan};
+use super::{ExchangeId, PhysNode, ScanId, SharedId, SharedPlan, UnmatchedBuildPlan};
 use crate::error::Result;
 
 /// An exchange id no exchange of `root` or `shared` uses.
@@ -42,4 +42,24 @@ pub(super) fn check_shared_reads(node: &PhysNode, known: &HashSet<SharedId>) -> 
         stack.extend(n.children());
     }
     Ok(())
+}
+
+/// The scans `input` (a sample's input) reads through nodes that keep each
+/// batch's split: a sample's draws follow those scans' partitions.
+pub(super) fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
+    match input {
+        PhysNode::Scan(s) => {
+            out.insert(s.id);
+        }
+        // The operators that tag their output with the input batch's split
+        // (`with_split(input.split())`); an `Expand` or anything past an
+        // exchange or a breaker numbers its own partitions.
+        PhysNode::Filter { input, .. }
+        | PhysNode::Project { input, .. }
+        | PhysNode::Generate { input, .. }
+        | PhysNode::ReplicateRows { input, .. }
+        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
+        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
+        _ => {}
+    }
 }

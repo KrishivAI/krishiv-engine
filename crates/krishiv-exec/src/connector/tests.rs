@@ -115,7 +115,11 @@ fn names_are_case_insensitive_and_unique() {
 fn the_resolver_reports_the_connectors_columns() {
     let r = ConnectorSchemas::new(registry(), true);
     let cols = block(r.schema("range", &opts(&[("rows", "3")]), None)).unwrap();
-    let got: Vec<_> = cols.iter().map(|c| (c.name.as_str(), c.nullable)).collect();
+    let got: Vec<_> = cols
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.nullable))
+        .collect();
     assert_eq!(got, [("id", false), ("name", true)]);
 }
 
@@ -780,4 +784,153 @@ fn paths_named_twice_or_as_no_json_array_are_refused() {
             "{pairs:?}"
         );
     }
+}
+
+/// A connector with an option table: `n` is declared harmless, `code` sensitive.
+struct Tabled;
+
+impl Connector for Tabled {
+    fn name(&self) -> Cow<'_, str> {
+        Cow::Borrowed("tabled")
+    }
+    fn version(&self) -> ConnectorVersion {
+        ConnectorVersion::new(0, 1)
+    }
+    fn options(&self) -> Option<Cow<'_, [krishiv_connector_sdk::OptionSpec]>> {
+        use krishiv_connector_sdk::{OptionKind, OptionSpec};
+        Some(Cow::Owned(vec![
+            OptionSpec::new("n", OptionKind::String, "Rows."),
+            OptionSpec::new("code", OptionKind::String, "A code.").sensitive(),
+        ]))
+    }
+    fn open<'a>(
+        &'a self,
+        _: &'a OpenRequest,
+    ) -> BoxFuture<'a, Result<Arc<dyn Table>, ConnectorError>> {
+        Box::pin(async { Ok(Arc::new(Fixed) as Arc<dyn Table>) })
+    }
+}
+
+#[test]
+fn the_option_table_decides_what_a_plan_hides() {
+    let options: BTreeMap<String, OptionValue> = ["N", "code", "other", "path"]
+        .into_iter()
+        .map(|k| (k.to_owned(), OptionValue::Plain(format!("v-{k}"))))
+        .collect();
+    let hidden = |marked: &BTreeMap<String, OptionValue>| -> Vec<String> {
+        marked
+            .iter()
+            .filter(|(_, v)| !matches!(v, OptionValue::Plain(_)))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let marked = super::mark_sensitive(&Tabled, &options);
+    assert_eq!(hidden(&marked), ["code", "other"]);
+    assert!(!format!("{marked:?}").contains("v-other"));
+    // A connector with a table is never handed an unknown key as plain text: a newer version
+    // of it may have marked that key sensitive. One without a table reads ordinary options.
+    assert_eq!(
+        hidden(&super::handed_options(&Tabled, &marked)),
+        ["code", "other"]
+    );
+    assert!(hidden(&super::handed_options(&Named("x"), &marked)).is_empty());
+    // Without a table every option is hidden, the paths too.
+    assert_eq!(
+        hidden(&super::mark_sensitive(&Named("x"), &options)),
+        ["N", "code", "other", "path"]
+    );
+}
+
+/// A connector without an option table reads its ordinary options as plain text, but the value of a
+/// secret reference is handed to it as a secret, and the plan's options keep the reference.
+#[test]
+fn a_resolved_reference_is_handed_over_as_a_secret() {
+    let mut options = with_secret("n", "key");
+    options.insert("rows".into(), OptionValue::Plain("3".into()));
+    let marked = super::mark_sensitive(&Named("x"), &options);
+    assert_eq!(marked.get("n"), options.get("n"));
+    let resolved = block(super::open_options(
+        &Named("x"),
+        &marked,
+        &with_one_secret(),
+    ))
+    .unwrap();
+    let handed = sdk_options("x", &resolved.handed).unwrap();
+    assert_eq!(handed.secret("n").unwrap().expose(), "hunter2-hunter2");
+    assert!(handed.secret("rows").is_none());
+    // Errors are scrubbed of both.
+    let all = sdk_options("x", &resolved.all).unwrap();
+    assert!(all.secret("n").is_some() && all.secret("rows").is_some());
+}
+
+#[test]
+fn keys_differing_only_in_case_are_refused() {
+    let options: BTreeMap<String, OptionValue> = ["Password", "password"]
+        .into_iter()
+        .map(|k| (k.to_owned(), OptionValue::from_user(k, "CANARY")))
+        .collect();
+    let error = super::sdk_options("x", &options).unwrap_err().to_string();
+    assert!(error.contains("different cases"), "{error}");
+    assert!(!error.contains("CANARY"), "{error}");
+}
+
+#[test]
+fn several_paths_with_credentials_are_never_shown() {
+    let url = "https://user:CANARY@host/a";
+    let escaped = r#"["https:\/\/user:CANARY\u0040host/a"]"#;
+    for value in [
+        format!(r#"["{url}","https://host/b"]"#),
+        format!(r#"["/data/t","{url}"]"#),
+        escaped.to_owned(),
+        url.to_owned(),
+    ] {
+        // As `from_user` classifies it, and as analysis does a value that reached it plain.
+        for given in [
+            OptionValue::from_user("paths", value.clone()),
+            OptionValue::Plain(value.clone()),
+        ] {
+            let options = BTreeMap::from([("paths".to_owned(), given)]);
+            let marked = super::mark_sensitive(&Tabled, &options);
+            assert!(!format!("{marked:?}").contains("CANARY"), "{value}");
+        }
+    }
+    let two = OptionValue::from_user("paths", format!(r#"["/t","{url}"]"#));
+    assert!(!format!("{two:?}").contains("CANARY"));
+    let harmless = BTreeMap::from([(
+        "paths".to_owned(),
+        OptionValue::from_user("paths", r#"["https://host/a","/data/b"]"#),
+    )]);
+    assert_eq!(super::mark_sensitive(&Tabled, &harmless), harmless);
+}
+
+/// Paths with credentials in a list, and credentials no option marks, never reach an error.
+#[test]
+fn listed_paths_and_unmarked_credentials_never_reach_an_error() {
+    let mut o = krishiv_connector_sdk::Options::new();
+    o.insert(
+        "paths",
+        krishiv_connector_sdk::OptionValue::Secret(krishiv_connector_sdk::Secret::new(
+            r#"["s3://b/a","https://u:pw-5521@h/x?sig=sg-7730"]"#,
+        )),
+    );
+    for quoted in [
+        "https://u:pw-5521@h/x?sig=sg-7730",
+        "pw-5521",
+        "sg-7730",
+        "postgres://app:zz-9013@db/x",
+    ] {
+        let e = krishiv_error("range", &o, &ConnectorError::io(format!("no {quoted}")));
+        let text = format!("{e} {e:?}");
+        for canary in ["pw-5521", "sg-7730", "zz-9013"] {
+            assert!(!text.contains(canary), "{quoted}: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_engines_own_keys_do_not_reach_the_connector() {
+    let options = opts(&[("krishiv.internal.write-target", "id"), ("rows", "3")]);
+    let (handed, _) = super::open_arguments("range", &options, Vec::new()).unwrap();
+    assert!(handed.get("krishiv.internal.write-target").is_none());
+    assert!(handed.get("rows").is_some());
 }

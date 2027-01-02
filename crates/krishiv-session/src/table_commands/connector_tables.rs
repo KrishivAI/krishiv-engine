@@ -54,7 +54,7 @@ impl Session {
             enabled,
         );
         let user = (!declared.is_empty()).then(|| struct_of(declared));
-        let columns = resolver.schema(name, options, user.as_ref()).await?;
+        let columns = resolver.schema(name, options, user.as_ref()).await?.columns;
         if !declared.is_empty() {
             check_declared(table, declared, &columns)?;
         }

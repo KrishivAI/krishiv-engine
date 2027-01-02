@@ -127,7 +127,7 @@ or under `write.parquet.shred-variants` shredded by Iceberg's inference (`krishi
 with value and null counts from its `metadata` leaf), Java's file names and partition
 directories, a `WrittenDataFile` per file (`file_metrics`, no `split_offsets`); open uploads and the encoders' memory
 charged to one `Reservation`; `finish` failing, `abort` (cancellation-safe: a dropped abort leaves the rest to drop)
-and drop delete the finished files; `TaskIds::attempt_id` must be unique per attempt (Java's `taskAttemptId`), so a
+and drop delete the finished files; `TaskIds` must name one writer of the write (partition over all tasks, task attempt), so a
 retry never reuses a failed attempt's names; `with_sketches`/`take_sketches` (PR-54b) update the task's Theta sketches per batch; tests `write_tests.rs`
 (tuples against iceberg-rust's transforms over the rows read back, footers' field ids, rollover, the open-file cap,
 an append of the written files read back, failed writes and an injected upload failure leaving no file, a dropped
@@ -170,11 +170,17 @@ whose counter is private to krishiv-exec, so an aborting task may outlive the qu
 `commit_append` against the base pinned at open with `request.write_id` (else a fresh UUID) and the query id; data
 files and manifests deleted on any failure before the commit loop starts, its §7.4 rules after; the input schema
 checked against the table's columns (`KRISHIV_UNSUPPORTED_FEATURE`), a NULL in a required position
-`NOT_NULL_ASSERT_VIOLATION` with Spark's `AssertNotNull` path; attempt ids from `unique_u64` (a per-process counter
-under a keyed bijective mix); `IoClock` (wall time, sleeps on the I/O runtime); tests `sink_tests.rs` (appends into an
+`NOT_NULL_ASSERT_VIOLATION` with Spark's `AssertNotNull` path; file names from `TaskContext::write_partition` and the
+task's attempt (0 in one process); `IoClock` (wall time, sleeps on the I/O runtime); tests `sink_tests.rs` (appends into an
 unpartitioned and a partitioned table by two drivers read back through SQL, a second append, the write id in the
 summary, a NULL in a required column and a cancelled write leaving no file, commit or memory, the capability check,
-a schema mismatch) · `deletes.rs` reads each position
+a schema mismatch). **Several processes:** `prepare` closes a process's files, `message` turns them into bytes and gives
+up the duty to delete them, `settle_messages` commits those of every process in one snapshot under the write id they
+share (`finalize` is `prepare` and `settle` in one process). A message of another table, schema, write or spec, and a
+file sent twice, are refused; no engine plan calls `message` and `settle_messages` yet (a distributed write's exchange
+will) · `write_message.rs` those bytes, version 1, for processes of one build only: the files with their metrics and
+typed partition tuples, and each writer task's sketches; another version, cut or longer bytes are refused; tests
+`write_message_tests.rs` · `deletes.rs` reads each position
 delete file once per scan (`file_path IN` row-group pruning, rows of other files dropped, order not trusted) and each
 DV by range, into one `RowSelection` per data file (unbounded, so a wrong `record_count` never drops rows; positions
 past the end delete nothing, as Java); positions charged per batch · `eq_deletes.rs` reads each equality

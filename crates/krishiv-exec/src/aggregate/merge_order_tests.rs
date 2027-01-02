@@ -334,6 +334,27 @@ fn only_float_extrema_observe_merge_order() {
     )));
 }
 
+/// The HLL sketches merge in partition order, so their bytes do not follow the
+/// table sizes; a Theta sketch is the same set in any order.
+#[test]
+fn hll_sketches_observe_merge_order_and_theta_sketches_do_not() {
+    let agg = |f, t| AggregateExpr::new(f, 0, t, "s");
+    assert!(observes_order(&agg(
+        AggregateFunction::HllSketchAgg { lg_k: 12 },
+        DataType::Int64
+    )));
+    for allow_different in [false, true] {
+        assert!(observes_order(&agg(
+            AggregateFunction::HllUnionAgg { allow_different },
+            DataType::Binary
+        )));
+    }
+    assert!(!observes_order(&agg(
+        AggregateFunction::ThetaSketchAgg { lg_nom: 12 },
+        DataType::Int64
+    )));
+}
+
 /// `percentile_approx`'s Greenwald-Khanna merge is not symmetric (the
 /// answer moves within its error with the merge order): its states merge
 /// in partition order, as the disk phase merges them, so spilling a driver's

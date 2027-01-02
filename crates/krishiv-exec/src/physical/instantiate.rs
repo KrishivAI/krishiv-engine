@@ -53,7 +53,7 @@ use krishiv_udf_sdk::UdfLibrary;
 use super::{
     AggregatePlan, ExchangeId, ExchangePlan, HashJoinPlan, Partitioning, PhysNode, PhysicalPlan,
     Residual, ScanId, ScanNode, ScanSplits, SharedPlan, SortMergeJoinPlan, StreamExchangePlan,
-    SubqueryPlan, ValueId, Version, WritePlan, files_of, partitions_of,
+    SubqueryPlan, TaskSecrets, ValueId, Version, WritePlan, files_of, partitions_of,
 };
 use crate::aggregate::{AggInput, AggregateExpr, AggregateOutput, CollectMetrics, HashAggregate};
 use crate::error::{Result, internal};
@@ -214,6 +214,9 @@ pub struct TaskSpec {
     /// 2026-11-06). Unlike a filter, a bitmap is never optional: the rows
     /// depend on it, so a missing one fails the instantiation.
     pub marks: BTreeMap<crate::physical::MarksId, Vec<u8>>,
+    /// The values of the secret slots of the plan's bytes, for the worker
+    /// that decodes them. The plan the task runs already holds them.
+    pub secrets: TaskSecrets,
 }
 
 /// What one task reads from one exchange of another stage.
@@ -243,6 +246,7 @@ impl TaskSpec {
             output: None,
             filters: BTreeMap::new(),
             marks: BTreeMap::new(),
+            secrets: TaskSecrets::default(),
         }
     }
 }
@@ -269,6 +273,12 @@ impl WorkerContext {
             whole_pages: false,
             fuse_aggregates: true,
         }
+    }
+
+    /// Where the plan's scans find their tables.
+    #[must_use]
+    pub fn tables(&self) -> &Arc<dyn TableProviderResolver> {
+        &self.tables
     }
 
     /// The same context invoking session UDFs from `udfs`. A plan calling
@@ -1354,7 +1364,7 @@ impl Instantiation<'_> {
                 upper,
                 seed,
             } => {
-                sampled_scans(input, &mut self.partition_ordered);
+                super::plan_walks::sampled_scans(input, &mut self.partition_ordered);
                 let input = self.node(input)?;
                 let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
                 Ok(operator(input, op))
@@ -1665,6 +1675,7 @@ impl Instantiation<'_> {
                 let batches = store.resolve(&relation.hash, range.clone())?;
                 factory.with_memory_batches(batches)
             }
+            ScanSplits::Connector(splits) => factory.with_connector_splits(splits),
         }
     }
 
@@ -1967,26 +1978,6 @@ pub(crate) struct Unbuilt;
 impl ExecNode for Unbuilt {
     fn build_pipelines(self: Arc<Self>, _b: &mut PipelineBuilder) -> Result<()> {
         Err(internal("a validation-only plan node was run".to_owned()))
-    }
-}
-
-/// The scans `input` (a sample's input) reads through nodes that keep each
-/// batch's split: a sample's draws follow those scans' partitions.
-fn sampled_scans(input: &PhysNode, out: &mut HashSet<ScanId>) {
-    match input {
-        PhysNode::Scan(s) => {
-            out.insert(s.id);
-        }
-        // The operators that tag their output with the input batch's split
-        // (`with_split(input.split())`); an `Expand` or anything past an
-        // exchange or a breaker numbers its own partitions.
-        PhysNode::Filter { input, .. }
-        | PhysNode::Project { input, .. }
-        | PhysNode::Generate { input, .. }
-        | PhysNode::ReplicateRows { input, .. }
-        | PhysNode::Sample { input, .. } => sampled_scans(input, out),
-        PhysNode::Union { inputs } => inputs.iter().for_each(|i| sampled_scans(i, out)),
-        _ => {}
     }
 }
 
