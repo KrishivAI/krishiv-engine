@@ -128,7 +128,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
   the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
-  the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `StateFormatUpgrade`,
+  the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `check_request` (of equal ones
+  that both have an `update_id`, only the same id starts, an in-run restart too: `TOKEN_IN_USE`; entries `operator.rs` `Accepted` does not take, such as a
+  start in a slot retention had freed, are passed over; a fence's token goes to the start that names
+  its checkpoint), `StartReport::is_enforced` (a query without sinks is not enforced), `StateFormatUpgrade`,
   `name_taken` (whether an in-run restart may pass a taken epoch-record, cut or source-log name: only while no entry
   stands above this run's newest).
   `recovery/operator.rs` (+ `recovery/start/tests/operator.rs`): entries written without a run: `fence`, `seal`,
