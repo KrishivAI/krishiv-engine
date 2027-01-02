@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `DataStreamWriter::start` past its checks: from the analyzed frame to a running query.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
@@ -12,8 +12,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamDeliveryUnsupported, Lega
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::physical::StreamSourcePlan;
 use krishiv_plan::analyzer::{OutputMode, Privilege, Securable, SecurableUse, authorize_use};
-use krishiv_plan::event_time::EventTimes;
-use krishiv_plan::{Grouping, LogicalPlan, Plan, PlanNode, ReadSource, plan_is_deterministic};
+use krishiv_plan::{Plan, ReadSource, plan_is_deterministic};
 use krishiv_stream::checkpoint_log::CheckpointLog;
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::drive::SourceFacts;
@@ -133,14 +132,6 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     if let Some(table) = &mut table {
         uses.append(&mut table.uses);
     }
-    if request.mode == OutputMode::Update && groups_by_event_time(analysis.analyzed.plan.root()) {
-        return Err(crate::streaming::unsupported(
-            "a streaming aggregation in update output mode grouped by an event time with a watermark (drop the \
-             watermark, which keeps every group, or use the complete output mode)"
-                .to_owned(),
-        ));
-    }
-
     let plan = session.physical_stream(&analysis.analyzed, &analysis.env)?;
     let (requested, asked_by) = requested(&session, &request.options)?;
     let exactly_once = requested == Some(Guarantee::ExactlyOnce);
@@ -210,7 +201,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     };
     let guarantee = resolve(requested, &effective([source_facts], delivery))
         .map_err(|unmet| unmet.into_error(asked_by))?;
-    // A replay writes the same rows only from the same plan.
+    // A replay writes the same rows only from the same plan in the same output mode.
     let replays = match &request.target {
         Target::Connector(_) => true,
         #[cfg(feature = "jdbc")]
@@ -218,8 +209,9 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
         _ => false,
     };
     let plan_identity = if replays {
-        krishiv_plan_codec::identity(&plan)
-            .map_err(|e| crate::partitions::internal(e.to_string()))?
+        let identity = krishiv_plan_codec::identity(&plan)
+            .map_err(|e| crate::partitions::internal(e.to_string()))?;
+        in_mode(identity, request.mode)
     } else {
         Vec::new()
     };
@@ -305,31 +297,6 @@ fn check_exactly_once(
         fix: format!("Change the query, or set `{asked_by}` to `at_least_once`."),
     }
     .into())
-}
-
-/// Whether an aggregation of `root` groups by an event time with a watermark, or by a window of one. In update mode
-/// Spark then drops late rows and removes the groups the watermark has passed, which the aggregate does not do yet: it
-/// would update a group from a late row and keep every group for ever. In complete mode Spark does neither.
-fn groups_by_event_time(root: &LogicalPlan) -> bool {
-    let times = EventTimes::of(root);
-    let mut seen = HashSet::new();
-    let mut left = vec![root];
-    while let Some(p) = left.pop() {
-        if !seen.insert(std::ptr::from_ref(p)) {
-            continue;
-        }
-        if let PlanNode::Aggregate {
-            input,
-            grouping: Grouping::GroupBy(keys),
-            ..
-        } = &p.node
-            && keys.iter().any(|key| times.marks_expr(input, key))
-        {
-            return true;
-        }
-        p.for_each_child(&mut |child| left.push(&**child));
-    }
-    false
 }
 
 /// The temporary view a memory query's rows are read by, with every refusal
@@ -565,6 +532,17 @@ fn described_sink(target: &Target) -> (&str, bool) {
     }
 }
 
+/// The identity of a plan run in `mode`: an aggregate writes other rows in each mode, and the plan does not say which.
+/// Append, the mode of a plan without an aggregate unless the caller says otherwise, adds nothing.
+fn in_mode(mut identity: Vec<u8>, mode: OutputMode) -> Vec<u8> {
+    match mode {
+        OutputMode::Append => {}
+        OutputMode::Update => identity.extend_from_slice(b"\0update"),
+        OutputMode::Complete => identity.extend_from_slice(b"\0complete"),
+    }
+    identity
+}
+
 /// The output mode as the runtime names it.
 fn sink_mode(mode: OutputMode) -> MemoryMode {
     match mode {
@@ -761,4 +739,18 @@ pub(crate) fn plain(
             ))),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_mode_is_part_of_a_replayed_plan() {
+        let of = |mode| in_mode(b"plan".to_vec(), mode);
+        assert_eq!(of(OutputMode::Append), b"plan");
+        assert_ne!(of(OutputMode::Update), b"plan");
+        assert_ne!(of(OutputMode::Complete), b"plan");
+        assert_ne!(of(OutputMode::Complete), of(OutputMode::Update));
+    }
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The plain `GROUP BY` operator over epochs, barriers, restores and a full pool.
+//! The `GROUP BY` operator over epochs, barriers, restores and a full pool.
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Float64Type, Int32Type, Int64Type};
+use arrow_array::types::{Float64Type, Int32Type, Int64Type, TimestampMicrosecondType};
 use arrow_array::{Array, Int32Array, StringArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema};
 use futures::StreamExt as _;
@@ -20,6 +20,7 @@ use super::*;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
+mod windows;
 
 /// A row: its key and value.
 type Row<'a> = (Option<&'a str>, Option<i32>);
@@ -49,7 +50,7 @@ fn spec_of(
         .iter()
         .map(|&key| DataType::from_arrow_field(input.field(key)).expect("a type"))
         .collect::<Vec<_>>();
-    let name = StreamAggregate::state_name(&key_types).expect("a name");
+    let name = StreamAggregate::state_name(&key_types, None).expect("a name");
     StreamAggregateSpec {
         operator: StateOperatorId(3),
         aggregate: AggregateSpec {
@@ -65,10 +66,21 @@ fn spec_of(
             udafs: None,
         },
         key_types,
+        time: None,
         output,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&[name]),
         restore: None,
+    }
+}
+
+/// `spec` with the event time `time` among its keys, or none.
+fn with_time(spec: StreamAggregateSpec, time: Option<StreamAggregateTime>) -> StreamAggregateSpec {
+    let name = StreamAggregate::state_name(&spec.key_types, time).expect("a name");
+    StreamAggregateSpec {
+        time,
+        layout: test_layout(&[name]),
+        ..spec
     }
 }
 
@@ -122,6 +134,14 @@ fn cell(column: &dyn Array, row: usize) -> Value {
             value => json!(value),
         },
         ArrowType::Boolean => json!(column.as_boolean().value(row)),
+        ArrowType::Timestamp(..) => {
+            json!(column.as_primitive::<TimestampMicrosecondType>().value(row))
+        }
+        ArrowType::Struct(fields) => {
+            let columns = column.as_struct().columns();
+            let cells = (fields.iter().zip(columns)).map(|(f, c)| (f.name().clone(), cell(c, row)));
+            Value::Object(cells.collect())
+        }
         ArrowType::List(_) => {
             let list = column.as_list::<i32>().value(row);
             (0..list.len()).map(|i| cell(&list, i)).collect()
@@ -212,18 +232,18 @@ impl Run {
     }
 
     async fn begin(&mut self) {
-        self.begin_at(i64::MIN).await;
+        self.begin_at(i64::MIN, i64::MIN).await;
     }
 
-    /// Starts the next epoch, whose watermark is `watermark_us`.
-    async fn begin_at(&mut self, watermark_us: i64) {
+    /// Starts an epoch with the watermarks for late events and for eviction, in microseconds.
+    async fn begin_at(&mut self, late_us: i64, eviction_us: i64) {
         self.epoch += 1;
         let epoch = EpochContext {
             epoch: EpochId(self.epoch),
             batch_timestamp_us: 0,
             watermark: WatermarkView {
-                for_late_events_us: watermark_us,
-                for_eviction_us: watermark_us,
+                for_late_events_us: late_us,
+                for_eviction_us: eviction_us,
             },
         };
         self.emit(EmitTrigger::EpochStart(Arc::new(epoch)))
@@ -260,7 +280,8 @@ impl Run {
             kind,
         };
         let mut batches = Vec::new();
-        let mut updated = 0;
+        // One step may both emit and clear: count before it, and after it for the group without keys that a barrier touches.
+        let mut updated = self.task().touched.len();
         loop {
             let step = self.emit(EmitTrigger::Barrier(frame)).await;
             updated = updated.max(self.task().touched.len());
@@ -286,7 +307,8 @@ impl Run {
         json_rows(&self.barrier(kind).await.batches)
     }
 
-    /// The groups in the state: committed or waiting for the next checkpoint.
+    /// The groups in the state: committed or waiting for the next checkpoint, without the evicted ones, which only a
+    /// checkpoint deletes from the committed state.
     async fn entries(&mut self) -> usize {
         let slot = self.op.place.slot;
         let task = self.task();
@@ -301,11 +323,12 @@ impl Run {
                 keys.insert(entry.expect("an entry").0);
             }
         }
+        keys.retain(|key| !task.is_evicted(key));
         keys.len()
     }
 }
 
-use StreamAggregateOutput::{Complete, Update};
+use StreamAggregateOutput::{Append, Complete, Update};
 
 #[tokio::test]
 async fn update_emits_the_touched_groups_and_complete_all_of_them() {
@@ -346,6 +369,15 @@ async fn an_aggregate_without_keys_has_one_row_before_any_input() {
             run.epoch(&input, BarrierKind::Checkpoint).await,
             [json!({"c": 2, "s": 4})]
         );
+        // Epochs without rows give the row again, from the committed state and from the overlay.
+        for kind in [
+            BarrierKind::EpochOnly,
+            BarrierKind::EpochOnly,
+            BarrierKind::Checkpoint,
+            BarrierKind::Checkpoint,
+        ] {
+            assert_eq!(run.epoch(&[], kind).await, [json!({"c": 2, "s": 4})]);
+        }
         // The task that does not own the row's key group has none.
         let owner = EMPTY_KEY_GROUP;
         let others = if owner == 0 { 1..KEY_GROUPS } else { 0..owner };
@@ -516,12 +548,9 @@ fn check_against_the_reference(
         for (batches, checkpoint, restart) in epochs {
             run.begin().await;
             let mut touched = BTreeSet::new();
-            if !keyed && model.is_empty() {
-                model.insert(None, (0, None));
-                touched.insert(None);
-            }
-            // Spark's partial aggregate without keys makes a row of any batch, one without rows too.
-            if !keyed && !batches.is_empty() {
+            // Spark's partial aggregate without keys makes a row of any input, also of none.
+            if !keyed {
+                model.entry(None).or_insert((0, None));
                 touched.insert(None);
             }
             for batch in batches {
@@ -633,7 +662,7 @@ async fn an_epoch_without_rows_writes_nothing() {
     let first = run.barrier(BarrierKind::Checkpoint).await.snapshots;
     assert!(first.is_some());
     for watermark in [i64::MIN, 0, 5_000_000] {
-        run.begin_at(watermark).await;
+        run.begin_at(watermark, watermark).await;
         let idle = run.barrier(BarrierKind::Checkpoint).await.snapshots;
         assert_eq!(idle, first);
     }

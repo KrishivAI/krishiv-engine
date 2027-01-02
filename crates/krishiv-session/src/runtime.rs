@@ -741,6 +741,7 @@ impl EngineRuntime {
             stream_sources,
             #[cfg(feature = "streaming")]
             stream_sinks,
+            #[cfg(feature = "streaming")]
             state_cache,
             private,
             delta,

@@ -120,6 +120,8 @@ fn min_batches_to_retain_is_the_spark_alias() {
 fn writer_token_and_format_upgrade_are_unset_and_checked() {
     let mut c = Config::new();
     assert_eq!(c.get(&STREAM_WRITER_TOKEN), None);
+    assert_eq!(c.get(&STREAM_WRITER_SCOPE), None);
+    assert_eq!(c.get(&PIPELINES_REQUEST_ID), None);
     // The start's token decides the default.
     assert_eq!(c.get(&STREAM_STATE_FORMAT_UPGRADE), None);
     c.set("krishiv.stream.writerToken", "42").unwrap();

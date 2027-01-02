@@ -104,7 +104,7 @@ fn recorded_parallelism(
     if *facts.fingerprint != *plan {
         return Err(refused(format!(
             "epoch {epoch} has no checkpoint yet and was started by a query with another plan, \
-             source or output, or by a Krishiv version that plans it differently; start the \
+             source or output, in another output mode, or by a Krishiv version that plans it differently; start the \
              earlier query once more until it makes a checkpoint, then change it"
         )));
     }

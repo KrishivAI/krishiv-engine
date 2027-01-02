@@ -126,6 +126,7 @@ fn is_final(error: &KrishivError) -> bool {
     matches!(
         error.error_class(),
         ErrorClass::ConcurrentStreamLogUpdate
+            | ErrorClass::KrishivSinkWriterConflict
             | ErrorClass::KrishivSinkWriterFencedLowerToken
             | ErrorClass::KrishivSinkWriterFencedReplaced
             | ErrorClass::KrishivSinkWriterFencedTokenRequired
@@ -142,8 +143,8 @@ fn is_final(error: &KrishivError) -> bool {
 #[cfg(test)]
 mod tests {
     use krishiv_common::error::{
-        InternalError, KrishivSinkWriterFencedReplaced, KrishivStreamCommitMarkLost,
-        KrishivStreamSinkChanged,
+        InternalError, KrishivSinkWriterConflict, KrishivSinkWriterFencedReplaced,
+        KrishivStreamCommitMarkLost, KrishivStreamSinkChanged,
     };
 
     use super::*;
@@ -151,7 +152,14 @@ mod tests {
     #[test]
     fn a_target_that_another_writer_or_sink_has_is_not_tried_again() {
         let text = || "x".to_owned();
-        let errors: [KrishivError; 3] = [
+        let errors: [KrishivError; 4] = [
+            KrishivSinkWriterConflict {
+                table: text(),
+                sink: text(),
+                stored: text(),
+                writer: text(),
+            }
+            .into(),
             KrishivSinkWriterFencedReplaced {
                 table: text(),
                 sink: text(),
