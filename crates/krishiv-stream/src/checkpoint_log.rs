@@ -101,20 +101,23 @@ impl CheckpointLog {
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
-    /// are ignored. Listed until two lists agree on the newest one: a local directory's listing
-    /// is not one moment's.
+    /// are ignored. Every entry there was when this was called is in it, and no entry below its
+    /// newest one is missing.
+    ///
+    /// A local directory's listing is not one moment's: it can show an entry and miss the one
+    /// before it. So the log is listed twice, and the second list counts up to the newest entry of
+    /// the first: all of those were there before the second began. Two lists are always enough,
+    /// however fast a running query adds entries.
     ///
     /// # Errors
     /// The store's error.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
-        let mut last = self.list_slots(from).await?;
-        loop {
-            let again = self.list_slots(from).await?;
-            if again.last() == last.last() {
-                return Ok(again);
-            }
-            last = again;
-        }
+        let Some(newest) = self.list_slots(from).await?.pop() else {
+            return Ok(Vec::new());
+        };
+        let mut slots = self.list_slots(from).await?;
+        slots.retain(|slot| *slot <= newest);
+        Ok(slots)
     }
 
     async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {

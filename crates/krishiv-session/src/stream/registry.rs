@@ -300,6 +300,16 @@ pub(super) fn run_elsewhere(query: &StreamingQuery) {
     unregister(&query.0);
 }
 
+/// How many wait for the one active query of the session `state` to get on.
+#[cfg(test)]
+pub(super) fn waiting_for(state: &SessionState) -> usize {
+    let active = lock(&ACTIVE);
+    let query = active
+        .iter()
+        .find(|a| Arc::ptr_eq(&a.streams, &state.streams));
+    query.map_or(0, |q| q.signals.receiver_count())
+}
+
 /// Stops the query if the caller of `start()` gives up before it returned.
 struct Abandoned<'a>(Option<&'a Inner>);
 

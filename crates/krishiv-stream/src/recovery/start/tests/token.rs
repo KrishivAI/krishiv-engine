@@ -313,11 +313,21 @@ async fn a_claim_is_checked_without_a_write() {
     assert_eq!(head_of(&log).await, before);
 }
 
-/// The store of a query that writes its next checkpoint each time someone reads an entry of its log.
+/// The store of a query that writes its next checkpoint each time someone lists its log or reads an entry of it.
 #[derive(Debug)]
 struct BusyQuery {
     inner: Arc<InMemory>,
     next: Mutex<VecDeque<(Path, Vec<u8>)>>,
+}
+
+impl BusyQuery {
+    async fn write_next(&self) -> object_store::Result<()> {
+        let next = self.next.lock().unwrap().pop_front();
+        if let Some((path, bytes)) = next {
+            self.inner.put(&path, PutPayload::from(bytes)).await?;
+        }
+        Ok(())
+    }
 }
 
 impl std::fmt::Display for BusyQuery {
@@ -350,10 +360,7 @@ impl ObjectStore for BusyQuery {
         location: &Path,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
-        let next = self.next.lock().unwrap().pop_front();
-        if let Some((path, bytes)) = next {
-            self.inner.put(&path, PutPayload::from(bytes)).await?;
-        }
+        self.write_next().await?;
         self.inner.get_opts(location, options).await
     }
 
@@ -369,6 +376,7 @@ impl ObjectStore for BusyQuery {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
+        self.write_next().await?;
         self.inner.list_with_delimiter(prefix).await
     }
 
