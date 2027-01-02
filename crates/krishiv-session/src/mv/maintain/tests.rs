@@ -94,6 +94,8 @@ impl World {
             }
         }
         assert!(removed > 0);
+        // It holds files as small as these whole.
+        self.session.state.io.cache().clear();
         self.ok("SELECT * FROM v");
     }
 
