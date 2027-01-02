@@ -852,6 +852,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_scan_whole_table"
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
+            | "stream_aggregate_time"
             | "ivm_recompute_groups"
             | "ivm_match_join"
             | "ivm_distinct"
