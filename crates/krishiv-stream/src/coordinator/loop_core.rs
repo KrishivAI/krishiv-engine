@@ -46,6 +46,9 @@ macro_rules! raced {
 }
 pub(crate) use raced;
 
+/// Whether a checkpoint's hint is there, and the hints of the log once they are known.
+type Hinted = (bool, Option<BTreeSet<u64>>);
+
 /// The splits `ack` reports: a position or its end.
 fn reported(ack: &BarrierAck) -> BTreeSet<SourceSplit> {
     ack.source_positions
@@ -364,10 +367,16 @@ impl<'a> LoopCore<'a> {
             ))
         })?;
         // Before the retention: a cancelled delete below ends this call.
-        if self.hint(slot).await?.is_none() {
+        let Some(hinted) = self.hint(slot).await? else {
             return Ok(None);
-        }
+        };
         let leaving = self.retention.durable(Checkpoint { epoch, slot });
+        // An entry is deleted only once a hint above it is there. Whoever takes the freed slot finds that
+        // hint, and so knows that the log goes on above it (`CheckpointLog::above`).
+        if !hinted {
+            self.retention.retry(leaving);
+            return Ok(Some(()));
+        }
         let mut back = Leaving::default();
         let mut stop = None;
         for gone in leaving.unreadable {
@@ -430,43 +439,42 @@ impl<'a> LoopCore<'a> {
     }
 
     /// Creates the hint of the durable checkpoint in entry `slot`, then deletes the hints below the
-    /// one before it. A hint only shortens a start's list, so a store that fails here costs nothing
-    /// but that: the next checkpoint tries again. `None` on `Cancel`.
-    async fn hint(&mut self, slot: u64) -> Result<Option<()>, KrishivError> {
+    /// one before it. Whether the hint is there: a store that fails here does not fail the run, the
+    /// next checkpoint tries again, and until then no entry is deleted. `None` on `Cancel`.
+    async fn hint(&mut self, slot: u64) -> Result<Option<bool>, KrishivError> {
         let store = self.store;
         let known = self.hints.take();
-        let call: BoxFuture<'_, Result<Option<BTreeSet<u64>>, KrishivError>> =
-            Box::pin(async move {
-                if !matches!(
-                    store.put_if_absent(&hint_path(slot), &[]).await,
-                    Ok(PutOutcome::Written | PutOutcome::Exists)
-                ) {
-                    return Ok(None);
+        let call: BoxFuture<'_, Result<Hinted, KrishivError>> = Box::pin(async move {
+            if !matches!(
+                store.put_if_absent(&hint_path(slot), &[]).await,
+                Ok(PutOutcome::Written | PutOutcome::Exists)
+            ) {
+                return Ok((false, None));
+            }
+            let mut hints = match known {
+                Some(hints) => hints,
+                None => match store.list(&format!("{HINT_DIR}/")).await {
+                    Ok(paths) => paths
+                        .iter()
+                        .filter_map(|path| hint_slot(path.rsplit('/').next()?))
+                        .collect(),
+                    Err(_) => return Ok((true, None)),
+                },
+            };
+            let previous = hints.range(..slot).next_back().copied().unwrap_or(slot);
+            hints.insert(slot);
+            for old in hints.range(..previous).copied().collect::<Vec<_>>() {
+                if store.delete(&hint_path(old)).await.is_ok() {
+                    hints.remove(&old);
                 }
-                let mut hints = match known {
-                    Some(hints) => hints,
-                    None => match store.list(&format!("{HINT_DIR}/")).await {
-                        Ok(paths) => paths
-                            .iter()
-                            .filter_map(|path| hint_slot(path.rsplit('/').next()?))
-                            .collect(),
-                        Err(_) => return Ok(None),
-                    },
-                };
-                let previous = hints.range(..slot).next_back().copied().unwrap_or(slot);
-                hints.insert(slot);
-                for old in hints.range(..previous).copied().collect::<Vec<_>>() {
-                    if store.delete(&hint_path(old)).await.is_ok() {
-                        hints.remove(&old);
-                    }
-                }
-                Ok(Some(hints))
-            });
-        let Some(hints) = self.race(call).await? else {
+            }
+            Ok((true, Some(hints)))
+        });
+        let Some((hinted, hints)) = self.race(call).await? else {
             return Ok(None);
         };
         self.hints = hints;
-        Ok(Some(()))
+        Ok(Some(hinted))
     }
 
     /// Deletes `gone`'s manifest while reading events: whether it went, `None` on `Cancel`.

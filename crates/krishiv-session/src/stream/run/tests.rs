@@ -26,6 +26,8 @@ use super::*;
 use crate::session::Session;
 use crate::stream::rights::tests::Gate;
 
+mod flow;
+
 /// The values each batch brought, by batch id.
 type Seen = Arc<Mutex<Vec<(u64, Vec<i64>)>>>;
 
@@ -126,6 +128,7 @@ fn starting(
         checkpoint,
         rights: Arc::new(Gate::default()).rights(Duration::from_secs(3_600)),
         reported: Reported::new("source".to_owned(), "sink".to_owned(), true),
+        flow: None,
     }
 }
 

@@ -24,7 +24,7 @@ use crate::coordinator::io::{
     BatchSinkHook, CheckpointWriter, CoordinatorEvent, CoordinatorIo, Offsets,
 };
 use crate::coordinator::retention::{Checkpoint, ManifestState, Retention};
-use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore};
+use crate::coordinator::store::{CheckpointStore, MemoryCheckpointStore, PutFault};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
 use crate::data_loss::{SourceGap, SourceLoss};
 use crate::late_rows::LateRowsAlert;
@@ -1240,6 +1240,36 @@ async fn a_durable_checkpoint_leaves_its_hint_and_the_one_before_it() {
     store.heal_delete(&older);
     next_epoch(&mut run, &io, 2).await;
     assert_eq!(hints().await, [hint(1), hint(2)]);
+}
+
+/// An entry is deleted, and its epoch released, only once a hint above it is there: a start or a fence that takes
+/// its slot then finds that hint. While the hints fail, every entry stays and the run goes on.
+#[tokio::test]
+async fn no_entry_is_deleted_while_the_hint_to_a_newer_one_fails() {
+    let io = FakeIo::new(1);
+    let store = MemoryCheckpointStore::new();
+    let mut run = new_loop(&io, &store).with_retention(Retention::new(1, []));
+    let hint = |e: u64| hint_path(checkpoint(e).slot);
+    for e in [1, 2] {
+        store.inject(&hint(e), PutFault::Lost);
+    }
+    for e in 0..3 {
+        next_epoch(&mut run, &io, e).await;
+    }
+    for e in 0..3 {
+        assert!(store.get(&manifest_path(e)).is_some(), "{e}");
+    }
+    assert!(io.releases().is_empty());
+    next_epoch(&mut run, &io, 3).await;
+    assert!(store.get(&hint(3)).is_some());
+    for e in 0..3 {
+        assert_eq!(store.get(&manifest_path(e)), None, "{e}");
+    }
+    assert!(store.get(&manifest_path(3)).is_some());
+    assert_eq!(
+        io.releases(),
+        vec![(task(0), EpochId(2)), (task(1), EpochId(2))]
+    );
 }
 
 /// 0.4 durable-state note, D3: the cell the stateful tasks read rises with each `Release`, and a

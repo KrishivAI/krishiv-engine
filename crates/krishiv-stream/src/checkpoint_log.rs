@@ -11,6 +11,7 @@
 
 use std::collections::BTreeSet;
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use krishiv_common::error::{KrishivError, StreamingCheckpointMissingMetadataFile};
 use krishiv_types::stream::{EpochId, EpochRecord, SourceSplit};
@@ -30,6 +31,15 @@ use crate::recovery::{ReplayFiles, StoredRecord};
 
 /// The directory of the hints: empty files, named by the slot of a durable checkpoint.
 pub(crate) const HINT_DIR: &str = "log-hints";
+
+/// How often [`CheckpointLog::slots`] lists the log at most.
+const LISTINGS: usize = 16;
+
+/// How many slots [`CheckpointLog::slots`] looks up by name at most; over a wider gap it lists again.
+const LOOKED_UP: u64 = 64;
+
+/// How many slots in a row [`CheckpointLog::above`] looks up by name when no listing shows an entry.
+const NAMED: u64 = 8;
 
 pub(crate) fn hint_path(slot: u64) -> String {
     format!("{HINT_DIR}/{slot:020}")
@@ -101,20 +111,49 @@ impl CheckpointLog {
     }
 
     /// The entries' slots from `from` on (`None`: all of them), ascending. Other names in `log/`
-    /// are ignored. Listed until two lists agree on the newest one: a local directory's listing
-    /// is not one moment's.
+    /// are ignored. Every entry there was when this was called is in it, and no entry below its
+    /// newest one is missing, except those that retention deleted since.
+    ///
+    /// A local directory's listing is not one moment's: it can show an entry and miss the one
+    /// before it. So the log is listed twice. Of the second list, all entries up to the newest of
+    /// the first are sure, since they were there before it began. An entry between that one and the
+    /// second list's own newest is looked up by name when the list does not show it; when there are
+    /// more than [`LOOKED_UP`] slots between the two, a further list takes the place of the second.
+    /// Nothing that list shows is left out: a slot that retention freed can be taken again, so an older
+    /// entry may be a new one with the newest checkpoint above it.
+    ///
+    /// The newest slot of the log never goes down, because retention deletes an entry only once a
+    /// newer one is there. So a list that ends below a slot seen before missed the newest entry,
+    /// and the log is listed again, [`LISTINGS`] times at most.
     ///
     /// # Errors
-    /// The store's error.
+    /// `CONCURRENT_STREAM_LOG_UPDATE` when every list missed the newest entry or had too many new
+    /// slots; the store's error.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
-        let mut last = self.list_slots(from).await?;
-        loop {
-            let again = self.list_slots(from).await?;
-            if again.last() == last.last() {
-                return Ok(again);
+        let Some(mut seen) = self.list_slots(from).await?.last().copied() else {
+            return Ok(Vec::new());
+        };
+        for _ in 1..LISTINGS {
+            let mut slots = self.list_slots(from).await?;
+            let Some(newest) = slots.last().copied().filter(|newest| *newest >= seen) else {
+                continue;
+            };
+            if newest - seen > LOOKED_UP {
+                seen = newest;
+                continue;
             }
-            last = again;
+            let listed = slots.len();
+            for slot in seen.saturating_add(1)..newest {
+                if slots[..listed].binary_search(&slot).is_err()
+                    && self.root.get(&entry_path(slot)).await?.is_some()
+                {
+                    slots.push(slot);
+                }
+            }
+            slots.sort_unstable();
+            return Ok(slots);
         }
+        Err(concurrent_update(&entry_path(seen)))
     }
 
     async fn list_slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
@@ -149,8 +188,8 @@ impl CheckpointLog {
             .collect())
     }
 
-    /// Creates the hint of the durable checkpoint in entry `slot`. A hint only shortens a start's
-    /// listing, so a caller may ignore the error.
+    /// Creates the hint of the durable checkpoint in entry `slot`. A caller may
+    /// ignore the error, but then deletes no entry below `slot`: [`above`](Self::above) relies on it.
     ///
     /// # Errors
     /// The store's error.
@@ -192,6 +231,14 @@ impl CheckpointLog {
     /// newest `start`, `fence` or `sealed` entry with an equal or higher token, or only other
     /// entries (checkpoints, lower tokens, unreadable headers) there.
     ///
+    /// Two listings, as in [`slots`](Self::slots), but an entry that either of them shows counts:
+    /// retention may delete the newest entry of the first before the second, which then shows only
+    /// entries that came after it. An entry that is gone again still stood above the start.
+    ///
+    /// A query that retains one checkpoint may replace it during each listing, so that none shows
+    /// it. When both show nothing, the slots of the hints and those after each are looked up by name
+    /// ([`above_by_name`](Self::above_by_name)).
+    ///
     /// # Errors
     /// When the store fails.
     pub async fn above(
@@ -199,31 +246,67 @@ impl CheckpointLog {
         slot: u64,
         token: Option<u64>,
     ) -> Result<Option<Above>, KrishivError> {
-        let mut other = None;
-        for s in self
-            .slots(Some(slot))
-            .await?
-            .into_iter()
-            .rev()
-            .filter(|s| *s > slot)
-        {
-            let entry = self
-                .root
-                .get(&entry_path(s))
-                .await?
-                .map(|b| decode_entry(&b));
-            if let Some(Ok(e)) = entry
-                && e.kind != EntryKind::Checkpoint
-                && e.header.token >= token
-            {
-                return Ok(Some(Above::Replaced {
-                    slot: s,
+        let mut slots: BTreeSet<u64> = self.list_slots(Some(slot)).await?.into_iter().collect();
+        slots.extend(self.list_slots(Some(slot)).await?);
+        let what = |slot: u64, bytes: Option<&Bytes>| match bytes.map(|b| decode_entry(b)) {
+            Some(Ok(e)) if e.kind != EntryKind::Checkpoint && e.header.token >= token => {
+                Above::Replaced {
+                    slot,
                     token: e.header.token,
-                }));
+                }
             }
-            other.get_or_insert(Above::Other { slot: s });
+            _ => Above::Other { slot },
+        };
+        let mut other = None;
+        for s in slots.into_iter().rev().filter(|s| *s > slot) {
+            let entry = self.root.get(&entry_path(s)).await?;
+            match what(s, entry.as_ref()) {
+                replaced @ Above::Replaced { .. } => return Ok(Some(replaced)),
+                found @ Above::Other { .. } => other.get_or_insert(found),
+            };
+        }
+        if other.is_none() {
+            let named = self.above_by_name(slot).await?;
+            other = named.map(|(slot, bytes)| what(slot, bytes.as_ref()));
         }
         Ok(other)
+    }
+
+    /// An entry above `slot` that is found by name, and its bytes when it was read.
+    ///
+    /// Retention deletes an entry only once a hint to a newer one is there. So when `slot` was free because its
+    /// entry was deleted, the running query has a hint above `slot` before this is called, and the entry of its
+    /// newest hint is there until a still newer hint is. [`NAMED`] slots from every hint above `slot` on are
+    /// looked up, as any hint can be without its entry: a copied root can have a higher one, and a clean-up that failed
+    /// leaves lower ones. The lowest goes first: when the query moves on from it, the next slots are looked up later,
+    /// or only the second listing of the hints shows where it is.
+    ///
+    /// The newest two hints are kept, so a listing misses them only when the query writes two checkpoints while it
+    /// runs. A query stays unseen when it does so during the second listing and the look-ups missed it too: it did the
+    /// same during the first listing, or was more than [`NAMED`] slots past its hints by then.
+    ///
+    /// Without a hint the slots right above `slot` are looked up, which also finds a
+    /// query of an older version: it deletes entries without a hint. Where no query writes, all of them find nothing:
+    /// that usual case costs two listings of the hints and [`NAMED`] reads, and up to as many for each further hint.
+    async fn above_by_name(&self, slot: u64) -> Result<Option<(u64, Option<Bytes>)>, KrishivError> {
+        let hints = self.hints_above(slot).await?;
+        let first = hints.is_empty().then(|| slot.saturating_add(1));
+        let named: BTreeSet<u64> = (hints.iter().copied().chain(first))
+            .flat_map(|from| from..from.saturating_add(NAMED))
+            .collect();
+        for at in named {
+            if let Some(bytes) = self.root.get(&entry_path(at)).await? {
+                return Ok(Some((at, Some(bytes))));
+            }
+        }
+        // The query may be further ahead than that.
+        let now = self.hints_above(slot).await?;
+        Ok(now.difference(&hints).last().map(|slot| (*slot, None)))
+    }
+
+    async fn hints_above(&self, slot: u64) -> Result<BTreeSet<u64>, KrishivError> {
+        let hints = self.hints().await?;
+        Ok(hints.into_iter().filter(|hint| *hint > slot).collect())
     }
 
     /// The writers that have a `start` entry in this root. Those entries are never deleted and a

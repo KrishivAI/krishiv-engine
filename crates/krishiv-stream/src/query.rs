@@ -38,8 +38,9 @@ use crate::plan_check::{
 };
 use crate::record::{decode_record, pinned_conf};
 use crate::recovery::{
-    self, Replay, StartChecks, StartConfig, Started, StateAssignment, StateClaim, StateStart,
-    VerifyError, check_sources, left_staged_warning, source_warning, start,
+    self, Replay, StartChecks, StartConfig, StartObserver, StartOutcome, Started, StateAssignment,
+    StateClaim, StateStart, Unobserved, VerifyError, check_sources, left_staged_warning,
+    source_warning, start_with_entry,
 };
 use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
@@ -199,6 +200,20 @@ pub async fn run_query<C: RunState + Sync>(
     env: &dyn DriverEnv,
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
+    run_query_observed(run, checks, env, &Unobserved, on_started).await
+}
+
+/// [`run_query`], telling `observer` how the start ended before the first epoch.
+///
+/// # Errors
+/// As [`run_query`], and the observer's own error, which ends the run before an epoch.
+pub async fn run_query_observed<C: RunState + Sync>(
+    run: QueryRun,
+    checks: &C,
+    env: &dyn DriverEnv,
+    observer: &dyn StartObserver,
+    on_started: impl FnOnce(LocalCancel),
+) -> Result<DriveEnd, KrishivError> {
     run.trigger.check_at_start(&run.settings)?;
     // The floor only sizes a continuous trigger, refused here.
     let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
@@ -219,9 +234,13 @@ pub async fn run_query<C: RunState + Sync>(
     let log = CheckpointLog::new(run.root.clone(), writer);
     let metadata = log.open_metadata(run.metadata).await?;
     // A start refused or failed in here has written its own end record.
-    let started = start(&log, &run.start, checks).await?;
+    let (entry, started) = start_with_entry(&log, &run.start, checks).await;
+    let sinks = BTreeMap::from([(run.sink_id.clone(), Arc::clone(&run.sink))]);
+    let report = started.as_ref().ok().map(|s| s.report(&sinks));
+    let observed = observer.start_ended(StartOutcome { entry, report }).await;
+    let started = started?;
     let mut stateful = false;
-    let result = match checks.assign(&started) {
+    let result = match observed.and_then(|()| checks.assign(&started)) {
         Ok(mut assignment) => {
             stateful = !assignment.operators.is_empty();
             let claim = assignment.claim.take();

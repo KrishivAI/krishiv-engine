@@ -629,7 +629,10 @@ class PipelinePlan:
 
 @dataclass(frozen=True)
 class PipelineRun:
-    """An ended run. ``status`` is ``succeeded``, or says how it ended: a failed run does not raise."""
+    """An ended run. ``status`` is ``succeeded``, or says how it ended: a failed run does not raise.
+
+    The run is closed then, but a commit that began before may still finish.
+    """
 
     run_id: str
     status: str
@@ -685,7 +688,11 @@ class MemberRun:
 
 @dataclass(frozen=True)
 class RunRecord:
-    """A run in a pipeline's history. ``started_at`` and ``ended_at`` are in milliseconds since the epoch."""
+    """A run in a pipeline's history. ``started_at`` and ``ended_at`` are in milliseconds since the epoch.
+
+    ``ended_at`` and an end in ``status`` say when and how the run was closed: a commit that began before may
+    still finish.
+    """
 
     run_id: str
     pipeline_id: str

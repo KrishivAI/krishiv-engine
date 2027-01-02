@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::record::{DefFp, OwnerIdentity};
+#[cfg(any(test, feature = "streaming"))]
+use super::super::run_record::FlowRun;
 use super::super::run_record::{EndedBy, MemberOutcome, RunError, RunRecord, Selections};
 use super::super::{DatasetName, FirstSent, RunStatus, RunWriter};
 use super::{MAX_DROPPED_REQUESTS, PipelineCatalog, PipelineRow, PipelineState};
@@ -82,12 +84,7 @@ impl PipelineCatalog {
         {
             return Ok(repeated.run_id.clone());
         }
-        if let Some(writer) = &run.writer
-            && let Some(version) = self.version_of_request(&run.pipeline_id, writer)?
-            && version != row.current_version
-        {
-            return Err(LifecycleRefused::Redeployed(row.current_version));
-        }
+        self.check_version(&run.pipeline_id, run.writer.as_ref())?;
         row.admits_run()?;
         run.version = row.current_version;
         run.run_as = row.owner.clone();
@@ -252,9 +249,37 @@ impl PipelineCatalog {
                 && row.awaiting_owner.is_none()
                 && row.state != PipelineState::Stopped
         }) && !self.stopping.contains(&run.run_id)
-            && self
-                .run(&run.pipeline_id, &run.run_id)
-                .is_some_and(|run| run.status == RunStatus::Running)
+            && self.is_running(&run.pipeline_id, &run.run_id)
+    }
+
+    /// Whether the run began and has not ended.
+    pub(crate) fn is_running(&self, pipeline_id: &str, run_id: &str) -> bool {
+        self.run(pipeline_id, run_id)
+            .is_some_and(|run| run.status == RunStatus::Running)
+    }
+
+    /// Records a streaming flow of a run in place of what the run said of it before. A closed run takes it too: its
+    /// start may have written an entry. `false` when the run no longer runs, so the flow must not go on.
+    #[cfg(any(test, feature = "streaming"))]
+    pub(crate) fn record_flow(&mut self, pipeline_id: &str, run_id: &str, flow: FlowRun) -> bool {
+        let Some(run) = self.run_mut(pipeline_id, run_id) else {
+            return false;
+        };
+        match run.flows.iter_mut().find(|other| other.flow == flow.flow) {
+            Some(other) => *other = flow,
+            None => run.flows.push(flow),
+        }
+        run.status == RunStatus::Running
+    }
+
+    /// Says of a run that ended by itself whether its work is over too. A run another process closed stays so.
+    pub(crate) fn show_end(&mut self, pipeline_id: &str, run_id: &str, over: bool) {
+        if let Some(run) = self
+            .run_mut(pipeline_id, run_id)
+            .filter(|run| !run.is_open() && run.ended_by != Some(EndedBy::Abandoned))
+        {
+            run.ended_by = over.then_some(EndedBy::Run);
+        }
     }
 
     /// Records what became of one member of a running run.
@@ -366,6 +391,37 @@ impl PipelineCatalog {
             }
         }
         Ok(())
+    }
+
+    /// Accepts the transfer that waits for `caller`, for the run that `writer` is about to queue in the same write. A
+    /// request whose own graph is not the current one any more gets no run, so it accepts nothing either.
+    pub(crate) fn accept_transfer(
+        &mut self,
+        pipeline_id: &str,
+        caller: &OwnerIdentity,
+        writer: Option<&RunWriter>,
+        foreign_code: impl FnOnce(&super::PipelineDeployment, &OwnerIdentity) -> Vec<DatasetName>,
+        now: i64,
+    ) -> Result<(), LifecycleRefused> {
+        self.check_version(pipeline_id, writer)?;
+        self.change_state(pipeline_id, caller, StateChange::Resume, foreign_code, now)
+    }
+
+    /// Refuses a request of `writer` that deployed a graph which is not the pipeline's current one any more.
+    pub(crate) fn check_version(
+        &self,
+        pipeline_id: &str,
+        writer: Option<&RunWriter>,
+    ) -> Result<(), LifecycleRefused> {
+        let current = self.row(pipeline_id).ok_or(LifecycleRefused::NotFound)?;
+        let current = current.current_version;
+        match writer {
+            Some(writer) => match self.version_of_request(pipeline_id, writer)? {
+                Some(version) if version != current => Err(LifecycleRefused::Redeployed(current)),
+                _ => Ok(()),
+            },
+            None => Ok(()),
+        }
     }
 
     /// Ends the runs of a pipeline that stops: a queued one has nothing to finish, a running one
@@ -639,4 +695,4 @@ fn joined(one: &Selections, other: &Selections, members: &BTreeSet<DatasetName>)
 
 #[cfg(test)]
 #[path = "runs_tests.rs"]
-mod tests;
+pub(crate) mod tests;

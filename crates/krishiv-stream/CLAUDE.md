@@ -49,6 +49,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `generation.rs` generation, restore and end files; the downgrade check
 - `source_ids.rs` the ids a plan's sources keep across starts
 - `recovery.rs` the failed-start count; `recovery/start.rs` the start steps; `recovery/background.rs` the background `Full` check
+- `recovery/entry.rs` what a start left in the log, and the observer that is told before the first epoch
 - `recovery/token.rs` the writer token (ADR 0085); `recovery/operator.rs` the entries written without a run (fence, seal)
 - `recovery/replay.rs` the epochs a start runs again; `recovery/source_check.rs` a source that holds other data
 - `recovery/state.rs` the state a start opens; `recovery/sinks.rs` the sink side of a start and of each commit;

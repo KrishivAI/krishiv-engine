@@ -15,6 +15,10 @@ use crate::log_entry::{EntryBody, EntryHeader, EntryKind, LogEntry, OperatorBody
 use crate::log_view::{LogHeadError, LogView};
 use crate::manifest::Manifest;
 
+/// How often a start, a [`fence`] or a [`seal`] reads the log again after a running query's checkpoint came in
+/// between.
+pub(super) const ROUNDS: usize = 100;
+
 /// What a fence or a seal left in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fenced {
@@ -31,7 +35,8 @@ pub struct Fenced {
 ///
 /// # Errors
 /// `KRISHIV_STREAM_WRITER_FENCED` for a lower token, a sealed log, or another start, fence or seal
-/// that came in between; an unreadable head (see [`fence_damaged`]); the store's error.
+/// that came in between; an unreadable head (see [`fence_damaged`]); `CONCURRENT_STREAM_LOG_UPDATE`
+/// when a running query's checkpoints came in between each time; the store's error.
 pub async fn fence(
     log: &CheckpointLog,
     token: u64,
@@ -65,7 +70,8 @@ async fn operator_entry(
     } else {
         EntryBody::Fence(body)
     };
-    loop {
+    let mut taken = 0;
+    for _ in 0..ROUNDS {
         let view = log.view().await?;
         let head = view.head_entry()?;
         if let Some((slot, entry)) = head {
@@ -75,6 +81,15 @@ async fn operator_entry(
             }
             check_not_lower(token, slot, &entry.header)?;
             if sealed || (!sealing && entry.header.max_token == Some(token)) {
+                // Another action may have put this entry into a slot that retention had freed, and it writes it
+                // again above the newest one. Until then the log is not fenced.
+                if entry.kind != EntryKind::Checkpoint
+                    && let Some(Above::Replaced { slot, .. } | Above::Other { slot }) =
+                        log.above(slot, None).await?
+                {
+                    taken = slot;
+                    continue;
+                }
                 return Ok(Fenced {
                     slot,
                     header: entry.header.clone(),
@@ -87,6 +102,7 @@ async fn operator_entry(
             Some((slot, _)) => after(slot)?,
         };
         let header = EntryHeader::operator(head.map(|(_, e)| &e.header), token);
+        taken = slot;
         if !log.create_entry(slot, &header, &body).await? {
             continue;
         }
@@ -102,9 +118,10 @@ async fn operator_entry(
                 return Err(replaced(Some(token), slot, max));
             }
             // The slot was one that retention had freed.
-            Some(Above::Other { .. }) => {}
+            Some(Above::Other { slot }) => taken = slot,
         }
     }
+    Err(concurrent_update(&entry_path(taken)))
 }
 
 fn check_not_lower(token: u64, slot: u64, head: &EntryHeader) -> Result<(), KrishivError> {
@@ -203,6 +220,11 @@ pub async fn fence_damaged(
                 && e.header.token == Some(action.token)
                 && e.header.rebuilt_slot == Some(slot) =>
         {
+            if let Some(Above::Replaced { slot, .. } | Above::Other { slot }) =
+                log.above(slot, None).await?
+            {
+                return Err(concurrent_update(&entry_path(slot)));
+            }
             return Ok(Fenced {
                 slot,
                 header: e.header.clone(),

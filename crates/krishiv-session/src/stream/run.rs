@@ -29,10 +29,10 @@ use krishiv_stream::local::LocalCancel;
 use krishiv_stream::lower::LoweredQuery;
 use krishiv_stream::metadata::{CheckpointMetadata, new_query_id};
 use krishiv_stream::plan_check::{Matching, OnDefinitionChange};
-use krishiv_stream::query::{QueryRun, Stateless, run_query};
+use krishiv_stream::query::{QueryRun, Stateless, run_query_observed};
 use krishiv_stream::recovery::{
-    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StateFormatUpgrade, StatePlan,
-    StateStart, WriterClaim, instance_budget,
+    CheckpointLocation, FallBackFacts, QueryState, StartConfig, StartObserver, StateFormatUpgrade,
+    StatePlan, StateStart, Unobserved, WriterClaim, instance_budget,
 };
 use krishiv_stream::source_ids::PlanSources;
 use krishiv_stream::trigger::StreamTrigger;
@@ -46,6 +46,7 @@ use super::env::{Env, Reported};
 use super::registry::{Launch, NewQuery, launch};
 use super::rights::Rights;
 use crate::partitions::internal;
+use crate::pipelines::flow_start::FlowStart;
 use crate::session::SessionState;
 use crate::streams::DeliveryGuarantee;
 
@@ -85,6 +86,8 @@ pub(super) struct Starting {
     pub(super) rights: Rights,
     /// What progress reports say about the source and the sink.
     pub(super) reported: Reported,
+    /// The pipeline flow the query is, whose run gives it its writer.
+    pub(super) flow: Option<FlowStart>,
 }
 
 /// A temporary checkpoint folder, removed when this is dropped. It holds the spill directory it
@@ -230,6 +233,7 @@ pub(super) async fn start(
         checkpoint,
         rights,
         reported,
+        flow,
     } = starting;
     let config = state.conf.snapshot();
     let settings: BTreeMap<String, String> = state.conf.explicit_entries().into_iter().collect();
@@ -275,6 +279,9 @@ pub(super) async fn start(
         .value(FORCE_DELETE_TEMP)
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let mut start = start_config(&config, started_at_ms);
+    if let Some(flow) = &flow {
+        start.claim = flow.claim(&start.claim);
+    }
     let operators = lowered.stateful();
     let (parallelism, state_start) = if operators.is_empty() {
         let parallelism = u32::try_from(executor.parallelism()).unwrap_or(u32::MAX);
@@ -308,11 +315,21 @@ pub(super) async fn start(
     let spark_line = state.conf.profile().line().to_owned();
     let streams = Arc::clone(&state.streams);
 
+    let (claim, asked) = (start.claim.clone(), start.claim.clone());
+    let log = CheckpointLog::new(root.clone(), WriterId::random());
+    let io = executor.io_handle().clone();
+    let admitted = async move {
+        io.spawn(async move { asked.check_start(&log).await })
+            .await
+            .map_err(|e| internal(format!("reading a checkpoint's log did not end: {e}")))?
+    };
     let new = NewQuery {
         id: metadata.query_id.to_string(),
         run_id,
         name,
         guarantee,
+        claim,
+        admitted: Box::pin(admitted),
     };
     launch(state, new, move |launch: Launch| {
         launch.set_plan(plan);
@@ -329,9 +346,17 @@ pub(super) async fn start(
                 }
             }
         });
+        let sink = sink(&launch)?;
+        let flow = flow
+            .map(|flow| flow.begin(metadata.query_id.to_string(), root.location()))
+            .transpose()?;
+        let observer: &dyn StartObserver = match &flow {
+            Some(flow) => flow,
+            None => &Unobserved,
+        };
         let run = QueryRun {
             lowered,
-            sink: sink(&launch)?,
+            sink,
             sink_id: SinkId::default_single(),
             trigger,
             source,
@@ -366,12 +391,17 @@ pub(super) async fn start(
         };
         let io = executor.io_handle();
         let ended = match &state_start {
-            Some(state) => io.block_on(run_query(run, state, &env, on_started)),
-            None => io.block_on(run_query(run, &Stateless, &env, on_started)),
+            Some(state) => io.block_on(run_query_observed(run, state, &env, observer, on_started)),
+            None => io.block_on(run_query_observed(
+                run, &Stateless, &env, observer, on_started,
+            )),
         };
         // The run aborted its tasks, which end at their next await; work between two awaits looks
         // at the query.
         query.cancel();
+        if let Some(flow) = flow {
+            flow.ended();
+        }
         let ended = match ended {
             Err(_) if launch.is_session_gone() => Ok(DriveEnd::Stopped),
             ended => ended,

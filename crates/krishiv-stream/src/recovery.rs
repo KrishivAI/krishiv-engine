@@ -7,6 +7,7 @@ use krishiv_common::error::{KrishivError, KrishivStreamFailedStartsLimit};
 use crate::generation::{EndReason, GenerationEnd, GenerationFiles};
 
 mod background;
+mod entry;
 mod operator;
 mod replay;
 mod sinks;
@@ -20,6 +21,7 @@ pub(crate) mod token;
 pub use background::{
     BackgroundCheck, BackgroundOutcome, FullCheckFiles, StateFile, VerifiedFiles,
 };
+pub use entry::{StartEntry, StartObserver, StartOutcome, Unobserved};
 pub use krishiv_state::StateCache;
 pub use operator::{
     DamagedHead, Fenced, LoggedHeader, NamedStart, RootSink, fence, fence_damaged, headers, seal,
@@ -31,7 +33,7 @@ pub use source_check::SourceFacts;
 pub(crate) use source_check::{check_sources, source_warning};
 pub use start::{
     ANCESTRY_WARNING, StartChecks, StartConfig, Started, VerifyError, full_due_after, start,
-    start_named,
+    start_named, start_with_entry,
 };
 pub use state::{
     AssignedState, CheckpointLocation, FallBackFacts, OpenState, PartitionsKept, QueryState,

@@ -23,6 +23,7 @@ use crate::plan_check::{
 use crate::record::tests::one_source_record;
 use crate::record::{EpochCut, RecordHeader, encode_record};
 
+mod entry;
 mod operator;
 mod rollback;
 mod token;

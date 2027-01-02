@@ -5,19 +5,21 @@ use std::sync::Arc;
 
 use super::super::super::record::Fp128;
 use super::super::super::record::tests::{ann, name, sample, view};
+use super::super::super::run_record::EntryWrite;
 use super::super::super::run_record::tests::finished;
 use super::super::{DeployNames, DeployWrite, MAX_UNCHANGED_DEPLOY_IDS, Retention};
 use super::*;
 
-fn bob() -> OwnerIdentity {
+pub(crate) fn bob() -> OwnerIdentity {
     OwnerIdentity {
         name: "bob".to_owned(),
         ..ann()
     }
 }
 
-/// Deploys `version` of pipeline `p` with the members `c.s.a` and `c.s.b`, keeping one version.
-fn deploy(catalog: &mut PipelineCatalog, version: u64) {
+/// Deploys `version` of pipeline `p` with the members `c.s.a` and `c.s.b`, which run no client code, keeping one
+/// version.
+pub(crate) fn deploy(catalog: &mut PipelineCatalog, version: u64) {
     let mut deployment = sample();
     deployment.pipeline_id = "p".to_owned();
     deployment.version = version;
@@ -27,6 +29,7 @@ fn deploy(catalog: &mut PipelineCatalog, version: u64) {
         .map(|ident| {
             let mut member = view();
             member.ident = name(ident);
+            member.client_code.clear();
             member
         })
         .into();
@@ -92,6 +95,46 @@ fn change(
     change: StateChange,
 ) -> Result<(), LifecycleRefused> {
     catalog.change_state("p", caller, change, |_, _| Vec::new(), 7)
+}
+
+/// A running run of a pipeline deployed in `session`'s catalog, held by its process.
+pub(crate) fn run_in(session: &crate::Session, writer: Option<RunWriter>) -> RunRecord {
+    let runtime = &session.state.runtime;
+    runtime.catalog_store.change_pipelines(|catalog| {
+        deploy(catalog, 1);
+        let run = RunRecord {
+            instance: runtime.pipeline_runs.instance.clone(),
+            writer,
+            ..request("r1", &[])
+        };
+        catalog.queue_run(run, 100, |_| false).unwrap();
+        catalog.start_run("p", "r1", 5).unwrap().unwrap()
+    })
+}
+
+/// The run of [`run_in`] as the catalog has it now.
+pub(crate) fn run_now(session: &crate::Session) -> RunRecord {
+    let store = &session.state.runtime.catalog_store;
+    store.pipelines(|catalog| catalog.run("p", "r1").unwrap().clone())
+}
+
+/// Ends the run of [`run_in`] as its process does.
+pub(crate) fn finish_in(session: &crate::Session, status: RunStatus) {
+    let runtime = &session.state.runtime;
+    runtime.catalog_store.change_pipelines(|catalog| {
+        let work = &runtime.pipeline_runs.work;
+        work.finish(catalog, "p", "r1", end(status));
+    });
+}
+
+/// Closes the run of [`run_in`] as another process does.
+pub(crate) fn abandon_in(session: &crate::Session) {
+    let runtime = &session.state.runtime;
+    let instance = &runtime.pipeline_runs.instance;
+    let closed = runtime
+        .catalog_store
+        .change_pipelines(|catalog| catalog.abandon_runs(instance, |_| abandoned(), 9));
+    assert_eq!(closed, 1);
 }
 
 fn status(catalog: &PipelineCatalog, id: &str) -> RunStatus {
@@ -369,7 +412,7 @@ fn an_unknown_pipeline_is_not_found() {
 }
 
 /// A request for a run of `p` by the writer `token` in the request `request_id`.
-fn written(id: &str, token: u64, request_id: &str) -> RunRecord {
+pub(crate) fn written(id: &str, token: u64, request_id: &str) -> RunRecord {
     RunRecord {
         writer: Some(RunWriter {
             token,
@@ -441,6 +484,33 @@ fn runs_of_different_writers_do_not_join() {
     assert_eq!(queue(written("r3", 2, "q3")), "r3");
     assert_eq!(queue(request("r4", &[])), "r4");
     assert_eq!(queue(request("r5", &[])), "r4", "neither names a writer");
+}
+
+#[test]
+fn a_flow_replaces_what_its_run_said_of_it_before() {
+    let mut catalog = deployed();
+    running(&mut catalog, "r1");
+    let flow = |name: &str, slot| FlowRun {
+        flow: name.to_owned(),
+        query_id: "q".to_owned(),
+        checkpoint_root: "file:///c".to_owned(),
+        start_slot: slot,
+        entry: EntryWrite::Unknown,
+        checkpoint_enforced: false,
+        sinks: BTreeMap::new(),
+    };
+    assert!(catalog.record_flow("p", "r1", flow("a", None)));
+    assert!(catalog.record_flow("p", "r1", flow("b", None)));
+    assert!(catalog.record_flow("p", "r1", flow("a", Some(3))));
+    let run = catalog.run("p", "r1").unwrap();
+    assert_eq!(run.flows, [flow("a", Some(3)), flow("b", None)]);
+
+    // A closed run keeps the news of its flow, and says that the flow must not go on.
+    catalog.finish_run("p", "r1", end(RunStatus::Cancelled));
+    assert!(!catalog.record_flow("p", "r1", flow("b", Some(4))));
+    let run = catalog.run("p", "r1").unwrap();
+    assert_eq!(run.flows[1].start_slot, Some(4));
+    assert!(!catalog.record_flow("p", "unknown", flow("a", None)));
 }
 
 #[test]

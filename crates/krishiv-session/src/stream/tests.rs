@@ -10,6 +10,7 @@ use futures::executor::block_on;
 use krishiv_common::error::{ConcurrentQuery, ErrorClass, KrishivError};
 use krishiv_common::principal::{Principal, PrincipalKind};
 use krishiv_stream::coordinator::drive::DriveEnd;
+use krishiv_stream::recovery::WriterClaim;
 
 use super::StreamingQuery;
 use super::registry::{Launch, NewQuery, launch};
@@ -32,6 +33,8 @@ fn query(id: &str, name: Option<&str>) -> NewQuery {
         run_id: unique(),
         name: name.map(str::to_owned),
         guarantee: DeliveryGuarantee::AtLeastOnce,
+        claim: WriterClaim::default(),
+        admitted: Box::pin(std::future::ready(Ok(()))),
     }
 }
 

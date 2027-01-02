@@ -99,7 +99,11 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   and `require_exclusive_create`, the check every start makes that the store refuses a second create;
   also the coordinator's `CheckpointStore` (D7).
 - `checkpoint_log.rs` (+ `checkpoint_log/tests.rs`): `CheckpointLog`, the typed layer over the root (D7): log
-  entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `replay_files`
+  entries, hints (`log-hints/<n>`) and generation files created by one writer, listed and read back; `slots` (the one
+  listing of the log: a list that ends below a slot seen before does not count, 16 lists at most); `above` (what
+  stands above a slot, by two lists and, when they show nothing, by name eight slots from every hint above it on, lowest first, or from the next slot; that finds a running query because the
+  coordinator's `LoopCore::release` deletes an entry only once a hint to a newer one is there);
+  `replay_files`
   (what a replay is planned from), `start_writers` (the writers of the `start` entries); the newest `.restore`; the D5 check
   against the store; `open_metadata` creates or reads `metadata` (missing beside epochs is refused).
 - `metadata.rs` (+ `metadata/tests.rs`): the `metadata` file, the query's id and creation time; `new_query_id`.
@@ -122,8 +126,12 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   head + 1 and a second listing, generation and its verify depth, commit-marker assert, D5 downgrade check, D3 limits, D1/D2 plan check, D9 source ids, fall-back, `.restore`);
   the plan and state checks come from the caller (`StartChecks`). A refused start writes its own `.end`.
   `Started::report` is the `StartReport` (which parts enforce the token, per sink).
+  `recovery/entry.rs` (+ `recovery/start/tests/entry.rs`): `StartEntry` (not written, written in a slot, or unknown when the
+  store's answer was lost), `StartOutcome` and `StartObserver`, which `run_query_observed` tells once after the start attempt
+  and before the first epoch; its error ends the run without an epoch, a refused start's own error wins.
   `recovery/token.rs` (+ `recovery/start/tests/{token,rollback}.rs`): the writer token (ADR 0085): `WriterClaim` (token, update,
-  the checkpoint a named start restores), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
+  the checkpoint a named start restores), `check_start` (the two checks below without a write, asked before a running query is stopped
+  for a start; an entry the query adds meanwhile does not make it start over), `is_behind` (whether a start would lose against another claim), `check_head` (a lower token is `KRISHIV_STREAM_WRITER_FENCED`; of equal ones
   the later start wins; without tokens a loser stays `CONCURRENT_STREAM_LOG_UPDATE`), `check_request` (of equal ones
   that both have an `update_id`, only the same id starts, an in-run restart too: `TOKEN_IN_USE`; entries `operator.rs` `Accepted` does not take, such as a
   start in a slot retention had freed, are passed over; a fence's token goes to the start that names
