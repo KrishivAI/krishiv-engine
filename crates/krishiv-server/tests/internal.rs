@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use krishiv_server::guard::Caller;
 use krishiv_server::internal::{Row, SystemTable, UiError, UiFuture, UiSource, router_with_ui};
 use krishiv_server::udf_workers::{UdfWorkerOwner, UdfWorkers};
 use serde_json::{Value, json};
@@ -40,9 +41,21 @@ struct Fake {
     late: std::sync::atomic::AtomicBool,
     /// How many times the live-query table was read.
     reads: std::sync::atomic::AtomicUsize,
+    /// The reads made for a caller: the table and the caller's principal.
+    asked: Mutex<Vec<(SystemTable, Option<String>)>>,
 }
 
 impl UiSource for Fake {
+    fn rows_for<'a>(
+        &'a self,
+        table: SystemTable,
+        caller: Option<&'a Caller>,
+    ) -> UiFuture<'a, Vec<Row>> {
+        let who = caller.map(|c| c.principal.clone());
+        self.asked.lock().unwrap().push((table, who));
+        self.rows(table)
+    }
+
     fn rows(&self, table: SystemTable) -> UiFuture<'_, Vec<Row>> {
         let (fail, dup) = (self.fail, self.dup);
         Box::pin(async move {
@@ -166,6 +179,21 @@ impl UiSource for Fake {
                     {"table_name": "spark_catalog.default.ev", "rank": 2, "column_name": "c", "table_queries": 120,
                      "column_queries": 20, "partitions": 3, "pruned_fraction": 0.6667}
                 ])),
+                SystemTable::MaterializedViews => rows(json!([
+                    {"name": "c.s.daily", "state": "fresh", "sources": ["file:/// file:///lake/orders"], "row_count": 3,
+                     "owner_only": "not a column of the page"},
+                    {"name": "c.s.top", "state": "stale", "sources": ["c.s.daily"]},
+                    {"name": "c.s.zz", "state": "failed", "sources": ["c.s.daily"], "error_class": "X"},
+                    // Quoted as `system.materialized_views` writes names; one part holds a dot and a backtick.
+                    {"name": "`c`.`s`.`a.b``c`", "state": "fresh", "sources": []},
+                    {"name": "`c`.`s`.`plain`", "state": "fresh", "sources": []},
+                ])),
+                SystemTable::MvRefreshes => rows(json!([
+                    {"mv_name": "c.s.daily", "refresh_id": "r1", "started_at": 1},
+                    {"mv_name": "c.s.top", "refresh_id": "other", "started_at": 3},
+                    {"mv_name": "c.s.daily", "refresh_id": "r2", "started_at": 2},
+                    {"mv_name": "`c`.`s`.`a.b``c`", "refresh_id": "q1", "started_at": 1},
+                ])),
                 SystemTable::Streams => rows(json!([
                     {"stream_id": "st-old", "name": "clicks", "principal": "ann", "state": "stopped",
                      "started_at": 10, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0},
@@ -174,10 +202,16 @@ impl UiSource for Fake {
                      "source_lag": 1200, "watermark_lag_ms": 350, "input_rows_per_sec": 5400.5,
                      "epoch_latency_ms": 80, "checkpoint_duration_ms": 40, "checkpoint_size_bytes": 2048,
                      "backpressure_ratio": 0.25, "state_size_bytes": 4096, "late_rows_dropped": 3,
-                     "internal_note": "hunter2"},
+                     "freshness_ms": 2500, "backfill_ratio": 0.62,
+                     "state_hint": "agg: state is 120 times the size of the result",
+                     "pipeline": "etl", "internal_note": "hunter2"},
                     {"stream_id": "st-new", "name": null, "principal": "ann", "state": "failed",
                      "started_at": 30, "delivery_guarantee": "exactly_once", "late_rows_dropped": 0,
-                     "error": "source gone"}
+                     "error": "source gone", "error_class": "SOURCE_GONE"},
+                    // Named like another stream's id: the name wins a lookup.
+                    {"stream_id": "st-shadow", "name": "st-old", "principal": "ann", "state": "stopped",
+                     "started_at": 5, "delivery_guarantee": "at_least_once", "late_rows_dropped": 0,
+                     "error": "<b>bold</b>"}
                 ])),
                 // `SystemTable` is non-exhaustive: a table added later has no rows here.
                 _ => Vec::new(),
@@ -273,6 +307,7 @@ async fn start_with(fail: bool, dup: bool) -> (std::net::SocketAddr, Arc<Fake>) 
         dup,
         late: std::sync::atomic::AtomicBool::new(false),
         reads: std::sync::atomic::AtomicUsize::new(0),
+        asked: Mutex::new(Vec::new()),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -316,17 +351,101 @@ async fn get(addr: std::net::SocketAddr, path: &str) -> Value {
 }
 
 #[tokio::test]
+async fn materialized_views_are_listed_shown_and_their_refreshes_read() {
+    let (addr, _) = start(false).await;
+    let list = get(addr, "/api/internal/mvs").await;
+    let names: Vec<&str> = list["mvs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "c.s.zz",
+            "`c`.`s`.`a.b``c`",
+            "`c`.`s`.`plain`",
+            "c.s.daily",
+            "c.s.top"
+        ]
+    );
+    assert_eq!(list["truncated"], false);
+    // `c.s.daily`, the fourth name, is the row with a field that is not a column of the page.
+    assert!(list["mvs"][3].get("owner_only").is_none());
+
+    let view = get(addr, "/api/internal/mvs/c.s.daily").await;
+    assert_eq!(view["row_count"], 3);
+    assert_eq!(view["downstream"], json!(["c.s.top", "c.s.zz"]));
+
+    let history = get(addr, "/api/internal/mvs/c.s.daily/refreshes").await;
+    assert_eq!(history["refreshes"].as_array().unwrap().len(), 2);
+    assert_eq!(history["refreshes"][0]["refresh_id"], "r2");
+
+    // A link without backticks finds the view the table lists with them, and answers with the listed name.
+    let plain = get(addr, "/api/internal/mvs/c.s.plain").await;
+    assert_eq!(plain["name"], "`c`.`s`.`plain`");
+    // Without its quotes a part with a dot is two parts: another name.
+    let (status, _, body) = request(addr, "GET", "/api/internal/mvs/c.s.a.b%60c", true).await;
+    assert_eq!(status, 404, "{body}");
+    let found = get(addr, "/api/internal/mvs/c.s.%60a.b%60%60c%60").await;
+    assert_eq!(found["name"], "`c`.`s`.`a.b``c`");
+    let quoted = get(addr, "/api/internal/mvs/c.s.%60a.b%60%60c%60/refreshes").await;
+    assert_eq!(quoted["refreshes"][0]["refresh_id"], "q1");
+
+    for path in [
+        "/api/internal/mvs/c.s.nope",
+        "/api/internal/mvs/c.s.nope/refreshes",
+        // An unmatched or misplaced backtick is no other view's name.
+        "/api/internal/mvs/c.s.plain%60",
+        "/api/internal/mvs/c.s.%60plain/refreshes",
+        "/api/internal/mvs/c.s.pl%60ain",
+        "/api/internal/mvs/c.s.%60pl%60ain",
+    ] {
+        let (status, _, body) = request(addr, "GET", path, true).await;
+        assert_eq!(status, 404, "{path}: {body}");
+        assert_eq!(body["error"], "no_such_view");
+    }
+}
+
+#[tokio::test]
+async fn materialized_views_are_read_for_the_caller() {
+    use SystemTable::{MaterializedViews, MvRefreshes};
+    let (addr, fake) = start(false).await;
+    for (path, tables) in [
+        ("/api/internal/mvs", &[MaterializedViews][..]),
+        ("/api/internal/mvs/c.s.daily", &[MaterializedViews][..]),
+        (
+            "/api/internal/mvs/c.s.daily/refreshes",
+            &[MaterializedViews, MvRefreshes][..],
+        ),
+    ] {
+        get(addr, path).await;
+        let asked = std::mem::take(&mut *fake.asked.lock().unwrap());
+        let expected: Vec<_> = tables
+            .iter()
+            .map(|t| (*t, Some("local".to_owned())))
+            .collect();
+        assert_eq!(asked, expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn every_internal_endpoint_needs_the_token() {
     let (addr, _) = start(false).await;
     for path in [
         "/api/internal/health",
         "/api/internal/queries",
+        "/api/internal/mvs",
+        "/api/internal/mvs/c.s.daily",
+        "/api/internal/mvs/c.s.daily/refreshes",
         "/api/internal/history",
         "/api/internal/events",
         "/api/internal/sessions",
         "/api/internal/groups",
         "/api/internal/advice",
         "/api/internal/streams",
+        "/api/internal/streams/orders",
         "/api/internal/udf-workers",
     ] {
         let (status, _, body) = request(addr, "GET", path, false).await;
@@ -1226,14 +1345,56 @@ async fn the_streams_page_lists_running_streams_first_with_only_allowlisted_colu
         .iter()
         .map(|s| s["stream_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["st-live", "st-new", "st-old"]);
+    assert_eq!(ids, ["st-live", "st-new", "st-old", "st-shadow"]);
     assert_eq!(page["truncated"], false);
     let live = &page["streams"][0];
     assert_eq!(live["watermark_lag_ms"], 350);
     assert_eq!(live["backpressure_ratio"], 0.25);
     assert_eq!(live["late_rows_dropped"], 3);
+    assert_eq!(live["freshness_ms"], 2500);
+    assert_eq!(live["backfill_ratio"], 0.62);
+    assert_eq!(
+        live["state_hint"],
+        "agg: state is 120 times the size of the result"
+    );
     assert!(live.get("internal_note").is_none(), "{live}");
     assert_eq!(page["streams"][1]["error"], "source gone");
+    assert_eq!(page["streams"][1]["error_class"], "SOURCE_GONE");
+}
+
+#[tokio::test]
+async fn a_stream_is_found_by_id_first_then_by_name_with_only_allowlisted_columns() {
+    let (addr, _) = start(false).await;
+    let live = get(addr, "/api/internal/streams/orders").await;
+    assert_eq!(live["stream_id"], "st-live");
+    assert_eq!(live["pipeline"], "etl");
+    assert_eq!(live["watermark_lag_ms"], 350);
+    assert!(live.get("internal_note").is_none(), "{live}");
+    assert_eq!(get(addr, "/api/internal/streams/st-live").await, live);
+    // A stream without a name is reached by its id; no pipeline column reads as null.
+    let unnamed = get(addr, "/api/internal/streams/st-new").await;
+    assert_eq!(unnamed["error"], "source gone");
+    assert_eq!(unnamed["pipeline"], Value::Null);
+    // `st-old` is both a stream's id and another stream's name: the id wins, and the other is reached by its own.
+    let old = get(addr, "/api/internal/streams/st-old").await;
+    assert_eq!(old["stream_id"], "st-old");
+    let shadow = get(addr, "/api/internal/streams/st-shadow").await;
+    assert_eq!(shadow["name"], "st-old");
+    assert_eq!(
+        get(addr, "/api/internal/streams/clicks").await["stream_id"],
+        "st-old"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_stream_answers_404_with_the_query_lookups_class() {
+    let (addr, _) = start(false).await;
+    let (status, _, body) = request(addr, "GET", "/api/internal/streams/nope", true).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "no_such_query");
+    let (status, _, query) = request(addr, "GET", "/api/internal/queries/nope", true).await;
+    assert_eq!(status, 404);
+    assert_eq!(query["error"], body["error"]);
 }
 
 /// The policy the Playwright page check serves (`ui/tests/fixture_server.py`) is the one the server sends: a

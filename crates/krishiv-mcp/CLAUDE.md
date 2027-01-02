@@ -19,7 +19,7 @@ Paths are relative to this crate.
 - `list_connections` and `test_connection` (`src/tools.rs`): the declared catalogs of `system.catalogs` (not `spark_catalog`); the test is `SHOW NAMESPACES IN` through `run`. No create (it needs an ADR for the stored connection and its secret references), no SDK connectors yet
 - `src/tools/write.rs` `run_write`: `INSERT INTO` and CTAS (`gate::check_write`), the plan first, then a single-use token in memory that confirms the same SQL; who may write is the session's policy, not decided here
 - `src/progress.rs` `notifications/progress` for `run_query`, `explain_analyze` and `sample_dataset` calls with a `progressToken`: elapsed seconds, at once then at most once a second
-- `tests/tools.rs` results, caps, the negative suite, statelessness; `tests/stdio_conformance.rs` protocol handshake
+- `tests/tools.rs` results, caps, the negative suite, statelessness; `tests/stdio_conformance.rs` protocol handshake; `tests/console_tools.rs` keeps the console's MCP page (`ui/apps/console/src/mcp-tools.json`) in step with the registered tools and the caps (`MAX_RUNNING`, `QUEUE_DEPTH`)
 - Metadata tools answer in `structuredContent` too: `list_catalogs` `{catalogs}`, `query_history` `{queries}`, `sql_reference` `{functions}`; `list_tables` and `search_tables` are query results plus `not_served` (`name`, `reason`). `run_query` with `count_total` reads to the end within the time cap and keeps the first and last rows (`render_counted` in krishiv-session).
 - Not done (design P2-T095): `krishiv.mcp.serve()` in Python, OTel audit records.
 

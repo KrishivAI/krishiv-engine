@@ -669,7 +669,11 @@ impl FileFormat for ParquetFormat {
         let FieldMapping::ByName { case_sensitive } = req.mapping else {
             return Ok(());
         };
-        if req.projection.is_empty() || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false) {
+        // With rescued data the mapper reads such a column as NULL and keeps its value.
+        if req.projection.is_empty()
+            || o.rescued_data().is_some()
+            || o.bool(IGNORE_VARIANT_ANNOTATION).unwrap_or(false)
+        {
             return Ok(());
         }
         let any: &dyn std::any::Any = m;
@@ -706,6 +710,8 @@ mod name_mapping_tests;
 mod nanos_tests;
 #[cfg(test)]
 mod page_size_tests;
+#[cfg(test)]
+mod rescue_tests;
 #[cfg(test)]
 mod store_reads_tests;
 #[cfg(test)]
