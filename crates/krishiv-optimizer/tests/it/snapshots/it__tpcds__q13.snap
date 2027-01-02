@@ -1,6 +1,5 @@
 ---
 source: crates/krishiv-optimizer/tests/it/tpcds.rs
-assertion_line: 106
 expression: optimized.root().to_string()
 ---
 Aggregate [], [avg(ss_quantity#10) AS avg1#107, avg(ss_ext_sales_price#15) AS avg2#108, avg(ss_ext_wholesale_cost#16) AS avg3#109, sum(ss_ext_wholesale_cost#16) AS sum(ss_ext_wholesale_cost)#110]
@@ -19,7 +18,7 @@ Aggregate [], [avg(ss_quantity#10) AS avg1#107, avg(ss_ext_sales_price#15) AS av
                   :  +- Scan spark_catalog.default.customer_demographics [cd_demo_sk#52, cd_marital_status#54, cd_education_status#55]
                   +- Project [hd_dep_count#64, ss_sold_date_sk#0, ss_cdemo_sk#4, ss_store_sk#7, ss_quantity#10, ss_sales_price#13, ss_ext_sales_price#15, ss_ext_wholesale_cost#16]
                      +- Join Inner, (ss_hdemo_sk#5 == hd_demo_sk#61)
-                        :- Filter ((((hd_dep_count#64 == 3) or (hd_dep_count#64 == 1)) or (hd_dep_count#64 == 1)) and isnotnull(hd_demo_sk#61))
+                        :- Filter (((hd_dep_count#64 == 3) or (hd_dep_count#64 == 1)) and isnotnull(hd_demo_sk#61))
                         :  +- Scan spark_catalog.default.household_demographics [hd_demo_sk#61, hd_dep_count#64]
                         +- Project [ss_sold_date_sk#0, ss_cdemo_sk#4, ss_hdemo_sk#5, ss_store_sk#7, ss_quantity#10, ss_sales_price#13, ss_ext_sales_price#15, ss_ext_wholesale_cost#16]
                            +- Join Inner, ((ss_addr_sk#6 == ca_address_sk#66) and ((((((ca_country#76 == 'United States') and (ca_state#74 IN ('TX', 'OH', 'TX'))) and (ss_net_profit#22 >= 100.00)) and (ss_net_profit#22 <= 200.00)) or ((((ca_country#76 == 'United States') and (ca_state#74 IN ('OR', 'NM', 'KY'))) and (ss_net_profit#22 >= 150.00)) and (ss_net_profit#22 <= 300.00))) or ((((ca_country#76 == 'United States') and (ca_state#74 IN ('VA', 'TX', 'MS'))) and (ss_net_profit#22 >= 50.00)) and (ss_net_profit#22 <= 250.00))))

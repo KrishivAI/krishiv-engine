@@ -184,9 +184,11 @@ impl ExecutionReads {
             .ok_or_else(|| internal(format!("a decided scan {} was not read", id.0)))
     }
 
-    /// Reads every decided scan of `plan` once, in plan order, each against `cancelled` (which ends the
-    /// wait with its error and drops the read, abandoning the user code's call). Ran by the session before
-    /// it submits the plan, on an async task: no engine thread waits on the read.
+    /// Reads every decided scan of `plan` once, in plan order, then does what the tables of its other scans
+    /// ask for before a read ([`TableProvider::prepare`](crate::planner::TableProvider::prepare)), each
+    /// against `cancelled` (which ends the wait with its error and drops the read, abandoning the user
+    /// code's call). Ran by the session before it submits the plan, on an async task: no engine thread
+    /// waits on the read.
     ///
     /// # Errors
     /// The first read's error; `cancelled`'s when it completes first; `INTERNAL_ERROR` for an unknown scan.
@@ -196,21 +198,25 @@ impl ExecutionReads {
         tables: &dyn crate::planner::TableProviderResolver,
         cancelled: impl std::future::Future<Output = krishiv_common::error::KrishivError>,
     ) -> Result<()> {
-        fn collect(node: &crate::physical::PhysNode, ids: &mut Vec<BoundScanId>) {
-            if let crate::physical::PhysNode::Scan(s) = node
-                && let Some(d) = &s.decided
-                && !d.is_undecided()
-                && !ids.contains(&d.id)
-            {
-                ids.push(d.id);
+        fn collect<'p>(
+            node: &'p crate::physical::PhysNode,
+            ids: &mut Vec<BoundScanId>,
+            others: &mut Vec<&'p crate::physical::ScanNode>,
+        ) {
+            if let crate::physical::PhysNode::Scan(s) = node {
+                match &s.decided {
+                    Some(d) if d.is_undecided() || ids.contains(&d.id) => {}
+                    Some(d) => ids.push(d.id),
+                    None => others.push(s),
+                }
             }
             for child in node.children() {
-                collect(child, ids);
+                collect(child, ids, others);
             }
         }
-        let mut ids = Vec::new();
+        let (mut ids, mut others) = (Vec::new(), Vec::new());
         for root in plan.roots() {
-            collect(root, &mut ids);
+            collect(root, &mut ids, &mut others);
         }
         let mut cancelled = std::pin::pin!(cancelled);
         for id in ids {
@@ -221,6 +227,23 @@ impl ExecutionReads {
             match futures::future::select(read, cancelled.as_mut()).await {
                 futures::future::Either::Left((scan, _)) => self.insert(id, scan?)?,
                 futures::future::Either::Right((error, _)) => return Err(error),
+            }
+        }
+        for scan in others {
+            // A table that does not open fails where the scan is built, with the error it has there.
+            let Some(work) = tables.provider(&scan.scan).ok().and_then(|t| t.prepare()) else {
+                continue;
+            };
+            match futures::future::select(work, cancelled.as_mut()).await {
+                futures::future::Either::Left((Ok(()), _)) => {}
+                // As the scan's own errors under a row filter or column mask.
+                futures::future::Either::Left((Err(error), _))
+                    if plan.guarded().contains(&scan.id) =>
+                {
+                    return Err(crate::planner::eval::withhold(&plan.env().user, error));
+                }
+                futures::future::Either::Left((Err(error), _))
+                | futures::future::Either::Right((error, _)) => return Err(error),
             }
         }
         Ok(())

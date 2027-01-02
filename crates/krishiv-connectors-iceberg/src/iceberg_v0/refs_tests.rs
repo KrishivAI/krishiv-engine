@@ -976,6 +976,47 @@ fn a_pin_reads_the_same_state_again() {
     }
 }
 
+/// A planning request names the schema that is read, for a read and for the pin a query keeps of it.
+#[test]
+fn a_read_says_whether_it_has_its_snapshots_schema() {
+    let evolved = evolved();
+    // Snapshot 2 and its schema are the table's current ones here: no change without a commit.
+    let mut settled = serde_json::to_value(evolved.document()).unwrap();
+    settled["current-schema-id"] = json!(1);
+    let settled = IcebergMetadata::from_json(settled).unwrap();
+    let branch = |name: &str| VersionSpec::Branch(name.to_owned());
+    let named = |name: &str| VersionSpec::Ref(name.to_owned());
+    for (meta, version, own) in [
+        (&settled, VersionSpec::Current, false),
+        (&settled, branch("main"), false),
+        (&settled, VersionSpec::Id(1), true),
+        (&evolved, VersionSpec::Current, false),
+        (&evolved, branch("b"), false),
+        (&evolved, named("b"), false),
+        (&evolved, named("x"), true),
+        (&evolved, VersionSpec::Id(1), true),
+        (&evolved, VersionSpec::Id(2), true),
+        (&evolved, VersionSpec::TimestampMicros(1_500_000), true),
+    ] {
+        let read = meta.resolve_read(&version).unwrap();
+        assert_eq!(
+            meta.reads_snapshot_schema(&read.snapshot),
+            own,
+            "{version:?}"
+        );
+        let pinned = meta.snapshot(&read.version()).unwrap();
+        assert_eq!(
+            meta.reads_snapshot_schema(&pinned),
+            own,
+            "{version:?} pinned"
+        );
+    }
+    let empty = table(&[], json!({}));
+    let empty = IcebergMetadata::from_json(serde_json::to_value(empty).unwrap()).unwrap();
+    let read = empty.snapshot(&VersionSpec::Current).unwrap();
+    assert!(!empty.reads_snapshot_schema(&read));
+}
+
 /// A table without a snapshot has nothing to pin, and `main` of it is the table; a missing branch is an error.
 #[test]
 fn an_empty_table_is_read_unpinned() {

@@ -219,6 +219,7 @@ impl Session {
         // ...unless a query already ran inside `sql` (an `EXPLAIN ANALYZE`
         // that failed while it ran): that one has its row.
         if let Err(error) = &result
+            && !self.unlisted
             && row.lock().unwrap_or_else(PoisonError::into_inner).is_none()
         {
             let id = self.state.queries.record_refused(
@@ -1053,6 +1054,7 @@ impl Session {
         ),
         KrishivError,
     > {
+        self.refuse_app(StatementClass::Write, "a checkpoint to a directory")?;
         let options = BTreeMap::new();
         self.authorize_write_options(&options, &options).await?;
         let checked = self.locate_write_path(text, &options, env)?;
@@ -1302,13 +1304,18 @@ impl Session {
             Some(c) => (Some(&*c.text), Some(c.class)),
             None => (env.text.as_deref(), env.statement_class),
         };
-        let log_id = self.state.queries.begin_as(
-            crate::system::TextPolicy::from_config(&env.config),
-            text,
-            class,
-            self.operation_id(),
-            self.trace_now(),
-        )?;
+        // An unlisted read's id names its memory pool only: every update of an absent row is a no-op.
+        let log_id = if self.unlisted && exempt {
+            self.state.queries.unlisted_id()
+        } else {
+            self.state.queries.begin_as(
+                crate::system::TextPolicy::from_config(&env.config),
+                text,
+                class,
+                self.operation_id(),
+                self.trace_now(),
+            )?
+        };
         crate::action::note_row(&log_id);
         // The request tags join the row's tags at once, so a queued query shows them too.
         self.stamp_row(&log_id);

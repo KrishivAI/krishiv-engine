@@ -230,3 +230,65 @@ fn explain_per_role() {
     let nobody = session(&rt, None);
     assert!(text(&nobody, "EXPLAIN EXTENDED SELECT * FROM t").contains(DENIED));
 }
+
+/// A secret scope is a securable of its own: `USAGE` is the admin's, and the operator's on a scope
+/// declared with `minRole = operator`. A viewer has it on neither, a missing scope is denied the
+/// same way, and no denial shows a value.
+#[cfg(unix)]
+#[test]
+fn a_secret_scope_needs_admin_unless_it_is_declared_for_operators() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut builder =
+        EngineRuntime::builder().config("spark.sql.warehouse.dir", dir.path().to_str().unwrap());
+    for scope in ["ops", "root"] {
+        let secrets = dir.path().join(format!("secrets-{scope}"));
+        std::fs::create_dir(&secrets).unwrap();
+        let file = secrets.join("token");
+        std::fs::write(&file, "hunter2-hunter2").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        builder = builder
+            .config(format!("krishiv.secrets.{scope}.provider"), "file")
+            .config(
+                format!("krishiv.secrets.{scope}.path"),
+                secrets.to_str().unwrap(),
+            );
+    }
+    let rt = builder
+        .config("krishiv.secrets.ops.minRole", "operator")
+        .build()
+        .unwrap();
+    let with_scopes = |role: Role| {
+        Session::builder()
+            .runtime(Arc::clone(&rt))
+            .principal(Principal::new(role.as_str(), PrincipalKind::User))
+            .access_policy(Arc::new(
+                RolePolicy::new(Some(role), Role::Admin, PolicyVersion(1))
+                    .with_operator_scopes(rt.operator_secret_scopes()),
+            ))
+            .build()
+            .unwrap()
+    };
+    let admin = with_scopes(Role::Admin);
+    run(&admin, "CREATE TABLE t (a INT) USING parquet").unwrap();
+    run(&admin, "INSERT INTO t VALUES (1), (2)").unwrap();
+    for role in [Role::Viewer, Role::Operator, Role::Admin] {
+        for (scope, need) in [
+            ("ops", Role::Operator),
+            ("root", Role::Admin),
+            ("missing", Role::Admin),
+        ] {
+            let sql = format!("SELECT * FROM t WITH ('token' = secret('{scope}', 'token'))");
+            let r = run(&with_scopes(role), &sql);
+            if role < need {
+                let e = r.unwrap_err();
+                assert!(e.contains(DENIED), "{role} {scope}: {e}");
+                assert!(!e.contains("hunter2"), "{role} {scope}: {e}");
+            } else if let Err(e) = r {
+                assert!(!e.contains(DENIED), "{role} {scope}: {e}");
+                assert!(!e.contains("hunter2"), "{role} {scope}: {e}");
+            }
+        }
+    }
+}

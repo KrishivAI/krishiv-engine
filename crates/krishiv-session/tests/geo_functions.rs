@@ -243,15 +243,11 @@ fn spatial_values_are_written_to_parquet_only() {
     let s = Session::new().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let df = block_on(s.sql(&format!("SELECT ST_GeomFromWKB({POINT}) g"))).unwrap();
-    // Parquet holds them (`tests/parquet_geo.rs`); the other formats and nested values are refused.
+    // Parquet holds them (`tests/parquet_geo.rs`); the other formats are refused, at any depth.
     let e = block_on(df.write().csv(dir.path().join("out").to_str().unwrap())).unwrap_err();
     assert!(e.to_string().contains("GEOMETRY or GEOGRAPHY"), "{e}");
     let df = block_on(s.sql(&format!("SELECT array(ST_GeomFromWKB({POINT})) g"))).unwrap();
-    let e = block_on(
-        df.write()
-            .parquet(dir.path().join("out2").to_str().unwrap()),
-    )
-    .unwrap_err();
+    let e = block_on(df.write().json(dir.path().join("out2").to_str().unwrap())).unwrap_err();
     assert!(e.to_string().contains("GEOMETRY or GEOGRAPHY"), "{e}");
 }
 
