@@ -11,6 +11,7 @@ use arrow_schema::{DataType, SchemaRef};
 use krishiv_types::batch::{Batch, Weights};
 
 use super::accumulator::{Accumulator, paired};
+use super::key_lists::ListKeys;
 use super::rowtable::{RowPrepared, RowTable};
 use super::udf::{UdfAcc, check_state, resolve};
 use super::{AggregateExpr, AggregateFunction, AggregateOutput, AggregateSpec};
@@ -169,6 +170,7 @@ impl KeyRows {
 /// table can tell how much memory the batch may need first.
 pub(crate) struct Prepared {
     keys: KeyRows,
+    lists: ListKeys,
     cols: Vec<ArrayRef>,
     weights: Weights,
     /// The batch is partial states in the state layout (a spill file or a
@@ -182,6 +184,8 @@ pub(crate) struct AggTable {
     core: Arc<AggCore>,
     seed: HashSeed,
     keys: KeyTable,
+    /// The sizes of the lists in `keys`.
+    lists: ListKeys,
     accs: Vec<Accumulator>,
     ids: Vec<u32>,
     /// Where probe lengths go, for a detailed profile only.
@@ -202,6 +206,7 @@ impl AggTable {
             core: Arc::clone(core),
             seed: seed.clone(),
             keys: KeyTable::new(),
+            lists: ListKeys::new(core.encoder.types()),
             accs,
             ids: Vec::new(),
             probes: None,
@@ -311,6 +316,71 @@ impl AggTable {
         super::accumulator::state_prefix(&self.accs, ids, &mut 0, cap)
     }
 
+    /// The bytes that [`state_batch`](Self::state_batch) of groups `ids` takes at its peak, beside the table: an upper
+    /// bound, if an aggregate UDF's state takes at most two copies of what it holds ([`Accumulator::copies_whole`]). It
+    /// may be too large for a key that has a list beside other large columns, or a list of small values.
+    pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
+        /// A view, an offset and a validity byte of one value, and the slice of its encoded bytes where it is the
+        /// element of a list.
+        const VALUE: usize = 48;
+        let keys = match self.core.keys() {
+            0 => 0,
+            _ => {
+                let encoded = (ids.iter())
+                    .map(|&g| self.keys.row(g as usize).len())
+                    .fold(0, usize::saturating_add);
+                let types = self.core.encoder.types();
+                let values = self.lists.values(types, ids.len(), encoded);
+                let copies = types.iter().map(super::key_lists::depth).max().unwrap_or(0);
+                super::accumulator::column_bound(encoded, ids.len())
+                    .saturating_add(values.saturating_mul(VALUE))
+                    .saturating_add(encoded.saturating_mul(copies))
+            }
+        };
+        (self.accs.iter()).map(|a| a.states_bound(ids)).fold(
+            keys.saturating_add(self.states_overhead()),
+            usize::saturating_add,
+        )
+    }
+
+    /// What a batch of partial states takes whatever its rows are: the arrays themselves, their buffers' padding and
+    /// first allocation, and the first block of each view column.
+    fn states_overhead(&self) -> usize {
+        fn column(ty: &DataType) -> usize {
+            let inner = match ty {
+                DataType::Utf8View | DataType::BinaryView => super::accumulator::VIEW_BLOCK,
+                DataType::List(f)
+                | DataType::LargeList(f)
+                | DataType::ListView(f)
+                | DataType::LargeListView(f)
+                | DataType::FixedSizeList(f, _)
+                | DataType::Map(f, _) => column(f.data_type()),
+                DataType::Struct(fields) => (fields.iter())
+                    .map(|f| column(f.data_type()))
+                    .fold(0, usize::saturating_add),
+                _ => 0,
+            };
+            inner.saturating_add(1_536)
+        }
+        (self.core.state_schema.fields().iter())
+            .map(|f| column(f.data_type()))
+            .fold(0, usize::saturating_add)
+    }
+
+    /// The bytes one batch of partial states may take beside a table of `total` bytes: see [`StatesRoom`].
+    ///
+    /// [`StatesRoom`]: super::keyed_state::StatesRoom
+    pub(crate) fn states_room(&self, step: usize) -> super::keyed_state::StatesRoom {
+        let largest = (self.accs.iter())
+            .map(|a| a.largest_state(self.len()))
+            .fold(0, usize::saturating_add);
+        super::keyed_state::StatesRoom {
+            copies: (self.accs.iter().map(Accumulator::copies_whole).max()).unwrap_or(0),
+            step,
+            least: largest.saturating_add(self.states_overhead()),
+        }
+    }
+
     /// Encodes the keys of an input batch (`states`: a batch in the state
     /// layout, else the operator's input).
     pub(crate) fn prepare(&self, batch: &Batch, states: bool) -> Result<Prepared> {
@@ -330,6 +400,7 @@ impl AggTable {
                 .collect::<Result<_>>()?
         };
         Ok(Prepared {
+            lists: ListKeys::of(core.encoder.types(), &keys),
             keys: core.encode(&keys, batch.num_rows())?,
             cols: cols.to_vec(),
             weights: batch.weights().clone(),
@@ -368,6 +439,7 @@ impl AggTable {
         let n = p.keys.1;
         let mut ids = std::mem::take(&mut self.ids);
         if let Some(rows) = p.keys.as_ref() {
+            self.lists.widen(&p.lists);
             let before = self.keys.buckets();
             self.keys.reserve(n, p.keys.bytes());
             if self.keys.buckets() != before

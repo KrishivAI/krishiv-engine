@@ -20,6 +20,7 @@ use super::*;
 use crate::state_layout::{RestoreFrom, test_layout};
 
 mod goldens;
+mod partial;
 mod windows;
 
 /// A row: its key and value.
@@ -68,6 +69,7 @@ fn spec_of(
         key_types,
         time: None,
         output,
+        input: StreamAggregateInput::Rows,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
         layout: test_layout(&[name]),
         restore: None,

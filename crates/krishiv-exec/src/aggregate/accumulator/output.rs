@@ -180,11 +180,15 @@ impl Accumulator {
         ids: &[u32],
     ) -> Result<ArrayRef> {
         let mut parts = Vec::with_capacity(ids.len());
+        // One array for all the groups without a value.
+        let null = std::cell::OnceCell::new();
         for i in ids {
             let g = *i as usize;
             match on(g).then(|| values[g].as_ref()).flatten() {
                 Some(winner) => parts.push(Arc::clone(winner)),
-                None => parts.push(arrow_array::new_null_array(t, 1)),
+                None => parts.push(Arc::clone(
+                    null.get_or_init(|| arrow_array::new_null_array(t, 1)),
+                )),
             }
         }
         if parts.is_empty() {

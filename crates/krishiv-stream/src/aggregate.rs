@@ -18,6 +18,14 @@
 //! nothing of the eviction. Complete mode drops and evicts nothing. A NULL time is never late and never leaves.
 //!
 //! Without an event time in the key, state grows with the number of groups.
+//!
+//! # In two steps
+//! Behind a [`partial::StreamPartialAggregate`] and an exchange by the grouping keys, the operator reads state rows
+//! instead of input rows ([`StreamAggregateInput::States`]), any number of a group. Its state has the same layout, so a
+//! restart may go from one form to the other, and the results are the same but for what depends on how the rows are
+//! grouped on the way: whether a sum overflows before later rows bring it back, and the last bits of a sum of floating
+//! point numbers. In two steps an epoch's rows of a task are one running sum, as in Spark; in one step each batch has
+//! its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
@@ -59,6 +67,7 @@ use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod incremental;
 pub mod lower;
+pub mod partial;
 
 /// The read epoch of an operator's own lookups: everything committed.
 const LAST_COMMIT: EpochId = EpochId(u64::MAX);
@@ -92,6 +101,16 @@ pub enum StreamAggregateOutput {
     Complete,
 }
 
+/// What the rows that reach a [`StreamAggregate`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamAggregateInput {
+    /// The input of the aggregate.
+    #[default]
+    Rows,
+    /// The state rows of [`partial::StreamPartialAggregate`]s: the grouping keys, then the partial states.
+    States,
+}
+
 /// The grouping key that says when a group is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamAggregateTime {
@@ -114,6 +133,8 @@ pub struct StreamAggregateSpec {
     pub time: Option<StreamAggregateTime>,
     /// What a barrier emits.
     pub output: StreamAggregateOutput,
+    /// What the rows that reach the operator are.
+    pub input: StreamAggregateInput,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
     /// The slots of the operator's states.
@@ -182,6 +203,58 @@ struct Cursor {
     bytes: usize,
     /// The committed state rows of the batch's groups that `overlay` does not hold.
     found: BTreeMap<Bytes, Option<Bytes>>,
+}
+
+/// A batch without its late rows.
+enum Split {
+    /// The pool refused this many bytes for the copies; there are none.
+    Refused(usize),
+    /// No row is late.
+    Whole,
+    Parts {
+        kept: Batch,
+        late: Batch,
+        /// The bytes the two parts do not share with the batch, which the reservation holds.
+        bytes: usize,
+    },
+}
+
+/// Splits `batch` by the event time in its column `column`. Unless every row is late both parts are copies, so `pinned`
+/// is raised to their memory first, and to what they took beyond that before they are given out.
+fn split_batch(
+    batch: &Batch,
+    view: WatermarkView,
+    column: usize,
+    window: bool,
+    pinned: &mut Reservation,
+) -> Result<Split> {
+    let column = if window {
+        EventTimeColumn::WindowEnd(column)
+    } else {
+        EventTimeColumn::Timestamp(column)
+    };
+    check_measured(&batch.schema())?;
+    let bytes = split_bytes(batch);
+    let missing = bytes.saturating_sub(pinned.size());
+    let split = late_split_within(batch, view, column, || pinned.try_grow(missing).is_ok())?;
+    let Some(LateSplit { kept, late }) = split else {
+        return Ok(Split::Refused(bytes));
+    };
+    let Some(late) = late else {
+        return Ok(Split::Whole);
+    };
+    // A part with every row shares them with the batch.
+    let bytes = match kept.num_rows() {
+        0 => 0,
+        _ => new_bytes([&kept, &late], batch),
+    };
+    let held = pinned.size();
+    if (pinned.try_grow(bytes.saturating_sub(held))).is_err() {
+        // The next try asks for less than it then holds.
+        return Ok(Split::Refused(bytes));
+    }
+    pinned.shrink(held.saturating_sub(bytes));
+    Ok(Split::Parts { kept, late, bytes })
 }
 
 /// How far a barrier has emitted.
@@ -350,53 +423,51 @@ impl StreamAggregate {
         (self.spec.time).filter(|_| self.spec.output != StreamAggregateOutput::Complete)
     }
 
-    /// Sets `task.split` for `batch`, whose first slice is next. Unless every row is late both parts are copies, so
-    /// their memory is taken first, and what they took beyond that before anything else happens; `false` when the pool
-    /// refuses either, with the bytes in `task.unsplit_bytes` and no copy left.
+    /// The schema of the rows that reach the operator.
+    fn input_schema(&self) -> &SchemaRef {
+        match self.spec.input {
+            StreamAggregateInput::Rows => &self.spec.aggregate.input,
+            StreamAggregateInput::States => self.keyed.state_schema(),
+        }
+    }
+
+    /// The column of the grouping key `key` in those rows.
+    fn key_ordinal(&self, key: usize) -> Option<usize> {
+        let &column = self.spec.aggregate.group_by.get(key)?;
+        Some(match self.spec.input {
+            StreamAggregateInput::Rows => column,
+            StreamAggregateInput::States => key,
+        })
+    }
+
+    /// Sets `task.split` for `batch`, whose first slice is next; `false` when the pool refuses the memory of the
+    /// copies, with the bytes in `task.unsplit_bytes` and no copy left.
     fn split_late(&self, batch: &Batch, task: &mut Task) -> Result<bool> {
         (task.split, task.split_bytes, task.unsplit_bytes) = (None, 0, 0);
         let Some(time) = self.evicts() else {
             return Ok(true);
         };
         let view = task.watermark;
-        let column = (self.spec.aggregate.group_by.get(time.key))
+        let column = (self.key_ordinal(time.key))
             .ok_or_else(|| internal("the event time of a stream aggregate is no grouping key"))?;
-        let column = if time.window {
-            EventTimeColumn::WindowEnd(*column)
-        } else {
-            EventTimeColumn::Timestamp(*column)
-        };
-        check_measured(&batch.schema())?;
-        let bytes = split_bytes(batch);
-        let missing = bytes.saturating_sub(task.pinned.size());
-        let split = late_split_within(batch, view, column, || {
-            task.pinned.try_grow(missing).is_ok()
-        })?;
-        let Some(LateSplit { kept, late }) = split else {
-            task.unsplit_bytes = bytes;
-            return Ok(false);
-        };
-        if let Some(late) = late {
-            // A part with every row shares them with the batch.
-            let bytes = match kept.num_rows() {
-                0 => 0,
-                _ => new_bytes([&kept, &late], batch),
-            };
-            let held = task.pinned.size();
-            if (task.pinned.try_grow(bytes.saturating_sub(held))).is_err() {
-                // The next try asks for less than it then holds.
+        match split_batch(batch, view, column, time.window, &mut task.pinned)? {
+            Split::Refused(bytes) => {
                 task.unsplit_bytes = bytes;
                 return Ok(false);
             }
-            task.pinned.shrink(held.saturating_sub(bytes));
-            task.split_bytes = bytes;
-            let rows = LateRows {
-                operator: self.spec.operator.0,
-                rows: late.num_rows() as u64,
-                batch: Some(late),
-                watermark_us: view.for_late_events_us,
-            };
-            task.split = Some((kept, rows));
+            Split::Whole => {}
+            Split::Parts { kept, late, bytes } => {
+                task.split_bytes = bytes;
+                let rows = LateRows {
+                    operator: self.spec.operator.0,
+                    rows: late.num_rows() as u64,
+                    // The partial aggregate dropped its late rows itself. A state row is late only when an input that
+                    // was idle came back behind the watermark; it is counted, but it is no row of the input to keep.
+                    batch: (self.spec.input == StreamAggregateInput::Rows).then_some(late),
+                    watermark_us: view.for_late_events_us,
+                };
+                task.split = Some((kept, rows));
+            }
         }
         Ok(true)
     }
@@ -497,7 +568,7 @@ impl StreamAggregate {
             return Err(internal("a stream aggregate reads append-only input"));
         }
         let data = batch.data();
-        let input = &self.spec.aggregate.input;
+        let input = self.input_schema();
         if data.num_columns() != input.fields().len() {
             return Err(internal(format!(
                 "a stream aggregate of {} columns was given {}",
@@ -521,8 +592,9 @@ impl StreamAggregate {
                 self.state_keys(&[], 1, &task.groups)?
             }
         } else {
-            let columns = (self.spec.aggregate.group_by.iter())
-                .map(|&ordinal| key_column(data, ordinal, None))
+            let columns = (0..self.spec.key_types.len())
+                .filter_map(|key| self.key_ordinal(key))
+                .map(|ordinal| key_column(data, ordinal, None))
                 .collect::<Result<Vec<_>>>()?;
             self.state_keys(&columns, num_rows, &task.groups)?
         };
@@ -645,7 +717,12 @@ impl StreamAggregate {
         groups: &Range<u32>,
         scratch: &mut Scratch,
     ) -> Result<Option<Vec<(Bytes, Bytes)>>> {
-        let Some(new) = (self.keyed).partial(batch, &mut |total| scratch.hold(total))? else {
+        let reserve = &mut |total| scratch.hold(total);
+        let new = match self.spec.input {
+            StreamAggregateInput::Rows => self.keyed.partial(batch, reserve),
+            StreamAggregateInput::States => self.keyed.combine(batch.data(), reserve),
+        }?;
+        let Some(new) = new else {
             return Ok(None);
         };
         if new.num_rows() == 0 {
@@ -757,7 +834,7 @@ impl StreamAggregate {
         } else {
             BTreeMap::new()
         };
-        let input = Arc::clone(&self.spec.aggregate.input);
+        let input = Arc::clone(self.input_schema());
         let empty = Batch::new(RecordBatch::new_empty(input));
         task.cursor = Some(Cursor {
             num_rows: 0,

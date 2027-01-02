@@ -77,6 +77,7 @@ mod histogram;
 mod hll;
 mod hll_sketch;
 mod kept;
+mod key_lists;
 pub mod keyed_state;
 mod kll_sketch;
 mod listagg;

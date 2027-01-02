@@ -48,6 +48,14 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   takes no row until then.
   `aggregate/tests/windows.rs` replays the windowed cases with restarts and compares random runs with a model.
   `aggregate/lower.rs`: the plan node to a `StreamAggregateSpec`.
+  `aggregate/partial.rs` (S12 D6): `StreamPartialAggregate` folds an epoch's rows to one state row per group before the
+  exchange and gives them out at the barrier; the `StreamAggregate` behind it reads them (`StreamAggregateInput::States`)
+  and keeps state of the same layout as without it, so a restart may change between the two forms. It has no state of
+  its own. A task has one running state for a group's rows of an epoch, as Spark's partial aggregate, so a sum can
+  overflow on the way where the one-step form does not. It drops and reports the late rows. Groups leave before the
+  barrier when memory is short, and at a watermark inside an epoch when they close by time; the room for their rows
+  (`KeyedGroups::{room, cut}`) is held before they are built. No plan uses it yet: a planned aggregate reads the rows
+  themselves.
 - `session/` (0.4 S4 part 2): `SessionAggregate`, a `GROUP BY` of keys and a session window, in append mode (the sessions
   that end at or below the eviction watermark, once) or complete mode (every session every batch). No plan node reaches it
   yet. Each row arrives with its own window `[t, t + gap)` in the session column; a NULL or empty window is dropped and not

@@ -359,7 +359,10 @@ impl ChainedRows {
                 parts.push(take_rows(&stored.values, idx)?);
             }
         }
-        take_rows(&concat_chunks(&parts, t)?, &order)
+        let joined = concat_chunks(&parts, t)?;
+        // At most two copies of the rows are alive at a time.
+        drop(parts);
+        take_rows(&joined, &order)
     }
 
     fn chain(&self, g: u32) -> Result<&Chain> {

@@ -145,6 +145,10 @@ impl Found {
     fn json(&mut self, text: &str, sensitive: bool, nested: usize) {
         let text = text.trim_start();
         if !text.starts_with(['[', '{', '"']) {
+            // The text itself is masked, but a number alone is JSON too, which Python may show otherwise.
+            if sensitive && is_rewritten(text.trim_end()) {
+                self.stop();
+            }
             return;
         }
         let Some(nested) = nested.checked_sub(1) else {
@@ -235,12 +239,19 @@ impl Found {
 }
 
 /// Whether Python shows the JSON number `word` otherwise than it is written: `1.2e7` is `12000000.0`. An integer
-/// is shown as written. Rust's debug form is Python's `repr` but for exponents, which count as rewritten.
+/// is shown as written. Rust's debug form is Python's `repr` but for exponents, and for the last digit of a number with
+/// more than the 15 digits every `f64` keeps: both count as rewritten.
 fn is_rewritten(word: &str) -> bool {
-    word.contains(['.', 'e', 'E'])
-        && word
-            .parse::<f64>()
-            .is_ok_and(|number| word.contains(['e', 'E']) || format!("{number:?}") != word)
+    if !word.contains(['.', 'e', 'E']) {
+        return false;
+    }
+    let Ok(number) = word.parse::<f64>() else {
+        return false;
+    };
+    let digits = word.chars().filter(char::is_ascii_digit);
+    word.contains(['e', 'E'])
+        || digits.skip_while(|digit| *digit == '0').count() > 15
+        || format!("{number:?}") != word
 }
 
 /// Where the JSON string whose first character is at `at` has its closing quote.
@@ -428,6 +439,7 @@ mod tests {
             "0.00001",
             "1E5",
             "12345678901234567890.5",
+            "1000000000000000.3",
         ] {
             let conf = format!(r#"{{"token":{number}}}"#);
             let text = hidden(&[("conf", &conf)], "12345678.0").to_string();
@@ -449,6 +461,20 @@ mod tests {
                 text.contains("<at *********(redacted)> fast"),
                 "{number}: {text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_number_alone_is_json_too() {
+        for number in ["1.2345678e7", " 12345678.00\n", "1000000000000000.3"] {
+            let text = hidden(&[("token", number)], "12345678.0").to_string();
+            assert!(text.contains("cannot all be masked"), "{number}: {text}");
+            assert!(!found("mode", number).any, "{number}");
+        }
+        for token in ["12345678", "1.5", "a.b.e"] {
+            let text = hidden(&[("token", token)], &format!("at {token}")).to_string();
+            let masked = "<at *********(redacted)> fast";
+            assert!(text.contains(masked), "{token}: {text}");
         }
     }
 

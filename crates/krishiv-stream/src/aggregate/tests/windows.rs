@@ -9,7 +9,7 @@ use arrow_schema::{Fields, TimeUnit};
 use super::goldens::{goldens, list, mode};
 use super::*;
 
-const SECOND: i64 = 1_000_000;
+pub(super) const SECOND: i64 = 1_000_000;
 
 /// The windowed runs of Spark with their window and slide, in seconds.
 pub(super) const WINDOWED: [(&str, i64, i64); 18] = [
@@ -261,7 +261,10 @@ async fn a_query_restarts_with_larger_tumbling_windows() {
 }
 
 /// `count(*) AS c` by the timestamp `t` and `k`.
-fn by_time(backend: &Arc<MemoryBackend>, output: StreamAggregateOutput) -> StreamAggregateSpec {
+pub(super) fn by_time(
+    backend: &Arc<MemoryBackend>,
+    output: StreamAggregateOutput,
+) -> StreamAggregateSpec {
     let count = vec![AggregateExpr::count_star("c")];
     let spec = spec_of(
         backend,
@@ -273,7 +276,7 @@ fn by_time(backend: &Arc<MemoryBackend>, output: StreamAggregateOutput) -> Strea
     with_time(spec, Some(TIMESTAMP))
 }
 
-fn by_time_rows(input: &[(Option<i64>, String)]) -> RecordBatch {
+pub(super) fn by_time_rows(input: &[(Option<i64>, String)]) -> RecordBatch {
     let keys: Vec<Row<'_>> = input
         .iter()
         .map(|(_, k)| (Some(k.as_str()), None))
@@ -595,9 +598,9 @@ async fn a_batch_with_a_list_view_is_refused_before_it_is_measured() {
 
 /// An epoch: its rows of a time in seconds and a key, how far the watermark moves, whether it ends in a checkpoint,
 /// and whether the query then restarts.
-type TimedEpochs = Vec<(Vec<(Option<i64>, u8)>, i64, bool, bool)>;
+pub(super) type TimedEpochs = Vec<(Vec<(Option<i64>, u8)>, i64, bool, bool)>;
 
-fn timed_epochs() -> impl Strategy<Value = TimedEpochs> {
+pub(super) fn timed_epochs() -> impl Strategy<Value = TimedEpochs> {
     let row = (proptest::option::weighted(0.9, -2_i64..40), 0u8..3);
     let rows = prop::collection::vec(row, 0..10);
     prop::collection::vec((rows, 0_i64..8, any::<bool>(), any::<bool>()), 1..10)

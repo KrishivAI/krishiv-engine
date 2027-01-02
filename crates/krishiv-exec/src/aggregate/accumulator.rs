@@ -172,6 +172,15 @@ impl Values {
         }
     }
 
+    /// The bytes of group `g`'s value beyond its slot, where a copy of it takes exactly those; 0 for a nested value,
+    /// whose buffers [`Accumulator::copies_whole`] stands for.
+    fn heap_of(&self, g: u32) -> usize {
+        match self {
+            Self::Bytes(v) => v.get(g as usize).map_or(0, |b| b.len()),
+            Self::Int(_) | Self::Float(_) | Self::Nested(_) => 0,
+        }
+    }
+
     /// Stores row `i` of `src` as group `g`'s value, keeping `heap` (the
     /// bytes of `Bytes` values) current.
     fn put(&mut self, g: usize, src: &Col<'_>, i: usize, heap: &mut usize) -> Result<()> {
@@ -805,30 +814,6 @@ impl Accumulator {
             _ => {}
         }
         self
-    }
-
-    /// An upper bound of group `g`'s partial-state bytes where a state can be large (the Theta and count-min sketches, whose
-    /// `binary` column must stay under 2 GiB); 0 for the other accumulators. See [`state_prefix`].
-    pub(crate) fn state_bound(&self, g: u32) -> usize {
-        match &self.kind {
-            Kind::ThetaSketch(h) => h.state_bound(g),
-            Kind::CountMin(c) => c.state_bound(),
-            Kind::KllSketch(h) => h.state_bound(g),
-            Kind::ApproxTopK(h) => h.state_bound(g),
-            Kind::TupleSketch(h) => h.state_bound(g),
-            _ => 0,
-        }
-    }
-
-    /// The bytes that building group `g`'s partial state takes at its peak: a count-min sketch is written once, into
-    /// the buffer its column keeps; the other large states are serialized first and then copied into the column.
-    pub(crate) fn build_bound(&self, g: u32) -> usize {
-        let copies = if matches!(self.kind, Kind::CountMin(_)) {
-            1
-        } else {
-            2
-        };
-        self.state_bound(g).saturating_mul(copies)
     }
 
     /// The bytes that writing group `g`'s output takes beyond [`size`](Self::size) where that can be as large as the
@@ -1879,6 +1864,9 @@ mod tests;
 #[cfg(test)]
 #[cfg(not(loom))]
 mod struct_extremum_tests;
+
+mod bounds;
+pub(crate) use bounds::{VIEW_BLOCK, column_bound};
 
 mod results;
 mod rows;

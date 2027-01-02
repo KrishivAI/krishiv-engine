@@ -32,7 +32,9 @@ use krishiv_types::stream::{QueryId, TaskId, WatermarkId};
 use krishiv_types::{DataType, StructField};
 
 use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts, aggregate_time};
-use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
+use crate::aggregate::{
+    StreamAggregate, StreamAggregateInput, StreamAggregateOutput, StreamAggregateSpec,
+};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
 use crate::dedup::StreamDedup;
@@ -347,6 +349,7 @@ fn aggregate_stage(
                 key_types: key_types.clone(),
                 time,
                 output,
+                input: StreamAggregateInput::Rows,
                 backend: state.backend,
                 layout: state.layout,
                 restore: state.restore,

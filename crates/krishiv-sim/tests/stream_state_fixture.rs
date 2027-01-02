@@ -49,7 +49,9 @@ use krishiv_state::{
     InstanceBudget, KeyGroup, KeyRef, SlateDbBackend, SlateDbOptions, StateBackend,
     StateOperatorId, StateSnapshot, StateStore,
 };
-use krishiv_stream::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
+use krishiv_stream::aggregate::{
+    StreamAggregate, StreamAggregateInput, StreamAggregateOutput, StreamAggregateSpec,
+};
 use krishiv_stream::checkpoint_root::CheckpointRoot;
 use krishiv_stream::coordinator::cut::NoDataRule;
 use krishiv_stream::coordinator::io::{
@@ -380,6 +382,7 @@ impl Partition {
             key_types: vec![DataType::Long],
             time: None,
             output: StreamAggregateOutput::Update,
+            input: StreamAggregateInput::Rows,
             backend: Arc::clone(backend),
             layout: aggregate.clone(),
             restore: restore.cloned(),

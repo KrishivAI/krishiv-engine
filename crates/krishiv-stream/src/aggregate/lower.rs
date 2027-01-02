@@ -11,7 +11,8 @@ use krishiv_state::{StateBackend, StateOperatorId};
 use krishiv_types::DataType;
 
 use super::{
-    StreamAggregate, StreamAggregateOutput, StreamAggregateSpec, StreamAggregateTime, internal,
+    StreamAggregate, StreamAggregateInput, StreamAggregateOutput, StreamAggregateSpec,
+    StreamAggregateTime, internal,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
@@ -71,6 +72,7 @@ pub fn aggregate_spec(
         key_types,
         time: aggregate_time(plan)?,
         output,
+        input: StreamAggregateInput::Rows,
         backend,
         layout,
         restore,
