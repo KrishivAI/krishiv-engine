@@ -22,7 +22,7 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
 - `src/ranges.rs` Spark's `KafkaOffsetRangeCalculator`: cuts for `maxRecordsPerPartition`, then `minPartitions`. The
   latter needs all ranges of an epoch, so only `StreamSource::read_epoch_units` applies it, `read_units` does not.
   The cuts of one partition all go to the task that owns it (S2 R3), so they add no parallelism; Spark spreads them.
-- `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries), offset
+- `src/source.rs` `KafkaSource`: partition discovery (a missing topic is an error after the retries; `splits_now` lists past the cache), offset
   resolution, read-unit planning, data-loss checks (`failOnDataLoss`; `splits_lost` for partitions gone at a continuous restart), the end offsets
   `Trigger.AvailableNow` fixes at the start (lost ones are `KRISHIV_KAFKA_AVAILABLE_NOW_OFFSETS_LOST`), best-effort group commits that never move the
   group back, also after a restart (the first commit reads the group's offsets); tests in `src/source/tests.rs`.
@@ -35,7 +35,7 @@ little-endian `i64` in a version-1 `SourceOffset`, Spark's Kafka source columns.
   A read without an end waits at the end of the log and fails only when it stays behind it for two timeouts, or when
   the broker refuses an offset inside the log, or at its end, for as long; after a
   truncation (or a topic created again) with `failOnDataLoss=false` it warns and reads again from the earliest offset,
-  so records can be read twice.
+  so records can be read twice; `take_gaps` reports the position it went back from.
   A log that ends before the position is `OffsetOutOfRange`. For one refilled past it krafka only moves its position
   back (KIP-320): `went_back` finds that, `truncated` keeps it.
   Not detected: a log refilled past the position when the client has no leader epoch to compare, which is so from a

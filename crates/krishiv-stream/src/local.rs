@@ -65,6 +65,12 @@ use self::exchange::{Edges, TaskInput, TaskOutput};
 pub use self::exchange::{LocalInput, LocalOutput};
 use self::sources::LocalSources;
 
+fn of_source(source: SourceId, splits: Vec<SplitId>) -> Vec<SourceSplit> {
+    (splits.into_iter())
+        .map(|split| SourceSplit { source, split })
+        .collect()
+}
+
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
 }
@@ -755,10 +761,17 @@ impl CoordinatorIo for LocalIo {
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
         Box::pin(async move {
             let splits = self.sources.get(source)?.splits().await?;
-            Ok(splits
-                .into_iter()
-                .map(|split| SourceSplit { source, split })
-                .collect())
+            Ok(of_source(source, splits))
+        })
+    }
+
+    fn splits_now(
+        &self,
+        source: SourceId,
+    ) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
+        Box::pin(async move {
+            let splits = self.sources.get(source)?.splits_now().await?;
+            Ok(of_source(source, splits))
         })
     }
 

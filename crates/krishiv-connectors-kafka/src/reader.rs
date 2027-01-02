@@ -27,10 +27,10 @@ use krafka::{ConsumerRecord, Kafka, KrafkaError, TimestampType};
 use krishiv_common::error::{KafkaDataLossCouldNotReadOffsetRange, KafkaMalformedRecordTimestamp};
 use krishiv_common::secret::REDACTED;
 use krishiv_exec::Result;
-use krishiv_stream::{SplitEvent, SplitReader};
+use krishiv_stream::{SourceGap, SplitEvent, SplitReader};
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
-use krishiv_types::stream::SourceOffset;
+use krishiv_types::stream::{SourceId, SourceOffset, SourceSplit, SplitId};
 
 use crate::options::{Hidden, KafkaOptions};
 use crate::source::{Tp, encode_offset, headers_type, internal, name, unknown_partition};
@@ -42,6 +42,7 @@ const POLL: Duration = Duration::from_millis(100);
 pub(crate) struct KafkaReader {
     kafka: Kafka,
     consumer: Consumer,
+    source: SourceId,
     tp: Tp,
     /// The next offset to read.
     position: i64,
@@ -77,6 +78,10 @@ pub(crate) struct KafkaReader {
     /// position now is not what followed the records already read. A field, so that a `next` that is
     /// dropped or fails before it has dealt with it does not forget it: the seek would hide it.
     truncated: bool,
+    /// The positions a split without an end went back from, since the last
+    /// [`SplitReader::take_gaps`]: the coordinator cannot tell it from the position, which may have
+    /// reached the same number again.
+    gaps: Vec<SourceGap>,
 }
 
 impl KafkaReader {
@@ -84,6 +89,7 @@ impl KafkaReader {
     pub(crate) async fn open(
         kafka: Kafka,
         options: &KafkaOptions,
+        source: SourceId,
         tp: Tp,
         from: i64,
         to: i64,
@@ -120,6 +126,7 @@ impl KafkaReader {
         Ok(Self {
             kafka,
             consumer,
+            source,
             tp,
             position: from,
             to,
@@ -139,6 +146,7 @@ impl KafkaReader {
             reseek: false,
             refused: false,
             truncated: false,
+            gaps: Vec::new(),
         })
     }
 
@@ -276,6 +284,15 @@ impl KafkaReader {
              may be read twice.",
             self.position
         );
+        self.gaps.push(SourceGap {
+            split: SourceSplit {
+                source: self.source,
+                split: SplitId::new(&name(&self.tp)),
+            },
+            from: encode_offset(self.position),
+            // The old log is gone, and how much of it was unread with it.
+            missing: None,
+        });
         self.position = earliest;
         self.reseek = true;
     }
@@ -603,5 +620,9 @@ impl SplitReader for KafkaReader {
 
     fn position(&self) -> SourceOffset {
         encode_offset(self.position.min(self.to))
+    }
+
+    fn take_gaps(&mut self) -> Vec<SourceGap> {
+        std::mem::take(&mut self.gaps)
     }
 }

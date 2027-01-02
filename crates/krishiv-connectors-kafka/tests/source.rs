@@ -968,6 +968,13 @@ async fn a_truncated_log_restarts_a_read_without_an_end() {
     assert_eq!(read_records(&mut reader, 2).await, vec![0, 1]);
     assert_eq!(decode(&reader.position()), 2);
     assert!(source.data_lost());
+    // Told once, with the position it went back from.
+    let gaps = reader.take_gaps();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].split.source, source.id());
+    assert_eq!(gaps[0].split.split, split("t-0"));
+    assert_eq!((decode(&gaps[0].from), gaps[0].missing), (5, None));
+    assert!(reader.take_gaps().is_empty());
 }
 
 /// The client goes back to the cut without an error, so the records written there since come with
@@ -1665,4 +1672,7 @@ async fn cached_partitions_hide_new_ones_until_the_ttl() {
     assert_eq!(long.splits().await.expect("splits").len(), 1);
     assert_eq!(short.splits().await.expect("splits").len(), 2);
     assert_eq!(off.splits().await.expect("splits").len(), 2);
+    // Past the cache, which then knows the new one.
+    assert_eq!(long.splits_now().await.expect("splits").len(), 2);
+    assert_eq!(long.splits().await.expect("splits").len(), 2);
 }

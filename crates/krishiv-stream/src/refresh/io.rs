@@ -231,6 +231,10 @@ impl CoordinatorIo for RefreshIo {
         self.inner.splits(source)
     }
 
+    fn splits_now(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>>> {
+        self.inner.splits_now(source)
+    }
+
     fn read_units<'a>(
         &'a self,
         split: &'a SourceSplit,
