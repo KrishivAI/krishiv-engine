@@ -300,6 +300,93 @@ async fn a_silent_victim_is_asked_again_after_its_own_write() {
     assert_eq!(root.stats().aborts, 0);
 }
 
+/// A victim that answers its request after the round gave up on it, while
+/// the round waits for another driver's write, is asked for the rest.
+#[tokio::test(start_paused = true)]
+async fn a_victim_that_answers_late_is_asked_for_the_rest() {
+    let root = root(Some(8 * Q), Q);
+    let q = root.child_pool("q", None);
+    let owners = [(); 3].map(|()| SpillOwner::new());
+    let [a, b, c] = &owners;
+    let register = |signal: Arc<SpillSignal>| {
+        ConsumerHandle::register(
+            Arc::clone(&q) as Arc<dyn MemoryPool>,
+            "c",
+            Some(signal as Arc<dyn Spillable>),
+        )
+    };
+    let late = b.signal();
+    let hb = register(Arc::clone(&late));
+    let mut held = hb.reservation();
+    held.try_grow(4 * Q).unwrap();
+    late.set_spillable_bytes(4 * Q);
+    // `c` writes, and frees nothing.
+    let hc = register(c.signal());
+    let mut rows = hc.reservation();
+    rows.try_grow(3 * Q).unwrap();
+    let writing = hc.spilling();
+    let ha = register(a.signal());
+    let want = tokio::spawn({
+        let (a, ha) = (Arc::clone(a), Arc::clone(&ha));
+        async move { a.reserve_for(&ha, 3 * Q, || async {}).await }
+    });
+    // The 2 s for `b` to begin are over; it frees a part only now.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    held.shrink(Q);
+    late.set_spillable_bytes(3 * Q);
+    late.complete(Q);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    drop(writing);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(root.stats().aborts, 0, "the query was aborted");
+    assert!(late.spill_requested().is_some(), "b was not asked again");
+    held.shrink(Q);
+    late.set_spillable_bytes(2 * Q);
+    late.complete(Q);
+    want.await.unwrap().unwrap();
+    assert_eq!(root.stats().aborts, 0);
+}
+
+/// Queries that take the memory of each aborted one before the requester
+/// does not make it wait longer than one `abortReleaseTimeout` from the
+/// first abort.
+#[tokio::test(start_paused = true)]
+async fn successive_aborts_share_one_timeout() {
+    let root = root(Some(4 * Q), Q);
+    let q1 = root.child_pool("q1", None);
+    let a = SpillOwner::new();
+    let ha = ConsumerHandle::register(
+        Arc::clone(&q1) as Arc<dyn MemoryPool>,
+        "a",
+        Some(a.signal() as Arc<dyn Spillable>),
+    );
+    let fill = || {
+        let q = root.child_pool("other", None);
+        let h = ConsumerHandle::register(Arc::clone(&q) as Arc<dyn MemoryPool>, "b", None);
+        let mut held = h.reservation();
+        held.try_grow(4 * Q).unwrap();
+        (q, h, held)
+    };
+    let mut other = fill();
+    let want = tokio::spawn({
+        let ha = Arc::clone(&ha);
+        async move { a.reserve_for(&ha, 2 * Q, || async {}).await }
+    });
+    for aborts in 1..=2 {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(root.stats().aborts, aborts);
+        assert!(!want.is_finished() || aborts == 2);
+        // Released and taken again before the round runs.
+        drop(other);
+        other = fill();
+    }
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(want.is_finished(), "each abort got a timeout of its own");
+    let e = want.await.unwrap().unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::UnableToAcquireMemory);
+    assert_eq!(root.stats().aborts, 2);
+}
+
 /// Offers memory on every second read only, so a round never finds it at the
 /// moment it asks.
 struct Flicker(std::sync::atomic::AtomicUsize);
