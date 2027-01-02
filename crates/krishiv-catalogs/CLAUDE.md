@@ -20,6 +20,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/iceberg_rest/restrictions.rs` `read-restrictions` of `loadTable` to `TableMeta::restriction`; unknown parts refuse the read (`declared/restriction_tests.rs`)
 - `src/iceberg_rest/metric_views.rs`, `src/declared/metric_views.rs` metric views kept by the platform (`option.metricViewsUrl`)
 - `src/http/` and `src/auth/` the layer the REST catalogs share
+- `src/iceberg_rest/client/plan.rs`, `src/declared/table/plan.rs` scans planned by the REST catalog: the calls, and the reads that use them
 - `src/iceberg_rest/client/views.rs` the REST client's view calls: list, load, create, commit, rename, drop
 - `src/declared/rest_views.rs`, `src/declared/sql_views.rs` creating and changing the views of a declared REST or SQL catalog
 - `src/iceberg_sql/` Iceberg's JDBC catalog on a SQLite file, the one PyIceberg's `SqlCatalog` and Java's `JdbcCatalog` read

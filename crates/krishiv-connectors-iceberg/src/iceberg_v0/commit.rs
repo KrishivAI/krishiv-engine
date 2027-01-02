@@ -225,7 +225,9 @@ pub(crate) trait CommitTable: Send + Sync {
     /// snapshot (REST `snapshots=all`), not only those refs point at.
     ///
     /// # Errors
-    /// The load's failure; the loop counts it as "still unknown".
+    /// The load's failure; the loop counts it as "still unknown" and asks again, except for
+    /// `KRISHIV_UNSUPPORTED_FEATURE` and `KRISHIV_CATALOG_TABLE_UNSUPPORTED`: the table was read and may not be
+    /// written, so no request follows.
     async fn load(&self, all_snapshots: bool) -> Result<TableMetadata, KrishivError>;
 
     /// [`Self::load`] with the answer's `metadata-location`, `None` when it names none (the
@@ -369,6 +371,18 @@ pub(crate) async fn commit_validated(
         }
         Err(end) => Err(run.finish(end, new).await),
     }
+}
+
+/// Whether a load failed because of what the catalog said of the table, which this write may then not change
+/// ([`CommitTable::load`]), not because no answer arrived: no later load changes that, and nothing is sent again.
+/// A refused location counts: the locations of an answer are checked before its restrictions are looked at.
+fn may_not_write(e: &KrishivError) -> bool {
+    matches!(
+        e.error_class(),
+        ErrorClass::KrishivUnsupportedFeature
+            | ErrorClass::KrishivCatalogTableUnsupported
+            | ErrorClass::KrishivCatalogLocationRefused
+    )
 }
 
 /// Why the loop stopped without a commit.
@@ -754,10 +768,9 @@ impl Loop<'_> {
         loop {
             match self.table.load(true).await {
                 Ok(m) => return Ok(m),
-                Err(e) if refuses(&e) => return Err(End::Error(e)),
                 Err(e) => {
                     failures += 1;
-                    if failures > self.budget.status_checks {
+                    if may_not_write(&e) || failures > self.budget.status_checks {
                         return Err(End::Error(e));
                     }
                     self.wait(self.budget.status, failures).await?;
@@ -774,9 +787,9 @@ impl Loop<'_> {
             }
             let m = match self.table.load(true).await {
                 Ok(m) => m,
-                // Nothing is sent again to a table this write may no longer change. The request
+                // A resend could commit to a table that this write may no longer change. The request
                 // stays unresolved, so the files stay and the write ends as unknown.
-                Err(e) if refuses(&e) => return Err(End::Error(e)),
+                Err(e) if may_not_write(&e) => return Err(End::Error(e)),
                 // Any other failed probe is "still unknown" (§7.2.1 step 1).
                 Err(_) => continue,
             };
@@ -1224,17 +1237,6 @@ const KEPT: &str = "the written files were kept, since an earlier request of thi
      base: look for the write id in the table's snapshots before running the write \
      again, or its rows may appear twice (remove_orphan_files removes the files if \
      it never lands)";
-
-/// Whether a load failed because of what the catalog said of the table (such as read restrictions
-/// it set after the write was planned), not because no answer arrived: no later load changes that
-/// for this write, and it must not be sent again. A refused location counts: the locations of an
-/// answer are checked before its restrictions are looked at, so the refusal can hide them.
-fn refuses(e: &KrishivError) -> bool {
-    matches!(
-        e.error_class(),
-        ErrorClass::KrishivCatalogTableUnsupported | ErrorClass::KrishivCatalogLocationRefused
-    )
-}
 
 /// Removes `attempt`'s `set-statistics`; whether it had one.
 fn drop_statistics(attempt: &mut Attempt) -> bool {
