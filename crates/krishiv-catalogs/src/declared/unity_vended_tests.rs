@@ -44,6 +44,7 @@ fn answer_of(
         credential,
         expiration_time_ms: expiry,
         url: url.map(str::to_owned),
+        store_endpoint: None,
     }
 }
 
@@ -239,6 +240,7 @@ fn table(
 ) -> VendedTable {
     VendedTable {
         cache: Arc::clone(cache),
+        config: Arc::default(),
         key: (
             1,
             IdentityKey::server("uc".to_owned()),
