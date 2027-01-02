@@ -192,6 +192,15 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }
 
+/// Whether `scope` can name a secret scope: `[A-Za-z0-9_-]+`, compared exactly.
+#[must_use]
+pub fn is_valid_scope(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 /// A secret option value. Not `non_exhaustive`: every consumer (the plan
 /// encoding, connectors) must handle a new kind explicitly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +353,24 @@ impl OptionValue {
         })
     }
 
+    /// The secret texts in the value, for hiding them in an error of code that was given it: an inline
+    /// secret, and each credential of a URL (also of one that is itself the inline secret), as written and
+    /// percent-decoded. Empty for a plain value and for a reference.
+    #[must_use]
+    pub fn secret_texts(&self) -> Vec<SecretString> {
+        match self {
+            Self::Plain(_) | Self::Secret(SecretValue::Reference { .. }) => Vec::new(),
+            Self::Secret(SecretValue::Inline(secret)) => {
+                let mut texts = SecretUrl::parse(secret.expose_secret())
+                    .map(|url| url_secret_texts(&url))
+                    .unwrap_or_default();
+                texts.push(secret.clone());
+                texts
+            }
+            Self::Url(url) => url_secret_texts(url),
+        }
+    }
+
     /// The value, when it is not secret.
     #[must_use]
     pub fn as_plain(&self) -> Option<&str> {
@@ -352,6 +379,21 @@ impl OptionValue {
             Self::Secret(_) | Self::Url(_) => None,
         }
     }
+}
+
+/// Each credential of `url`, as written and percent-decoded.
+fn url_secret_texts(url: &SecretUrl) -> Vec<SecretString> {
+    let mut texts = Vec::new();
+    for part in url.parts() {
+        if let UrlPart::Secret(secret) = part {
+            let decoded = SecretString::new(classify::percent_decoded(secret.expose_secret()));
+            if decoded != *secret {
+                texts.push(decoded);
+            }
+            texts.push(secret.clone());
+        }
+    }
+    texts
 }
 
 impl fmt::Display for OptionValue {
