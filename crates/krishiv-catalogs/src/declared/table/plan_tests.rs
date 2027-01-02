@@ -217,11 +217,28 @@ fn explain_asks_for_no_plan_and_each_run_asks_for_one() {
     assert_eq!(plan_bodies(&server).len(), 2);
 }
 
-/// A run leaves no storage registration behind, however often one query runs. Other tests of the process may
-/// hold some of their own at the same time, hence the bound instead of an equal count.
+/// A run leaves no storage registration behind, however often one query runs. The count is the process's, so
+/// the test measures in a process of its own: other tests of this one register and release meanwhile.
 #[test]
 fn repeated_runs_keep_no_storage_registration() {
     const RUNS: usize = 40;
+    const ALONE: &str = "KRISHIV_TEST_REGISTRATIONS_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let name = format!("{module}::repeated_runs_keep_no_storage_registration");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (table, tasks) = table(dir.path());
     let plan = json!({"status": "completed", "file-scan-tasks": tasks});
@@ -235,10 +252,7 @@ fn repeated_runs_keep_no_storage_registration() {
     }
     let after = storage_registrations();
     assert_eq!(plan_bodies(&server).len(), RUNS + 1);
-    assert!(
-        after < before + RUNS,
-        "{before} registrations, then {after}"
-    );
+    assert_eq!(after, before);
 }
 
 #[test]
