@@ -1985,6 +1985,7 @@ Krishiv raises.
 | [`KRISHIV_PIPELINE_WRITER_INVALID.INCOMPLETE`](krishiv.md#krishiv_pipeline_writer_invalidincomplete) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_EXPIRED`](krishiv.md#krishiv_pipeline_writer_invalidrequest_expired) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_IN_USE`](krishiv.md#krishiv_pipeline_writer_invalidrequest_in_use) | `42501` |
+| [`KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidrequest_mismatch) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_MISMATCH`](krishiv.md#krishiv_pipeline_writer_invalidscope_mismatch) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE`](krishiv.md#krishiv_pipeline_writer_invalidscope_not_usable) | `42501` |
 | [`KRISHIV_PIPELINE_WRITER_INVALID.TOKEN_TOO_LARGE`](krishiv.md#krishiv_pipeline_writer_invalidtoken_too_large) | `42501` |

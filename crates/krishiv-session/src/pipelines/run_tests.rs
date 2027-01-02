@@ -39,6 +39,8 @@ use crate::pipelines::{
 #[derive(Default)]
 struct Recorder {
     jobs: Mutex<Vec<(String, RefreshKind, String)>>,
+    /// The run each job's session names to its catalogs.
+    named: Mutex<Vec<Option<String>>>,
     fails: Mutex<Vec<&'static str>>,
     gate: Option<Gate>,
     /// Computes every member in full, as the engine's refresher does.
@@ -145,6 +147,8 @@ impl Refresher for Recorder {
                 .lock()
                 .unwrap()
                 .push((name.clone(), job.kind, user));
+            let named = job.session.state.pipeline_run.as_deref();
+            self.named.lock().unwrap().push(named.map(str::to_owned));
             if let Some(gate) = &self.gate {
                 gate.began.add_permits(1);
                 gate.go.acquire().await.unwrap().forget();
@@ -646,6 +650,88 @@ async fn run_as_owner_when_admin_triggers() {
     let runs = f.session.pipelines().runs(&key, 1).await.unwrap();
     assert!(runs[0].triggered_by.contains("admin"), "{runs:?}");
     assert!(runs[0].run_as.contains("owner"), "{runs:?}");
+}
+
+/// The sessions of a run carry its request id only when the run was vouched for. What the caller's settings say is not
+/// enough, and the session that asked for the run carries none.
+#[tokio::test]
+async fn the_sessions_of_a_run_name_the_run() {
+    let f = Fixture::new().await;
+    let (key, _) = deployed(&f, vec![mv("base", "SELECT k, v FROM src")]).await;
+    let recorder = Arc::new(Recorder::default());
+    let named = || std::mem::take(&mut *recorder.named.lock().unwrap());
+    let plain = start(&f.session, everything(&key), &recorder)
+        .await
+        .unwrap();
+    assert_eq!(named(), [None]);
+
+    let scope = id_of(&f, &key).await;
+    for (setting, value) in [
+        ("krishiv.stream.writerToken", "1"),
+        ("krishiv.stream.writerScope", scope.as_str()),
+        ("krishiv.pipelines.requestId", "req-1"),
+    ] {
+        let set = format!("SET {setting} = {value}");
+        f.session.sql(&set).await.unwrap().collect().await.unwrap();
+    }
+    let mut request = everything(&key);
+    request.writer = RunWriter::of_session(&f.session).unwrap();
+    assert_eq!(request.writer.as_ref().unwrap().request_id, "req-1");
+    let second = start(&f.session, request, &recorder).await.unwrap();
+    assert_ne!(second.run_id, plain.run_id);
+    assert_eq!(named(), [None]);
+
+    let mut request = everything(&key);
+    request.writer = RunWriter::of_session(&f.session).unwrap();
+    request.writer.as_mut().unwrap().request_id = "req-2".to_owned();
+    request.vouched = true;
+    start(&f.session, request, &recorder).await.unwrap();
+    assert_eq!(named(), [Some("req-2".to_owned())]);
+    assert_eq!(f.session.state.pipeline_run, None);
+}
+
+/// Another session of the run's user keeps the id; a session of another principal does not get it.
+#[tokio::test]
+async fn a_runs_id_stays_with_its_principal() {
+    let f = Fixture::new().await;
+    let state = &f.session.state;
+    let run = f.session.run_session(
+        Arc::clone(&state.runtime.catalog_store),
+        (*state.principal).clone(),
+        Arc::clone(&state.policy),
+        Some("run-1"),
+    );
+    assert_eq!(
+        run.new_session().state.pipeline_run.as_deref(),
+        Some("run-1")
+    );
+    let other = run.new_session_as(
+        Principal::new("other", PrincipalKind::User),
+        Arc::clone(&state.policy),
+    );
+    assert_eq!(other.state.pipeline_run, None);
+    let deploy_as = |name: Principal| {
+        let store = Arc::clone(&state.runtime.catalog_store);
+        run.deploy_session(store, name, Arc::clone(&state.policy))
+            .state
+            .pipeline_run
+            .as_deref()
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        deploy_as((*state.principal).clone()),
+        Some("run-1".to_owned())
+    );
+    assert_eq!(
+        deploy_as(Principal::new("other", PrincipalKind::User)),
+        None
+    );
+    let deploy = f.session.deploy_session(
+        Arc::clone(&state.runtime.catalog_store),
+        (*state.principal).clone(),
+        Arc::clone(&state.policy),
+    );
+    assert_eq!(deploy.state.pipeline_run, None);
 }
 
 #[tokio::test]

@@ -121,6 +121,10 @@ pub(crate) struct RunRecord {
     /// Whether the run keeps its flows running until it is stopped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) continuous: bool,
+    /// Whether the writer's request id was also named by someone who may act for the user. Only then do the run's
+    /// catalog calls carry it: any client can set a request id. It never changes after the start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) vouched: bool,
     /// What each streaming flow of the run recorded at its start, before its first epoch. A flow the run has not come to
     /// is absent.
     #[serde(default)]
@@ -181,6 +185,12 @@ impl FlowRun {
 }
 
 impl RunRecord {
+    /// The run as its catalog calls name it; none when only the user's session names it.
+    pub(crate) fn catalog_name(&self) -> Option<&str> {
+        let writer = self.writer.as_ref().filter(|_| self.vouched)?;
+        Some(&writer.request_id)
+    }
+
     /// Whether the writer token holds for the whole run: it has streaming flows, and each one is enforced. `flows` names
     /// those of the run's version: while the run is open, one it has not come to counts as not enforced, also when the
     /// run was not asked for it. A run that ended is judged by the flows it came to.

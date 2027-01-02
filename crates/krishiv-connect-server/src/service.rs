@@ -69,6 +69,7 @@ fn inbound_of(metadata: &tonic::metadata::MetadataMap) -> execute::InboundTrace 
         traceparent: text("traceparent"),
         baggage: text("baggage"),
         credential: None,
+        pipeline_run: None,
     }
 }
 
@@ -314,6 +315,7 @@ impl SparkConnectService for ConnectService {
         let mut inbound = inbound_of(request.metadata());
         let agent = user_agent(request.metadata());
         inbound.credential = Some((caller.method, caller.credential.clone()));
+        inbound.pipeline_run.clone_from(&caller.pipeline_run);
         let request = request.into_inner();
         let entry = self
             .session_for_work(

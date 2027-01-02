@@ -484,6 +484,7 @@ pub krishiv_session::auth::Authenticated::credential: core::option::Option<krish
 pub krishiv_session::auth::Authenticated::data_only: bool
 pub krishiv_session::auth::Authenticated::method: krishiv_session::auth::Method
 pub krishiv_session::auth::Authenticated::no_paths: bool
+pub krishiv_session::auth::Authenticated::pipeline_run: core::option::Option<alloc::string::String>
 pub krishiv_session::auth::Authenticated::principal: krishiv_common::principal::Principal
 pub krishiv_session::auth::Authenticated::program: core::option::Option<krishiv_session::auth::ConfirmedProgram>
 pub krishiv_session::auth::Authenticated::read_only: bool
@@ -494,6 +495,7 @@ pub fn krishiv_session::auth::Authenticated::new(krishiv_common::principal::Prin
 pub fn krishiv_session::auth::Authenticated::with_credential(self, core::option::Option<krishiv_session::auth::InboundCredential>) -> Self
 pub fn krishiv_session::auth::Authenticated::with_data_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_no_paths(self, bool) -> Self
+pub fn krishiv_session::auth::Authenticated::with_pipeline_run(self, core::option::Option<alloc::string::String>) -> Self
 pub fn krishiv_session::auth::Authenticated::with_program(self, krishiv_session::auth::ConfirmedProgram) -> Self
 pub fn krishiv_session::auth::Authenticated::with_read_only(self, bool) -> Self
 pub fn krishiv_session::auth::Authenticated::with_token_id(self, core::option::Option<alloc::string::String>) -> Self
@@ -1083,11 +1085,13 @@ pub krishiv_session::catalog_registry::IdentityKey::catalog: alloc::string::Stri
 pub krishiv_session::catalog_registry::IdentityKey::delegated_by: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::limit_key: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::name: core::option::Option<alloc::string::String>
+pub krishiv_session::catalog_registry::IdentityKey::pipeline_run: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::principal_id: core::option::Option<alloc::string::String>
 pub krishiv_session::catalog_registry::IdentityKey::tenant: core::option::Option<alloc::string::String>
 impl krishiv_session::catalog_registry::IdentityKey
 pub fn krishiv_session::catalog_registry::IdentityKey::of(impl core::convert::Into<alloc::string::String>, &krishiv_common::principal::Principal) -> Self
 pub fn krishiv_session::catalog_registry::IdentityKey::server(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn krishiv_session::catalog_registry::IdentityKey::with_pipeline_run(self, core::option::Option<alloc::string::String>) -> Self
 impl core::clone::Clone for krishiv_session::catalog_registry::IdentityKey
 pub fn krishiv_session::catalog_registry::IdentityKey::clone(&self) -> krishiv_session::catalog_registry::IdentityKey
 impl core::cmp::Eq for krishiv_session::catalog_registry::IdentityKey
@@ -2827,6 +2831,7 @@ pub fn krishiv_session::pipeline_graph::PipelineStart::new(&krishiv_session::pip
 pub async fn krishiv_session::pipeline_graph::PipelineStart::run(self, &krishiv_session::Session, &mut (dyn core::ops::function::FnMut(krishiv_session::pipelines::RunEvent) + core::marker::Send)) -> core::result::Result<(krishiv_session::pipelines::DeployPlan, core::option::Option<krishiv_session::pipelines::PipelineRun>), krishiv_common::error::KrishivError>
 pub fn krishiv_session::pipeline_graph::PipelineStart::sent_again(self, &krishiv_session::pipelines::FirstSent) -> Self
 pub fn krishiv_session::pipeline_graph::PipelineStart::written_by(self, core::option::Option<krishiv_session::pipelines::RunWriter>) -> Self
+pub fn krishiv_session::pipeline_graph::PipelineStart::written_by_named(self, core::option::Option<krishiv_session::pipelines::RunWriter>, &str) -> core::result::Result<Self, krishiv_common::error::KrishivError>
 impl core::fmt::Debug for krishiv_session::pipeline_graph::PipelineStart
 pub fn krishiv_session::pipeline_graph::PipelineStart::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct krishiv_session::pipeline_graph::RegisteredGraph

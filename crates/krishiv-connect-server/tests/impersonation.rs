@@ -16,11 +16,14 @@ use std::sync::Arc;
 
 use krishiv_common::config::Config;
 use krishiv_connect::proto::v4_3 as pb;
+use krishiv_connect::proto::v4_3::execute_plan_response::ResponseType;
+use krishiv_connect::proto::v4_3::pipeline_command::{self as wire, CommandType};
+use krishiv_connect::proto::v4_3::pipeline_command_result::ResultType;
 use krishiv_connect::proto::v4_3::plan::OpType;
 use krishiv_connect::proto::v4_3::relation::RelType;
 use krishiv_connect_server::{
     ACT_AS_GROUPS, ACT_AS_TOKEN, ACT_AS_USER, ConnectAuth, ConnectServer, ConnectServerConfig,
-    SessionLimits, SessionManager, role_sessions,
+    PIPELINE_RUN, SessionLimits, SessionManager, role_sessions,
 };
 use krishiv_session::Session;
 use krishiv_session::auth::{AuthConfig, ImpersonationCount, ServerAuth};
@@ -397,6 +400,103 @@ async fn an_actor_or_a_token_id_is_refused_from_a_caller_that_is_no_confirmed_pr
         );
     }
     assert_eq!(run.auth.impersonation_counts(), counts(0, 4));
+}
+
+/// The responses of a pipeline command that portal sends for a member of `analysts`, with `named` as the run.
+async fn pipeline(
+    run: &Running,
+    command: CommandType,
+    named: Option<&str>,
+) -> Result<Vec<pb::ExecutePlanResponse>, tonic::Status> {
+    let plan = pb::Plan {
+        op_type: Some(OpType::Command(Box::new(pb::Command {
+            command_type: Some(pb::command::CommandType::PipelineCommand(Box::new(
+                pb::PipelineCommand {
+                    command_type: Some(command),
+                },
+            ))),
+        }))),
+    };
+    let request = pb::ExecutePlanRequest {
+        session_id: SESSION.to_owned(),
+        plan: Some(plan),
+        ..Default::default()
+    };
+    let mut metadata = vec![(ACT_AS_USER, "dana"), (ACT_AS_GROUPS, "analysts")];
+    metadata.extend(named.map(|n| (PIPELINE_RUN, n)));
+    responses(run, "ExecutePlan", request, PORTAL, &metadata).await
+}
+
+/// A caller that may act for the user names the run it starts, and it must be the run the session's settings name. The
+/// same metadata from anyone else is refused, and no setting stands in for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_named_only_beside_act_as_and_as_the_session_names_it() {
+    const SCOPE: &str = "0b9f1c52-7d3e-4a86-9c11-5e2f60718293";
+    let run = start(true).await;
+    for (token, metadata) in [
+        // carol may act for nobody, with and without a user.
+        (CAROL, &[(PIPELINE_RUN, "req-1")][..]),
+        (CAROL, &[(ACT_AS_USER, "carol"), (PIPELINE_RUN, "req-1")]),
+        (CAROL, &[(ACT_AS_USER, "dana"), (PIPELINE_RUN, "req-1")]),
+        // Everyone may act as themselves, and that names no run.
+        (PORTAL, &[(ACT_AS_USER, "portal"), (PIPELINE_RUN, "req-1")]),
+        // The run of no one.
+        (PORTAL, &[(PIPELINE_RUN, "req-1")]),
+    ] {
+        assert_impersonation_denied(
+            execute(&run, SESSION, sql("SELECT 'ok'"), token, metadata).await,
+        );
+    }
+    assert_eq!(run.manager.counts().live, 0, "no session for a refusal");
+
+    let created = CommandType::CreateDataflowGraph(Box::default());
+    let created = pipeline(&run, created, None).await.expect("create");
+    let graph = created
+        .iter()
+        .find_map(|r| match r.response_type.as_ref()? {
+            ResponseType::PipelineCommandResult(r) => match r.result_type.as_ref()? {
+                ResultType::CreateDataflowGraphResult(r) => r.dataflow_graph_id.clone(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a graph");
+    let view = CommandType::DefineSqlGraphElements(Box::new(wire::DefineSqlGraphElements {
+        dataflow_graph_id: Some(graph.clone()),
+        sql_file_path: Some("f.sql".to_owned()),
+        sql_text: Some("CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a".to_owned()),
+    }));
+    pipeline(&run, view, None).await.expect("define");
+    let dry_run = || {
+        CommandType::StartRun(Box::new(wire::StartRun {
+            dataflow_graph_id: Some(graph.clone()),
+            storage: Some("file:///tmp/krishiv-named-run-test".to_owned()),
+            dry: Some(true),
+            ..Default::default()
+        }))
+    };
+    let mismatch = "KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH";
+    let refused = pipeline(&run, dry_run(), Some("req-1")).await;
+    assert_eq!(error_class(&refused.expect_err("no writer")), mismatch);
+
+    let member = [(ACT_AS_USER, "dana"), (ACT_AS_GROUPS, "analysts")];
+    for set in [
+        "SET krishiv.stream.writerToken = 1".to_owned(),
+        format!("SET krishiv.stream.writerScope = {SCOPE}"),
+        "SET krishiv.pipelines.requestId = req-1".to_owned(),
+    ] {
+        execute(&run, SESSION, sql(&set), PORTAL, &member)
+            .await
+            .expect("set");
+    }
+    let refused = pipeline(&run, dry_run(), Some("req-2")).await;
+    assert_eq!(error_class(&refused.expect_err("another run")), mismatch);
+    // The name is taken, so the start gets as far as the storage, which this user may not write.
+    let refused = pipeline(&run, dry_run(), Some("req-1")).await;
+    assert_eq!(
+        error_class(&refused.expect_err("no storage")),
+        "KRISHIV_PIPELINE_STORAGE_ACCESS_DENIED"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

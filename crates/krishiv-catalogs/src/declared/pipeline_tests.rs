@@ -28,7 +28,7 @@ const TARGET: &str = "SELECT id, name FROM lake.db.t";
 
 /// The test table under `dir`, every field optional: a materialized view's rows may hold nulls,
 /// so its sink refuses a `required` field.
-fn optional_table(dir: &std::path::Path) -> WrittenTable {
+pub(super) fn optional_table(dir: &std::path::Path) -> WrittenTable {
     let mut table = write_table(dir).unwrap();
     for schema in table.metadata["schemas"].as_array_mut().unwrap() {
         for field in schema["fields"].as_array_mut().unwrap() {
@@ -76,17 +76,17 @@ fn session_of(
     )
 }
 
-fn sql(s: &Session, text: &str) {
+pub(super) fn sql(s: &Session, text: &str) {
     block_on(async { s.sql(text).await?.collect().await })
         .unwrap_or_else(|e| panic!("{text}: {e}"));
 }
 
-fn key() -> PipelineKey {
+pub(super) fn key() -> PipelineKey {
     PipelineKey::Name("p".to_owned())
 }
 
 /// Deploys the pipeline `p`: the materialized view `lake.db.t` over `query`.
-fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
+pub(super) fn deploy(s: &Session, query: &str) -> Result<(), KrishivError> {
     let name = ["lake", "db", "t"].map(str::to_owned).to_vec();
     let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
     member.source = Some(Definition::Sql(query.to_owned()));

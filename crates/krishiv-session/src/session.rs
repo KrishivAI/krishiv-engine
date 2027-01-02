@@ -162,6 +162,10 @@ pub(crate) struct SessionState {
     /// Whether `policy` also refuses the query history: a [`Session::clone_read_only`], and what is
     /// made from it for the same principal.
     pub(crate) hides_history: bool,
+    /// The name of the pipeline run this session works for, which its declared catalogs are told. Only
+    /// `Session::run_session` sets it.
+    /// Only the runner sets it ([`Session::run_session`]); no setting, option or statement does.
+    pub(crate) pipeline_run: Option<Arc<str>>,
     /// The grants provider this session's `GRANT`, `REVOKE` and `SHOW GRANTS` change and read
     /// (P3-T062); `None`: those statements are refused.
     pub(crate) grants: Option<Arc<crate::grants::GrantsPolicy>>,
@@ -458,6 +462,7 @@ impl SessionBuilder {
             data_only: false,
             managed: None,
             hides_history: false,
+            pipeline_run: None,
         };
         // With declared catalogs an unknown default already stopped the runtime.
         let declared: Vec<String> = runtime
@@ -492,6 +497,7 @@ struct SessionParts {
     data_only: bool,
     managed: Option<Arc<crate::grants::ManagedDirs>>,
     hides_history: bool,
+    pipeline_run: Option<Arc<str>>,
 }
 
 impl Session {

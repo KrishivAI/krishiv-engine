@@ -333,6 +333,41 @@ fn block_cache_scope_encoding_no_collision() {
     );
 }
 
+/// What a pipeline run read, its credentials and its blocks, is its own: a query of the same user and another run
+/// have other keys. Where the catalog asks as the server for everybody, a run changes nothing.
+#[test]
+fn a_pipeline_run_has_cache_entries_of_its_own() {
+    let query = IdentityKey::of("cat", &user("ana", None));
+    let run = |id: &str| query.clone().with_pipeline_run(Some(id.to_owned()));
+    for (a, b) in [
+        (run("r1"), query.clone()),
+        (run("r1"), run("r2")),
+        // An absent part and a part `-` differ.
+        (run("-"), query.clone()),
+    ] {
+        assert_ne!(
+            cache_identity(&a, "cat", true),
+            cache_identity(&b, "cat", true)
+        );
+        assert_ne!(
+            scope_text(cache_scope(&a, true)),
+            scope_text(cache_scope(&b, true))
+        );
+        assert_eq!(
+            cache_identity(&a, "cat", false),
+            cache_identity(&b, "cat", false)
+        );
+        assert_eq!(
+            scope_text(cache_scope(&a, false)),
+            scope_text(cache_scope(&b, false))
+        );
+    }
+    assert_eq!(
+        cache_identity(&run("r1"), "cat", true),
+        cache_identity(&run("r1"), "cat", true)
+    );
+}
+
 /// A locator that counts the calls that reach it and places nothing.
 #[derive(Debug, Default)]
 struct Counting(AtomicUsize);

@@ -430,7 +430,8 @@ pub(crate) fn rest_caller(caller: &CatalogCaller) -> RestCaller {
         caller.authenticated_with(),
         subject,
     )
-    .with_actor(caller.identity.actor.clone());
+    .with_actor(caller.identity.actor.clone())
+    .with_pipeline_run(caller.identity.pipeline_run.clone());
     match &caller.identity.name {
         Some(name) => user.with_act_as_user(name.clone()),
         None => user,
@@ -527,6 +528,9 @@ mod overwrite_tests;
 mod pipeline_cdc_tests;
 #[cfg(all(test, feature = "streaming"))]
 mod pipeline_flow_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod pipeline_run_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]

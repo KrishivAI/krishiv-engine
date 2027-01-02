@@ -51,6 +51,11 @@ to match on, and the `format` rows say which versions of each stored file a buil
 with. Give exactly one of them. Over REST, put `-` in the place of the run id:
 `GET /pipelines/{pipeline_id}/runs/-?writerRequestId=<id>`. Use it after a lost answer to learn whether the start arrived.
 
+A service that starts a run for a user over Spark Connect (with `x-krishiv-act-as-user` or `x-krishiv-act-as-token`) can
+also send `x-krishiv-pipeline-run` with that start. It must be equal to `krishiv.pipelines.requestId`, or the run is not
+started. Catalogs with `option.actAsUser = true` then get the same header with every call of the run. Other runs,
+those of `RunPipeline` included, send no such header.
+
 Next to `run`, the answer has:
 
 | Field | Meaning |

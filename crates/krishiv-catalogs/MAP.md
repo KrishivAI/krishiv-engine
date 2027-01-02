@@ -119,7 +119,10 @@ Read on demand; not loaded with [`CLAUDE.md`](CLAUDE.md), which has one line per
   `RestClient` per declared catalog (auth none/token/client-credentials with `audience`, or delegated; a `token =
   file:` is a `RestAuth::Reread` source read again for every request, one retry after a 401; `option.actAsUser`
   (auth = token only) sends `x-krishiv-act-as-user` with the caller's `IdentityKey::name`, refuses a call with no end
-  user before sending, and keys the metadata cache per user as a delegated catalog does; the built
+  user before sending, and keys the metadata cache per user as a delegated catalog does; a call of a pipeline run that was named
+  (`x-krishiv-pipeline-run` beside act-as on its start) also sends `x-krishiv-pipeline-run` with `IdentityKey::pipeline_run` (`iceberg_rest/client.rs` `caller_headers` gives both
+  headers to every request kind; an unusable id is refused before sending, never cut), and the run is part of each cache
+  key, so a run and a query of one user share no table, credential or `/v1/config`; the built
   `CallerCatalog` maps each call's `CatalogCaller` to a `RestCaller`; `option.signingName` with `region`, `accessKeyId`, `secretAccessKey` and `sessionToken` signs each
   request with SigV4 (`src/sigv4.rs`) and is refused beside another auth setting), its
   requests on a `PolicyConnector` scoped to the catalog's declared hosts with no redirects. `transport.rs` builds no

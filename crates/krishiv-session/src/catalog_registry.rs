@@ -92,9 +92,19 @@ pub struct IdentityKey {
     /// `Principal::actor`: the agent that runs the statement for the principal. For audit records;
     /// a cache keyed by an identity leaves it out.
     pub actor: Option<String>,
+    /// The pipeline run that makes the call, which a catalog with `option.actAsUser` is told: only the
+    /// runner sets it. Part of every cache key, so a run and a query of one person share no entry.
+    pub pipeline_run: Option<String>,
 }
 
 impl IdentityKey {
+    /// This identity in the pipeline run `run`.
+    #[must_use]
+    pub fn with_pipeline_run(mut self, run: Option<String>) -> Self {
+        self.pipeline_run = run;
+        self
+    }
+
     /// The server's own identity at `catalog`.
     #[must_use]
     pub fn server(catalog: impl Into<String>) -> Self {
@@ -106,6 +116,7 @@ impl IdentityKey {
             limit_key: None,
             name: None,
             actor: None,
+            pipeline_run: None,
         }
     }
 
@@ -126,6 +137,7 @@ impl IdentityKey {
             limit_key: Some(format!("{} by {by}", bare.id())),
             name: Some(principal.name.clone()),
             actor: principal.actor.clone(),
+            pipeline_run: None,
         }
     }
 }
@@ -1445,31 +1457,22 @@ impl CatalogRegistry {
     /// and a catalog with `option.actAsUser` for want of an end user to name.
     #[must_use]
     pub fn catalog(&self, name: &str, tenant: Option<&str>) -> Option<Arc<dyn Catalog>> {
-        self.catalog_for(
-            name,
-            tenant,
-            None,
-            None,
-            SparkProfile::default(),
-            &Arc::default(),
-        )
+        self.catalog_for(name, tenant, Asking::default(), &Arc::default())
     }
 
-    /// [`Self::catalog`] for `principal` with its session's latest authentication `inbound`.
+    /// [`Self::catalog`] for the session `asking`.
     fn catalog_for(
         &self,
         name: &str,
         tenant: Option<&str>,
-        principal: Option<&Principal>,
-        inbound: Option<&Inbound>,
-        profile: SparkProfile,
+        asking: Asking<'_>,
         loads: &Arc<DeclaredLoads>,
     ) -> Option<Arc<dyn Catalog>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
+        let caller = caller_of(&declared.decl, asking);
         Some(Arc::new(DeclaredCatalog(
             Arc::clone(declared),
             caller,
@@ -1485,28 +1488,35 @@ impl CatalogRegistry {
         &self,
         name: &str,
         tenant: Option<&str>,
-        principal: Option<&Principal>,
-        inbound: Option<&Inbound>,
-        profile: SparkProfile,
+        asking: Asking<'_>,
     ) -> Option<Result<BuiltCatalog, KrishivError>> {
         let declared = self.catalogs.get(&name.to_ascii_lowercase())?;
         if !declared.decl.visible_to(tenant) {
             return None;
         }
-        let caller = caller_of(&declared.decl, principal, inbound).with_profile(profile);
+        let caller = caller_of(&declared.decl, asking);
         Some(declared.catalog().map(|c| (c, caller)))
     }
 }
 
+/// The session that asks a declared catalog.
+#[derive(Clone, Copy, Default)]
+struct Asking<'a> {
+    principal: Option<&'a Principal>,
+    /// Its latest authentication.
+    inbound: Option<&'a Inbound>,
+    profile: SparkProfile,
+    /// The pipeline run it works for.
+    pipeline_run: Option<&'a str>,
+}
+
 /// Who calls `decl`'s catalog (§3.2): a delegated catalog and a token catalog acting for its users
 /// (`option.actAsUser`) tell callers apart by the session's principal; for the others the key is the
-/// catalog. A user token goes only to a delegated catalog.
-fn caller_of(
-    decl: &CatalogDecl,
-    principal: Option<&Principal>,
-    inbound: Option<&Inbound>,
-) -> CatalogCaller {
-    match (&decl.auth, principal) {
+/// catalog. A user token goes only to a delegated catalog, a pipeline run's id only to one with
+/// `option.actAsUser`.
+fn caller_of(decl: &CatalogDecl, asking: Asking<'_>) -> CatalogCaller {
+    let inbound = asking.inbound;
+    let caller = match (&decl.auth, asking.principal) {
         (CatalogAuth::Delegated { .. }, Some(p)) => CatalogCaller::new(
             IdentityKey::of(decl.name.clone(), p),
             inbound.map(|i| i.method),
@@ -1515,12 +1525,14 @@ fn caller_of(
         // A catalog that takes the server's token and acts for the call's user (`option.actAsUser`,
         // checked at build time by its factory) needs the user's identity, and no user token.
         (CatalogAuth::Token(_), Some(p)) if acts_as_user(decl) => CatalogCaller::new(
-            IdentityKey::of(decl.name.clone(), p),
+            IdentityKey::of(decl.name.clone(), p)
+                .with_pipeline_run(asking.pipeline_run.map(str::to_owned)),
             inbound.map(|i| i.method),
             None,
         ),
         _ => CatalogCaller::server(decl.name.clone()),
-    }
+    };
+    caller.with_profile(asking.profile)
 }
 
 /// `option.actAsUser` of `decl` is on. The factory refuses any value but `true` or `false` when the
@@ -1565,6 +1577,8 @@ pub(crate) struct DeclaredView {
     inbound: Option<Inbound>,
     /// The Spark version the session answers as.
     profile: SparkProfile,
+    /// The pipeline run the session works for.
+    pipeline_run: Option<Arc<str>>,
     /// The declared tables this view's query loaded.
     loads: Arc<DeclaredLoads>,
     /// `krishiv.system.catalog`: the catalog behind the three-part `system.jobs` names.
@@ -1579,6 +1593,7 @@ impl Default for DeclaredView {
             principal: None,
             inbound: None,
             profile: SparkProfile::default(),
+            pipeline_run: None,
             loads: Arc::default(),
             records: None,
         }
@@ -1609,6 +1624,7 @@ impl DeclaredView {
             principal: Some(principal),
             inbound,
             profile,
+            pipeline_run: None,
             loads: Arc::default(),
             records: None,
         }
@@ -1618,6 +1634,16 @@ impl DeclaredView {
     pub(crate) fn with_records(mut self, name: Option<String>) -> Self {
         self.records = name;
         self
+    }
+
+    /// Who this view asks as.
+    fn asking(&self) -> Asking<'_> {
+        Asking {
+            principal: self.principal.as_deref(),
+            inbound: self.inbound.as_ref(),
+            profile: self.profile,
+            pipeline_run: self.pipeline_run.as_deref(),
+        }
     }
 
     /// That catalog as this view's principal sees it: `None` when the setting is unset, or names
@@ -1650,25 +1676,14 @@ impl DeclaredView {
 
     /// The visible catalog `name`, answering this view's caller.
     pub(crate) fn catalog(&self, name: &str) -> Option<Arc<dyn Catalog>> {
-        self.registry.catalog_for(
-            name,
-            self.tenant.as_deref(),
-            self.principal.as_deref(),
-            self.inbound.as_ref(),
-            self.profile,
-            &self.loads,
-        )
+        self.registry
+            .catalog_for(name, self.tenant.as_deref(), self.asking(), &self.loads)
     }
 
     /// The visible catalog `name`, built, with this view's caller (refresh, listings).
     pub(crate) fn built(&self, name: &str) -> Option<Result<BuiltCatalog, KrishivError>> {
-        self.registry.built_for(
-            name,
-            self.tenant.as_deref(),
-            self.principal.as_deref(),
-            self.inbound.as_ref(),
-            self.profile,
-        )
+        self.registry
+            .built_for(name, self.tenant.as_deref(), self.asking())
     }
 
     /// The canonical name of the visible catalog `name` (any letter case).
@@ -1725,7 +1740,7 @@ impl crate::Session {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
         });
-        DeclaredView::new(
+        let mut view = DeclaredView::new(
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),
             inbound,
@@ -1737,7 +1752,9 @@ impl crate::Session {
                 .config
                 .get(&krishiv_common::config::SYSTEM_CATALOG)
                 .and_then(|v| v.as_str().map(str::to_owned)),
-        )
+        );
+        view.pipeline_run.clone_from(&self.state.pipeline_run);
+        view
     }
 
     /// Records how the session's latest RPC authenticated and the user token it carried (an

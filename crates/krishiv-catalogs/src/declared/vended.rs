@@ -807,6 +807,7 @@ impl CredentialSource for VendedSource {
 /// `delegated` catalog, the server's otherwise (§3.5). The actor is left out: two agents of one
 /// person read as that person, so they share the entry. That is sound only while the platform never
 /// gives an actor fewer rights than its person; if it starts to, the actor belongs in this key.
+/// The pipeline run stays in it: a catalog may answer a run with more than a query of its owner.
 pub(crate) fn cache_identity(
     identity: &IdentityKey,
     catalog: &str,
@@ -826,6 +827,7 @@ pub(crate) fn cache_scope(identity: &IdentityKey, delegated: bool) -> CacheScope
     if delegated {
         parts.push(identity.principal_id.as_deref());
         parts.push(identity.tenant.as_deref());
+        parts.push(identity.pipeline_run.as_deref());
     }
     let mut out = String::from("vended:");
     for p in parts {

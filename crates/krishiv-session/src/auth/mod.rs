@@ -387,6 +387,9 @@ pub struct Authenticated {
     /// (`krishiv.auth.principals.<name>.impersonationDataOnly` of the service acting for it): its session
     /// refuses client code and the `Monitor`, `Operate` and `Manage` privileges, whatever its role.
     pub data_only: bool,
+    /// The pipeline run a caller that may act for others says this one request starts. It belongs to the request, not
+    /// to the session.
+    pub pipeline_run: Option<String>,
 }
 
 impl Authenticated {
@@ -403,7 +406,15 @@ impl Authenticated {
             no_paths: false,
             program: None,
             data_only: false,
+            pipeline_run: None,
         }
+    }
+
+    /// This result for a request that starts the pipeline run `run` ([`Self::pipeline_run`]).
+    #[must_use]
+    pub fn with_pipeline_run(mut self, run: Option<String>) -> Self {
+        self.pipeline_run = run;
+        self
     }
 
     /// The same caller, as the confirmed program `program`.

@@ -111,6 +111,8 @@ pub struct RestCaller {
     /// The agent that runs the statement for the user (`Principal::actor`), for the audit record only:
     /// no cache or limit counts by it.
     pub actor: Option<String>,
+    /// The pipeline run that makes the call, which `option.actAsUser` sends in `x-krishiv-pipeline-run`.
+    pub pipeline_run: Option<String>,
 }
 
 impl RestCaller {
@@ -137,6 +139,7 @@ impl RestCaller {
             authenticated_with: authenticated_with.into(),
             act_as_user: None,
             actor: None,
+            pipeline_run: None,
         }
     }
 
@@ -151,6 +154,13 @@ impl RestCaller {
     #[must_use]
     pub fn with_actor(mut self, actor: Option<String>) -> Self {
         self.actor = actor;
+        self
+    }
+
+    /// The same, in the pipeline run `run`.
+    #[must_use]
+    pub fn with_pipeline_run(mut self, run: Option<String>) -> Self {
+        self.pipeline_run = run;
         self
     }
 }

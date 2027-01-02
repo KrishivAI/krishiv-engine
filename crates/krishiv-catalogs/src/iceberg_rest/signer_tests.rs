@@ -77,6 +77,7 @@ fn a_configured_header_is_refused_only_where_the_client_sets_it() {
         assert!(accepted(RestAuth::None, name), "{name}");
     }
     assert!(!accepted(RestAuth::None, "Authorization"));
+    assert!(!accepted(RestAuth::None, "X-Krishiv-Pipeline-Run"));
     assert!(accepted(sigv4(), "x-signer-context"));
 }
 

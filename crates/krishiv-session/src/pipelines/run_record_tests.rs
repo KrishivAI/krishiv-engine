@@ -52,6 +52,7 @@ pub(crate) fn finished() -> RunRecord {
         instance: "i-1".to_owned(),
         writer: None,
         continuous: false,
+        vouched: false,
         flows: Vec::new(),
         ended_by: None,
     }
@@ -65,6 +66,27 @@ fn the_golden_reads_and_writes_the_same_bytes() {
         String::from_utf8(encode(&finished()).unwrap()).unwrap(),
         golden
     );
+}
+
+/// The record says that a run was vouched for, and only such a run has a name for its catalogs.
+#[test]
+fn a_vouched_run_keeps_its_catalog_name() {
+    let mut run = finished();
+    run.vouched = true;
+    assert_eq!(run.catalog_name(), None, "no writer");
+    run.writer = Some(RunWriter {
+        token: 1,
+        scope: "p-1".to_owned(),
+        request_id: "req-1".to_owned(),
+    });
+    let read = decode(&encode(&run).unwrap()).unwrap();
+    assert_eq!(read, run);
+    assert_eq!(read.catalog_name(), Some("req-1"));
+
+    run.vouched = false;
+    let bytes = encode(&run).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("vouched"));
+    assert_eq!(decode(&bytes).unwrap().catalog_name(), None);
 }
 
 #[test]

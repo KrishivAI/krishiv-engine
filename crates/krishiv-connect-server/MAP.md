@@ -71,7 +71,8 @@ Paths are relative to this crate.
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
   `UserContext.user_id`; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
-  (`ConnectAuth::with_impersonation`; without it, or with authentication off, act-as is refused); unreadable metadata,
+  (`ConnectAuth::with_impersonation`; without it, or with authentication off, act-as is refused); `x-krishiv-pipeline-run` beside act-as names the run that a `StartRun` starts (`Authenticated::pipeline_run`: of the
+  request, never of the session; alone, with act-as of the caller itself (which everyone may send), on another surface than Connect or from a confirmed program it is refused); unreadable metadata,
   or plain metadata that disagrees with the assertion beside it, is refused through `refuse_impersonation`; every
   refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; a confirmed program's certificate (`krishiv.auth.program.confirmedRoles`,
   MCP-E3 F4, `named`) must send `x-krishiv-act-as-user`, `x-krishiv-act-as-actor` and `x-krishiv-token-id` and none of `-groups`, `-tenant`,
@@ -141,7 +142,8 @@ Paths are relative to this crate.
   close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
   extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
   `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
-  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
+  (`PipelineStart`, with `written_by_named` when the request names its run: another request id than the session's is
+  `KRISHIV_PIPELINE_WRITER_INVALID.REQUEST_MISMATCH`; then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
   that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run, or refuses
   it when it may have forgotten the request: `HeldGraph::first_sent`); the deploy
   and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.

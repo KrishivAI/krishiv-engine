@@ -133,7 +133,7 @@ impl RestClient {
         let run = || -> Result<Ddl, RestError> {
             check_namespace(namespace, table)?;
             let url = url(self, &server)?;
-            let headers = self.act_as(caller)?;
+            let headers = self.caller_headers(caller)?;
             let mut retried = false;
             loop {
                 let bearer = self.tokens.token(caller, &self.http, deadline)?;

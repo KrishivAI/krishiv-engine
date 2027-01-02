@@ -239,6 +239,7 @@ impl Session {
             data_only: parts.data_only,
             managed: parts.managed,
             hides_history: parts.hides_history,
+            pipeline_run: parts.pipeline_run,
             grants: parts.grants,
             functions,
             base_functions,
@@ -333,6 +334,7 @@ impl Session {
             data_only: state.data_only,
             managed: state.managed.clone(),
             hides_history: state.hides_history,
+            pipeline_run: state.pipeline_run.clone(),
         };
         // The runtime's starting configuration, validated when it was built
         // (for a private runtime, the builder's configuration).
@@ -372,6 +374,7 @@ impl Session {
             data_only: state.data_only,
             managed: None,
             hides_history: state.hides_history,
+            pipeline_run: state.pipeline_run.clone(),
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -488,6 +491,7 @@ impl Session {
             data_only: state.data_only,
             managed: Some(managed),
             hides_history: state.hides_history,
+            pipeline_run: state.pipeline_run.clone(),
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -587,6 +591,7 @@ impl Session {
             data_only: true,
             managed: state.managed.clone(),
             hides_history: state.hides_history,
+            pipeline_run: state.pipeline_run.clone(),
         };
         let config = runtime.current_config();
         inherit_denials(self, Self::on_runtime(runtime, config, parts))
@@ -673,6 +678,8 @@ impl Session {
             managed,
             // `policy` is the caller's own, not this session's.
             hides_history: false,
+            // Another caller's session is no part of this session's run.
+            pipeline_run: None,
         };
         let config = runtime.current_config();
         Self::on_runtime(runtime, config, parts)
@@ -687,6 +694,32 @@ impl Session {
         store: Arc<crate::store::InMemoryCatalogStore>,
         principal: krishiv_common::principal::Principal,
         policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+    ) -> Self {
+        // Another principal's session is no part of this session's run.
+        let run = (principal == *self.state.principal).then(|| self.state.pipeline_run.clone());
+        self.clean_session(store, principal, policy, run.flatten())
+    }
+
+    /// The [`Self::deploy_session`] a pipeline run works in: `run` is
+    /// [`RunRecord::catalog_name`](crate::pipelines::run_record::RunRecord::catalog_name). A request id that only the
+    /// session's settings name must not come here, since any client can set that one. Every session made from it for
+    /// the same principal keeps the id.
+    pub(crate) fn run_session(
+        &self,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        run: Option<&str>,
+    ) -> Self {
+        self.clean_session(store, principal, policy, run.map(Arc::from))
+    }
+
+    fn clean_session(
+        &self,
+        store: Arc<crate::store::InMemoryCatalogStore>,
+        principal: krishiv_common::principal::Principal,
+        policy: Arc<dyn krishiv_plan::analyzer::AccessPolicy>,
+        pipeline_run: Option<Arc<str>>,
     ) -> Self {
         let state = &self.state;
         let runtime = Arc::clone(&state.runtime);
@@ -703,6 +736,7 @@ impl Session {
             managed: state.managed.clone(),
             // A restriction of this session stays: a deploy of a read-only copy reads no history.
             hides_history: state.hides_history,
+            pipeline_run,
         };
         let config = runtime.current_config();
         let mut session = inherit_denials(self, Self::on_store(runtime, store, config, parts));
@@ -845,6 +879,7 @@ impl Session {
             data_only: state.data_only,
             managed: state.managed.clone(),
             hides_history: state.hides_history,
+            pipeline_run: state.pipeline_run.clone(),
         };
         // A copy of such a copy keeps its policy: wrapping it again adds nothing. Another session that
         // only reads (the MCP server's) shows its own history, so it is wrapped too.
