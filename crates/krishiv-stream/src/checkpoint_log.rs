@@ -106,17 +106,24 @@ impl CheckpointLog {
     ///
     /// A local directory's listing is not one moment's: it can show an entry and miss the one
     /// before it. So the log is listed twice, and the second list counts up to the newest entry of
-    /// the first: all of those were there before the second began. Two lists are always enough,
-    /// however fast a running query adds entries.
+    /// the first: all of those were there before the second began. Entries that a running query
+    /// adds meanwhile ask for no further list.
+    ///
+    /// When the second list no longer has that newest entry, retention deleted it, which it does
+    /// only once a newer one is there. An older entry would then look like the newest, so the log is
+    /// listed again, now up to the newest entry of the second list.
     ///
     /// # Errors
     /// The store's error.
     pub async fn slots(&self, from: Option<u64>) -> Result<Vec<u64>, KrishivError> {
-        let Some(newest) = self.list_slots(from).await?.pop() else {
-            return Ok(Vec::new());
-        };
         let mut slots = self.list_slots(from).await?;
-        slots.retain(|slot| *slot <= newest);
+        while let Some(newest) = slots.last().copied() {
+            slots = self.list_slots(from).await?;
+            if slots.binary_search(&newest).is_ok() {
+                slots.retain(|slot| *slot <= newest);
+                break;
+            }
+        }
         Ok(slots)
     }
 
