@@ -72,7 +72,7 @@ Status per surface. Anything not listed here is unknown and not supported.
 
 | Surface | Status | Notes |
 | --- | --- | --- |
-| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. Python data sources are not available over Connect, and these PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md). |
+| Spark Connect server (subset) | partial | `krishiv server` serves it on port 15002. A Python data source can be registered and read over Connect, but not written. These PySpark calls fail there: `colRegex`, `transpose`, `df.to(schema)`, `spark.tvf`, `spark.read.json(df)`, `mergeInto`, `repartitionById`, DataFrame subqueries (`scalar()`, `exists()`, `isin(df)`), a `datetime.time` literal, a cast to `char`/`varchar`, and `createDataFrame` of a frame too large for one request. Python table functions are partly supported; see the [coverage page](../reference/connect/coverage.md). |
 
 ## User-defined functions
 

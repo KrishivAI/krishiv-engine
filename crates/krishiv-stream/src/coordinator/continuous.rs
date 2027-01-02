@@ -976,7 +976,8 @@ impl<'a> ContinuousLoop<'a> {
         if checkpoint {
             // R16 (a): the close wait ran at the start; "tried" from before the create is sent.
             self.core.close.tried = true;
-            self.core.push_manifest(epoch)?;
+            self.core
+                .push_manifest(epoch, self.watermarks.manifest_values())?;
         }
         self.core.prune_handovers(epoch);
         self.forget()

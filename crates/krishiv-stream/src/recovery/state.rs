@@ -31,6 +31,8 @@ use krishiv_types::stream::{EpochId, QueryId};
 
 use super::source_check::{SourceFacts, check_sources, source_warning};
 use super::{StartChecks, Started, VerifyError};
+use crate::coordinator::store::CheckpointStore;
+use crate::coordinator::sweep::Sweeper;
 use crate::manifest::Manifest;
 use crate::plan_check::{
     Matching, OnDefinitionChange, OperatorDescriptor, check_manifest_operators, check_plan_names,
@@ -342,6 +344,16 @@ impl StateStart {
         }
     }
 
+    /// What removes the state that generations before `generation` left behind, over the query's
+    /// checkpoint `store`; `None` for state that is not durable.
+    #[must_use]
+    pub fn sweeper(&self, store: Arc<dyn CheckpointStore>, generation: u32) -> Option<Sweeper> {
+        // Only a durable backend has instances.
+        self.state.bytes_per_instance()?;
+        let backend = self.state.backend()?;
+        Some(Sweeper::new(store, backend, generation))
+    }
+
     /// The partitions of the stateful operators: the checkpoint's, unless it has none of them.
     fn partitions(&self, manifest: Option<&Manifest>) -> u32 {
         manifest
@@ -553,21 +565,19 @@ impl StateStart {
             next_state_slot,
             partitions,
         } = self.assigned(manifest)?;
-        let mut operators: Vec<AssignedState> = ids
-            .iter()
+        let mut operators: Vec<AssignedState> = (ids.iter().zip(layouts))
             .zip(&self.plan.operators)
-            .zip(layouts)
-            .map(|(((id, restored), descriptor), layout)| {
+            .map(|(((id, restored), layout), descriptor)| {
                 let stored = manifest
                     .filter(|_| *restored)
                     .and_then(|m| m.operators.get(id));
-                let is_new = |name: &&String| {
-                    stored.is_none_or(|stored| !stored.places.contains_key(name.as_str()))
-                };
                 AssignedState {
                     id: *id,
                     descriptor: descriptor.clone(),
-                    new_states: layout.states.keys().filter(is_new).cloned().collect(),
+                    new_states: (descriptor.states.keys())
+                        .filter(|name| stored.is_none_or(|op| !op.places.contains_key(*name)))
+                        .cloned()
+                        .collect(),
                     layout,
                     restore: manifest.map(|m| RestoreFrom {
                         epoch: m.epoch,

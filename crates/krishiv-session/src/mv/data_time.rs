@@ -29,7 +29,7 @@ pub(super) struct Before {
 }
 
 /// A table's root in one spelling: `file:/t`, `file:///t` and `file:///t/` are one table.
-fn root_key(root: &str) -> String {
+pub(crate) fn root_key(root: &str) -> String {
     let root = url::Url::parse(root).map_or_else(|_| root.to_owned(), String::from);
     root.trim_end_matches('/').to_owned()
 }

@@ -96,7 +96,7 @@ pub(crate) fn next_is_full(entry: &MvEntry) -> bool {
 }
 
 /// The view's `INCREMENTAL` mode.
-pub(super) fn mode_of(definition: &MvDefinition) -> IncrementalMode {
+pub(crate) fn mode_of(definition: &MvDefinition) -> IncrementalMode {
     let is = |mode: IncrementalMode| definition.incremental.eq_ignore_ascii_case(mode.as_str());
     [IncrementalMode::Always, IncrementalMode::Never]
         .into_iter()

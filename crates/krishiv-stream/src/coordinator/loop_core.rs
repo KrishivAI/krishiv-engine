@@ -550,7 +550,12 @@ impl<'a> LoopCore<'a> {
     /// and every split ended so far (S0 §5.5). An ended task's position of a split is carried
     /// while no other task holds the split, and for a moved split until its new owner reports
     /// it ([`Handover`]).
-    pub(crate) fn push_manifest(&mut self, epoch: EpochId) -> Result<(), KrishivError> {
+    /// `watermarks` are the tracker's values with this epoch's acks observed (R7).
+    pub(crate) fn push_manifest(
+        &mut self,
+        epoch: EpochId,
+        watermarks: BTreeMap<WatermarkId, i64>,
+    ) -> Result<(), KrishivError> {
         let carried = self
             .tracker
             .carried_acks(epoch, |task, split| self.carries(task, split, epoch));
@@ -559,6 +564,7 @@ impl<'a> LoopCore<'a> {
         let facts = EpochFacts {
             late_rows: self.late_rows.per_operator().clone(),
             future_rows: self.future_rows.totals().clone(),
+            watermarks,
             bad_records: self.bad_records.total(),
             source_loss: self.source_loss.totals().clone(),
             data_time_us: self

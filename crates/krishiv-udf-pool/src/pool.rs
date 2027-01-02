@@ -21,6 +21,7 @@ use krishiv_common::error::{
     InternalError, KrishivError, KrishivPythonWorkerLimit, KrishivPythonWorkerUnavailable,
     OperationCanceled,
 };
+use krishiv_memory::MemoryPool;
 use krishiv_udf_sandbox::{Capabilities, Limits, SandboxSpec, probe};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::process::{Pid, PidfdFlags, Resource, getrlimit};
@@ -30,6 +31,7 @@ use crate::artifacts::{self, ArtifactSet, Failure};
 use crate::calls::{CallThreads, Job, Refused};
 use crate::inspection::Inspection;
 use crate::interpreter::{Interpreter, choose};
+use crate::memory::{self, IdleBytes, Memory, Meter};
 use crate::package::{self, BootstrapLimits};
 use crate::worker::{Started, Worker, kill_via};
 
@@ -273,6 +275,8 @@ pub(crate) struct Inner {
     spawner: Mutex<mpsc::Sender<SpawnRequest>>,
     /// The threads calls run on (bounded; see [`crate::calls`]).
     calls: CallThreads,
+    /// What the workers hold, charged to their queries (idle ones to the process).
+    memory: Memory,
     /// The package and the workers' private directories; removed with the pool.
     root: tempfile::TempDir,
 }
@@ -303,6 +307,8 @@ pub struct PoolSnapshot {
     pub max_per_session: usize,
     /// [`PoolConfig::max_per_tenant`].
     pub max_per_tenant: usize,
+    /// The anonymous memory of all workers at their last reading, in bytes.
+    pub resident: usize,
     /// Every owner with a live worker, in no order.
     pub owners: Vec<OwnerWorkers>,
 }
@@ -334,6 +340,7 @@ impl PoolSnapshot {
             max_total: config.max_total,
             max_per_session: config.max_per_session,
             max_per_tenant: config.max_per_tenant,
+            resident: 0,
             owners,
         }
     }
@@ -472,6 +479,7 @@ impl Pool {
         let inner = Arc::new(Inner {
             state: Mutex::new(State::default()),
             freed: Condvar::new(),
+            memory: Memory::new(config.allow_fork),
             config,
             inspection,
             package,
@@ -480,8 +488,17 @@ impl Pool {
             calls,
             root,
         });
+        memory::start(&inner)
+            .map_err(|e| internal(format!("cannot start the UDF worker memory thread: {e}")))?;
         start_reaper(Arc::downgrade(&inner));
         Ok(Pool { inner })
+    }
+
+    /// Charges the memory of idle workers to `pool` (the process's, not a query's), which may ask for it back:
+    /// the workers idle longest are then stopped. The first call counts. Busy workers are charged to the query
+    /// that uses them, with or without this.
+    pub fn attach_memory(&self, pool: Arc<dyn MemoryPool>) {
+        self.inner.memory.attach(pool);
     }
 
     /// The usable interpreters, in the listed order. Waits for their inspection to end.
@@ -628,12 +645,14 @@ impl Pool {
 
     /// A worker of `owner` for a client on Python `python_ver`: an idle one of the same key, else a new one
     /// within the caps, else waits for one. `watch` is polled while waiting, and told of a worker it starts.
+    /// The worker's memory is charged to `memory`, its query's pool, while it is leased.
     pub(crate) fn checkout(
         &self,
         owner: &Owner,
         python_ver: &str,
         artifacts: &ArtifactSet,
         watch: &dyn CallWatch,
+        memory: Option<&Arc<dyn MemoryPool>>,
     ) -> Result<Lease, KrishivError> {
         let Some(inspected) = self.inner.inspection.wait_until(&|| watch.cancelled()) else {
             return Err(OperationCanceled {}.into());
@@ -661,7 +680,17 @@ impl Pool {
                 return Err(OperationCanceled {}.into());
             }
             if let Some(idle) = state.idle.get_mut(&key).and_then(Vec::pop) {
-                return Ok(self.lease(key, idle.worker));
+                // Its query may have to wait for memory, so the lock is not held.
+                drop(state);
+                let mut worker = idle.worker;
+                match self.account(&mut worker, memory) {
+                    Ok(meter) => return Ok(self.lease(key, worker, meter)),
+                    // Too large for this query: a new worker may fit.
+                    Err(_) => {
+                        state = self.inner.evicted((worker, owner.clone()));
+                        continue;
+                    }
+                }
             }
             let mine = state.per_owner.get(owner).copied().unwrap_or(0);
             {
@@ -697,8 +726,14 @@ impl Pool {
                         *state.per_group.entry(g).or_default() += 1;
                     }
                     drop(state);
-                    return match self.start(interpreter, artifacts, owner, watch) {
-                        Ok(worker) => Ok(self.lease(key, worker)),
+                    let started =
+                        self.start(interpreter, artifacts, owner, watch)
+                            .and_then(|mut worker| {
+                                let meter = self.account(&mut worker, memory)?;
+                                Ok((worker, meter))
+                            });
+                    return match started {
+                        Ok((worker, meter)) => Ok(self.lease(key, worker, meter)),
                         Err(e) => {
                             self.inner.lock().forget(owner);
                             self.inner.freed.notify_all();
@@ -730,11 +765,30 @@ impl Pool {
         }
     }
 
-    fn lease(&self, key: Key, worker: Worker) -> Lease {
+    /// Charges what `worker` holds to the query of `memory` instead of to the process as an idle worker.
+    fn account(
+        &self,
+        worker: &mut Worker,
+        memory: Option<&Arc<dyn MemoryPool>>,
+    ) -> Result<Arc<Meter>, KrishivError> {
+        let (pid, pidfd) = (worker.raw_pid(), worker.pidfd());
+        let meter = self.inner.memory.lease(
+            pid,
+            pidfd,
+            memory,
+            &mut worker.idle_memory,
+            &mut worker.refused_memory,
+        )?;
+        worker.charge = meter.charge().cloned();
+        Ok(meter)
+    }
+
+    fn lease(&self, key: Key, worker: Worker, meter: Arc<Meter>) -> Lease {
         Lease {
             pool: Arc::clone(&self.inner),
             key,
             worker: Some(worker),
+            meter,
             reusable: true,
         }
     }
@@ -1130,10 +1184,30 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The memory accounts of the workers.
+    pub(crate) fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    /// Stops the workers idle longest until `target` bytes are free or none is idle; answers the bytes freed.
+    pub(crate) fn stop_idle(&self, target: usize) -> usize {
+        let mut freed = 0_usize;
+        while freed < target {
+            let Some(victim) = self.lock().take_oldest_idle(|_| true) else {
+                break;
+            };
+            let bytes = victim.0.idle_memory.as_ref().map_or(0, IdleBytes::bytes);
+            drop(self.evicted(victim));
+            freed = freed.saturating_add(bytes);
+        }
+        freed
+    }
+
     /// [`Pool::snapshot`].
     fn snapshot(&self) -> PoolSnapshot {
+        let resident = self.memory.resident();
         let state = self.lock();
-        PoolSnapshot::of(
+        let mut snapshot = PoolSnapshot::of(
             &self.config,
             state.live,
             &state.per_owner,
@@ -1141,16 +1215,21 @@ impl Inner {
                 .idle
                 .iter()
                 .map(|(key, list)| (&key.owner, list.len())),
-        )
+        );
+        snapshot.resident = resident;
+        snapshot
     }
 
     /// Stops `victim` (an idle worker taken with `take_oldest_idle`, the state lock released), then releases
     /// its charge and wakes the waiters; returns the re-taken lock.
     fn evicted(&self, victim: (Worker, Owner)) -> MutexGuard<'_, State> {
-        let (worker, owner) = victim;
+        let (mut worker, owner) = victim;
+        let charge = worker.idle_memory.take();
         drop(worker);
         let mut state = self.lock();
         state.forget(&owner);
+        // Last: a query granted these bytes finds the worker gone from the counts too.
+        drop(charge);
         self.freed.notify_all();
         state
     }
@@ -1203,6 +1282,9 @@ pub(crate) struct Lease {
     pool: Arc<Inner>,
     key: Key,
     worker: Option<Worker>,
+    /// The worker's account with its query. The query's bytes go back when the worker is charged as idle, else with
+    /// the lease, once the worker is stopped.
+    meter: Arc<Meter>,
     reusable: bool,
 }
 
@@ -1213,6 +1295,11 @@ impl Lease {
             .ok_or_else(|| internal("a UDF worker lease without a worker".to_owned()))
     }
 
+    /// The worker's account with its query.
+    pub(crate) fn meter(&self) -> Arc<Meter> {
+        Arc::clone(&self.meter)
+    }
+
     /// The worker is not given back: it was cancelled mid-call or is in an unknown state.
     pub(crate) fn discard(&mut self) {
         self.reusable = false;
@@ -1221,12 +1308,19 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let Some(worker) = self.worker.take() else {
+        let Some(mut worker) = self.worker.take() else {
             return;
         };
+        self.pool.memory.end(&self.meter);
+        worker.charge = None;
+        worker.frame_memory = None;
+        if self.reusable && worker.healthy() && self.meter.refused().is_none() {
+            // `None`: the process has no room for an idle worker, so this one is stopped.
+            worker.idle_memory = self.pool.memory.idle(&self.meter);
+        }
         let stopped = {
             let mut state = self.pool.lock();
-            if self.reusable && worker.healthy() && !state.released.contains(&self.key.owner) {
+            if worker.idle_memory.is_some() && !state.released.contains(&self.key.owner) {
                 // Most recently used last: a later checkout pops it (warm), the reaper ages the front.
                 state.idle.entry(self.key.clone()).or_default().push(Idle {
                     worker,
@@ -1392,6 +1486,7 @@ mod tests {
                     "3.12",
                     &ArtifactSet::new(Vec::new(), Vec::new()),
                     &Never,
+                    None,
                 )
                 .map(drop)
             })
@@ -1439,6 +1534,7 @@ mod tests {
                 max_total: 9,
                 max_per_session: 4,
                 max_per_tenant: 6,
+                resident: 0,
                 owners: vec![
                     OwnerWorkers {
                         owner: a,

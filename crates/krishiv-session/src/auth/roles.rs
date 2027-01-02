@@ -13,7 +13,8 @@
 //! | `Select` on `system.queries`, `system.sessions` (own rows; others' need `Monitor`), `capabilities`, `metrics` | yes | yes | yes |
 //! | `Select` on the other `system.*` tables (`memory`, `operators`, `caches`) | no | yes | yes |
 //! | `Select` on anything else (tables, views, functions, paths) | no (T062 grants) | yes | yes |
-//! | `Usage` on a secret or connection | no | yes | yes |
+//! | `Usage` on a secret scope | no | with the scope's `minRole=operator` | yes |
+//! | `Usage` on a connection | no | yes | yes |
 //! | `Usage` on `System("udf")` (client code) | `udf_min_role` | `udf_min_role` | yes |
 //! | `Monitor` on `System("metrics")` | yes | yes | yes |
 //! | `Monitor` elsewhere (others' rows in `system.*`) | no | yes | yes |
@@ -23,6 +24,9 @@
 //! | `Impersonate` | never part of a role (§5) | | |
 //!
 //! A principal with no role is denied everything (§2).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::KrishivError;
@@ -74,6 +78,17 @@ impl RolePolicy {
         }
     }
 
+    /// This policy with the secret scopes an operator may use
+    /// (`krishiv.secrets.<scope>.minRole=operator`, `EngineRuntime::operator_secret_scopes`).
+    /// Without them only an admin may use a secret scope.
+    #[must_use]
+    pub fn with_operator_scopes(self, scopes: Arc<BTreeSet<String>>) -> ScopedRolePolicy {
+        ScopedRolePolicy {
+            roles: self,
+            operator_scopes: scopes,
+        }
+    }
+
     /// The role, if any.
     #[must_use]
     pub fn role(&self) -> Option<Role> {
@@ -89,10 +104,72 @@ impl RolePolicy {
     /// Whether this policy's role holds `privilege` on `securable`.
     #[must_use]
     pub fn allows(&self, securable: &Securable, privilege: Privilege) -> bool {
-        match (self.role, self.required(securable, privilege)) {
-            (Some(have), Some(need)) => have >= need,
-            _ => false,
+        self.holds(self.required(securable, privilege))
+    }
+
+    /// Whether the role is at least `need`.
+    fn holds(&self, need: Option<Role>) -> bool {
+        matches!((self.role, need), (Some(have), Some(need)) if have >= need)
+    }
+
+    /// The answer of [`AccessPolicy::check`].
+    fn decision(&self, allowed: bool, privilege: Privilege) -> AccessDecision {
+        if allowed {
+            return AccessDecision::Allow;
         }
+        AccessDecision::Deny {
+            reason: match self.role {
+                Some(role) => format!("role {role} does not hold {privilege}"),
+                None => "the principal has no role".to_owned(),
+            },
+        }
+    }
+}
+
+/// A [`RolePolicy`] that lets the operator role use some secret scopes
+/// ([`RolePolicy::with_operator_scopes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedRolePolicy {
+    roles: RolePolicy,
+    /// The secret scopes an operator holds `Usage` on.
+    operator_scopes: Arc<BTreeSet<String>>,
+}
+
+impl ScopedRolePolicy {
+    /// The least role that holds `privilege` on `securable`; `None` when no role does.
+    #[must_use]
+    pub fn required(&self, securable: &Securable, privilege: Privilege) -> Option<Role> {
+        match (securable, privilege) {
+            (Securable::Secret { scope }, Privilege::Usage)
+                if self.operator_scopes.contains(scope) =>
+            {
+                Some(Role::Operator)
+            }
+            _ => self.roles.required(securable, privilege),
+        }
+    }
+
+    /// Whether this policy's role holds `privilege` on `securable`.
+    #[must_use]
+    pub fn allows(&self, securable: &Securable, privilege: Privilege) -> bool {
+        self.roles.holds(self.required(securable, privilege))
+    }
+}
+
+impl AccessPolicy for ScopedRolePolicy {
+    fn version(&self) -> PolicyVersion {
+        self.roles.version
+    }
+
+    fn check<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        securable: &'a Securable,
+        privilege: Privilege,
+    ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
+        let allowed = self.allows(securable, privilege);
+        let decision = self.roles.decision(allowed, privilege);
+        Box::pin(std::future::ready(Ok(decision)))
     }
 }
 
@@ -113,9 +190,12 @@ fn required(securable: &Securable, privilege: Privilege, udf_min_role: Role) -> 
             }
             _ => Some(Role::Operator),
         },
+        // The values of a scope reach whoever may use it: admin, unless the declaration says
+        // otherwise ([`ScopedRolePolicy`]).
+        Privilege::Usage if matches!(securable, Securable::Secret { .. }) => Some(Role::Admin),
         Privilege::Usage if system(SYSTEM_UDF) => Some(udf_min_role.max(Role::Viewer)),
         Privilege::Monitor if system(SYSTEM_METRICS) => Some(Role::Viewer),
-        // Secrets and connections; others' rows in `system.*`; others' running work.
+        // Connections; others' rows in `system.*`; others' running work.
         Privilege::Usage | Privilege::Monitor | Privilege::Operate => Some(Role::Operator),
         Privilege::Modify | Privilege::Create | Privilege::Drop | Privilege::Manage => {
             Some(Role::Admin)
@@ -137,16 +217,7 @@ impl AccessPolicy for RolePolicy {
         securable: &'a Securable,
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let decision = if self.allows(securable, privilege) {
-            AccessDecision::Allow
-        } else {
-            AccessDecision::Deny {
-                reason: match self.role {
-                    Some(role) => format!("role {role} does not hold {privilege}"),
-                    None => "the principal has no role".to_owned(),
-                },
-            }
-        };
+        let decision = self.decision(self.allows(securable, privilege), privilege);
         Box::pin(std::future::ready(Ok(decision)))
     }
 }
