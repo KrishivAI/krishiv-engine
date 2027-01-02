@@ -1612,6 +1612,8 @@ mod tests {
         frozen_epoch: bool,
         /// Declares `writes: false` while offering the write half.
         liar: bool,
+        /// Does not declare `alter_columns` while altering tables.
+        hides_alter: bool,
     }
 
     impl Catalog for Wrapped<'_> {
@@ -1630,6 +1632,7 @@ mod tests {
             if self.liar {
                 caps = CatalogCapabilities::default();
             }
+            caps.alter_columns &= !self.hides_alter;
             caps
         }
         fn as_write(&self) -> Option<&dyn CatalogWrite> {
@@ -1653,6 +1656,7 @@ mod tests {
             inner: &f.catalog,
             frozen_epoch: false,
             liar: true,
+            hides_alter: false,
         };
         let why = block_on(capabilities_agree(&liar)).unwrap_err();
         assert!(
@@ -1665,10 +1669,24 @@ mod tests {
             inner: &f.catalog,
             frozen_epoch: true,
             liar: false,
+            hides_alter: false,
         };
         let why = block_on(write_contract(&frozen)).unwrap_err();
         assert!(
             why.starts_with("namespaces:") && why.contains("epoch"),
+            "{why}"
+        );
+
+        let f = fixture();
+        let hides_alter = Wrapped {
+            inner: &f.catalog,
+            frozen_epoch: false,
+            liar: false,
+            hides_alter: true,
+        };
+        let why = block_on(write_contract(&hides_alter)).unwrap_err();
+        assert!(
+            why.starts_with("alter_table:") && why.contains("not declared"),
             "{why}"
         );
     }
