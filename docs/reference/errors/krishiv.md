@@ -1660,6 +1660,22 @@ SQLSTATE `0A000`.
 The table has no data column other than the corrupt record column. If the schema was inferred, no line of the files is a JSON record: check that the files are JSON and not another format, such as CSV.
 ~~~
 
+## KRISHIV_SECRET_NOT_FOUND
+
+SQLSTATE `42704`.
+
+~~~text
+No secret `<key>` can be read in the secret scope `<scope>`: the scope is not declared for this principal, or it has no such key. Check the names, and ask an administrator which scopes the server declares (`krishiv.secrets.NAME.provider`).
+~~~
+
+## KRISHIV_SECRET_UNAVAILABLE
+
+SQLSTATE `08000`.
+
+~~~text
+The secret scope `<scope>` (provider `<provider>`) could not be read. The server log has the reason.
+~~~
+
 ## KRISHIV_SERVER_DRAINING
 
 SQLSTATE `08004`.
@@ -2154,6 +2170,14 @@ SQLSTATE `54000`.
 
 ~~~text
 The streaming query refused to start: state <instance> would read files through <depth> instances, and <key> is <limit>. The query restarted faster than the compaction of this state finishes. Let one compaction and one checkpoint complete between restarts, or start once with <key> set to <depth> or more (or to 0).
+~~~
+
+## KRISHIV_STREAM_STATE_OF_DEVELOPMENT_BUILD
+
+SQLSTATE `0A000`.
+
+~~~text
+The streaming query refused to start: its checkpoint was written by a development build before 0.4.0, which kept the timers of transformWithState in another order. Start the query with a new checkpoint location.
 ~~~
 
 ## KRISHIV_STREAM_STOP_TIMEOUT

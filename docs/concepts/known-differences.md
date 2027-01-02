@@ -1857,6 +1857,13 @@ Under both `serializable` and `snapshot` isolation Krishiv also refuses a third:
 
 Run the statement again. The rows-changed count of a merge-on-read statement is reported as 0.
 
+## Row ids of rows an Iceberg `MERGE` repeats
+
+A copy-on-write `MERGE` with a `WHEN NOT MATCHED BY SOURCE` clause and no `WHEN MATCHED` clause writes a target row once
+for each source row that matches it, in Spark and in Krishiv. On a table of format version 3, Spark 4.1 with Iceberg
+1.12 writes the same `_row_id` into every copy, although the Iceberg specification makes row ids unique. Krishiv keeps
+the row id and `_last_updated_sequence_number` on one copy; the other copies get new ones, as inserted rows do.
+
 ## Named arguments of functions that take none
 
 In `upper(str => lower(b => 'x'))` neither function takes named arguments. Spark's `NAMED_PARAMETERS_NOT_SUPPORTED`

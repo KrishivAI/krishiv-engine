@@ -365,7 +365,8 @@ fn user_code_stays_behind() {
         ("SELECT py(1L)", "py", scalar),
         ("SELECT * FROM native", "one", scalar),
         ("SELECT * FROM named", "py", scalar),
-        // The view holds the function itself, so the session's read-only check refuses it.
+        // The view holds the function itself, so its call resolves: refused as client code, as a client's
+        // data source is, before planning looks for a runtime.
         (
             "SELECT * FROM inline",
             "USAGE",

@@ -280,8 +280,8 @@ pub use plan::{
     UnpivotColumnSet, VersionClause, WriteBranchRequest, generator_arg, without_generated_marker,
 };
 pub use python::{
-    check_python_aggregates, check_python_relation_determinism, client_function, is_python_udaf,
-    plan_is_deterministic, python_relation_is_deterministic, user_function,
+    check_python_aggregates, check_python_relation_determinism, is_python_udaf,
+    plan_is_deterministic, python_relation_is_deterministic, runs_client_function, user_function,
 };
 pub use raises::{
     conjuncts, decimal_never_raises, exact_decimal, has_subquery, is_deterministic, leakproof,

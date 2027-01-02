@@ -20,8 +20,9 @@ use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Fields, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::error::{
-    StateStoreInvalidConfigAfterRestart, StateStoreInvalidVariableTypeChange,
-    StateStoreKeySchemaNotCompatible, StateStoreValueSchemaNotCompatible,
+    KrishivStreamStateOfDevelopmentBuild, StateStoreInvalidConfigAfterRestart,
+    StateStoreInvalidVariableTypeChange, StateStoreKeySchemaNotCompatible,
+    StateStoreValueSchemaNotCompatible,
 };
 use krishiv_exec::Result;
 use krishiv_plan::analyzer::OutputMode;
@@ -280,10 +281,7 @@ impl KeyedStateServer {
                 }
                 self.restored_modes = Some(modes);
             } else if matches!(self.kind, ProcessorKind::TransformWithState(_)) {
-                return Err(corrupt(
-                    "the checkpoint was written by a development build before 0.4.0, which kept the timers of \
-                     transformWithState in another order; start the query with a new checkpoint location",
-                ));
+                return Err(KrishivStreamStateOfDevelopmentBuild {}.into());
             }
             let prefix = self.layout.definitions(group)?;
             let to = prefix_end(&prefix)?;

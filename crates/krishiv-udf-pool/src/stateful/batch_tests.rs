@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The frames that wait in a batch task, over an operator whose caller does nothing.
 
+use arrow_array::builder::{ListBuilder, MapBuilder, StringViewBuilder};
 use arrow_array::{ArrayRef, Int64Array, StringArray};
 use arrow_schema::DataType as ArrowType;
 use krishiv_stream::stateful::{Call, CallStep, KeyedStateServer};
@@ -151,8 +152,8 @@ async fn a_small_slice_does_not_keep_its_batch() {
     assert_eq!(epoch.held.size(), kept);
 }
 
-/// The rows of a slice are charged before they are copied: the refusal asks for the rows' bytes, not for those of a
-/// copy, which has larger buffers.
+/// A slice is charged before it is copied, with all that the copy takes: twice its rows and an index of them. A query
+/// with room for the rows alone is refused.
 #[tokio::test]
 async fn a_slice_is_charged_before_it_is_copied() {
     let rows = 1 << 12;
@@ -162,11 +163,14 @@ async fn a_slice_is_charged_before_it_is_copied() {
         Arc::new(StringArray::from(vec![text.as_str(); rows])),
     ];
     let slice = (RecordBatch::try_new(schema(), columns).unwrap()).slice(7, 1001);
-    let own = frame_bytes(&slice);
-    let copied = joined_frames(std::slice::from_ref(&slice)).unwrap();
-    assert!(own < copied.get_array_memory_size());
+    let peak = 2 * frame_bytes(&slice) + 4 * 1001;
 
-    let mut epoch = epoch(64 << 10);
+    let mut roomy = epoch(2 * peak);
+    roomy.take(0, slice.clone()).await.unwrap();
+    assert_eq!(roomy.held.size(), roomy.waiting(0).bytes);
+    assert!(roomy.held.size() < peak, "only the copy stays charged");
+
+    let mut epoch = epoch(peak * 3 / 4);
     let error = epoch.take(0, slice).await.unwrap_err();
     assert_eq!(
         error.error_class(),
@@ -174,10 +178,39 @@ async fn a_slice_is_charged_before_it_is_copied() {
         "{error}"
     );
     assert!(
-        error.to_string().contains(&own.to_string()),
-        "{own}: {error}"
+        error.to_string().contains(&peak.to_string()),
+        "{peak}: {error}"
     );
     assert_eq!(epoch.held.size(), 0);
+}
+
+/// A row of a batch whose lists and maps are large takes the bytes of its own values, so it fits a query that has no
+/// room for the whole columns.
+#[tokio::test]
+async fn a_slice_is_charged_its_own_list_and_map_values() {
+    let rows = 1 << 12;
+    let text = "x".repeat(100);
+    let mut lists = ListBuilder::new(StringViewBuilder::new());
+    let mut maps = MapBuilder::new(None, StringViewBuilder::new(), StringViewBuilder::new());
+    for _ in 0..rows {
+        lists.append_value([Some(text.as_str()); 4]);
+        maps.keys().append_value("key");
+        maps.values().append_value(&text);
+        maps.append(true).unwrap();
+    }
+    let columns: [(&str, ArrayRef); 2] = [
+        ("list", Arc::new(lists.finish())),
+        ("map", Arc::new(maps.finish())),
+    ];
+    let whole = RecordBatch::try_from_iter(columns).unwrap();
+    let slice = whole.slice(7, 2);
+    assert!(frame_bytes(&whole) > 1 << 20);
+    assert!((1_000..2_000).contains(&frame_bytes(&slice)));
+
+    let mut epoch = epoch(256 << 10);
+    epoch.take(0, slice).await.unwrap();
+    assert_eq!(epoch.waiting(0).rows, 2);
+    assert!(epoch.held.size() < 16 << 10, "{}", epoch.held.size());
 }
 
 #[test]

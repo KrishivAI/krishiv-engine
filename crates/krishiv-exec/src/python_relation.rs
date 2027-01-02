@@ -192,11 +192,11 @@ pub fn joined_frames(frames: &[RecordBatch]) -> Result<RecordBatch> {
     Ok(RecordBatch::try_new_with_options(rows.schema(), columns, &options).map_err(failed)?)
 }
 
-/// The bytes of a frame's own rows, for a runtime that charges the frames it keeps: not the whole buffers of the input
-/// batch it is a slice of.
+/// The bytes of a frame's own rows once [`joined_frames`] copied them, for a runtime that charges the frames it keeps:
+/// not the whole buffers of the input batch it is a slice of, also inside lists and maps.
 #[must_use]
 pub fn frame_bytes(frame: &RecordBatch) -> usize {
-    crate::channel::held_bytes(&krishiv_types::batch::Batch::new(frame.clone()))
+    frame.columns().iter().map(crate::views::row_bytes).sum()
 }
 
 /// One prepared relation call site.

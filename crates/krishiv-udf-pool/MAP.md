@@ -87,7 +87,8 @@ Paths are relative to this crate.
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
   `PYTHON_EXCEPTION`, a stalled read over `SourceReadLimits::max_spill_bytes` on disk `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
   and 1 MiB of typed JSON. Python side:
-  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. `for_session` moves an instance or a planned read to another
+  session's workers and files (a cloned session's views). Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
 - `src/streams.rs` (P4, `pyds-streaming`) the planning reader of a streaming query over such a source:
   `SourceInstance::open_stream` -> `PythonStream` (`initial_offset`, `latest_offset`, `plan_batch`, `commit`; `read` of a
