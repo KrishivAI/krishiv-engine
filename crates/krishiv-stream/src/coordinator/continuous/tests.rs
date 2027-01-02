@@ -273,6 +273,10 @@ struct FakeIo {
     uncached: Mutex<Vec<SourceSplit>>,
     /// Each request's new units: (request epoch, task partition, split).
     assigned: Mutex<Vec<(u64, u32, SourceSplit)>>,
+    /// Each request's splits without rows: (request epoch, task partition, split).
+    empty: Mutex<Vec<(u64, u32, SourceSplit)>>,
+    /// How long a `splits` call takes.
+    listing_takes: Mutex<Duration>,
     /// Per request epoch, a task partition that answers it with `Ended` (R15).
     ends: Mutex<BTreeMap<u64, u32>>,
     /// Each `read_units` call: the split, where its units start and where they end (`None`:
@@ -326,6 +330,8 @@ impl FakeIo {
             finds: Mutex::new(BTreeMap::new()),
             added: Mutex::new(Vec::new()),
             assigned: Mutex::new(Vec::new()),
+            empty: Mutex::default(),
+            listing_takes: Mutex::default(),
             ends: Mutex::new(BTreeMap::new()),
             reads: Mutex::new(Vec::new()),
             split_ends: Mutex::new(BTreeMap::new()),
@@ -376,10 +382,14 @@ impl CoordinatorIo for FakeIo {
             kind,
             next,
             units,
+            empty,
             at_units_end,
         } = &msg
         {
             let _n = self.requests.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut all) = self.empty.lock() {
+                all.extend((empty.iter()).map(|s| (epoch.0, task.partition, s.clone())));
+            }
             note(
                 &self.log,
                 format!(
@@ -502,7 +512,13 @@ impl CoordinatorIo for FakeIo {
         if let Ok(hidden) = self.hidden.lock() {
             listed.retain(|s| !hidden.contains(s));
         }
-        Box::pin(async move { Ok(listed) })
+        let takes = self.listing_takes.lock().map_or(Duration::ZERO, |t| *t);
+        Box::pin(async move {
+            if !takes.is_zero() {
+                tokio::time::sleep(takes).await;
+            }
+            Ok(listed)
+        })
     }
 
     fn splits_now(
@@ -596,6 +612,10 @@ impl CoordinatorIo for FakeIo {
 
     fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
         Box::pin(tokio::time::sleep(duration))
+    }
+
+    fn now(&self) -> std::time::Instant {
+        tokio::time::Instant::now().into_std()
     }
 }
 

@@ -73,6 +73,8 @@ default: without it there is no limit, as in Spark, and the action below has no 
 - `side_output` needs an exactly-once sink and inputs that fit one table. Otherwise the query fails with
   `KRISHIV_INVALID_CONFIG_VALUE`; there is no fallback.
 - In the continuous profile, `maxAhead` must be at least `krishiv.stream.maxEpochInterval`.
+- Both settings can change at a restart. An epoch that the restart replays keeps the settings it first ran with; the
+  epochs after it use the new ones.
 - Both settings are fixed for a run when it starts.
 
 > **Status:** streaming queries with a watermark use `ignore` and `cap`. `side_output` with a limit is refused at the

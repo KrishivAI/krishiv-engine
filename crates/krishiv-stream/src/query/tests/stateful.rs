@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use arrow_schema::DataType as ArrowType;
 use bytes::Bytes;
 use futures::future::{BoxFuture, FutureExt as _};
 use krishiv_common::error::ErrorClass;
@@ -32,6 +33,14 @@ use crate::state_layout::{StatePlace, open_state};
 struct RunningSum {
     state: StageState,
     schema: SchemaRef,
+}
+
+/// The sum of a batch of numbers; rows of another type count as one each.
+fn total_of(data: &RecordBatch) -> i64 {
+    match data.column(0).data_type() {
+        ArrowType::Int64 => values(std::slice::from_ref(data)).iter().sum(),
+        _ => i64::try_from(data.num_rows()).unwrap(),
+    }
 }
 
 struct SumState {
@@ -93,7 +102,8 @@ impl StreamStateOp for RunningSum {
 
     fn process(&self, _: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
         let local = local.downcast_mut::<SumState>().unwrap();
-        local.total += values(&[batch.data().clone()]).iter().sum::<i64>();
+        let data = batch.data();
+        local.total += total_of(data);
         Ok(OperatorOutput::NeedMoreInput(None))
     }
 
@@ -145,14 +155,14 @@ fn descriptor() -> OperatorDescriptor {
 }
 
 /// What outlives one run: the state backend and what a start reserves from.
-struct Process {
-    state: QueryState,
+pub(super) struct Process {
+    pub(super) state: QueryState,
     budget: Arc<InstanceBudget>,
     pool: Arc<dyn MemoryPool>,
 }
 
 impl Process {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(QueryState::memory(), 1)
     }
 
@@ -183,7 +193,7 @@ impl Process {
         }
     }
 
-    fn checks(&self) -> StateStart {
+    pub(super) fn checks(&self) -> StateStart {
         let plan = StatePlan {
             query: QueryId(7),
             operators: vec![descriptor()],
@@ -241,7 +251,7 @@ pub(super) fn with_sum(mut run: QueryRun) -> QueryRun {
     run
 }
 
-async fn newest_manifest(query: &Query) -> Manifest {
+pub(super) async fn newest_manifest(query: &Query) -> Manifest {
     let log = CheckpointLog::new(query.root.clone(), WriterId::random());
     let view = log.view().await.unwrap();
     view.entries()

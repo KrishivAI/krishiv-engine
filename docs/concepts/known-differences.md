@@ -1802,9 +1802,15 @@ Each line names what does not work and what to use instead.
   sources into `memory`, `console`, `noop`, `foreach` and `foreachBatch`, through projections and filters, with a
   temporary checkpoint or a `checkpointLocation`. Other sources and sinks, the `continuous` trigger,
   `toTable` and partition columns end in `KRISHIV_UNSUPPORTED_FEATURE` after Spark's own
-  checks. The `realTime` trigger runs projections and filters from Kafka into `console` or `foreach`; what Spark
-  refuses there gives Spark's error, and state, a watermark, a join with a table and a change between this trigger
-  and another one on the same checkpoint end in `KRISHIV_UNSUPPORTED_FEATURE`. `DataStreamReader.name` and `changes`,
+  checks. The `realTime` trigger runs from Kafka into `console` or `foreach`; what Spark refuses there gives
+  Spark's error, and a join with a table, more than one watermark and a watermark that is not directly on a column of
+  the source end in `KRISHIV_UNSUPPORTED_FEATURE`. The option `krishiv.mode=continuous` of the writer, which Spark does
+  not have, runs a query the same way without Spark's list of allowed sources and sinks (not `foreachBatch`); with a
+  trigger that says otherwise the start fails with `KRISHIV_STREAM_MODE_CONFLICT`. A query with a watermark and state
+  cannot change between continuous and micro-batch execution while an epoch of its last run has no checkpoint, which is
+  so after a failure and, with `krishiv.mode=continuous`, after most stops: run it with its previous trigger, stop it
+  after its next progress report, and then change the trigger. With `krishiv.mode=continuous`, set
+  `krishiv.checkpointInterval` no longer than `krishiv.stream.epochInterval` for that run. RabbitMQ streams cannot be read by a continuous query. `DataStreamReader.name` and `changes`,
   `DataStreamWriter.clusterBy` and streaming listeners raise `NOT_IMPLEMENTED`. `lastProgress` and `recentProgress`
   hold `id`, `runId`, `name`, `timestamp`, `batchId` and `batchDuration` only. See
   [Streaming queries in Python](../guides/streaming-queries-python.md).

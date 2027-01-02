@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use arrow_schema::{Schema, SchemaRef};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready, try_join_all};
-use krishiv_common::error::KrishivStreamSourceDataLoss;
+use krishiv_common::error::{KrishivStreamSourceDataLoss, KrishivUnsupportedFeature};
 use krishiv_exec::Result;
 use krishiv_store::egress::EgressScope;
 use krishiv_stream::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
@@ -486,6 +486,16 @@ impl StreamSource for RabbitmqStreamSource {
 
     fn may_lose(&self) -> bool {
         !self.shared.options.fail_on_data_loss
+    }
+
+    /// The end of a batch holds what was seen of the stream, by which the next one notices that the
+    /// stream was deleted and created again. The position of a running reader does not.
+    fn check_continuous(&self) -> Result<()> {
+        Err(KrishivUnsupportedFeature {
+            feature: "a continuous query over a RabbitMQ stream, which would not notice a stream that was deleted and created again; use a processing time trigger"
+                .to_owned(),
+        }
+        .into())
     }
 
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>>> {

@@ -661,6 +661,10 @@ impl CoordinatorIo for FakeIo {
     fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
         Box::pin(tokio::time::sleep(duration))
     }
+
+    fn now(&self) -> std::time::Instant {
+        tokio::time::Instant::now().into_std()
+    }
 }
 
 fn config(writer: WriterId) -> LoopConfig {

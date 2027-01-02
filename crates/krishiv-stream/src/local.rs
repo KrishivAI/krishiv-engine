@@ -5,33 +5,35 @@
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
 //! A task reads one source, of which a query may have several, or the rows other tasks send it over
-//! a hash exchange. The state a task acks goes into the manifest; an ack with watermarks or a staged
-//! sink transaction is refused, since this writer would leave them out. A batch-scoped sink may stage
+//! a hash exchange. The state a task acks goes into the manifest, and so do a continuous run's
+//! watermarks. In the other profiles an ack with watermarks is refused, and in all of them one with a
+//! staged sink transaction, since this writer would leave them out. A batch-scoped sink may stage
 //! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
 //!
 //! The continuous profile starts in two steps, because its loop says where the tasks read from only
 //! after it ran over this transport: [`LocalQuery::prepare_continuous`] opens everything and
-//! [`LocalIo::launch`] then starts the tasks with the units the loop planned. Its tasks each read one
-//! source into the sink; an exchange and an event-time watermark are refused there.
+//! [`LocalIo::launch`] then starts the tasks with the units the loop planned. There the
+//! source tasks make the watermark ([`LocalTask::watermark`]) and it flows with the rows, over an exchange
+//! too; a watermark that no source makes is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{LocalStreamChannel, StreamFrame};
+use krishiv_exec::exchange::stream::{InputState, LocalStreamChannel, StreamFrame};
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::{Clock, Reservation};
 use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
-    EpochId, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit,
-    SplitId, TaskId,
+    EpochId, EpochRecord, ProfileKind, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset,
+    SourceSplit, SplitId, TaskId,
 };
 
 use crate::ack::BarrierAck;
@@ -43,7 +45,7 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::SourceGap;
-use crate::future_rows::EventTimeGuard;
+use crate::future_rows::{EventTimeGuard, FutureRowsPolicy};
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
 use crate::plan_check::StoredOperator;
 use crate::record::{decode_record, record_path};
@@ -54,8 +56,8 @@ use crate::sink::{
 use crate::source::{ReadLimit, ReadUnit, StreamSource};
 use crate::task::{
     AckKind, AckSink, BarrierStep, ContinuousControl, ContinuousSourceInput, ControlInput,
-    EpochContexts, EpochSourceInput, FrameOutput, SourceControl, Stage, StreamTask, WatermarkFrom,
-    channel_config,
+    EpochContexts, EpochSourceInput, FrameOutput, SourceControl, Stage, StreamTask,
+    WatermarkAssigner, WatermarkFrom, channel_config, split_watermarks_of,
 };
 
 mod exchange;
@@ -80,6 +82,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A watermark that the source tasks of a continuous run make from the source's own batches.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceWatermark {
+    /// Reads the event times; its column is one of the source's.
+    pub guard: EventTimeGuard,
+    /// How far the watermark stays behind them, in milliseconds.
+    pub delay_ms: i64,
+}
+
 /// One source task: its context and the operators between the source and the sink.
 pub struct LocalTask {
     /// The task's identity, generation and confs.
@@ -92,6 +103,9 @@ pub struct LocalTask {
     pub stages: Vec<Stage>,
     /// The watermarks, each with the stage whose input its event times are read from.
     pub guards: Vec<(usize, EventTimeGuard)>,
+    /// The watermark of `guards` as the task's source input makes it. Used only in a continuous run,
+    /// where the watermark flows with the rows; the epoch records hold it in the other profiles.
+    pub watermark: Option<SourceWatermark>,
     /// Makes each stage's execution context per epoch.
     pub contexts: EpochContexts,
 }
@@ -140,6 +154,14 @@ pub struct LocalStart {
     /// The epoch of the manifest the run restored: a commit up to it is a recovered one (S0 §5.4
     /// step 4).
     pub restored: Option<EpochId>,
+    /// The watermark of each split in that manifest, which a continuous run goes on from.
+    pub split_watermarks: BTreeMap<SourceSplit, (i64, InputState)>,
+    /// The query's watermark in that manifest, microseconds: what the operators of a continuous run
+    /// take for late from the first row on.
+    pub watermark_us: Option<i64>,
+    /// The future-row limit of each replayed epoch, as its record has it; the guards of the tasks
+    /// hold that of every other epoch.
+    pub replayed_policies: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
 }
 
 /// A query to run in this process.
@@ -194,8 +216,8 @@ impl LocalQuery {
     /// loop plans over the returned transport, then [`LocalIo::launch`] starts the tasks.
     ///
     /// # Errors
-    /// As [`Self::start`], and a task that reads or writes an exchange or has an event-time
-    /// watermark, which a continuous run in this process does not have yet.
+    /// As [`Self::start`], and a task with an event-time watermark that no source makes
+    /// ([`LocalTask::watermark`]), which a continuous run in this process does not have yet.
     pub fn prepare_continuous(self) -> Result<LocalIo, KrishivError> {
         self.prepare(true)
     }
@@ -242,19 +264,18 @@ impl LocalQuery {
             output,
             stages,
             guards,
+            watermark,
             contexts,
         } in self.tasks
         {
             let (id, generation) = (ctx.task, ctx.generation);
             if continuous
-                && (!guards.is_empty()
-                    || !matches!(
-                        (&input, &output),
-                        (LocalInput::Source(_), LocalOutput::Sink)
-                    ))
+                && ((!guards.is_empty() && watermark.is_none())
+                    || (watermark.is_some() && !matches!(input, LocalInput::Source(_))))
             {
                 return Err(internal(format!(
-                    "continuous streaming task {id:?} has an exchange or an event-time watermark"
+                    "continuous streaming task {id:?} has an event-time watermark that no source \
+                     makes"
                 )));
             }
             let prepared = Arc::new(Mutex::new(Vec::new()));
@@ -297,6 +318,10 @@ impl LocalQuery {
                 WatermarkFrom::Record
             };
             let mut step = BarrierStep::new(stages, watermarks, ctx, contexts)?;
+            if let Some(us) = self.start.watermark_us.filter(|_| continuous) {
+                step = step.with_watermark(us);
+            }
+            step = step.with_replayed_policies(self.start.replayed_policies.clone());
             for (stage, guard) in guards {
                 step = step.with_event_time(stage, guard, None)?;
             }
@@ -308,6 +333,11 @@ impl LocalQuery {
                 output,
                 acks,
                 in_flight,
+                watermark: watermark.filter(|_| continuous).map(|source| {
+                    WatermarkAssigner::new(source.guard, source.delay_ms)
+                        .with_seeds(self.start.split_watermarks.clone())
+                        .with_replayed_policies(self.start.replayed_policies.clone())
+                }),
             });
         }
         Ok(LocalIo {
@@ -316,6 +346,7 @@ impl LocalQuery {
                 sink: self.sink,
                 sink_id: self.sink_id,
                 restored: self.start.restored,
+                continuous,
                 state: Mutex::new(WriterState {
                     records: BTreeMap::new(),
                     damaged_markers: BTreeSet::new(),
@@ -350,6 +381,8 @@ struct WaitingTask {
     acks: LocalAcks,
     /// What waits in the task's exchange output is charged here.
     in_flight: Option<Reservation>,
+    /// Makes the watermark of a continuous source task.
+    watermark: Option<WatermarkAssigner>,
 }
 
 /// The input of a [`WaitingTask`]; the profile decides how a source is read.
@@ -428,8 +461,15 @@ struct ControlQueue {
 
 impl ControlQueue {
     fn check_units(&self, units: &[(SourceSplit, ReadUnit)]) -> Result<(), KrishivError> {
-        match units.iter().find(|(split, _)| split.source != self.source) {
-            Some((split, _)) => Err(internal(format!(
+        self.check_splits(units.iter().map(|(split, _)| split))
+    }
+
+    fn check_splits<'a>(
+        &self,
+        mut splits: impl Iterator<Item = &'a SourceSplit>,
+    ) -> Result<(), KrishivError> {
+        match splits.find(|split| split.source != self.source) {
+            Some(split) => Err(internal(format!(
                 "a streaming task of source {} was given a split of source {}",
                 self.source.0, split.source.0
             ))),
@@ -451,8 +491,9 @@ impl ControlInput for ControlQueue {
                     self.assigned.store(!units.is_empty(), Ordering::Release);
                 }
                 // A continuous task keeps its units, so this only ever turns on.
-                Some(SourceControl::BarrierRequest { units, .. }) => {
+                Some(SourceControl::BarrierRequest { units, empty, .. }) => {
                     self.check_units(units)?;
+                    self.check_splits(empty.iter())?;
                     self.assigned_next = !units.is_empty();
                 }
                 _ => {}
@@ -596,7 +637,9 @@ impl LocalIo {
         for task in waiting {
             let input = match task.input {
                 WaitingInput::Edges(edges) => edges,
-                WaitingInput::Source(queue) => self.source_input(task.id, queue, start.as_mut())?,
+                WaitingInput::Source(queue) => {
+                    self.source_input(task.id, queue, task.watermark, start.as_mut())?
+                }
             };
             let mut stream =
                 StreamTask::new(input, task.step, task.output, Arc::clone(&self.clock))
@@ -627,6 +670,7 @@ impl LocalIo {
         &self,
         id: TaskId,
         queue: ControlQueue,
+        watermark: Option<WatermarkAssigner>,
         start: Option<&mut ContinuousStart>,
     ) -> Result<TaskInput, KrishivError> {
         let source = Arc::clone(self.sources.get(queue.source)?);
@@ -640,10 +684,16 @@ impl LocalIo {
                 "the start of the run leaves out streaming task {id:?}"
             ))
         })?;
+        let empty = start.empty.remove(&id).unwrap_or_default();
         queue.check_units(&units)?;
+        queue.check_splits(empty.iter())?;
         queue.assigned.store(!units.is_empty(), Ordering::Release);
         let control = ContinuousControl::new(queue).starting_at(Arc::clone(&start.context));
-        let input = ContinuousSourceInput::new(source, control, units, clock)?;
+        let mut input =
+            ContinuousSourceInput::new(source, control, units, clock)?.with_empty_splits(empty);
+        if let Some(assigner) = watermark {
+            input = input.with_watermark(assigner);
+        }
         Ok(TaskInput::Continuous(Box::new(input)))
     }
 
@@ -894,6 +944,10 @@ impl CoordinatorIo for LocalIo {
             None => Box::pin(std::future::pending()),
         }
     }
+
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
 }
 
 /// The store the coordinator loop writes through: the query's own, keeping each epoch record's end
@@ -941,8 +995,8 @@ impl LocalIo {
 
     /// Takes the end offsets out of an epoch record, and asks the sources what they hold now: both go
     /// into the manifest of that epoch. The loop does this through
-    /// [`CheckpointStore::put_if_absent`]; a restart calls it for the stored record it replays,
-    /// which is not written again.
+    /// [`CheckpointStore::put_if_absent`]; a restart calls [`LocalIo::remember`] for the stored record
+    /// it replays, which is not written again.
     ///
     /// # Errors
     /// Bytes that are not a record of the epoch `path` names, a record without end offsets of a
@@ -955,7 +1009,16 @@ impl LocalIo {
             .map(EpochId)
             .filter(|epoch| record_path(*epoch) == path)
             .ok_or_else(|| internal(format!("{path} is not the path of an epoch record")))?;
-        let record = decode_record(epoch, bytes)?.body;
+        self.remember(&decode_record(epoch, bytes)?.body).await
+    }
+
+    /// [`LocalIo::remember_record`] for a record that is read already.
+    ///
+    /// # Errors
+    /// A record without end offsets of a profile other than the continuous one, or the source's own
+    /// error when it cannot be asked.
+    pub(crate) async fn remember(&self, record: &EpochRecord) -> Result<(), KrishivError> {
+        let epoch = record.context.epoch;
         if record.end_offsets.is_none() && record.profile != ProfileKind::Continuous {
             return Err(internal(format!(
                 "the record of epoch {} has no end offsets",
@@ -963,7 +1026,7 @@ impl LocalIo {
             )));
         }
         let closed = ClosedEpoch {
-            ends: record.end_offsets,
+            ends: record.end_offsets.clone(),
             identities: self.sources.identities().await?,
             high_water: self.sources.high_water().await?,
         };
@@ -1012,6 +1075,8 @@ struct LocalWriter {
     sink_id: SinkId,
     /// The epoch of the manifest this run restored.
     restored: Option<EpochId>,
+    /// Whether the tasks ack watermarks: only those of a continuous run make them.
+    continuous: bool,
     state: Mutex<WriterState>,
 }
 
@@ -1065,8 +1130,13 @@ impl BatchSinkHook for LocalWriter {
 
 /// Refuses what a manifest made here would lose. The transactions of `committed`, the batch-scoped
 /// sink, are committed by then ([`BatchSinkHook::call`]).
-fn check_ack(ack: &BarrierAck, committed: Option<&SinkId>) -> Result<(), KrishivError> {
-    let lost = if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
+fn check_ack(
+    ack: &BarrierAck,
+    committed: Option<&SinkId>,
+    continuous: bool,
+) -> Result<(), KrishivError> {
+    let watermarks = !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty();
+    let lost = if watermarks && !continuous {
         "watermarks"
     } else if ack
         .prepared
@@ -1093,7 +1163,7 @@ impl CheckpointWriter for LocalWriter {
         let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
         let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack, committed)?;
+            check_ack(ack, committed, self.continuous)?;
             for snapshot in &ack.state {
                 let operator = snapshot.namespace.operator;
                 if !self.facts.operators.contains_key(&operator) {
@@ -1140,7 +1210,7 @@ impl CheckpointWriter for LocalWriter {
             source_offsets: state.offsets.clone(),
             state: snapshots,
             watermarks: facts.watermarks,
-            split_watermarks: BTreeMap::new(),
+            split_watermarks: split_watermarks_of(acks.iter().copied())?,
             ended_splits,
             key_group_hash: self.facts.key_group_hash,
             key_groups: self.facts.key_groups,

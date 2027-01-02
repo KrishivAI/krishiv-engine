@@ -785,3 +785,77 @@ proptest! {
         check_against_the_reference(2, epochs)?;
     }
 }
+
+/// A continuous run drops a key that its watermark has passed. The next epoch's record is older than
+/// that watermark, and a row of the key must not count as new there, nor after a restart.
+#[tokio::test]
+async fn an_evicted_key_stays_late_in_the_next_continuous_epoch_and_after_a_restart() {
+    use crate::task::{BarrierStep, FrameStep, Stage, StepInput, WatermarkFrom};
+    use krishiv_exec::exchange::stream::{BarrierFrame, InputState, StreamFrame, WatermarkFrame};
+
+    const NONE: StepInput<'static> = StepInput {
+        source_positions: &[],
+        ended_splits: &[],
+        source_gaps: &[],
+        source_requests: &[],
+        watermarks: &[],
+        split_watermarks: &[],
+    };
+    fn step(backend: &Arc<MemoryBackend>, restore: Option<RestoreFrom>) -> BarrierStep {
+        let spec = StreamDedupSpec {
+            restore,
+            ..keys_spec(backend, true)
+        };
+        let op = StreamDedup::new(spec).expect("an operator");
+        let contexts = Box::new(|_: &EpochContext, _: usize| standalone_task_context());
+        BarrierStep::new(
+            vec![Stage::Stateful(Arc::new(op))],
+            WatermarkFrom::InBand,
+            context(None, 0..KEY_GROUPS),
+            contexts,
+        )
+        .expect("a step")
+    }
+    /// How many rows came out of these frames.
+    async fn feed(step: &mut BarrierStep, frames: Vec<StreamFrame>) -> usize {
+        let mut rows = 0;
+        for frame in frames {
+            step.accept(0, frame, &NONE).await.expect("accepted");
+            while let Some(out) = step.next_output().await.expect("an output") {
+                if let StreamFrame::Data(batch) = out {
+                    rows += batch.data().num_rows();
+                }
+            }
+        }
+        rows
+    }
+    let start = |epoch| {
+        StreamFrame::EpochStart(Arc::new(EpochContext {
+            epoch: EpochId(epoch),
+            batch_timestamp_us: 0,
+            watermark: WatermarkView::both(0),
+        }))
+    };
+    let barrier = |epoch| {
+        StreamFrame::Barrier(BarrierFrame {
+            epoch: EpochId(epoch),
+            kind: BarrierKind::Checkpoint,
+        })
+    };
+    let row = || StreamFrame::Data(Batch::new(rows(&[(Some("a"), Some(1), "a1")])));
+    let passed = StreamFrame::Watermark(WatermarkFrame {
+        event_time_us: 5 * SECOND,
+        state: InputState::Active,
+    });
+
+    let backend = Arc::new(MemoryBackend::new());
+    let mut first = step(&backend, None);
+    let frames = vec![start(1), row(), passed, barrier(1)];
+    assert_eq!(feed(&mut first, frames).await, 1);
+    let snapshots = first.take_ack().expect("an ack").state;
+    assert_eq!(feed(&mut first, vec![start(2), row()]).await, 0);
+
+    let restore = RestoreFrom::for_tests(&snapshots);
+    let mut again = step(&backend, restore).with_watermark(5 * SECOND);
+    assert_eq!(feed(&mut again, vec![start(2), row()]).await, 0);
+}

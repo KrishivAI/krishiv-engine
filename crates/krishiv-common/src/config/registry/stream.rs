@@ -39,6 +39,8 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &PIPELINES_REQUEST_ID,
     &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_JOIN_STATE_BUCKET_MS,
+    &STREAM_MODE,
+    &STREAM_TRIGGERED_KIND,
     &STREAM_EPOCH_INTERVAL,
     &STREAM_CHECKPOINT_INTERVAL,
     &STREAM_COMMIT_EVERY_CHECKPOINTS,
@@ -135,7 +137,8 @@ pub static STREAM_FUTURE_ROWS_MAX_AHEAD: ConfigEntry = ConfigEntry {
           the watermark past every open window. Unset, the default, there is no such limit, as \
           in Spark. The epoch's recorded timestamp is used, so a replayed epoch judges its rows \
           alike. In the continuous profile the value must be at least \
-          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts.",
+          `krishiv.stream.maxEpochInterval`. Fixed for a run when it starts; a restart takes the \
+          session's value, and replays an epoch of the last run under the value that run had.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -441,6 +444,40 @@ pub static STREAM_JOIN_STATE_BUCKET_MS: ConfigEntry = ConfigEntry {
     group: ConfigGroup::General,
 };
 
+/// How a streaming query runs (S4 §1).
+pub static STREAM_MODE: ConfigEntry = ConfigEntry {
+    key: "krishiv.mode",
+    value_type: ValueType::Enum(&["continuous", "epoch-batched", "triggered"]),
+    default: None,
+    doc: "How a streaming query runs. `continuous` passes rows on as they arrive and checkpoints \
+          by time; `epoch-batched` runs micro-batches, as Spark's processing-time trigger; \
+          `triggered` processes the data that exists and ends. Set it as an option of \
+          `writeStream`; together with a trigger that runs the query another way the start fails \
+          with `KRISHIV_STREAM_MODE_CONFLICT`. `writeStream` does not read the session setting, \
+          so that a query without a trigger runs as in Spark: the setting is the default for \
+          streaming queries defined in SQL, which do not exist yet.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// What `krishiv.mode=triggered` runs (S4 §1).
+pub static STREAM_TRIGGERED_KIND: ConfigEntry = ConfigEntry {
+    key: "krishiv.stream.triggeredKind",
+    value_type: ValueType::Enum(&["availableNow", "once"]),
+    default: Some(ConfigValue::String(Cow::Borrowed("availableNow"))),
+    doc: "What a streaming query with `krishiv.mode=triggered` and no trigger runs. \
+          `availableNow` processes the data that exists at the start in epochs of the sources' \
+          read limits; `once` processes all of it in one epoch.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
 /// The interval between a continuous query's barriers (S0 §2.4, S2 §4.3).
 pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
     key: "krishiv.stream.epochInterval",
@@ -451,8 +488,8 @@ pub static STREAM_EPOCH_INTERVAL: ConfigEntry = ConfigEntry {
           barrier only when `krishiv.checkpointInterval` has passed since the last one. An \
           epoch-batched query cuts its epochs at its trigger's interval instead, and every \
           barrier there is a checkpoint. Must be above zero. Fixed for a run when it starts. \
-          Provisional default, to be tuned by the epoch interval experiment (E16). Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          Provisional default, to be tuned by the epoch interval experiment (E16). Read by queries with `krishiv.mode=continuous`; a \
+          real-time trigger fixes the interval itself.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -471,8 +508,8 @@ pub static STREAM_CHECKPOINT_INTERVAL: ConfigEntry = ConfigEntry {
           records its kind, so a replay cuts the same checkpoints. Epoch-batched queries \
           checkpoint every epoch, as Spark commits each micro-batch. Must be above zero. Fixed \
           for a run when it starts. Provisional default, to be tuned by the checkpoint \
-          interval experiment (E16). Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          interval experiment (E16). Read by queries with `krishiv.mode=continuous`; a \
+          real-time trigger fixes the interval itself.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -489,8 +526,7 @@ pub static STREAM_COMMIT_EVERY_CHECKPOINTS: ConfigEntry = ConfigEntry {
           its lake tables together. One grouping holds for every sink of the query, so a \
           commit group means the same checkpoints on each of them. 1 commits every \
           checkpoint. At least 1. Fixed for a run when it starts. Provisional default, to be \
-          tuned by the lake commit cadence experiment (E26). Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          tuned by the lake commit cadence experiment (E26).",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -506,8 +542,7 @@ pub static STREAM_MAX_IN_FLIGHT_CHECKPOINTS: ConfigEntry = ConfigEntry {
     doc: "Most checkpoint epochs of a continuous streaming query whose barrier was requested \
           and whose checkpoint is not yet durable. At the bound the next checkpoint barrier \
           waits; barriers that only close an epoch do not. An epoch that waits only for its \
-          group's lake commit does not count. At least 1. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          group's lake commit does not count. At least 1. Fixed for a run when it starts.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     version_added: "0.4.0",
@@ -523,8 +558,8 @@ pub static STREAM_MAX_EPOCH_ATTEMPTS: ConfigEntry = ConfigEntry {
     doc: "Most attempts a streaming query makes at one epoch, counted since its newest durable \
           checkpoint, before it fails with the last failure as the cause; as \
           `spark.task.maxFailures`, the first run counts. A new durable checkpoint resets the \
-          count. At least 1. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          count. At least 1. Fixed for a run when it starts. Nothing reads it yet: a failed \
+          query ends, and its next start goes on from the newest checkpoint.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
@@ -539,8 +574,7 @@ pub static STREAM_CANCEL_GRACE_PERIOD: ConfigEntry = ConfigEntry {
     default: Some(ConfigValue::Duration(Duration::from_secs(30))),
     doc: "Time a streaming task has to stop after its query cancels it, for a retry or a stop. \
           A task still running after it counts as lost: the query retries without it, or, \
-          after a second grace period, fails. Fixed for a run when it starts. Nothing reads it yet: it takes effect when streaming queries run on \
-          the epoch coordinator (0.4).",
+          after a second grace period, fails. Fixed for a run when it starts.",
     scope: Scope::Session,
     settable_by: SettableBy::User,
     group: ConfigGroup::General,

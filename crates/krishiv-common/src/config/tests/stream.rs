@@ -79,6 +79,22 @@ fn join_state_bucket_parses_and_has_no_default() {
 }
 
 #[test]
+fn mode_entries_parse_and_default() {
+    let mut c = Config::new();
+    assert_eq!(c.get(&STREAM_MODE), None);
+    assert_eq!(
+        c.get(&STREAM_TRIGGERED_KIND).and_then(ConfigValue::as_str),
+        Some("availableNow")
+    );
+    for mode in ["continuous", "epoch-batched", "triggered"] {
+        c.set("krishiv.mode", mode).unwrap();
+    }
+    assert!(c.set("krishiv.mode", "fast").is_err());
+    c.set("krishiv.stream.triggeredKind", "once").unwrap();
+    assert!(c.set("krishiv.stream.triggeredKind", "twice").is_err());
+}
+
+#[test]
 fn future_row_entries_parse_and_default() {
     use std::time::Duration;
     let mut c = Config::new();

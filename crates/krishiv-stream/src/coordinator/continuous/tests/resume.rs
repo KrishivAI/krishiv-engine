@@ -229,3 +229,80 @@ async fn a_replayed_epoch_without_rows_does_not_answer_a_waiting_call() {
     let reaches = (log.iter().position(|l| l.starts_with("request 8 "))).unwrap();
     assert!(reaches < processed, "{log:?}");
 }
+
+/// No unit reads a split that did not move in a replayed epoch, but the task that owns it hears of
+/// it, or its watermark would not wait for the split. One that ended in the epoch is not named.
+#[tokio::test(start_paused = true)]
+async fn a_replayed_epoch_names_the_splits_without_rows_to_their_tasks() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let (mut resume, restored, durable) = first_run(&log, &store, &[]).await;
+    let first = durable.next().unwrap();
+    let second = first.next().unwrap();
+    // The epoch after them was open: a record and no cut.
+    let open = second.next().unwrap();
+    died_after(&store, &mut resume, open).await;
+    store.delete(&cut_path(open)).await.unwrap();
+    resume.cuts.retain(|c| c.epoch <= second);
+    assert!(resume.cuts.iter().any(|c| c.epoch == second));
+    for cut in resume.cuts.iter_mut().filter(|c| c.epoch >= first) {
+        for (split, at) in &mut cut.positions {
+            *at = restored[split].clone();
+        }
+        if cut.epoch == second {
+            cut.ended = [split(0)].into();
+        }
+    }
+    let io = hiding(&log, &[]);
+    let mut lp = resumed(&io, &store, resume);
+    let start = lp.start(&restored, 9_000).await.unwrap().unwrap();
+    let named: BTreeSet<SourceSplit> = start.empty.values().flatten().cloned().collect();
+    assert_eq!(named, [split(0), split(1)].into());
+    assert!(start.units.values().all(Vec::is_empty), "{start:?}");
+    io.owns(&start);
+    run_for(&mut lp, Duration::from_millis(1_500)).await;
+    let asked = io.empty.lock().unwrap().clone();
+    let asked: Vec<_> = (asked.iter()).map(|(e, _, split)| (*e, split)).collect();
+    assert_eq!(asked, [(first.0, &split(1))]);
+}
+
+/// The timestamp of an epoch is the time it opened at, also after a listing that took long.
+#[tokio::test(start_paused = true)]
+async fn the_time_the_first_listing_takes_counts_in_the_timestamps() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let io = hiding(&log, &[]);
+    *io.listing_takes.lock().unwrap() = Duration::from_secs(5);
+    let cadence = cadence(Duration::from_secs(3), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    // Only the first one is slow: the loop lists again while it runs.
+    *io.listing_takes.lock().unwrap() = Duration::ZERO;
+    run_for(&mut lp, Duration::from_millis(2_500)).await;
+    let (resume, _) = read_back(&store).await;
+    let stamps: Vec<i64> = (resume.records.iter())
+        .map(|r| r.context.batch_timestamp_us)
+        .collect();
+    assert_eq!(stamps[..3], [5_001_000, 6_001_000, 7_001_000]);
+}
+
+/// The loop lists the splits before it opens an epoch, and a tick counts one interval however long
+/// that took: the timestamps follow the clock all the same.
+#[tokio::test(start_paused = true)]
+async fn the_time_a_listing_takes_while_the_loop_runs_counts_in_the_timestamps() {
+    let log = Log::default();
+    let store = LogStore::new(Arc::clone(&log));
+    let io = hiding(&log, &[]);
+    let cadence = cadence(Duration::from_secs(60), 1, 1);
+    let mut lp = new_loop(&io, &store, &cadence);
+    let _start = started(&mut lp, &io).await;
+    *io.listing_takes.lock().unwrap() = Duration::from_secs(3);
+    run_for(&mut lp, Duration::from_secs(14)).await;
+    let (resume, _) = read_back(&store).await;
+    let stamps: Vec<i64> = (resume.records.iter())
+        .map(|r| r.context.batch_timestamp_us)
+        .collect();
+    assert!(stamps.len() >= 3, "{stamps:?}");
+    let slow = stamps.windows(2).all(|w| w[1] - w[0] >= 3_000_000);
+    assert!(slow, "{stamps:?}");
+}

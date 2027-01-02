@@ -5,7 +5,9 @@
 //! The order is S0 §5.4's: the metadata file, the generation and the checks of
 //! [`recovery::start`], the sink's staged leftovers, the tasks, the open group of the restored
 //! manifest, the epochs that have a record but no manifest, then new epochs as the trigger says. A
-//! real-time trigger runs the continuous loop instead of the epoch-batched one (`query/continuous.rs`).
+//! real-time trigger and `krishiv.mode=continuous` run the continuous loop instead of the
+//! epoch-batched one (`query/continuous.rs`); a restart may change between the two
+//! (`query/switch.rs`).
 //! Whatever ends the run after its generation began, `generations/<g>.end` records it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,7 +17,9 @@ use std::time::Duration;
 use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::{Executor, QueryContext};
 use krishiv_state::{StateOperatorId, StateSnapshot};
-use krishiv_types::stream::{EpochId, EpochRecord, SinkId, SourceEntry, SourceSplit, WatermarkId};
+use krishiv_types::stream::{
+    EpochId, EpochRecord, ProfileKind, SinkId, SourceEntry, SourceSplit, WatermarkId, WatermarkView,
+};
 
 use crate::checkpoint_file::WriterId;
 use crate::checkpoint_log::CheckpointLog;
@@ -28,6 +32,7 @@ use crate::coordinator::run::{EpochBatchedLoop, LoopConfig, Resume};
 use crate::coordinator::store::CheckpointStore;
 use crate::coordinator::sweep::{RunSweep, Sweeper};
 use crate::coordinator::watermark::{MultipleWatermarkPolicy, WatermarkTracker};
+use crate::future_rows::{FutureRowsPolicy, record_policy, recorded_policy};
 use crate::generation::{EndReason, GenerationEnd, VerifyDepth};
 use crate::local::{LocalCancel, LocalInput, LocalIo, LocalQuery, LocalStart, ManifestFacts};
 use crate::lower::{LoweredQuery, TaskRun};
@@ -46,9 +51,10 @@ use crate::released::ReleasedThrough;
 use crate::sink::{StagedCleanup, StreamSink};
 use crate::source::ReadLimit;
 use crate::task::Stage;
-use crate::trigger::{Profile, StreamTrigger, TriggeredKind};
+use crate::trigger::{ContinuousParity, Profile, RunTrigger, TriggeredKind};
 
 mod continuous;
+mod switch;
 #[cfg(test)]
 mod tests;
 
@@ -144,8 +150,8 @@ pub struct QueryRun {
     pub sink: Arc<dyn StreamSink>,
     /// The sink's id in the checkpoint.
     pub sink_id: SinkId,
-    /// Spark's trigger as given.
-    pub trigger: StreamTrigger,
+    /// Spark's trigger as given, or `krishiv.mode=continuous`.
+    pub trigger: RunTrigger,
     /// The source as the driver reports it.
     pub source: SourceFacts,
     /// How much one epoch reads.
@@ -192,10 +198,10 @@ impl std::fmt::Debug for QueryRun {
 ///
 /// # Errors
 /// A refused start (S0 §5.4), a source, sink, task or checkpoint failure, and
-/// `KRISHIV_UNSUPPORTED_FEATURE` for a continuous trigger, a real-time trigger with state, an
-/// event-time watermark, `foreachBatch` or the checkpoint of another kind of trigger, a bounded
-/// trigger with a source that refuses it, a start that would fall back past a damaged checkpoint, or
-/// state in more than one task or partition.
+/// `KRISHIV_UNSUPPORTED_FEATURE` for a legacy continuous trigger, a continuous run (a real-time
+/// trigger or `krishiv.mode=continuous`) with `foreachBatch` or with a watermark that is not on the
+/// source's own column, a bounded trigger with a source that refuses it, a start that would fall
+/// back past a damaged checkpoint, or state in more than one task or partition.
 pub async fn run_query<C: RunState + Sync>(
     run: QueryRun,
     checks: &C,
@@ -203,14 +209,9 @@ pub async fn run_query<C: RunState + Sync>(
     on_started: impl FnOnce(LocalCancel),
 ) -> Result<DriveEnd, KrishivError> {
     run.trigger.check_at_start(&run.settings)?;
-    // The floor only sizes a legacy continuous trigger, refused here.
-    let profile = Profile::of_trigger(run.trigger, Duration::ZERO);
+    let profile = run.trigger.profile(&run.settings)?;
     continuous::check_run(&run, profile)?;
-    let bounded = matches!(
-        run.trigger,
-        StreamTrigger::Once | StreamTrigger::AvailableNow
-    );
-    if bounded && run.lowered.source().refuses_bounded_triggers() {
+    if run.trigger.bounded() && run.lowered.source().refuses_bounded_triggers() {
         return Err(unsupported(&format!(
             "Trigger.AvailableNow or Trigger.Once with the source {}, whose messages are still at the broker when the query starts",
             run.source.name
@@ -318,19 +319,37 @@ async fn run_generation(
             started.depth
         ));
     }
-    let stored = Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
-    continuous::check_profile(&stored, &started.replay_files, profile)?;
+    let mut stored =
+        Stored::read(&run.root, restored.map(|m| m.epoch), &started.replay.chain).await?;
+    if !run.lowered.delays_ms().is_empty()
+        && !assignment.operators.is_empty()
+        && let Some(epoch) =
+            switch::open_epoch_of_another_loop(&stored, restored.map(|m| m.epoch), profile.kind())
+    {
+        return Err(unsupported(&format!(
+            "a change between continuous and micro-batch execution while epoch {} of the last run, which has no checkpoint, is still to be replayed: a query with a watermark and state would take other rows for late. Start the query with its previous trigger, stop it after its next progress report, and then change the trigger. With `krishiv.mode=continuous`, set `krishiv.checkpointInterval` no longer than `krishiv.stream.epochInterval` for that run, so that every epoch has a checkpoint",
+            epoch.0
+        )));
+    }
+    let cuts = switch::switch(&mut stored, started, profile.kind());
     let replayed = stored.replayed(restored.map(|m| m.epoch));
     for removed in &started.removed_sources {
         env.warn(&removed_source_warning(removed, replayed));
     }
     let conf_record = started.conf_record.as_ref().map(|r| &r.record);
-    let conf = stored.conf(conf_record, &run.spark_line, &run.settings);
+    let mut conf = stored.conf(conf_record, &run.spark_line, &run.settings);
+    let mut replayed_policies = BTreeMap::new();
+    if !run.lowered.delays_ms().is_empty() {
+        replayed_policies = stored.replayed_policies(restored.map(|m| m.epoch))?;
+        record_policy(&mut conf, &run.settings);
+    }
     // What the epochs run under: the session's settings with the checkpoint's pinned ones on top.
     let mut settings = run.settings.clone();
     settings.extend(conf.iter().map(|(k, v)| (k.clone(), v.clone())));
+    run.lowered.check_at_start(&settings, profile)?;
 
-    let start = local_start(restored, &run.sink_id);
+    let mut start = local_start(restored, &run.sink_id);
+    start.replayed_policies = replayed_policies;
     // No task runs yet and no transaction of an older run is kept: this drops the rows that a
     // failed run of the same sink object staged, before their epochs are replayed.
     let writers = log.start_writers().await?;
@@ -423,6 +442,11 @@ async fn run_generation(
         let batched =
             |trigger| Cadence::from_conf(&settings, cadence::Profile::EpochBatched { trigger });
         let cadence = match profile {
+            // The settings' own intervals, and epochs that adapt.
+            Profile::Continuous {
+                spark: ContinuousParity::Krishiv,
+                ..
+            } => Cadence::from_conf(&settings, cadence::Profile::Continuous)?,
             Profile::Continuous {
                 epoch_interval,
                 checkpoint_interval,
@@ -451,23 +475,24 @@ async fn run_generation(
             cancel_grace_period: cadence.cancel_grace_period,
         };
         let retention = retention(log, &settings).await?;
-        let watermarks = watermarks(
-            &settings,
-            run.lowered.delays_ms(),
-            stored.newest(),
-            restored,
-        )?;
+        let delays_ms = run.lowered.delays_ms();
+        let newest = stored.newest();
+        let watermarks = if matches!(profile, Profile::Continuous { .. }) {
+            // One watermark at most (`continuous::check_run`), so the policy makes no difference.
+            let tracker = WatermarkTracker::continuous(delays_ms.keys().copied());
+            restore_watermarks(tracker, newest, restored)
+        } else {
+            watermarks(&settings, delays_ms, newest, restored)?
+        };
         let resume = stored.resume(&io, restored, &started.replay).await?;
         if matches!(profile, Profile::Continuous { .. }) {
             let epochs = continuous::Epochs {
                 config,
                 cadence,
                 retention,
-                resume: Resume {
-                    cuts: continuous::cuts(started),
-                    ..resume
-                },
+                resume: Resume { cuts, ..resume },
                 restored,
+                watermarks,
             };
             return continuous::run_epochs(epochs, &io, env).await;
         }
@@ -585,8 +610,8 @@ fn removed_source_warning(removed: &SourceEntry, replayed: Option<(EpochId, Epoc
 
 /// The checkpoint files a restart continues from.
 pub(crate) struct Stored {
-    /// The records from the open group on, oldest first, with their file bytes.
-    records: Vec<(EpochRecord, Vec<u8>)>,
+    /// The records from the open group on, oldest first.
+    records: Vec<EpochRecord>,
     /// The newest closed group.
     pub(crate) committed: Option<EpochId>,
     /// The groups above it whose marker file is damaged: committed again, their files left as they are.
@@ -630,7 +655,7 @@ impl Stored {
             else {
                 continue;
             };
-            records.push((decode_record(EpochId(epoch), &bytes)?.body, bytes));
+            records.push(decode_record(EpochId(epoch), &bytes)?.body);
         }
         Ok(Self {
             records,
@@ -644,14 +669,29 @@ impl Stored {
         let mut epochs = self
             .records
             .iter()
-            .map(|(record, _)| record.context.epoch)
+            .map(|record| record.context.epoch)
             .filter(|epoch| durable.is_none_or(|d| *epoch > d));
         let first = epochs.next()?;
         Some((first, epochs.next_back().unwrap_or(first)))
     }
 
+    /// The future-row limit of each epoch past the `durable` one, as its record has it.
+    fn replayed_policies(
+        &self,
+        durable: Option<EpochId>,
+    ) -> Result<BTreeMap<EpochId, Option<FutureRowsPolicy>>, KrishivError> {
+        let mut policies = BTreeMap::new();
+        for record in &self.records {
+            let epoch = record.context.epoch;
+            if durable.is_none_or(|d| epoch > d) {
+                policies.insert(epoch, recorded_policy(&record.conf)?);
+            }
+        }
+        Ok(policies)
+    }
+
     pub(crate) fn newest(&self) -> Option<&EpochRecord> {
-        self.records.last().map(|(record, _)| record)
+        self.records.last()
     }
 
     /// The pinned settings of the next epochs: the newest record's win, as in Spark, and a key it
@@ -681,15 +721,13 @@ impl Stored {
         for group in &self.damaged {
             io.keep_damaged_marker(&marker_path(*group));
         }
-        for (record, bytes) in &self.records {
-            let epoch = record.context.epoch;
-            if durable.is_none_or(|d| epoch > d) {
-                io.remember_record(&crate::record::record_path(epoch), bytes)
-                    .await?;
+        for record in &self.records {
+            if durable.is_none_or(|d| record.context.epoch > d) {
+                io.remember(record).await?;
             }
         }
         Ok(Resume {
-            records: self.records.into_iter().map(|(record, _)| record).collect(),
+            records: self.records,
             durable,
             ended_splits: restored.map(ended_splits).unwrap_or_default(),
             cuts: Vec::new(),
@@ -754,6 +792,9 @@ pub(crate) fn local_start(restored: Option<&Manifest>, sink_id: &SinkId) -> Loca
             .get(sink_id)
             .and_then(|sink| sink.committed_through),
         restored: Some(manifest.epoch),
+        split_watermarks: switch::split_watermarks(manifest),
+        watermark_us: manifest.watermarks.values().copied().max(),
+        replayed_policies: BTreeMap::new(),
     }
 }
 
@@ -784,14 +825,31 @@ pub(crate) fn watermarks(
     let policy = MultipleWatermarkPolicy::from_conf(name).ok_or_else(|| InternalError {
         message: format!("the watermark policy '{name}' passed the settings check"),
     })?;
-    let mut tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
+    let tracker = WatermarkTracker::epoch_batched(policy, delays_ms.clone());
+    Ok(restore_watermarks(tracker, newest, restored))
+}
+
+/// `tracker` at the later of the newest record's watermark and the restored manifest's. The value
+/// that makes a row of the next epoch late is the newest record's, as in Spark, except after a
+/// continuous run: its operators had gone on to the manifest's and dropped rows by it.
+fn restore_watermarks(
+    mut tracker: WatermarkTracker,
+    newest: Option<&EpochRecord>,
+    restored: Option<&Manifest>,
+) -> WatermarkTracker {
     if let Some(record) = newest {
         let global_ms = restored
             .and_then(|m| m.watermarks.values().max())
             .map_or(i64::MIN, |us| us.div_euclid(1000));
-        tracker.restore(record.context.watermark, global_ms);
+        let view = match record.profile {
+            ProfileKind::Continuous => WatermarkView::both(
+                (record.context.watermark.for_eviction_us).max(global_ms.saturating_mul(1000)),
+            ),
+            _ => record.context.watermark,
+        };
+        tracker.restore(view, global_ms);
     }
-    Ok(tracker)
+    tracker
 }
 
 pub(crate) fn no_data_batches(settings: &BTreeMap<String, String>) -> bool {

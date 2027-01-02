@@ -24,7 +24,7 @@ use krishiv_stream::sinks::memory::{MemorySink, OutputMode as MemoryMode};
 use krishiv_stream::sources::rate::RateMicroBatchSource;
 use krishiv_stream::sources::rate_per_second::RateSource;
 use krishiv_stream::sources::socket::SocketSource;
-use krishiv_stream::trigger::StreamTrigger;
+use krishiv_stream::trigger::{RunTrigger, StreamTrigger};
 use krishiv_stream::{ReadLimit, StreamSink, StreamSource, WriterId};
 use krishiv_types::stream::{SinkId, SourceId};
 
@@ -79,7 +79,7 @@ pub(crate) struct Request {
     pub(crate) mode: OutputMode,
     pub(crate) target: Target,
     pub(crate) options: BTreeMap<String, OptionValue>,
-    pub(crate) trigger: StreamTrigger,
+    pub(crate) trigger: RunTrigger,
     /// The checkpoint folder the user named.
     pub(crate) checkpoint: Option<String>,
 }
@@ -92,7 +92,10 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
     let rights = Rights::of(&session.state, recheck(&df, &reads));
     let analysis = df.analysis().await?;
     let mut uses = analysis.analyzed.securables.clone();
-    if matches!(request.trigger, StreamTrigger::RealTime { .. }) {
+    if matches!(
+        request.trigger,
+        RunTrigger::Spark(StreamTrigger::RealTime { .. })
+    ) {
         let describe = |scan: &StreamScan| {
             let scan = StreamSourcePlan {
                 source: scan.source.clone(),
@@ -105,7 +108,7 @@ pub(crate) async fn start(df: DataFrame, request: Request) -> Result<StreamingQu
             return start_failed(&df, request.name, request.checkpoint, error).await;
         }
     }
-    if let StreamTrigger::Continuous { interval_ms } = request.trigger {
+    if let RunTrigger::Spark(StreamTrigger::Continuous { interval_ms }) = request.trigger {
         let root = analysis.analyzed.plan.root();
         if let Some(error) = legacy_continuous::refusal(root, request.target.name(), interval_ms) {
             return start_failed(&df, request.name, request.checkpoint, error).await;

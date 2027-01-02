@@ -268,3 +268,12 @@ async fn wrong_input_is_an_error() {
         "an inbox source does not run in the continuous profile",
     );
 }
+
+/// Every unit is a written segment, so there is none for a run without an end.
+#[tokio::test]
+async fn a_continuous_query_is_refused() {
+    let mut rig = Rig::new();
+    let (source, _alive) = open(&mut rig, &[]).await;
+    let refused = source.check_continuous().unwrap_err();
+    assert_eq!(refused.error_class().name(), "KRISHIV_UNSUPPORTED_FEATURE");
+}

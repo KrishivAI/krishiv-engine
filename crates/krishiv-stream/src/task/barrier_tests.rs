@@ -101,6 +101,8 @@ const NONE: StepInput<'static> = StepInput {
     source_positions: &[],
     ended_splits: &[],
     source_gaps: &[],
+    watermarks: &[],
+    split_watermarks: &[],
     source_requests: &[],
 };
 
@@ -341,6 +343,7 @@ async fn stateless_state_is_rebuilt_per_epoch_and_finished_at_the_barrier() {
             ended_splits: &ended,
             source_gaps: &gaps,
             source_requests: &requests,
+            ..NONE
         },
     )
     .await
@@ -1056,4 +1059,78 @@ async fn a_sliced_batch_is_prefetched_and_processed_until_ready() {
             "0:process0",
         ]
     );
+}
+
+/// Stateful: notes the watermark of each epoch it starts.
+struct Starts(Arc<Recorder>, Arc<Mutex<Vec<WatermarkView>>>);
+
+impl StreamStateOp for Starts {
+    fn schema(&self) -> arrow_schema::SchemaRef {
+        self.0.schema()
+    }
+
+    fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
+        self.0.local_state(ctx)
+    }
+
+    fn prefetch<'a>(
+        &'a self,
+        port: u32,
+        batch: &'a Batch,
+        budget: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<PrefetchStep>> {
+        self.0.prefetch(port, batch, budget, local)
+    }
+
+    fn process(&self, port: u32, batch: &Batch, local: &mut LocalState) -> Result<OperatorOutput> {
+        self.0.process(port, batch, local)
+    }
+
+    fn emit<'a>(
+        &'a self,
+        trigger: &'a EmitTrigger,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<EmitStep>> {
+        if let EmitTrigger::EpochStart(ctx) = trigger {
+            self.1.lock().unwrap().push(ctx.watermark);
+        }
+        self.0.emit(trigger, local)
+    }
+
+    fn spill<'a>(
+        &'a self,
+        ctx: &'a StreamTaskContext,
+        bytes: usize,
+        local: &'a mut LocalState,
+    ) -> BoxFuture<'a, Result<usize>> {
+        self.0.spill(ctx, bytes, local)
+    }
+}
+
+/// The record of an epoch is written before the rows of the epoch before it are read, and after a
+/// restart before those of the checkpoint's epoch: neither may take the watermark back.
+#[tokio::test]
+async fn an_epoch_in_band_starts_at_the_watermark_the_task_has_reached() {
+    let (log, starts) = (Log::default(), Arc::default());
+    let op = Starts(Recorder::new(0, &log), Arc::clone(&starts));
+    let stages = vec![Stage::Stateful(Arc::new(op))];
+    let mut s = step(stages, WatermarkFrom::InBand).with_watermark(5_000);
+    feed(&mut s, start(1, 0, 2_000)).await.unwrap();
+    // The records and the manifest keep whole milliseconds.
+    feed(&mut s, watermark(9_999)).await.unwrap();
+    feed(&mut s, barrier(1, BarrierKind::EpochOnly))
+        .await
+        .unwrap();
+    let out = feed(&mut s, start(2, 0, 2_000)).await.unwrap();
+    assert_eq!(
+        *starts.lock().unwrap(),
+        [WatermarkView::both(5_000), WatermarkView::both(9_000)]
+    );
+    let StreamFrame::EpochStart(sent) = &out[0] else {
+        panic!("{:?}", describe(&out));
+    };
+    assert_eq!(sent.watermark, WatermarkView::both(2_000));
+    let notes = log.lock().unwrap().clone();
+    assert!(notes.contains(&"0:wm5000/9000".to_owned()), "{notes:?}");
 }

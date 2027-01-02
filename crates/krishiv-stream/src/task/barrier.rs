@@ -10,10 +10,15 @@
 //!   the stateless stages' local state is rebuilt from a per-epoch krishiv-exec
 //!   [`TaskContext`] the [`EpochContexts`] factory makes. The frame is forwarded first, then
 //!   each stateful stage gets `emit(EpochStart)`, last stage first, so no stage sees rows before
-//!   its own `EpochStart`.
+//!   its own `EpochStart`. In band, a stage gets the context with the watermark this task has
+//!   reached, which is past the context's own: the record is written before the rows of the epoch
+//!   before it, so its value would take the late-row filter back. The next task gets the frame as
+//!   it came.
 //! - **`Watermark(w)`**: forwarded. In the [`WatermarkFrom::InBand`] (continuous) profile, a
 //!   watermark past the last one first gives each stateful stage, in order,
-//!   `emit(Watermark { for_late_events: last, for_eviction: w })`. The epoch-batched profile
+//!   `emit(Watermark { for_late_events: last, for_eviction: w })`, in whole milliseconds: the
+//!   records and the manifest keep no more, so a restart filters the same rows. The epoch-batched
+//!   profile
 //!   ([`WatermarkFrom::Record`]) takes the watermark from the epoch record instead.
 //! - **`Barrier(b)`**: per stage in order, a stateless stage's `finish` until `None`, then (for
 //!   `needs_flush`) `end_input` and `flush` until `Done`; a stateful stage's
@@ -47,7 +52,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, StreamFrame};
+use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind, InputState, StreamFrame};
 use krishiv_exec::{FlushOutput, LocalState, Operator, OperatorOutput, TaskContext};
 use krishiv_memory::{MemoryError, Reservation};
 use krishiv_state::StateSnapshot;
@@ -61,7 +66,7 @@ use crate::ack::{BarrierAck, EventTimeStats};
 use crate::bad_records::BadRecordsWriter;
 use crate::context::StreamTaskContext;
 use crate::data_loss::SourceGap;
-use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsWriter};
+use crate::future_rows::{EventTimeGuard, FutureRowsAction, FutureRowsPolicy, FutureRowsWriter};
 use crate::key_load::KeyLoad;
 use crate::late_rows::LateRowsWriter;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
@@ -221,6 +226,8 @@ pub struct BarrierStep {
     positions: SourcePositions,
     ended_splits: Vec<SourceSplit>,
     source_gaps: Vec<SourceGap>,
+    watermarks: Vec<(WatermarkId, i64, InputState)>,
+    split_watermarks: Vec<(SourceSplit, i64, InputState)>,
     source_requests: Vec<(SourceSplit, u64)>,
     snapshots: Vec<StateSnapshot>,
     rows_in: u64,
@@ -237,6 +244,8 @@ pub struct BarrierStep {
     /// The epoch late and future rows belong to, and its recorded timestamp. Unlike `epoch` it
     /// stays set during the barrier's drains, where a later stage may still find such rows.
     rows_of: Option<(EpochId, i64)>,
+    /// The future-row limits of replayed epochs that have their own, in place of the guards'.
+    replayed_policies: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
     /// Where the task's decoder and operators put the records they leave out.
     bad: Option<Arc<BadRecords>>,
     /// The dead-letter table; `None` only counts.
@@ -255,6 +264,11 @@ impl fmt::Debug for BarrierStep {
             .field("ended", &self.ended)
             .finish_non_exhaustive()
     }
+}
+
+/// `us` down to a whole millisecond, the unit of the records and the manifest.
+fn whole_ms(us: i64) -> i64 {
+    us.saturating_sub(us.rem_euclid(1_000))
 }
 
 fn internal(message: String) -> KrishivError {
@@ -310,6 +324,8 @@ impl BarrierStep {
             positions: Vec::new(),
             ended_splits: Vec::new(),
             source_gaps: Vec::new(),
+            watermarks: Vec::new(),
+            split_watermarks: Vec::new(),
             source_requests: Vec::new(),
             snapshots: Vec::new(),
             rows_in: 0,
@@ -320,6 +336,7 @@ impl BarrierStep {
             side: None,
             event_times: Vec::new(),
             rows_of: None,
+            replayed_policies: BTreeMap::new(),
             bad: None,
             bad_side: None,
             bad_records: 0,
@@ -358,6 +375,14 @@ impl BarrierStep {
     #[must_use]
     pub fn with_side_output(mut self, side: LateRowsWriter) -> Self {
         self.side = Some(side);
+        self
+    }
+
+    /// Starts an in-band task at the watermark `us` of the checkpoint it goes on from: rows that were
+    /// late before the restart are late after it, also in an epoch whose record is older.
+    #[must_use]
+    pub fn with_watermark(mut self, us: i64) -> Self {
+        self.last_watermark = self.last_watermark.max(us);
         self
     }
 
@@ -410,6 +435,17 @@ impl BarrierStep {
         Ok(self)
     }
 
+    /// The same step, where the epochs in `replayed` have a future-row limit of their own. None of
+    /// them may be [`FutureRowsAction::SideOutput`]: the step has no table for it.
+    #[must_use]
+    pub(crate) fn with_replayed_policies(
+        mut self,
+        replayed: BTreeMap<EpochId, Option<FutureRowsPolicy>>,
+    ) -> Self {
+        self.replayed_policies = replayed;
+        self
+    }
+
     /// Reads the event times of `p`, the input of stage `s`, once. Future rows that leave the
     /// query are taken out of the batch.
     async fn read_event_times(&mut self, s: usize, p: &mut Pending) -> Result<(), KrishivError> {
@@ -422,7 +458,11 @@ impl BarrierStep {
         let (epoch, epoch_time_us) = self
             .rows_of
             .ok_or_else(|| internal("event times before the first epoch".to_owned()))?;
-        let judged = time.guard.judge(p.batch.clone(), epoch_time_us)?;
+        let mut guard = time.guard;
+        if let Some(policy) = self.replayed_policies.get(&epoch) {
+            guard.policy = *policy;
+        }
+        let judged = guard.judge(p.batch.clone(), epoch_time_us)?;
         p.batch = judged.rows;
         time.stats.merge(&judged.stats);
         if let Some(future) = judged.future {
@@ -443,9 +483,17 @@ impl BarrierStep {
         }
         // In band, the epoch's view carries the watermark the coordinator holds (seeded from
         // the checkpoint at a restore, R7): a row below it stays late (S0 §1.1).
-        if self.profile == WatermarkFrom::InBand {
+        // The record of the epoch is older than the rows the task has read since, so the stages
+        // get the later value; the next task has its own.
+        let own = if self.profile == WatermarkFrom::InBand {
             self.last_watermark = self.last_watermark.max(ctx.watermark.for_eviction_us);
-        }
+            Arc::new(EpochContext {
+                watermark: WatermarkView::both(self.last_watermark),
+                ..(*ctx).clone()
+            })
+        } else {
+            Arc::clone(&ctx)
+        };
         if !self.opened {
             for slot in &mut self.slots {
                 if let Slot::Stateful { op, local } = slot {
@@ -456,25 +504,25 @@ impl BarrierStep {
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             if let Slot::Stateless { op, ctx: c, local } = slot {
-                let exec = (self.contexts)(&ctx, i)?;
+                let exec = (self.contexts)(&own, i)?;
                 *local = Some(op.local_state(&exec)?);
                 *c = Some(exec);
             }
         }
         self.drains.push_back(Drain::Forward {
-            frame: StreamFrame::EpochStart(Arc::clone(&ctx)),
+            frame: StreamFrame::EpochStart(ctx),
             ack: None,
         });
         for (stage, slot) in self.slots.iter().enumerate().rev() {
             if matches!(slot, Slot::Stateful { .. }) {
                 self.drains.push_back(Drain::Emit {
                     stage,
-                    trigger: EmitTrigger::EpochStart(Arc::clone(&ctx)),
+                    trigger: EmitTrigger::EpochStart(Arc::clone(&own)),
                 });
             }
         }
-        self.rows_of = Some((ctx.epoch, ctx.batch_timestamp_us));
-        self.epoch = Some(ctx);
+        self.rows_of = Some((own.epoch, own.batch_timestamp_us));
+        self.epoch = Some(own);
         Ok(())
     }
 
@@ -555,10 +603,11 @@ impl BarrierStep {
             }
             StreamFrame::EpochStart(ctx) => return Ok(Some(ctx)),
             StreamFrame::Watermark(w) => {
-                if self.profile == WatermarkFrom::InBand && w.event_time_us > self.last_watermark {
+                let us = whole_ms(w.event_time_us);
+                if self.profile == WatermarkFrom::InBand && us > self.last_watermark {
                     let view = WatermarkView {
                         for_late_events_us: self.last_watermark,
-                        for_eviction_us: w.event_time_us,
+                        for_eviction_us: us,
                     };
                     for (stage, slot) in self.slots.iter().enumerate() {
                         if matches!(slot, Slot::Stateful { .. }) {
@@ -568,7 +617,7 @@ impl BarrierStep {
                             });
                         }
                     }
-                    self.last_watermark = w.event_time_us;
+                    self.last_watermark = us;
                 }
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Watermark(w),
@@ -580,6 +629,8 @@ impl BarrierStep {
                 self.positions = at.source_positions.to_vec();
                 self.ended_splits = at.ended_splits.to_vec();
                 self.source_gaps = at.source_gaps.to_vec();
+                self.watermarks = at.watermarks.to_vec();
+                self.split_watermarks = at.split_watermarks.to_vec();
                 self.source_requests = at.source_requests.to_vec();
                 self.drains.push_back(Drain::Forward {
                     frame: StreamFrame::Barrier(b),
@@ -599,6 +650,8 @@ impl BarrierStep {
                         self.positions = at.source_positions.to_vec();
                         self.ended_splits = at.ended_splits.to_vec();
                         self.source_gaps = at.source_gaps.to_vec();
+                        self.watermarks = at.watermarks.to_vec();
+                        self.split_watermarks = at.split_watermarks.to_vec();
                         self.source_requests = at.source_requests.to_vec();
                         Some(b)
                     }
@@ -851,8 +904,8 @@ impl BarrierStep {
             task: self.task.task,
             source_positions: std::mem::take(&mut self.positions),
             event_time,
-            watermarks: Vec::new(),
-            split_watermarks: Vec::new(),
+            watermarks: std::mem::take(&mut self.watermarks),
+            split_watermarks: std::mem::take(&mut self.split_watermarks),
             state: std::mem::take(&mut self.snapshots),
             prepared,
             ended_splits: std::mem::take(&mut self.ended_splits),

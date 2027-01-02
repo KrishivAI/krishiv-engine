@@ -3,7 +3,10 @@
 //! failed `foreachBatch` replayed, a cancel, and the refusals at start.
 
 mod continuous;
+mod latency;
 mod stateful;
+mod switch;
+mod triggers;
 mod watermark;
 
 use std::sync::Mutex;
@@ -31,6 +34,7 @@ use crate::sinks::memory::{MemorySink, MemoryTables, OutputMode};
 use crate::source::{ReadUnit, SplitReader, StreamSource};
 use crate::source_ids::PlanSources;
 use crate::sources::memory::MemorySource;
+use crate::trigger::StreamTrigger;
 
 struct Checks;
 
@@ -97,14 +101,14 @@ impl Query {
         }
     }
 
-    fn run(&self, sink: Arc<dyn StreamSink>, trigger: StreamTrigger) -> QueryRun {
+    fn run(&self, sink: Arc<dyn StreamSink>, trigger: impl Into<RunTrigger>) -> QueryRun {
         let source: Arc<dyn crate::source::StreamSource> = Arc::<MemorySource>::clone(&self.source);
         let (query, executor) = runtime();
         QueryRun {
             lowered: lowered(leaf(), source, vec![0]).unwrap(),
             sink,
             sink_id: sink_id(),
-            trigger,
+            trigger: trigger.into(),
             source: SourceFacts {
                 id: SourceId(0),
                 name: "memory".to_owned(),

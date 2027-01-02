@@ -865,6 +865,33 @@ fn foreach_gets_every_row() {
     .unwrap();
 }
 
+/// `krishiv.mode` runs a query without a trigger continuously, and does not go with a trigger that
+/// runs it another way.
+#[test]
+fn the_mode_option_runs_a_query_continuously_or_conflicts_with_its_trigger() {
+    let s = Session::new().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    block_on(async {
+        let writer = ticks(&s)
+            .write_stream()
+            .option("krishiv.mode", "continuous");
+        let query = writer.foreach(move || Rows(tell.clone())).start().await?;
+        let mut rows = next(&told, 5);
+        rows.sort_unstable();
+        assert_eq!(rows, [0, 1, 2, 3, 4]);
+        query.stop().await?;
+
+        let writer = ticks(&s).write_stream().format("noop");
+        let writer = writer.option("krishiv.mode", "continuous");
+        let writer = writer.trigger(Trigger::ProcessingTime { interval_ms: 1_000 });
+        let e = writer.start().await.unwrap_err();
+        assert_eq!(e.error_class().name(), "KRISHIV_STREAM_MODE_CONFLICT");
+        assert!(s.streams().active().is_empty());
+        Ok::<(), KrishivError>(())
+    })
+    .unwrap();
+}
+
 /// Stops and waits for its own query from inside `process`.
 struct StopsItself {
     query: Arc<OnceLock<StreamingQuery>>,

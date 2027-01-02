@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use krishiv_exec::exchange::stream::stream_targets;
 use krishiv_exec::physical::{PhysNode, StreamExchangePlan};
-use krishiv_types::stream::EdgeId;
+use krishiv_types::stream::{EdgeId, WatermarkId};
 
 use super::*;
+use crate::late::EventTimeColumn;
 
 /// The values each partition past the exchange got, epoch after epoch.
 type Seen = Arc<Mutex<Vec<(u32, i64)>>>;
@@ -133,6 +134,7 @@ impl Graph {
             output,
             stages: vec![Stage::Stateless(stage)],
             guards: Vec::new(),
+            watermark: None,
             contexts: Box::new(move |_, stage| {
                 Ok(Arc::new(context(u32::try_from(stage).unwrap())))
             }),
@@ -330,18 +332,79 @@ async fn edges_that_do_not_fit_together_do_not_start() {
     }
 }
 
+/// Two sources, each read by one task, and two tasks that read the edges of both.
+#[tokio::test]
+async fn a_continuous_run_sends_the_rows_of_two_sources_over_an_exchange() {
+    let (setup, second) = two_sources();
+    let tables = MemoryTables::new();
+    let mut graph = Graph::new();
+    for source in 0..2 {
+        let to = LocalOutput::Exchange(plan(source));
+        graph.add(at(source, 0), LocalInput::Source(SourceId(source)), to);
+    }
+    for p in 0..2 {
+        let edges = vec![EdgeId(0), EdgeId(1)];
+        graph.add(at(2, p), LocalInput::Edges(edges), LocalOutput::Sink);
+    }
+    let seen = Arc::clone(&graph.seen);
+    let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
+    let query = setup.query_of(Arc::new(sink), graph.tasks, graph.query, graph.executor);
+    let io = query.prepare_continuous().unwrap();
+    let config = loop_config(
+        &[SourceId(0), SourceId(1)],
+        vec![at(0, 0), at(1, 0)],
+        vec![at(2, 0), at(2, 1)],
+        BTreeMap::from([(at(0, 0), SourceId(0)), (at(1, 0), SourceId(1))]),
+    );
+    let mut run = continuous::loop_of(&io, config);
+    let start = run.start(&Offsets::new(), 1_000).await.unwrap().unwrap();
+    assert_eq!(start.units.len(), 2, "only the source tasks have units");
+    io.launch(start).unwrap();
+
+    let count = |n: usize| {
+        let tables = &tables;
+        move || values(&tables.rows("t")).len() == n
+    };
+    let (outcome, ()) = tokio::join!(run.run(), async {
+        setup.source.add(rows(&[1, 2, 3])).unwrap();
+        second.add(rows(&[1, 11])).unwrap();
+        until("the first rows", count(5)).await;
+        second.add(rows(&[1, 2])).unwrap();
+        until("the later rows", count(7)).await;
+        io.canceller().stop();
+    });
+    assert_eq!(outcome.unwrap(), EpochOutcome::Stopped);
+    io.end_tasks();
+    assert!(run.wait_for_close().await);
+
+    // A key has one task, whichever source and epoch its rows come from.
+    let mut owners: BTreeMap<i64, BTreeSet<u32>> = BTreeMap::new();
+    for (partition, value) in lock(&seen).iter() {
+        owners.entry(*value).or_default().insert(*partition);
+    }
+    assert_eq!(owners.keys().copied().collect::<Vec<_>>(), [1, 2, 3, 11]);
+    assert!(owners.values().all(|tasks| tasks.len() == 1), "{owners:?}");
+    assert_eq!(manifest(&setup, 0).source_offsets.len(), 2);
+}
+
 #[test]
-fn a_continuous_run_with_an_exchange_is_refused() {
+fn a_continuous_run_refuses_a_watermark_that_no_source_makes() {
     let setup = Setup::new();
     let tables = MemoryTables::new();
     let sink = MemorySink::open(&tables, "t", sink_id(), OutputMode::Append, None).unwrap();
-    let graph = two_to_three(false);
+    let mut graph = two_to_three(false);
+    let guard = EventTimeGuard {
+        watermark: WatermarkId(0),
+        column: EventTimeColumn::Timestamp(0),
+        policy: None,
+    };
+    graph.tasks[2].guards.push((0, guard));
     let error = setup
         .query_of(Arc::new(sink), graph.tasks, graph.query, graph.executor)
         .prepare_continuous()
         .unwrap_err()
         .to_string();
-    assert!(error.contains("has an exchange"), "{error}");
+    assert!(error.contains("that no source makes"), "{error}");
 }
 
 /// Edges that note their clock and tell of one alignment.

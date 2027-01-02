@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{
@@ -35,12 +36,13 @@ use crate::aggregate::lower::{StreamAggregateEval, aggregate_parts, aggregate_ti
 use crate::aggregate::{StreamAggregate, StreamAggregateOutput, StreamAggregateSpec};
 use crate::checkpoint_file::WriterId;
 use crate::context::StreamTaskContext;
+use crate::coordinator::cadence::{self, Cadence};
 use crate::dedup::StreamDedup;
 use crate::dedup::lower::{dedup_spec, dedup_state_names};
 use crate::definition::Definition;
 use crate::future_rows::{EventTimeGuard, FutureRowsPolicy, refuse_side_output};
 use crate::late::EventTimeColumn;
-use crate::local::{LocalInput, LocalOutput, LocalTask};
+use crate::local::{LocalInput, LocalOutput, LocalTask, SourceWatermark};
 use crate::operator::StreamStateOp;
 use crate::plan_check::{OperatorDescriptor, OperatorKind, StateSchemas};
 use crate::recovery::StateAssignment;
@@ -49,6 +51,7 @@ use crate::sinks::memory::OutputMode;
 use crate::source::StreamSource;
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 use crate::task::{EpochContexts, Stage};
+use crate::trigger::{ContinuousParity, Profile};
 
 /// The source a plan's leaf reads.
 #[derive(Debug, Clone)]
@@ -116,6 +119,8 @@ impl StagePlan {
 #[derive(Clone)]
 pub struct LoweredQuery {
     source: Arc<dyn StreamSource>,
+    /// The leaf's columns, as positions in the source's schema.
+    columns: Vec<usize>,
     /// Source side first; never empty.
     stages: Vec<StagePlan>,
     schema: SchemaRef,
@@ -280,11 +285,12 @@ fn lower_source(
         )));
     };
     let SourceBinding { source, columns } = bind(leaf)?;
-    let select = Select::new(&source.schema(), columns)?;
+    let select = Select::new(&source.schema(), columns.clone())?;
     let schema = Arc::clone(&select.schema);
     let definition = Definition::source(source.id(), &schema)?;
     Ok(LoweredQuery {
         source,
+        columns,
         stages: vec![StagePlan::Stateless(Arc::new(select))],
         schema,
         definition: Some(definition),
@@ -448,29 +454,64 @@ impl LoweredQuery {
         &self.delays_ms
     }
 
+    /// The query's watermark as its source tasks can make it, from the source's own batches; `None`
+    /// without a watermark, with more than one, and with one above any operator. An operator may
+    /// drop rows, which then do not count for the watermark, or compute the event time.
+    #[must_use]
+    pub fn source_watermark(&self) -> Option<SourceWatermark> {
+        // Stage 0 picks the leaf's columns, so its rows are all of the source's.
+        let [(1, guard)] = self.guards.as_slice() else {
+            return None;
+        };
+        let in_source = |column: usize| self.columns.get(column).copied();
+        let column = match guard.column {
+            EventTimeColumn::Timestamp(at) => EventTimeColumn::Timestamp(in_source(at)?),
+            EventTimeColumn::WindowEnd(at) => EventTimeColumn::WindowEnd(in_source(at)?),
+        };
+        Some(SourceWatermark {
+            guard: EventTimeGuard { column, ..*guard },
+            delay_ms: *self.delays_ms.get(&guard.watermark)?,
+        })
+    }
+
     /// What the query's watermarks do with rows too far in the future, by the run's fixed confs
-    /// `conf`: `None` without a limit or without a watermark.
+    /// `conf`: `None` without a limit or without a watermark. `continuous` is the epoch interval of a
+    /// continuous run, the lowest limit it takes.
     fn future_rows(
         &self,
         conf: &BTreeMap<String, String>,
+        continuous: Option<Duration>,
     ) -> Result<Option<FutureRowsPolicy>, KrishivError> {
         if self.guards.is_empty() {
             return Ok(None);
         }
-        // `run_query` refuses the continuous profile, the only one with a lowest limit.
-        let policy = FutureRowsPolicy::resolve(conf, None)?;
+        let policy = FutureRowsPolicy::resolve(conf, continuous)?;
         refuse_side_output(policy.as_ref())?;
         Ok(policy)
     }
 
-    /// Checks the confs the query's watermarks read, before a checkpoint is touched. [`Self::tasks`]
-    /// checks them again.
+    /// Checks the confs the query's watermarks read for a run of `profile`, before a checkpoint is
+    /// touched. `run_query` checks the confs again that a checkpoint pinned.
     ///
     /// # Errors
-    /// `KRISHIV_INVALID_CONFIG_VALUE` for a future-row limit or action that is not valid, and for
-    /// `side_output` with a limit: no query has a future-row table yet.
-    pub fn check_at_start(&self, conf: &BTreeMap<String, String>) -> Result<(), KrishivError> {
-        self.future_rows(conf).map(|_| ())
+    /// `KRISHIV_INVALID_CONFIG_VALUE` for a future-row limit or action that is not valid, for
+    /// `side_output` with a limit (no query has a future-row table yet), and for a limit below the
+    /// longest epoch of a continuous run.
+    pub fn check_at_start(
+        &self,
+        conf: &BTreeMap<String, String>,
+        profile: Profile,
+    ) -> Result<(), KrishivError> {
+        let continuous = match profile {
+            // Its epochs grow up to the ceiling.
+            Profile::Continuous {
+                spark: ContinuousParity::Krishiv,
+                ..
+            } => Some(Cadence::from_conf(conf, cadence::Profile::Continuous)?.epoch_ceiling),
+            Profile::Continuous { epoch_interval, .. } => Some(epoch_interval),
+            Profile::EpochBatched { .. } | Profile::Triggered(_) => None,
+        };
+        self.future_rows(conf, continuous).map(|_| ())
     }
 
     /// The query with the watermark `node` on its rows: the next stage reads the event times.
@@ -566,7 +607,14 @@ impl LoweredQuery {
             }
             .into());
         }
-        let policy = self.future_rows(&run.conf)?;
+        let policy = self.future_rows(&run.conf, None)?;
+        let watermark = self.source_watermark().map(|made| SourceWatermark {
+            guard: EventTimeGuard {
+                policy,
+                ..made.guard
+            },
+            ..made
+        });
         let guards: Vec<_> = (self.guards.iter())
             .map(|&(at, guard)| (at, EventTimeGuard { policy, ..guard }))
             .collect();
@@ -594,6 +642,7 @@ impl LoweredQuery {
                 output: LocalOutput::Sink,
                 stages: stages.clone(),
                 guards: guards.clone(),
+                watermark,
                 contexts: stage_contexts(
                     self.stages.iter().map(StagePlan::name).collect(),
                     run.clone(),

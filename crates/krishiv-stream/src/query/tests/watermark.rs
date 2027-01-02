@@ -8,7 +8,7 @@ use krishiv_types::stream::WatermarkView;
 use super::*;
 use crate::lower::tests::watermark;
 
-const SECOND_US: i64 = 1_000_000;
+pub(super) const SECOND_US: i64 = 1_000_000;
 
 /// A query over one event-time column.
 pub(super) fn timed() -> Query {
@@ -21,7 +21,7 @@ pub(super) fn timed() -> Query {
 }
 
 impl Query {
-    fn add_seconds(&self, seconds: &[i64]) {
+    pub(super) fn add_seconds(&self, seconds: &[i64]) {
         let times: TimestampMicrosecondArray =
             seconds.iter().map(|s| Some(s * SECOND_US)).collect();
         let batch = RecordBatch::try_new(self.source.schema(), vec![Arc::new(times)]).unwrap();
@@ -29,7 +29,7 @@ impl Query {
     }
 
     /// Reads what there is with a watermark `delay_ms` behind.
-    async fn run_watermark(&self, delay_ms: i64) {
+    pub(super) async fn run_watermark(&self, delay_ms: i64) {
         let mut run = self.run(any_sink(), StreamTrigger::AvailableNow);
         let source: Arc<dyn StreamSource> = Arc::<MemorySource>::clone(&self.source);
         run.lowered = lowered(watermark(0, leaf(), delay_ms), source, vec![0]).unwrap();
@@ -38,7 +38,7 @@ impl Query {
     }
 
     /// The watermark of every epoch record, oldest first.
-    async fn views(&self) -> Vec<WatermarkView> {
+    pub(super) async fn views(&self) -> Vec<WatermarkView> {
         let log = CheckpointLog::new(self.root.clone(), WriterId::random());
         let mut views = Vec::new();
         for epoch in 0.. {

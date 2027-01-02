@@ -61,11 +61,11 @@ use std::time::{Duration, Instant};
 use futures::future::{BoxFuture, Either, select};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::exchange::stream::{
-    AlignmentSpan, StreamExchangeReader, StreamExchangeWriter, StreamFrame,
+    AlignmentSpan, InputState, StreamExchangeReader, StreamExchangeWriter, StreamFrame,
 };
 use krishiv_exec::{OperatorId, OperatorMetrics, QueryContext};
 use krishiv_memory::{Clock, Reservation};
-use krishiv_types::stream::{SourceOffset, SourceSplit};
+use krishiv_types::stream::{SourceOffset, SourceSplit, WatermarkId};
 
 use crate::ack::BarrierAck;
 use crate::data_loss::SourceGap;
@@ -114,6 +114,11 @@ pub struct SourceCut {
     pub ended_splits: Vec<SourceSplit>,
     /// Gaps the readers found since the last cut.
     pub gaps: Vec<SourceGap>,
+    /// The watermark the task forwards, if it assigns one
+    /// ([`WatermarkAssigner`](super::WatermarkAssigner)).
+    pub watermarks: Vec<(WatermarkId, i64, InputState)>,
+    /// The watermark of each of the task's splits that has not ended, if it assigns one (F24).
+    pub split_watermarks: Vec<(SourceSplit, i64, InputState)>,
     /// Per read unit whose reader counts them, the requests it has sent
     /// ([`SplitReader::requests`](crate::SplitReader::requests)).
     pub requests: Vec<(SourceSplit, u64)>,
@@ -129,7 +134,7 @@ pub trait FrameOutput: Send {
 }
 
 /// What the loop hands a step with a frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct StepInput<'a> {
     /// At a barrier or `End`: the positions of the input's [`barrier_cut`](FrameInput::barrier_cut)
     /// (for an epoch-batched source task, the ends of the epoch's units). Empty for every other
@@ -139,6 +144,10 @@ pub struct StepInput<'a> {
     pub ended_splits: &'a [SourceSplit],
     /// At a barrier or `End`: the gaps of the cut. Empty otherwise.
     pub source_gaps: &'a [SourceGap],
+    /// At a barrier or `End`: the watermarks of the cut. Empty otherwise.
+    pub watermarks: &'a [(WatermarkId, i64, InputState)],
+    /// At a barrier or `End`: the split watermarks of the cut. Empty otherwise.
+    pub split_watermarks: &'a [(SourceSplit, i64, InputState)],
     /// At a barrier or `End`: the request counts of the cut. Empty otherwise.
     pub source_requests: &'a [(SourceSplit, u64)],
 }
@@ -466,6 +475,8 @@ impl<I: FrameInput, S: FrameStep, O: FrameOutput> StreamTask<I, S, O> {
                 source_positions: &cut.positions,
                 ended_splits: &cut.ended_splits,
                 source_gaps: &cut.gaps,
+                watermarks: &cut.watermarks,
+                split_watermarks: &cut.split_watermarks,
                 source_requests: &cut.requests,
             };
             let accepted = cancellable(query, self.step.accept(input, frame, &at)).await;

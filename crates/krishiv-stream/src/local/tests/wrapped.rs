@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
-use krishiv_common::error::KrishivError;
+use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_types::stream::{SourceId, SourceOffset, SplitId};
 
 use crate::source::{ReadLimit, ReadUnit, SplitReader, StreamSource};
@@ -18,6 +18,7 @@ pub(crate) struct Wrapped {
     pub(crate) source: Arc<MemorySource>,
     pub(crate) refuses_bounded_triggers: bool,
     pub(crate) may_lose: bool,
+    pub(crate) refuses_continuous: bool,
 }
 
 impl Wrapped {
@@ -27,6 +28,7 @@ impl Wrapped {
             source: Arc::clone(source),
             refuses_bounded_triggers: source.refuses_bounded_triggers(),
             may_lose: source.may_lose(),
+            refuses_continuous: false,
         }
     }
 }
@@ -48,6 +50,15 @@ impl StreamSource for Wrapped {
     }
     fn refuses_bounded_triggers(&self) -> bool {
         self.refuses_bounded_triggers
+    }
+    fn check_continuous(&self) -> Result<(), KrishivError> {
+        if self.refuses_continuous {
+            return Err(KrishivUnsupportedFeature {
+                feature: "a continuous run over this source".to_owned(),
+            }
+            .into());
+        }
+        self.source.check_continuous()
     }
     fn splits(&self) -> BoxFuture<'_, Result<Vec<SplitId>, KrishivError>> {
         self.source.splits()

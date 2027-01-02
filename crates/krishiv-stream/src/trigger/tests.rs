@@ -232,3 +232,87 @@ fn an_interval_with_months_or_no_interval_is_refused_as_in_spark() {
         "{message}"
     );
 }
+
+/// S4 §1's table, and T11.
+#[test]
+fn krishiv_mode_chooses_the_trigger_and_refuses_one_of_another_profile() {
+    let every = StreamTrigger::ProcessingTime { interval_ms: 500 };
+    let real_time = StreamTrigger::RealTime {
+        batch_duration_ms: 5_000,
+    };
+    let all = [
+        every,
+        StreamTrigger::Once,
+        StreamTrigger::AvailableNow,
+        StreamTrigger::Continuous { interval_ms: 1_000 },
+        real_time,
+    ];
+    for trigger in all {
+        assert_eq!(
+            RunTrigger::choose(Some(trigger), None, None).unwrap(),
+            RunTrigger::Spark(trigger)
+        );
+        for (mode, kind) in [
+            ("continuous", ProfileKind::Continuous),
+            ("epoch-batched", ProfileKind::EpochBatched),
+            ("triggered", ProfileKind::Triggered),
+        ] {
+            let chosen = RunTrigger::choose(Some(trigger), Some(mode), None);
+            if Profile::of_trigger(trigger, Duration::ZERO).kind() == kind {
+                assert_eq!(chosen.unwrap(), RunTrigger::Spark(trigger));
+            } else {
+                let error = chosen.unwrap_err();
+                assert_eq!(error.error_class().name(), "KRISHIV_STREAM_MODE_CONFLICT");
+                let message = error.to_string();
+                assert!(message.contains(trigger.name()), "{message}");
+            }
+        }
+    }
+
+    let none = |mode, kind| RunTrigger::choose(None, mode, kind).unwrap();
+    let default = RunTrigger::Spark(StreamTrigger::ProcessingTime { interval_ms: 0 });
+    assert_eq!(none(None, None), default);
+    assert_eq!(none(Some("epoch-batched"), None), default);
+    assert_eq!(none(Some("Continuous"), None), RunTrigger::Continuous);
+    assert_eq!(
+        none(Some("triggered"), None),
+        StreamTrigger::AvailableNow.into()
+    );
+    assert_eq!(
+        none(Some("triggered"), Some("once")),
+        StreamTrigger::Once.into()
+    );
+    for (mode, kind) in [("fast", None), ("triggered", Some("twice"))] {
+        let error = RunTrigger::choose(None, Some(mode), kind).unwrap_err();
+        assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
+    }
+}
+
+#[test]
+fn krishiv_continuous_takes_its_intervals_from_the_settings() {
+    let conf = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let profile = |epoch, checkpoint| Profile::Continuous {
+        epoch_interval: Duration::from_millis(epoch),
+        checkpoint_interval: Duration::from_millis(checkpoint),
+        spark: ContinuousParity::Krishiv,
+    };
+    assert_eq!(
+        RunTrigger::Continuous.profile(&conf(&[])).unwrap(),
+        profile(1_000, 10_000)
+    );
+    let set = conf(&[
+        ("krishiv.stream.epochInterval", "200ms"),
+        ("krishiv.checkpointInterval", "3s"),
+    ]);
+    assert_eq!(
+        RunTrigger::Continuous.profile(&set).unwrap(),
+        profile(200, 3_000)
+    );
+    assert!(!RunTrigger::Continuous.bounded());
+    assert!(RunTrigger::Spark(StreamTrigger::Once).bounded());
+}

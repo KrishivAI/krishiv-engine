@@ -390,6 +390,15 @@ fn the_tasks_watermarks_follow_the_runs_future_row_limit() {
     assert_eq!(policies(&[]).unwrap(), [None, None]);
     let capped = policies(&[(ahead, "10m"), (action, "cap")]).unwrap();
     assert_eq!(capped, [Some(cap), Some(cap)]);
+    let tasks = query
+        .tasks(
+            &run(&[(ahead, "10m"), (action, "cap")]),
+            1,
+            &StateAssignment::stateless(),
+        )
+        .unwrap();
+    let made = tasks.first().unwrap().watermark.unwrap();
+    assert_eq!(made.guard.policy, Some(cap), "the source's watermark too");
     let error = policies(&[(ahead, "10m"), (action, "side_output")]).unwrap_err();
     assert_eq!(error.error_class().name(), "KRISHIV_INVALID_CONFIG_VALUE");
 }
@@ -405,6 +414,31 @@ fn a_watermark_on_a_window_reads_its_end() {
     );
     let query = lowered(watermark(0, leaf(), 5), typed(window), vec![0]).unwrap();
     assert_eq!(guards(&query), [(1, 0, EventTimeColumn::WindowEnd(0))]);
+}
+
+/// The source tasks of a continuous run read the event times from the source's batches, where the
+/// leaf's column has another place.
+#[test]
+fn a_watermark_on_the_source_is_read_from_the_sources_own_column() {
+    let schema = Schema::new(vec![
+        Field::new("v", ArrowType::Int64, true),
+        Field::new("t", micros(), true),
+    ]);
+    let source = || Arc::new(MemorySource::new(SourceId(0), Arc::new(schema.clone())));
+    let query = lowered(watermark(0, leaf(), 5), source(), vec![1]).unwrap();
+    let made = query.source_watermark().unwrap();
+    assert_eq!(made.guard.column, EventTimeColumn::Timestamp(1));
+    assert_eq!((made.guard.watermark, made.delay_ms), (WatermarkId(0), 5));
+
+    assert!(
+        lowered(leaf(), source(), vec![1])
+            .unwrap()
+            .source_watermark()
+            .is_none()
+    );
+    let both = watermark(0, watermark(1, leaf(), 7), 5);
+    let query = lowered(both, source(), vec![1]).unwrap();
+    assert!(query.source_watermark().is_none());
 }
 
 /// A stage reads one watermark's event times, so the outer one gets the next stage.

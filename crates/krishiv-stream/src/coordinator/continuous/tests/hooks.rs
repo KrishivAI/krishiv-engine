@@ -50,11 +50,16 @@ impl EpochHooks for Told {
         note(&self.log, format!("begun {}", epoch.0));
     }
 
-    fn ended(&self, epoch: EpochId, rows: EpochRows) {
+    fn ended(&self, epoch: EpochId, rows: EpochRows, checkpoint: bool) {
         let EpochRows { rows_in, rows_out } = rows;
+        let kind = if checkpoint {
+            ""
+        } else {
+            " without a checkpoint"
+        };
         note(
             &self.log,
-            format!("ended {} in {rows_in} out {rows_out}", epoch.0),
+            format!("ended {} in {rows_in} out {rows_out}{kind}", epoch.0),
         );
     }
 
@@ -147,7 +152,10 @@ async fn the_rows_of_an_epoch_are_summed_over_its_tasks() {
         );
     }
     run_for(&mut lp, Duration::from_millis(1_800)).await;
-    assert_eq!(starting(&lines(&log), "ended"), ["ended 0 in 5 out 2"]);
+    assert_eq!(
+        starting(&lines(&log), "ended"),
+        ["ended 0 in 5 out 2 without a checkpoint"]
+    );
 }
 
 /// Acks epoch `n` of `epochs` (rows per task, position of both splits) at `n` + 1.5 s.

@@ -253,6 +253,10 @@ pub enum SourceControl {
         /// `next`'s record; usually empty. Open-ended, except in a replay epoch (R10): there
         /// they end at `next`'s cut.
         units: Vec<(SourceSplit, ReadUnit)>,
+        /// The task's splits without rows in `next`, a replay epoch (R10): no unit reads them, but
+        /// each holds the task's watermark back as it did in the first run, or rows of it in a
+        /// later epoch would be late.
+        empty: Vec<SourceSplit>,
         /// R10 replay: the barrier waits until every unit open in `epoch` reported `End` or
         /// `SplitEnd` (bounded units that end at the epoch's cut), and the units that ended are
         /// dropped after its cut. Only [`ContinuousSourceInput`](super::ContinuousSourceInput)
@@ -525,6 +529,7 @@ pub struct ContinuousControl<C> {
     open_epoch: Option<EpochId>,
     released_through: Option<EpochId>,
     assigned: Vec<(SourceSplit, ReadUnit)>,
+    empty: Vec<SourceSplit>,
     at_units_end: bool,
     ended: bool,
     halted: bool,
@@ -549,6 +554,7 @@ impl<C: ControlInput> ContinuousControl<C> {
             open_epoch: None,
             released_through: None,
             assigned: Vec::new(),
+            empty: Vec::new(),
             at_units_end: false,
             ended: false,
             halted: false,
@@ -569,6 +575,12 @@ impl<C: ControlInput> ContinuousControl<C> {
     /// task reads them from the `EpochStart` that followed their request on.
     pub fn take_assigned(&mut self) -> Vec<(SourceSplit, ReadUnit)> {
         std::mem::take(&mut self.assigned)
+    }
+
+    /// Takes the splits without rows that the requests read so far named, as
+    /// [`take_assigned`](Self::take_assigned) does.
+    pub(super) fn take_empty(&mut self) -> Vec<SourceSplit> {
+        std::mem::take(&mut self.empty)
     }
 
     /// Whether the last `Barrier` returned waits for the epoch's units to end (R10 replay).
@@ -629,6 +641,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     kind,
                     next,
                     units,
+                    empty,
                     at_units_end,
                 } => {
                     if self.halted
@@ -650,6 +663,7 @@ impl<C: ControlInput> ContinuousControl<C> {
                     self.open_epoch = Some(next.epoch);
                     self.pending = Some(next);
                     self.assigned.extend(units);
+                    self.empty.extend(empty);
                     self.at_units_end = at_units_end;
                     Ok(ControlStep::Frame(StreamFrame::Barrier(BarrierFrame {
                         epoch,

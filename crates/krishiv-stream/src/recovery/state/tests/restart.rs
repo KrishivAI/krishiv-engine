@@ -713,6 +713,10 @@ impl CoordinatorIo for Io<'_> {
     fn sleep(&self, time: Duration) -> BoxFuture<'_, ()> {
         Box::pin(tokio::time::sleep(time))
     }
+
+    fn now(&self) -> std::time::Instant {
+        tokio::time::Instant::now().into_std()
+    }
 }
 
 impl CheckpointWriter for Io<'_> {
