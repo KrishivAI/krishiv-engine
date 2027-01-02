@@ -16,6 +16,7 @@ use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::python_relation::Frame;
 
 use crate::artifacts::ArtifactSet;
+use crate::calls::Refused;
 use crate::pool::{Owner, Pool};
 use crate::runtime::{CallState, NEXT_PAYLOAD, Registered, with_worker};
 use crate::worker::{PythonPayload, TaskEvent, Worker};
@@ -160,35 +161,54 @@ impl ForeachFunction {
         let (done, result) = mpsc::channel();
         // A callback's own queries make scalar calls on this pool, so its task holds a slot: the threads
         // keep one for them, and an owner with one call is refused them instead of waiting for itself.
-        let _slot = rpc
-            .is_some()
-            .then(|| self.pool.calls().take_callback_slot(&self.owner));
-        self.pool.submit_task(
-            &self.owner,
-            Box::new(move || {
-                let answer = with_worker(
-                    &pool,
-                    &owner,
-                    &registered,
-                    &artifacts,
-                    &call,
-                    // The sink hands over no memory pool, so this worker is charged to none.
-                    None,
-                    |worker| {
-                        drive(
-                            worker,
-                            &registered,
-                            &conf,
-                            &batches,
-                            rpc.as_ref(),
-                            pool.max_result_bytes(),
-                        )
-                    },
-                );
-                let _ = done.send(answer);
-            }),
-        )?;
+        let _slot = match rpc {
+            None => None,
+            Some(_) => match self.pool.calls().take_callback_slot(&self.owner) {
+                Some(slot) => Some(slot),
+                None => {
+                    return Err(self.pool.worker_limit(
+                        "foreachBatch beside streaming queries that keep a Python worker",
+                        2,
+                        &self.owner,
+                    ));
+                }
+            },
+        };
+        let has_slot = rpc.is_some();
+        let job = Box::new(move || {
+            let answer = with_worker(
+                &pool,
+                &owner,
+                &registered,
+                &artifacts,
+                &call,
+                // The sink hands over no memory pool, so this worker is charged to none.
+                None,
+                |worker| {
+                    drive(
+                        worker,
+                        &registered,
+                        &conf,
+                        &batches,
+                        rpc.as_ref(),
+                        pool.max_result_bytes(),
+                    )
+                },
+            );
+            let _ = done.send(answer);
+        });
+        let refused = if has_slot {
+            self.pool.submit_task(&self.owner, job)?;
+            None
+        } else {
+            // Without a slot it takes any free call, but it never waits for a streaming query to end: that may be
+            // the query that runs this function.
+            Some(self.pool.submit_waited(&self.owner, job)?)
+        };
         result.recv().unwrap_or_else(|_| {
+            if let Some(&bound) = refused.as_ref().and_then(|refused| refused.get()) {
+                return Err(self.pool.refused(Refused::Lasting(bound), &self.owner));
+            }
             Err(InternalError {
                 message: "a foreach function's task ended without a result".to_owned(),
             }

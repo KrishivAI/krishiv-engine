@@ -100,6 +100,7 @@ mod join;
 mod merged;
 pub(crate) use finalize::project_node_op;
 pub(crate) use merged::{check_unique_keys, fused_partial_merge, merge_of};
+pub use python_relation::stream_stateful_callers;
 pub use stream_ops::{
     StreamOperators, stream_aggregate_rules, stream_operators, stream_operators_over,
 };
@@ -1116,6 +1117,7 @@ impl Instantiation<'_> {
             PhysNode::PythonMap { .. }
             | PhysNode::PythonGroupMap { .. }
             | PhysNode::PythonCoGroupMap { .. }
+            | PhysNode::PythonStateful(_)
             | PhysNode::PythonUdtf { .. }
             | PhysNode::PythonAggregate { .. } => self.python_relation(n),
             PhysNode::Scan(s) => self.scan(s),

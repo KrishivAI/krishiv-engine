@@ -8,7 +8,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use krishiv_common::config::{
@@ -28,7 +28,7 @@ use rustix::process::{Pid, PidfdFlags, Resource, getrlimit};
 
 use crate::WORKER_SUBCOMMAND;
 use crate::artifacts::{self, ArtifactSet, Failure};
-use crate::calls::{CallThreads, Job, Refused};
+use crate::calls::{Bound, CallThreads, Job, Refused};
 use crate::inspection::Inspection;
 use crate::interpreter::{Interpreter, choose};
 use crate::memory::{self, IdleBytes, Memory, Meter};
@@ -598,8 +598,27 @@ impl Pool {
             .map_err(|r| self.refused(r, owner))
     }
 
-    fn refused(&self, refused: Refused, owner: &Owner) -> KrishivError {
+    /// Runs `job`, a call of `owner` without a slot whose caller waits for it on its thread, ahead of the queued
+    /// calls. A `job` dropped unrun was refused later, as [`Refused::Lasting`] by the limit in the returned cell.
+    pub(crate) fn submit_waited(
+        &self,
+        owner: &Owner,
+        job: Job,
+    ) -> Result<Arc<OnceLock<Bound>>, KrishivError> {
+        self.inner
+            .calls
+            .submit_waited(owner.clone(), job)
+            .map_err(|r| self.refused(r, owner))
+    }
+
+    pub(crate) fn refused(&self, refused: Refused, owner: &Owner) -> KrishivError {
         match refused {
+            Refused::Lasting(bound) => self.worker_limit_by(
+                bound,
+                "foreach beside streaming queries that keep a Python worker",
+                2,
+                owner,
+            ),
             Refused::NoThread(why) => internal(why),
             Refused::Reserve => self.worker_limit(
                 "A scalar Python UDF call beside an open Python UDF task",
@@ -617,16 +636,32 @@ impl Pool {
         needed: usize,
         owner: &Owner,
     ) -> KrishivError {
-        let config = &self.inner.config;
-        let (setting, value) = if self.inner.calls.tenant_bound(owner) {
-            ("krishiv.python.worker.maxPerTenant", config.max_per_tenant)
+        let bound = if self.inner.calls.tenant_bound(owner) {
+            Bound::Tenant
         } else if self.inner.calls.threads_bound() {
-            ("krishiv.python.worker.maxTotal", config.max_total)
+            Bound::Threads
         } else {
-            (
+            Bound::Session
+        };
+        self.worker_limit_by(bound, operation, needed, owner)
+    }
+
+    /// [`Self::worker_limit`] when `bound` is known to be the limit that refused.
+    fn worker_limit_by(
+        &self,
+        bound: Bound,
+        operation: &str,
+        needed: usize,
+        owner: &Owner,
+    ) -> KrishivError {
+        let config = &self.inner.config;
+        let (setting, value) = match bound {
+            Bound::Session => (
                 "krishiv.python.worker.maxPerSession",
                 config.max_per_session,
-            )
+            ),
+            Bound::Tenant => ("krishiv.python.worker.maxPerTenant", config.max_per_tenant),
+            Bound::Threads => ("krishiv.python.worker.maxTotal", config.max_total),
         };
         KrishivPythonWorkerLimit {
             operation: operation.to_owned(),
@@ -1421,6 +1456,33 @@ mod tests {
         }
         fn starting(&self, _pidfd: &Arc<OwnedFd>) -> bool {
             true
+        }
+    }
+
+    /// With one call for a session and one for its tenant, the error names the limit that was met.
+    #[test]
+    fn a_foreach_beside_a_stream_names_the_limit_that_refused_it() {
+        let pool = Pool::new(PoolConfig {
+            executables: vec!["/nonexistent/python3".to_owned()],
+            sandbox: false,
+            max_total: 4,
+            max_per_session: 1,
+            max_per_tenant: 1,
+            ..PoolConfig::default()
+        })
+        .expect("pool");
+        let owner = |session: &str| Owner {
+            principal: "alice".to_owned(),
+            session: session.to_owned(),
+            tenant: Some("t".to_owned()),
+            capped: true,
+        };
+        let _stream = pool.calls().try_take_now(&owner("s1")).expect("a slot");
+        for (session, setting) in [("s1", "maxPerSession"), ("s2", "maxPerTenant")] {
+            let refused = pool.submit_waited(&owner(session), Box::new(|| {}));
+            let error = refused.expect_err(session).to_string();
+            let named = format!("\"krishiv.python.worker.{setting}\" is 1");
+            assert!(error.contains(&named), "{session}: {error}");
         }
     }
 

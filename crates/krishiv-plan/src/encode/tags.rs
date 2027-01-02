@@ -58,6 +58,7 @@ pub(crate) fn plan_tag(node: &PlanNode) -> u8 {
         PlanNode::StreamScan(_) => 48,
         PlanNode::EventTimeWatermark { .. } => 49,
         PlanNode::StreamDeduplicate { .. } => 50,
+        PlanNode::StatefulMap(_) => 51,
     }
 }
 

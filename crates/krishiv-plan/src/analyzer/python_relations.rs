@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Python UDF relations (design P3-T085 §3.1) as a front end builds
 //! them: `mapInPandas` / `mapInArrow` ([`PlanNode::MapPartitions`]),
-//! `groupBy().applyInPandas` / `applyInArrow` ([`PlanNode::GroupMap`]) and
-//! `cogroup().applyInPandas` / `applyInArrow` ([`PlanNode::CoGroupMap`]),
+//! `groupBy().applyInPandas` / `applyInArrow` ([`PlanNode::GroupMap`]),
+//! `groupBy().transformWithState*` / `applyInPandasWithState`
+//! ([`PlanNode::StatefulMap`]) and `cogroup().applyInPandas` / `applyInArrow` ([`PlanNode::CoGroupMap`]),
 //! over inputs that may still be unresolved (Spark Connect, P3-T014).
 //!
 //! The inputs resolve as any relation does; a grouped map's keys bind over
-//! its input, a cogroup's over each side (Spark's `groupBy(cols)` on each
+//! its input, a cogroup's over each side and an initial state's
+//! over it (Spark's `groupBy(cols)` on each
 //! `Dataset`). A key may be anything a projection allows; an aggregate,
 //! a window or a generator key is `KRISHIV_UNSUPPORTED_FEATURE` (Spark's
 //! answer for each is not verified against a Spark run). The output is the UDF's declared
@@ -15,7 +17,7 @@
 //! (as a `Range` leaf's), so two translated nodes that carry the same ids
 //! stay apart. The columns carry no qualifier (Spark's `toAttributes`).
 //!
-//! Spark's `CheckAnalysis` refuses a grouped or cogrouped map whose UDF is
+//! Spark's `CheckAnalysis` refuses a grouped, cogrouped or stateful map whose UDF is
 //! nondeterministic (`INVALID_NON_DETERMINISTIC_EXPRESSIONS`, v4.3.0
 //! L1123-1143: only `MapInPandas` and `MapInArrow` of the Python relations
 //! may hold one), so `df.schema` and `explain` fail, not only an action:
@@ -32,7 +34,8 @@ use super::ops::has_generator;
 use super::resolve::{Attr, Env, Rel, Resolver};
 use super::subquery::correlated_reference;
 use crate::{
-    AttrId, BoundColumn, Expr, LogicalPlan, Origin, PlanNode, PythonUdfKind, PythonUdfRef,
+    AttrId, BoundColumn, Expr, InitialState, LogicalPlan, Origin, PlanNode, PythonUdfKind,
+    PythonUdfRef, StatefulMap,
 };
 
 impl Resolver<'_> {
@@ -79,6 +82,43 @@ impl Resolver<'_> {
             output: out.iter().map(|a| a.col.clone()).collect(),
         };
         self.python_node(o, node, out, &[&c])
+    }
+
+    /// `groupBy(keys).transformWithState*` / `applyInPandasWithState`.
+    #[inline(never)]
+    pub(super) fn stateful_map(
+        &mut self,
+        o: Origin,
+        m: &StatefulMap,
+        env: &Arc<Env>,
+    ) -> Result<Rel, AnalysisError> {
+        let op = operator(&m.udf);
+        let c = self.child(&m.input, env)?;
+        let keys = self.python_keys(&c, &m.keys, env, op, o)?;
+        let initial = match &m.initial_state {
+            Some(i) => {
+                let rel = self.child(&i.input, env)?;
+                let keys = self.python_keys(&rel, &i.keys, env, op, o)?;
+                Some((rel, keys))
+            }
+            None => None,
+        };
+        let out = self.python_output(&m.output);
+        let node = PlanNode::StatefulMap(Box::new(StatefulMap {
+            input: Arc::clone(&c.plan),
+            keys,
+            initial_state: initial.as_ref().map(|(rel, keys)| InitialState {
+                input: Arc::clone(&rel.plan),
+                keys: keys.clone(),
+            }),
+            udf: m.udf.clone(),
+            output: out.iter().map(|a| a.col.clone()).collect(),
+            output_mode: m.output_mode,
+            kind: m.kind.clone(),
+        }));
+        let mut kids = vec![&c];
+        kids.extend(initial.as_ref().map(|(rel, _)| rel));
+        self.python_node(o, node, out, &kids)
     }
 
     /// `groupBy(..).cogroup(groupBy(..)).applyInPandas` / `applyInArrow`.
@@ -207,6 +247,8 @@ fn operator(udf: &PythonUdfRef) -> &'static str {
     match (udf.eval_type.kind(), udf.eval_type) {
         (PythonUdfKind::CogroupedMap, T::CogroupedMapArrow) => "FlatMapCoGroupsInArrow",
         (PythonUdfKind::CogroupedMap, _) => "FlatMapCoGroupsInPandas",
+        (_, T::GroupedMapPandasWithState) => "FlatMapGroupsInPandasWithState",
+        (PythonUdfKind::StatefulMap, _) => "TransformWithStateInPySpark",
         (_, T::GroupedMapArrow | T::GroupedMapArrowIter) => "FlatMapGroupsInArrow",
         _ => "FlatMapGroupsInPandas",
     }

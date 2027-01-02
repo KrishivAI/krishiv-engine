@@ -52,12 +52,14 @@ pub(super) struct Runtime {
     /// Every frame: `B<side>:<rows>`, `G`, `E`.
     log: Arc<std::sync::Mutex<Vec<String>>>,
     /// Each task's own frames.
-    per_task: Arc<std::sync::Mutex<Vec<Log>>>,
+    pub(super) per_task: Arc<std::sync::Mutex<Vec<Log>>>,
     /// Per `Batch` frame of a grouped kind: `<side>:<key values>:<rows>`
     /// (`-` for the key of a zero-row frame).
-    keys: Log,
+    pub(super) keys: Log,
     /// Sends a slow task made wait (`slow_*` UDFs).
     waits: Arc<std::sync::atomic::AtomicUsize>,
+    /// The specs of the prepared relation calls.
+    pub(super) specs: std::sync::Mutex<Vec<RelationCallSpec>>,
 }
 
 type Log = Arc<std::sync::Mutex<Vec<String>>>;
@@ -77,6 +79,7 @@ impl UdfRuntime for Runtime {
         &self,
         spec: &RelationCallSpec,
     ) -> Result<Arc<dyn PreparedRelationUdf>, KrishivError> {
+        self.specs.lock().unwrap().push(spec.clone());
         let slow = spec.name.starts_with("slow_");
         let mode = match spec.name.trim_start_matches("slow_") {
             "echo" => Mode::Echo,
@@ -390,7 +393,7 @@ pub(super) fn input(env: &Env, sql: &str) -> (Arc<LogicalPlan>, Vec<BoundColumn>
 }
 
 /// `n BIGINT` (id 900).
-fn counted() -> Vec<BoundColumn> {
+pub(super) fn counted() -> Vec<BoundColumn> {
     vec![bound(900, "n", DataType::Long)]
 }
 
@@ -413,12 +416,12 @@ pub(super) fn run_with(
     run(&runnable)
 }
 
-fn log_of(rt: &Arc<Runtime>) -> Vec<String> {
+pub(super) fn log_of(rt: &Arc<Runtime>) -> Vec<String> {
     rt.log.lock().unwrap().clone()
 }
 
 /// Every cell of `batches` as `a|b` lines, sorted.
-fn lines(batches: &[RecordBatch]) -> Vec<String> {
+pub(super) fn lines(batches: &[RecordBatch]) -> Vec<String> {
     let mut rows = Vec::new();
     for b in batches {
         for r in 0..b.num_rows() {

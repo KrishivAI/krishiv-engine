@@ -21,7 +21,7 @@ use super::*;
 use crate::StreamTaskContext;
 use crate::log_entry::EntryBody;
 use crate::lower::{StageState, StatefulStage};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, STATE_TTL_FEATURE};
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
 use crate::plan_check::{Matching, OnDefinitionChange, OperatorDescriptor, OperatorKind};
 use crate::recovery::{FallBackFacts, QueryState, StatePlan, StateStart};
@@ -32,6 +32,7 @@ use crate::state_layout::open_state;
 struct RunningSum {
     state: StageState,
     schema: SchemaRef,
+    may_expire: bool,
 }
 
 struct SumState {
@@ -48,6 +49,10 @@ fn key() -> Bytes {
 impl StreamStateOp for RunningSum {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
+    }
+
+    fn may_expire_state(&self) -> bool {
+        self.may_expire
     }
 
     fn local_state<'a>(&'a self, ctx: &'a StreamTaskContext) -> BoxFuture<'a, Result<LocalState>> {
@@ -142,6 +147,7 @@ struct Process {
     state: QueryState,
     budget: Arc<InstanceBudget>,
     pool: Arc<dyn MemoryPool>,
+    may_expire: bool,
 }
 
 impl Process {
@@ -173,6 +179,7 @@ impl Process {
                 limit: Some(1 << 28),
                 ..MemoryConfig::default()
             }),
+            may_expire: false,
         }
     }
 
@@ -209,6 +216,7 @@ impl Process {
         run.start.state_backends = self.state.names();
         let schema = rows(&[]).schema();
         let out = Arc::clone(&schema);
+        let may_expire = self.may_expire;
         run.lowered = run.lowered.then(
             StatefulStage {
                 name: "RunningSum",
@@ -217,6 +225,7 @@ impl Process {
                     Ok(Arc::new(RunningSum {
                         state,
                         schema: Arc::clone(&out),
+                        may_expire,
                     }) as Arc<dyn StreamStateOp>)
                 }),
             },
@@ -305,6 +314,21 @@ async fn a_stateful_query_in_more_than_one_task_is_refused() {
         EndReason::Failed { .. }
     ));
     assert_eq!(process.budget.reserved(), 0);
+}
+
+/// An older build cannot read values that carry an expiry time, so it must refuse the checkpoint.
+#[tokio::test]
+async fn a_checkpoint_names_state_that_may_expire() {
+    for may_expire in [false, true] {
+        let query = Query::new();
+        query.source.add(rows(&[1])).unwrap();
+        let mut process = Process::new();
+        process.may_expire = may_expire;
+        let calls = Arc::new(Calls::default());
+        process.run(&query, &calls, 1).await.unwrap();
+        let features = newest_manifest(&query).await.plan_features;
+        assert_eq!(features.contains(STATE_TTL_FEATURE), may_expire);
+    }
 }
 
 /// State of an older generation that no checkpoint names, as a killed attempt leaves it, is gone

@@ -2,7 +2,10 @@
 //! The Python UDF relation arms: shapes, the host's part and the refusals.
 
 use krishiv_common::error::ErrorClass;
-use krishiv_plan::{PlanNode, PythonEvalType, PythonUdfRef};
+use krishiv_plan::analyzer::OutputMode;
+use krishiv_plan::{
+    GroupStateTimeout, PlanNode, PythonEvalType, PythonUdfRef, StatefulKind, TimeMode,
+};
 use krishiv_types::DataType;
 
 use super::super::testing::{attr, boxed, conf, fails, proto_type, read_table, relation};
@@ -262,21 +265,169 @@ fn grouped_maps_of_every_python_kind_become_group_map() {
 /// Sets one field of a grouped map.
 type Setter = Box<dyn Fn(&mut pb::GroupMap)>;
 
+/// A `transformWithState` call as PySpark sends it.
+fn stateful(eval_type: i32) -> pb::GroupMap {
+    pb::GroupMap {
+        output_mode: Some("Update".to_owned()),
+        transform_with_state_info: Some(pb::TransformWithStateInfo {
+            time_mode: "ProcessingTime".to_owned(),
+            event_time_column_name: Some(String::new()),
+            output_schema: Some(schema()),
+        }),
+        ..group(eval_type)
+    }
+}
+
+fn with_initial_state(eval_type: i32) -> pb::GroupMap {
+    pb::GroupMap {
+        initial_input: boxed(read_table("s")),
+        initial_grouping_expressions: vec![attr("sk")],
+        ..stateful(eval_type)
+    }
+}
+
 #[test]
-fn transform_with_state_and_the_stateful_fields_are_refused() {
-    for code in [211, 212, 213, 214] {
-        let e = refused(&relation(RelType::GroupMap(Box::new(group(code)))));
+fn transform_with_state_becomes_a_stateful_map() {
+    for (code, t, initial) in [
+        (211, PythonEvalType::TransformWithStatePandas, false),
+        (212, PythonEvalType::TransformWithStatePandasInitState, true),
+        (213, PythonEvalType::TransformWithStateRow, false),
+        (214, PythonEvalType::TransformWithStateRowInitState, true),
+    ] {
+        let g = if initial {
+            with_initial_state(code)
+        } else {
+            stateful(code)
+        };
+        let (plan, host) = ok(&relation(RelType::GroupMap(Box::new(g))));
+        let PlanNode::StatefulMap(map) = &plan.root().node else {
+            panic!("{plan}")
+        };
+        assert_eq!(map.input.to_string(), "Read t\n");
+        assert_eq!(map.keys[0].to_string(), "k");
+        assert_eq!(map.udf.eval_type, t);
+        assert_eq!(declared(&map.output), expected());
+        assert_eq!(map.output_mode, OutputMode::Update);
         assert_eq!(
-            e.error_class(),
-            ErrorClass::KrishivUnsupportedFeature,
-            "{code}"
+            map.kind,
+            StatefulKind::TransformWithState(TimeMode::ProcessingTime)
         );
-        assert!(
-            e.message().contains("transformWithState"),
-            "{}",
-            e.message()
+        let start = map
+            .initial_state
+            .as_ref()
+            .map(|s| (s.input.to_string(), s.keys[0].to_string()));
+        let expected = initial.then(|| ("Read s\n".to_owned(), "sk".to_owned()));
+        assert_eq!(start, expected);
+        assert_eq!(host.seen.len(), 1);
+    }
+}
+
+/// The message's own schema is the result's, as PySpark sends a text for both.
+#[test]
+fn a_schema_text_of_transform_with_state_is_parsed() {
+    let text = || {
+        proto_type(Kind::Unparsed(pb::data_type::Unparsed {
+            data_type_string: "x bigint, y string not null".to_owned(),
+        }))
+    };
+    let mut g = stateful(211);
+    g.func = Some(func(211, text()));
+    g.transform_with_state_info.as_mut().unwrap().output_schema = Some(text());
+    let (plan, host) = ok(&relation(RelType::GroupMap(Box::new(g))));
+    let PlanNode::StatefulMap(map) = &plan.root().node else {
+        panic!("{plan}")
+    };
+    assert_eq!(declared(&map.output), expected());
+    assert!(matches!(&host.seen[0].return_type, DataType::Struct(_)));
+}
+
+#[test]
+fn a_wrong_transform_with_state_is_refused() {
+    let class = |g: pb::GroupMap| refused(&relation(RelType::GroupMap(Box::new(g)))).error_class();
+    // The kind says whether an initial state comes with it.
+    for g in [stateful(212), with_initial_state(213)] {
+        assert_eq!(
+            class(g),
+            ErrorClass::ConnectInvalidPlanFunctionEvalTypeNotSupported
         );
     }
+    let mut g = stateful(211);
+    g.output_mode = Some("every".to_owned());
+    assert_eq!(class(g), ErrorClass::StreamingOutputModeInvalid);
+    let mut g = stateful(211);
+    g.transform_with_state_info.as_mut().unwrap().time_mode = "wall".to_owned();
+    assert_eq!(class(g), ErrorClass::StatefulProcessorUnknownTimeMode);
+    let mut g = stateful(211);
+    g.transform_with_state_info = None;
+    assert_eq!(class(g), ErrorClass::ConnectInvalidPlanAssertionFailure);
+
+    let mut event_time = stateful(211);
+    let info = event_time.transform_with_state_info.as_mut().unwrap();
+    info.event_time_column_name = Some("x".to_owned());
+    let mut keys = with_initial_state(212);
+    keys.initial_grouping_expressions.clear();
+    let mut sorted = stateful(211);
+    sorted.sorting_expressions.push(attr("v"));
+    let mut timeout = stateful(211);
+    timeout.timeout_conf = Some("NoTimeout".to_owned());
+    for g in [event_time, keys, sorted, timeout] {
+        assert_eq!(class(g), ErrorClass::KrishivUnsupportedFeature);
+    }
+}
+
+/// An `applyInPandasWithState` call as PySpark sends it.
+fn with_state(output: &str, state: &str) -> pb::ApplyInPandasWithState {
+    pb::ApplyInPandasWithState {
+        input: boxed(read_table("t")),
+        grouping_expressions: vec![attr("k")],
+        func: Some(func(208, schema())),
+        output_schema: output.to_owned(),
+        state_schema: state.to_owned(),
+        output_mode: "append".to_owned(),
+        timeout_conf: "EventTimeTimeout".to_owned(),
+    }
+}
+
+#[test]
+fn apply_in_pandas_with_state_becomes_a_stateful_map() {
+    let call = |a| relation(RelType::ApplyInPandasWithState(Box::new(a)));
+    let json =
+        r#"{"type":"struct","fields":[{"name":"n","type":"long","nullable":true,"metadata":{}}]}"#;
+    for state in ["n bigint", json] {
+        let (plan, _) = ok(&call(with_state("x bigint, y string not null", state)));
+        let PlanNode::StatefulMap(map) = &plan.root().node else {
+            panic!("{plan}")
+        };
+        assert_eq!(map.udf.eval_type, PythonEvalType::GroupedMapPandasWithState);
+        assert_eq!(declared(&map.output), expected());
+        assert_eq!(map.output_mode, OutputMode::Append);
+        assert_eq!(map.initial_state, None);
+        let StatefulKind::GroupState { state, timeout } = &map.kind else {
+            panic!("{plan}")
+        };
+        assert_eq!(state.sql(), "STRUCT<n: BIGINT>");
+        assert_eq!(*timeout, GroupStateTimeout::EventTime);
+    }
+    let class = |a| refused(&call(a)).error_class();
+    let mut a = with_state("x bigint", "n bigint");
+    a.timeout_conf = "never".to_owned();
+    assert_eq!(class(a), ErrorClass::ConnectInvalidPlanAssertionFailure);
+    let mut a = with_state("x bigint", "n bigint");
+    a.output_mode = "every".to_owned();
+    assert_eq!(class(a), ErrorClass::StreamingOutputModeInvalid);
+    let mut a = with_state("x bigint", "n bigint");
+    a.output_mode = "complete".to_owned();
+    assert_eq!(class(a), ErrorClass::ConnectInvalidPlanAssertionFailure);
+    let mut a = with_state("x bigint", "n bigint");
+    a.func = Some(func(201, schema()));
+    assert_eq!(
+        class(a),
+        ErrorClass::ConnectInvalidPlanFunctionEvalTypeNotSupported
+    );
+}
+
+#[test]
+fn a_grouped_map_refuses_the_stateful_fields() {
     let cases: Vec<(&str, Setter)> = vec![
         (
             "sorting_expressions",

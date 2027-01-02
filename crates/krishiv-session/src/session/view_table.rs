@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What an analyzed query records about the views it read: where each landed in the plan, the read report, and
-//! the securables of the views themselves. Also the right to run a client's data source, asked at each read.
+//! the securables of the views themselves. Also the right to run a client's code (a data source, a Python or
+//! WebAssembly function), asked at each analysis.
 
 use krishiv_plan::analyzer::views::{MetricSource, ViewExpansion, locate_views, view_reads};
 use krishiv_plan::analyzer::{

@@ -22,12 +22,14 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/event_time.rs` the event time of a plan: `watermark_delay_ms`, `EventTimes`; `src/analyzer/event_time.rs` resolves `PlanNode::EventTimeWatermark`
 - `src/analyzer/dedup.rs` a stream's `dropDuplicates`, `dropDuplicatesWithinWatermark` and `distinct()` as `PlanNode::StreamDeduplicate`
 - `src/analyzer/streaming.rs` the checks of a streaming query (Spark's `UnsupportedOperationChecker`): `check_streaming`, `check_batch`, `refuse_kept_for_stream`
+- `src/plan/stateful.rs` `StatefulMap`: Python `transformWithState` and `applyInPandasWithState`
 - `src/plan/compare.rs` `PartialEq` and `Debug` of `LogicalPlan`, linear in distinct nodes; what they keep on the stack per level is bounded by `tests/depth.rs`
 - `src/plan/rebuild.rs` `rebuild`: a node with its children or expressions mapped, the same `Arc` when none changed
 - `src/plan/asof.rs` `AsOfMatch` / `AsOfDirection`, the match of `PlanNode::AsOfJoin`
 - `src/plan/pin.rs` `Canonical`, `Pin`, `TableRead`, `WriteBranchRequest`: what a query pins of a table and asks a catalog for
 - `src/plan/generator.rs` `GeneratorKind` / `generator_arg`
 - `src/nearest_by.rs` `NearestBy` and `nearest_by_join`, the `NEAREST BY` join of SQL, DataFrame and Connect
+- `src/plan/join.rs` `JoinKind`, `JoinCondition`, `JoinStrategy`
 - `src/local.rs` `LocalRelation`, the carrier of `ReadSource::Local`
 - `src/origin.rs` origins; `src/literal.rs` literal values
 - `src/encode.rs` canonical encoding and `StructuralHash`
@@ -35,7 +37,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/analyzer/mod.rs` analyzer entry; `src/analyzer/bind.rs` Bind stage
 - `src/analyzer/windows.rs` window binding and extraction into `Window` relations
 - `src/analyzer/repartition.rs` `DISTRIBUTE BY`
-- `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap` built over unresolved inputs
+- `src/analyzer/python_relations.rs` resolves `MapPartitions`, `GroupMap`, `CoGroupMap`, `StatefulMap` built over unresolved inputs
 - `src/analyzer/char_varchar.rs` `CHAR(n)` / `VARCHAR(n)`
 - `src/analyzer/prefix.rs` the prefix cache: a plan that is the last analysed root plus steps above it starts Resolve from the kept `Rel`
 - `src/analyzer/lineage.rs` column lineage of an analyzed plan

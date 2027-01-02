@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use arrow_schema::Schema;
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::physical::{
-    AggregatePlan, PhysNode, ProjectItemPlan, StreamDedupKind, StreamDedupPlan,
+    AggregatePlan, PhysNode, ProjectItemPlan, PythonStatefulPlan, StreamDedupKind, StreamDedupPlan,
 };
 use krishiv_plan::{
     AttrId, DefinitionHasher, Expr, ExprNode, GeneratorKind, ResolvedExpr, generator_arg,
@@ -216,6 +216,51 @@ impl Definition {
             detail: low(detail.finish()),
         };
         let columns = self.columns.clone();
+        Ok((hashes, Self { rows, columns }))
+    }
+
+    /// The hashes of the stateful Python operator `plan` over these rows, and its rows: the declared result. The
+    /// user's code is in neither, nor is its result: nothing here can tell whether another version of the code means
+    /// the same. `detail` has what the code gets: the columns of its input's frames, by what they are computed from
+    /// and not by name, and the event-time column, as that of a deduplication: timers and expiry times are stored
+    /// against its watermark. Not the initial state's columns, which only a new query reads. The schema of a group
+    /// state is in the descriptor.
+    pub(crate) fn stateful(
+        &self,
+        plan: &PythonStatefulPlan,
+    ) -> Result<(OperatorHashes, Self), KrishivError> {
+        let mut lineage = DefinitionHasher::new("stateful")
+            .hash(self.rows)
+            .number(plan.keys.len() as u64);
+        for &key in &plan.keys {
+            lineage = lineage.hash(self.column(key)?);
+        }
+        let rows = lineage.finish();
+        let mut detail = DefinitionHasher::new("stateful-kind")
+            .bytes(plan.kind.name().as_bytes())
+            .bytes(plan.kind.time_name().as_bytes());
+        // The input's side comes after the initial state's.
+        let values = plan.udf.sides.last().map_or(&[][..], |side| &side.columns);
+        detail = detail.number(values.len() as u64);
+        for &value in values {
+            detail = detail.hash(self.column(value)?);
+        }
+        if let Some(time) = plan.event_time {
+            detail = detail.hash(self.column(time)?);
+        }
+        let columns = (plan.udf.output.iter().enumerate())
+            .map(|(at, column)| {
+                DefinitionHasher::new("stateful-column")
+                    .hash(rows)
+                    .number(at as u64)
+                    .data_type(&column.data_type)
+                    .finish()
+            })
+            .collect();
+        let hashes = OperatorHashes {
+            lineage: low(rows),
+            detail: low(detail.finish()),
+        };
         Ok((hashes, Self { rows, columns }))
     }
 

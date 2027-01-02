@@ -849,3 +849,198 @@ async fn describe_function_of_a_udf_follows_the_profile() {
         );
     }
 }
+
+/// Allows everything but, once revoked, `USAGE` on `System("udf")`: the right to run client code.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::atomic::AtomicBool);
+
+impl Revocable {
+    fn revoke(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn revoked(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl krishiv_session::AccessPolicy for Revocable {
+    fn version(&self) -> krishiv_session::PolicyVersion {
+        krishiv_session::PolicyVersion(u64::from(self.revoked()))
+    }
+
+    fn check<'a>(
+        &'a self,
+        _: &'a krishiv_session::Principal,
+        securable: &'a krishiv_session::Securable,
+        privilege: krishiv_session::Privilege,
+    ) -> krishiv_session::BoxFuture<
+        'a,
+        Result<krishiv_session::AccessDecision, krishiv_common::error::KrishivError>,
+    > {
+        let client_code = *securable == krishiv_session::Securable::System("udf".to_owned())
+            && privilege == krishiv_session::Privilege::Usage;
+        let decision = if client_code && self.revoked() {
+            krishiv_session::AccessDecision::Deny {
+                reason: "revoked".to_owned(),
+            }
+        } else {
+            krishiv_session::AccessDecision::Allow
+        };
+        Box::pin(std::future::ready(Ok(decision)))
+    }
+}
+
+/// A session with the fake runtime, and the policy that can take the right to run client code away.
+fn revocable() -> (Session, Arc<Revocable>, Arc<Mutex<Seen>>) {
+    let policy = Arc::new(Revocable::default());
+    let session = Session::builder()
+        .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+        .build()
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    session.set_python_udf_runtime(Arc::new(PlusOne {
+        seen: Arc::clone(&seen),
+        fail_on: None,
+    }));
+    (session, policy, seen)
+}
+
+#[tokio::test]
+async fn a_registered_function_needs_the_right_to_run_client_code_at_each_query() {
+    let (s, policy, seen) = revocable();
+    s.register_python_udf(plus_one_def("py_plus"));
+    let sql = "SELECT py_plus(id) FROM range(3) ORDER BY 1";
+    assert_eq!(longs(&s, sql).await, [Some(1), Some(2), Some(3)]);
+    let used = s.analyze(sql).await.unwrap().info.securables;
+    assert!(used.iter().any(|used| {
+        used.securable == krishiv_session::Securable::System("udf".to_owned())
+            && used.privilege == krishiv_session::Privilege::Usage
+    }));
+    let calls = seen.lock().unwrap().calls.len();
+    policy.revoke();
+    let e = s.sql(sql).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
+    assert_eq!(seen.lock().unwrap().calls.len(), calls);
+    // A query without client code goes on.
+    assert_eq!(longs(&s, "SELECT max(id) FROM range(3)").await, [Some(2)]);
+}
+
+/// A stateful function that gives no rows, and a count of its calls.
+#[cfg(feature = "streaming")]
+mod silent {
+    use std::any::Any;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::future::BoxFuture;
+    use krishiv_common::error::KrishivError;
+    use krishiv_exec::python_eval::{PreparedUdf, UdfCallSpec, UdfRuntime};
+    use krishiv_exec::python_relation::RelationCallSpec;
+    use krishiv_stream::stateful::{
+        Call, CallStep, KeyedStateServer, ProcessorCaller, ProcessorSpec, SharedCallerFactory,
+    };
+
+    #[derive(Debug, Default)]
+    pub(super) struct Silent(pub(super) Arc<AtomicUsize>);
+
+    impl UdfRuntime for Silent {
+        fn prepare(&self, _: &UdfCallSpec) -> krishiv_exec::Result<Arc<dyn PreparedUdf>> {
+            unreachable!("the query calls no scalar function")
+        }
+
+        fn stream_callers(
+            &self,
+            _: &RelationCallSpec,
+            _: bool,
+        ) -> krishiv_exec::Result<Box<dyn Any + Send + Sync>> {
+            let calls = Arc::clone(&self.0);
+            let caller = move || {
+                let calls = Arc::clone(&calls);
+                Ok::<_, KrishivError>(Box::new(Caller(calls)) as Box<dyn ProcessorCaller>)
+            };
+            let callers: SharedCallerFactory = Arc::new(caller);
+            Ok(Box::new(callers))
+        }
+    }
+
+    struct Caller(Arc<AtomicUsize>);
+
+    impl ProcessorCaller for Caller {
+        fn open<'a>(
+            &'a mut self,
+            _: &'a ProcessorSpec,
+            _: &'a mut KeyedStateServer,
+        ) -> BoxFuture<'a, Result<(), KrishivError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn start(&mut self, _: Call) -> Result<(), KrishivError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn step<'a>(
+            &'a mut self,
+            _: &'a mut KeyedStateServer,
+        ) -> BoxFuture<'a, Result<CallStep, KrishivError>> {
+            Box::pin(async { Ok(CallStep::Done) })
+        }
+    }
+}
+
+/// A running query of a stateful function asks for the right again between its epochs; a new one does not start.
+#[cfg(feature = "streaming")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_with_a_function_ends_once_the_right_is_revoked() {
+    use std::sync::atomic::Ordering;
+    let (s, policy, _) = revocable();
+    let runtime = silent::Silent::default();
+    let calls = Arc::clone(&runtime.0);
+    s.set_python_udf_runtime(Arc::new(runtime));
+    let ticks = s
+        .read_stream()
+        .format("rate-micro-batch")
+        .option("rowsPerBatch", "5")
+        .load()
+        .unwrap();
+    let out = krishiv_types::StructField::new("v", DataType::Long, true);
+    let counts = PythonUdfDef {
+        eval_type: PythonEvalType::TransformWithStateRow,
+        return_type: DataType::Struct(krishiv_types::StructType::new(vec![out])),
+        ..plus_one_def("counts")
+    };
+    let start = async |name: &str| {
+        ticks
+            .group_by([ticks.col("value")])
+            .transform_with_state_in_python(&counts, 1, "Update", "ProcessingTime", None)
+            .unwrap()
+            .write_stream()
+            .format("memory")
+            .query_name(name)
+            .output_mode("update")
+            .start()
+            .await
+    };
+    let query = start("counts").await.unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + wait;
+    while calls.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            query.exception()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(query.is_active(), "{:?}", query.exception());
+    policy.revoke();
+    let e = query.await_termination_timeout(wait).await.unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("lacks the USAGE privilege on system `udf`"),
+        "{e}"
+    );
+    let e = start("again").await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::KrishivInsufficientPermissions);
+}

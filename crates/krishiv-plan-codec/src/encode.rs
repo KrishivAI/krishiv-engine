@@ -494,6 +494,7 @@ impl Encoder {
             PhysNode::StreamDeltaScan(s) => Kind::StreamDeltaScan(self.stream_delta_scan(s)?),
             PhysNode::StreamDeltaJoin(j) => Kind::StreamDeltaJoin(self.stream_delta_join(j)?),
             PhysNode::StreamMatchJoin(j) => Kind::StreamMatchJoin(self.stream_match_join(j)?),
+            PhysNode::PythonStateful(p) => Kind::PythonStateful(self.python_stateful(p)?),
             PhysNode::StreamDedup(d) => Kind::StreamDedup(self.stream_dedup(d)?),
             PhysNode::StreamLimit(l) => Kind::StreamLimit(self.stream_limit(l)?),
             PhysNode::StreamWatermark(w) => Kind::StreamWatermark(self.stream_watermark(w)?),
@@ -1045,7 +1046,7 @@ impl Encoder {
     }
 
     /// A Python relation node's UDF, frame sides and declared result.
-    fn python_relation(
+    pub(crate) fn python_relation(
         &self,
         r: &krishiv_exec::physical::PythonRelationPlan,
     ) -> Result<pb::PythonRelation> {

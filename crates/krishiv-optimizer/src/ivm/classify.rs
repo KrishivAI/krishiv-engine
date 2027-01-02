@@ -693,6 +693,7 @@ fn node_op(node: &PlanNode) -> Option<NonIncrementalOp> {
         PlanNode::MapPartitions { .. }
         | PlanNode::GroupMap { .. }
         | PlanNode::CoGroupMap { .. }
+        | PlanNode::StatefulMap(_)
         | PlanNode::PythonTableFunction { .. } => Some(NonIncrementalOp::PythonUdtf),
         PlanNode::SetOp { op, .. } => Some(match op {
             SetOperation::Intersect => NonIncrementalOp::SemiJoin,

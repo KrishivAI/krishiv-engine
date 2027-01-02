@@ -4,9 +4,12 @@
 
 Output: tests/spark-golden/streaming/stateful-python/spark-<ver>.json. Needs pandas, pyarrow, protobuf and grpc next to
 PySpark (local mode, no server):
-  env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' --with pandas --with pyarrow \
-      --with protobuf --with grpcio --with setuptools \
+  env -u SPARK_HOME uv run --no-project --python 3.12 --with 'pyspark==4.2.0' --with 'pandas==3.1.1' \
+      --with 'pyarrow==26.0.1' --with protobuf --with grpcio --with setuptools \
       tests/scripts/gen_streaming_stateful_python_goldens.py --version 4.2.0
+
+The pandas and pyarrow versions are those of tests/udf-worker/requirements.txt, where the replay runs: before pandas 3 a
+null text key of `applyInPandasWithState` is None, not nan.
 
 Every case runs with one shuffle partition and one input file per batch, so `log` is the order in which Spark called the
 user's code. Times are event times in milliseconds; a wall-clock value is never recorded.
@@ -343,6 +346,56 @@ def tws_restart_keeps_state(env):
     return {"runs": [first, tws(env, P())]}
 
 
+@case
+def tws_restart_changes_a_variable(env):
+    """A second run whose init defines the variable of the first differently, and one with another mode."""
+
+    class P(Logged):
+        def __init__(self, kind, *schemas):
+            self.kind, self.schemas = kind, schemas
+
+        def init(self, handle):
+            self.h = handle
+            self.state = getattr(handle, f"get{self.kind}State")("s", *self.schemas)
+
+        def data(self, key, values, times, log):
+            if self.kind == "Value":
+                log(f"get={attempt(self.state.get)}")
+                self.state.update((values[0],))
+            elif self.kind == "List":
+                log(f"get={attempt(self.state.get)}")
+                self.state.put([(values[0],)])
+            else:
+                log(f"get={attempt(self.state.iterator)}")
+                self.state.updateValue((values[0],), (values[0],))
+
+    value, items = P("Value", "n LONG"), P("Map", "k LONG", "n LONG")
+    cases = {
+        "value to list": (value, P("List", "n LONG")),
+        "value to map": (value, items),
+        "map to value": (items, value),
+        "value type": (value, P("Value", "n STRING")),
+        "value field added": (value, P("Value", "n LONG, m LONG")),
+        "value renamed": (value, P("Value", "m LONG")),
+        "value to not null": (value, P("Value", "n LONG NOT NULL")),
+        "value to nullable": (P("Value", "n LONG NOT NULL"), value),
+        "map key type": (items, P("Map", "k STRING", "n LONG")),
+        "map key renamed": (items, P("Map", "l LONG", "n LONG")),
+        "map value type": (items, P("Map", "k LONG", "n STRING")),
+        "time mode": (value, value, "EventTime", "Update"),
+        "output mode": (value, value, "None", "Append"),
+    }
+    out = {}
+    for n, (name, (before, after, *modes)) in enumerate(cases.items()):
+        env.ckpt, env.input = str(env.work / f"ckpt-{n}"), env.work / f"input-{n}"
+        env.input.mkdir()
+        add(env, ("a", 1000, 1))
+        first = tws(env, before, "None")
+        add(env, ("a", 2000, 2))
+        out[name] = {"runs": [first, tws(env, after, *(modes or ["None"]))]}
+    return out
+
+
 # --- transformWithState: timers ------------------------------------------------------------------------------------
 
 
@@ -516,6 +569,49 @@ def tws_processing_time_timers(env):
     add(env, ("a", 1000, 1))
     add(env, ("b", 1000, 1))
     return tws(env, P(), "ProcessingTime", watermark=None, batches=4)
+
+
+@case
+def tws_ttl(env):
+    """State that lives for 12 s, in batches 1 to 4 about 0, 7, 13 and 13 s after batch 1: the handler sleeps.
+    Batch 0 only starts the worker, which takes seconds.
+
+    A read does not extend a life and a write does; each list element and map entry has its own. Map entry 2 is removed
+    and put back in batch 2: batch 3 still has it and batch 4 does not. Entry 3, written over in batch 2, stays."""
+
+    class P(Logged):
+        def init(self, handle):
+            super().init(handle)
+            self.kept = handle.getValueState("kept", "n LONG", 12_000)
+            self.read = handle.getValueState("read", "n LONG", 12_000)
+            self.items = handle.getListState("items", "n LONG", 12_000)
+            self.map = handle.getMapState("map", "n LONG", "n LONG", 12_000)
+
+        def data(self, key, values, times, log):
+            if key == "start":
+                return
+            step = values[0]
+            entries = sorted(self.map.iterator())
+            log(f"kept={plain(self.kept.get())} read={plain(self.read.get())} items={plain(self.items.get())}")
+            log(f"map={plain(entries)} has 2={self.map.containsKey((2,))}")
+            if step == 0:
+                self.read.update((0,))
+                self.map.updateValue((1,), (0,))
+                self.map.updateValue((2,), (0,))
+                self.map.updateValue((3,), (0,))
+            if step == 1:
+                self.map.removeKey((2,))
+                self.map.updateValue((2,), (1,))
+                self.map.updateValue((3,), (1,))
+            if step < 2:
+                self.kept.update((step,))
+                self.items.appendValue((step,))
+            time.sleep((7, 6, 0, 0)[step])
+
+    add(env, ("start", 1000, 0))
+    for step in range(4):
+        add(env, ("a", 1000, step))
+    return tws(env, P(), "ProcessingTime", watermark=None, batches=5)
 
 
 @case

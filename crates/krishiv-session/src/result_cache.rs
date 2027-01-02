@@ -464,6 +464,7 @@ pub(crate) fn survey(plan: &Arc<LogicalPlan>) -> Found {
                     PlanNode::MapPartitions { .. }
                         | PlanNode::GroupMap { .. }
                         | PlanNode::CoGroupMap { .. }
+                        | PlanNode::StatefulMap(_)
                         | PlanNode::PythonTableFunction { .. }
                 ) {
                     found.session_udf = true;

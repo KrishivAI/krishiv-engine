@@ -36,6 +36,7 @@ pub fn python_relation_is_deterministic(node: &PlanNode) -> bool {
         | PlanNode::GroupMap { udf, .. }
         | PlanNode::CoGroupMap { udf, .. }
         | PlanNode::PythonTableFunction { udf, .. } => udf.deterministic,
+        PlanNode::StatefulMap(m) => m.udf.deterministic,
         _ => true,
     }
 }
@@ -90,6 +91,7 @@ fn first_function(plan: &crate::LogicalPlan, native: bool) -> Option<&str> {
                 | PlanNode::GroupMap { udf, .. }
                 | PlanNode::CoGroupMap { udf, .. }
                 | PlanNode::PythonTableFunction { udf, .. } => Some(udf.name.as_str()),
+                PlanNode::StatefulMap(m) => Some(m.udf.name.as_str()),
                 _ => None,
             },
             Node::Expr(e) => match &e.node {
@@ -112,7 +114,7 @@ fn first_function(plan: &crate::LogicalPlan, native: bool) -> Option<&str> {
     found
 }
 
-/// Refuses a grouped or cogrouped map whose UDF is nondeterministic:
+/// Refuses a grouped, cogrouped or stateful map whose UDF is nondeterministic:
 /// Spark's `CheckAnalysis` allows nondeterministic expressions only on some
 /// operators, of the Python relations `MapInPandas` and `MapInArrow`
 /// (CheckAnalysis.scala L1032-1052 at v4.2.0), and a node's `functionExpr`
@@ -121,7 +123,9 @@ fn first_function(plan: &crate::LogicalPlan, native: bool) -> Option<&str> {
 /// `toSQLExpr` shows it: a grouped map's grouping attributes, its UDF call
 /// over the input's columns (`PrettyPythonUDF`: `name(a, b)`) and its
 /// output attributes; a cogroup's UDF call and output (its key counts are
-/// not expressions). Spark raises it at analysis (`df.schema`, `explain`
+/// not expressions); `applyInPandasWithState` its UDF call, grouping
+/// attributes and output, `transformWithState` its UDF call and output.
+/// Spark raises it at analysis (`df.schema`, `explain`
 /// and SQL fail): the analyzer calls it where it resolves the node
 /// (`analyzer/python_relations.rs`). The physical planner calls it too, for
 /// plans built resolved that never went through the analyzer.
@@ -168,6 +172,18 @@ pub fn check_python_relation_determinism(node: &PlanNode) -> Result<(), KrishivE
         } if !udf.deterministic => std::iter::once(call(udf, &[left, right]))
             .chain(output.iter().map(|c| c.name.clone()))
             .collect(),
+        PlanNode::StatefulMap(m) if !m.udf.deterministic => {
+            let mut inputs: Vec<&crate::LogicalPlan> = vec![&m.input];
+            inputs.extend(m.initial_state.iter().map(|i| &*i.input));
+            let keys: &[Arc<Expr>] = match m.kind {
+                crate::StatefulKind::GroupState { .. } => &m.keys,
+                crate::StatefulKind::TransformWithState(_) => &[],
+            };
+            std::iter::once(call(&m.udf, &inputs))
+                .chain(keys.iter().map(|k| crate::analyzer::pretty_sql(k)))
+                .chain(m.output.iter().map(|c| c.name.clone()))
+                .collect()
+        }
         _ => return Ok(()),
     };
     Err(InvalidNonDeterministicExpressions {

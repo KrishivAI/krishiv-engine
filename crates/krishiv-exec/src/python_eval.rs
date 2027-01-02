@@ -158,6 +158,29 @@ pub trait UdfRuntime: Send + Sync + fmt::Debug {
         .into())
     }
 
+    /// The callers of a streaming `transformWithState` or
+    /// `applyInPandasWithState` call site. The streaming runtime is above this
+    /// crate, so the value is opaque here: a boxed
+    /// `krishiv_stream::stateful::SharedCallerFactory`, which the streaming
+    /// lowering takes out again. `watermark_present` is whether the query
+    /// defines a watermark. The default has none.
+    ///
+    /// # Errors
+    /// `KRISHIV_UDF_NOT_AVAILABLE` when this runtime has no such
+    /// `(name, version)` or runs no stateful streaming code; any other error
+    /// fails the query's start.
+    fn stream_callers(
+        &self,
+        spec: &crate::python_relation::RelationCallSpec,
+        _watermark_present: bool,
+    ) -> Result<Box<dyn std::any::Any + Send + Sync>> {
+        Err(KrishivUdfNotAvailable {
+            name: spec.name.clone(),
+            version: spec.version.to_string(),
+        }
+        .into())
+    }
+
     /// Prepares several grouped-aggregate calls over one grouping as one call, so
     /// they run on one worker. The result has one column per spec, in order.
     /// `None` when this runtime keeps one call per aggregate.

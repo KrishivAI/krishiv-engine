@@ -52,6 +52,7 @@ variants!(
     PythonGroupMap,
     PythonCoGroupMap,
     PythonUdtf,
+    PythonStateful,
     PythonAggregate,
     Expand,
     Sort,
@@ -107,6 +108,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::CollectMetrics { .. } => Variant::CollectMetrics,
         PhysNode::PythonMap { .. } => Variant::PythonMap,
         PhysNode::PythonUdtf { .. } => Variant::PythonUdtf,
+        PhysNode::PythonStateful(_) => Variant::PythonStateful,
         PhysNode::PythonGroupMap { .. } => Variant::PythonGroupMap,
         PhysNode::PythonCoGroupMap { .. } => Variant::PythonCoGroupMap,
         PhysNode::PythonAggregate { .. } => Variant::PythonAggregate,
@@ -822,6 +824,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "python_window"
             | "python_udtf_generate"
             | "python_udtf"
+            | "stateful_python"
+            | "stateful_python_row"
+            | "stateful_python_merged"
+            | "stateful_python_apart"
+            | "stateful_python_event_time"
+            | "stateful_python_group_state"
             | "python_eval_types"
             | "table_write"
             | "table_write_by_filter"

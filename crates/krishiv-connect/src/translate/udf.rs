@@ -9,8 +9,8 @@
 //! runs or stores one: an inline call asks the [`UdfHost`] the caller passes for the function the call
 //! resolves to (the server registers the payload with the session's worker pool and answers with the
 //! session's encoded name for it); without a host the call is refused. The Python UDF of a relation
-//! (`MapPartitions`, `GroupMap`, `CoGroupMap`, `relation_udf`) is read into the same [`PythonUdf`] and asks the
-//! same host for the reference the relation node runs. A `register_function` command is
+//! (`MapPartitions`, `GroupMap`, `CoGroupMap`, `ApplyInPandasWithState`, `relation_udf`) is read into the same
+//! [`PythonUdf`] and asks the same host for the reference the relation node runs. A `register_function` command is
 //! read by [`translate_command`] for the server to run.
 //!
 //! Supported: the eval types of a call in an expression. Scalar: `SQL_BATCHED_UDF` (100, run on the
@@ -126,8 +126,8 @@ pub trait UdfHost: Send {
     /// Whatever the host refuses (no UDF runtime, too many UDFs).
     fn inline_python_udf(&mut self, udf: &PythonUdf) -> Result<UdfCallName>;
 
-    /// The reference a relation (`mapInPandas`, `applyInPandas`, `cogroup().applyInPandas` and their Arrow
-    /// forms) names `udf` by. As for [`Self::inline_python_udf`]: a host that runs nothing still answers, and
+    /// The reference a relation (`mapInPandas`, `applyInPandas`, `cogroup().applyInPandas`, their Arrow
+    /// forms, `transformWithState`, `applyInPandasWithState`) names `udf` by. As for [`Self::inline_python_udf`]: a host that runs nothing still answers, and
     /// one that will run the plan records `udf` for registration after the plan's privilege check.
     ///
     /// # Errors

@@ -52,6 +52,7 @@ mod probe_select;
 mod properties;
 pub(crate) mod pushdown;
 mod python_relation;
+mod python_stateful;
 mod python_udf;
 mod python_udtf;
 mod residual_bound;

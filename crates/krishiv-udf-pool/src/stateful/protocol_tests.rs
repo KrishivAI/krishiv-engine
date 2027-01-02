@@ -9,13 +9,14 @@ use arrow_schema::{DataType as ArrowType, Field, TimeUnit};
 use krishiv_exec::LocalState;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use krishiv_stream::state_layout::OperatorLayout;
 use krishiv_stream::stateful::{
     Call, CallStep, ProcessorCaller, ProcessorKind, ProcessorSpec, StatefulOperator,
-    StatefulOperatorSpec, TimeMode,
+    StatefulOperatorSpec, TimeMode, expired_values,
 };
 use krishiv_types::StructField;
 use krishiv_types::batch::Batch;
@@ -264,16 +265,26 @@ impl ProcessorCaller for Scripted {
                 ttl,
                 ..command("t")
             };
+            // A time mode without a time to live refuses it: the error ends `init`.
+            let answer = client
+                .send(processor(Processor::GetValueState(ttl)))
+                .await?;
+            let answer = wire::StateResponse::decode(answer.as_slice()).unwrap();
+            assert_eq!((answer.status_code, answer.error_message.as_str()), (0, ""));
+            let ttl = wire::StateCallCommand {
+                ttl: Some(wire::TtlConfig { duration_ms: -5 }),
+                ..command("u")
+            };
             let refused = client
                 .refused(processor(Processor::GetValueState(ttl)))
                 .await;
             assert!(
-                refused.contains("a time to live for the state variable t"),
+                refused.contains("STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE"),
                 "{refused}"
             );
             let bad = wire::StateCallCommand {
                 schema: "\"long\"".to_owned(),
-                ..command("t")
+                ..command("u")
             };
             let refused = client
                 .refused(processor(Processor::GetValueState(bad)))
@@ -344,6 +355,11 @@ fn parser() -> SchemaParser {
 
 impl Run {
     async fn new(script: Script) -> Self {
+        let opened = Self::open(script, TimeMode::ProcessingTime, false).await;
+        opened.unwrap()
+    }
+
+    async fn open(script: Script, mode: TimeMode, event_time_ttl: bool) -> Result<Self> {
         let long = |name| Field::new(name, ArrowType::Int64, true);
         let time = Field::new(
             "ts",
@@ -367,7 +383,9 @@ impl Run {
             operator: StateOperatorId(3),
             layout: layout(DataType::Long),
             processor: ProcessorSpec {
-                kind: ProcessorKind::TransformWithState(TimeMode::ProcessingTime),
+                kind: ProcessorKind::TransformWithState(mode),
+                event_time_ttl,
+                output_mode: OutputMode::Update,
                 key_fields: vec![long("k")].into(),
                 input_schema: Arc::new(Schema::new(vec![long("k"), time])),
                 output_schema: Arc::new(Schema::new(vec![long("n")])),
@@ -379,7 +397,6 @@ impl Run {
             event_time: Some(1),
             backend: Arc::new(MemoryBackend::new()),
             restore: None,
-            restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: 1_000,
         })
@@ -397,12 +414,24 @@ impl Run {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().unwrap(),
         };
-        let local = operator.local_state(&context).await.unwrap();
-        Self {
+        let mut local = operator.local_state(&context).await?;
+        // The first epoch takes the caller and runs `init`.
+        let first = EpochContext {
+            epoch: EpochId(0),
+            batch_timestamp_us: 0,
+            watermark: WatermarkView {
+                for_late_events_us: i64::MIN,
+                for_eviction_us: i64::MIN,
+            },
+        };
+        operator
+            .emit(&EmitTrigger::EpochStart(Arc::new(first)), &mut local)
+            .await?;
+        Ok(Self {
             operator,
             local,
             runs,
-        }
+        })
     }
 
     /// One epoch at `now_ms` with a row for each key; the watermark is 7 ms.
@@ -452,6 +481,28 @@ impl Run {
     }
 }
 
+/// The scripted processor gives one variable a time to live.
+#[tokio::test]
+async fn a_time_to_live_in_event_time_needs_the_opt_in() {
+    let open = async |mode, event_time_ttl| {
+        let run = Run::open(|_, _| Box::pin(async {}), mode, event_time_ttl).await;
+        run.map(|_| ()).map_err(|error| error.to_string())
+    };
+    open(TimeMode::EventTime, true).await.unwrap();
+    for (mode, event_time_ttl) in [
+        (TimeMode::EventTime, false),
+        (TimeMode::None, false),
+        (TimeMode::None, true),
+    ] {
+        let error = open(mode, event_time_ttl).await.unwrap_err();
+        assert!(
+            error.contains("STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL")
+                && error.contains(mode.spark_name()),
+            "{error}"
+        );
+    }
+}
+
 /// Runs the script in one data call over the keys 1 and 2.
 async fn run(script: Script) {
     let mut run = Run::new(script).await;
@@ -469,6 +520,31 @@ fn a_call_without_grouping_columns_has_one_key() {
     assert_eq!((protocol.keys.len(), protocol.expired.len()), (1, 1));
     protocol.start_call(&[], 0, &[]).unwrap();
     assert!(protocol.keys.is_empty());
+}
+
+/// A worker names a key by its number: among the keys of a call, or among its expired timers.
+#[test]
+fn a_key_can_be_named_by_its_number() {
+    let number = |n: i64| {
+        let mut out = Writer::new();
+        out.int(n);
+        out.finish()
+    };
+    let mut protocol = StateProtocol::new(&long_schema("k"), true, parser()).unwrap();
+    let keys: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![7, 8, 7]))];
+    protocol.start_call(&keys[..], 3, &[]).unwrap();
+    assert_eq!(protocol.key_at(&number(1)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&one(8)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&number(3)).unwrap(), None);
+    assert_eq!(protocol.key_at(&number(-1)).unwrap(), None);
+    // The worker counts the timers it was given, and so not those that are not due for it.
+    protocol.start_call(&keys[..], 3, &[90, 5, 6]).unwrap();
+    protocol.keep_expired(50);
+    assert_eq!(protocol.key_at(&number(0)).unwrap(), Some(1));
+    assert_eq!(protocol.key_at(&number(1)).unwrap(), Some(0));
+    assert_eq!(protocol.key_at(&number(2)).unwrap(), None);
+    protocol.end_call();
+    assert_eq!(protocol.key_at(&number(0)).unwrap(), None);
 }
 
 #[tokio::test]
@@ -512,6 +588,39 @@ async fn value_state_round_trips_for_each_key() {
         })
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_value_with_a_time_to_live_expires() {
+    let script: Script = |mut c, _| {
+        Box::pin(async move {
+            c.key(1).await;
+            let now = c
+                .long(wire::timer_value_request::Method::GetProcessingTimer(
+                    wire::GetProcessingTime {},
+                ))
+                .await;
+            let get = value("t", Value::Get(wire::Get {}));
+            let there = c.status(value("t", Value::Exists(wire::Exists {}))).await.0;
+            let read = c.plain(get).await.value;
+            if now == 104 {
+                assert_eq!((there, read), (0, answered("a", 8)), "one before its end");
+                return;
+            }
+            assert_eq!((there, read), (2, Vec::new()), "at {now}");
+            let update = wire::ValueStateUpdate { value: one(8) };
+            c.ok(value("t", Value::ValueStateUpdate(update))).await;
+        })
+    };
+    let mut run = Run::new(script).await;
+    for (epoch, now_ms) in [(0, 100), (1, 104), (2, 105)] {
+        run.epoch(epoch, now_ms, &[1]).await;
+    }
+    assert_eq!(run.calls(), 3);
+    // The sweep of epoch 2 follows its write, which moved the expiry time to 110.
+    assert_eq!(expired_values(&mut run.local).unwrap(), 0);
+    run.epoch(3, 110, &[]).await;
+    assert_eq!(expired_values(&mut run.local).unwrap(), 1);
 }
 
 #[tokio::test]

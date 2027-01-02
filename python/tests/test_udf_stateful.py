@@ -209,12 +209,14 @@ class _Task:
         frames: list[Any] | None = None,
         states: list[bytes | None] | None = None,
         watermark: int | None = None,
+        epoch: int = 0,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """One call to its end; returns the result rows and the state changes."""
         assert self.recv()[0] == {"t": "want"}
         header = {
             "t": "call",
             "mode": mode,
+            "epoch": epoch,
             "batch_ms": 1000,
             "watermark_ms": watermark or 0,
             "watermark_present": watermark is not None,
@@ -314,6 +316,25 @@ def test_group_state_is_read_changed_and_removed() -> None:
     task.end()
 
 
+def test_group_state_function_is_loaded_again_for_each_epoch() -> None:
+    class Counter:
+        calls = 0
+
+        def __call__(self, key: Any, _frames: Any, _state: Any) -> Any:
+            import pandas as pd
+
+            self.calls += 1
+            yield pd.DataFrame({"k": [key[0]], "n": [self.calls]})
+
+    task = _Task(_stateful(Counter(), 208), _group_spec())
+    seen = []
+    for epoch in (4, 4, 5):
+        seen += task.call("data", keys=[("a", 1)], frames=[_rows(("a", 1))], states=[None], epoch=epoch)[0]
+    # Two calls of one epoch share the function.
+    assert [row["n"] for row in seen] == [1, 2, 1]
+    task.end()
+
+
 def test_group_state_times_out() -> None:
     def watch(key: Any, frames: Any, state: Any) -> Any:
         import pandas as pd
@@ -368,6 +389,13 @@ class _RowTotal(_Total):
         self.total.update((initialState.v,))
 
 
+class _RowCount(_Total):
+    def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
+        rows = list(rows)
+        assert all(len(row) == 0 for row in rows)
+        yield Row(k=key[0], n=self._add(1 for _ in rows))
+
+
 class _PandasTotal(_Total):
     def handleInputRows(self, key: Any, rows: Any, timerValues: Any) -> Any:
         import pandas as pd
@@ -407,6 +435,15 @@ def test_processor_keeps_state_over_epochs(processor: Any, eval_type: int) -> No
     task.end()
 
 
+def test_rows_without_a_column_are_counted() -> None:
+    task = _Task(_processor(_RowCount(), 213), {"key": KEY.jsonValue()}, max_rows=2)
+    task.call("open")
+    frame = _rows(("a", 1), ("a", 2), ("a", 3)).select([])
+    assert (frame.num_columns, frame.num_rows) == (0, 3)
+    assert task.call("data", keys=[("a", 3)], frames=[frame])[0] == [{"k": "a", "n": 3}]
+    task.end()
+
+
 @pytest.mark.parametrize(("processor", "eval_type"), [(_PandasTotal, 212), (_RowTotal, 214)])
 def test_processor_takes_initial_state(processor: Any, eval_type: int) -> None:
     task = _Task(_processor(processor(), eval_type), {"key": KEY.jsonValue()})
@@ -414,6 +451,42 @@ def test_processor_takes_initial_state(processor: Any, eval_type: int) -> None:
     assert task.call("init", keys=[("a", 1)], frames=[_rows(("a", 100))])[0] == []
     assert task.call("data", keys=[("a", 1)], frames=[_rows(("a", 1))])[0] == [{"k": "a", "n": 101}]
     task.end()
+
+
+class _Keys:
+    """A state client that notes the key bytes it would send."""
+
+    def __init__(self, timers: list[Any]) -> None:
+        self.sent: list[bytes] = []
+        self._timers = iter(timers)
+
+    def set_implicit_key(self, key: Any) -> None:
+        self.sent.append(self._serialize_to_bytes(None, key))
+
+    def get_expiry_timers_iterator(self, _iterator: str, _until: int) -> Any:
+        return next(self._timers), 5, False
+
+    def _serialize_to_bytes(self, _schema: Any, data: Any) -> bytes:
+        return repr(data).encode()
+
+
+def test_a_key_is_named_by_its_number() -> None:
+    import pickle
+
+    from krishiv._udf.stateful import _CurrentKey
+
+    twice = (float("nan"),)
+    client = _Keys([twice, ("b",)])
+    current = _CurrentKey(client)
+    current.show(twice, 3)
+    client.set_implicit_key(twice)
+    # The key as a state value is a value.
+    assert client._serialize_to_bytes(None, twice) == b"(nan,)"
+    current.start_timers()
+    for _ in range(2):
+        key, _at, _last = client.get_expiry_timers_iterator("i", 9)
+        client.set_implicit_key(key)
+    assert [pickle.loads(sent) for sent in client.sent] == [3, 0, 1]
 
 
 def test_a_function_without_a_processor_is_refused() -> None:

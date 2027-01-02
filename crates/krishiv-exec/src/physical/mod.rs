@@ -69,6 +69,7 @@ pub use data::{PlanData, assert_plan_data};
 mod shared_tests;
 
 mod plan_walks;
+mod python_stateful;
 mod transfer;
 mod union_columns;
 use plan_walks::{check_shared_reads, next_exchange_id};
@@ -88,9 +89,10 @@ pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
     match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
-    stream_join_predicates, stream_operators, stream_operators_over,
+    stream_join_predicates, stream_operators, stream_operators_over, stream_stateful_callers,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
+pub use python_stateful::{PythonInitialState, PythonStatefulPlan};
 pub use splits::{
     ScanDeal, ScanSplits, SplitFileRef, assign_batch_splits, assign_file_splits, deal_ranges,
     files_of, partitions_of, plan_file_partitions,
@@ -573,6 +575,8 @@ pub enum PhysNode {
         /// The UDF and its declared result; two frame sides.
         udf: PythonRelationPlan,
     },
+    /// `transformWithState` or `applyInPandasWithState`: a grouped map that keeps state per key.
+    PythonStateful(Box<PythonStatefulPlan>),
     /// A Python table function (UDTF, eval types 300-302; Spark's
     /// `BatchEvalPythonUDTFExec` / `ArrowEvalPythonUDTFExec`): each
     /// partition of `input` sent to one UDTF task, `eval` per row (per batch
@@ -1652,6 +1656,22 @@ impl PhysicalPlan {
     /// Warnings planning produced (an ignored hint, as Spark logs it).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The batch plan of the initial state of `node`, a streaming stateful Python node of this plan; `None`
+    /// without one.
+    #[must_use]
+    pub fn initial_state(&self, node: &PythonStatefulPlan) -> Option<Self> {
+        let Some(PythonInitialState::Apart { input, schema, .. }) = &node.initial_state else {
+            return None;
+        };
+        Some(Self {
+            root: Arc::new(input.as_ref().clone()),
+            schema: Arc::clone(schema),
+            explain: ExplainNode::new("InitialState", String::new(), Vec::new()),
+            warnings: Vec::new(),
+            ..self.clone()
+        })
     }
 
     /// The plan with its rows gathered into one partition (`Exchange(Single)`): a write

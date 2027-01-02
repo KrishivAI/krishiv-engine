@@ -113,7 +113,9 @@ impl Labels {
 
 /// `Debug` of `node` named `name`: `body(f, name)` prints its fields, with
 /// the name labelled when the node is shared; a shared node already printed
-/// prints as a back reference.
+/// prints as a back reference. `body` recurses once per level, so all other
+/// work is in [`shown`]: this frame must stay small for a plan at
+/// [`crate::MAX_DEPTH`] to print on a 2 MiB stack (`tests::depth`).
 pub(crate) fn debug(
     node: Node<'_>,
     f: &mut Formatter<'_>,

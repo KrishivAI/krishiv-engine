@@ -4,9 +4,8 @@ Observed on real Spark runs in local mode; each `spark-<ver>.json` is written wh
 `tests/scripts/gen_streaming_stateful_python_goldens.py` (usage in its docstring), never edited by hand. File: 4.2.0 (source
 tag v4.2.0, commit 32f7299). No other version was run, so the rules below are for 4.2.0 only.
 
-Krishiv has the operator (`crates/krishiv-stream/src/stateful/`) and the Python worker behind it
-(`crates/krishiv-udf-pool/src/stateful/`), but no query reaches them yet: the plan node and the Python API are not there.
-`crates/krishiv-stream/src/stateful/tests/golden.rs` replays part of the cases of `spark-4.2.0.json`. `log` lists what the user's code was called with, in order,
+`crates/krishiv-udf-pool/tests/stateful_goldens.rs` replays every case with the same Python code through a session and
+real workers; `crates/krishiv-stream/src/stateful/tests/golden.rs` replays part of them on the operator alone. `log` lists what the user's code was called with, in order,
 per batch: `data <key> <values> wm=<watermark>`, `timer <key> <time> wm=<watermark>`, and what each state call returned.
 
 ## `transformWithState`: calls and timers
@@ -23,7 +22,8 @@ per batch: `data <key> <values> wm=<watermark>`, `timer <key> <time> wm=<waterma
 5. **A timer deleted by a data call does not fire** (`tws-timer-deleted-by-data`); one deleted by an earlier timer of its key
    in the same batch still does (`tws-timer-deleted-while-firing`).
 6. **Registering a time twice gives one timer, and deleting an unknown time is no error.** `listTimers` is not in the order of
-   the times (`tws-timer-calls`).
+   the times but of their little-endian bytes, as the state store's keys are `UnsafeRow`s (`tws-timer-calls`,
+   `tws-timer-registered-while-firing`). Without a time mode Spark's call never answers (`tws-errors-in-calls`, `list`).
 7. **A batch query fires every registered processing-time timer at its end** (`tws-batch-query`).
 
 ## `transformWithState`: state
@@ -51,7 +51,8 @@ per batch: `data <key> <values> wm=<watermark>`, `timer <key> <time> wm=<waterma
     (`group-state-processing-time-timeout`).
 18. **A batch query is refused** with `_LEGACY_ERROR_TEMP_3176` (`group-state-batch-query`).
 
-What the state object's calls return is in `group-state-calls`.
+What the state object's calls return is in `group-state-calls`. Its null text key is nan because the run had pandas 3.1.1;
+with pandas 2 it is None.
 
 ## Errors and numbers
 
@@ -63,13 +64,28 @@ What the state object's calls return is in `group-state-calls`.
     server, and the next call then hangs. That is a Spark defect Krishiv does not copy; such calls have a query each.
 22. The eval types on the Connect wire are in `eval-types`.
 
+23. **A restart may rename the fields of a state variable or make them NOT NULL, and may change nothing else**
+    (`tws-restart-changes-a-variable`). Another field type or count, and NOT NULL made nullable, are
+    `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE`; another map key type, and a map in place of a value or the reverse, are
+    `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE`; a list in place of a value is `STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE`; another
+    time or output mode is `STATE_STORE_INVALID_CONFIG_AFTER_RESTART`. All are inside `STREAM_FAILED`.
+
 ## Late rows
 
-23. **Late rows are dropped only when the watermark is the clock**: time mode EventTime (`tws-late-rows`) or EventTimeTimeout
+24. **Late rows are dropped only when the watermark is the clock**: time mode EventTime (`tws-late-rows`) or EventTimeTimeout
     (`group-state-late-rows`). With any other mode the code sees every row (`tws-late-rows-without-time-mode`, and NoTimeout in
     `group-state-late-rows`). Source: `TransformWithStateExec.scala:304`, `FlatMapGroupsWithStateExec.scala:142`.
-24. **Late is event time `<=` the previous batch's watermark**: the first batch that has a new watermark still takes rows below
+25. **Late is event time `<=` the previous batch's watermark**: the first batch that has a new watermark still takes rows below
     it. A row without an event time is never late.
+
+## Time to live (`tws-ttl`)
+
+26. **A value lives for its variable's duration after the last write**; a read does not extend it. Each list element and map
+    entry has its own life, and an expired one is left out of a list or map that still has others.
+27. **A map entry that is removed and put back goes at the expiry of the removed one**, before its own duration is over;
+    one written over without `removeKey` does not. The cause is in the source: `MapStateImplWithTTL.removeKey` leaves the
+    entry of the expiry index, and the sweep at the end of a batch deletes what the index names without reading the value.
+    Krishiv does the same.
 
 ## What the cases do not show
 

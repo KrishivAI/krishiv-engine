@@ -473,7 +473,7 @@ impl Gen<'_> {
 
     fn plan(&mut self, depth: u8) -> LogicalPlan {
         let origin = self.origin();
-        let kinds = if depth == 0 { 4 } else { 41 };
+        let kinds = if depth == 0 { 4 } else { 42 };
         let d = depth.saturating_sub(1);
         let node = match self.pick(kinds) {
             0 => PlanNode::Read(self.source()),
@@ -765,6 +765,7 @@ impl Gen<'_> {
                     },
                 },
             },
+            41 => PlanNode::StatefulMap(Box::new(self.stateful_map(d))),
             _ => PlanNode::WithCte {
                 input: self.input(d),
                 ctes: self.many(1, 2, |g| Cte {
@@ -813,6 +814,9 @@ macro_rules! site {
         }
     };
 }
+
+// Below the macro, which it uses.
+mod stateful;
 
 fn other_type(t: &DataType) -> DataType {
     if *t == DataType::Integer {
@@ -1432,6 +1436,7 @@ fn m_plan(p: &mut Arc<LogicalPlan>, w: &mut Walk) -> bool {
             site!(w, udf.version += 1);
             m_plan(input, w) || m_exprs(keys, w) || output.iter_mut().any(|c| m_bound(c, w))
         }
+        PlanNode::StatefulMap(m) => stateful::mutate(m, w),
         PlanNode::CoGroupMap {
             left,
             right,

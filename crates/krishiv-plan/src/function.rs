@@ -411,8 +411,7 @@ pub enum FunctionId {
 /// codes (`pyspark/util.py` L655-688, Spark 4.2.0; the same at 4.3.0).
 /// The scalar kinds (101, 200, 250) run in a `PythonEval`; the relation
 /// kinds (design P3-T085 §2) see a relation, not a column, and run in the
-/// relation nodes ([`PythonUdfKind`]). Streaming-state kinds (208,
-/// 211-214) are not here (P4).
+/// relation nodes ([`PythonUdfKind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum PythonEvalType {
@@ -437,10 +436,23 @@ pub enum PythonEvalType {
     CogroupedMapPandas,
     /// `mapInArrow` (`SQL_MAP_ARROW_ITER_UDF`, 207).
     MapArrowIter,
+    /// `applyInPandasWithState` (`SQL_GROUPED_MAP_PANDAS_UDF_WITH_STATE`, 208).
+    GroupedMapPandasWithState,
     /// `groupBy().applyInArrow` (`SQL_GROUPED_MAP_ARROW_UDF`, 209).
     GroupedMapArrow,
     /// `cogroup().applyInArrow` (`SQL_COGROUPED_MAP_ARROW_UDF`, 210).
     CogroupedMapArrow,
+    /// `transformWithStateInPandas` (`SQL_TRANSFORM_WITH_STATE_PANDAS_UDF`, 211).
+    TransformWithStatePandas,
+    /// `transformWithStateInPandas` with an initial state
+    /// (`SQL_TRANSFORM_WITH_STATE_PANDAS_INIT_STATE_UDF`, 212).
+    TransformWithStatePandasInitState,
+    /// `transformWithState` over `Row`s
+    /// (`SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_UDF`, 213).
+    TransformWithStateRow,
+    /// `transformWithState` over `Row`s with an initial state
+    /// (`SQL_TRANSFORM_WITH_STATE_PYTHON_ROW_INIT_STATE_UDF`, 214).
+    TransformWithStateRowInitState,
     /// `applyInArrow` with iterator hints (`SQL_GROUPED_MAP_ARROW_ITER_UDF`,
     /// 215).
     GroupedMapArrowIter,
@@ -487,6 +499,8 @@ pub enum PythonUdfKind {
     GroupedMap,
     /// A key's rows of two relations in, any rows out (`CoGroupMap`).
     CogroupedMap,
+    /// A group's rows and its kept state in, any rows out (`StatefulMap`).
+    StatefulMap,
     /// A group's argument columns in, one value out (an `Aggregate`).
     GroupedAgg,
     /// A window partition's argument columns in, one value per row out (a
@@ -498,7 +512,7 @@ pub enum PythonUdfKind {
 
 impl PythonEvalType {
     /// Every kind, in code order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::ArrowBatched,
         Self::ScalarPandas,
         Self::GroupedMapPandas,
@@ -508,8 +522,13 @@ impl PythonEvalType {
         Self::MapPandasIter,
         Self::CogroupedMapPandas,
         Self::MapArrowIter,
+        Self::GroupedMapPandasWithState,
         Self::GroupedMapArrow,
         Self::CogroupedMapArrow,
+        Self::TransformWithStatePandas,
+        Self::TransformWithStatePandasInitState,
+        Self::TransformWithStateRow,
+        Self::TransformWithStateRowInitState,
         Self::GroupedMapArrowIter,
         Self::GroupedMapPandasIter,
         Self::GroupedAggPandasIter,
@@ -536,8 +555,13 @@ impl PythonEvalType {
             Self::MapPandasIter => 205,
             Self::CogroupedMapPandas => 206,
             Self::MapArrowIter => 207,
+            Self::GroupedMapPandasWithState => 208,
             Self::GroupedMapArrow => 209,
             Self::CogroupedMapArrow => 210,
+            Self::TransformWithStatePandas => 211,
+            Self::TransformWithStatePandasInitState => 212,
+            Self::TransformWithStateRow => 213,
+            Self::TransformWithStateRowInitState => 214,
             Self::GroupedMapArrowIter => 215,
             Self::GroupedMapPandasIter => 216,
             Self::GroupedAggPandasIter => 217,
@@ -570,6 +594,11 @@ impl PythonEvalType {
             | Self::GroupedMapArrowIter
             | Self::GroupedMapPandasIter => PythonUdfKind::GroupedMap,
             Self::CogroupedMapPandas | Self::CogroupedMapArrow => PythonUdfKind::CogroupedMap,
+            Self::GroupedMapPandasWithState
+            | Self::TransformWithStatePandas
+            | Self::TransformWithStatePandasInitState
+            | Self::TransformWithStateRow
+            | Self::TransformWithStateRowInitState => PythonUdfKind::StatefulMap,
             Self::GroupedAggPandas
             | Self::GroupedAggPandasIter
             | Self::GroupedAggArrow

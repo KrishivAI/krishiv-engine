@@ -55,7 +55,7 @@ pub(crate) fn later_kind(what: &str) -> krishiv_common::error::KrishivError {
 }
 
 /// Refuses `udf` unless its eval type is of `kind`.
-fn check_kind(udf: &PythonUdfRef, kind: PythonUdfKind, node: &str) -> Result<()> {
+pub(super) fn check_kind(udf: &PythonUdfRef, kind: PythonUdfKind, node: &str) -> Result<()> {
     if udf.eval_type.kind() == kind {
         Ok(())
     } else {
@@ -67,7 +67,7 @@ fn check_kind(udf: &PythonUdfRef, kind: PythonUdfKind, node: &str) -> Result<()>
 }
 
 /// The declared columns as plan data.
-fn outputs(output: &[BoundColumn]) -> Vec<PythonOutputColumn> {
+pub(super) fn outputs(output: &[BoundColumn]) -> Vec<PythonOutputColumn> {
     output
         .iter()
         .map(|c| PythonOutputColumn {
@@ -79,7 +79,7 @@ fn outputs(output: &[BoundColumn]) -> Vec<PythonOutputColumn> {
 }
 
 /// The output schema of declared columns (canonical carriers).
-fn output_schema(output: &[BoundColumn]) -> SchemaRef {
+pub(super) fn output_schema(output: &[BoundColumn]) -> SchemaRef {
     Arc::new(Schema::new(
         output
             .iter()
@@ -93,7 +93,7 @@ fn output_schema(output: &[BoundColumn]) -> SchemaRef {
 /// `cols`. Spark's layout (`PandasGroupUtils.resolveArgOffsets` at v4.2.0):
 /// the worker builds `key` from the leading columns and the frame from the
 /// rest.
-fn side_of(
+pub(super) fn side_of(
     keys: &[Arc<Expr>],
     key_at: &[usize],
     columns: &[usize],
@@ -121,7 +121,7 @@ fn side_of(
 }
 
 /// The Spark types of grouping keys.
-fn key_types(keys: &[Arc<Expr>]) -> Result<Vec<DataType>> {
+pub(super) fn key_types(keys: &[Arc<Expr>]) -> Result<Vec<DataType>> {
     keys.iter()
         .map(|k| {
             k.resolved_type()
@@ -177,9 +177,21 @@ fn carried(
 }
 
 /// The columns of `p`'s declared output.
-fn columns_of(p: &LogicalPlan) -> Result<Vec<BoundColumn>> {
+pub(super) fn columns_of(p: &LogicalPlan) -> Result<Vec<BoundColumn>> {
     p.resolved_output()
         .ok_or_else(|| internal("a Python UDF relation over an unresolved input"))
+}
+
+/// Two relations in one stream ([`Planner::cogrouped`]).
+pub(super) struct CoGrouped {
+    /// The rows.
+    pub(super) input: Planned,
+    /// The columns they are grouped by.
+    pub(super) keys: Vec<usize>,
+    /// The column naming each row's relation; the key values are the columns before it.
+    pub(super) side: usize,
+    /// The frame columns of the left relation, then the right one's.
+    pub(super) sides: Vec<PythonFrameSide>,
 }
 
 impl Planner<'_> {
@@ -275,6 +287,40 @@ impl Planner<'_> {
         output: &[BoundColumn],
     ) -> Result<Planned> {
         check_kind(udf, PythonUdfKind::CogroupedMap, "CoGroupMap")?;
+        let CoGrouped {
+            input,
+            keys,
+            side,
+            sides,
+        } = self.cogrouped(left, right, left_keys, right_keys)?;
+        let plan = PythonRelationPlan {
+            udf: udf.clone(),
+            sides,
+            output: outputs(output),
+        };
+        let explain = format!("{side} keys, {}#{}", udf.name, udf.version);
+        Ok(relation(
+            input,
+            |input| PhysNode::PythonCoGroupMap {
+                input,
+                keys,
+                side,
+                udf: plan,
+            },
+            output,
+            ("PythonCoGroupMap", explain),
+        ))
+    }
+
+    /// The rows of `left` and `right` in one stream, clustered by their keys and sorted by them, each
+    /// key's left rows first (the module documentation).
+    pub(super) fn cogrouped(
+        &mut self,
+        left: &Arc<LogicalPlan>,
+        right: &Arc<LogicalPlan>,
+        left_keys: &[Arc<Expr>],
+        right_keys: &[Arc<Expr>],
+    ) -> Result<CoGrouped> {
         if left_keys.len() != right_keys.len() {
             return Err(internal("a cogroup with different key counts"));
         }
@@ -416,8 +462,10 @@ impl Planner<'_> {
             key_columns.clone()
         };
         let sorted = self.clustered_and_sorted(union, &compared, &[k])?;
-        let plan = PythonRelationPlan {
-            udf: udf.clone(),
+        Ok(CoGrouped {
+            input: sorted,
+            keys: compared,
+            side: k,
             sides: vec![
                 side_of(
                     left_keys,
@@ -432,20 +480,7 @@ impl Planner<'_> {
                     &right_cols,
                 )?,
             ],
-            output: outputs(output),
-        };
-        let explain = format!("{k} keys, {}#{}", udf.name, udf.version);
-        Ok(relation(
-            sorted,
-            |input| PhysNode::PythonCoGroupMap {
-                input,
-                keys: compared,
-                side: k,
-                udf: plan,
-            },
-            output,
-            ("PythonCoGroupMap", explain),
-        ))
+        })
     }
 
     /// An `Aggregate` whose aggregate calls are grouped-aggregate Python
@@ -881,7 +916,7 @@ impl Planner<'_> {
     /// groups and cogroups by the collation (`GroupedIterator`'s and
     /// `CoGroupedIterator`'s orderings at v4.2.0); the frames keep each
     /// row's own key values.
-    fn compared(
+    pub(super) fn compared(
         &mut self,
         input: Planned,
         keys: &[Arc<Expr>],
@@ -917,7 +952,7 @@ impl Planner<'_> {
 
     /// `input` placed by `keys` (one partition without) and sorted by
     /// `keys` then `then`, ascending.
-    fn clustered_and_sorted(
+    pub(super) fn clustered_and_sorted(
         &mut self,
         input: Planned,
         keys: &[usize],
@@ -950,7 +985,7 @@ impl Planner<'_> {
 }
 
 /// A relation node over `input` declaring `output`.
-fn relation(
+pub(super) fn relation(
     input: Planned,
     make: impl FnOnce(Box<PhysNode>) -> PhysNode,
     output: &[BoundColumn],
@@ -968,7 +1003,7 @@ fn relation(
 }
 
 /// The names of `keys`, columns of `input`, joined.
-fn key_names(input: &Planned, keys: &[usize]) -> String {
+pub(super) fn key_names(input: &Planned, keys: &[usize]) -> String {
     keys.iter()
         .map(|&k| input.schema.field(k).name().clone())
         .collect::<Vec<_>>()

@@ -199,6 +199,7 @@ fn prepare_with(
             ..RunnerConf::default()
         },
         udtf: None,
+        stateful: None,
     };
     udfs.prepare_relation(&spec)
 }

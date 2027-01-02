@@ -48,14 +48,17 @@ use std::fmt;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::RecordBatch;
+use arrow_array::{RecordBatch, RecordBatchOptions, UInt32Array};
 use arrow_schema::SchemaRef;
 use futures::future::BoxFuture;
+use krishiv_common::error::InternalError;
 use krishiv_memory::MemoryPool;
 use krishiv_plan::PythonEvalType;
 use krishiv_types::DataType;
 
+use crate::context::TaskContext;
 use crate::error::Result;
+use crate::views::compact_views;
 
 mod admit;
 mod lane;
@@ -113,6 +116,21 @@ pub struct RelationCallSpec {
     /// arguments, partitioning and `analyze` result. `None` for every other
     /// kind.
     pub udtf: Option<crate::python_udtf::UdtfCall>,
+    /// The call of a stateful kind (eval types 208 and 211 to 214), `None` for every other: the task keeps
+    /// a state per key while it runs. With an initial state side 0 is its rows and side 1 the input's.
+    pub stateful: Option<StatefulCall>,
+}
+
+/// What a stateful Python UDF is called with, besides its rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatefulCall {
+    /// The API the UDF is written for.
+    pub kind: krishiv_plan::StatefulKind,
+    /// Whether a state variable can have a time to live in event time
+    /// (`krishiv.stream.transformWithState.eventTimeTtl`).
+    pub event_time_ttl: bool,
+    /// The output mode the call names.
+    pub output_mode: krishiv_plan::analyzer::OutputMode,
 }
 
 /// The settings a Python runner reads (Spark's runner conf).
@@ -146,6 +164,41 @@ pub enum Frame {
     End,
 }
 
+/// `frames` (one or more of one schema) as one batch that shares no buffer with them, for a runtime that keeps rows:
+/// a frame is a slice of its input batch, whose whole buffers it would keep.
+///
+/// # Errors
+/// `INTERNAL_ERROR` when the frames differ in their columns' types or do not fit one batch.
+pub fn joined_frames(frames: &[RecordBatch]) -> Result<RecordBatch> {
+    let failed = |e| InternalError {
+        message: format!("joining the frames of a Python UDF: {e}"),
+    };
+    let Some(first) = frames.first() else {
+        return Err(InternalError {
+            message: "no frames of a Python UDF to join".to_owned(),
+        }
+        .into());
+    };
+    let rows = if frames.len() == 1 {
+        // `concat` of one batch is that batch.
+        let all =
+            UInt32Array::from_iter_values(0..u32::try_from(first.num_rows()).unwrap_or(u32::MAX));
+        arrow_select::take::take_record_batch(first, &all).map_err(failed)?
+    } else {
+        arrow_select::concat::concat_batches(&first.schema(), frames).map_err(failed)?
+    };
+    let options = RecordBatchOptions::new().with_row_count(Some(rows.num_rows()));
+    let columns = rows.columns().iter().cloned().map(compact_views).collect();
+    Ok(RecordBatch::try_new_with_options(rows.schema(), columns, &options).map_err(failed)?)
+}
+
+/// The bytes of a frame's own rows once [`joined_frames`] copied them, for a runtime that charges the frames it keeps:
+/// not the whole buffers of the input batch it is a slice of, also inside lists and maps.
+#[must_use]
+pub fn frame_bytes(frame: &RecordBatch) -> usize {
+    frame.columns().iter().map(crate::views::row_bytes).sum()
+}
+
 /// One prepared relation call site.
 pub trait PreparedRelationUdf: Send + Sync {
     /// One task per driver: the frames in, the result batches out.
@@ -161,7 +214,10 @@ pub trait PreparedRelationUdf: Send + Sync {
 
     /// [`Self::open`], with the memory the runtime needs outside the engine
     /// (a worker process) reserved in `pool`, the query's. A runtime that
-    /// keeps no such memory ignores `pool`.
+    /// keeps no such memory ignores `pool`. `context` builds a task context
+    /// of the query with its own memory consumer, for a runtime whose task
+    /// drives an operator of its own (a stateful processor); `None` if the
+    /// task runs outside a query.
     ///
     /// # Errors
     /// As [`Self::open`].
@@ -169,8 +225,9 @@ pub trait PreparedRelationUdf: Send + Sync {
         &self,
         pool: &Arc<dyn MemoryPool>,
         slot: Option<RelationSlot>,
+        context: Option<&dyn Fn() -> Arc<TaskContext>>,
     ) -> Result<Box<dyn UdfTask>> {
-        let _ = pool;
+        let _ = (pool, context);
         self.open(slot)
     }
 

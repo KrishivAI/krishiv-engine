@@ -28,6 +28,7 @@ pub(super) fn first_free_id(root: &LogicalPlan) -> Result<u64, AnalysisError> {
                 | PlanNode::CoGroupMap { output, .. }
                 | PlanNode::PythonTableFunction { output, .. }
                 | PlanNode::MetricViewRead { output, .. } => output.iter().for_each(&mut bump),
+                PlanNode::StatefulMap(m) => m.output.iter().for_each(&mut bump),
                 PlanNode::CteRef(r) => r.output.iter().for_each(&mut bump),
                 PlanNode::Shift { offset, .. } => shifts = shifts.saturating_add(*offset),
                 // The `exists` column is defined by the join alone: an

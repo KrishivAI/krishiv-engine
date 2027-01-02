@@ -401,6 +401,8 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         layout: layout(),
         processor: ProcessorSpec {
             kind,
+            event_time_ttl: false,
+            output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),
             output_schema: output_schema(),
@@ -412,7 +414,6 @@ async fn replay(id: &str, script: Script, kind: ProcessorKind, batches: &[&[Inpu
         event_time: Some(2),
         backend: Arc::new(MemoryBackend::new()),
         restore: None,
-        restored_variables: vec![],
         callers: Arc::new(move || {
             Ok(Box::new(Scripted {
                 script,

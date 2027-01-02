@@ -27,6 +27,7 @@ use krishiv_exec::LocalState;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
 use krishiv_exec::python_relation::RunnerConf;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{MemoryBackend, StateOperatorId};
 use krishiv_stream::context::StreamTaskContext;
 use krishiv_stream::operator::{EmitStep, EmitTrigger, StreamStateOp};
@@ -198,6 +199,7 @@ impl Task {
                 eval_type,
                 key: struct_of("k", DataType::String),
                 state: groups.then(|| struct_of("n", DataType::Long)),
+                leading_keys: 0,
                 watermark_present: false,
                 conf: RunnerConf {
                     // Two rows a frame, so a key's rows cross frames.
@@ -216,6 +218,8 @@ impl Task {
             layout: layout(DataType::String),
             processor: ProcessorSpec {
                 kind,
+                event_time_ttl: false,
+                output_mode: OutputMode::Update,
                 key_fields: vec![Field::new("k", ArrowType::Utf8View, true)].into(),
                 input_schema: schema("v"),
                 output_schema: schema("n"),
@@ -227,7 +231,6 @@ impl Task {
             event_time: None,
             backend: Arc::new(MemoryBackend::new()),
             restore: None,
-            restored_variables: vec![],
             callers,
             max_rows_per_call: 1_000,
         })
@@ -245,7 +248,9 @@ impl Task {
             released: krishiv_stream::ReleasedThrough::default(),
             exec: krishiv_exec::testing::standalone_task_context().expect("context"),
         };
-        let local = operator.local_state(&context).await?;
+        let mut local = operator.local_state(&context).await?;
+        // The start of the first epoch takes the worker and runs `init`.
+        operator.emit(&epoch_start(0, 0), &mut local).await?;
         Ok(Self {
             operator,
             local,
@@ -261,15 +266,9 @@ impl Task {
     ) -> Result<Rows, KrishivError> {
         let epoch = EpochId(self.epoch);
         self.epoch += 1;
-        let start = EmitTrigger::EpochStart(Arc::new(EpochContext {
-            epoch,
-            batch_timestamp_us: now_ms * 1_000,
-            watermark: WatermarkView {
-                for_late_events_us: i64::MIN,
-                for_eviction_us: i64::MIN,
-            },
-        }));
-        self.operator.emit(&start, &mut self.local).await?;
+        self.operator
+            .emit(&epoch_start(epoch.0, now_ms), &mut self.local)
+            .await?;
         if !rows.is_empty() {
             self.operator
                 .process(0, &Batch::new(input(rows)), &mut self.local)?;
@@ -298,6 +297,17 @@ impl Task {
         out.sort();
         Ok(out)
     }
+}
+
+fn epoch_start(epoch: u64, now_ms: i64) -> EmitTrigger {
+    EmitTrigger::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: now_ms * 1_000,
+        watermark: WatermarkView {
+            for_late_events_us: i64::MIN,
+            for_eviction_us: i64::MIN,
+        },
+    }))
 }
 
 /// `rows` as the operator's input batch.
@@ -462,4 +472,44 @@ async fn a_task_without_a_free_worker_fails_at_once() {
     // The first is not disturbed.
     let out = first.epoch(1_100, &[(Some("a"), 1)]).await.unwrap();
     assert_eq!(out, [row("a", 2)]);
+}
+
+/// A `foreach` function of a query that keeps the session's only worker for its state.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreach_beside_a_stateful_task_runs_or_is_refused() {
+    const FOREACH: &str = "
+def f(partition, rows):
+    assert [r.v for r in rows] == [1, 2]
+    return iter(())
+";
+    let Some(python) = python() else { return };
+    let kind = ProcessorKind::GroupState(GroupStateTimeout::ProcessingTime);
+    for max_per_session in [1, 2] {
+        let udfs = udfs(&pool_of(&python, max_per_session));
+        let mut task = Task::new(&udfs, command(&python, GROUPS, 208), kind).await;
+        task.epoch(1_000, &[(Some("a"), 1)]).await.unwrap();
+        let payload = command(&python, FOREACH, 0);
+        let foreach = udfs.foreach_function(payload.command, &payload.python_ver);
+        let rows = input(&[(Some("a"), 1), (Some("b"), 2)]);
+        let rows = rows.project(&[1]).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(foreach.run(vec![rows], 0)));
+        let result = result
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("foreach ends while the stateful task is open");
+        if max_per_session == 1 {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.error_class(),
+                ErrorClass::KrishivPythonWorkerLimit,
+                "{error}"
+            );
+            assert!(error.to_string().contains("foreach"), "{error}");
+        } else {
+            result.unwrap();
+        }
+        // The stateful task is not disturbed.
+        let out = task.epoch(1_100, &[(Some("a"), 1)]).await.unwrap();
+        assert_eq!(out, [row("a", 2)]);
+    }
 }

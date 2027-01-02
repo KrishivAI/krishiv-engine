@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from krishiv import _native
-from krishiv.errors import UnsupportedOperationException, not_expected_type
+from krishiv.errors import UnsupportedOperationException, not_expected_type, not_implemented
 from krishiv.sql import functions as F
 from krishiv.sql.column import Column
 
@@ -105,6 +105,41 @@ class GroupedData:
         if eval_type is None:
             eval_type = PythonEvalType.SQL_GROUPED_MAP_ARROW_UDF
         return self._apply(pandas_udf(func, returnType=schema, functionType=eval_type))
+
+    def applyInPandasWithState(
+        self,
+        func: Any,
+        outputStructType: Any,
+        stateStructType: Any,
+        outputMode: str,
+        timeoutConf: str,
+    ) -> DataFrame:
+        """Not available in an embedded session (``NOT_IMPLEMENTED``)."""
+        raise not_implemented("GroupedData.applyInPandasWithState (in an embedded session)")
+
+    def transformWithStateInPandas(
+        self,
+        statefulProcessor: Any,
+        outputStructType: Any,
+        outputMode: str,
+        timeMode: str,
+        initialState: GroupedData | None = None,
+        eventTimeColumnName: str = "",
+    ) -> DataFrame:
+        """Not available in an embedded session (``NOT_IMPLEMENTED``); a PySpark client of a Krishiv server runs it."""
+        raise not_implemented("GroupedData.transformWithStateInPandas (in an embedded session)")
+
+    def transformWithState(
+        self,
+        statefulProcessor: Any,
+        outputStructType: Any,
+        outputMode: str,
+        timeMode: str,
+        initialState: GroupedData | None = None,
+        eventTimeColumnName: str = "",
+    ) -> DataFrame:
+        """Not available in an embedded session (``NOT_IMPLEMENTED``); a PySpark client of a Krishiv server runs it."""
+        raise not_implemented("GroupedData.transformWithState (in an embedded session)")
 
     def _apply(self, udf: Any) -> DataFrame:
         from krishiv.sql.dataframe import DataFrame

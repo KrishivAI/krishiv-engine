@@ -743,6 +743,7 @@ impl Decoder {
             Kind::StreamDeltaJoin(j) => self.stream_delta_join(j)?,
             Kind::StreamMatchJoin(j) => self.stream_match_join(j)?,
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
+            Kind::PythonStateful(p) => PhysNode::PythonStateful(Box::new(self.python_stateful(p)?)),
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
             Kind::StreamWatermark(w) => self.stream_watermark(w)?,

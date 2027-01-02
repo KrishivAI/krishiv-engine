@@ -83,6 +83,7 @@ impl PhysNode {
             | Self::PythonMap { .. }
             | Self::PythonGroupMap { .. }
             | Self::PythonCoGroupMap { .. }
+            | Self::PythonStateful(_)
             | Self::PythonUdtf { .. }
             | Self::PythonAggregate { .. }
             // Metrics are folded per attempt, and a limit counts the first rows.
@@ -105,11 +106,11 @@ impl PhysNode {
             | Self::StreamRecomputeGroups(_)
             | Self::StreamSymmetricJoin(_)
             | Self::StreamDedup(_)
+            | Self::StreamWatermark(_)
             | Self::StreamLimit(_)
             | Self::StreamTopN(_)
             | Self::StreamWindow(_)
             | Self::StreamSource(_)
-            | Self::StreamWatermark(_)
             // The same: what it emits is the change against the rows and match counts its state
             // held before the epoch, and it writes that state.
             | Self::StreamMatchJoin(_)

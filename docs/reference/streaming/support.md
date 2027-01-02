@@ -129,7 +129,8 @@ The `streaming_support_table` test of `krishiv-session` checks it against the ve
   rate sources into units as in Spark, but these are read one after the other: a larger number does not make the source
   faster, and a `foreach` writer gets every row in partition 0. Spark reads each partition in a task of its own.
 - The `noop` sink runs.
-- `TwsTester` (`pyspark.sql.streaming.tws_tester`) is not provided: Krishiv does not run `transformWithState`.
+- `TwsTester` (`pyspark.sql.streaming.tws_tester`) is not provided. A Krishiv server runs `transformWithState` of a
+  batch or streaming query and `applyInPandasWithState` of a streaming query for a PySpark client.
 
 ## Restarting from a checkpoint
 
@@ -177,6 +178,8 @@ checkpoint that holds state is refused for a query that keeps none.
 | Projection with another output schema | allowed if the sink accepts it | not checked: the sink gets the new schema | `krishiv-session/tests/streaming_queries.rs::a_restart_takes_a_projection_with_another_schema` |
 | A stateful operator added, removed or of another kind | not allowed | refused: `STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
 | Number or types of grouping, aggregate, deduplication or join columns | not allowed | refused: `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` or `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` | `plan_check/tests.rs::spark_api_restarts_match_spark_4_2_0` |
+| Input values or code of `transformWithState` and `applyInPandasWithState` | not named | allowed: the query goes on with its state. With `krishiv.stream.restore.onDefinitionChange=error`, other input values are refused (`STREAMING_STATEFUL_OPERATOR_NOT_MATCH_IN_STATE_METADATA`); other code is not noticed | `krishiv-udf-pool/tests/stateful_goldens.rs::a_restart_takes_other_values_and_refuses_another_key_type` |
+| Time mode, output mode or a state variable's kind or type of `transformWithState` | not named | refused: `STATE_STORE_INVALID_CONFIG_AFTER_RESTART`, `STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE`, or the key or value schema condition above | `krishiv-stream/src/stateful/tests.rs::a_restart_refuses_another_time_or_output_mode` |
 | Join type or condition, with the same state schema | not allowed or not defined | no checkpoint holds the state of a join: a join of two streams does not start | `krishiv-session/tests/streaming_queries.rs::a_join_of_two_streams_does_not_start` |
 
 ## Error conditions
@@ -185,7 +188,7 @@ checkpoint that holds state is refused for a query that keeps none.
 - **never raised**: nothing in Krishiv raises it yet.
 - **not applicable**: the condition belongs to a part of Spark that Krishiv does not have; the reason is given.
 
-28 raised, 137 never raised, 18 not applicable.
+35 raised, 130 never raised, 18 not applicable.
 
 | Condition | Spark | Result | Reason |
 |---|---|---|---|
@@ -258,9 +261,9 @@ checkpoint that holds state is refused for a query that keeps none.
 | `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` | 4.2.1, 4.3.0 | raised |  |
 | `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE` | 4.2.1, 4.3.0 | raised |  |
 | `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` | 4.2.1, 4.3.0 | raised |  |
-| `STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE` | 4.2.1, 4.3.0 | never raised |  |
-| `STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE` | 4.2.1, 4.3.0 | never raised |  |
+| `STATEFUL_PROCESSOR_INCORRECT_TIME_MODE_TO_ASSIGN_TTL` | 4.2.1, 4.3.0 | raised |  |
+| `STATEFUL_PROCESSOR_TTL_DURATION_MUST_BE_POSITIVE` | 4.2.1, 4.3.0 | raised |  |
+| `STATEFUL_PROCESSOR_UNKNOWN_TIME_MODE` | 4.2.1, 4.3.0 | raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.LAST_BATCH_ABANDONED_REPARTITION` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.LAST_BATCH_FAILED` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_REPARTITION_INVALID_CHECKPOINT.MISSING_OFFSET_SEQ_METADATA` | 4.2.1, 4.3.0 | never raised |  |
@@ -289,12 +292,12 @@ checkpoint that holds state is refused for a query that keeps none.
 | `STATE_STORE_HANDLE_NOT_INITIALIZED` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_STORE_INCORRECT_NUM_ORDERING_COLS_FOR_RANGE_SCAN` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_STORE_INCORRECT_NUM_PREFIX_COLS_FOR_PREFIX_SCAN` | 4.2.1, 4.3.0 | never raised |  |
-| `STATE_STORE_INVALID_CONFIG_AFTER_RESTART` | 4.2.1, 4.3.0 | never raised |  |
+| `STATE_STORE_INVALID_CONFIG_AFTER_RESTART` | 4.2.1, 4.3.0 | raised |  |
 | `STATE_STORE_INVALID_PROVIDER` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_STORE_INVALID_STAMP` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_STORE_INVALID_STATE_MACHINE_TRANSITION` | 4.2.1, 4.3.0 | never raised |  |
 | `STATE_STORE_INVALID_VALUE_SCHEMA_EVOLUTION` | 4.2.1, 4.3.0 | never raised |  |
-| `STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE` | 4.2.1, 4.3.0 | never raised |  |
+| `STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE` | 4.2.1, 4.3.0 | raised |  |
 | `STATE_STORE_KEY_ROW_FORMAT_VALIDATION_FAILURE` | 4.2.1, 4.3.0 | not applicable | Spark's `UnsafeRow` state encoding |
 | `STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE` | 4.2.1, 4.3.0 | raised |  |
 | `STATE_STORE_NULL_TYPE_ORDERING_COLS_NOT_SUPPORTED` | 4.2.1, 4.3.0 | never raised |  |

@@ -30,7 +30,7 @@ Paths are relative to this crate.
   `KRISHIV_PYTHON_WORKER_EXITED`. Results are checked as a relation task's are; `change_schema` is that of the 208
   state changes
 - `src/wire.rs` control messages (JSON, `SCM_RIGHTS`), memfds (`sealed_memfd`, `read_untrusted`)
-- `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
+- `src/runtime.rs` `SessionUdfs`: a session's payload store keyed by `(name, version)` as a `UdfRuntime`; its runner conf read at each `prepare` and `prepare_relation` from a `ConfSource` (`with_conf_source`, the session's live conf) or set with `set_runner_conf`; the session's DDL parser for the schemas of state variables (`with_schema_parser`; without one a stateful kind in a batch query is refused); a call of another kind than the payload's eval type (the store finds payloads by name and version only) is `KRISHIV_PYTHON_UDF_EVAL_TYPE_MISMATCH` before any worker starts (`check_eval_type`; a scalar call takes any scalar payload, `runs_as_scalar`: 100 or a `PythonEvalType::is_scalar` code, pinned to `worker.py`'s wrappers by a test, and the worker runs the payload's own eval type on purpose, since Connect registers a plain `@udf` as 100 and plans it as 101; a relation call needs its exact code, but for a grouped aggregate over a window, 202 as 203 and 252 as 253, `relation.rs` `runs_as`); each call
   runs on a pool call thread and is cancelled (worker killed, even one still starting) when its future is dropped
   (`with_worker`, shared with the relation tasks)
 - `src/relation.rs` the relation kinds (PR-26c-2: map 205/207, grouped map 201/209/215/216, cogrouped map 206/210,
@@ -46,11 +46,22 @@ Paths are relative to this crate.
   `INTERNAL_ERROR` (`Ending`), never a clean end; a `want` after `end` is a protocol break. `PoolSlots`: the
   session's relation slots, the call sites' capacity hint (design P3-T085 §3.3a)
 - `src/stateful/` stateful Python streaming (G19, P4-T033; design `0.4-T033-stateful-python.md` §5), Linux only.
+  `batch.rs` `transformWithState` of a batch query as a relation call (`RelationCallSpec::stateful`): a `BatchTask`
+  runs krishiv-stream's operator for one epoch over a state in memory. It opens with its first frame, joins frames to
+  about 8,192 rows or 16 MiB in fresh buffers (`joined_frames`: the operator charges whole buffers; a waiting frame is
+  charged the buffers it keeps, a slice much smaller than those is copied first, and no room for the next one ends the
+  wait), reads -1 as the watermark,
+  fires the timers up to the time of `prepare` once after the rows, and ends the worker in order (`Order::End`), so
+  that it is back in the pool; it needs `SessionUdfs::with_schema_parser` (PySpark sends state schemas as DDL).
   `caller.rs` `StatefulCallSpec` and krishiv-stream's `ProcessorCaller` over a worker: one worker and one relation
   slot for the streaming task's life, taken at once or not at all (tasks never give theirs back, so waiting could
-  hang the query); dropping the caller kills the worker. `protocol.rs` `StateProtocol`: answers PySpark's own
-  `StatefulProcessorApiClient` from a `KeyedStateServer`; it refuses keys outside the current call, ended iterators
-  and another protocol version, and pages lists and maps (1 MiB or 1,000 rows). An error of the user's code (SQLSTATE
+  hang the query); dropping the caller kills the worker. Each call's header has the epoch's number: the worker loads
+  the function again for each epoch. `protocol.rs` `StateProtocol`: answers PySpark's own
+  `StatefulProcessorApiClient` from a `KeyedStateServer`; our worker names a key by its
+  number in the call or among its expired timers (`key_at`), since the values the code sees (a local time, `nan` for a
+  null) may not lead back to it; it refuses keys outside the current call, ended iterators and another protocol version,
+  and pages lists and maps (1 MiB or 1,000 rows; a
+  page whose entries have all expired is skipped, not sent empty). A variable's TTL goes to krishiv-stream as it came. An error of the user's code (SQLSTATE
   class 0A, 22 or 42, or a reproduced Spark internal error) is answered with status 1 and raised by PySpark in that
   code, which may catch it; any other error (a breach, state, memory, cancellation) ends the attempt. `socket.rs` the framed state socket: a
   **socket pair**, not Spark's port or path, because a sandboxed worker may open neither; a length over 64 MiB fails
@@ -125,7 +136,14 @@ Paths are relative to this crate.
   room for (`served_by_waiting`) and the owner's next callbacks (they may wait behind an owner that waits for the
   running one). The callback's slot itself is taken in arrival order, so the passed waiters get
   their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
-  (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
+  (`take_slots`, never queued). Such a slot comes back only when its query ends, so `take_slots` refuses a request
+  that only that could serve (`SlotTake::TooMany`, `KRISHIV_PYTHON_WORKER_LIMIT`) instead of letting it wait, and
+  `try_take_now` wakes the waiters it may have blocked, which then refuse themselves (the check and the
+  waiter's place in the queue are under one lock). A `foreach` call holds no slot but its caller waits for it on a
+  thread (`submit_waited`): it is refused when the streaming queries' slots leave it no call, and dropped from the
+  queue when a later query takes the last one (`foreach.rs` reports both as `KRISHIV_PYTHON_WORKER_LIMIT`,
+  with the setting that refused the call: `calls.rs` `Bound`). A task with
+  its slot is submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`
   with its `#fragment` alias): paths checked by the first call that needs them, not when set (absolute, lexically canonical, a regular file opened by
@@ -169,6 +187,12 @@ Paths are relative to this crate.
 - `tests/relations.rs` each relation kind through the pool with real workers (same interpreter rule as below)
 - `tests/stateful.rs` a `StatefulOperator` over the pool with real workers: state, timers and timeouts over epochs, a
   user error, no free worker (same interpreter rule as below; `transformWithState` needs a client of Spark 4.1+)
+- `tests/stateful_goldens.rs` (feature `streaming`; `streaming-state` adds the cases that reuse a checkpoint) the 40
+  cases of `tests/spark-golden/streaming/stateful-python` run through a session and a real worker, compared with what
+  Spark gave: rows per batch, error class, end of the query. `tests/stateful_cases.py` records each case's calls and
+  input files with the generator's own code; `stateful_goldens/recorded.rs` reads one file per batch, as the
+  generator did. `KRISHIV_TEST_CASE=<id>` runs one case. One test restarts a recorded query with other values (goes on)
+  and with another key type (refused)
 - `tests/udtf.rs` the UDTFs through the pool: `eval`/`terminate` per kind, a partitioned `TABLE` argument, the
   `UDTF_*` errors, `analyze` and its result reaching `__init__`, large and oversize `analyze` data, constants of
   each type; `python/krishiv/_udf/udtf.py` is the Python side (a port of pyspark 4.2.0's `read_udtf` and

@@ -118,7 +118,7 @@ impl KeyedStateServer {
         let Some(TimeIndex::Timers(domain)) = self.time_index() else {
             return Err(StatefulProcessorCannotPerformOperationWithInvalidTimeMode {
                 operation_type: operation.to_owned(),
-                time_mode: "None".to_owned(),
+                time_mode: TimeMode::None.spark_name().to_owned(),
             }
             .into());
         };
@@ -184,7 +184,7 @@ impl KeyedStateServer {
         Ok(())
     }
 
-    /// Finds the earliest time of every key group of a restored task.
+    /// Finds the earliest time of every key group of a restored task, of its timers and of its expiring values.
     pub(super) async fn load_due(&mut self) -> Result<()> {
         if let Some(index) = self.time_index() {
             for group in self.groups.clone() {
@@ -192,7 +192,7 @@ impl KeyedStateServer {
                 self.reload_group(index, group).await?;
             }
         }
-        Ok(())
+        self.load_expiries().await
     }
 
     async fn reload_group(&mut self, index: TimeIndex, group: KeyGroup) -> Result<()> {

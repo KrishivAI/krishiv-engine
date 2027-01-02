@@ -1658,6 +1658,12 @@
     ],
     "sqlState" : "54000"
   },
+  "KRISHIV_STREAM_STATE_OF_DEVELOPMENT_BUILD" : {
+    "message" : [
+      "The streaming query refused to start: its checkpoint was written by a development build before 0.4.0, which kept the timers of transformWithState in another order. Start the query with a new checkpoint location."
+    ],
+    "sqlState" : "0A000"
+  },
   "KRISHIV_STREAM_STOP_TIMEOUT" : {
     "message" : [
       "Stream Execution thread for stream <query> failed to stop within <timeout> milliseconds (specified by spark.sql.streaming.stopTimeout). See the cause on what was being executed in the streaming query thread."

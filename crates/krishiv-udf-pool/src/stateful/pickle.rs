@@ -69,6 +69,15 @@ impl<'a> Pickled<'a> {
     }
 }
 
+/// The number a pickle of one Python `int` stands for, `None` for every other pickle.
+pub(crate) fn number(bytes: &[u8]) -> Option<i128> {
+    let pickled = read(bytes).ok()?;
+    match pickled.node(pickled.root()) {
+        Node::Int(number) => Some(*number),
+        _ => None,
+    }
+}
+
 /// A pickle that is damaged or outside what a state row holds: the worker broke the protocol.
 fn refused(what: &str) -> KrishivError {
     KrishivPythonWorkerExited {

@@ -86,6 +86,14 @@ Maps each group of the current `DataFrame` using a pandas UDF and returns the re
 `func` takes a `pandas.DataFrame` (or `(key, pandas.DataFrame)`, or an iterator of them) and
 returns a `pandas.DataFrame`; `schema` is its result's `StructType` or DDL string.
 
+### `applyInPandasWithState`
+
+```python
+def applyInPandasWithState(self, func: Any, outputStructType: Any, stateStructType: Any, outputMode: str, timeoutConf: str) -> DataFrame
+```
+
+Not available in an embedded session (`NOT_IMPLEMENTED`).
+
 ### `avg`
 
 ```python
@@ -242,6 +250,22 @@ The sum per group of each numeric column, as `pyspark.sql.GroupedData.sum`.
 |  Bob|       5|
 +-----+--------+
 ```
+
+### `transformWithState`
+
+```python
+def transformWithState(self, statefulProcessor: Any, outputStructType: Any, outputMode: str, timeMode: str, initialState: GroupedData | None=None, eventTimeColumnName: str='') -> DataFrame
+```
+
+Not available in an embedded session (`NOT_IMPLEMENTED`); a PySpark client of a Krishiv server runs it.
+
+### `transformWithStateInPandas`
+
+```python
+def transformWithStateInPandas(self, statefulProcessor: Any, outputStructType: Any, outputMode: str, timeMode: str, initialState: GroupedData | None=None, eventTimeColumnName: str='') -> DataFrame
+```
+
+Not available in an embedded session (`NOT_IMPLEMENTED`); a PySpark client of a Krishiv server runs it.
 
 ## `PandasCogroupedOps`
 

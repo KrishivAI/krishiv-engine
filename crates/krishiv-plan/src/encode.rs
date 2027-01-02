@@ -563,6 +563,24 @@ impl<'k, 'a> Encoder<'k, 'a> {
         }
     }
 
+    /// A stateful map, out of line so [`Self::plan_fields`] keeps its frame,
+    /// as [`Self::update_fields`].
+    #[inline(never)]
+    fn stateful_map(&mut self, m: &'a crate::StatefulMap) {
+        self.exprs(&m.keys);
+        self.bool(m.initial_state.is_some());
+        if let Some(i) = &m.initial_state {
+            self.exprs(&i.keys);
+        }
+        self.python_udf(&m.udf, &m.output);
+        self.str(m.output_mode.name());
+        self.str(m.kind.name());
+        self.str(m.kind.time_name());
+        if let crate::StatefulKind::GroupState { state, .. } = &m.kind {
+            self.lossless_type(state);
+        }
+    }
+
     fn plan_fields(&mut self, p: &'a LogicalPlan) {
         self.u8(plan_tag(&p.node));
         match &p.node {
@@ -1041,6 +1059,7 @@ impl<'k, 'a> Encoder<'k, 'a> {
                 self.exprs(keys);
                 self.python_udf(udf, output);
             }
+            PlanNode::StatefulMap(m) => self.stateful_map(m),
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,

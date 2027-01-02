@@ -13,6 +13,7 @@ use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
 use bytes::Bytes;
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use krishiv_exec::exchange::stream::BarrierKind;
 use krishiv_exec::rows::norm_key::NormKeyEncoder;
@@ -24,6 +25,7 @@ use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, NoDataEpoch};
 
+use super::initial::{InitialRows, of_groups};
 use super::layout::{Layout, STATE_NAME, internal};
 use super::overlay::Store;
 use super::server::{HandleState, KeyedStateServer, VariableDefinition};
@@ -62,8 +64,6 @@ pub struct StatefulOperatorSpec {
     pub backend: Arc<dyn StateBackend>,
     /// The checkpoint to restore; `None` for a new query.
     pub restore: Option<RestoreFrom>,
-    /// The state variables the restored state holds.
-    pub restored_variables: Vec<VariableDefinition>,
     /// Makes the callers of the user's code.
     pub callers: SharedCallerFactory,
     /// A call ends with the key that brings it to so many rows.
@@ -71,9 +71,17 @@ pub struct StatefulOperatorSpec {
 }
 
 /// The operator of `transformWithState` and `applyInPandasWithState`.
-#[derive(Debug)]
 pub struct StatefulOperator {
     spec: StatefulOperatorSpec,
+    initial_rows: Option<Arc<dyn InitialRows>>,
+}
+
+impl fmt::Debug for StatefulOperator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatefulOperator")
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for StatefulOperatorSpec {
@@ -119,7 +127,46 @@ impl StatefulOperator {
         if spec.max_rows_per_call == 0 {
             return Err(internal("a call of a stateful operator needs rows"));
         }
-        Ok(Self { spec })
+        Ok(Self {
+            spec,
+            initial_rows: None,
+        })
+    }
+
+    /// The operator reading its initial state from `rows` when a new query opens its state, not from its input 1.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when the processor takes no initial state.
+    pub fn with_initial_rows(mut self, rows: Arc<dyn InitialRows>) -> Result<Self> {
+        if self.spec.processor.initial_state_schema.is_none() {
+            return Err(internal("initial rows without an initial state"));
+        }
+        self.initial_rows = Some(rows);
+        Ok(self)
+    }
+
+    /// The rows of the initial state that belong to the task.
+    async fn read_initial(
+        &self,
+        rows: &dyn InitialRows,
+        ctx: &StreamTaskContext,
+        encoder: &NormKeyEncoder,
+        server: &mut KeyedStateServer,
+    ) -> Result<Buffer> {
+        let mut buffer = Buffer::default();
+        let mut batches = rows.read(ctx).await?;
+        while let Some(data) = batches.next().await {
+            let data = data?;
+            let columns = key_columns(&data, &self.spec.initial_state_key_ordinals);
+            let data = of_groups(data, &columns, encoder, &ctx.key_groups)?;
+            if data.num_rows() > 0 {
+                let bytes = data.get_array_memory_size();
+                server.store.memory().try_grow(bytes)?;
+                buffer.charged += bytes;
+                buffer.batches.push(data);
+            }
+        }
+        Ok(buffer)
     }
 
     /// The name of the operator's one state for keys of `key_types`.
@@ -130,6 +177,11 @@ impl StatefulOperator {
         Ok(NormKeyEncoder::new(key_types)?.state_name(STATE_NAME))
     }
 
+    /// Opens the state of a task and reads its initial rows, but takes no caller: a caller may hold a Python worker for
+    /// the query's life, and the plan of the initial rows may need one of the same session. The stages of a chain all
+    /// open before the first [`EmitTrigger::EpochStart`], which takes the callers ([`Self::start_caller`]). Tasks that
+    /// run side by side would need the same order between them; a stateful query has one task
+    /// ([`LoweredQuery::tasks`](crate::lower::LoweredQuery::tasks)).
     async fn open(&self, ctx: &StreamTaskContext) -> Result<Task> {
         let spec = &self.spec;
         let encoder = NormKeyEncoder::new(&spec.key_types)?;
@@ -154,23 +206,32 @@ impl StatefulOperator {
             operator: spec.operator,
             slot: place.slot,
         };
-        let restored = spec.restored_variables.clone();
-        let mut server =
-            KeyedStateServer::new(store, layout, spec.processor.kind, groups, restored);
-        if restores {
+        let mut server = KeyedStateServer::new(store, layout, spec.processor.kind, groups);
+        server.event_time_ttl = spec.processor.event_time_ttl;
+        if let Some(from) = spec.restore.as_ref().filter(|_| restores) {
+            let own = (from.snapshots.iter()).filter(|s| {
+                s.namespace.query == ctx.query && s.namespace.operator == spec.operator
+            });
+            server
+                .load_definitions(own.map(|snapshot| &snapshot.groups))
+                .await?;
             server.load_due().await?;
         }
-        let mut caller = spec.callers.caller()?;
-        caller.open(&spec.processor, &mut server).await?;
-        server.handle_state = HandleState::Initialized;
-        server.set_keys(Vec::new());
+        let takes_initial = !restores && spec.processor.initial_state_schema.is_some();
+        let initial = match &self.initial_rows {
+            Some(rows) if takes_initial => {
+                self.read_initial(rows.as_ref(), ctx, &encoder, &mut server)
+                    .await?
+            }
+            _ => Buffer::default(),
+        };
         Ok(Task {
             server,
-            caller,
+            caller: None,
             encoder,
             input: Buffer::default(),
-            initial: Buffer::default(),
-            takes_initial: !restores && spec.processor.initial_state_schema.is_some(),
+            initial,
+            takes_initial,
             epoch: None,
             phase: Phase::InitialState,
             sorted: None,
@@ -179,10 +240,28 @@ impl StatefulOperator {
         })
     }
 
+    /// Takes the caller of a task and runs the user's `init`, once.
+    async fn start_caller(&self, task: &mut Task) -> Result<()> {
+        if task.caller.is_some() {
+            return Ok(());
+        }
+        let processor = &self.spec.processor;
+        let mut caller = self.spec.callers.caller()?;
+        caller.open(processor, &mut task.server).await?;
+        // After `init`: Spark names a changed variable before a changed mode.
+        task.server.check_modes(processor.output_mode)?;
+        task.server.handle_state = HandleState::Initialized;
+        task.server.set_keys(Vec::new());
+        task.caller = Some(caller);
+        Ok(())
+    }
+
     async fn barrier(&self, task: &mut Task) -> Result<Option<Batch>> {
+        let no_caller = || internal("a stateful operator got a barrier before its first epoch");
         loop {
             if let Some(expired) = &task.running {
-                match task.caller.step(&mut task.server).await? {
+                let caller = task.caller.as_mut().ok_or_else(no_caller)?;
+                match caller.step(&mut task.server).await? {
                     CallStep::Output(rows) => {
                         let schema = &self.spec.processor.output_schema;
                         if rows.schema().fields() != schema.fields() {
@@ -206,7 +285,7 @@ impl StatefulOperator {
             let Some((call, expired)) = self.next_call(task).await? else {
                 return Ok(None);
             };
-            task.caller.start(call)?;
+            task.caller.as_mut().ok_or_else(no_caller)?.start(call)?;
             task.running = Some(expired);
         }
     }
@@ -325,7 +404,7 @@ struct Entry {
     row: usize,
 }
 
-/// A buffer sorted by key group and key. The rows of a key keep their order.
+/// A buffer sorted by key, over all key groups, as Spark sorts a partition. The rows of a key keep their order.
 struct Sorted {
     batches: Vec<RecordBatch>,
     entries: Vec<Entry>,
@@ -364,7 +443,7 @@ impl Sorted {
                 row,
             }));
         }
-        entries.sort_by(|a, b| (a.group, &a.user).cmp(&(b.group, &b.user)));
+        entries.sort_by(|a, b| a.user.cmp(&b.user));
         let mut held = HashSet::new();
         for batch in &buffer.batches {
             new_buffer_bytes(batch, &mut held);
@@ -395,7 +474,7 @@ impl Sorted {
             let from = self.next;
             let same = self.entries[from..]
                 .iter()
-                .take_while(|entry| entry.group == first.group && entry.user == first.user);
+                .take_while(|entry| entry.user == first.user);
             self.next += same.count();
             let columns = key_columns(&self.batches[first.batch], key_ordinals);
             let mut row = Vec::new();
@@ -491,7 +570,8 @@ enum Phase {
 /// The local state of one task.
 struct Task {
     server: KeyedStateServer,
-    caller: Box<dyn ProcessorCaller>,
+    /// Taken at the first epoch.
+    caller: Option<Box<dyn ProcessorCaller>>,
     encoder: NormKeyEncoder,
     input: Buffer,
     initial: Buffer,
@@ -515,6 +595,7 @@ impl Task {
     fn start_epoch(&mut self, epoch: &Arc<EpochContext>) {
         // Spark's times are whole milliseconds, and 0 stands for no watermark.
         let ms = |us: i64| us.div_euclid(1_000).max(0);
+        self.server.epoch = epoch.epoch.0;
         self.server.batch_ms = ms(epoch.batch_timestamp_us);
         self.server.watermark_ms = ms(epoch.watermark.for_eviction_us);
         self.server.handle_state = HandleState::Initialized;
@@ -522,13 +603,22 @@ impl Task {
     }
 }
 
-/// The state variables of a task of a [`StatefulOperator`], to be stored with its snapshots and given back as
-/// [`StatefulOperatorSpec::restored_variables`].
+/// The state variables of a task of a [`StatefulOperator`]: those `init` defined and those only its restored state
+/// has.
 ///
 /// # Errors
 /// `INTERNAL_ERROR` for the state of another operator.
 pub fn state_definitions(local: &mut LocalState) -> Result<Vec<VariableDefinition>> {
     Ok(Task::of(local)?.server.definitions())
+}
+
+/// How many state values of a task expired and were removed since it started: Spark's
+/// `numValuesRemovedDueToTTLExpiry`, summed over the epochs.
+///
+/// # Errors
+/// `INTERNAL_ERROR` for the state of another operator.
+pub fn expired_values(local: &mut LocalState) -> Result<u64> {
+    Ok(Task::of(local)?.server.expiries.removed)
 }
 
 /// The next time in milliseconds at which a timer or timeout of a task may be due, for epochs without data.
@@ -599,6 +689,7 @@ impl StreamStateOp for StatefulOperator {
             let task = Task::of(local)?;
             let frame = match trigger {
                 EmitTrigger::EpochStart(epoch) => {
+                    self.start_caller(task).await?;
                     task.start_epoch(epoch);
                     return Ok(EmitStep::Done(None));
                 }
@@ -616,6 +707,9 @@ impl StreamStateOp for StatefulOperator {
             if let Some(rows) = self.barrier(task).await? {
                 return Ok(EmitStep::Batch(rows));
             }
+            // After the timers, as in Spark, and before the commit, so that the epoch's writes and the removal of what
+            // expired are one change of the state.
+            task.server.sweep_expired().await?;
             let snapshots = match frame.kind {
                 BarrierKind::EpochOnly => None,
                 BarrierKind::Checkpoint => Some(vec![task.server.store.commit(frame.epoch).await?]),
@@ -634,6 +728,17 @@ impl StreamStateOp for StatefulOperator {
         _local: &'a mut LocalState,
     ) -> BoxFuture<'a, Result<usize>> {
         Box::pin(async { Ok(0) })
+    }
+
+    fn may_expire_state(&self) -> bool {
+        // Whether a variable has a time to live is known only when the user's `init` has run.
+        match self.spec.processor.kind {
+            ProcessorKind::TransformWithState(TimeMode::ProcessingTime) => true,
+            ProcessorKind::TransformWithState(TimeMode::EventTime) => {
+                self.spec.processor.event_time_ttl
+            }
+            _ => false,
+        }
     }
 
     fn no_data_epoch(&self) -> NoDataEpoch {

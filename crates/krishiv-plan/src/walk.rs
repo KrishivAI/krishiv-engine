@@ -268,6 +268,7 @@ pub(crate) fn all_resolved(root: Node<'_>) -> bool {
                 | PlanNode::Sample { .. }
                 | PlanNode::MapPartitions { .. }
                 | PlanNode::GroupMap { .. }
+                | PlanNode::StatefulMap(_)
                 | PlanNode::CoGroupMap { .. }
                 | PlanNode::PythonTableFunction { .. }
                 | PlanNode::ReplicateRows { .. } => true,
@@ -561,6 +562,15 @@ impl Teardown {
             | PlanNode::StreamDeduplicate { input, keys, .. } => {
                 self.plans.push(input);
                 self.exprs.extend(keys);
+            }
+            PlanNode::StatefulMap(m) => {
+                let m = *m;
+                self.plans.push(m.input);
+                self.exprs.extend(m.keys);
+                if let Some(i) = m.initial_state {
+                    self.plans.push(i.input);
+                    self.exprs.extend(i.keys);
+                }
             }
             PlanNode::CoGroupMap {
                 left,

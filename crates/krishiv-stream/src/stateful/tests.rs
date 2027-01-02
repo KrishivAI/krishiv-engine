@@ -10,10 +10,14 @@ use arrow_array::types::Int64Type;
 use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray, TimestampMicrosecondArray};
 use arrow_schema::{DataType as ArrowType, Field, Schema, SchemaRef, TimeUnit};
 use bytes::Bytes;
+use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::stream::BoxStream;
 use krishiv_exec::exchange::stream::{BarrierFrame, BarrierKind};
+use krishiv_exec::rows::norm_key::NormKeyEncoder;
 use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_kernels::hash::routing::KEY_GROUPS;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::{
     KeyGroup, MemoryBackend, StateBackend, StateOperatorId, StateSlot, StateSnapshot,
 };
@@ -22,8 +26,9 @@ use krishiv_types::batch::Batch;
 use krishiv_types::stream::{EpochContext, EpochId, NoDataEpoch, QueryId, TaskId, WatermarkView};
 
 use super::group_state::GroupStateChange;
+use super::initial::InitialRows;
 use super::layout::{
-    GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
+    Expiry, GroupStateValue, Layout, NO_TIMEOUT, TAG_LIST, TAG_VALUE, TimeIndex, decode_value,
     encode_value, internal, prefix_end, timer_ms,
 };
 use super::operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
@@ -37,6 +42,7 @@ use crate::context::StreamTaskContext;
 use crate::operator::{EmitStep, EmitTrigger, StreamStateOp};
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 
+mod expiry;
 mod golden;
 
 const LATE_FREE: i64 = i64::MIN;
@@ -161,7 +167,7 @@ impl Counter {
             let added = i64::try_from(values.len()).unwrap();
             let count = if let Some(id) = self.count {
                 let count = number(state.value(id).await?.as_ref()) + added;
-                state.set_value(id, &count.to_be_bytes())?;
+                state.set_value(id, &count.to_be_bytes()).await?;
                 if self.script.timers {
                     for ms in values {
                         state.register_timer(*ms).await?;
@@ -258,7 +264,7 @@ impl ProcessorCaller for Counter {
                         state.set_key(at)?;
                         let value = values[span.rows.start].to_be_bytes();
                         if let Some(id) = self.count {
-                            state.set_value(id, &value)?;
+                            state.set_value(id, &value).await?;
                         }
                     }
                     Vec::new()
@@ -292,6 +298,7 @@ fn variable(name: &str, kind: VariableKind) -> VariableDefinition {
         kind,
         key_schema: (kind == VariableKind::Map).then(|| Arc::clone(&schema)),
         value_schema: schema,
+        ttl_ms: None,
     }
 }
 
@@ -311,6 +318,26 @@ fn context(key_groups: std::ops::Range<u32>) -> StreamTaskContext {
     }
 }
 
+/// Initial rows `(key, value)`, a batch each, that count how often they are read.
+#[derive(Debug, Default)]
+struct InitialTable {
+    rows: Vec<(i64, i64)>,
+    reads: AtomicUsize,
+}
+
+impl InitialRows for InitialTable {
+    fn read<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<RecordBatch>>>> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let batches: Vec<_> = (self.rows.iter())
+            .map(|row| Ok(initial(&[*row]).into_parts().0))
+            .collect();
+        Box::pin(async move { Ok(futures::stream::iter(batches).boxed()) })
+    }
+}
+
 /// A query of one or more tasks over one backend.
 struct Query {
     backend: Arc<dyn StateBackend>,
@@ -318,6 +345,7 @@ struct Query {
     script: Script,
     steps_left: Arc<AtomicUsize>,
     with_initial: bool,
+    initial_table: Option<Arc<InitialTable>>,
     max_rows: usize,
 }
 
@@ -329,6 +357,7 @@ impl Query {
             script,
             steps_left: Arc::new(AtomicUsize::new(usize::MAX)),
             with_initial: false,
+            initial_table: None,
             max_rows: 2,
         }
     }
@@ -349,6 +378,8 @@ impl Query {
             layout: layout(),
             processor: ProcessorSpec {
                 kind: self.kind,
+                event_time_ttl: false,
+                output_mode: OutputMode::Update,
                 key_fields: vec![int("k")].into(),
                 input_schema: input_schema(),
                 output_schema: output_schema(),
@@ -360,11 +391,17 @@ impl Query {
             event_time: Some(2),
             backend: Arc::clone(&self.backend),
             restore: RestoreFrom::for_tests(restore),
-            restored_variables: vec![],
             callers: Arc::new(callers),
             max_rows_per_call: self.max_rows,
         })
         .unwrap();
+        let operator = match &self.initial_table {
+            Some(table) => {
+                let rows: Arc<dyn InitialRows> = Arc::<InitialTable>::clone(table);
+                operator.with_initial_rows(rows).unwrap()
+            }
+            None => operator,
+        };
         let local = operator.local_state(&context(groups)).await.unwrap();
         TaskRun { operator, local }
     }
@@ -372,6 +409,17 @@ impl Query {
     async fn whole(&self, restore: &[StateSnapshot]) -> TaskRun {
         self.task(0..KEY_GROUPS, restore).await
     }
+}
+
+fn epoch_start(epoch: u64, times: Times) -> EmitTrigger {
+    EmitTrigger::EpochStart(Arc::new(EpochContext {
+        epoch: EpochId(epoch),
+        batch_timestamp_us: times.batch,
+        watermark: WatermarkView {
+            for_late_events_us: times.late,
+            for_eviction_us: times.eviction,
+        },
+    }))
 }
 
 struct TaskRun {
@@ -404,15 +452,17 @@ fn watermark_ms(ms: i64) -> Times {
 }
 
 impl TaskRun {
+    /// A task whose user's code has run `init`, which the start of its first epoch does.
+    async fn opened(operator: StatefulOperator, groups: std::ops::Range<u32>) -> Result<Self> {
+        let local = operator.local_state(&context(groups)).await?;
+        let mut task = Self { operator, local };
+        let start = epoch_start(0, at_ms(0));
+        task.operator.emit(&start, &mut task.local).await?;
+        Ok(task)
+    }
+
     async fn start(&mut self, epoch: u64, times: Times) {
-        let start = EmitTrigger::EpochStart(Arc::new(EpochContext {
-            epoch: EpochId(epoch),
-            batch_timestamp_us: times.batch,
-            watermark: WatermarkView {
-                for_late_events_us: times.late,
-                for_eviction_us: times.eviction,
-            },
-        }));
+        let start = epoch_start(epoch, times);
         let step = self.operator.emit(&start, &mut self.local).await.unwrap();
         assert!(matches!(step, EmitStep::Done(None)));
     }
@@ -525,16 +575,22 @@ fn time_index_is_in_time_order_and_splits_back() {
 }
 
 #[test]
-fn timers_of_a_key_are_one_range_in_time_order() {
+fn timers_of_a_key_are_one_range_in_the_order_spark_lists_them() {
     let key = state_key(5, b"user");
     let prefix = LAYOUT.timers_of_key(&key, 1).unwrap();
-    let early = LAYOUT.timer_by_key(&key, 1, -7).unwrap();
-    let late = LAYOUT.timer_by_key(&key, 1, 9).unwrap();
-    assert!(early < late && early.starts_with(&prefix) && late.starts_with(&prefix));
-    assert_eq!(
-        (timer_ms(&early).unwrap(), timer_ms(&late).unwrap()),
-        (-7, 9)
-    );
+    // The orders of the goldens `tws-timer-calls` and `tws-timer-registered-while-firing`.
+    for listed in [
+        &[20_000, 30_000, 9_000_000, 100_000, -7][..],
+        &[90_000, 3_000, 2_000, 1_000],
+    ] {
+        let mut keys: Vec<_> = (listed.iter())
+            .map(|ms| LAYOUT.timer_by_key(&key, 1, *ms).unwrap())
+            .collect();
+        assert!(keys.iter().all(|k| k.starts_with(&prefix)));
+        keys.sort();
+        let times: Vec<_> = keys.iter().map(|k| timer_ms(k).unwrap()).collect();
+        assert_eq!(times, listed);
+    }
     assert!(timer_ms(b"short").is_err());
 }
 
@@ -556,10 +612,26 @@ fn variables_do_not_share_a_prefix() {
 #[test]
 fn values_and_group_states_read_back_and_damage_is_refused() {
     for value in [&b""[..], b"\0abc"] {
-        assert_eq!(decode_value(&encode_value(value)).unwrap(), value);
+        for expiry in [
+            None,
+            Some(Expiry::At(i64::MIN)),
+            Some(Expiry::At(7)),
+            Some(Expiry::Pending(7)),
+        ] {
+            let stored = encode_value(value, expiry);
+            let read = (Bytes::copy_from_slice(value), expiry);
+            assert_eq!(decode_value(&stored).unwrap(), read);
+        }
     }
     assert!(decode_value(&Bytes::new()).is_err());
     assert!(decode_value(&Bytes::from_static(&[9, 1])).is_err());
+    assert!(decode_value(&Bytes::from_static(&[1, 1])).is_err());
+    assert!(decode_value(&Bytes::from_static(&[4, 1])).is_err());
+    // The stored bytes: an expiry time, and a time to live that has not begun.
+    let at = encode_value(b"v", Some(Expiry::At(7)));
+    assert_eq!(at, b"\x01\0\0\0\0\0\0\0\x07v"[..]);
+    let pending = encode_value(b"v", Some(Expiry::Pending(7)));
+    assert_eq!(pending, b"\x04\0\0\0\0\0\0\0\x07v"[..]);
     for value in [None, Some(Bytes::new()), Some(Bytes::from_static(b"v"))] {
         for timeout_ms in [NO_TIMEOUT, 0, 77] {
             let state = GroupStateValue {
@@ -905,9 +977,9 @@ impl ProcessorCaller for Checks {
             assert_eq!(state.list_len(list).await?, 0);
 
             assert!(!state.map_exists(map).await?);
-            state.map_put(map, b"y", b"2")?;
-            state.map_put(map, b"x", b"1")?;
-            state.map_put(map, b"z", b"3")?;
+            state.map_put(map, b"y", b"2").await?;
+            state.map_put(map, b"x", b"1").await?;
+            state.map_put(map, b"z", b"3").await?;
             state.map_remove(map, b"z")?;
             assert_eq!(state.map_get(map, b"y").await?.as_deref(), Some(&b"2"[..]));
             assert_eq!(state.map_get(map, b"z").await?, None);
@@ -958,7 +1030,8 @@ async fn timers_need_a_time_mode() {
     task.feed(0, &rows(&[(1, 1, None)]));
     let error = condition(task.end(0, BarrierKind::Checkpoint).await);
     assert!(
-        error.contains("STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE"),
+        error.contains("STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_TIME_MODE")
+            && error.contains("timeMode=NoTime"),
         "{error}"
     );
 }
@@ -1079,12 +1152,211 @@ async fn a_restore_needs_a_snapshot_that_covers_the_task() {
     assert!(operator.local_state(&context(0..KEY_GROUPS)).await.is_err());
 }
 
+/// Defines its variables in `init` and does nothing else.
+struct Defines(Vec<VariableDefinition>);
+
+impl ProcessorCaller for Defines {
+    fn open<'a>(
+        &'a mut self,
+        _spec: &'a ProcessorSpec,
+        state: &'a mut KeyedStateServer,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            for definition in &self.0 {
+                state.define(definition.clone())?;
+            }
+            Ok(())
+        })
+    }
+
+    fn start(&mut self, _call: Call) -> Result<()> {
+        Ok(())
+    }
+
+    fn step<'a>(&'a mut self, _state: &'a mut KeyedStateServer) -> BoxFuture<'a, Result<CallStep>> {
+        Box::pin(async { Ok(CallStep::Done) })
+    }
+}
+
+#[tokio::test]
+async fn a_restart_refuses_a_variable_of_another_kind_or_schema() {
+    let query = Query::new(PROCESSING, Script::default());
+    let open = async |definitions: Vec<VariableDefinition>, restore: &[StateSnapshot]| {
+        let operator = StatefulOperator::new(StatefulOperatorSpec {
+            restore: RestoreFrom::for_tests(restore),
+            callers: Arc::new(move || {
+                Ok(Box::new(Defines(definitions.clone())) as Box<dyn ProcessorCaller>)
+            }),
+            ..checks_spec(&query)
+        })
+        .unwrap();
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
+    };
+    let (seen, by_name) = (
+        variable("seen", VariableKind::Value),
+        variable("by_name", VariableKind::Map),
+    );
+    let mut task = open(vec![seen.clone(), by_name.clone()], &[])
+        .await
+        .unwrap();
+    let (_, first) = task.epoch(0, at_ms(1), &[(1, 1, None)]).await;
+
+    let schema = |name: &str, data_type, nullable| -> SchemaRef {
+        Arc::new(Schema::new(vec![Field::new(name, data_type, nullable)]))
+    };
+    let value = |value_schema| VariableDefinition {
+        value_schema,
+        ..seen.clone()
+    };
+    let key = |key_schema| VariableDefinition {
+        key_schema: Some(key_schema),
+        ..by_name.clone()
+    };
+    let stored = &by_name.value_schema.field(0).clone();
+    let (long, text) = (ArrowType::Int64, ArrowType::Utf8);
+    const KEY: &str = "STATE_STORE_KEY_SCHEMA_NOT_COMPATIBLE";
+    const VALUE: &str = "STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE";
+    const KIND: &str = "STATE_STORE_INVALID_VARIABLE_TYPE_CHANGE";
+    // Spark 4.2.0's answers: the golden case `tws_restart_changes_a_variable`.
+    let changes = [
+        (variable("seen", VariableKind::List), Some(KIND)),
+        (variable("seen", VariableKind::Map), Some(KEY)),
+        (variable("by_name", VariableKind::Value), Some(KEY)),
+        (
+            key(schema("value", text.clone(), stored.is_nullable())),
+            Some(KEY),
+        ),
+        (
+            value(schema("value", text, stored.is_nullable())),
+            Some(VALUE),
+        ),
+        (
+            value(schema("other", long.clone(), stored.is_nullable())),
+            None,
+        ),
+        (
+            key(schema("other", long.clone(), stored.is_nullable())),
+            None,
+        ),
+        (value(schema("value", long.clone(), false)), None),
+        (
+            VariableDefinition {
+                ttl_ms: Some(5),
+                ..seen.clone()
+            },
+            Some(VALUE),
+        ),
+    ];
+    for (definition, class) in changes {
+        let opened = open(vec![definition.clone()], &first).await;
+        let error = opened.err().map(|error| error.to_string());
+        match class {
+            None => assert_eq!(error, None, "{definition:?}"),
+            Some(class) => assert!(
+                error.as_ref().is_some_and(|error| error.contains(class)),
+                "{definition:?}: {error:?}"
+            ),
+        }
+    }
+
+    // An accepted change leaves the first definition in place: what it allows, a later start may still use.
+    let narrowed = value(schema("value", long.clone(), false));
+    let mut task = open(vec![narrowed], &first).await.unwrap();
+    let (_, later) = task.epoch(1, at_ms(2), &[(1, 1, None)]).await;
+    assert!(open(vec![seen.clone()], &later).await.is_ok());
+
+    // A variable that `init` leaves out keeps its definition, so a later start still checks it.
+    let added = variable("added", VariableKind::Value);
+    let mut task = open(vec![seen.clone(), added], &first).await.unwrap();
+    let (_, second) = task.epoch(1, at_ms(2), &[(1, 1, None)]).await;
+    assert!(open(vec![seen, by_name], &second).await.is_ok());
+    let refused = open(vec![variable("by_name", VariableKind::Value)], &second).await;
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn a_restart_refuses_another_time_or_output_mode() {
+    let query = Query::new(PROCESSING, Script::default());
+    let open = async |kind, output_mode, restore: &[StateSnapshot]| {
+        let mut spec = checks_spec(&query);
+        spec.processor.kind = kind;
+        spec.processor.output_mode = output_mode;
+        spec.restore = RestoreFrom::for_tests(restore);
+        spec.callers = Arc::new(|| Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>));
+        let operator = StatefulOperator::new(spec).unwrap();
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
+    };
+    let mut task = open(PROCESSING, OutputMode::Update, &[]).await.unwrap();
+    let (_, first) = task.epoch(0, at_ms(1), &[(1, 1, None)]).await;
+    assert!(open(PROCESSING, OutputMode::Update, &first).await.is_ok());
+
+    let timeless = ProcessorKind::TransformWithState(TimeMode::None);
+    for (kind, output_mode, text) in [
+        (
+            timeless,
+            OutputMode::Update,
+            "Cannot change timeMode from ProcessingTime to NoTime",
+        ),
+        (
+            timeless,
+            OutputMode::Append,
+            "Cannot change timeMode from ProcessingTime to NoTime",
+        ),
+        (
+            PROCESSING,
+            OutputMode::Append,
+            "Cannot change outputMode from Update to Append",
+        ),
+    ] {
+        let error = open(kind, output_mode, &first)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("STATE_STORE_INVALID_CONFIG_AFTER_RESTART") && error.contains(text),
+            "{error}"
+        );
+    }
+}
+
+/// Builds before the release of 0.4.0 kept timers in another order, and no modes.
+#[tokio::test]
+async fn a_checkpoint_without_modes_is_refused_by_name() {
+    let query = Query::new(PROCESSING, Script::default());
+    let open = async |kind, restore: &[StateSnapshot]| {
+        let mut spec = checks_spec(&query);
+        spec.processor.kind = kind;
+        spec.restore = RestoreFrom::for_tests(restore);
+        spec.callers = Arc::new(|| Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>));
+        let operator = StatefulOperator::new(spec).unwrap();
+        TaskRun::opened(operator, 0..KEY_GROUPS).await
+    };
+    // Group state has no modes either, so its checkpoint looks like one of such a build.
+    let groups = ProcessorKind::GroupState(GroupStateTimeout::None);
+    let mut task = open(groups, &[]).await.unwrap();
+    let (_, without) = task.epoch(0, at_ms(1), &[(1, 1, None)]).await;
+    assert!(open(groups, &without).await.is_ok());
+
+    let error = open(PROCESSING, &without).await.err().unwrap();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_STREAM_STATE_OF_DEVELOPMENT_BUILD"
+    );
+    // What a failed query shows: an error's own message, without its causes.
+    let text = error.to_string();
+    assert!(text.contains("development build before 0.4.0"), "{text}");
+    assert!(text.contains("new checkpoint location"), "{text}");
+}
+
 fn checks_spec(query: &Query) -> StatefulOperatorSpec {
     StatefulOperatorSpec {
         operator: StateOperatorId(3),
         layout: layout(),
         processor: ProcessorSpec {
             kind: query.kind,
+            event_time_ttl: false,
+            output_mode: OutputMode::Update,
             key_fields: vec![int("k")].into(),
             input_schema: input_schema(),
             output_schema: output_schema(),
@@ -1096,7 +1368,6 @@ fn checks_spec(query: &Query) -> StatefulOperatorSpec {
         event_time: None,
         backend: Arc::clone(&query.backend),
         restore: None,
-        restored_variables: vec![],
         callers: Arc::new(|| Ok(Box::new(Checks::default()) as Box<dyn ProcessorCaller>)),
         max_rows_per_call: 10,
     }
@@ -1118,4 +1389,106 @@ async fn the_initial_state_comes_before_the_data_and_only_once() {
     let mut task = query.whole(&snapshots).await;
     let (out, _) = task.epoch(1, at_ms(2), &[(2, 0, None)]).await;
     assert_eq!(out, [row(2, "data", 51)]);
+}
+
+#[tokio::test]
+async fn a_new_query_reads_the_initial_rows_and_a_restored_one_does_not() {
+    let table = Arc::new(InitialTable {
+        rows: vec![(1, 40), (2, 50)],
+        ..InitialTable::default()
+    });
+    let mut query = Query::new(PROCESSING, Script::default());
+    query.with_initial = true;
+    query.initial_table = Some(Arc::clone(&table));
+    let mut task = query.whole(&[]).await;
+    task.start(0, at_ms(1)).await;
+    task.feed(0, &rows(&[(1, 0, None), (3, 0, None)]));
+    let (out, snapshots) = task.end(0, BarrierKind::Checkpoint).await.unwrap();
+    assert_eq!(out, [row(1, "data", 41), row(3, "data", 1)]);
+
+    let mut task = query.whole(&snapshots).await;
+    let (out, _) = task.epoch(1, at_ms(2), &[(2, 0, None)]).await;
+    assert_eq!(out, [row(2, "data", 51)]);
+    assert_eq!(table.reads.load(Ordering::Relaxed), 1);
+}
+
+/// Every task reads all the rows and keeps its own; state of another task's key group is an error of the backend.
+#[tokio::test]
+async fn a_task_keeps_the_initial_rows_of_its_key_groups() {
+    let keys: Vec<i64> = (0..40).collect();
+    let mut query = Query::new(PROCESSING, Script::default());
+    query.with_initial = true;
+    query.initial_table = Some(Arc::new(InitialTable {
+        rows: keys.iter().map(|&key| (key, 100)).collect(),
+        ..InitialTable::default()
+    }));
+    let column: ArrayRef = Arc::new(Int64Array::from(keys.clone()));
+    let key_groups = (NormKeyEncoder::new(&[DataType::Long]).unwrap())
+        .key_groups(&[column], keys.len())
+        .unwrap();
+    let mut started = 0;
+    for groups in [0..KEY_GROUPS / 2, KEY_GROUPS / 2..KEY_GROUPS] {
+        let data: Vec<_> = (keys.iter().zip(&key_groups))
+            .filter(|(_, group)| groups.contains(&u32::from(**group)))
+            .map(|(&key, _)| (key, 0, None))
+            .collect();
+        let mut task = query.task(groups, &[]).await;
+        let (out, _) = task.epoch(0, at_ms(1), &data).await;
+        let expected: Vec<_> = data.iter().map(|row_| row(row_.0, "data", 101)).collect();
+        assert_eq!(out, expected);
+        started += out.len();
+    }
+    assert_eq!(started, keys.len());
+}
+
+/// A caller may hold the session's last Python worker for the query's life, and the plan of the initial rows may need
+/// one: all the stages of a chain read before the first takes a caller.
+#[tokio::test]
+async fn the_initial_rows_of_every_stage_are_read_before_a_caller_is_taken() {
+    let free = Arc::new(AtomicUsize::new(1));
+    let query = Query::new(PROCESSING, Script::default());
+    let stage = || {
+        let (reads, takes) = (Arc::clone(&free), Arc::clone(&free));
+        let mut spec = checks_spec(&query);
+        spec.processor.initial_state_schema = Some(initial_schema());
+        spec.initial_state_key_ordinals = vec![0];
+        spec.callers = Arc::new(move || {
+            takes.store(0, Ordering::Relaxed);
+            Ok(Box::new(Defines(vec![])) as Box<dyn ProcessorCaller>)
+        });
+        let rows: Arc<dyn InitialRows> = Arc::new(NeedsWorker(reads));
+        (StatefulOperator::new(spec).unwrap())
+            .with_initial_rows(rows)
+            .unwrap()
+    };
+    let mut tasks = Vec::new();
+    for operator in [stage(), stage()] {
+        let local = operator.local_state(&context(0..KEY_GROUPS)).await.unwrap();
+        tasks.push(TaskRun { operator, local });
+    }
+    assert_eq!(free.load(Ordering::Relaxed), 1);
+    for task in &mut tasks {
+        task.start(0, at_ms(1)).await;
+    }
+    assert_eq!(free.load(Ordering::Relaxed), 0);
+}
+
+/// Initial rows, none, that can be read only while a worker is free.
+#[derive(Debug)]
+struct NeedsWorker(Arc<AtomicUsize>);
+
+impl InitialRows for NeedsWorker {
+    fn read<'a>(
+        &'a self,
+        _ctx: &'a StreamTaskContext,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<RecordBatch>>>> {
+        let free = self.0.load(Ordering::Relaxed) > 0;
+        Box::pin(async move {
+            if free {
+                Ok(futures::stream::empty().boxed())
+            } else {
+                Err(super::layout::internal("no worker is free"))
+            }
+        })
+    }
 }

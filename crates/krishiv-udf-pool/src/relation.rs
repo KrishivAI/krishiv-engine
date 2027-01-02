@@ -38,6 +38,7 @@ use futures::executor::block_on;
 use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
 use krishiv_common::error::{InternalError, KrishivError, OperationCanceled};
+use krishiv_exec::TaskContext;
 use krishiv_exec::python_relation::{
     Frame, PreparedRelationUdf, RelationCallSpec, RelationSlot, RelationSlots, RelationTicket,
     UdfTask,
@@ -338,6 +339,7 @@ impl PreparedRelationUdf for PreparedRelation {
         &self,
         pool: &Arc<dyn MemoryPool>,
         slot: Option<RelationSlot>,
+        _context: Option<&dyn Fn() -> Arc<TaskContext>>,
     ) -> Result<Box<dyn UdfTask>, KrishivError> {
         self.start(Some(Arc::clone(pool)), slot)
     }
@@ -354,7 +356,7 @@ impl PreparedRelation {
         memory: Option<Arc<dyn MemoryPool>>,
         slot: Option<RelationSlot>,
     ) -> Result<Box<dyn UdfTask>, KrishivError> {
-        let slot = self.slot(slot)?;
+        let slot = task_slot(&self.pool, &self.owner, slot)?;
         let call = Arc::new(Mutex::new(CallState::default()));
         let (task, mut ending) = task_channels(CancelOnDrop(Arc::clone(&call)));
         let pool = self.pool.clone();
@@ -394,24 +396,28 @@ impl PreparedRelation {
         )?;
         Ok(Box::new(task))
     }
+}
 
-    /// The task's slot: the operator's, else one taken now if one is free (a caller that did not take one
-    /// first, as a test may do).
-    fn slot(&self, slot: Option<RelationSlot>) -> Result<TaskSlot, KrishivError> {
-        if let Some(slot) = slot
-            && let Ok(slot) = slot.into_inner().downcast::<TaskSlot>()
-            && slot.is_of(self.pool.calls(), &self.owner)
-        {
-            return Ok(*slot);
-        }
-        self.pool.calls().try_take_now(&self.owner).ok_or_else(|| {
-            InternalError {
-                message: "a Python UDF task was opened without a free relation slot of its session"
-                    .to_owned(),
-            }
-            .into()
-        })
+/// The slot of a task of `owner`: the operator's, else one taken now if one is free (a caller that did not take one
+/// first, as a test may do).
+pub(crate) fn task_slot(
+    pool: &Pool,
+    owner: &Owner,
+    slot: Option<RelationSlot>,
+) -> Result<TaskSlot, KrishivError> {
+    if let Some(slot) = slot
+        && let Ok(slot) = slot.into_inner().downcast::<TaskSlot>()
+        && slot.is_of(pool.calls(), owner)
+    {
+        return Ok(*slot);
     }
+    pool.calls().try_take_now(owner).ok_or_else(|| {
+        InternalError {
+            message: "a Python UDF task was opened without a free relation slot of its session"
+                .to_owned(),
+        }
+        .into()
+    })
 }
 
 /// Runs one task on `worker`: frames on request, results as they come, to the worker's `done`.

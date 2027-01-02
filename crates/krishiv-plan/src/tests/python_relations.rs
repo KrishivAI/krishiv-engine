@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The Python UDF relation nodes and eval types (design P3-T085 §3.1):
-//! codes, kinds, traversal, outputs, encoding, printing and the mixed
+//! codes, kinds, names, traversal, outputs, encoding, printing and the mixed
 //! aggregate check.
 
 use std::collections::BTreeMap;
@@ -9,10 +9,12 @@ use std::sync::Arc;
 use krishiv_common::error::ErrorClass;
 use krishiv_types::DataType;
 
+use crate::analyzer::OutputMode;
 use crate::{
     AttrId, BoundColumn, Builtin, Expr, ExprNode, FunctionId, FunctionKind, GeneratorKind,
-    LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfKind, PythonUdfRef, ReadSource,
-    ResolvedExpr, ResolvedFunction, Scan, SortOrder, TableArg, check_python_aggregates,
+    GroupStateTimeout, InitialState, LogicalPlan, Plan, PlanNode, PythonEvalType, PythonUdfKind,
+    PythonUdfRef, ReadSource, ResolvedExpr, ResolvedFunction, Scan, SortOrder, StatefulKind,
+    StatefulMap, TableArg, TimeMode, check_python_aggregates,
 };
 
 fn col(id: u64, name: &str) -> BoundColumn {
@@ -69,6 +71,37 @@ fn call(id: FunctionId, kind: FunctionKind, args: Vec<Arc<Expr>>) -> Arc<Expr> {
     ))))
 }
 
+/// `applyInPandasWithState`'s kind, with a state of one column `n`.
+fn group_state(n: DataType) -> StatefulKind {
+    StatefulKind::GroupState {
+        state: DataType::Struct(krishiv_types::StructType::new([
+            krishiv_types::StructField::new("n", n, true),
+        ])),
+        timeout: GroupStateTimeout::None,
+    }
+}
+
+/// A stateful map over `scan(1)`; `initial` is the first column id of its initial state.
+fn stateful(initial: Option<u64>, kind: StatefulKind, output: Vec<BoundColumn>) -> LogicalPlan {
+    let eval_type = match (&kind, initial) {
+        (StatefulKind::GroupState { .. }, _) => PythonEvalType::GroupedMapPandasWithState,
+        (_, None) => PythonEvalType::TransformWithStatePandas,
+        (_, Some(_)) => PythonEvalType::TransformWithStatePandasInitState,
+    };
+    LogicalPlan::new(PlanNode::StatefulMap(Box::new(StatefulMap {
+        input: scan(1),
+        keys: vec![column(1)],
+        initial_state: initial.map(|id| InitialState {
+            input: scan(id),
+            keys: vec![column(id)],
+        }),
+        udf: udf(eval_type),
+        output,
+        output_mode: OutputMode::Update,
+        kind,
+    })))
+}
+
 fn nodes() -> Vec<LogicalPlan> {
     let out = vec![col(10, "x"), col(11, "y")];
     vec![
@@ -104,10 +137,16 @@ fn nodes() -> Vec<LogicalPlan> {
                 name: None,
             }),
             udf: udf(PythonEvalType::ArrowUdtf),
-            output: out,
+            output: out.clone(),
             lateral: None,
             analyzed: None,
         }),
+        stateful(
+            Some(3),
+            StatefulKind::TransformWithState(TimeMode::ProcessingTime),
+            out.clone(),
+        ),
+        stateful(None, group_state(DataType::Long), out),
     ]
 }
 
@@ -117,15 +156,15 @@ fn eval_type_codes_are_sparks_and_round_trip() {
     assert_eq!(
         codes,
         [
-            101, 200, 201, 202, 203, 204, 205, 206, 207, 209, 210, 215, 216, 217, 250, 251, 252,
-            253, 254, 300, 301, 302
+            101, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215,
+            216, 217, 250, 251, 252, 253, 254, 300, 301, 302
         ]
     );
     for t in PythonEvalType::ALL {
         assert_eq!(PythonEvalType::from_code(t.code()), Some(t));
     }
-    // Streaming state (P4) and the plain batched UDF are not plan kinds.
-    for code in [100, 208, 211, 212, 213, 214, 0, 999] {
+    // The plain batched UDF is not a plan kind.
+    for code in [100, 0, 999] {
         assert_eq!(PythonEvalType::from_code(code), None, "{code}");
     }
 }
@@ -142,6 +181,7 @@ fn eval_types_classify_by_what_the_udf_sees() {
         (&[205, 207], PythonUdfKind::Map),
         (&[201, 209, 215, 216], PythonUdfKind::GroupedMap),
         (&[206, 210], PythonUdfKind::CogroupedMap),
+        (&[208, 211, 212, 213, 214], PythonUdfKind::StatefulMap),
         (&[202, 217, 252, 254], PythonUdfKind::GroupedAgg),
         (&[203, 253], PythonUdfKind::WindowAgg),
         (&[300, 301, 302], PythonUdfKind::Udtf),
@@ -185,6 +225,7 @@ fn a_relation_node_is_as_deterministic_as_its_udf() {
             | PlanNode::GroupMap { udf, .. }
             | PlanNode::CoGroupMap { udf, .. }
             | PlanNode::PythonTableFunction { udf, .. } => udf.deterministic = false,
+            PlanNode::StatefulMap(m) => m.udf.deterministic = false,
             other => panic!("not a relation node: {other:?}"),
         }
         assert!(!crate::python_relation_is_deterministic(&node), "{node:?}");
@@ -194,8 +235,8 @@ fn a_relation_node_is_as_deterministic_as_its_udf() {
 
 #[test]
 fn relation_nodes_walk_their_children_and_keys_and_output_their_declared_columns() {
-    let expected_children = [1, 1, 2, 1];
-    let expected_exprs = [0, 1, 2, 3];
+    let expected_children = [1, 1, 2, 1, 2, 1];
+    let expected_exprs = [0, 1, 2, 3, 2, 1];
     for ((plan, children), exprs) in nodes().iter().zip(expected_children).zip(expected_exprs) {
         let mut n = 0;
         plan.for_each_child(&mut |_| n += 1);
@@ -264,6 +305,58 @@ fn relation_nodes_print_their_udf_and_columns() {
         "{}",
         text[3]
     );
+    assert_eq!(
+        text[4],
+        "StatefulMap [k#1], f#1(212), [x#10, y#11], transformWithState, Update, processingTime, \
+         initial state by [k#3]"
+    );
+    assert_eq!(
+        text[5],
+        "StatefulMap [k#1], f#1(208), [x#10, y#11], applyInPandasWithState, Update, NoTimeout, \
+         state struct<n:bigint>"
+    );
+}
+
+/// The state's type enters both keys of a plan: a changed state schema is another query.
+#[test]
+fn a_stateful_map_is_keyed_by_its_state_type() {
+    let plan = |n| Plan::try_new(stateful(None, group_state(n), vec![col(10, "x")])).unwrap();
+    let (a, b) = (plan(DataType::Long), plan(DataType::String));
+    assert_ne!(a.structural_hash(), b.structural_hash());
+    assert_ne!(
+        crate::normalized_plan_hash(&a),
+        crate::normalized_plan_hash(&b)
+    );
+    assert_eq!(
+        crate::normalized_plan_hash(&a),
+        crate::normalized_plan_hash(&plan(DataType::Long))
+    );
+}
+
+#[test]
+fn time_modes_parse_in_any_case_and_timeouts_exactly() {
+    for (name, mode) in [
+        ("None", TimeMode::None),
+        ("processingtime", TimeMode::ProcessingTime),
+        ("EventTime", TimeMode::EventTime),
+    ] {
+        assert_eq!(TimeMode::parse(name).unwrap(), mode);
+    }
+    let e = TimeMode::parse("daily").unwrap_err();
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::StatefulProcessorUnknownTimeMode
+    );
+    assert_eq!(e.sql_state(), Some("42802"));
+    assert!(e.to_string().contains("Unknown time mode daily"), "{e}");
+    for t in [
+        GroupStateTimeout::None,
+        GroupStateTimeout::ProcessingTime,
+        GroupStateTimeout::EventTime,
+    ] {
+        assert_eq!(GroupStateTimeout::from_name(t.name()), Some(t));
+    }
+    assert_eq!(GroupStateTimeout::from_name("notimeout"), None);
 }
 
 #[test]

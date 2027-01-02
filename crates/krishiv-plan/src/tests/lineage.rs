@@ -299,6 +299,27 @@ fn python_udf_relations_are_opaque_over_every_input_column() {
             3,
         ),
         (
+            "stateful map",
+            // As the cogroup: the initial state is a source, and its keys group.
+            Box::new(|_| {
+                LogicalPlan::new(PlanNode::StatefulMap(Box::new(crate::StatefulMap {
+                    input: Arc::clone(t_side),
+                    keys: vec![Arc::clone(&t_x)],
+                    initial_state: Some(crate::InitialState {
+                        input: Arc::clone(u_side),
+                        keys: vec![Arc::clone(&u_z)],
+                    }),
+                    udf: python_udf(PythonEvalType::TransformWithStatePandasInitState),
+                    output: outputs.clone(),
+                    output_mode: crate::analyzer::OutputMode::Append,
+                    kind: crate::StatefulKind::TransformWithState(crate::TimeMode::None),
+                })))
+            }),
+            vec![leaf("t", "x"), leaf("u", "z")],
+            vec![],
+            3,
+        ),
+        (
             "table function",
             Box::new(|input| {
                 LogicalPlan::new(PlanNode::PythonTableFunction {

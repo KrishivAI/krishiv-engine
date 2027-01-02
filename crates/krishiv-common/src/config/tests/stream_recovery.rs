@@ -160,3 +160,16 @@ fn state_ttl_is_off_and_on_the_event_clock_by_default() {
     );
     assert!(c.set("krishiv.stream.stateTtl.clock", "ingest").is_err());
 }
+
+#[test]
+fn a_time_to_live_in_event_time_is_opt_in() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_TWS_EVENT_TIME_TTL)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), Some(false));
+    c.set("krishiv.stream.transformWithState.eventTimeTtl", "true")
+        .unwrap();
+    assert_eq!(get(&c), Some(true));
+}

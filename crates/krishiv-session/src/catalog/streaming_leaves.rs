@@ -69,6 +69,7 @@ pub(super) fn streaming_leaves(root: &PhysNode) -> (Vec<&krishiv_exec::physical:
             | PhysNode::PythonAggregate { input, .. }
             | PhysNode::WriteFiles { input, .. }
             | PhysNode::TableWrite { input, .. } => go(input, out),
+            PhysNode::PythonStateful(s) => go(&s.input, out),
             PhysNode::Exchange(e) => go(&e.input, out),
             PhysNode::StreamExchange(e) => go(&e.input, out),
             PhysNode::StreamLookupJoin(j) => go(&j.input, out),

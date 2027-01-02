@@ -18,7 +18,10 @@ use std::sync::Arc;
 use arrow_array::ArrayRef;
 use arrow_schema::Schema;
 use bytes::Bytes;
-use krishiv_common::error::{InternalError, KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::error::{
+    InternalError, KrishivError, KrishivUnsupportedFeature,
+    StatefulProcessorIncorrectTimeModeToAssignTtl, StatefulProcessorTtlDurationMustBePositive,
+};
 use krishiv_exec::rows::row_value::encode_row;
 use krishiv_stream::stateful::{
     IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId, VariableKind,
@@ -27,6 +30,7 @@ use krishiv_types::{DataType, StructType};
 use prost::Message;
 
 use super::convert::RowCodec;
+use super::pickle;
 use super::wire;
 
 type Result<T, E = KrishivError> = std::result::Result<T, E>;
@@ -133,6 +137,7 @@ struct Variable {
     name: String,
     kind: VariableKind,
     id: VariableId,
+    ttl_ms: Option<i64>,
     value: RowCodec,
     /// The codec of a map's keys.
     key: Option<RowCodec>,
@@ -210,12 +215,16 @@ pub(crate) struct StateProtocol {
     fixed: bool,
     /// The call's keys as `RowValue` bytes, to their place in the call.
     keys: HashMap<Bytes, usize>,
+    /// How many keys the call has.
+    rows: usize,
     /// The timers of a call for expired timers, by time.
     expired: Vec<(Bytes, i64)>,
     /// `None`: read to its end.
     cursors: HashMap<String, Option<Cursor>>,
     /// Iterators over `expired`: the next position.
     expired_cursors: BTreeMap<String, usize>,
+    /// The watermark the code sees in place of the operator's: a batch query has none.
+    watermark: Option<i64>,
 }
 
 impl StateProtocol {
@@ -233,10 +242,23 @@ impl StateProtocol {
             earlier: Vec::new(),
             fixed: false,
             keys: HashMap::new(),
+            rows: 0,
             expired: Vec::new(),
             cursors: HashMap::new(),
             expired_cursors: BTreeMap::new(),
+            watermark: None,
         })
+    }
+
+    /// With `watermark` set, the watermark that the code sees.
+    pub(crate) fn with_watermark(mut self, watermark: Option<i64>) -> Self {
+        self.watermark = watermark;
+        self
+    }
+
+    /// Of the call's expired timers, only those due by `until` stay.
+    pub(crate) fn keep_expired(&mut self, until: i64) {
+        self.expired.retain(|(_, at)| *at <= until);
     }
 
     /// Starts a further epoch. As in Spark, each epoch has a new processor, which runs `init` again: it defines the
@@ -263,6 +285,7 @@ impl StateProtocol {
             }
             .into());
         }
+        self.rows = rows;
         for row in 0..rows {
             let mut bytes = Vec::new();
             encode_row(columns, row, &mut bytes)
@@ -280,6 +303,7 @@ impl StateProtocol {
     /// Ends the call: the worker has no key until the next one.
     pub(crate) fn end_call(&mut self) {
         self.keys.clear();
+        self.rows = 0;
         self.expired.clear();
         self.expired_cursors.clear();
         self.cursors.clear();
@@ -329,6 +353,27 @@ impl StateProtocol {
         }
     }
 
+    /// The place in the call of the key that a request names.
+    ///
+    /// Krishiv's worker names a key by its number, a pickled `int`: of the call's keys, or of its expired timers. What
+    /// the code sees of a key does not always lead back to it: a timestamp is shown in the session's zone, as a local
+    /// time that a clock change can repeat, and a null may be shown as `nan`. A key by its values is a row, so the two
+    /// cannot be mixed up.
+    fn key_at(&self, named: &[u8]) -> Result<Option<usize>> {
+        let Some(number) = pickle::number(named) else {
+            return Ok(self.keys.get(&decode_one(&self.key, named)?).copied());
+        };
+        let Ok(number) = usize::try_from(number) else {
+            return Ok(None);
+        };
+        Ok(if self.expired.is_empty() {
+            (number < self.rows).then_some(number)
+        } else {
+            let timer = self.expired.get(number);
+            timer.and_then(|(key, _)| self.keys.get(key)).copied()
+        })
+    }
+
     fn key_call(
         &mut self,
         state: &mut KeyedStateServer,
@@ -338,12 +383,10 @@ impl StateProtocol {
         self.cursors.clear();
         match call.method {
             Some(Method::SetImplicitKey(set)) => {
-                let key = decode_one(&self.key, &set.key)?;
                 let at = self
-                    .keys
-                    .get(&key)
+                    .key_at(&set.key)?
                     .ok_or_else(|| misuse("the key is not one of the call's keys"))?;
-                state.set_key(*at)?;
+                state.set_key(at)?;
             }
             Some(Method::RemoveImplicitKey(_)) => state.clear_key(),
             None => return Err(misuse("Invalid method call")),
@@ -375,7 +418,9 @@ impl StateProtocol {
         match call.method {
             Some(Method::TimerValueRequest(request)) => match request.method {
                 Some(Clock::GetProcessingTimer(_)) => Ok(long(state.batch_timestamp_ms())),
-                Some(Clock::GetWatermark(_)) => Ok(long(state.watermark_ms())),
+                Some(Clock::GetWatermark(_)) => {
+                    Ok(long(self.watermark.unwrap_or_else(|| state.watermark_ms())))
+                }
                 None => Err(misuse("Invalid timer value method call")),
             },
             Some(Method::ExpiryTimerRequest(request)) => self.expired_timers(request.iterator_id),
@@ -506,10 +551,26 @@ impl StateProtocol {
         if call.state_name.len() > MAX_VARIABLE_NAME {
             return Err(misuse("the name of a state variable is too long"));
         }
-        if call.ttl.is_some_and(|ttl| ttl.duration_ms > 0) {
-            let feature = format!("a time to live for the state variable {}", call.state_name);
-            return Err(KrishivUnsupportedFeature { feature }.into());
+        // A length of zero is no time to live.
+        if let Some(ttl) = call.ttl.filter(|ttl| ttl.duration_ms != 0) {
+            let state_name = call.state_name.clone();
+            if let Some(mode) = (state.time_mode()).filter(|_| !state.accepts_ttl()) {
+                let time_mode = mode.spark_name().to_owned();
+                return Err(StatefulProcessorIncorrectTimeModeToAssignTtl {
+                    state_name,
+                    time_mode,
+                }
+                .into());
+            }
+            if ttl.duration_ms < 0 {
+                return Err(StatefulProcessorTtlDurationMustBePositive {
+                    operation_type: "update".to_owned(),
+                    state_name,
+                }
+                .into());
+            }
         }
+        let ttl_ms = (call.ttl.map(|ttl| ttl.duration_ms)).filter(|duration_ms| *duration_ms != 0);
         let codec = |json: &str| match DataType::from_json(json)? {
             DataType::Struct(schema) => RowCodec::new(&schema, self.binary_as_bytes),
             other => Err(misuse(format_args!(
@@ -527,6 +588,7 @@ impl StateProtocol {
         let same = |v: &Arc<Variable>| {
             v.name == call.state_name
                 && v.kind == kind
+                && v.ttl_ms == ttl_ms
                 && v.value.fields() == value.fields()
                 && v.key.as_ref().map(RowCodec::fields) == key.as_ref().map(RowCodec::fields)
         };
@@ -537,17 +599,19 @@ impl StateProtocol {
         if self.variables.len() + self.earlier.len() >= MAX_VARIABLES {
             return Err(misuse("too many state variables"));
         }
-        let schema = |codec: &RowCodec| Arc::new(Schema::new(codec.fields().clone()));
+        let schema = |codec: &RowCodec| Arc::new(Schema::new(codec.declared().clone()));
         let id = state.define(VariableDefinition {
             name: call.state_name.clone(),
             kind,
             key_schema: key.as_ref().map(schema),
             value_schema: schema(&value),
+            ttl_ms,
         })?;
         self.variables.push(Arc::new(Variable {
             name: call.state_name,
             kind,
             id,
+            ttl_ms,
             value,
             key,
         }));
@@ -645,7 +709,7 @@ impl StateProtocol {
         };
         match call.method {
             Some(Method::Exists(_)) => {
-                let there = state.list_len(id).await? > 0;
+                let there = state.list_exists(id).await?;
                 return Ok(found(there, || format!("state {name} doesn't exist")));
             }
             Some(Method::ListStateGet(get)) => {
@@ -714,7 +778,8 @@ impl StateProtocol {
             }
             Some(Method::UpdateValue(put)) => {
                 let value = decode_one(&variable.value, &put.value)?;
-                state.map_put(id, &variable.map_key(&put.user_key)?, &value)?;
+                let key = variable.map_key(&put.user_key)?;
+                state.map_put(id, &key, &value).await?;
             }
             Some(Method::RemoveKey(remove)) => {
                 state.map_remove(id, &variable.map_key(&remove.user_key)?)?;
@@ -815,9 +880,10 @@ async fn value_call(
             return Ok(optional(encode_one(&variable.value, value)?));
         }
         Some(Method::ValueStateUpdate(update)) => {
-            state.set_value(id, &decode_one(&variable.value, &update.value)?)?;
+            let value = decode_one(&variable.value, &update.value)?;
+            state.set_value(id, &value).await?;
         }
-        Some(Method::Clear(_)) => state.clear_value(id)?,
+        Some(Method::Clear(_)) => state.clear_value(id).await?,
         None => return Err(misuse("Invalid method call")),
     }
     Ok(ok())

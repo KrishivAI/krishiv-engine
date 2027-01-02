@@ -165,6 +165,7 @@ fn prepare(
             ..RunnerConf::default()
         },
         udtf: Some(call),
+        stateful: None,
     };
     udfs.prepare_relation(&spec)
 }
@@ -521,6 +522,7 @@ fn a_udtf_call_needs_its_call_data_and_its_own_kind() {
         output_arrow,
         conf: RunnerConf::default(),
         udtf: None,
+        stateful: None,
     };
     let Err(e) = udfs.prepare_relation(&spec) else {
         panic!("a UDTF call without its call data was prepared")

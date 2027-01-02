@@ -7,8 +7,12 @@
 //! and writes its state through the [`KeyedStateServer`] it gets with each step; its writes stay in memory
 //! until a checkpoint barrier commits them. The caller decides where the code runs: this module knows no Python.
 
+mod definitions;
+mod expiry;
 mod group_state;
+mod initial;
 mod layout;
+pub(crate) mod lower;
 mod operator;
 mod overlay;
 mod server;
@@ -25,10 +29,14 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use krishiv_exec::Result;
 use krishiv_exec::rows::row_value::decode_rows;
+use krishiv_plan::analyzer::OutputMode;
 use krishiv_state::KeyGroup;
 
 pub use group_state::GroupStateChange;
-pub use operator::{StatefulOperator, StatefulOperatorSpec, next_due_ms, state_definitions};
+pub use initial::InitialRows;
+pub use operator::{
+    StatefulOperator, StatefulOperatorSpec, expired_values, next_due_ms, state_definitions,
+};
 pub use server::{
     HandleState, IteratorId, KeyedStateServer, StatePage, VariableDefinition, VariableId,
     VariableKind,
@@ -43,6 +51,18 @@ pub enum TimeMode {
     ProcessingTime,
     /// The watermark.
     EventTime,
+}
+
+impl TimeMode {
+    /// The mode as Spark's error messages name it.
+    #[must_use]
+    pub fn spark_name(self) -> &'static str {
+        match self {
+            Self::None => "NoTime",
+            Self::ProcessingTime => "ProcessingTime",
+            Self::EventTime => "EventTime",
+        }
+    }
 }
 
 /// Which clock times out the groups of `applyInPandasWithState` (Spark's `GroupStateTimeout`).
@@ -83,6 +103,11 @@ impl ProcessorKind {
 pub struct ProcessorSpec {
     /// The API the code is written for.
     pub kind: ProcessorKind,
+    /// Whether a state variable can have a time to live in [`TimeMode::EventTime`], measured on the watermark
+    /// (`krishiv.stream.transformWithState.eventTimeTtl`). Spark refuses one.
+    pub event_time_ttl: bool,
+    /// The output mode of the user's call. `transformWithState` refuses a restart with another one.
+    pub output_mode: OutputMode,
     /// The grouping columns.
     pub key_fields: Fields,
     /// The schema of the input rows, with the grouping columns.

@@ -5,23 +5,25 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
-use arrow_schema::{Schema, SchemaRef};
+use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use krishiv_common::error::{
-    IllegalStateStoreValueEmptyListValue, StateStoreValueSchemaNotCompatible,
+    IllegalStateStoreValueEmptyListValue,
     StatefulProcessorCannotPerformOperationWithInvalidHandleState,
     StatefulProcessorDuplicateStateVariableDefined,
 };
 use krishiv_exec::Result;
 use krishiv_state::KeyGroup;
 
+use super::definitions::{Modes, check_restart};
+use super::expiry::{Expiries, is_live};
 use super::layout::{
-    Layout, TAG_LIST, TAG_LIST_LEN, TAG_MAP, TAG_VALUE, decode_u64, decode_value, encode_value,
-    internal, prefix_end, timer_ms,
+    Layout, TAG_LIST, TAG_LIST_LEN, TAG_MAP, TAG_VALUE, decode_u64, decode_value, internal,
+    prefix_end, timer_ms,
 };
 use super::overlay::{PAGE_ROWS, Store};
 use super::timers::Due;
-use super::{ProcessorKind, StateKey};
+use super::{ProcessorKind, StateKey, TimeMode};
 
 /// What a state variable holds per key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,28 +47,10 @@ pub struct VariableDefinition {
     pub key_schema: Option<SchemaRef>,
     /// The schema of a value.
     pub value_schema: SchemaRef,
-}
-
-impl VariableDefinition {
-    /// The definition as text, for an error.
-    fn describe(&self) -> String {
-        let fields = |schema: &Schema| {
-            let fields: Vec<String> = schema
-                .fields()
-                .iter()
-                .map(|field| {
-                    let null = if field.is_nullable() { "" } else { " NOT NULL" };
-                    format!("{}: {}{null}", field.name(), field.data_type())
-                })
-                .collect();
-            fields.join(", ")
-        };
-        let value = fields(&self.value_schema);
-        match &self.key_schema {
-            Some(key) => format!("{:?}<{}; {value}>", self.kind, fields(key)),
-            None => format!("{:?}<{value}>", self.kind),
-        }
-    }
+    /// How long after the batch timestamp of its write a value lives, in milliseconds and more than 0; `None` for
+    /// ever. In event time the watermark takes the place of the batch timestamp. Each value of a list and each entry
+    /// of a map has its own expiry time.
+    pub ttl_ms: Option<i64>,
 }
 
 /// A state variable, as [`KeyedStateServer::define`] numbers it.
@@ -139,14 +123,21 @@ pub struct KeyedStateServer {
     pub(super) kind: ProcessorKind,
     pub(super) handle_state: HandleState,
     pub(super) due: Due,
+    pub(super) expiries: Expiries,
     /// The key groups of the task.
     pub(super) groups: Range<u32>,
+    /// The number of the epoch.
+    pub(super) epoch: u64,
     /// The batch timestamp of the epoch.
     pub(super) batch_ms: i64,
     /// The watermark that expires timers.
     pub(super) watermark_ms: i64,
+    /// Whether variables can have a time to live in event time.
+    pub(super) event_time_ttl: bool,
     /// The definitions the state was written with that `init` did not repeat.
-    restored: Vec<VariableDefinition>,
+    pub(super) restored: Vec<VariableDefinition>,
+    /// The modes the state was written with.
+    pub(super) restored_modes: Option<Modes>,
     /// The variables by id; `None` once deleted.
     variables: Vec<Option<VariableDefinition>>,
     keys: Vec<StateKey>,
@@ -176,7 +167,6 @@ impl KeyedStateServer {
         layout: Layout,
         kind: ProcessorKind,
         groups: Range<u32>,
-        restored: Vec<VariableDefinition>,
     ) -> Self {
         Self {
             store,
@@ -184,10 +174,14 @@ impl KeyedStateServer {
             kind,
             handle_state: HandleState::Created,
             due: Due::default(),
+            expiries: Expiries::default(),
             groups,
+            epoch: 0,
             batch_ms: 0,
             watermark_ms: 0,
-            restored,
+            event_time_ttl: false,
+            restored: Vec::new(),
+            restored_modes: None,
             variables: Vec::new(),
             keys: Vec::new(),
             current: None,
@@ -203,10 +197,37 @@ impl KeyedStateServer {
         self.clear_key();
     }
 
+    /// The time mode of `transformWithState`; `None` for the other API.
+    #[must_use]
+    pub fn time_mode(&self) -> Option<TimeMode> {
+        match self.kind {
+            ProcessorKind::TransformWithState(mode) => Some(mode),
+            ProcessorKind::GroupState(_) => None,
+        }
+    }
+
+    /// Whether a state variable can have a time to live: in processing time, and in event time when the query allows
+    /// it.
+    #[must_use]
+    pub fn accepts_ttl(&self) -> bool {
+        match self.kind {
+            ProcessorKind::TransformWithState(TimeMode::ProcessingTime) => true,
+            ProcessorKind::TransformWithState(TimeMode::EventTime) => self.event_time_ttl,
+            _ => false,
+        }
+    }
+
     /// The state of the processor's handle.
     #[must_use]
     pub fn handle_state(&self) -> HandleState {
         self.handle_state
+    }
+
+    /// The number of the epoch that the calls belong to. The user's code is loaded again for each epoch, as Spark
+    /// starts a Python runner for each micro-batch.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// The batch timestamp of the epoch in milliseconds: the processing time of all its calls.
@@ -260,7 +281,7 @@ impl KeyedStateServer {
     /// # Errors
     /// `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` outside `init`,
     /// `STATEFUL_PROCESSOR_DUPLICATE_STATE_VARIABLE_DEFINED` for a name defined before, and
-    /// `STATE_STORE_VALUE_SCHEMA_NOT_COMPATIBLE` when the restored state holds another kind or schema.
+    /// the `STATE_STORE_*` error of [`check_restart`] when the restored state holds something else.
     pub fn define(&mut self, definition: VariableDefinition) -> Result<VariableId> {
         let operation = match definition.kind {
             VariableKind::Value => "get_value_state",
@@ -268,6 +289,11 @@ impl KeyedStateServer {
             VariableKind::Map => "get_map_state",
         };
         self.check_created(operation)?;
+        if definition.ttl_ms.is_some_and(|ms| ms <= 0) {
+            return Err(internal(
+                "the time to live of a state variable is not positive",
+            ));
+        }
         if definition.key_schema.is_some() != (definition.kind == VariableKind::Map) {
             return Err(internal(
                 "a map state has a key schema, and only a map state has",
@@ -288,16 +314,17 @@ impl KeyedStateServer {
             .iter()
             .position(|stored| stored.name == definition.name)
         {
-            if self.restored[at] != definition {
-                return Err(StateStoreValueSchemaNotCompatible {
-                    stored_value_schema: self.restored[at].describe(),
-                    new_value_schema: definition.describe(),
-                }
-                .into());
-            }
-            self.restored.remove(at);
+            check_restart(&self.restored[at], &definition)?;
+            // The stored definition stays the one later starts are checked against. New values get the new TTL.
+            let ttl_ms = definition.ttl_ms;
+            self.variables.push(Some(VariableDefinition {
+                ttl_ms,
+                ..self.restored.remove(at)
+            }));
+        } else {
+            self.store_definition(&definition.name, Some(&definition))?;
+            self.variables.push(Some(definition));
         }
-        self.variables.push(Some(definition));
         Ok(VariableId(self.variables.len() - 1))
     }
 
@@ -307,17 +334,27 @@ impl KeyedStateServer {
     /// `STATEFUL_PROCESSOR_CANNOT_PERFORM_OPERATION_WITH_INVALID_HANDLE_STATE` outside `init`; a state error.
     pub async fn delete_if_exists(&mut self, name: &str) -> Result<()> {
         self.check_created("delete_if_exists")?;
-        self.restored.retain(|stored| stored.name != name);
+        let mut expires = false;
+        self.restored.retain(|stored| {
+            let found = stored.name == name;
+            expires |= found && stored.ttl_ms.is_some();
+            !found
+        });
         for variable in &mut self.variables {
-            if variable.as_ref().is_some_and(|own| own.name == name) {
+            if let Some(own) = variable.as_ref().filter(|own| own.name == name) {
+                expires |= own.ttl_ms.is_some();
                 *variable = None;
             }
         }
+        self.store_definition(name, None)?;
         for group in self.groups.clone() {
             let group = KeyGroup::new(group).ok_or_else(|| internal("no such key group"))?;
             for tag in [TAG_VALUE, TAG_LIST, TAG_LIST_LEN, TAG_MAP] {
                 let prefix = self.layout.variable_prefix(tag, name, group)?;
                 self.delete_prefix(prefix).await?;
+            }
+            if expires {
+                self.forget_expiries(name, group).await?;
             }
         }
         Ok(())
@@ -361,6 +398,12 @@ impl KeyedStateServer {
         Ok(())
     }
 
+    /// The time to live of `variable`.
+    pub(super) fn ttl_ms(&self, variable: VariableId) -> Option<i64> {
+        let definition = self.variables.get(variable.0)?;
+        definition.as_ref()?.ttl_ms
+    }
+
     /// The state key of `variable`, which must be of `kind`, for the current key.
     fn entry(
         &self,
@@ -395,29 +438,32 @@ impl KeyedStateServer {
     }
 
     async fn read_value(&mut self, key: &Bytes) -> Result<Option<Bytes>> {
-        let stored = self.store.get(key).await?;
-        stored.as_ref().map(decode_value).transpose()
+        let Some(stored) = self.store.get(key).await? else {
+            return Ok(None);
+        };
+        let (value, expiry) = decode_value(&stored)?;
+        Ok(is_live(expiry, self.ttl_now_ms()).then_some(value))
     }
 
     /// Sets a value state.
     ///
     /// # Errors
     /// As [`value`](Self::value); a memory error.
-    pub fn set_value(&mut self, variable: VariableId, value: &[u8]) -> Result<()> {
+    pub async fn set_value(&mut self, variable: VariableId, value: &[u8]) -> Result<()> {
         let key = self.entry(variable, VariableKind::Value, TAG_VALUE, &[])?;
-        self.store.put(key, encode_value(value))
+        self.put_entry(variable, key, value).await
     }
 
     /// Removes a value state.
     ///
     /// # Errors
     /// As [`set_value`](Self::set_value).
-    pub fn clear_value(&mut self, variable: VariableId) -> Result<()> {
+    pub async fn clear_value(&mut self, variable: VariableId) -> Result<()> {
         let key = self.entry(variable, VariableKind::Value, TAG_VALUE, &[])?;
-        self.store.delete(key)
+        self.delete_entry(variable, key).await
     }
 
-    /// The number of values of a list state.
+    /// The number of values of a list state, with those that expired and are not removed yet.
     ///
     /// # Errors
     /// As [`value`](Self::value).
@@ -429,6 +475,18 @@ impl KeyedStateServer {
         }
     }
 
+    /// Whether a list state has a value.
+    ///
+    /// # Errors
+    /// As [`value`](Self::value).
+    pub async fn list_exists(&mut self, variable: VariableId) -> Result<bool> {
+        if self.ttl_ms(variable).is_none() {
+            return Ok(self.list_len(variable).await? > 0);
+        }
+        let prefix = self.entry(variable, VariableKind::List, TAG_LIST, &[])?;
+        self.any_live(variable, prefix).await
+    }
+
     /// Adds values at the end of a list state.
     ///
     /// # Errors
@@ -438,7 +496,7 @@ impl KeyedStateServer {
         self.check_not_empty(variable, values)?;
         for value in values {
             let key = self.entry(variable, VariableKind::List, TAG_LIST, &len.to_be_bytes())?;
-            self.store.put(key, encode_value(value))?;
+            self.put_entry(variable, key, value).await?;
             len = len
                 .checked_add(1)
                 .ok_or_else(|| internal("a list state holds too many values"))?;
@@ -480,9 +538,16 @@ impl KeyedStateServer {
     /// # Errors
     /// As [`set_value`](Self::set_value).
     pub async fn list_clear(&mut self, variable: VariableId) -> Result<()> {
-        for index in 0..self.list_len(variable).await? {
-            let key = self.entry(variable, VariableKind::List, TAG_LIST, &index.to_be_bytes())?;
-            self.store.delete(key)?;
+        if self.ttl_ms(variable).is_some() {
+            // Expired values may be gone, so the list may have gaps.
+            let prefix = self.entry(variable, VariableKind::List, TAG_LIST, &[])?;
+            self.delete_entries(prefix).await?;
+        } else {
+            for index in 0..self.list_len(variable).await? {
+                let suffix = index.to_be_bytes();
+                let key = self.entry(variable, VariableKind::List, TAG_LIST, &suffix)?;
+                self.store.delete(key)?;
+            }
         }
         let key = self.entry(variable, VariableKind::List, TAG_LIST_LEN, &[])?;
         self.store.delete(key)
@@ -510,12 +575,20 @@ impl KeyedStateServer {
     ///
     /// # Errors
     /// As [`set_value`](Self::set_value).
-    pub fn map_put(&mut self, variable: VariableId, map_key: &[u8], value: &[u8]) -> Result<()> {
+    pub async fn map_put(
+        &mut self,
+        variable: VariableId,
+        map_key: &[u8],
+        value: &[u8],
+    ) -> Result<()> {
         let key = self.entry(variable, VariableKind::Map, TAG_MAP, map_key)?;
-        self.store.put(key, encode_value(value))
+        self.put_entry(variable, key, value).await
     }
 
     /// Removes the value of a map state at `map_key`.
+    ///
+    /// With a time to live its expiry stays noted, as in Spark's `MapStateImplWithTTL.removeKey`: a value written for
+    /// the same key later is removed at the expiry time of the removed one, when that comes first.
     ///
     /// # Errors
     /// As [`set_value`](Self::set_value).
@@ -530,8 +603,7 @@ impl KeyedStateServer {
     /// As [`value`](Self::value).
     pub async fn map_exists(&mut self, variable: VariableId) -> Result<bool> {
         let prefix = self.entry(variable, VariableKind::Map, TAG_MAP, &[])?;
-        let to = prefix_end(&prefix)?;
-        Ok(self.first(prefix, &to).await?.is_some())
+        self.any_live(variable, prefix).await
     }
 
     /// The first entry of `[from, to)`.
@@ -553,7 +625,11 @@ impl KeyedStateServer {
     /// As [`set_value`](Self::set_value).
     pub async fn map_clear(&mut self, variable: VariableId) -> Result<()> {
         let prefix = self.entry(variable, VariableKind::Map, TAG_MAP, &[])?;
-        self.delete_prefix(prefix).await
+        if self.ttl_ms(variable).is_some() {
+            self.delete_entries(prefix).await
+        } else {
+            self.delete_prefix(prefix).await
+        }
     }
 
     /// Opens an iterator over the entries of a map state.
@@ -589,7 +665,7 @@ impl KeyedStateServer {
     }
 
     /// The next page of an iterator, or `None` at its end. An iterator sees writes made after it was opened to
-    /// entries it did not reach yet.
+    /// entries it did not reach yet. Expired values are left out.
     ///
     /// # Errors
     /// `INTERNAL_ERROR` for an iterator of an earlier key or call; a state error.
@@ -612,15 +688,23 @@ impl KeyedStateServer {
             }
         }
         let entries = page.entries.into_iter();
+        let now_ms = self.ttl_now_ms();
+        let live = |stored: &Bytes| -> Result<Option<Bytes>> {
+            let (value, expiry) = decode_value(stored)?;
+            Ok(is_live(expiry, now_ms).then_some(value))
+        };
         let page = match over {
             Over::List => StatePage::Values(
                 entries
-                    .map(|(_, value)| decode_value(&value))
+                    .filter_map(|(_, value)| live(&value).transpose())
                     .collect::<Result<_>>()?,
             ),
             Over::Map(prefix) => StatePage::Entries(
                 entries
-                    .map(|(key, value)| Ok((key.slice(prefix..), decode_value(&value)?)))
+                    .filter_map(|(key, value)| {
+                        let value = live(&value).transpose()?;
+                        Some(value.map(|value| (key.slice(prefix..), value)))
+                    })
                     .collect::<Result<_>>()?,
             ),
             Over::Timers => StatePage::Timers(

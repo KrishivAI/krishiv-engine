@@ -8,15 +8,19 @@ use krishiv_common::error::KrishivError;
 
 use crate::dag::Memo;
 use crate::walk::{self, Node};
-use crate::{AttrId, BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
+use crate::{BoundColumn, Expr, Origin, PythonUdfRef, SortOrder};
 
 mod asof;
 mod compare;
 mod generator;
+mod join;
 mod keep;
 mod rebuild;
+mod stateful;
 pub use asof::{AsOfDirection, AsOfMatch};
 pub use generator::{GeneratorKind, generator_arg};
+pub use join::{JoinCondition, JoinKind, JoinStrategy};
+pub use stateful::{GroupStateTimeout, InitialState, StatefulKind, StatefulMap, TimeMode};
 mod pin;
 pub use pin::{Canonical, Pin, TableRead, WriteBranchRequest};
 mod source;
@@ -786,6 +790,12 @@ pub enum PlanNode {
         /// The declared result columns.
         output: Vec<BoundColumn>,
     },
+    /// `groupBy(keys).transformWithState*` / `applyInPandasWithState`
+    /// (Spark's `TransformWithStateInPySpark`, `FlatMapGroupsInPandasWithState`):
+    /// as [`PlanNode::GroupMap`], and the UDF also reads and writes the state
+    /// kept for each key between the batches of a streaming query, and is
+    /// called for the timers that are due. See [`StatefulMap`].
+    StatefulMap(Box<StatefulMap>),
     /// A Python table function in `FROM` (Spark's resolved `PythonUDTF`
     /// call): `args` over no input, and at most one `TABLE` argument with
     /// its partitioning. Resolved plans only.
@@ -911,48 +921,6 @@ impl SetOperation {
     }
 }
 
-/// A join strategy hint (`BROADCAST`, `MERGE`, `SHUFFLE_HASH`,
-/// `SHUFFLE_REPLICATE_NL`), in Spark's precedence order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum JoinStrategy {
-    /// `BROADCAST`, `BROADCASTJOIN`, `MAPJOIN`: build a hash table (or a
-    /// nested-loop build) from this side.
-    Broadcast,
-    /// `MERGE`, `SHUFFLE_MERGE`, `MERGEJOIN`: a sort-merge join.
-    ShuffleMerge,
-    /// `SHUFFLE_HASH`: a hash join building this side.
-    ShuffleHash,
-    /// `SHUFFLE_REPLICATE_NL`: a nested-loop join over every pair of rows
-    /// (inner joins only).
-    ShuffleReplicateNl,
-}
-
-impl JoinStrategy {
-    /// The strategy a hint name stands for (case-insensitive).
-    #[must_use]
-    pub fn from_hint(name: &str) -> Option<Self> {
-        match name.to_ascii_uppercase().as_str() {
-            "BROADCAST" | "BROADCASTJOIN" | "MAPJOIN" => Some(Self::Broadcast),
-            "MERGE" | "SHUFFLE_MERGE" | "MERGEJOIN" => Some(Self::ShuffleMerge),
-            "SHUFFLE_HASH" => Some(Self::ShuffleHash),
-            "SHUFFLE_REPLICATE_NL" => Some(Self::ShuffleReplicateNl),
-            _ => None,
-        }
-    }
-
-    /// Spark's display name (`HintInfo` prints `(strategy=<name>)`).
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Broadcast => "broadcast",
-            Self::ShuffleMerge => "merge",
-            Self::ShuffleHash => "shuffle_hash",
-            Self::ShuffleReplicateNl => "shuffle_replicate_nl",
-        }
-    }
-}
-
 /// A resolved reference to a `WITH` definition: the definition is planned
 /// once, and each reference reads its rows under attributes of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -995,72 +963,6 @@ pub enum Grouping {
         /// The sets.
         sets: Vec<Vec<Arc<Expr>>>,
     },
-}
-
-/// Join type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum JoinKind {
-    /// `INNER`.
-    Inner,
-    /// `LEFT OUTER`.
-    LeftOuter,
-    /// `RIGHT OUTER`.
-    RightOuter,
-    /// `FULL OUTER`.
-    FullOuter,
-    /// `LEFT SEMI`.
-    LeftSemi,
-    /// `LEFT ANTI`.
-    LeftAnti,
-    /// `CROSS`.
-    Cross,
-    /// Every left row plus a non-nullable boolean column (the attribute)
-    /// that says whether the condition matched any right row. Spark's
-    /// `ExistenceJoin(exists)`: how an `EXISTS` or `IN` subquery that is
-    /// not a whole filter conjunct is evaluated.
-    Existence(AttrId),
-    /// `LEFT OUTER` that fails with `SCALAR_SUBQUERY_TOO_MANY_ROWS` when a
-    /// left row matches more than one right row: how a correlated scalar
-    /// subquery without an aggregate is evaluated (Spark's single join).
-    Single,
-    /// `[CROSS] JOIN LATERAL (q)`, an inner join whose right side reads the
-    /// left side's columns. Unresolved plans only: Resolve reads the right
-    /// side with the left side in scope and the subquery rewrite plans an
-    /// ordinary [`JoinKind::Inner`] join.
-    LateralInner,
-    /// `LEFT JOIN LATERAL (q)`; unresolved plans only, like
-    /// [`JoinKind::LateralInner`].
-    LateralLeft,
-}
-
-impl JoinKind {
-    /// The `exists` column an [`JoinKind::Existence`] join appends.
-    #[must_use]
-    pub fn existence_column(id: AttrId) -> BoundColumn {
-        BoundColumn {
-            id,
-            name: "exists".to_owned(),
-            data_type: krishiv_types::DataType::Boolean,
-            nullable: false,
-        }
-    }
-}
-
-/// Join condition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum JoinCondition {
-    /// No condition.
-    None,
-    /// `ON expr`.
-    On(Arc<Expr>),
-    /// `USING (columns)`.
-    Using(Vec<String>),
-    /// `NATURAL [INNER|LEFT|RIGHT|FULL] JOIN`: the analyzer replaces it by
-    /// the `USING` join over the common column names (a cross join when
-    /// there are none), so resolved plans never hold it.
-    Natural,
 }
 
 /// One `WITH` definition.
@@ -1287,6 +1189,12 @@ impl LogicalPlan {
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
+            PlanNode::StatefulMap(m) => {
+                f(&m.input);
+                if let Some(i) = &m.initial_state {
+                    f(&i.input);
+                }
+            }
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
@@ -1362,6 +1270,12 @@ impl LogicalPlan {
             | PlanNode::ReplicateRows { input, .. }
             | PlanNode::MapPartitions { input, .. }
             | PlanNode::GroupMap { input, .. } => f(input),
+            PlanNode::StatefulMap(m) => {
+                f(&mut m.input);
+                if let Some(i) = &mut m.initial_state {
+                    f(&mut i.input);
+                }
+            }
             PlanNode::Join { left, right, .. }
             | PlanNode::AsOfJoin { left, right, .. }
             | PlanNode::SetOp { left, right, .. }
@@ -1496,6 +1410,7 @@ impl LogicalPlan {
             PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
                 keys.iter().for_each(f);
             }
+            PlanNode::StatefulMap(m) => m.keys().for_each(f),
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1641,6 +1556,7 @@ impl LogicalPlan {
             PlanNode::GroupMap { keys, .. } | PlanNode::StreamDeduplicate { keys, .. } => {
                 keys.iter_mut().for_each(f);
             }
+            PlanNode::StatefulMap(m) => m.keys_mut().for_each(f),
             PlanNode::CoGroupMap {
                 left_keys,
                 right_keys,
@@ -1750,6 +1666,7 @@ impl LogicalPlan {
                     return Some(out);
                 }
                 PlanNode::Range { output, .. } => return Some(vec![output.clone()]),
+                PlanNode::StatefulMap(m) => return Some(m.output.clone()),
                 PlanNode::Scan(crate::Scan { output, .. })
                 | PlanNode::StreamScan(crate::StreamScan { output, .. })
                 | PlanNode::UnionLoop { output, .. }

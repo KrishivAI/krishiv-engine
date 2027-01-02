@@ -15,6 +15,7 @@ with the calls instead (:meth:`Calls.states`, :meth:`Calls.changes`).
 from __future__ import annotations
 
 import os
+import pickle
 import socket
 import types
 from collections.abc import Callable, Iterable, Iterator
@@ -205,15 +206,20 @@ def _last_column(keys: Any) -> list[int]:
 
 
 def _pandas_keys(keys: Any, conf: RunnerConf) -> list[tuple[Any, ...]]:
-    """Each key as Spark reads it from the rows' ``itertuples``; a null is None."""
+    """Each key as Spark reads it from the rows' ``itertuples``; a null is what pandas shows for one."""
     import pyarrow as pa
 
     columns = []
-    for i, column in enumerate(_spark_batch(keys, conf.timezone).columns):
+    keys = _spark_batch(keys, conf.timezone)
+    for i, column in enumerate(keys.columns):
         # Without its nulls, so an integer key stays one (pandas makes a column with nulls a float one).
         present = pa.RecordBatch.from_arrays([column.drop_null()], names=[keys.schema.names[i]])
         values = iter(list(_to_pandas(present, conf)[0]))
-        columns.append([next(values) if valid else None for valid in column.is_valid().to_pylist()])
+        is_valid = column.is_valid().to_pylist()
+        null = None
+        if column.null_count:
+            null = _to_pandas(keys.select([i]).slice(is_valid.index(False), 1), conf)[0].iloc[0]
+        columns.append([next(values) if valid else null for valid in is_valid])
     return list(zip(*columns, strict=True)) if columns else [()] * keys.num_rows
 
 
@@ -236,9 +242,60 @@ def _spark_rows(batch: Any, conf: RunnerConf) -> Iterator[Any]:
 
     batch = _spark_batch(batch, conf.timezone)
     row = Row(*batch.schema.names)
+    if batch.num_columns == 0:
+        # As PySpark, which counts the batch's rows: one empty row for each.
+        for _ in range(batch.num_rows):
+            yield row()
+        return
     # Cell by cell, as PySpark does: the user's code may read only the first rows of a large batch.
     for values in zip(*batch.columns, strict=True):
         yield row(*(value.as_py() for value in values))
+
+
+class _CurrentKey:
+    """Names the key a processor works on to the server by its number in the call: of the call's keys, or of its expired
+    timers.
+
+    PySpark sends back the values it shows the function. Those do not always lead to the key: a timestamp is a local
+    time in the session's zone, not in the process's, a clock change can repeat it, and a null can be ``nan``."""
+
+    def __init__(self, client: Any) -> None:
+        self._shown: Any = None
+        self._at = -1
+        self._timers = 0
+        set_key, next_timer, to_bytes = (
+            client.set_implicit_key,
+            client.get_expiry_timers_iterator,
+            client._serialize_to_bytes,
+        )
+
+        def set_implicit_key(key: Any) -> None:
+            set_key(_KeyNumber(self._at) if key is self._shown else key)
+
+        def get_expiry_timers_iterator(*args: Any) -> Any:
+            timer = next_timer(*args)
+            self.show(timer[0], self._timers)
+            self._timers += 1
+            return timer
+
+        def serialize_to_bytes(schema: Any, data: Any) -> bytes:
+            return pickle.dumps(data.number) if isinstance(data, _KeyNumber) else to_bytes(schema, data)
+
+        client.set_implicit_key = set_implicit_key
+        client.get_expiry_timers_iterator = get_expiry_timers_iterator
+        client._serialize_to_bytes = serialize_to_bytes
+
+    def show(self, key: Any, at: int) -> None:
+        self._shown, self._at = key, at
+
+    def start_timers(self) -> None:
+        """Starts a call for expired timers, whose first timer has number 0."""
+        self._timers = 0
+
+
+class _KeyNumber:
+    def __init__(self, number: int) -> None:
+        self.number = number
 
 
 class _Processor:
@@ -250,6 +307,7 @@ class _Processor:
         self._processor = getattr(getattr(func, "__self__", None), "_stateful_processor", None)
         self._func = fail_on_stopiteration(func)
         self._client = _state_client(handed, key_schema)
+        self._key = _CurrentKey(self._client)
         self._calls = calls
         self._max_rows = max_rows
         self._rows_kind = udf.eval_type in ROW_KINDS
@@ -281,6 +339,7 @@ class _Processor:
 
         mode = call["mode"]
         if mode == "timers":
+            self._key.start_timers()
             self._results.add(self._func(self._client, Mode.PROCESS_TIMER, None, iter([])))
         elif mode == "complete":
             self._results.add(self._func(self._client, Mode.COMPLETE, None, iter([])))
@@ -299,7 +358,8 @@ class _Processor:
         else:
             values = _pandas_keys(keys, self._conf)
         rows = _Rows(self._calls, self._max_rows)
-        for key, count in zip(values, counts, strict=True):
+        for at, (key, count) in enumerate(zip(values, counts, strict=True)):
+            self._key.show(key, at)
             chunks = self._chunks(rows.of_key(count))
             if not self._takes_init:
                 result = self._func(self._client, mode, key, chunks)
@@ -496,8 +556,12 @@ class _GroupStates:
 
 def _run_group_states(udf: Stateful, spec: dict[str, Any], calls: Calls, max_rows: int) -> None:
     function = _GroupStates(udf, spec, calls, max_rows)
+    epoch: int | None = None
     while (call := calls.next_call()) is not None:
         if call["mode"] != "open":
+            if epoch is not None and call["epoch"] != epoch:
+                function = _GroupStates(udf, spec, calls, max_rows)
+            epoch = call["epoch"]
             function.run(call)
         calls.finished()
 

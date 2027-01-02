@@ -31,8 +31,8 @@ use crate::foreach::ForeachFunction;
 use crate::pool::{CallWatch, Owner, Pool};
 use crate::relation::PoolSlots;
 use crate::sources::{SourceClass, SourcePayload};
-use crate::stateful::StatefulCallSpec;
 use crate::stateful::caller::CallerFactory;
+use crate::stateful::{SchemaParser, StatefulCallSpec};
 use crate::worker::{PythonPayload, Worker, kill_via};
 
 /// Ids of loaded payloads, unique in the process: a worker keeps what it has loaded by id.
@@ -52,6 +52,8 @@ pub struct SessionUdfs {
     conf: RwLock<Arc<BTreeMap<String, String>>>,
     /// When set, read at each `prepare` instead of `conf`.
     conf_source: Option<ConfSource>,
+    /// Parses the schemas (DDL text) of the state variables of `transformWithState` in batch queries.
+    schema_parser: Option<SchemaParser>,
     payloads: RwLock<HashMap<(String, u32), Registered>>,
     /// The session's pyfiles and archives, read when a call is prepared.
     artifacts: RwLock<Arc<ArtifactSet>>,
@@ -82,6 +84,7 @@ impl SessionUdfs {
             owner,
             conf: RwLock::new(Arc::new(BTreeMap::new())),
             conf_source: None,
+            schema_parser: None,
             payloads: RwLock::new(HashMap::new()),
             artifacts: RwLock::new(Arc::new(ArtifactSet::empty())),
         }
@@ -147,6 +150,14 @@ impl SessionUdfs {
     #[must_use]
     pub fn with_conf_source(mut self, source: ConfSource) -> Self {
         self.conf_source = Some(source);
+        self
+    }
+
+    /// Reads the schemas of state variables with `parser` (the session's DDL parser): without one, a stateful
+    /// kind in a batch query is refused.
+    #[must_use]
+    pub fn with_schema_parser(mut self, parser: SchemaParser) -> Self {
+        self.schema_parser = Some(parser);
         self
     }
 
@@ -222,8 +233,22 @@ impl SessionUdfs {
     /// The function is not registered, has another eval type, or `spec` does not fit its eval type.
     pub fn stateful_callers(
         &self,
-        mut spec: StatefulCallSpec,
+        spec: StatefulCallSpec,
     ) -> Result<SharedCallerFactory, KrishivError> {
+        Ok(Arc::new(self.caller_factory(spec)?))
+    }
+
+    /// The parser of the schemas that stateful code gives as text.
+    fn schema_parser(&self) -> Result<SchemaParser, KrishivError> {
+        self.schema_parser.clone().ok_or_else(|| {
+            InternalError {
+                message: "stateful Python in a session without a schema parser".to_owned(),
+            }
+            .into()
+        })
+    }
+
+    fn caller_factory(&self, mut spec: StatefulCallSpec) -> Result<CallerFactory, KrishivError> {
         let registered = self.registered(&spec.name, spec.version)?;
         check_eval_type(
             &spec.name,
@@ -244,7 +269,7 @@ impl SessionUdfs {
             spec,
         };
         factory.check()?;
-        Ok(Arc::new(factory))
+        Ok(factory)
     }
 }
 
@@ -344,6 +369,13 @@ impl UdfRuntime for SessionUdfs {
         &self,
         spec: &RelationCallSpec,
     ) -> krishiv_exec::Result<Arc<dyn PreparedRelationUdf>> {
+        if let Some(call) = &spec.stateful {
+            let parse = self.schema_parser()?;
+            let factory =
+                self.caller_factory(crate::stateful::batch::call_spec(spec, false, parse)?)?;
+            let slots = Arc::clone(&self.slots);
+            return crate::stateful::batch::prepare(factory, slots, spec, call);
+        }
         let registered = self.registered(&spec.name, spec.version)?;
         let session = self.runner_conf();
         crate::relation::prepare(
@@ -356,6 +388,17 @@ impl UdfRuntime for SessionUdfs {
             self.artifacts(),
         )
     }
+
+    fn stream_callers(
+        &self,
+        spec: &RelationCallSpec,
+        watermark_present: bool,
+    ) -> krishiv_exec::Result<Box<dyn std::any::Any + Send + Sync>> {
+        let parse = self.schema_parser()?;
+        let spec = crate::stateful::batch::call_spec(spec, watermark_present, parse)?;
+        Ok(Box::new(self.stateful_callers(spec)?))
+    }
+
     fn analyze_udtf(
         &self,
         spec: &krishiv_exec::python_udtf::UdtfAnalyzeSpec,
@@ -660,6 +703,7 @@ mod tests {
             output_arrow: Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, true)])),
             conf: RunnerConf::default(),
             udtf: None,
+            stateful: None,
         }
     }
 
