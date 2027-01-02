@@ -28,10 +28,11 @@
 //! can hold a value looked for in every one of these columns.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray};
+use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, StringViewArray, UInt32Array};
 use arrow_ord::sort::{SortColumn, lexsort_to_indices, sort_to_indices};
 use arrow_schema::{DataType as ArrowType, SchemaRef, TimeUnit};
 use delta_kernel::SnapshotRef;
@@ -49,7 +50,7 @@ use crate::write::sink::for_each_scan_batch;
 
 /// How a column's bounds are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Integer,
     Date,
     /// With a zone in its text.
@@ -556,17 +557,40 @@ fn prunable(
     schema: &SchemaRef,
     identity: &[usize],
 ) -> Vec<(usize, Kind, String)> {
-    let snapshot = table.snapshot();
+    let read = table.schema();
+    let of_one_type: Vec<usize> = identity
+        .iter()
+        .copied()
+        .filter(|i| {
+            schema.fields().get(*i).is_some_and(|field| {
+                read.field_with_name(field.name())
+                    .is_ok_and(|f| same_type(f.data_type(), field.data_type()))
+            })
+        })
+        .collect();
+    bounded(
+        table.snapshot(),
+        &table.partition_columns(),
+        schema,
+        &of_one_type,
+    )
+}
+
+/// The columns of `identity` (indexes into `schema`, whose types are the table's) whose bounds in
+/// the log of `snapshot` prune, with their kind and physical name.
+pub(super) fn bounded(
+    snapshot: &SnapshotRef,
+    partitions: &[String],
+    schema: &SchemaRef,
+    identity: &[usize],
+) -> Vec<(usize, Kind, String)> {
     let mode = snapshot.table_configuration().column_mapping_mode();
-    let partitions = table.partition_columns();
-    let (stored, read) = (snapshot.schema(), table.schema());
+    let stored = snapshot.schema();
     identity
         .iter()
         .filter_map(|i| {
-            let field = schema.fields().get(*i)?;
-            let name = field.name();
-            let of_table = read.field_with_name(name).ok()?;
-            if partitions.contains(name) || !same_type(of_table.data_type(), field.data_type()) {
+            let name = schema.fields().get(*i)?.name();
+            if partitions.contains(name) {
                 return None;
             }
             let field = stored.field(name)?;
@@ -671,15 +695,136 @@ fn in_order(
     columns: &[(usize, Kind, String)],
 ) -> Option<RecordBatch> {
     let all = arrow_select::concat::concat_batches(schema, inserts).ok()?;
-    let keys: Vec<SortColumn> = columns
+    let keys = columns
         .iter()
-        .map(|(i, ..)| SortColumn {
-            values: ArrayRef::clone(all.column(*i)),
+        .map(|(i, ..)| ArrayRef::clone(all.column(*i)));
+    let order = order_of(keys.collect())?;
+    arrow_select::take::take_record_batch(&all, &order).ok()
+}
+
+/// The order of the rows of `keys`, the first column first.
+fn order_of(keys: Vec<ArrayRef>) -> Option<UInt32Array> {
+    let keys: Vec<SortColumn> = keys
+        .into_iter()
+        .map(|values| SortColumn {
+            values,
             options: None,
         })
         .collect();
-    let order = lexsort_to_indices(&keys, None).ok()?;
-    arrow_select::take::take_record_batch(&all, &order).ok()
+    lexsort_to_indices(&keys, None).ok()
+}
+
+/// What Arrow's sort holds per row beside the keys: the row numbers, and for one key a pair of row
+/// number and value (a string's is 16 bytes), twice while they are merged.
+const SORT_ROW: usize = 48;
+/// The most rows of [`Ordered::chunk`].
+const CHUNK_ROWS: usize = 8_192;
+/// The bytes [`Ordered::chunk`] aims at when rows are wide.
+const CHUNK_BYTES: usize = 16 << 20;
+
+/// The rows of a whole view in the order of some of their columns, for a full refresh. Only those
+/// columns are copied to sort them: the rows stay in their batches, and [`Ordered::chunk`] copies a
+/// few at a time.
+#[derive(Debug)]
+pub(super) struct Ordered {
+    rows: Vec<RecordBatch>,
+    /// The number of rows before the end of each batch.
+    ends: Vec<usize>,
+    order: UInt32Array,
+    chunk: usize,
+}
+
+impl Ordered {
+    /// The bytes [`Ordered::of`] needs beside `rows`; `None` when there is nothing to sort, or more
+    /// rows than Arrow numbers.
+    pub(super) fn room(rows: &[RecordBatch], columns: &[usize]) -> Option<usize> {
+        let count: usize = rows.iter().map(RecordBatch::num_rows).sum();
+        if count == 0 || columns.is_empty() || !sortable(count) {
+            return None;
+        }
+        let keys: usize = rows
+            .iter()
+            .flat_map(|b| columns.iter().filter_map(|i| b.columns().get(*i)))
+            .map(Array::get_array_memory_size)
+            .sum();
+        Some(keys.saturating_add(count.saturating_mul(SORT_ROW)))
+    }
+
+    /// `rows` in the order of `columns`; `None` when Arrow cannot sort them.
+    pub(super) fn of(rows: Vec<RecordBatch>, columns: &[usize]) -> Option<Self> {
+        let rows: Vec<RecordBatch> = rows.into_iter().filter(|b| b.num_rows() > 0).collect();
+        let mut keys = Vec::with_capacity(columns.len());
+        for i in columns {
+            let parts: Option<Vec<&dyn Array>> = rows
+                .iter()
+                .map(|b| b.columns().get(*i).map(AsRef::as_ref))
+                .collect();
+            keys.push(arrow_select::concat::concat(&parts?).ok()?);
+        }
+        let order = order_of(keys)?;
+        let mut count = 0_usize;
+        let ends = rows
+            .iter()
+            .map(|b| {
+                count += b.num_rows();
+                count
+            })
+            .collect();
+        let bytes: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+        let chunk = (CHUNK_BYTES / (bytes / count.max(1)).max(1)).clamp(1, CHUNK_ROWS);
+        (order.len() == count).then_some(Self {
+            rows,
+            ends,
+            order,
+            chunk,
+        })
+    }
+
+    /// The bytes held beside the rows.
+    pub(super) fn held(&self) -> usize {
+        self.order.get_array_memory_size()
+    }
+
+    /// The first row of every chunk.
+    pub(super) fn starts(&self) -> impl Iterator<Item = usize> + use<> {
+        (0..self.order.len()).step_by(self.chunk)
+    }
+
+    /// The rows from `start` of the order on, at most one chunk; `None` when Arrow cannot put them
+    /// in one batch.
+    pub(super) fn chunk(&self, start: usize) -> Option<RecordBatch> {
+        let order = self.order.values();
+        let end = start.saturating_add(self.chunk).min(order.len());
+        let mut picked = Vec::with_capacity(end.saturating_sub(start));
+        // The batches the chunk takes rows from, numbered as they are met: a string view keeps the
+        // buffers of every array it was given.
+        let mut used: Vec<&RecordBatch> = Vec::new();
+        let mut number = vec![None; self.rows.len()];
+        for row in order.get(start..end)? {
+            let row = usize::try_from(*row).ok()?;
+            let batch = self.ends.partition_point(|end| *end <= row);
+            let first = batch
+                .checked_sub(1)
+                .and_then(|b| self.ends.get(b))
+                .map_or(0, |end| *end);
+            let number = number.get_mut(batch)?;
+            let n = if let Some(n) = *number {
+                n
+            } else {
+                used.push(self.rows.get(batch)?);
+                *number.insert(used.len() - 1)
+            };
+            picked.push((n, row - first));
+        }
+        let chunk = arrow_select::interleave::interleave_record_batch(&used, &picked).ok()?;
+        // The views point into the buffers of all those batches, and a buffer counts whole.
+        let columns = chunk.columns().iter().map(|c| match c.data_type() {
+            ArrowType::Utf8View => Arc::new(c.as_string_view().gc()) as ArrayRef,
+            ArrowType::BinaryView => Arc::new(c.as_binary_view().gc()) as ArrayRef,
+            _ => ArrayRef::clone(c),
+        });
+        RecordBatch::try_new(chunk.schema(), columns.collect()).ok()
+    }
 }
 
 #[cfg(test)]

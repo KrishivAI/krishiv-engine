@@ -387,6 +387,73 @@ fn many_values_are_tested_as_the_range_they_lie_in() {
     );
 }
 
+/// Every row once, whatever batch it came from, with its other columns beside it.
+#[test]
+fn a_whole_view_is_handed_out_in_the_order_of_its_columns() {
+    let batch = |from: i64, rows: i64| {
+        let keys = (from..from + rows)
+            .map(|i| (i % 11 != 0).then(|| format!("key {:07}", i * 7_919 % 20_011)));
+        let keys: StringViewArray = keys.collect();
+        let ids: Int64Array = (from..from + rows).map(Some).collect();
+        RecordBatch::try_from_iter([
+            ("id", Arc::new(ids) as ArrayRef),
+            ("k", Arc::new(keys) as ArrayRef),
+        ])
+        .unwrap()
+    };
+    let rows = vec![
+        batch(0, 9_000),
+        batch(9_000, 0),
+        batch(9_000, 1),
+        batch(9_001, 11_010),
+    ];
+    assert!(Ordered::room(&rows, &[1, 0]).is_some());
+    let ordered = Ordered::of(rows.clone(), &[1, 0]).unwrap();
+    let chunks: Vec<RecordBatch> = ordered
+        .starts()
+        .map(|s| ordered.chunk(s).unwrap())
+        .collect();
+    assert_eq!(chunks.len(), 3);
+    let pairs = |batches: &[RecordBatch]| -> Vec<(Option<String>, i64)> {
+        batches
+            .iter()
+            .flat_map(|b| {
+                let keys = b.column(1).as_string_view().clone();
+                let ids = b.column(0).as_primitive::<Int64Type>().clone();
+                (0..b.num_rows())
+                    .map(|i| {
+                        let key = keys.is_valid(i).then(|| keys.value(i).to_owned());
+                        (key, ids.value(i))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let mut want = pairs(&rows);
+    want.sort();
+    assert_eq!(pairs(&chunks), want);
+    // A chunk does not keep the buffers of the batches its strings came from.
+    let all: usize = rows.iter().map(RecordBatch::get_array_memory_size).sum();
+    assert!(
+        chunks
+            .iter()
+            .all(|c| c.get_array_memory_size() < all * 3 / 4)
+    );
+}
+
+#[test]
+fn nothing_to_sort_needs_no_room() {
+    let empty = RecordBatch::new_empty(Arc::new(arrow_schema::Schema::new(vec![
+        arrow_schema::Field::new("k", ArrowType::Int64, true),
+    ])));
+    assert!(Ordered::room(&[], &[0]).is_none());
+    assert!(Ordered::room(std::slice::from_ref(&empty), &[0]).is_none());
+    let one = RecordBatch::try_from_iter([("k", Arc::new(Int64Array::from(vec![1])) as ArrayRef)])
+        .unwrap();
+    assert!(Ordered::room(std::slice::from_ref(&one), &[]).is_none());
+    assert!(Ordered::room(&[one], &[0]).is_some());
+}
+
 /// Arrow's sort numbers rows with 32 bits. Above that its order is cut short, and a merge that wrote
 /// the sorted rows would lose some.
 #[test]

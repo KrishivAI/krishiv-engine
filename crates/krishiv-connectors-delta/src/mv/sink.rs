@@ -56,10 +56,11 @@ use krishiv_exec::mv_table::{
     ConstraintChange, DELTA_MV_SOURCE_VERSIONS, DeltaAttempt, MetadataChange, MvCommit, MvDelta,
     MvSink, SinkCommit, TableCheck, TableVersion,
 };
-use krishiv_memory::{ConsumerHandle, MemoryPool};
+use krishiv_memory::{ConsumerHandle, MemoryPool, Reservation};
 use serde_json::Value;
 
 use super::delta_apply::FileGuard;
+use super::locate::{self, Ordered};
 use super::{DeltaMvTable, LogState, delta, internal};
 use crate::commit::writer::WriterTxn;
 use crate::commit::{CommitOperation, ReadSet, RetryLimits, SinkTxn, StagedCommit, commit};
@@ -78,6 +79,7 @@ pub struct MvWriter {
     pub(super) pool: Arc<dyn MemoryPool>,
     pub(super) retry: RetryLimits,
     retention: Option<String>,
+    order: Vec<usize>,
 }
 
 impl MvWriter {
@@ -88,6 +90,7 @@ impl MvWriter {
             pool,
             retry,
             retention: None,
+            order: Vec::new(),
         }
     }
 
@@ -97,6 +100,17 @@ impl MvWriter {
     #[must_use]
     pub fn with_retention(mut self, retention: impl Into<String>) -> Self {
         self.retention = Some(retention.into());
+        self
+    }
+
+    /// This writer putting the rows of a full refresh in the order of `columns` (positions in the
+    /// view's schema), as a merge does with the rows it adds. Give it the columns a merge will look
+    /// for rows by, the output key or every column without one: it then skips the files and pages
+    /// whose bounds leave its rows out. Columns whose bounds say nothing are left out of the order.
+    /// For speed only: without the memory to sort, the rows are written as they come.
+    #[must_use]
+    pub fn with_order(mut self, columns: Vec<usize>) -> Self {
+        self.order = columns;
         self
     }
 }
@@ -182,21 +196,94 @@ impl DeltaMvTable {
         let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sink", None);
         let mut writer = DriverWriter::new(engine.clone(), consumer.reservation());
         for batch in rows.iter().filter(|b| b.num_rows() > 0) {
-            if let Err(e) = Self::reserve_batch(&mut writer, batch).await {
-                writer.abort().await;
-                return Err(e);
-            }
-            if let Err(e) = writer.write(plan, batch).await {
+            if let Err(e) = Self::write_batch(&mut writer, plan, batch).await {
                 writer.abort().await;
                 return Err(e);
             }
         }
+        Self::finish_rows(writer, plan).await
+    }
+
+    async fn write_batch(
+        writer: &mut DriverWriter,
+        plan: &Plan,
+        batch: &RecordBatch,
+    ) -> Result<(), KrishivError> {
+        Self::reserve_batch(writer, batch).await?;
+        writer.write(plan, batch).await
+    }
+
+    async fn finish_rows(mut writer: DriverWriter, plan: &Plan) -> Result<Written, KrishivError> {
         match writer.finish(plan).await {
             Ok(written) => Ok(written),
             Err(e) => {
                 writer.abort().await;
                 Err(e)
             }
+        }
+    }
+
+    /// A full refresh's `rows` as data files, in the order of `columns` ([`Ordered`]) when there is
+    /// memory for it, else as they are.
+    async fn write_view(
+        engine: &DeltaEngine,
+        w: &MvWriter,
+        plan: &Plan,
+        columns: Vec<usize>,
+        rows: &[RecordBatch],
+    ) -> Result<Written, KrishivError> {
+        if let Some(room) = Ordered::room(rows, &columns) {
+            // A consumer of its own, as in `write_inserts`: dropping it gives the whole grant back.
+            let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sort", None);
+            let mut held = consumer.reservation();
+            if held.try_grow(room).is_ok() {
+                let all = rows.to_vec();
+                let ordered = engine
+                    .delta_blocking(move |_| Ordered::of(all, &columns))
+                    .await?;
+                if let Some(ordered) = ordered {
+                    held.shrink(held.size().saturating_sub(ordered.held()));
+                    if let Some(written) =
+                        Self::write_ordered(engine, w, plan, &ordered, &mut held).await?
+                    {
+                        return Ok(written);
+                    }
+                }
+            }
+        }
+        Self::write_rows(engine, w, plan, rows).await
+    }
+
+    /// The rows of `ordered` as data files. `None` when the memory for it ran out or a chunk could
+    /// not be made: what was written is deleted.
+    async fn write_ordered(
+        engine: &DeltaEngine,
+        w: &MvWriter,
+        plan: &Plan,
+        ordered: &Ordered,
+        held: &mut Reservation,
+    ) -> Result<Option<Written>, KrishivError> {
+        let refused = |e: &KrishivError| e.error_class() == ErrorClass::UnableToAcquireMemory;
+        let consumer = ConsumerHandle::register(Arc::clone(&w.pool), "delta MV sink", None);
+        let mut writer = DriverWriter::new(engine.clone(), consumer.reservation());
+        for start in ordered.starts() {
+            // The writer reserves for its own copies; the chunk is one more.
+            let chunk = ordered.chunk(start).filter(|chunk| {
+                held.shrink(held.size().saturating_sub(ordered.held()));
+                held.try_grow(chunk.get_array_memory_size()).is_ok()
+            });
+            let Some(chunk) = chunk else {
+                writer.abort().await;
+                return Ok(None);
+            };
+            if let Err(e) = Self::write_batch(&mut writer, plan, &chunk).await {
+                writer.abort().await;
+                return if refused(&e) { Ok(None) } else { Err(e) };
+            }
+        }
+        match Self::finish_rows(writer, plan).await {
+            Err(e) if refused(&e) => Ok(None),
+            done => done.map(Some),
         }
     }
 
@@ -398,7 +485,12 @@ impl DeltaMvTable {
                 Some((_, written)) => written,
                 None => {
                     let plan = self.plan_on(&engine, &target).await?;
-                    let written = Self::write_rows(&engine, w, &plan, &rows).await?;
+                    // The head has Q's types (`shape`), so its bounds are those of Q's columns.
+                    let columns = locate::bounded(&target, &state.partition_columns, &q, &w.order)
+                        .into_iter()
+                        .map(|(i, ..)| i)
+                        .collect();
+                    let written = Self::write_view(&engine, w, &plan, columns, &rows).await?;
                     guard.paths.clone_from(&written.paths);
                     guard.armed = true;
                     written

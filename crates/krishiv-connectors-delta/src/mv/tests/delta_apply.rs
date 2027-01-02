@@ -397,6 +397,64 @@ fn a_merge_without_room_to_sort_writes_its_inserts_as_they_are() {
     assert!(!keys.is_sorted(), "the pool had room to sort");
 }
 
+/// A full refresh in the order of `k`, in a pool of `limit` bytes: the keys as the table holds them.
+fn refreshed_in_order(limit: usize, rows: Vec<RecordBatch>) -> Vec<i64> {
+    let env = Env::bare();
+    let pool: Arc<dyn krishiv_memory::MemoryPool> =
+        krishiv_memory::TreePool::new(&krishiv_memory::MemoryConfig {
+            limit: Some(limit),
+            spill_scratch_reserve: 0,
+            quantum: 1,
+            ..krishiv_memory::MemoryConfig::default()
+        });
+    let retry = crate::commit::RetryLimits {
+        max_attempts: 1,
+        timeout: std::time::Duration::from_secs(30),
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(2),
+        own_commit: false,
+    };
+    let writer = super::super::MvWriter::new(Arc::clone(&pool), retry).with_order(vec![0]);
+    let sink = env.mv.clone().with_writer(writer);
+    let q = rows[0].schema();
+    let done = env
+        .rt
+        .block_on(krishiv_exec::mv_table::commit_overwrite(
+            &sink,
+            &group(1),
+            TABLE_ID,
+            q,
+            rows,
+        ))
+        .unwrap();
+    committed(&done);
+    assert_eq!(env.data_files(), 1, "no file of a given-up attempt stays");
+    live_rows(&env, &env.open_latest())
+        .iter()
+        .flat_map(|b| b.column(0).as_primitive::<Int64Type>().values().to_vec())
+        .collect()
+}
+
+#[test]
+fn a_full_refresh_writes_its_rows_in_the_order_asked_for() {
+    let rows = || -> Vec<RecordBatch> {
+        (0..20_i64)
+            .map(|b| {
+                let rows: Vec<_> = (0..1_000).map(|k| (k * 20 + (b * 7) % 20, k)).collect();
+                file(&rows)
+            })
+            .collect()
+    };
+    let bytes: usize = rows().iter().map(RecordBatch::get_array_memory_size).sum();
+    let sorted: Vec<i64> = (0..20_000).collect();
+    assert_eq!(refreshed_in_order(64 << 20, rows()), sorted);
+    // Room for the writer and not for the sort.
+    let mut kept = refreshed_in_order(bytes * 2, rows());
+    assert!(!kept.is_sorted(), "the pool had room to sort");
+    kept.sort_unstable();
+    assert_eq!(kept, sorted);
+}
+
 /// A grant is rounded up to the pool's quantum, so the sorted copy can keep room that the check
 /// counted for the writer: the merge then writes its inserts as they are.
 #[test]
