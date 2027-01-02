@@ -12880,6 +12880,7 @@ pub struct DeployRequest {
     pub dry_run: bool,
     pub force: bool,
     pub adopt: bool,
+    // Some fields omitted
 }
 ```
 
@@ -12897,6 +12898,7 @@ pub struct DeployRequest {
 | `dry_run` | `bool` | Return the plan and write nothing. |
 | `force` | `bool` | Allow a full refresh that can lose data. |
 | `adopt` | `bool` | Adopt a storage location that already holds Krishiv content. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -13706,6 +13708,8 @@ pub struct RunRequest {
     pub full_refresh_selection: Vec<DatasetName>,
     pub full_refresh_all: bool,
     pub trigger: RunTrigger,
+    pub writer: Option<RunWriter>,
+    // Some fields omitted
 }
 ```
 
@@ -13718,6 +13722,8 @@ pub struct RunRequest {
 | `full_refresh_selection` | `Vec<DatasetName>` | Members to fully refresh. |
 | `full_refresh_all` | `bool` | Fully refresh every member. |
 | `trigger` | `RunTrigger` | What started the run. Recorded with it; the run itself executes as the pipeline's owner. |
+| `writer` | `Option<RunWriter>` | The writer the run is started for, or `None` for a start that names none. |
+| *private fields* | ... | *Some fields have been omitted* |
 
 ##### Implementations
 
@@ -14356,6 +14362,18 @@ pub use lifecycle::RunRecord;
 
 ```rust
 pub use run::RefreshKind;
+```
+
+#### Re-export `FirstSent`
+
+```rust
+pub use writer::FirstSent;
+```
+
+#### Re-export `RunWriter`
+
+```rust
+pub use writer::RunWriter;
 ```
 
 ## Module `resource_groups`

@@ -99,6 +99,20 @@ fn a_sliding_window_with_an_offset_and_timestamp_ntz() {
     );
 }
 
+/// As Spark's: its tumbling windows are a projection of a time that is not null, its sliding ones an `Expand`.
+#[test]
+fn only_a_sliding_window_column_is_nullable() {
+    let nullable = |args: &[&str]| {
+        let by = vec![window("ts", args)];
+        let r = run(LogicalPlan::table(["t"]).aggregate(by, vec![c("window"), count_star()]));
+        assert_eq!(class(&r), "OK", "{:?}", r.as_ref().err().map(|e| &e.error));
+        r.unwrap().output[0].nullable
+    };
+    assert!(!nullable(&["10 minutes"]));
+    assert!(!nullable(&["10 minutes", "10 minutes"]));
+    assert!(nullable(&["10 minutes", "5 minutes"]));
+}
+
 #[test]
 fn a_window_in_a_select_item_and_in_a_where() {
     let select = LogicalPlan::table(["t"]).project(vec![

@@ -442,6 +442,7 @@ fn stream_nodes_walk_their_inputs_and_never_instantiate_as_batch() {
         input: Box::new(feed(0)),
         operator_id: OperatorId(1),
         aggregate: single(),
+        time: None,
     };
     let side = |i| StreamJoinSide {
         input: Box::new(feed(i)),
