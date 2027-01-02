@@ -120,7 +120,7 @@ pub(super) fn session_as(server: &Server, profile: SparkProfile) -> Session {
         .unwrap()
 }
 
-fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
+pub(super) fn run(s: &Session, sql: &str) -> Result<Vec<arrow_array::RecordBatch>, KrishivError> {
     block_on(async { s.sql(sql).await?.collect().await })
 }
 
@@ -485,7 +485,7 @@ fn declared_metadata_cache_ttl_and_refresh() {
         ),
         Arc::new(client),
         ttl,
-        false,
+        (false, krishiv_connectors_iceberg::CompactionOwner::Engine),
         super::vended::VendedCache::global(),
     );
     let caller = CatalogCaller::server("lake");
@@ -581,7 +581,7 @@ fn a_load_across_a_refresh_table_is_not_kept() {
         ),
         Arc::new(client),
         super::table::METADATA_TTL,
-        false,
+        (false, krishiv_connectors_iceberg::CompactionOwner::Engine),
         vended,
     );
     let caller = CatalogCaller::server("lake");

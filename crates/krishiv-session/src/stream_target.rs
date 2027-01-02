@@ -11,7 +11,7 @@ use std::sync::Arc;
 use arrow_schema::Schema;
 use krishiv_common::error::KrishivError;
 use krishiv_exec::files::LocatedPath;
-use krishiv_exec::mv_table::OnLostMark;
+use krishiv_exec::mv_table::{OnLostMark, SinkCommitObserver};
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_memory::SpillScope;
@@ -38,6 +38,8 @@ pub struct StreamWrite {
     pub on_lost_mark: OnLostMark,
     /// Leaves files out that a changed table cannot take, instead of failing the query.
     pub skip_incompatible: bool,
+    /// Told about every commit of the query that added files to the table.
+    pub observer: Option<Arc<dyn SinkCommitObserver>>,
 }
 
 impl StreamWrite {
@@ -52,6 +54,7 @@ impl StreamWrite {
             scope: None,
             on_lost_mark: OnLostMark::Fail,
             skip_incompatible: false,
+            observer: None,
         }
     }
 }
@@ -113,6 +116,8 @@ pub struct DynamicWrite {
     pub zone: Arc<dyn TimeZoneRules>,
     /// Where rows that wait for their table are kept.
     pub spill: Option<SpillScope>,
+    /// Told about every commit of the query that added files to a table.
+    pub observer: Option<Arc<dyn SinkCommitObserver>>,
     /// What the query's principal may do; the sink asks it before it asks the catalog.
     pub rights: TableRights,
     /// Keeps `folder` reachable: the sink holds it for as long as it lives.
@@ -161,6 +166,11 @@ impl TableRights {
             catalog,
             fold: !case_sensitive,
         }
+    }
+
+    /// The catalog's name.
+    pub(crate) fn catalog(&self) -> &str {
+        &self.catalog
     }
 
     /// Asks for the right to write `namespace.name`.

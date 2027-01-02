@@ -32,7 +32,7 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_connectors_iceberg::pointer_store::spec::{
     NestedField, PrimitiveType, TableMetadata, Type,
 };
-use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome};
+use krishiv_connectors_iceberg::{CompactionOwner, Pointer, PointerStore, Proposed, SwapOutcome};
 use serde_json::{Map, Value, json};
 
 use crate::glue::GlueCatalog;
@@ -61,11 +61,16 @@ const CONCURRENT_MODIFICATION: &str = "ConcurrentModificationException";
 pub(crate) struct GlueWriteSettings {
     /// `UpdateTable`'s `SkipArchive` (`option.glue.skip-archive`, Java's `glue.skip-archive`, default true).
     pub(crate) skip_archive: bool,
+    /// `option.maintenance.compaction`.
+    pub(crate) compaction: CompactionOwner,
 }
 
 impl Default for GlueWriteSettings {
     fn default() -> Self {
-        Self { skip_archive: true }
+        Self {
+            skip_archive: true,
+            compaction: CompactionOwner::Engine,
+        }
     }
 }
 
@@ -307,6 +312,10 @@ impl GluePointerStore {
 impl PointerStore for GluePointerStore {
     fn name(&self) -> String {
         self.relation.clone()
+    }
+
+    fn compaction_owner(&self) -> CompactionOwner {
+        self.settings.compaction
     }
 
     fn check_location(&self, location: &str) -> Result<(), KrishivError> {

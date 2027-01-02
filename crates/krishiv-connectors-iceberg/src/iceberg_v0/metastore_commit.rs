@@ -205,6 +205,10 @@ impl CommitTable for MetastoreCommit {
         self.store.name()
     }
 
+    fn compaction_owner(&self) -> crate::compaction_owner::CompactionOwner {
+        self.store.compaction_owner()
+    }
+
     async fn commit(
         &self,
         requirements: Vec<TableRequirement>,

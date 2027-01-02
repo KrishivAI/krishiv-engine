@@ -39,6 +39,8 @@ pub(crate) struct QueryStart {
     planning: Arc<crate::session::PlanningClock>,
     /// The table the plan writes, whose sink reports what it did.
     writes: Option<(crate::events::Wrote, Option<String>)>,
+    /// The size below which a written file counts for automatic compaction; `None` when it is off.
+    small_below: Option<u64>,
 }
 
 impl Drop for QueryStart {
@@ -114,6 +116,7 @@ impl QueryStart {
                 }
                 _ => None,
             },
+            small_below: crate::table_commands::auto_compact::small_below(&env.config),
         }
     }
 
@@ -188,6 +191,14 @@ impl QueryStart {
         } else {
             wall
         };
+        let wrote = self.writes.clone().and_then(|t| written(&metrics, t));
+        if let (Some(small_below), Some(wrote)) = (self.small_below, &wrote) {
+            crate::table_commands::auto_compact::count(
+                &state.runtime.auto_compact,
+                &wrote.outcome,
+                small_below,
+            );
+        }
         state.queries.finish(
             log_id,
             &crate::system::Finished {
@@ -201,7 +212,7 @@ impl QueryStart {
                 peak_memory_bytes: i64::try_from(metrics.memory.peak_reserved).unwrap_or(i64::MAX),
                 error_class: error_class.as_deref(),
                 hints: hints.filter(|_| status == Status::Succeeded),
-                wrote: self.writes.clone().and_then(|t| written(&metrics, t)),
+                wrote,
                 // The most operators one query keeps.
                 operators: metrics
                     .operators

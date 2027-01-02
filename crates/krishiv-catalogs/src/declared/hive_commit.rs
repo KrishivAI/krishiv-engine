@@ -50,7 +50,7 @@ use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_connectors_iceberg::pointer_store::spec::{
     NestedField, PrimitiveType, TableMetadata, Type,
 };
-use krishiv_connectors_iceberg::{Pointer, PointerStore, Proposed, SwapOutcome};
+use krishiv_connectors_iceberg::{CompactionOwner, Pointer, PointerStore, Proposed, SwapOutcome};
 use thrift::protocol::TType;
 
 use crate::hive::catalog::HiveCatalog;
@@ -97,6 +97,8 @@ pub(crate) struct HmsWriteSettings {
     pub(crate) user: String,
     /// The lock's `hostname`.
     pub(crate) hostname: String,
+    /// `option.maintenance.compaction`.
+    pub(crate) compaction: CompactionOwner,
 }
 
 impl Default for HmsWriteSettings {
@@ -112,6 +114,7 @@ impl Default for HmsWriteSettings {
             heartbeat_interval: Duration::from_secs(240),
             user: std::env::var("USER").unwrap_or_else(|_| "krishiv".to_owned()),
             hostname: std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".to_owned()),
+            compaction: CompactionOwner::Engine,
         }
     }
 }
@@ -740,6 +743,10 @@ fn lock_failure(e: &HmsError) -> String {
 impl PointerStore for HmsPointerStore {
     fn name(&self) -> String {
         self.relation.clone()
+    }
+
+    fn compaction_owner(&self) -> CompactionOwner {
+        self.settings.compaction
     }
 
     fn check_location(&self, location: &str) -> Result<(), KrishivError> {

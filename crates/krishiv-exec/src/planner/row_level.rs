@@ -466,6 +466,43 @@ pub struct RewriteGroup {
     pub cluster: Vec<RewriteKey>,
 }
 
+/// What one automatic compaction may take ([`RowLevelTable::plan_auto_rewrite`]).
+#[derive(Debug, Clone, Copy)]
+pub struct AutoRewrite<'a> {
+    /// The size files are packed to, unless the table's own target is smaller.
+    pub target_file_size: i64,
+    /// The most input bytes of the run.
+    pub max_input_bytes: i64,
+    /// The snapshots this process committed since the last run, oldest first. Only partitions
+    /// they added files to are planned.
+    pub snapshots: &'a [i64],
+    /// Partitions the byte limit left at the last run ([`AutoRewritePlan::Planned::rest`]),
+    /// planned before those of `snapshots`.
+    pub first: &'a [Vec<String>],
+}
+
+/// The plan of an automatic compaction.
+#[derive(Debug)]
+pub enum AutoRewritePlan {
+    /// The groups to rewrite; none when nothing is worth it.
+    Planned {
+        /// The groups, those of the partitions written longest ago first.
+        groups: Vec<RewriteGroup>,
+        /// The partitions with groups the byte limit left, for [`AutoRewrite::first`] of the
+        /// next run.
+        rest: Vec<Vec<String>>,
+        /// The batch the groups are staged and committed through, in one commit.
+        batch: Arc<dyn super::RewriteBatch>,
+    },
+    /// The table is not compacted automatically, and why.
+    Skipped {
+        /// Why.
+        reason: &'static str,
+        /// Whether somebody has something to correct: a warning, not an information.
+        unexpected: bool,
+    },
+}
+
 /// One table, at the version a row-level statement read, that the statement can change.
 pub trait RowLevelTable: Send + Sync + fmt::Debug {
     /// What the table can do.
@@ -554,6 +591,27 @@ pub trait RowLevelTable: Send + Sync + fmt::Debug {
             feature: "rewriting data files of this table".to_owned(),
         }
         .into())
+    }
+
+    /// Plans one automatic compaction over the table's snapshot (nothing is read or written).
+    ///
+    /// # Errors
+    /// `KRISHIV_ICEBERG_PROCEDURE_ARGUMENT` for a limit that is not positive. A table that has no
+    /// automatic compaction answers [`AutoRewritePlan::Skipped`], as the default does.
+    fn plan_auto_rewrite(&self, limits: &AutoRewrite<'_>) -> Result<AutoRewritePlan> {
+        let _ = limits;
+        Ok(AutoRewritePlan::Skipped {
+            reason: "the table's format has no automatic compaction",
+            unexpected: false,
+        })
+    }
+
+    /// The columns a group of a rewrite reads and writes unchanged besides the table's own, after
+    /// them: nullable longs that every scan of the table offers and
+    /// [`group_rewriter`](Self::group_rewriter) expects, such as the row lineage of an Iceberg v3
+    /// table.
+    fn carried_columns(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// The batch a `rewrite_data_files` call with `options` stages and commits its planned groups

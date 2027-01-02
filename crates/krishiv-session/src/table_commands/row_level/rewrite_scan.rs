@@ -80,6 +80,10 @@ impl RowLevelTable for GroupTable {
         self.table.scan_files(files)
     }
 
+    fn carried_columns(&self) -> Vec<String> {
+        self.table.carried_columns()
+    }
+
     fn rewriter(&self, request: &RowLevelWrite) -> Result<Arc<dyn Sink>, KrishivError> {
         self.table.rewriter(request)
     }

@@ -10,6 +10,7 @@ use arrow_schema::Schema;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::LocatedPath;
+use krishiv_exec::mv_table::SinkCommitObserver;
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_memory::SpillScope;
@@ -105,6 +106,8 @@ pub struct DynamicSinkStart {
     pub zone: Arc<dyn TimeZoneRules>,
     /// Where the writers hold rows back; the sink needs one.
     pub spill: Option<SpillScope>,
+    /// Told about each commit to a table's main branch.
+    pub observer: Option<Arc<dyn SinkCommitObserver>>,
 }
 
 impl fmt::Debug for DynamicSinkStart {
@@ -137,5 +140,6 @@ pub fn dynamic_sink(start: DynamicSinkStart) -> Result<Arc<dyn StreamSink>, Kris
         spill: start.spill,
         token: start.token,
         scope: start.scope,
+        observer: start.observer,
     })?))
 }

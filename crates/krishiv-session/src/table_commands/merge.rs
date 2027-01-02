@@ -56,7 +56,6 @@
 //! Not here yet: `spark.sql.caseSensitive = true` (refused), nested assignment keys and column
 //! defaults for an omitted `INSERT` column (its default, else `NULL`, is written).
 
-use krishiv_common::error::ErrorClass;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -71,15 +70,13 @@ use krishiv_common::error::{
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
     CardinalityRule, INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext,
-    ReadFiles, RowLevelCounts, RowLevelOperation, RowLevelWrite, TableProviderResolver as _,
+    ReadFiles, RowLevelCounts, RowLevelOperation, RowLevelWrite,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 
-use super::row_level::{
-    ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident, logical_scan,
-};
+use super::row_level::{ALIAS_OPTION, Assignment, CONDITION_OPTION, SCAN_MS_OPTION, Target, ident};
 use crate::Column;
 use crate::dataframe::{DataFrame, JoinType};
 use crate::functions::{call_function, col, expr, lit};
@@ -357,31 +354,15 @@ impl Session {
         &self,
         m: &MergeStatement,
     ) -> Result<Option<DataFrame>, KrishivError> {
-        // The target is opened as a write target, so its files are written with a write key.
-        let plain = self.for_rewrite();
-        let Ok(probe) = plain
-            .analyze_variable_query(&format!("SELECT * FROM {}", m.target))
-            .await
-        else {
+        let opened = self
+            .open_row_level(RowLevelOperation::Merge, &m.target)
+            .await?;
+        let Some(target) = opened else {
             return Ok(None);
         };
-        match plain.physical(&probe.analyzed, &probe.env).await {
-            Ok(_) => {}
-            // A catalog that refuses the write is the statement's error, not a missing ability.
-            Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
-            Err(_) => return Ok(None),
-        }
-        // The logical scan: a physical plan may read one table in parts, which take no writes.
-        let Some(scan) = logical_scan(probe.analyzed.plan.root()) else {
-            return Ok(None);
-        };
-        let Ok(provider) = probe.env.catalog.provider(&scan) else {
-            return Ok(None);
-        };
-        let Some(table) = provider.row_level(RowLevelOperation::Merge) else {
-            return Ok(None);
-        };
-        super::row_level::note_target_read(&*provider);
+        let super::row_level::OpenedTarget {
+            probe, scan, table, ..
+        } = &target;
         // A Delta table's root, to find a reread of the target in the rewrite (`row_level.rs`).
         #[cfg(feature = "delta")]
         let delta_root = probe.env.catalog.delta_root(&scan).transpose()?;
@@ -478,7 +459,7 @@ impl Session {
             let (name, entry) = self.state.catalog.put_hidden_provider(
                 with_row_id.clone(),
                 Arc::new(Target {
-                    table: Arc::clone(&table),
+                    table: Arc::clone(table),
                     op: RowLevelOperation::Merge,
                     files,
                 }),
@@ -504,7 +485,7 @@ impl Session {
             columns: &columns,
             evolved: &evolved,
             source_columns: &source_columns,
-            table: &table,
+            table,
             evolve,
             parser: &probe.env.parser,
         };
@@ -917,7 +898,7 @@ impl Session {
         .await;
         if let Err(e) = written {
             return Err(super::row_level::write_failed(
-                &table,
+                table,
                 RowLevelOperation::Merge,
                 e,
                 &evolved,
@@ -1483,6 +1464,7 @@ impl Session {
                         .await?;
                 }
             }
+            self.compact_after_change(&quoted).await;
             return Ok(done);
         }
         // No MERGE-capable row-level table: the refusal path, on the target already checked.

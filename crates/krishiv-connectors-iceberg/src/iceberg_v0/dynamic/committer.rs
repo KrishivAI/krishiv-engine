@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use iceberg::io::FileIO;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_exec::mv_table::SinkFence;
+use krishiv_exec::mv_table::{SinkCommitObserver, SinkFence};
 use krishiv_stream::sink::{
     LeftStaged, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome,
 };
@@ -36,7 +36,7 @@ use super::records::{PARALLEL, Records, RecordsError};
 use super::retry::Retrier;
 use super::route::{Target, name_parts};
 use super::staged::StagedFile;
-use super::table::{ClosedGroups, Loaded, SinkContext, SinkTable, failure, shared_failure};
+use super::table::{ClosedGroups, Loaded, SinkContext, SinkTable, Told, failure, shared_failure};
 use super::tables::{Due, SinkTables, Waiting, table_failed};
 use crate::sink_tables::{NamedTable, SinkTables as Catalog};
 
@@ -50,6 +50,7 @@ struct Shared {
     intents: IntentWriter<Records>,
     query_id: String,
     sink_id: String,
+    observer: Option<Arc<dyn SinkCommitObserver>>,
     fence: Option<SinkFence>,
 }
 
@@ -113,6 +114,10 @@ impl OwnTable {
             query_id: &shared.query_id,
             sink_id: &shared.sink_id,
             fence: shared.fence.as_ref(),
+            told: shared.observer.as_deref().map(|observer| Told {
+                observer,
+                table: quoted(&self.target),
+            }),
         }
     }
 
@@ -218,6 +223,8 @@ pub(crate) struct Parts {
     pub(crate) on_lost: OnLost,
     /// How long a table may stay deferred.
     pub(crate) max_age: Duration,
+    /// Told about each commit to a table's main branch.
+    pub(crate) observer: Option<Arc<dyn SinkCommitObserver>>,
     /// What every commit checks and records, so that an older run cannot write any more. `None`
     /// checks nothing.
     pub(crate) fence: Option<SinkFence>,
@@ -249,6 +256,7 @@ impl Committer {
                 intents: IntentWriter::new(parts.records.clone(), generation),
                 query_id: parts.query_id,
                 sink_id: parts.sink_id,
+                observer: parts.observer,
                 fence: parts.fence,
             }),
             tables: SinkTables::shared(parts.records.clone(), parts.clock, parts.max_age),

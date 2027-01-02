@@ -131,6 +131,8 @@ pub struct EngineRuntime {
     pub(crate) pushes: Arc<crate::table_commands::push_group::PushGroups>,
     /// When the runtime last had work, and the queries waiting for admission.
     pub(crate) work: Arc<crate::work_clock::WorkClock>,
+    /// The small files written per Iceberg table, and the slot of the one compaction at a time.
+    pub(crate) auto_compact: Arc<crate::table_commands::auto_compact::AutoCompactState>,
     /// The I/O scheduler: pacing, the file-metadata and block caches and
     /// the local store, one for every session (design P2-E1 R3). Stores built
     /// from a session's `fs.*` settings carry a fingerprint of them in their
@@ -688,6 +690,7 @@ impl EngineRuntime {
             resource_groups,
             actions: Arc::new(crate::action::Actions::with_clock(Arc::clone(&work))),
             work,
+            auto_compact: Arc::default(),
             pushes: Arc::default(),
             io,
             egress,

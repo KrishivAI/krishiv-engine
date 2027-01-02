@@ -28,6 +28,10 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &ICEBERG_WRITE_MAX_OPEN_FILES,
     &ICEBERG_COMMIT_MAX_INTERVENING,
     &ICEBERG_WRITE_STATISTICS_ENABLED,
+    &ICEBERG_AUTO_COMPACT_ENABLED,
+    &ICEBERG_AUTO_COMPACT_MIN_FILES,
+    &ICEBERG_AUTO_COMPACT_TARGET_FILE_BYTES,
+    &ICEBERG_AUTO_COMPACT_MAX_BYTES_PER_RUN,
     &ICEBERG_VIEW_SCHEMA_BINDING_MODE,
 ];
 
@@ -334,6 +338,69 @@ pub static ICEBERG_WRITE_STATISTICS_ENABLED: ConfigEntry = ConfigEntry {
     settable_by: SettableBy::User,
     group: ConfigGroup::General,
     version_added: "0.3.0",
+    spark_alias: None,
+};
+
+/// Whether a batch write compacts its Iceberg table.
+pub static ICEBERG_AUTO_COMPACT_ENABLED: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.autoCompact.enabled",
+    value_type: ValueType::Bool,
+    default: Some(ConfigValue::Bool(false)),
+    doc: "Whether a statement that writes an Iceberg table compacts the table's small files after its \
+          commit, once this process has added `krishiv.iceberg.autoCompact.minFiles` of them. The \
+          compaction is part of the statement and makes it take longer; when it fails, the statement \
+          still succeeds and the server log has a warning. Only the partitions this process wrote are \
+          compacted. A write to a branch, a table with a sort order and a table the user may not read \
+          are left alone, and so is a table whose catalog says that it, or nobody, compacts it. Read when the statement ends.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// How many small files start an automatic compaction.
+pub static ICEBERG_AUTO_COMPACT_MIN_FILES: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.autoCompact.minFiles",
+    value_type: ValueType::Int32 { min: 5 },
+    default: Some(ConfigValue::Int(50)),
+    doc: "How many small files (below 75% of the target size) this process must have added to an \
+          Iceberg table since its last automatic compaction before the next one starts; at least 5. \
+          The count is kept in memory. After three failed compactions in a row the number doubles, up \
+          to 8 times the setting, until one succeeds. Streaming queries use it too \
+          (`krishiv.stream.sink.autoCompact.enabled`).",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The file size automatic compaction packs to.
+pub static ICEBERG_AUTO_COMPACT_TARGET_FILE_BYTES: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.autoCompact.targetFileBytes",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(128 * MIB)),
+    doc: "The file size automatic compaction of an Iceberg table packs small files to. A smaller \
+          `write.target-file-size-bytes` of the table wins. Streaming queries use it too.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// The most input bytes of one automatic compaction.
+pub static ICEBERG_AUTO_COMPACT_MAX_BYTES_PER_RUN: ConfigEntry = ConfigEntry {
+    key: "krishiv.iceberg.autoCompact.maxBytesPerRun",
+    value_type: ValueType::Size,
+    default: Some(ConfigValue::Size(2048 * MIB)),
+    doc: "The most input bytes one automatic compaction of an Iceberg table reads. What is left waits \
+          for the next one. Streaming queries use it too.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
+    version_added: "0.4.0",
     spark_alias: None,
 };
 

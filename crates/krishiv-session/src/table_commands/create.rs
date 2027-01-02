@@ -1415,6 +1415,7 @@ impl Session {
                     }
                 }
                 self.record_lineage(crate::session::command_row(), lineage);
+                self.compact_after_change(&quoted).await;
                 return Ok(done);
             }
         }

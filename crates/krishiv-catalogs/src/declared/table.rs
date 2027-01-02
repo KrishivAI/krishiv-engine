@@ -57,8 +57,9 @@ use krishiv_common::error::{
 use krishiv_connectors_iceberg::plan::{Selector, VersionSpec};
 use krishiv_connectors_iceberg::procedure as maintenance_procedure;
 use krishiv_connectors_iceberg::{
-    IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata, ProcedureTables,
-    RestCommitTransport, StorageRegistration, TransportFailure, TransportReply, WriteBranch,
+    CompactionOwner, IcebergMetadata, IcebergTable, IcebergTableProvider, IcebergViewMetadata,
+    ProcedureTables, RestCommitTransport, StorageRegistration, TransportFailure, TransportReply,
+    WriteBranch,
 };
 use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
@@ -144,6 +145,8 @@ struct Loaded {
     store_endpoint: Option<String>,
     /// The unused-endpoint warning was logged for this answer: once per loaded table, not per scan.
     endpoint_warned: AtomicBool,
+    /// Who the answer says compacts the table ([`CompactionOwner::CONFIG_KEY`]).
+    compaction: Option<CompactionOwner>,
     /// The answer's vended credentials (`storage = vended` only; module docs of `vended.rs`).
     vended: Option<Arc<VendedAnswer>>,
 }
@@ -168,6 +171,8 @@ pub(crate) struct RestCatalog {
     delegated: bool,
     /// `option.write = true`: tables loaded at their current version or a branch's head accept writes.
     writes: bool,
+    /// `option.maintenance.compaction`: who compacts a table whose own `config` does not say.
+    compaction: CompactionOwner,
     ttl: Duration,
     pub(super) epoch: Arc<AtomicU64>,
     cache: SharedCache,
@@ -187,7 +192,7 @@ impl RestCatalog {
         per_user: bool,
         client: Arc<RestClient>,
         ttl: Duration,
-        writes: bool,
+        (writes, compaction): (bool, CompactionOwner),
         vended: Arc<VendedCache>,
     ) -> Self {
         let owner = Instance::register(&vended);
@@ -197,6 +202,7 @@ impl RestCatalog {
             storage: decl.storage,
             delegated: per_user,
             writes,
+            compaction,
             ttl,
             epoch: Arc::new(AtomicU64::new(0)),
             cache: Arc::new(Mutex::new(HashMap::new())),
@@ -267,6 +273,7 @@ impl RestCatalog {
             namespace: namespace.to_vec(),
             table: name.to_owned(),
             relation: relation.clone(),
+            compaction: loaded.compaction.unwrap_or(self.compaction),
             cache: Arc::clone(&self.cache),
             epoch: Arc::clone(&self.epoch),
         });
@@ -394,6 +401,7 @@ impl RestCatalog {
             config: found.remote_signing.clone().unwrap_or_default(),
         };
         let store_endpoint = named_store_endpoint(&found);
+        let compaction = config(CompactionOwner::CONFIG_KEY).map(|v| CompactionOwner::named(&v));
         let vended = (self.storage == CatalogStorage::Vended)
             .then(|| Arc::new(VendedAnswer::of_table(&found, drops, self.vended.now())));
         // A format version Krishiv does not read keeps its own error, which names the version.
@@ -409,6 +417,7 @@ impl RestCatalog {
             signer,
             store_endpoint,
             endpoint_warned: AtomicBool::new(false),
+            compaction,
             vended,
         })
     }
@@ -914,6 +923,7 @@ impl RestProcedureTables {
             namespace: namespace.clone(),
             table: table.clone(),
             relation,
+            compaction: loaded.compaction.unwrap_or(catalog.compaction),
             cache: Arc::clone(&catalog.cache),
             epoch: Arc::clone(&catalog.epoch),
         });
@@ -1427,6 +1437,7 @@ pub(crate) struct RestCommitter {
     namespace: Vec<String>,
     table: String,
     relation: String,
+    compaction: CompactionOwner,
     /// The catalog's `loadTable` cache and epoch: a landed commit drops this table's entries
     /// (as `REFRESH TABLE` does) so the session's next read and write start from the new metadata.
     cache: SharedCache,
@@ -1488,6 +1499,10 @@ impl RestCommitter {
 impl RestCommitTransport for RestCommitter {
     fn name(&self) -> String {
         self.relation.clone()
+    }
+
+    fn compaction_owner(&self) -> CompactionOwner {
+        self.compaction
     }
 
     async fn post_commit(&self, body: Vec<u8>) -> Result<TransportReply, TransportFailure> {

@@ -18,6 +18,7 @@ use krishiv_stream::coordinator::drive::{DriverEnv, OperatorNoData, Progress};
 
 use super::registry::Launch;
 use super::rights::Rights;
+use crate::table_commands::auto_compact::stream::Counters;
 
 /// The driver's surroundings for one run of a query.
 pub(super) struct Env {
@@ -36,15 +37,23 @@ pub(super) struct Reported {
     sink_counts: bool,
     /// When the last check started, reported or not; `i64::MIN` before the first.
     previous_ms: AtomicI64,
+    /// The automatic compactions of the query's tables.
+    compactions: Arc<Counters>,
 }
 
 impl Reported {
-    pub(super) fn new(source: String, sink: String, sink_counts: bool) -> Self {
+    pub(super) fn new(
+        source: String,
+        sink: String,
+        sink_counts: bool,
+        compactions: Arc<Counters>,
+    ) -> Self {
         Self {
             source,
             sink,
             sink_counts,
             previous_ms: AtomicI64::new(i64::MIN),
+            compactions,
         }
     }
 }
@@ -57,6 +66,7 @@ impl Env {
         let written = rows
             .filter(|_| reported.sink_counts)
             .map_or(-1, |rows| i64::try_from(rows.rows_out).unwrap_or(i64::MAX));
+        let compactions = reported.compactions.now();
         self.launch.progress(
             batch_id,
             at_ms,
@@ -69,6 +79,10 @@ impl Env {
             SinkProgress {
                 description: reported.sink.clone(),
                 num_output_rows: written,
+                compactions: compactions.compacted,
+                compactions_lost: compactions.lost,
+                compactions_failed: compactions.failed,
+                compacted_bytes: compactions.bytes,
                 metrics: self.sink.metrics(),
             },
         );

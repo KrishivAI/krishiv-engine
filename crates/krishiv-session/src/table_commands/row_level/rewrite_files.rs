@@ -6,7 +6,7 @@
 //! [`group_rewriter`](RowLevelTable::group_rewriter) at the group's output size ceiling.
 //!
 //! Every group reads the snapshot the plan was made on and stages its files in the table's
-//! [`RewriteBatch`](krishiv_exec::planner::RewriteBatch); [`run_rewrite`] decides when they are
+//! [`RewriteBatch`]; [`run_rewrite`] decides when they are
 //! committed: all at once, or in parts with `partial-progress.enabled`.
 //!
 //! A group whose rows have an order ([`RowLevelTable::rewrite_order`]: the `sort` strategy, or
@@ -30,9 +30,9 @@ use krishiv_common::error::{
 use krishiv_exec::physical::TableWriteRequest;
 use krishiv_exec::planner::{
     REWRITE_GROUP_OPTION, REWRITE_SORT_ORDER_OPTION, REWRITE_STARTING_SEQUENCE_OPTION,
-    REWRITE_WRITE_MAX_OPTION, RewriteGroup, RewriteKey, RewriteOrder, RewriteOrderRequest,
-    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProviderResolver as _, exact_pushdown,
-    run_rewrite,
+    REWRITE_WRITE_MAX_OPTION, RewriteBatch, RewriteGroup, RewriteKey, RewriteOrder,
+    RewriteOrderRequest, RewriteOutcome, RowLevelOperation, RowLevelTable, RowLevelWrite,
+    TableProviderResolver as _, exact_pushdown, run_rewrite,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN};
 use krishiv_io::PushdownExpr;
@@ -52,6 +52,20 @@ pub(crate) struct RewriteArgs {
     pub(crate) options: BTreeMap<String, String>,
     pub(crate) filter: Option<String>,
     pub(crate) branch: Option<String>,
+}
+
+/// A planned rewrite of a table's data files, ready to run ([`Session::run_planned`]).
+pub(crate) struct PlannedRewrite<'a> {
+    pub(crate) table: Arc<dyn RowLevelTable>,
+    /// Stages and commits the groups.
+    pub(crate) batch: Arc<dyn RewriteBatch>,
+    pub(crate) groups: &'a [RewriteGroup],
+    /// The table's columns, as [`Session::rewrite_target`] tells them.
+    pub(crate) columns: &'a [TableColumn],
+    pub(crate) order: &'a RewriteOrder,
+    pub(crate) options: &'a BTreeMap<String, String>,
+    /// Whether a group is read by one task, whatever its output files.
+    pub(crate) one_task: bool,
 }
 
 /// What the call does not run yet, refused before any file is read.
@@ -209,7 +223,7 @@ impl Session {
 
     /// The row-level table of `quoted` and its columns, read at the table's current snapshot, for
     /// the procedure `procedure`.
-    pub(super) async fn rewrite_target(
+    pub(crate) async fn rewrite_target(
         &self,
         quoted: &str,
         procedure: &str,
@@ -284,37 +298,22 @@ impl Session {
         };
         let groups = table.plan_rewrite(&args.options, &order, filter.as_ref())?;
         let batch = table.rewrite_batch(&args.options)?;
-        let (columns, order, planned) = (&columns, &order, &groups);
-        // Every group reads the snapshot the plan was made on.
-        let run = |i: usize| -> BoxFuture<'_, Result<(), KrishivError>> {
-            let target: Arc<dyn RowLevelTable> = Arc::new(GroupTable {
-                table: Arc::clone(&table),
-                batch: Arc::clone(&batch),
-                group: i,
-            });
-            Box::pin(async move {
-                let group = planned
-                    .get(i)
-                    .ok_or_else(|| internal(format!("rewrite group {i} was not planned")))?;
-                self.rewrite_group(&target, quoted, columns, group, order, &args.options)
-                    .await
-            })
-        };
         let check = || crate::action::current_error().map_or(Ok(()), Err);
-        let outcome = run_rewrite(batch.as_ref(), planned, run, check).await;
-        // A failed call may have committed some of its groups.
-        if let Some(committed) = batch.committed_outcome()
-            && let Some(used) = crate::session::command_uses()
-        {
-            used.note_committed(crate::events::Written {
-                target: crate::events::Wrote::of_request(quoted),
-                outcome: committed,
-                table_uuid: None,
-                location: None,
-            });
-        }
-        self.refresh_files();
-        let outcome = outcome?;
+        let outcome = self
+            .run_planned(
+                quoted,
+                &PlannedRewrite {
+                    table,
+                    batch,
+                    groups: &groups,
+                    columns: &columns,
+                    order: &order,
+                    options: &args.options,
+                    one_task: false,
+                },
+                check,
+            )
+            .await?;
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
         result_row([
             count(outcome.rewritten_files),
@@ -325,18 +324,71 @@ impl Session {
         ])
     }
 
+    /// Runs the groups of `plan` on the table `quoted` and commits them as its batch says, notes
+    /// the commit for the statement's events and drops what the session cached of the files.
+    /// `check` is asked before every group and commit.
+    pub(crate) async fn run_planned(
+        &self,
+        quoted: &str,
+        plan: &PlannedRewrite<'_>,
+        check: impl Fn() -> Result<(), KrishivError>,
+    ) -> Result<RewriteOutcome, KrishivError> {
+        // Every group reads the snapshot the plan was made on.
+        let run = |i: usize| -> BoxFuture<'_, Result<(), KrishivError>> {
+            let target: Arc<dyn RowLevelTable> = Arc::new(GroupTable {
+                table: Arc::clone(&plan.table),
+                batch: Arc::clone(&plan.batch),
+                group: i,
+            });
+            Box::pin(async move {
+                let group = plan
+                    .groups
+                    .get(i)
+                    .ok_or_else(|| internal(format!("rewrite group {i} was not planned")))?;
+                self.rewrite_group(&target, quoted, plan, group).await
+            })
+        };
+        let outcome = run_rewrite(plan.batch.as_ref(), plan.groups, run, check).await;
+        // A failed call may have committed some of its groups.
+        if let Some(committed) = plan.batch.committed_outcome()
+            && let Some(used) = crate::session::command_uses()
+        {
+            used.note_committed(crate::events::Written {
+                target: crate::events::Wrote::of_request(quoted),
+                outcome: committed,
+                table_uuid: None,
+                location: None,
+            });
+        }
+        self.refresh_files();
+        outcome
+    }
+
     /// One group: its files read as they are, written at the group's size ceiling and staged in
     /// the batch.
     async fn rewrite_group(
         &self,
         table: &Arc<dyn RowLevelTable>,
         quoted: &str,
-        columns: &[TableColumn],
+        plan: &PlannedRewrite<'_>,
         group: &RewriteGroup,
-        order: &RewriteOrder,
-        options: &BTreeMap<String, String>,
     ) -> Result<(), KrishivError> {
-        let mut with_row_id = columns.to_vec();
+        let &PlannedRewrite {
+            columns,
+            order,
+            options,
+            one_task,
+            ..
+        } = plan;
+        let mut written = columns.to_vec();
+        written.extend(table.carried_columns().into_iter().map(|name| TableColumn {
+            name,
+            data_type: DataType::Long,
+            nullable: true,
+            char_varchar: None,
+        }));
+        let columns = &written;
+        let mut with_row_id = written.clone();
         with_row_id.push(TableColumn {
             name: ROW_FILE_COLUMN.to_owned(),
             data_type: DataType::Binary,
@@ -391,10 +443,10 @@ impl Session {
                 table: Arc::clone(table),
                 files: group.files.clone(),
                 // One sink writes a sorted group whatever its readers.
-                tasks: if keys.is_empty() {
-                    group.expected_output_files
-                } else {
-                    usize::MAX
+                tasks: match (one_task, keys.is_empty()) {
+                    (true, _) => 1,
+                    (false, true) => group.expected_output_files,
+                    (false, false) => usize::MAX,
                 },
                 keys: computed,
             }),

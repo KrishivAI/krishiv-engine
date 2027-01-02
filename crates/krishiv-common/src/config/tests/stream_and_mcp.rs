@@ -153,3 +153,26 @@ fn mcp_http_entries_parse_and_default() {
         assert!(c.set(entry.key, refused).is_err(), "{}", entry.key);
     }
 }
+
+/// Unset, the starter of the query decides: a pipeline says on, `writeStream` off.
+#[test]
+fn stream_sink_auto_compact_has_no_default() {
+    let mut c = Config::new();
+    let get = |c: &Config| {
+        c.get(&STREAM_SINK_AUTO_COMPACT_ENABLED)
+            .and_then(ConfigValue::as_bool)
+    };
+    assert_eq!(get(&c), None);
+    c.set("krishiv.iceberg.autoCompact.enabled", "true")
+        .unwrap();
+    assert_eq!(get(&c), None);
+    for (value, parsed) in [("true", true), ("FALSE", false)] {
+        c.set("krishiv.stream.sink.autoCompact.enabled", value)
+            .unwrap();
+        assert_eq!(get(&c), Some(parsed));
+    }
+    assert!(
+        c.set("krishiv.stream.sink.autoCompact.enabled", "auto")
+            .is_err()
+    );
+}

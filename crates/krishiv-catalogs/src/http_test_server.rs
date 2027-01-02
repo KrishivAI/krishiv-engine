@@ -110,45 +110,73 @@ pub(crate) fn serve(mut script: impl FnMut(&Seen) -> Reply + Send + 'static) -> 
                 continue;
             };
             log.lock().unwrap().push(request.clone());
-            match script(&request) {
-                Reply::Json(status, body) => {
-                    let head = format!(
-                        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        reason(status),
-                        body.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    let _ = stream.write_all(body.as_bytes());
-                }
-                Reply::Raw(bytes) => {
-                    let _ = stream.write_all(&bytes);
-                }
-                Reply::Stall(d) => thread::sleep(d),
-                Reply::Late(body, wait) => {
-                    thread::sleep(wait);
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                }
-                Reply::Trickle(body, every) => {
-                    let head = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    for b in body.bytes() {
-                        if stream.write_all(&[b]).is_err() {
-                            break;
-                        }
-                        let _ = stream.flush();
-                        thread::sleep(every);
-                    }
-                }
-            }
-            let _ = stream.flush();
+            answer(&mut stream, script(&request));
         }
     });
     Server { base, seen }
+}
+
+/// [`serve`], with a thread for each connection: an answer may wait for another request.
+#[cfg(feature = "session")]
+pub(crate) fn serve_parallel(script: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let script = Arc::new(script);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let (log, script) = (Arc::clone(&log), Arc::clone(&script));
+            thread::spawn(move || {
+                let Some(request) = read_request(&stream) else {
+                    return;
+                };
+                log.lock().unwrap().push(request.clone());
+                answer(&mut stream, script(&request));
+            });
+        }
+    });
+    Server { base, seen }
+}
+
+fn answer(stream: &mut TcpStream, reply: Reply) {
+    match reply {
+        Reply::Json(status, body) => {
+            let head = format!(
+                "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reason(status),
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+        Reply::Raw(bytes) => {
+            let _ = stream.write_all(&bytes);
+        }
+        Reply::Stall(d) => thread::sleep(d),
+        Reply::Late(body, wait) => {
+            thread::sleep(wait);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+        Reply::Trickle(body, every) => {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            for b in body.bytes() {
+                if stream.write_all(&[b]).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+                thread::sleep(every);
+            }
+        }
+    }
+    let _ = stream.flush();
 }

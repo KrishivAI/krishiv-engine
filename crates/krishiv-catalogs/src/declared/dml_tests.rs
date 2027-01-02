@@ -21,7 +21,7 @@ pub(super) fn writable(server: &Server) -> Session {
 }
 
 /// [`writable`] under the access policy `policy`.
-fn writable_under(
+pub(super) fn writable_under(
     server: &Server,
     policy: Option<std::sync::Arc<dyn krishiv_session::AccessPolicy>>,
 ) -> Session {

@@ -1812,6 +1812,7 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 mod alter_columns;
+pub(crate) mod auto_compact;
 mod column_default;
 mod partition_fields;
 mod rename;

@@ -47,6 +47,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `merge.rs` manifest merging as Java's `MergeAppend`
 - `merge_schema.rs` `mergeSchema` on an append: the new columns' schema in the append's own commit
 - `commit.rs` the append commit loop `commit_append` over the crate-private `CommitTable` and `CommitClock`
+- `commit_turn.rs` the order in which the writes of this process send their requests for one table
 - push-ingest marks: the table property `krishiv.ingest.<stream>` (`append.rs`, `commit.rs`, `IcebergTable::ingest_mark`)
 - `validate.rs` commit validation as Java's `MergingSnapshotProducer`; `Validation::fence` the writer token of a sink commit, checked at every attempt
 - `write_format.rs` `WriteFormat`: Parquet, Avro or ORC for data and position delete files, from the table's properties
@@ -184,6 +185,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `rewrite_position_delete_files`: v2 position deletes packed per partition, v3 ones made deletion vectors, one per data file (`maintenance/rewrite_deletes.rs`, `rewrite_deletes_plan.rs`, `rewrite_deletes_tests.rs`)
 - `convert_equality_deletes`: v3 equality deletes made deletion vectors, a Krishiv extension; commits as `delete`, never `replace` (`maintenance/convert_deletes.rs`, `convert_deletes_tests.rs`, `convert_race_tests.rs`)
 - `rewrite_data_files` order and `where`: `RowLevelTable::rewrite_order` resolves `strategy` and `sort_order` over the table's order into keys (`maintenance/sort_order.rs`, `maintenance/curve.rs`, `rewrite_files.rs`, `rewrite_scan.rs`)
+- Automatic compaction: `RowLevelTable::plan_auto_rewrite` plans the partitions given commits wrote, by size tiers, unless `CompactionOwner` (`src/compaction_owner.rs`) names somebody else (`maintenance/auto_plan.rs`, `auto_plan_tests.rs`, `auto_compact_tests.rs`)
 - `add_files`: a folder's or a catalog table's files registered in place, never copied or deleted (`maintenance/add_files.rs`, `add_files/name_mapping.rs`, `add_files/metrics.rs`, `add_files_golden_tests.rs`)
 - `snapshot`: a new table over a session catalog table's files, staged by `ProcedureTables::stage_table`, which no catalog implements yet (`maintenance/snapshot.rs`, `snapshot_tests.rs`, `snapshot_golden_tests.rs`)
 - `migrate`: refused with Spark's non-session-catalog text (`maintenance/mod.rs`)

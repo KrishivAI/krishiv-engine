@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use iceberg::spec::{NestedField, PrimitiveType, TableMetadata, Type};
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::ErrorClass;
+use krishiv_exec::mv_table::SinkCommitted;
 use krishiv_exec::testing::standalone_task_context;
 use krishiv_stream::{ReleasedThrough, WriterId};
 use krishiv_types::batch::Batch;
@@ -1056,4 +1057,76 @@ fn a_changed_schema_takes_the_files_only_when_they_still_fit() {
     let required = with(NestedField::required(99, "extra", int));
     let reason = compat::incompatible(&required, schema_id, spec_id).unwrap();
     assert!(reason.contains("extra"), "{reason}");
+}
+
+/// One report of the sink: table, UUID, snapshot, sizes.
+type Report = (Option<String>, String, i64, Vec<u64>);
+
+/// What the sink reported.
+#[derive(Debug, Default)]
+struct Heard(Mutex<Vec<Report>>);
+
+impl SinkCommitObserver for Heard {
+    fn committed(&self, commit: &SinkCommitted<'_>) {
+        self.0.lock().unwrap().push((
+            commit.table.map(str::to_owned),
+            commit.table_uuid.to_owned(),
+            commit.snapshot_id,
+            commit.file_sizes.to_vec(),
+        ));
+    }
+}
+
+#[test]
+fn the_observer_hears_of_each_commit_with_files_once() {
+    let f = Fixture::new(false);
+    let heard = Arc::new(Heard::default());
+    let observed = || {
+        let mut options = options();
+        options.observer = Some(Arc::clone(&heard) as _);
+        options
+    };
+    let head = || {
+        f.catalog
+            .metadata()
+            .current_snapshot()
+            .unwrap()
+            .snapshot_id()
+    };
+    let sink = f.sink(observed());
+    let first = [
+        f.prepare(&sink, 1, 0, (0, 10)),
+        f.prepare(&sink, 1, 0, (10, 12)),
+    ];
+    assert!(heard.0.lock().unwrap().is_empty(), "nothing is committed");
+    f.commit(&sink, 0, false, &first).unwrap();
+    let first_head = head();
+    // The commit lands and its answer is lost: it is told all the same.
+    let second = f.prepare(&sink, 1, 1, (12, 20));
+    f.lossy.lose.store(true, Ordering::Relaxed);
+    f.commit(&sink, 1, false, std::slice::from_ref(&second))
+        .unwrap();
+    let second_head = head();
+    // A restart finds the group in the table and does not count it again.
+    let sink = f.sink(observed());
+    let again = f.commit(&sink, 1, true, &[second]).unwrap();
+    assert_eq!(again, StreamCommitOutcome::NoOp);
+    // No rows, no snapshot, nothing to tell.
+    let empty = f.prepare(&sink, 2, 2, (0, 0));
+    let skipped = f.commit(&sink, 2, false, &[empty]).unwrap();
+    assert_eq!(skipped, StreamCommitOutcome::SkippedEmpty);
+    let heard = heard.0.lock().unwrap();
+    let uuid = f.catalog.metadata().uuid().to_string();
+    let told: Vec<_> = heard
+        .iter()
+        .map(|(t, u, s, n)| (t, u, *s, n.len()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (&None, &uuid, first_head, 2),
+            (&None, &uuid, second_head, 1)
+        ]
+    );
+    assert!(heard.iter().all(|(.., sizes)| sizes.iter().all(|s| *s > 0)));
 }

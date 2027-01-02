@@ -174,6 +174,12 @@ impl Launch {
         self.0.on_stop(Box::new(hook) as Hook);
     }
 
+    /// Runs `hook` once, when the query is asked to stop or when it failed or finished its data,
+    /// before a waiter learns of the end.
+    pub(super) fn on_end(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.0.on_end(Box::new(hook) as Hook);
+    }
+
     /// The source and the sink are open: `start()` returns.
     pub(super) fn started(&self) {
         self.set_status("Waiting for next trigger", false, false);
@@ -514,9 +520,7 @@ fn finish(launch: &Launch, end: Result<DriveEnd, KrishivError>) {
     if q.has_started() || failed.is_none() {
         q.streams.note_terminated(failed);
     }
-    // The hooks hold the query's context: nothing is left to stop.
-    let hooks = std::mem::take(&mut lock(&q.stop).hooks);
-    drop(hooks);
+    q.note_end();
     q.signals.send_modify(|s| s.phase = Phase::Ended);
     *lock(&q.ended) = true;
     q.ended_cv.notify_all();

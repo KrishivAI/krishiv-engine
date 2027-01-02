@@ -267,6 +267,17 @@ impl RowLevelTable for IcebergRowLevel {
         Ok(Arc::new(RowIdScan::new(inner)?))
     }
 
+    fn carried_columns(&self) -> Vec<String> {
+        if self.lineage {
+            vec![
+                super::lineage::ROW_ID.to_owned(),
+                super::lineage::LAST_UPDATED.to_owned(),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn scan_files(&self, files: &[Vec<u8>]) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
         let inner = self.provider.row_level_scan(self.lineage, Some(files))?;
         Ok(Arc::new(RowIdScan::new(inner)?))
@@ -466,6 +477,92 @@ impl RowLevelTable for IcebergRowLevel {
         Ok(Arc::new(super::rewrite_batch::IcebergRewriteBatch::new(
             level, target, isolation, options,
         )?))
+    }
+
+    fn plan_auto_rewrite(
+        &self,
+        limits: &krishiv_exec::planner::AutoRewrite<'_>,
+    ) -> krishiv_exec::Result<krishiv_exec::planner::AutoRewritePlan> {
+        use super::maintenance::auto_plan::{auto_options, plan_auto};
+        use krishiv_exec::planner::AutoRewritePlan;
+        let target = Arc::clone(self.provider.write_target().ok_or_else(|| {
+            KrishivError::from(krishiv_common::error::InternalError {
+                message: "a rewritten Iceberg table without a write target".to_owned(),
+            })
+        })?);
+        let owner = target.committer.compaction_owner();
+        if let Some(reason) = owner.refusal() {
+            return Ok(AutoRewritePlan::Skipped {
+                reason,
+                unexpected: owner == crate::compaction_owner::CompactionOwner::Unknown,
+            });
+        }
+        if target.branch != super::append::MAIN_BRANCH {
+            return Ok(AutoRewritePlan::Skipped {
+                reason: "it was opened at a branch other than main",
+                unexpected: false,
+            });
+        }
+        // Bin-packed files would lose the order the table's readers count on.
+        if !target.base.default_sort_order().is_unsorted() {
+            return Ok(AutoRewritePlan::Skipped {
+                reason: "the table has a sort order",
+                unexpected: false,
+            });
+        }
+        let table_target = target
+            .base
+            .properties()
+            .get(super::write::TARGET_FILE_SIZE)
+            .map(String::as_str);
+        let options = auto_options(
+            limits.target_file_size,
+            limits.max_input_bytes,
+            table_target,
+        )?;
+        let spec = target.base.default_partition_spec_id();
+        // What the last run left goes first. One named twice is planned once.
+        let mut touched = limits.first.to_vec();
+        touched.extend(self.provider.partitions_added_by(limits.snapshots, spec));
+        let (candidates, keys): (Vec<_>, Vec<_>) = self
+            .provider
+            .rewrite_candidates(spec, None)?
+            .into_iter()
+            .unzip();
+        let by_path: std::collections::HashMap<String, Vec<u8>> = candidates
+            .iter()
+            .map(|c| c.path.clone())
+            .zip(keys)
+            .collect();
+        let plan = plan_auto(candidates, &touched, &options, limits.max_input_bytes);
+        let groups = plan
+            .groups
+            .into_iter()
+            .map(|g| krishiv_exec::planner::RewriteGroup {
+                cluster: Vec::new(),
+                input_bytes: g.input_bytes(),
+                write_max_file_size: g.write_max_file_size,
+                expected_output_files: g.expected_output_files,
+                files: g
+                    .files
+                    .iter()
+                    .filter_map(|f| by_path.get(&f.path).cloned())
+                    .collect(),
+            })
+            .collect();
+        let isolation = self.isolation(target.base.properties())?;
+        let level = Self {
+            provider: self.provider.clone(),
+            op: self.op,
+            lineage: self.lineage,
+        };
+        Ok(AutoRewritePlan::Planned {
+            groups,
+            rest: plan.rest,
+            batch: Arc::new(super::rewrite_batch::IcebergRewriteBatch::automatic(
+                level, target, isolation,
+            )?),
+        })
     }
 
     /// The sink of one `rewrite_data_files` group (36e-2a): `request.touched` are the group's

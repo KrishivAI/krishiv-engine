@@ -388,6 +388,32 @@ fn with_metadata(
     *table = table.at_metadata(metadata).unwrap();
 }
 
+/// A compaction moves rows into new files: a stream that reads the table sees none of them again.
+#[test]
+fn a_replace_snapshot_is_passed_without_an_option() {
+    let replaced: Edit = Arc::new(|t| {
+        let text = serde_json::to_string(t.table.metadata()).unwrap();
+        let text = text
+            .replace(r#""operation":"overwrite""#, r#""operation":"replace""#)
+            .replace(r#""operation":"delete""#, r#""operation":"replace""#);
+        *t = t.at_metadata(serde_json::from_str(&text).unwrap()).unwrap();
+    });
+    let skipping = IcebergStreamOptions {
+        skip_delete: true,
+        skip_overwrite: true,
+        ..IcebergStreamOptions::default()
+    };
+    let skipped = open("pos_deletes", skipping);
+    let f = open_edited("pos_deletes", IcebergStreamOptions::default(), replaced);
+    let start = initial(&f);
+    let end = cut(&f, &start, &ReadLimit::All);
+    let current = f.table.table.metadata().current_snapshot_id().unwrap();
+    assert_eq!(decode(&end).snapshot_id, current);
+    let read = files(&f, &start, Some(&end));
+    assert!(!read.is_empty());
+    assert_eq!(read, files(&skipped, &initial(&skipped), None));
+}
+
 #[test]
 fn a_finished_snapshot_is_passed_without_being_checked_or_planned() {
     let f = open("basic", IcebergStreamOptions::default());

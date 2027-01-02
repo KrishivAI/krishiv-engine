@@ -7,7 +7,7 @@
 //! read-only by default.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use arrow_array::{Int64Array, RecordBatch};
@@ -29,7 +29,7 @@ use krishiv_store::egress::PrivateAddresses;
 use super::IcebergRestFactory;
 use super::read_tests::{pairs, rows, session};
 use super::tests::{FORM, decl, deps, ident, path};
-use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve};
+use crate::iceberg_rest::test_server::{Reply, Seen, Server, serve, serve_parallel};
 
 const TABLE: &str = "/v1/namespaces/db/tables/t";
 
@@ -47,16 +47,38 @@ pub(super) enum Fault {
 /// The class of a [`Fault::RefusedWithClass`] answer.
 pub(super) const LEASE_LOST: &str = "KRISHIV_TRACKING_LEASE_LOST";
 
+/// Where [`Hold`] stops a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum At {
+    /// The answer of a `loadTable` that is already made, so that it is old when it arrives.
+    Loaded,
+    /// The commit of an automatic compaction, before it is applied.
+    Compaction,
+}
+
+/// Stops one request at a point of the server.
+struct Hold {
+    at: At,
+    reached: mpsc::Sender<()>,
+    go_on: mpsc::Receiver<()>,
+}
+
 /// The catalog's one table.
 pub(super) struct Lake {
+    hold: Option<Hold>,
     pub(super) metadata: serde_json::Value,
     location: String,
     root: String,
     version: u32,
     script: VecDeque<Fault>,
+    /// The same for the commits of automatic compactions, which `script` leaves alone while this
+    /// is set.
+    compaction_script: Option<VecDeque<Fault>>,
     /// Where another writer moves the table (metadata, its location) before the next commit.
     overtaking: Option<(serde_json::Value, String)>,
     pub(super) rival: Option<Version>,
+    /// The `config` of a `loadTable` answer.
+    pub(super) config: serde_json::Value,
 }
 
 /// A version of the table: its metadata and the metadata file's location.
@@ -66,6 +88,30 @@ impl Lake {
     /// The table moves to `other`'s state just before the next commit is checked.
     pub(super) fn overtake(&mut self, other: &Lake) {
         self.overtaking = Some((other.metadata.clone(), other.location.clone()));
+    }
+
+    /// Stops the next request that comes to `at`: the first end hears of it, the second lets it go
+    /// on.
+    pub(super) fn hold(&mut self, at: At) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let ((reached, heard), (go, go_on)) = (mpsc::channel(), mpsc::channel());
+        self.hold = Some(Hold { at, reached, go_on });
+        (heard, go)
+    }
+
+    /// Answers the next commits with `script`.
+    pub(super) fn answer_with(&mut self, script: &[Fault]) {
+        self.script = script.iter().copied().collect();
+    }
+
+    /// Answers the next commits of automatic compactions with `script`, whatever else commits
+    /// between them.
+    pub(super) fn answer_compactions_with(&mut self, script: &[Fault]) {
+        self.compaction_script = Some(script.iter().copied().collect());
+    }
+
+    /// How many answers of [`Lake::answer_compactions_with`] are left.
+    pub(super) fn compaction_answers_left(&self) -> usize {
+        self.compaction_script.as_ref().map_or(0, VecDeque::len)
     }
 
     /// Whether a commit has arrived since [`Lake::overtake`].
@@ -89,7 +135,7 @@ impl Lake {
         serde_json::json!({
             "metadata-location": self.location,
             "metadata": self.metadata,
-            "config": {},
+            "config": self.config,
         })
         .to_string()
     }
@@ -102,7 +148,11 @@ impl Lake {
         if let Some(rival) = self.rival.take() {
             (self.metadata, self.location) = rival;
         }
-        let fault = self.script.pop_front().unwrap_or(Fault::Answer);
+        let script = match &mut self.compaction_script {
+            Some(script) if compacts(body) => script,
+            _ => &mut self.script,
+        };
+        let fault = script.pop_front().unwrap_or(Fault::Answer);
         if matches!(fault, Fault::RefusedWithClass) {
             let error = serde_json::json!({"error": {
                 "message": "the writer no longer holds the lease",
@@ -132,6 +182,26 @@ impl Lake {
     }
 }
 
+/// Waits while a test holds requests at `at`. The lake is free meanwhile.
+fn wait_at(lake: &Mutex<Lake>, at: At) {
+    let hold = lake.lock().unwrap().hold.take_if(|hold| hold.at == at);
+    if let Some(hold) = hold {
+        let _ = hold.reached.send(());
+        // An error when the test ended.
+        let _ = hold.go_on.recv();
+    }
+}
+
+/// Whether the commit request adds the snapshot of an automatic compaction.
+fn compacts(body: &[u8]) -> bool {
+    let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+    request["updates"].as_array().is_some_and(|updates| {
+        updates
+            .iter()
+            .any(|u| u["snapshot"]["summary"]["krishiv.auto-compact"] == "true")
+    })
+}
+
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
     serve_lake(Lake {
@@ -140,8 +210,11 @@ pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mu
         root: table.location.clone(),
         version: 100,
         script: script.iter().copied().collect(),
+        compaction_script: None,
+        hold: None,
         overtaking: None,
         rival: None,
+        config: serde_json::json!({}),
     })
 }
 
@@ -155,8 +228,11 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
         root: lake.root.clone(),
         version: lake.version + 1000,
         script: VecDeque::new(),
+        compaction_script: None,
+        hold: None,
         overtaking: None,
         rival: None,
+        config: serde_json::json!({}),
     })
 }
 
@@ -177,8 +253,11 @@ pub(super) fn catalog_of_two(t: &WrittenTable, u: &WrittenTable) -> Server {
             root: table.location.clone(),
             version: 100,
             script: VecDeque::new(),
+            compaction_script: None,
+            hold: None,
             overtaking: None,
             rival: None,
+            config: serde_json::json!({}),
         })
     });
     serve(move |r: &Seen| {
@@ -221,8 +300,11 @@ pub(super) fn catalog_beside(
         root: table.location.clone(),
         version: 100,
         script: VecDeque::new(),
+        compaction_script: None,
+        hold: None,
         overtaking: None,
         rival: None,
+        config: serde_json::json!({}),
     };
     serve_lake_at(lake, at, Some(beside))
 }
@@ -235,11 +317,20 @@ fn serve_lake_at(
     let other = lake.load_body();
     let lake = Arc::new(Mutex::new(lake));
     let state = Arc::clone(&lake);
-    let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
+    let server = serve_parallel(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => Reply::Json(200, r#"{"defaults": {}, "overrides": {}}"#.into()),
-        ("GET", p) if p == at => Reply::Json(200, state.lock().unwrap().load_body()),
+        ("GET", p) if p == at => {
+            let body = state.lock().unwrap().load_body();
+            wait_at(&state, At::Loaded);
+            Reply::Json(200, body)
+        }
         ("GET", p) if Some(p) == beside => Reply::Json(200, other.clone()),
-        ("POST", p) if p == at => state.lock().unwrap().commit(r.body.as_bytes()),
+        ("POST", p) if p == at => {
+            if compacts(r.body.as_bytes()) {
+                wait_at(&state, At::Compaction);
+            }
+            state.lock().unwrap().commit(r.body.as_bytes())
+        }
         _ => Reply::Json(
             404,
             r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),

@@ -54,7 +54,10 @@ fn catalog(base: &str, write: &str) -> RestCatalog {
         false,
         Arc::new(client),
         Duration::from_secs(3600),
-        writes(&d).unwrap(),
+        (
+            writes(&d).unwrap(),
+            krishiv_connectors_iceberg::CompactionOwner::Engine,
+        ),
         VendedCache::global(),
     )
 }

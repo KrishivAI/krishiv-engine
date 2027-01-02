@@ -12,6 +12,7 @@ use arrow_schema::SchemaRef;
 use krishiv_common::config::{ConfigValue, SESSION_TIME_ZONE};
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
+use krishiv_exec::mv_table::SinkCommitObserver;
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::datetime::resolve_zone;
@@ -25,8 +26,10 @@ use krishiv_types::stream::SinkId;
 use super::run::SinkFactory;
 use crate::Session;
 use crate::dataframe::Analysis;
+use crate::partitions::quote_identifier;
 use crate::stream_target::{DynamicTarget, DynamicWrite, TableRights};
 use crate::streaming::unsupported;
+use crate::table_commands::auto_compact::stream::CompactionPlan;
 
 const NAMESPACE: &str = "dynamicNamespace";
 
@@ -123,17 +126,24 @@ pub(super) async fn open(
 
 impl DynamicTables {
     /// The sink, for the run that has its id and its writer token. Its folder is in the checkpoint
-    /// `root` at `location`.
+    /// `root` at `location`. `compaction` is how it compacts the tables it writes.
     pub(super) fn sink(
         self,
         session: &Session,
         root: &CheckpointRoot,
         location: &str,
         schema: SchemaRef,
+        compaction: Option<CompactionPlan>,
     ) -> SinkFactory {
         let sink_id = SinkId::default_single();
         let (folder, held) = session.sink_folder(root, location, &sink_id);
-        Box::new(move |_, run| {
+        let catalog = quote_identifier(self.rights.catalog());
+        Box::new(move |launch, run| {
+            let observer = compaction.map(|plan| {
+                let compaction = plan.of_query(catalog, run.query_id.to_string());
+                launch.on_end(compaction.stopper());
+                Arc::new(compaction) as Arc<dyn SinkCommitObserver>
+            });
             self.target.sink(DynamicWrite {
                 query_id: run.query_id,
                 sink_id,
@@ -146,6 +156,7 @@ impl DynamicTables {
                 grammar: self.grammar,
                 zone: self.zone,
                 spill: Some(self.spill),
+                observer,
                 rights: self.rights,
                 held,
             })

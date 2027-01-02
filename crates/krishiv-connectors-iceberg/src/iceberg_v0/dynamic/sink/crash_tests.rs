@@ -192,6 +192,7 @@ impl Lake {
             grammar: TypeGrammar::default(),
             zone: Arc::new(FixedOffset(0)),
             spill: Some(self.spill.manager.scope().unwrap()),
+            observer: None,
             token: None,
             scope: None,
         });

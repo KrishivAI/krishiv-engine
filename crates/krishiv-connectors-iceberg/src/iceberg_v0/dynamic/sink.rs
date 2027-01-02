@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
 use krishiv_exec::files::LocatedPath;
-use krishiv_exec::mv_table::{SinkFence, SinkMark};
+use krishiv_exec::mv_table::{SinkCommitObserver, SinkFence, SinkMark};
 use krishiv_io::IoContext;
 use krishiv_kernels::cast::TimeZoneRules;
 use krishiv_kernels::json::JsonOptions;
@@ -82,6 +82,8 @@ pub(crate) struct Start {
     pub(crate) zone: Arc<dyn TimeZoneRules>,
     /// Where the writers hold rows back; `None` when the process cannot spill.
     pub(crate) spill: Option<SpillScope>,
+    /// Told about each commit to a table's main branch.
+    pub(crate) observer: Option<Arc<dyn SinkCommitObserver>>,
     /// The run's writer token (`krishiv.stream.writerToken`).
     pub(crate) token: Option<u64>,
     /// What tokens are compared in (`krishiv.stream.writerScope`); the query's id when unset.
@@ -213,6 +215,7 @@ impl DynamicSink {
             rules: options.commit_rules(),
             on_lost: options.on_lost,
             max_age: options.max_defer_age,
+            observer: self.start.observer.clone(),
             fence: Some(fence),
         };
         self.coordinator.open(parts, known).await

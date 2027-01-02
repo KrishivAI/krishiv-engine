@@ -5,7 +5,8 @@
 //! entries read when a streaming query starts: checkpoint retention and the
 //! recovery rules of its start (S0 §5.4, §5.5; design 0.4-S6-S7 D3-D5), each
 //! fixed for the query when it starts (a later `SET` applies to the next start);
-//! and the operator's limits on active queries (design 0.4-DS-2 §4), set at start-up.
+//! the operator's limits on active queries (design 0.4-DS-2 §4), set at start-up; and the
+//! automatic compaction of a sink's Iceberg table (design 0.4-ice-auto-compact §6).
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -27,6 +28,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_MAX_EPOCH_INTERVAL,
     &EXPERIMENTAL_STREAM_ADAPT_EPOCHS,
     &STREAM_MIN_EPOCHS_TO_RETAIN,
+    &STREAM_SINK_AUTO_COMPACT_ENABLED,
     &STREAM_RECOVERY_ON_CORRUPT_CHECKPOINT,
     &STREAM_RESTORE_ON_DEFINITION_CHANGE,
     &STREAM_RECOVERY_VERIFY_STATE,
@@ -594,6 +596,23 @@ pub static STREAM_STATE_TTL: ConfigEntry = per_query(
      last written. A key that expires is forgotten: a later row with it counts as new, so results \
      can differ from the same query run as a batch. Unset, such state is kept for ever, as in \
      Spark. The clock is `krishiv.stream.stateTtl.clock`. No operator applies it yet.",
+    None,
+);
+
+/// Whether a streaming query compacts the Iceberg table it writes. Unset, the surface that starts
+/// the query decides.
+pub static STREAM_SINK_AUTO_COMPACT_ENABLED: ConfigEntry = per_query(
+    "krishiv.stream.sink.autoCompact.enabled",
+    ConfigGroup::General,
+    ValueType::Bool,
+    None,
+    "Whether a streaming query that appends to an Iceberg table compacts the small files its \
+     commits leave. A run works in the background, as a query of its own, one at a time in the \
+     process: the sink never waits for it, and a failed run never fails the streaming query. A \
+     run is due at `krishiv.iceberg.autoCompact.minFiles` small files and keeps to the other \
+     `krishiv.iceberg.autoCompact.*` limits; `krishiv.iceberg.autoCompact.enabled` is for batch \
+     writes only. Unset, it is on for pipelines and off for a query started with `writeStream`. \
+     A table whose catalog compacts it, or turns that off, is left alone.",
     None,
 );
 

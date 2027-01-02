@@ -1404,6 +1404,8 @@ krishiv.catalog.<name>.option.glue.skip-archive = true | false             (glue
 krishiv.catalog.<name>.option.requestTimeout = 30s                             (hive)
 krishiv.catalog.<name>.option.lock-enabled = true                              (hive, with write)
 krishiv.catalog.<name>.option.engine.hive.enabled = false                      (hive, with write)
+krishiv.catalog.<name>.option.maintenance.compaction = catalog | off      (iceberg-rest, hive, glue; who compacts the tables, so the
+                                                                                 engine's automatic compaction leaves them alone)
 krishiv.catalog.default                = <name>
 ```
 

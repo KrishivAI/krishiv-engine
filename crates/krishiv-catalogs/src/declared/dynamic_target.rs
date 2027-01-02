@@ -87,6 +87,7 @@ impl DynamicTarget for Target {
             grammar: write.grammar,
             zone: write.zone,
             spill: write.spill,
+            observer: write.observer,
         })
     }
 }

@@ -94,6 +94,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/egress.rs` the runtime's egress policy from `krishiv.io.egress.*`, the store clients' scope from the admin-set `fs.*` endpoints
 - `src/catalog_decl.rs` `CatalogDeclarations::parse`
 - `src/catalog_registry.rs` `CatalogFactory`, `CatalogDeps`, `CatalogSetup`, `CatalogRegistry`, `DeclaredView`
+- `src/catalog_registry/scoped_stores.rs` `ScopedStores`, the stores of a table read with credentials of its own
 - `src/catalog_registry/soft_delete.rs` `SHOW .. DROPPED` and `UNDROP` on a declared catalog
 - `src/catalog_registry/views.rs` `CallerSqlViews`, the view half of a declared catalog
 - `src/table_commands/declared_sql_views.rs` `CREATE VIEW` / `ALTER VIEW` of a declared catalog's view; `src/table_commands/view_query.rs` the query of any `CREATE VIEW`
@@ -123,6 +124,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/column_stats.rs` `ANALYZE TABLE.. FOR COLUMNS`
 - `src/table_commands/row_level.rs` copy-on-write `DELETE`/`UPDATE` on a table whose provider offers `TableProvider::row_level`
 - `src/table_commands/row_level/nested.rs` struct-field assignments of an `UPDATE` as one assignment per column
+- `src/table_commands/auto_compact.rs` (+ `auto_compact/state.rs`) automatic compaction of an Iceberg table at the end of the statement that made it due; `auto_compact/stream.rs` (feature `streaming`) the same in the background for the table a streaming query appends to
 - `src/table_commands/write_helpers.rs` column type checks and writer helpers shared by the table writes
 - `src/table_commands/delta_evolution.rs` schema evolution of `INSERT`, DataFrame writes and `MERGE` into Delta tables
 - `src/table_commands/merge.rs` copy-on-write `MERGE INTO` over the same `RowLevelTable`, generic over the table

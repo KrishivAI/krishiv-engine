@@ -82,6 +82,11 @@ pub trait PointerStore: Send + Sync {
     /// The table's name, for messages (`catalog.db.table`).
     fn name(&self) -> String;
 
+    /// Who compacts the table without being asked. The default leaves it to the engine.
+    fn compaction_owner(&self) -> crate::compaction_owner::CompactionOwner {
+        crate::compaction_owner::CompactionOwner::Engine
+    }
+
     /// The table's current pointer. Never served from a cache.
     ///
     /// # Errors

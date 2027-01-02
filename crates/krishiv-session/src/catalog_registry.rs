@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod scoped_stores;
 mod server_identity;
 mod soft_delete;
 mod sql_views;
@@ -66,6 +67,7 @@ pub use crate::stream_target::{
     DynamicTarget, DynamicWrite, StreamSink, StreamTarget, StreamWrite, TableRights,
 };
 
+pub use scoped_stores::ScopedStores;
 pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 
@@ -218,98 +220,6 @@ pub struct ScanInputs {
     pub worker_slots: u64,
     /// What a table read with credentials of its own builds its stores from (vended).
     pub stores: ScopedStores,
-}
-
-/// What a table read with credentials of its own (vended) builds its stores from: the query's
-/// configuration and the runtime's I/O scheduler. It holds no credential.
-#[derive(Clone)]
-pub struct ScopedStores {
-    config: Arc<Config>,
-    sched: Arc<krishiv_io::IoScheduler>,
-    cwd: String,
-    /// Whether these stores may open `hdfs://` (see [`Self::with_local_hdfs`]).
-    #[cfg(feature = "hdfs")]
-    local_hdfs: bool,
-}
-
-impl fmt::Debug for ScopedStores {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ScopedStores").finish_non_exhaustive()
-    }
-}
-
-impl ScopedStores {
-    /// The stores of one query: `config` its snapshot, `sched` the runtime's scheduler, `cwd` where relative local
-    /// paths resolve.
-    #[must_use]
-    pub fn new(
-        config: Arc<Config>,
-        sched: Arc<krishiv_io::IoScheduler>,
-        cwd: impl Into<String>,
-    ) -> Self {
-        Self {
-            config,
-            sched,
-            cwd: cwd.into(),
-            #[cfg(feature = "hdfs")]
-            local_hdfs: false,
-        }
-    }
-
-    /// Lets these stores open `hdfs://`: only for an embedded runtime, as
-    /// `krishiv_store::StoreRegistry::with_local_hdfs` says (ADR 0080).
-    #[cfg(feature = "hdfs")]
-    #[must_use]
-    pub fn with_local_hdfs(mut self) -> Self {
-        self.local_hdfs = true;
-        self
-    }
-
-    /// A path locator whose stores under each scope of `sources` sign with that scope's source, registered under
-    /// `cache_scope`, and connect through the runtime's (egress policy) HTTP clients. A location outside every scope
-    /// would use the query's static store configuration, so the caller refuses those before it locates them. The
-    /// scoped stores are unregistered when the locator is dropped.
-    #[must_use]
-    pub fn paths(
-        &self,
-        cache_scope: krishiv_io::CacheScope,
-        sources: Vec<(
-            krishiv_io::CredentialScope,
-            Arc<dyn krishiv_io::CredentialSource>,
-        )>,
-    ) -> Arc<dyn PathLocator> {
-        self.scoped_paths(cache_scope, |mut registry| {
-            for (scope, source) in sources {
-                registry = registry.with_source(scope, source);
-            }
-            registry
-        })
-    }
-
-    /// [`paths`](Self::paths) with the scopes `configure` registers, for one that does not sign
-    /// with a credential source.
-    #[must_use]
-    pub fn scoped_paths(
-        &self,
-        cache_scope: krishiv_io::CacheScope,
-        configure: impl FnOnce(krishiv_io::StoreRegistry) -> krishiv_io::StoreRegistry,
-    ) -> Arc<dyn PathLocator> {
-        let registry = krishiv_io::query_registry(Arc::clone(&self.config), &self.sched)
-            .with_cache_scope(cache_scope);
-        #[cfg(feature = "hdfs")]
-        let registry = if self.local_hdfs {
-            registry.with_local_hdfs()
-        } else {
-            registry
-        };
-        let registry = configure(registry);
-        Arc::new(krishiv_exec::files::ObjectPaths::new(
-            krishiv_io::StoreId::new(crate::session::LOCAL_STORE),
-            self.cwd.clone(),
-            Arc::clone(&self.sched),
-            Arc::new(registry),
-        ))
-    }
 }
 
 impl fmt::Debug for ScanInputs {
@@ -1725,19 +1635,23 @@ impl crate::Session {
             .for_query(self.procedure_inputs(), self.write_open)
     }
 
-    /// The declared catalogs as this session's principal sees them.
-    pub(crate) fn declared_catalogs(&self) -> DeclaredView {
-        // The statement's own request first, else the session's latest RPC. A statement handle
-        // that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
-        // drop, until the handle goes: the snapshot is the design's (one credential per query),
-        // and once the token expires no new exchange is made with it.
-        let inbound = self.request_inbound.clone().or_else(|| {
+    /// How the statement's own request authenticated, else the session's latest RPC. A statement
+    /// handle that outlives its RPC (a long operation) keeps that token, secret-typed and wiped on
+    /// drop, until the handle goes: the snapshot is the design's (one credential per query), and
+    /// once the token expires no new exchange is made with it.
+    pub(crate) fn inbound(&self) -> Option<Inbound> {
+        self.request_inbound.clone().or_else(|| {
             self.state
                 .inbound
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone()
-        });
+        })
+    }
+
+    /// The declared catalogs as this session's principal sees them.
+    pub(crate) fn declared_catalogs(&self) -> DeclaredView {
+        let inbound = self.inbound();
         DeclaredView::new(
             Arc::clone(&self.state.runtime.catalogs),
             Arc::clone(&self.state.principal),

@@ -79,6 +79,7 @@ pub(super) fn landed(version: u64, files: FileCounts) -> TableWriteOutcome {
         rows: None,
         files_added: files.added,
         files_removed: files.removed,
+        bytes_added: None,
     }
 }
 

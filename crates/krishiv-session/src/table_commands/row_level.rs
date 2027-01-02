@@ -234,18 +234,48 @@ pub(super) fn first_scan(node: &PhysNode) -> Option<krishiv_plan::Scan> {
     }
 }
 
+/// The target of a row-level statement.
+pub(super) struct OpenedTarget {
+    /// The analysis of a plain read of it.
+    pub(super) probe: Arc<crate::dataframe::Analysis>,
+    pub(super) scan: krishiv_plan::Scan,
+    pub(super) table: Arc<dyn RowLevelTable>,
+    provider: Arc<dyn TableProvider>,
+    /// Holds automatic compaction of the table back while the statement runs.
+    changing: Option<super::auto_compact::ChangeGuard>,
+}
+
 impl Session {
-    /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
-    /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
-    /// table's own last name part; `condition` and the assignments are SQL text of the statement.
-    pub(crate) async fn run_row_level(
+    /// Opens the target `quoted` of a statement `op`, held against automatic compaction until the
+    /// result is dropped. `None` when its provider offers no row-level table for `op`.
+    pub(super) async fn open_row_level(
         &self,
         op: RowLevelOperation,
         quoted: &str,
-        alias: &str,
-        condition: Option<&str>,
-        assignments: &[Assignment],
-    ) -> Result<Option<DataFrame>, KrishivError> {
+    ) -> Result<Option<OpenedTarget>, KrishivError> {
+        let seen = self.state.runtime.auto_compact.commits();
+        let Some(mut target) = self.probe_row_level(op, quoted).await? else {
+            return Ok(None);
+        };
+        if let Some((changing, stale)) = self.changing_guard(&*target.provider, seen).await {
+            // A compaction committed since: on the older snapshot the statement would conflict.
+            if stale {
+                let Some(again) = self.probe_row_level(op, quoted).await? else {
+                    return Ok(None);
+                };
+                target = again;
+            }
+            target.changing = Some(changing);
+        }
+        note_target_read(&*target.provider);
+        Ok(Some(target))
+    }
+
+    async fn probe_row_level(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+    ) -> Result<Option<OpenedTarget>, KrishivError> {
         // The target is opened as a write target, so its files are written with a write key.
         let plain = self.for_rewrite();
         // A table that cannot be planned keeps the statement's old refusal (a v1 table's error
@@ -256,7 +286,12 @@ impl Session {
         else {
             return Ok(None);
         };
-        match plain.physical_probe(&probe.analyzed, &probe.env).await {
+        let planned = if op == RowLevelOperation::Merge {
+            plain.physical(&probe.analyzed, &probe.env).await
+        } else {
+            plain.physical_probe(&probe.analyzed, &probe.env).await
+        };
+        match planned {
             Ok(_) => {}
             // A catalog that refuses the write is the statement's error, not a missing ability.
             Err(e) if e.error_class() == ErrorClass::KrishivCatalogFailure => return Err(e),
@@ -272,7 +307,32 @@ impl Session {
         let Some(table) = provider.row_level(op) else {
             return Ok(None);
         };
-        note_target_read(&*provider);
+        Ok(Some(OpenedTarget {
+            probe,
+            scan,
+            table,
+            provider,
+            changing: None,
+        }))
+    }
+
+    /// Runs `op` on the table `quoted` if its provider offers a row-level table for it; `None`
+    /// leaves the statement to the caller's refusal. `alias` is the statement's alias, else the
+    /// table's own last name part; `condition` and the assignments are SQL text of the statement.
+    pub(crate) async fn run_row_level(
+        &self,
+        op: RowLevelOperation,
+        quoted: &str,
+        alias: &str,
+        condition: Option<&str>,
+        assignments: &[Assignment],
+    ) -> Result<Option<DataFrame>, KrishivError> {
+        let Some(target) = self.open_row_level(op, quoted).await? else {
+            return Ok(None);
+        };
+        let OpenedTarget {
+            probe, scan, table, ..
+        } = &target;
         // A table whose commit records the key takes it; any other refuses it here, before any scan or
         // path split (E34).
         let caps = table.capabilities();
@@ -381,7 +441,7 @@ impl Session {
                 &hit,
                 &columns,
                 &with_row_id,
-                &table,
+                table,
                 op,
                 assignments,
             )
@@ -407,7 +467,7 @@ impl Session {
             && table.supports_delete_where()
             && !subquery
             && let Some(done) = self
-                .delete_where(&table, quoted, alias, condition, &key_options)
+                .delete_where(table, quoted, alias, condition, &key_options)
                 .await?
         {
             return Ok(Some(done));
@@ -415,7 +475,7 @@ impl Session {
         if table.capabilities().merge_on_read {
             return self
                 .run_merge_on_read(
-                    &table,
+                    table,
                     op,
                     quoted,
                     alias,
@@ -435,7 +495,7 @@ impl Session {
         let (whole, whole_entry) = self.state.catalog.put_hidden_provider(
             with_row_id.clone(),
             Arc::new(Target {
-                table: Arc::clone(&table),
+                table: Arc::clone(table),
                 op,
                 files: None,
             }),
@@ -456,7 +516,7 @@ impl Session {
         let (part, part_entry) = self.state.catalog.put_hidden_provider(
             with_row_id.clone(),
             Arc::new(Target {
-                table: Arc::clone(&table),
+                table: Arc::clone(table),
                 op,
                 files: Some(touched.clone()),
             }),
@@ -515,7 +575,7 @@ impl Session {
                     affected,
                     scan_ms,
                     merge_on_read: true,
-                    table: &table,
+                    table,
                     columns: &columns,
                     value_types: &value_types,
                     source: &scan.source,
@@ -565,7 +625,7 @@ impl Session {
             affected,
             scan_ms,
             merge_on_read: false,
-            table: &table,
+            table,
             columns: &columns,
             value_types: &value_types,
             source: &scan.source,

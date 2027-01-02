@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use krishiv_common::error::{KrishivError, KrishivInvalidConfigValue, KrishivUnsupportedFeature};
+use krishiv_connectors_iceberg::CompactionOwner;
 use krishiv_session::auth::CredentialKind;
 use krishiv_session::catalog_decl::{
     CatalogAuth, CatalogDecl, CatalogStorage, CatalogType, DeclMode, Delegation,
@@ -98,6 +99,24 @@ fn bool_option(decl: &CatalogDecl, name: &str, default: bool) -> Result<bool, Kr
             reason: "expected true or false".to_owned(),
         }
         .into()),
+    }
+}
+
+/// `option.maintenance.compaction` of `decl`: who compacts the catalog's tables without being asked,
+/// for a catalog that cannot say so per table. Absent: the engine may.
+fn compaction_owner(decl: &CatalogDecl) -> Result<CompactionOwner, KrishivError> {
+    const NAME: &str = "maintenance.compaction";
+    let Some(value) = decl.options.get(NAME) else {
+        return Ok(CompactionOwner::Engine);
+    };
+    match CompactionOwner::named(value) {
+        CompactionOwner::Unknown => Err(KrishivInvalidConfigValue {
+            value: format!("'{value}'"),
+            key: format!("\"{}\"", key_of(decl, &format!("option.{NAME}"))),
+            reason: "expected catalog or off".to_owned(),
+        }
+        .into()),
+        owner => Ok(owner),
     }
 }
 
@@ -290,6 +309,7 @@ impl IcebergRestFactory {
         resolve: bool,
     ) -> Result<RestConfig, KrishivError> {
         writes(decl)?;
+        compaction_owner(decl)?;
         let act_as_user = acts_as_user(decl)?;
         let prefix = declared_prefix(decl)?;
         let uri = decl.uri.as_deref().ok_or_else(|| -> KrishivError {
@@ -362,7 +382,7 @@ impl IcebergRestFactory {
             per_user,
             Arc::new(client),
             ttl,
-            writes(decl)?,
+            (writes(decl)?, compaction_owner(decl)?),
             vended,
         )))
     }
@@ -494,6 +514,8 @@ mod act_as_tests;
 #[cfg(test)]
 mod alter_tests;
 #[cfg(test)]
+mod auto_compact_tests;
+#[cfg(test)]
 mod branch_write_tests;
 #[cfg(test)]
 mod call_tests;
@@ -546,6 +568,8 @@ mod signed_write_tests;
 #[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
+#[cfg(all(test, feature = "streaming"))]
+mod stream_compact_tests;
 #[cfg(all(test, feature = "streaming"))]
 mod stream_write_tests;
 #[cfg(test)]

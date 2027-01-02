@@ -168,8 +168,13 @@ impl RewriteOptions {
         f.length < self.min_file_size || f.length > self.max_file_size
     }
 
+    /// Whether the delete rules alone choose `f`.
+    pub(crate) fn has_many_deletes(&self, f: &CandidateFile) -> bool {
+        self.too_many_deletes(f) || self.too_high_delete_ratio(f)
+    }
+
     fn needs_rewrite(&self, f: &CandidateFile) -> bool {
-        self.outside_size_range(f) || self.too_many_deletes(f) || self.too_high_delete_ratio(f)
+        self.outside_size_range(f) || self.has_many_deletes(f)
     }
 
     fn keeps_group(&self, group: &[CandidateFile]) -> bool {
@@ -178,9 +183,7 @@ impl RewriteOptions {
         (many && group.len() >= self.min_input_files)
             || (many && bytes > self.target_file_size)
             || bytes > self.max_file_size
-            || group
-                .iter()
-                .any(|f| self.too_many_deletes(f) || self.too_high_delete_ratio(f))
+            || group.iter().any(|f| self.has_many_deletes(f))
     }
 }
 

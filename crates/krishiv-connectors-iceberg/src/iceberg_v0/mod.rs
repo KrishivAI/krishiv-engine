@@ -12,6 +12,7 @@ pub(crate) mod append;
 )]
 pub(crate) mod changelog;
 pub(crate) mod commit;
+mod commit_turn;
 pub(crate) mod data_file;
 mod defaults;
 pub(crate) mod delete_write;
@@ -80,6 +81,8 @@ pub(crate) mod write_outcome;
 mod alter_tests;
 #[cfg(test)]
 mod append_tests;
+#[cfg(test)]
+mod auto_compact_tests;
 #[cfg(test)]
 #[cfg(feature = "cloud")]
 mod azure_tests;
