@@ -245,7 +245,7 @@ fn state_names() -> [Vec<String>; 2] {
     let aggregate = StreamAggregate::state_name(&[DataType::Long]).unwrap();
     [
         vec![aggregate],
-        join_state_names(&join_plan()).unwrap().to_vec(),
+        join_state_names(&join_plan()).unwrap().clone(),
     ]
 }
 
