@@ -28,7 +28,8 @@ use crate::Session;
 use crate::access::{StatementParts, calls_secret, ddl_parts};
 use crate::analyze::Analysis;
 use crate::command::quoted_name;
-use crate::session::QueryEnv;
+use crate::session::{QueryEnv, sql_context};
+use crate::table_commands::table_source_text;
 
 /// The longest statement text a check takes.
 const MAX_SQL_BYTES: usize = 1 << 20;
@@ -352,7 +353,7 @@ impl Check {
         self.session
             .add_targets(&mut targets, &statement, &env, true)?;
         let analyzed = match analyzed {
-            Ok(parts) => self.as_run(parts, &targets, &statement, &env).await,
+            Ok(parts) => self.as_run(parts, &targets, &statement, &text, &env).await,
             Err(e) => Err(e),
         };
         let (parts, named, targets) = match analyzed {
@@ -416,21 +417,29 @@ impl Check {
     }
 
     /// What a run asks beyond the analysis of the statement's own queries: the analysis of a relation it reads
-    /// by name alone, and each write of a branch as the write of its table.
+    /// by name alone, and each write of a branch as the write of its table. The statement's spans index `text`.
     async fn as_run(
         &self,
         mut parts: StatementParts,
         targets: &[SecurableUse],
         statement: &Statement,
+        text: &str,
         env: &QueryEnv,
-    ) -> Result<(StatementParts, Option<Arc<AnalyzedPlan>>, Vec<SecurableUse>), KrishivError> {
-        let named = match named_read(statement) {
-            Some(name) => {
+    ) -> Result<(StatementParts, Vec<Arc<AnalyzedPlan>>, Vec<SecurableUse>), KrishivError> {
+        let named = match named_read(statement, text) {
+            Some(NamedRead::Table(name)) => {
                 let name = quoted_name(&ddl_parts(name, env)?);
                 let analysis = self.session.table(&name).analysis().await?;
-                Some(Arc::clone(&analysis.analyzed))
+                vec![Arc::clone(&analysis.analyzed)]
             }
-            None => None,
+            Some(NamedRead::Query(sql)) => {
+                let redacted = krishiv_sql::redact_sql(&sql);
+                let query = krishiv_sql::parse_statement(&sql, &env.parser)
+                    .map_err(|e| sql_context(e.error, &redacted, e.span.start, e.span.end))?;
+                let read = self.session.parts_of_statement(query, &sql, &redacted);
+                read.await?.analyzed
+            }
+            None => Vec::new(),
         };
         let used = std::mem::take(&mut parts.info.securables);
         parts.info.securables = self.session.place_branch_writes(used, env).await?;
@@ -485,18 +494,28 @@ impl Check {
     }
 }
 
-/// The relation `statement` reads by its name alone, which a run analyzes as `SELECT * FROM name`: a view there
-/// is read through to its tables.
-fn named_read(statement: &Statement) -> Option<&DdlName> {
+/// A relation that a statement reads by its name alone, as its run reads it.
+enum NamedRead<'s> {
+    /// Always the name of a table or view, never a file.
+    Table(&'s DdlName),
+    /// This query.
+    Query(String),
+}
+
+/// The relation `statement` (whose spans index `text`) reads by its name alone. Its run analyzes it as a query:
+/// a view there is read through to its tables, and a `MERGE` source may be a file (``csv.`/path` ``).
+fn named_read<'s>(statement: &'s Statement, text: &str) -> Option<NamedRead<'s>> {
     match statement {
         Statement::Cache(c) => match &c.kind {
             CacheKind::Cache {
                 name, query: None, ..
-            } => Some(name),
+            } => Some(NamedRead::Table(name)),
             _ => None,
         },
         Statement::Merge(m) => match &m.source {
-            MergeSource::Table { name, .. } => Some(name),
+            MergeSource::Table { name, options, .. } => {
+                Some(NamedRead::Query(table_source_text(name, options, text)))
+            }
             _ => None,
         },
         _ => None,

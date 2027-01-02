@@ -702,7 +702,10 @@ impl Session {
     }
 
     /// `used` with each write of a branch (`t.branch_b`) as the write of its table, as
-    /// [`Self::branch_write_securable`] places it when the statement runs; each use once.
+    /// [`Self::branch_write_securable`] places it when the statement runs; each use once. The run asks for
+    /// the name as written and for the folded one ([`Self::securables_of`]), and a catalog may hold
+    /// different objects under the two: `t.branch_B` the branch `B` of `t`, `t.branch_b` a table. The
+    /// folded one is added when it is another object than the first, not another spelling of it.
     ///
     /// # Errors
     /// The catalog's failure, as when the statement runs.
@@ -713,10 +716,29 @@ impl Session {
     ) -> Result<Vec<SecurableUse>, KrishivError> {
         let mut out: Vec<SecurableUse> = Vec::with_capacity(used.len());
         for mut one in used {
+            let fold = !env.analysis.conf.case_sensitive && one.privilege == Privilege::Modify;
+            let other = match &one.securable {
+                Securable::Table(ident) if fold => {
+                    Some(folded(ident)).filter(|other| other != ident)
+                }
+                _ => None,
+            };
             one.securable = self
                 .branch_write_securable(one.securable, one.privilege, env)
                 .await?;
             merge_reads(&mut out, std::slice::from_ref(&one));
+            let Some(other) = other else { continue };
+            let other = self
+                .branch_write_securable(Securable::Table(other), one.privilege, env)
+                .await?;
+            let same = match (&one.securable, &other) {
+                (Securable::Table(a), Securable::Table(b)) => folded(a) == folded(b),
+                (a, b) => a == b,
+            };
+            if !same {
+                one.securable = other;
+                merge_reads(&mut out, std::slice::from_ref(&one));
+            }
         }
         Ok(out)
     }
