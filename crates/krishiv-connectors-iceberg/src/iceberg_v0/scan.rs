@@ -296,12 +296,12 @@ pub(crate) fn table_snapshot(
     let schema = metadata
         .schema_by_id(schema_id)
         .ok_or_else(|| internal(format!("the table metadata has no schema {schema_id}")))?;
-    let manifest_list_key = match snapshot
+    let (encrypted, manifest_list_key) = match snapshot
         .as_ref()
         .and_then(|s| metadata.snapshot_by_id(s.snapshot_id))
     {
-        Some(s) => list_key(s)?,
-        None => None,
+        Some(s) => (s.encryption_key_id().is_some(), list_key(s)?),
+        None => (false, None),
     };
     Ok(TableSnapshot {
         table_uuid: metadata.uuid().to_string(),
@@ -310,6 +310,7 @@ pub(crate) fn table_snapshot(
         sequence_number: snapshot.as_ref().map(|s| s.sequence_number),
         timestamp_ms: snapshot.as_ref().map(|s| s.timestamp_ms),
         manifest_list: snapshot.map(|s| s.manifest_list),
+        encrypted,
         manifest_list_key,
         schema_id,
         schema: spark_schema(schema)?,

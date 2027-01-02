@@ -190,6 +190,7 @@ async fn planning_baseline() {
         sequence_number: Some(1),
         timestamp_ms: Some(0),
         manifest_list: Some(list.clone()),
+        encrypted: false,
         manifest_list_key: None,
         schema_id: 0,
         schema: krishiv_types::StructType::new([]),

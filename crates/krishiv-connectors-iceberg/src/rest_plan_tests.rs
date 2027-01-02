@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use krishiv_common::error::InternalError;
 
 use super::*;
-use crate::plan::KeyMetadata;
 use crate::plan::server_plan_tests::{data, snapshot};
 
 fn internal(message: impl Into<String>) -> KrishivError {
@@ -151,7 +150,7 @@ async fn an_encrypted_snapshot_is_refused_and_nothing_is_asked() {
     });
     let transport: Arc<dyn RestPlanTransport> = Arc::clone(&catalog) as _;
     let mut encrypted = snapshot();
-    encrypted.manifest_list_key = Some(KeyMetadata::from([1_u8].as_slice()));
+    encrypted.encrypted = true;
     let plan = ServerPlan::fetch(transport, &encrypted, false, &limits()).await;
     refused(plan, "the snapshot is encrypted");
     assert!(catalog.seen().is_empty());

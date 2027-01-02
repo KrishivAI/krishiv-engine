@@ -33,6 +33,7 @@ pub(crate) fn snapshot() -> TableSnapshot {
         sequence_number: Some(3),
         timestamp_ms: Some(1),
         manifest_list: None,
+        encrypted: false,
         manifest_list_key: None,
         schema_id: 0,
         schema: StructType::new(Vec::new()),

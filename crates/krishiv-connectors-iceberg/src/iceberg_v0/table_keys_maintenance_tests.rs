@@ -14,6 +14,7 @@ use super::super::super::maintenance::rewrite_manifests::{
 use super::super::super::maintenance_tests::{args, clock, orphan_args, walk_local};
 use super::super::super::manifest_read::MetadataReader;
 use super::super::super::rewrite_group_tests::{options, run_group, run_group_into};
+use super::super::super::rewrite_manifests_tests;
 use super::*;
 
 const MAX: u64 = 1 << 20;
@@ -35,8 +36,9 @@ fn expire_with(
         .block_on(expire(&*t.catalog, files, &clock(), args, None))
 }
 
-/// `rewrite_manifests` with its default arguments.
-fn merge_manifests(t: &Secret) -> ManifestsRewritten {
+/// `rewrite_manifests` with its default arguments, at wall time: a commit after a
+/// snapshot of the far future is refused as stale.
+pub(super) fn merge_manifests(t: &Secret) -> ManifestsRewritten {
     let io = t.env.reg.file_io();
     let keys = table_keys();
     let files = MetadataReader {
@@ -45,9 +47,10 @@ fn merge_manifests(t: &Secret) -> ManifestsRewritten {
         max_bytes: MAX,
     };
     let args = RewriteManifestsArgs::default();
+    let now = rewrite_manifests_tests::clock();
     t.env
         .rt
-        .block_on(rewrite_manifests(&*t.catalog, files, &clock(), &args, None))
+        .block_on(rewrite_manifests(&*t.catalog, files, &now, &args, None))
         .unwrap()
 }
 
@@ -108,6 +111,14 @@ fn rewritten_manifests_are_encrypted() {
     let m = t.catalog.metadata();
     let (kek, list) = key_ids(&m);
     assert_eq!((kek.len(), list.len()), (1, m.snapshots().len()));
+    // The table takes writes after it, over the manifests written again.
+    Mor::over(&t.env, t.open(), RowLevelOperation::Delete)
+        .delete("id = 3")
+        .unwrap();
+    t.append(20, 22);
+    let rows = (0..22).filter(|id| ![1, 3, 7].contains(id));
+    assert_eq!(t.rows(), expected(rows));
+    t.assert_nothing_shows("16");
 }
 
 #[test]

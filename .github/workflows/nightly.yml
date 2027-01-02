@@ -792,12 +792,22 @@ jobs:
         run: |
           mkdir -p "$OUT"
           tests/scripts/iceberg_write_conformance.sh
-      - name: Keep the tables and both JSON files of a failed run
+      - name: Krishiv writes encrypted tables, Spark reads every snapshot
+        if: success() || failure()
+        env:
+          OUT: ${{ runner.temp }}/iceberg-encryption-readback
+        run: |
+          mkdir -p "$OUT"
+          tests/scripts/iceberg_encryption_readback.sh
+      - name: Keep the tables and the JSON files of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iceberg-write-conformance
-          path: ${{ runner.temp }}/iceberg-write-conformance
+          path: |
+            ${{ runner.temp }}/iceberg-write-conformance
+            ${{ runner.temp }}/iceberg-encryption-readback
+            !${{ runner.temp }}/iceberg-encryption-readback/ivy
           retention-days: 7
 
   # The NATS and Redis Streams connectors against throw-away servers (0.4 queues): write, read in epochs, restart the

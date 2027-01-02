@@ -153,7 +153,7 @@ impl ServerPlan {
         use_snapshot_schema: bool,
         limits: &PlanLimits,
     ) -> Result<Self, KrishivError> {
-        if snapshot.manifest_list_key.is_some() {
+        if snapshot.encrypted {
             return Err(transport.refuse("the snapshot is encrypted".to_owned()));
         }
         let mut builder = PlanBuilder::new(snapshot);

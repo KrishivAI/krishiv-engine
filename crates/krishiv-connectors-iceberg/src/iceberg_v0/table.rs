@@ -144,7 +144,8 @@ impl IcebergMetadata {
     }
 
     /// The snapshot `version` reads and its schema, as [`IcebergTable::snapshot`]. The document
-    /// alone opens no key, so an encrypted snapshot comes without its key.
+    /// alone opens no key, so an encrypted snapshot
+    /// comes without its key, and [`TableSnapshot::encrypted`] tells.
     ///
     /// # Errors
     /// As [`IcebergTable::snapshot`].

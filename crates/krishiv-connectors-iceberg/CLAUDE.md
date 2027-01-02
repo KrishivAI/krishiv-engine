@@ -41,7 +41,7 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `manifest_avro.rs` `parse_avro`, the one manifest parser
 - `encrypted_file.rs` `read_encrypted`, the decrypted bytes of an AGS1 file (manifest list, manifest, deletion vector), and `EncryptedBlocks`, an Avro data or delete file read by range; encrypted tables are still refused until the table's keys are read
 - `manifest_read.rs` the one read of a manifest's bytes: `read_manifest` refuses an encrypted one, `read_listed_manifest` (plans, metadata tables) decrypts one that an encrypted list names
-- `table_keys.rs` the keys a write to an encrypted table uses: `FileKeys` (a new key per file), `TableKeys` (manifest list keys, wrapped in the commit that adds the snapshot), `check_writable`, `refuse_encrypted`; tests `table_keys_tests.rs`, `table_keys_refusal_tests.rs`
+- `table_keys.rs` the keys a write to an encrypted table uses: `FileKeys` (a new key per file), `TableKeys` (manifest list keys, wrapped in the commit that adds the snapshot), `check_writable`, `refuse_encrypted`; tests `table_keys_tests.rs`, `table_keys_refusal_tests.rs`, `table_keys_interop_tests.rs` (Spark reads what we write: `tests/scripts/iceberg_encryption_readback.sh`)
 - `encrypted_write.rs` `EncryptedStream`, an AGS1 data file encrypted between encoder and upload
 - `manifest_cache.rs` decoded manifests as `Arc<[LiveEntry]>` keyed by path, length and the inherited list fields
 - `data_file.rs` a written file's manifest entry

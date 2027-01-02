@@ -46,18 +46,32 @@ pub(in super::super) fn file_keys(length: usize) -> FileKeys {
     }
 }
 
-/// A key service with the master key `k1` that binds a wrapped key to the master
-/// key's id.
+/// The bytes of the test master key `id`: [`MASTER`] for `k1`; for `k16` and `k32`
+/// the id padded with `0` to that length, as `tests/scripts/IcebergTestKms.java`.
+fn master_key(id: &str) -> Option<Vec<u8>> {
+    let length = match id {
+        "k1" => return Some(MASTER.to_vec()),
+        "k16" => 16,
+        "k32" => 32,
+        _ => return None,
+    };
+    let mut key = id.as_bytes().to_vec();
+    key.resize(length, b'0');
+    Some(key)
+}
+
+/// A key service with the keys of [`master_key`] that binds a wrapped key to the
+/// master key's id.
 #[derive(Debug)]
 struct BoundKeys;
 
 impl BoundKeys {
     fn master(id: &str) -> iceberg::Result<AesGcmCipher> {
-        if id != "k1" {
+        let Some(key) = master_key(id) else {
             let why = format!("no master key {id}");
             return Err(iceberg::Error::new(iceberg::ErrorKind::DataInvalid, why));
-        }
-        Ok(AesGcmCipher::new(SecureKey::new(MASTER)?))
+        };
+        Ok(AesGcmCipher::new(SecureKey::new(&key)?))
     }
 }
 
@@ -85,7 +99,7 @@ impl KeyManagementClient for BoundKeys {
     }
 }
 
-/// The key service with the master key `k1`; a new [`TableKeys`] each time, as
+/// The key service of these tests; a new [`TableKeys`] each time, as
 /// another writer has it.
 fn table_keys() -> Arc<TableKeys> {
     Arc::new(TableKeys::new(Arc::new(BoundKeys)))
@@ -123,7 +137,11 @@ struct Secret {
 
 impl Secret {
     fn new(properties: &[(&str, &str)]) -> Self {
-        let env = env();
+        Self::over(env(), properties)
+    }
+
+    /// The table in the warehouse of `env`.
+    fn over(env: Env, properties: &[(&str, &str)]) -> Self {
         let m = metadata(&env.at("secret"), FormatVersion::V3, properties);
         let location = env.at("secret/metadata/v0.metadata.json");
         let path = local_path(&location);
@@ -385,18 +403,8 @@ fn a_lost_answer_leaves_the_key_of_the_commit() {
 fn an_old_kek_is_replaced_and_kept() {
     let t = Secret::new(&AVRO);
     t.append(0, 2);
-    let (m, location) = t.catalog.state();
-    // The timestamp is the AAD of what the KEK wrapped, so an old table needs
-    // its list key wrapped again: make one from the plain keys.
-    let (kek, _) = key_ids(&m);
-    let snapshot = m.current_snapshot().unwrap();
-    let old = old_kek(&t, &m);
-    let mut json = serde_json::to_value(&m).unwrap();
-    json["encryption-keys"] = serde_json::to_value(&old).unwrap();
-    json["snapshots"][0]["key-id"] = old[1].key_id().into();
-    let aged: TableMetadata = serde_json::from_value(json).unwrap();
-    assert_eq!(aged.current_snapshot_id(), Some(snapshot.snapshot_id()));
-    t.catalog.restore((aged, location));
+    let (kek, _) = key_ids(&t.catalog.metadata());
+    let old = age(&t);
 
     t.append(2, 5);
     assert_eq!(t.rows(), expected(0..5));
@@ -404,6 +412,22 @@ fn an_old_kek_is_replaced_and_kept() {
     assert_eq!((after.len(), list.len()), (2, 2));
     assert!(after.contains(old[0].key_id()));
     assert!(after.is_disjoint(&kek));
+}
+
+/// Makes the KEK of a table with one snapshot 731 days old: the entries it has then.
+fn age(t: &Secret) -> [EncryptedKey; 2] {
+    let (m, location) = t.catalog.state();
+    // The timestamp is the AAD of what the KEK wrapped, so an old table needs
+    // its list key wrapped again: make one from the plain keys.
+    let snapshot = m.current_snapshot().unwrap();
+    let old = old_kek(t, &m);
+    let mut json = serde_json::to_value(&m).unwrap();
+    json["encryption-keys"] = serde_json::to_value(&old).unwrap();
+    json["snapshots"][0]["key-id"] = old[1].key_id().into();
+    let aged: TableMetadata = serde_json::from_value(json).unwrap();
+    assert_eq!(aged.current_snapshot_id(), Some(snapshot.snapshot_id()));
+    t.catalog.restore((aged, location));
+    old
 }
 
 /// A KEK made 731 days ago, and the current snapshot's list key wrapped by it.
@@ -414,8 +438,10 @@ fn old_kek(t: &Secret, m: &TableMetadata) -> [EncryptedKey; 2] {
         .unwrap();
     let made = (now.as_millis() - 731 * 86_400_000).to_string();
     let kek = SecureKey::generate(AesKeySize::Bits128);
-    let wrapped = AesGcmCipher::new(SecureKey::new(MASTER).unwrap())
-        .encrypt(kek.as_bytes(), Some(b"k1"))
+    let master = m.properties()["encryption.key-id"].as_str();
+    let wrapped = BoundKeys::master(master)
+        .unwrap()
+        .encrypt(kek.as_bytes(), Some(master.as_bytes()))
         .unwrap();
     let list = AesGcmCipher::new(kek)
         .encrypt(plain.expose(), Some(made.as_bytes()))
@@ -424,7 +450,7 @@ fn old_kek(t: &Secret, m: &TableMetadata) -> [EncryptedKey; 2] {
         EncryptedKey::builder()
             .key_id("old-kek")
             .encrypted_key_metadata(wrapped)
-            .encrypted_by_id("k1")
+            .encrypted_by_id(master)
             .properties(HashMap::from([("KEY_TIMESTAMP".to_owned(), made)]))
             .build(),
         EncryptedKey::builder()
@@ -681,3 +707,6 @@ mod refusals;
 
 #[path = "table_keys_maintenance_tests.rs"]
 mod maintained;
+
+#[path = "table_keys_interop_tests.rs"]
+mod interop;
