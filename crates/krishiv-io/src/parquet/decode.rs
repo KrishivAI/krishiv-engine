@@ -43,11 +43,12 @@ use parquet::arrow::push_decoder::{
     ParquetPushDecoder, ParquetPushDecoderBuilder, RowGroupSelection,
 };
 use parquet::arrow::{ProjectionMask, RowNumber};
-use parquet::basic::{Compression, Encoding, Type as PhysicalType};
+use parquet::basic::{Compression, Encoding, LogicalType, Type as PhysicalType};
 use parquet::errors::ParquetError;
 use parquet::file::metadata::page_index::{PageIndex, PageIndexBuilder};
 use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaDataBuilder};
 use parquet::file::page_index::offset_index::{OffsetIndexMetaData, PageLocation};
+use parquet::file::statistics::Statistics;
 
 use super::calendar::Guard;
 use super::code_stage::CodeStage;
@@ -1697,28 +1698,36 @@ fn sparse_bytes(sparse: &[SparseChunk]) -> usize {
 /// optional text size of a page adds 8 bytes and is stored in one at least.
 const OFFSET_INDEX_GROWTH: u64 = 7;
 
-/// The bytes the values of `col` take as `leaf` (named `path`), `rows` being
-/// those of its row group: numbers by their count and width, text by its length
-/// and 16 bytes a value to find it. `None` for text whose length the footer does
-/// not have.
-fn decoded_bytes(
-    col: &ColumnChunkMetaData,
-    rows: u64,
-    path: &Arc<[String]>,
-    leaf: Leaf,
-) -> Option<ColumnBytes> {
+/// The bytes of the values of a column besides the 16 that each has as text.
+struct Payload {
+    least: u64,
+    most: u64,
+    /// See [`ColumnBytes::inline`].
+    inline: u64,
+}
+
+/// The [`Payload`] of `col` if it is read as text or bytes. `number`: the engine
+/// reads it as a number, which takes none. `None` for text whose length the
+/// footer does not have.
+fn payload(col: &ColumnChunkMetaData, number: bool) -> Option<Payload> {
     let values = u64::try_from(col.num_values()).ok()?;
     let descr = col.column_descr();
-    // The text, and what of it may not be text or not need a place of its own.
-    let (mut text, mut unsure, mut inline) = (0, 0, 0);
-    let bits = match (leaf.bits, descr.physical_type()) {
-        (Some(bits), _) => bits,
-        (None, PhysicalType::FIXED_LEN_BYTE_ARRAY) => {
-            // Up to 12 bytes are stored in the 16 that every value has.
+    let (least, most, mut inline) = match descr.physical_type() {
+        PhysicalType::FIXED_LEN_BYTE_ARRAY => {
             let len = u64::try_from(descr.type_length()).ok()?;
-            128 + if len > 12 { 8 * len } else { 0 }
+            let len = if len > 12 { len } else { 0 };
+            // A UUID is read as its 36 characters or its 16 bytes.
+            let uuid = descr.logical_type_ref() == Some(&LogicalType::Uuid);
+            let nulls = match col.statistics().and_then(Statistics::null_count_opt) {
+                _ if descr.max_def_level() == 0 => Some(0),
+                nulls => nulls,
+            };
+            let full = values.saturating_sub(nulls.unwrap_or(0));
+            let least = if nulls.is_some() { full } else { 0 };
+            let most = full.saturating_mul(if uuid { 36 } else { len });
+            (least.saturating_mul(len), most, 0)
         }
-        _ => {
+        PhysicalType::BYTE_ARRAY => {
             // These store every value whole. A dictionary stores a repeated
             // one once, and a delta a part that two share.
             let whole = |e: Encoding| {
@@ -1727,43 +1736,47 @@ fn decoded_bytes(
                     Encoding::PLAIN | Encoding::RLE | Encoding::DELTA_LENGTH_BYTE_ARRAY
                 )
             };
-            (text, unsure) = match col.unencoded_byte_array_data_bytes() {
+            match col.unencoded_byte_array_data_bytes() {
                 Some(bytes) => {
                     let (bytes, short) = (u64::try_from(bytes).ok()?, values.saturating_mul(12));
-                    if descr.max_rep_level() == 0 {
-                        inline = bytes.min(short);
-                    }
-                    (bytes, short)
+                    (bytes.saturating_sub(short), bytes, bytes.min(short))
                 }
+                // The widest decimal has 16 bytes.
+                None if number => (0, values.saturating_mul(16), 0),
                 // With the headers and levels of its pages, which can be most.
                 None if col.encodings().all(whole) => {
-                    (u64::try_from(col.uncompressed_size()).ok()?, u64::MAX)
+                    (0, u64::try_from(col.uncompressed_size()).ok()?, 0)
                 }
                 None => return None,
-            };
-            128
+            }
         }
+        _ => (0, 0, 0),
     };
-    let wide = |values: u64| values.saturating_mul(bits).div_ceil(8);
-    let nulls = if descr.max_def_level() > 0 {
-        // A list or struct around the values can be null too.
-        let levels = u64::try_from(descr.max_def_level()).ok()?;
-        values.div_ceil(8).saturating_mul(levels)
-    } else {
-        0
-    };
-    let (lists, innermost) = list_counts(col, rows);
-    // A list without an item counts as a value.
-    let least = wide(values.saturating_sub(innermost)).saturating_add(text.saturating_sub(unsure));
-    let most = [text, nulls, lists.saturating_mul(leaf.end)]
-        .into_iter()
-        .fold(wide(values), u64::saturating_add);
-    Some(ColumnBytes {
-        path: Arc::clone(path),
+    if descr.max_rep_level() > 0 {
+        inline = 0;
+    }
+    Some(Payload {
         least,
         most,
         inline,
     })
+}
+
+/// The least and the most bytes the values of `col` take without their
+/// [`Payload`], each of `bits` bits, `rows` being those of its row group. Each
+/// list takes `end` bytes to say where it ends.
+fn value_bytes(col: &ColumnChunkMetaData, rows: u64, bits: u64, end: u64) -> (u64, u64) {
+    let values = u64::try_from(col.num_values()).unwrap_or(0);
+    let wide = |values: u64| values.saturating_mul(bits).div_ceil(8);
+    // A list or struct around the values can be null too.
+    let levels = u64::try_from(col.column_descr().max_def_level()).unwrap_or(0);
+    let nulls = values.div_ceil(8).saturating_mul(levels);
+    let (lists, innermost) = list_counts(col, rows);
+    let most = [nulls, lists.saturating_mul(end)]
+        .into_iter()
+        .fold(wide(values), u64::saturating_add);
+    // A list without an item counts as a value.
+    (wide(values.saturating_sub(innermost)), most)
 }
 
 /// The most lists the values of `col` are in, those in other lists too: one a
@@ -1874,19 +1887,29 @@ pub(super) fn unit_weights(
                 let Some(c) = rg.columns().get(*leaf) else {
                     continue;
                 };
-                let bytes = of.and_then(|of| decoded_bytes(c, rows, path, of));
-                decoded = decoded
-                    .zip(bytes.as_ref())
-                    .map(|(sum, b)| sum.saturating_add(b.most));
+                let bytes = of.and_then(|of| Some((of, payload(c, of.bits.is_some())?)));
+                decoded = decoded.zip(bytes.as_ref()).map(|(sum, (of, text))| {
+                    let (_, most) = value_bytes(c, rows, of.bits.unwrap_or(128), of.end);
+                    let text = if of.bits.is_none() { text.most } else { 0 };
+                    sum.saturating_add(most).saturating_add(text)
+                });
                 let d = c.column_descr();
-                if d.max_rep_level() > 0 {
-                    // As wide as the widest number, a decimal.
-                    columns.extend(of.and_then(|Leaf { bits, end }| {
-                        let bits = bits.map(|n| n.max(128));
-                        decoded_bytes(c, rows, path, Leaf { bits, end })
+                let text = matches!(
+                    d.physical_type(),
+                    PhysicalType::BYTE_ARRAY | PhysicalType::FIXED_LEN_BYTE_ARRAY
+                );
+                if text || d.max_rep_level() > 0 {
+                    columns.extend(bytes.map(|(of, text)| {
+                        // As wide as text and the widest number, a decimal.
+                        let (least, values) = value_bytes(c, rows, 128, of.end);
+                        ColumnBytes {
+                            path: Arc::clone(path),
+                            values,
+                            text: text.most,
+                            least: least.saturating_add(text.least),
+                            inline: text.inline,
+                        }
                     }));
-                } else if d.physical_type() == PhysicalType::BYTE_ARRAY {
-                    columns.extend(bytes);
                 }
                 let (start, len) = c.byte_range();
                 let declared = start

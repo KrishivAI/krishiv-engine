@@ -14,7 +14,7 @@ use krishiv_memory::{MemoryConfig, MemoryPool, TreePool};
 
 use super::*;
 use crate::error::Result;
-use crate::loader::units::{Samples, owned_views};
+use crate::loader::units::{Samples, growth, owned_views};
 use crate::physical::SplitFileRef;
 
 const MIB: u64 = 1 << 20;
@@ -343,7 +343,8 @@ fn text_column(name: &str, len: u64, rows: u64) -> ColumnBytes {
     ColumnBytes {
         path: [name.to_owned()].into(),
         least: (16 + len.saturating_sub(12)) * rows,
-        most: (16 + len) * rows,
+        values: 16 * rows,
+        text: len * rows,
         inline: len.min(12) * rows,
     }
 }
@@ -393,7 +394,7 @@ async fn text_given_more_than_once_is_covered_in_units_not_read() {
         for ((cost, unit), (_, [a, b])) in costs.iter_mut().zip(&units).zip(lengths) {
             let rows = unit.group_rows;
             cost.columns = vec![text_column("a", *a, rows), text_column("b", *b, rows)];
-            cost.decoded = Some(cost.columns.iter().map(|c| c.most).sum());
+            cost.decoded = Some(cost.columns.iter().map(|c| c.values + c.text).sum());
         }
         let reader = BatchReader(batches);
         let pool = pool(64 * MIB);
@@ -408,6 +409,33 @@ async fn text_given_more_than_once_is_covered_in_units_not_read() {
         assert!(size.bytes >= taken, "{last:?}: {taken} {size:?}");
         assert!(size.bytes <= 2 * taken, "{last:?}: {taken} {size:?}");
     }
+}
+
+/// A unit with fewer values, each with more bytes, and one with more values,
+/// each with fewer. Read as bytes the first takes more than the other, and read
+/// as decimals of 16 bytes the second does.
+#[test]
+fn growth_has_more_values_and_longer_ones_apart() {
+    const ROWS: u64 = 1_000;
+    // Lists of values of `len` bytes, of which up to 12 need no place of their own.
+    let cost = |values: u64, len: u64| {
+        let text = if len > 12 { values * len } else { 0 };
+        UnitCost {
+            columns: vec![ColumnBytes {
+                path: ["l".to_owned()].into(),
+                values: 16 * values * ROWS,
+                text: text * ROWS,
+                least: (16 * values + text) * ROWS,
+                inline: 0,
+            }],
+            ..UnitCost::default()
+        }
+    };
+    let (short, long) = (cost(100, 5), cost(80, 16));
+    let as_bytes = (80 * 32 - 100 * 16) * ROWS;
+    let as_decimals = (100 - 80) * 16 * ROWS;
+    assert!(growth(&short, ROWS, &long, ROWS) >= as_bytes);
+    assert!(growth(&long, ROWS, &short, ROWS) >= as_decimals);
 }
 
 /// What a scan keeps to skip pages counts only for a query with a filter.

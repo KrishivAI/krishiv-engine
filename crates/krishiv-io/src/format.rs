@@ -219,19 +219,26 @@ impl MetadataNeeds {
     }
 }
 
-/// What the values of one column of text or lists take decoded in a unit, each
-/// row with its own copy of a text that the file stores once for many.
+/// What the values of one column of text, bytes or lists take decoded in a unit,
+/// each row with its own copy of a text that the file stores once for many.
+///
+/// The schema a file is read with decides whether a value is a number or bytes,
+/// and how wide the number is. So the values and their bytes are apart: as a
+/// number a value takes at most what `values` has for it, as bytes that and its
+/// part of `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnBytes {
     /// The names on the column's path in the file.
     pub path: std::sync::Arc<[String]>,
-    /// The least. A text of up to 12 bytes takes none besides the 16 that every
-    /// one has, and how many are so short the metadata does not say. Where it
-    /// has no exact length of the text, no text counts here.
+    /// The most without the text: 16 bytes a value, the ends of the lists and
+    /// which values are null.
+    pub values: u64,
+    /// The most the text or bytes take besides, which for one of up to 12 bytes
+    /// is nothing. How many are so short the metadata may not say.
+    pub text: u64,
+    /// The least of both. Where the metadata has no exact length of the text,
+    /// no text counts here.
     pub least: u64,
-    /// The most. Numbers in a list count 16 bytes each, here and in `least`: the
-    /// schema a file is read with can make them wider.
-    pub most: u64,
     /// What `least` lacks of an exactly known text because it may be that short,
     /// for a column with one value a row. It is at most 12 bytes a row.
     pub inline: u64,

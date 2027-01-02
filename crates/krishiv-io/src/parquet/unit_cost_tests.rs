@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use arrow_array::builder::{BooleanBuilder, LargeListBuilder, ListBuilder, UInt32Builder};
+use arrow_array::builder::{
+    BooleanBuilder, FixedSizeBinaryBuilder, LargeListBuilder, ListBuilder, UInt32Builder,
+};
 use arrow_array::{ArrayRef, Int32Array, RecordBatch, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use parquet::basic::Compression;
@@ -376,9 +378,10 @@ fn a_cost_has_the_bytes_of_each_text_column() {
     let names: Vec<&str> = columns.iter().map(|c| c.path[0].as_str()).collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(columns[0].least, 16_000);
-    assert!((28_000..29_000).contains(&columns[0].most), "{columns:?}");
+    assert_eq!(columns[0].text, 12_000);
+    assert!((16_000..17_000).contains(&columns[0].values), "{columns:?}");
     assert_eq!(columns[1].least, 204_000);
-    assert!((216_000..217_000).contains(&columns[1].most), "{columns:?}");
+    assert_eq!(columns[1].text, 200_000);
 }
 
 /// Without size statistics the footer has the bytes of the pages, which are
@@ -398,7 +401,7 @@ fn a_cost_has_no_sure_text_without_its_length() {
     let columns = costs(&env, &file, &[]).remove(0).columns;
     assert_eq!(columns[0].least, 16_000);
     // More than 12 bytes and the length a value: the headers.
-    assert!(columns[0].most > 33_000, "{columns:?}");
+    assert!(columns[0].text > 17_000, "{columns:?}");
 }
 
 /// Unsigned numbers are read as the next wider type. A schema given for the
@@ -417,7 +420,43 @@ fn a_cost_has_the_width_numbers_are_read_with() {
     assert!((40_000..43_000).contains(&decoded), "{cost:?}");
     // A list may have no item and still count as a value.
     assert_eq!(cost.columns[0].least, 16 * (5_000 - 100));
-    assert!((80_000..83_000).contains(&cost.columns[0].most), "{cost:?}");
+    assert!(
+        (80_000..83_000).contains(&cost.columns[0].values),
+        "{cost:?}"
+    );
+    assert_eq!(cost.columns[0].text, 0);
+}
+
+/// Bytes of one length can be read as `binary`, which keeps those of more than
+/// 12 bytes outside the 16 of each value. A null has none.
+#[test]
+fn a_cost_has_the_bytes_of_values_of_one_length() {
+    let env = Env::new();
+    let column = |len: i32, list: bool| {
+        let mut lists = ListBuilder::new(FixedSizeBinaryBuilder::new(len));
+        for _ in 0..1_000 {
+            let value = vec![7; usize::try_from(len).unwrap()];
+            lists.values().append_value(value).unwrap();
+            lists.values().append_null();
+            lists.append(true);
+        }
+        let lists = lists.finish();
+        let array: ArrayRef = if list {
+            Arc::new(lists)
+        } else {
+            Arc::clone(lists.values())
+        };
+        let batch = RecordBatch::try_from_iter([("b", array)]).unwrap();
+        let name = format!("bytes-{len}-{list}.parquet");
+        let file = env.put(&name, write(&[batch], WriterProperties::new()));
+        costs(&env, &file, &[]).remove(0).columns.remove(0)
+    };
+    for list in [false, true] {
+        let (short, long) = (column(1, list), column(16, list));
+        assert_eq!((short.text, long.text), (0, 16_000));
+        assert_eq!(short.values, long.values);
+        assert_eq!(long.least - short.least, 16_000);
+    }
 }
 
 /// A dot in a name does not make it the path of a field in a struct.

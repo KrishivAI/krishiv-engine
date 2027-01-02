@@ -758,7 +758,10 @@ async fn measure_whole(
 /// each of those has more is added up, and what the metadata does not say of the
 /// measured unit. Of that, text so short that it takes no bytes of its own is at
 /// most 12 bytes a value of the result.
-fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
+///
+/// Fewer values do not make up for longer text, as the metadata does not say
+/// whether the query reads a value as bytes or as a number, which has no text.
+pub(super) fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
     // Rounded down: one byte less than rounded up.
     let scaled = |bytes| scale(bytes, of_rows, rows).saturating_sub(1);
     let (mut more, mut inline) = (0_u64, 0_u64);
@@ -767,12 +770,15 @@ fn growth(of: &UnitCost, of_rows: u64, cost: &UnitCost, rows: u64) -> u64 {
         let same = of.columns.get(at).filter(|s| s.path == c.path);
         let same = same.or_else(|| of.columns.iter().find(|s| s.path == c.path));
         let Some(s) = same else {
-            more = more.saturating_add(c.most);
+            more = more.saturating_add(c.values).saturating_add(c.text);
             continue;
         };
-        let unsure = s.most.saturating_sub(s.least).saturating_sub(s.inline);
+        let unsure = (s.values.saturating_add(s.text))
+            .saturating_sub(s.least)
+            .saturating_sub(s.inline);
         more = more
-            .saturating_add(c.most.saturating_sub(scaled(s.most)))
+            .saturating_add(c.values.saturating_sub(scaled(s.values)))
+            .saturating_add(c.text.saturating_sub(scaled(s.text)))
             .saturating_add(scale(unsure, of_rows, rows));
         inline = inline.saturating_add(scale(s.inline, of_rows, rows));
     }
