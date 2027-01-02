@@ -854,6 +854,25 @@ fn only_an_endpoint_outside_aws_is_a_store_of_its_own() {
         ("https://bucket.s3.us-east-1.amazonaws.com", None),
         ("https://vpce-1.s3.us-east-1.vpce.amazonaws.com", None),
         ("https://s3tables-fips.us-east-1.amazonaws.com", None),
+        ("https://s3-external-1.amazonaws.com", None),
+        ("https://s3express-use1-az4.us-east-1.amazonaws.com", None),
+        (
+            "https://b--use1-az4--x-s3.s3express-fips-use1-az4.dualstack.us-east-1.amazonaws.com",
+            None,
+        ),
+        (
+            "https://ap-123456789012.s3-accesspoint.dualstack.us-west-2.amazonaws.com",
+            None,
+        ),
+        (
+            "https://ap-123456789012.op-1.s3-outposts.us-west-2.amazonaws.com",
+            None,
+        ),
+        ("https://ap.accesspoint.s3-global.amazonaws.com", None),
+        (
+            "http://s3express-use1-az4.us-east-1.elb.amazonaws.com",
+            Some("s3express-use1-az4.us-east-1.elb.amazonaws.com"),
+        ),
         ("https://amazonaws.com", Some("amazonaws.com")),
         (" ", None),
     ] {
@@ -931,6 +950,83 @@ fn a_shared_s3_endpoint_refuses_only_s3_tables() {
         match opened {
             Ok(paths) => assert!(!refused && paths.is_some(), "{root}"),
             Err(e) => assert!(refused && e.to_string().contains("fs.s3a.endpoint"), "{e}"),
+        }
+    }
+}
+
+/// The load vends Google keys and names an S3 store; the write key asked for after it is for a data path in S3 and
+/// comes without the endpoint. The store the load named still counts.
+#[cfg(unix)]
+#[test]
+fn a_write_key_for_another_scope_is_checked_against_the_loads_endpoint() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended::tests::a_write_key_for_another_scope_is_checked_against_the_loads_endpoint",
+    ) {
+        return;
+    }
+    const LOCATION: &str = "gs://bucket/wh/db/t";
+    fn answer_for(prefix: &str, key: (&str, &str), config: &[(&str, &str)]) -> VendedAnswer {
+        let secret = |(k, v): (&str, &str)| (k.to_owned(), SecretString::new(v));
+        VendedAnswer::new(
+            vec![crate::iceberg_rest::types::StorageCredential {
+                prefix: prefix.to_owned(),
+                config: BTreeMap::from([secret(key), secret(("s3.secret-access-key", "s"))]),
+            }],
+            config.iter().copied().map(secret).collect(),
+            LOCATION.to_owned(),
+        )
+    }
+    #[derive(Debug)]
+    struct S3Key;
+    impl super::VendedFetch for S3Key {
+        fn catalog(&self) -> &'static str {
+            "lake"
+        }
+        fn relation(&self) -> &'static str {
+            "lake.db.t"
+        }
+        fn fetch_blocking(
+            &self,
+            _: Option<&SecretString>,
+            _: &super::VendedClock,
+        ) -> Result<VendedAnswer, krishiv_common::error::KrishivError> {
+            Ok(answer_for("s3://data/t", ("s3.access-key-id", "AKIA"), &[]))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let io = krishiv_connectors_iceberg::testing::LocalIo::new(dir.path()).unwrap();
+    let inputs = crate::declared::view_write_tests::inputs(&io);
+    for (endpoint, refused) in [
+        ("http://minio:9000", true),
+        ("https://s3.us-east-1.amazonaws.com", false),
+    ] {
+        let (_server, cache, table, _) = token_fixture(10);
+        let mut key = table.key.clone();
+        key.4 = super::VendedOp::ReadWrite;
+        let read = super::VendedRead {
+            cache,
+            key,
+            identity: IdentityKey::server("lake".to_owned()),
+            delegated: false,
+            refetch: Arc::new(S3Key),
+        };
+        // The second write finds the write key in the cache.
+        for _ in 0..2 {
+            let load = answer_for(
+                "gs://bucket/wh",
+                ("gcs.oauth2.token", "t"),
+                &[("s3.endpoint", endpoint)],
+            );
+            let opened = futures::executor::block_on(read.paths(
+                &inputs,
+                Some(Arc::new(load)),
+                "gs://bucket/wh/db/t/metadata/1.metadata.json",
+                "lake.db.t",
+            ));
+            match opened {
+                Ok(paths) => assert!(!refused && paths.is_some(), "{endpoint}"),
+                Err(e) => assert!(refused && e.to_string().contains("fs.s3a.endpoint"), "{e}"),
+            }
         }
     }
 }

@@ -239,7 +239,8 @@ fn host_or_empty(endpoint: &str) -> String {
 }
 
 /// Whether `labels`, a host without its AWS domain, is an S3 endpoint AWS lists
-/// (<https://docs.aws.amazon.com/general/latest/gr/s3.html>): a name of its own, then an optional `dualstack`, region
+/// (<https://docs.aws.amazon.com/general/latest/gr/s3.html> and the S3 endpoint rules of AWS's SDKs, which add S3
+/// Express zones, access points, Object Lambda and Outposts): a name of its own, then an optional `dualstack`, region
 /// and `vpce`, with anything in front of it (a bucket, a VPC endpoint). Anyone can run a store behind another name of
 /// AWS's domain (a load balancer, `s3-1.us-east-1.elb`, or an instance, `ec2-1-2-3-4.compute-1`), so the name is
 /// taken by its place, never looked for in the host.
@@ -252,8 +253,19 @@ fn is_s3_service(labels: &str) -> bool {
     labels.next().is_some_and(|name| {
         matches!(
             name,
-            "s3" | "s3-fips" | "s3-accelerate" | "s3tables" | "s3tables-fips"
-        ) || name.strip_prefix("s3-").is_some_and(region)
+            "s3" | "s3-fips"
+                | "s3-accelerate"
+                | "s3-external-1"
+                | "s3-global"
+                | "s3-accesspoint"
+                | "s3-accesspoint-fips"
+                | "s3-object-lambda"
+                | "s3-object-lambda-fips"
+                | "s3-outposts"
+                | "s3tables"
+                | "s3tables-fips"
+        ) || name.starts_with("s3express-")
+            || name.strip_prefix("s3-").is_some_and(region)
     })
 }
 
@@ -1009,7 +1021,8 @@ impl VendedRead {
             refetch: Arc::clone(&self.refetch),
             config: Arc::clone(config),
         };
-        // The load's own answer first: the write key asked for below may come without the endpoint.
+        // The load's own answer first, before a write key is asked for.
+        let load = own.clone();
         if let Some(a) = &own {
             let scopes = table
                 .scopes(a, metadata_location)
@@ -1048,6 +1061,10 @@ impl VendedRead {
                 .map_err(|_| refuse(LocationRule::NoVendedCredential))?;
             let source = table.source(location, own.clone())?;
             table.check_endpoint(&answer, &source.url)?;
+            // A key given after the load may come without the endpoint, and for a scope the load did not have.
+            if let Some(load) = &load {
+                table.check_endpoint(load, &source.url)?;
+            }
             let source: Arc<dyn CredentialSource> = Arc::new(source);
             sources.push((scope, source));
             prefixes.push(
