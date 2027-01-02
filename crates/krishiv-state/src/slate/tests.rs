@@ -966,10 +966,12 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         let mut stall = Stall::new();
-        // The manifest is read after the commit, so a compaction that lands in between shows fewer
-        // instances than the snapshot was taken over (and rightly recorded). `seen` is therefore the
-        // bound for the next commit: its flush writes the manifest by compare-and-swap, so it starts
-        // from this manifest or a later one, and compaction only ever removes a parent's files.
+        // A commit records the larger of two depths: from the manifest as the instance knew it before, and as it is after
+        // the flush. What the instance knows can be older than `seen`, which this test reads from the store: it is only
+        // sure to hold what was there at the last flush. That flush wrote the manifest by compare-and-swap, so it started
+        // from the manifest read before it or a later one, and compaction only ever removes a parent's files. So a commit
+        // is held to `known`, the manifest read before the commit before it.
+        let mut known = usize::MAX;
         let mut seen = usize::MAX;
         loop {
             epoch += 1;
@@ -985,13 +987,14 @@ async fn cold_state_in_one_old_instance_keeps_the_depth_low_across_restarts() {
                 .unwrap_or_else(|e| panic!("{e}"));
             let depth = SlateDbBackend::ancestry_depth(&snap).unwrap_or_else(|| panic!("depth"));
             assert!(
-                usize::from(depth) <= seen,
-                "restart {restart}: depth {depth}, but the commit before it left {seen} instances"
+                usize::from(depth) <= known,
+                "restart {restart}: depth {depth}, but the commit before it started from {known} instances"
             );
-            if seen <= 2 {
+            if known <= 2 {
                 break;
             }
             let m = manifest(snap.clone()).await;
+            known = seen;
             seen = m
                 .external_dbs()
                 .iter()
