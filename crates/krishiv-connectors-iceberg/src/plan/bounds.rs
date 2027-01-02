@@ -57,8 +57,11 @@ pub fn decode(bytes: &[u8], ty: &IcebergType) -> Option<ScalarValue> {
         T::String => ScalarValue::Utf8(std::str::from_utf8(bytes).ok()?.to_owned()),
         T::Uuid => ScalarValue::Utf8(uuid_string(bytes.try_into().ok()?)),
         T::Fixed(_) | T::Binary => ScalarValue::Binary(bytes.to_vec()),
-        // Spark refuses these types; nothing compares against them.
-        T::Time | T::TimestampNs | T::TimestamptzNs => return None,
+        // Spark refuses the first three; nothing compares against any of them. A geometry's
+        // bounds are the corners of its box, not values.
+        T::Time | T::TimestampNs | T::TimestamptzNs | T::Unknown | T::Geometry | T::Geography => {
+            return None;
+        }
     })
 }
 
