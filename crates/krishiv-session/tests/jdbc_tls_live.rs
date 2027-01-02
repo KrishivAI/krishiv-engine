@@ -71,11 +71,13 @@ fn an_untrusted_server_is_refused() {
         write(&s, &checked, "never_made"),
         read(&s, &checked, "numbers").map(drop),
     ] {
-        let error = refused.unwrap_err().to_string();
-        assert!(
-            error.contains("TLS with the Postgres server failed"),
-            "{error}"
-        );
+        let error = refused.unwrap_err();
+        let tls = |cause: &KrishivError| {
+            cause
+                .to_string()
+                .contains("TLS with the Postgres server failed")
+        };
+        assert!(error.causes().any(tls), "{error}");
     }
     // The server answers, and only the check refuses it.
     assert_eq!(read(&s, &url("sslmode=require"), "spans").unwrap(), 1);
