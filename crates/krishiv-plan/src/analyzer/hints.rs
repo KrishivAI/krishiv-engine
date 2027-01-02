@@ -26,7 +26,10 @@ use super::AnalysisError;
 use super::bind::addr;
 use super::exprs::pretty;
 use crate::walk::{Node, visit_distinct};
-use crate::{Expr, ExprNode, Grouping, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource};
+use crate::{
+    Expr, ExprNode, Grouping, JoinStrategy, Literal, LogicalPlan, PlanNode, ReadSource,
+    ResolvedExpr,
+};
 
 type R<T> = Result<T, AnalysisError>;
 
@@ -179,16 +182,12 @@ impl Hints {
             }
             self.warnings
                 .push(format!("Hint {shown} has no effect in a single-node plan."));
-            // `REPARTITION(3)` directly over one partition makes several again, as
-            // Spark's `CollapseRepartition` does; `COALESCE` never adds any.
-            if let PlanNode::Repartition {
-                input: below,
-                exprs,
-            } = &input.node
-                && exprs.is_empty()
-                && !name.eq_ignore_ascii_case("COALESCE")
+            // `REPARTITION(3)` over one partition makes several again, as Spark's
+            // `CollapseRepartition` does; `COALESCE` never adds any.
+            if !name.eq_ignore_ascii_case("COALESCE")
+                && let Some(spread) = ungathered(input)?
             {
-                return Ok(Arc::clone(below));
+                return Ok(spread);
             }
             return Ok(Arc::clone(input));
         }
@@ -326,6 +325,26 @@ fn hinted(input: &Arc<LogicalPlan>, strategy: JoinStrategy) -> Arc<LogicalPlan> 
         })
         .with_origin(input.origin),
     )
+}
+
+/// `p` without the one partition [`gathered`] made, if only aliases and column
+/// selections are over it: nothing runs in that partition.
+fn ungathered(p: &Arc<LogicalPlan>) -> R<Option<Arc<LogicalPlan>>> {
+    let column = |e: &Arc<Expr>| matches!(e.node, ExprNode::Resolved(ResolvedExpr::Column(_)));
+    let below = match &p.node {
+        PlanNode::Repartition { input, exprs } if exprs.is_empty() => {
+            return Ok(Some(Arc::clone(input)));
+        }
+        PlanNode::SubqueryAlias { input, .. } => input,
+        PlanNode::Project { input, exprs } if exprs.iter().all(column) => input,
+        _ => return Ok(None),
+    };
+    let Some(spread) = ungathered(below)? else {
+        return Ok(None);
+    };
+    Arc::clone(p)
+        .map_children(|_| Ok(Arc::clone(&spread)))
+        .map(Some)
 }
 
 /// `input` brought to one partition: a `DISTRIBUTE BY` without expressions.

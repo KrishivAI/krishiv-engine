@@ -1647,6 +1647,33 @@ fn a_map_over_a_filter_of_one_partition_runs_once() {
     assert_eq!(lines(&out), ["500"]);
 }
 
+/// Each branch of a union has a pipeline of its own; in one partition they are still one task.
+#[test]
+fn a_map_over_a_union_in_one_partition_runs_once() {
+    let env = env();
+    let (input, _) = input(
+        &env,
+        "SELECT /*+ COALESCE(1) */ id FROM (SELECT id FROM range(0, 600, 1, 4) \
+         UNION ALL SELECT id FROM range(600, 1000, 1, 4))",
+    );
+    let rt = Arc::new(Runtime::default());
+    let out = run_with(&env, count_per_task(input), Some(Arc::clone(&rt))).unwrap();
+    assert_eq!(lines(&out), ["1000"]);
+    assert_eq!(rt.per_task.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_limit_over_one_partition_has_one_partition_id() {
+    let env = env();
+    let (node, _) = input(
+        &env,
+        "SELECT DISTINCT spark_partition_id() FROM (SELECT * FROM \
+         (SELECT /*+ COALESCE(1) */ id FROM range(0, 1000, 1, 8)) LIMIT 900)",
+    );
+    let out = run_with(&env, (*node).clone(), None).unwrap();
+    assert_eq!(lines(&out), ["0"]);
+}
+
 #[test]
 fn one_partition_has_one_partition_id() {
     let env = env();

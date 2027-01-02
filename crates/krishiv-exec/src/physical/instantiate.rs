@@ -1352,7 +1352,7 @@ impl Instantiation<'_> {
                 seed,
             } => {
                 sampled_scans(input, &mut self.partition_ordered);
-                let input = one_partition::gathered(input, self.node(input)?);
+                let input = one_partition::gathered(input, self.node(input)?, self.spill.as_ref());
                 let op = Sample::new(Arc::clone(&input.schema), *lower, *upper, *seed);
                 Ok(operator(input, op))
             }
@@ -1460,7 +1460,8 @@ impl Instantiation<'_> {
                     fused_distinct(aggregate, input)
                 {
                     if self.worker.fuse_aggregates {
-                        let input = self.node(below)?;
+                        let input =
+                            one_partition::gathered(below, self.node(below)?, self.spill.as_ref());
                         let spec =
                             aggregate_spec(&input.schema, &single, &self.env, self.spill.clone());
                         let schema = spec.output_schema()?;
@@ -1485,7 +1486,7 @@ impl Instantiation<'_> {
                 }
                 let unit = self.unit_weights.contains(&std::ptr::from_ref(n).addr());
                 let sorted = self.note_sorted(aggregate, input);
-                let input = self.node(input)?;
+                let input = one_partition::gathered(input, self.node(input)?, self.spill.as_ref());
                 let mut spec =
                     aggregate_spec(&input.schema, aggregate, &self.env, self.spill.clone());
                 spec.require_unit_weights = unit;
@@ -1778,7 +1779,7 @@ impl Instantiation<'_> {
         subqueries: &[SubqueryPlan],
         op: impl FnOnce(&SchemaRef, &Values<'_>) -> Result<Arc<dyn Operator>>,
     ) -> Result<Built> {
-        let input = one_partition::gathered(input, self.node(input)?);
+        let input = one_partition::gathered(input, self.node(input)?, self.spill.as_ref());
         let mut plans = Vec::with_capacity(subqueries.len());
         let mut values = Vec::with_capacity(subqueries.len());
         for s in subqueries {
@@ -1832,7 +1833,7 @@ impl Instantiation<'_> {
         fused: &AggregatePlan,
     ) -> Result<Built> {
         let sorted = self.note_sorted(fused, below);
-        let input = self.node(below)?;
+        let input = one_partition::gathered(below, self.node(below)?, self.spill.as_ref());
         let spec = aggregate_spec(&input.schema, fused, &self.env, self.spill.clone());
         let schema = spec.output_schema()?;
         let mut agg = self.with_output_filter(n, &schema, HashAggregate::fused(spec)?)?;

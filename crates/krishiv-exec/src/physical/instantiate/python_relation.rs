@@ -79,7 +79,7 @@ impl Instantiation<'_> {
             ),
             _ => return Err(internal("not a Python relation node".to_owned())),
         };
-        let input = gathered(input, self.node(input)?);
+        let input = gathered(input, self.node(input)?, self.spill.as_ref());
         let conf = self.runner_conf();
         let (lanes, schema) = match node {
             PhysNode::PythonMap { udf, .. }
@@ -428,7 +428,7 @@ impl Instantiation<'_> {
         else {
             return Err(internal("not a PythonEval node".to_owned()));
         };
-        let mut input = gathered(input, self.node(input)?);
+        let mut input = gathered(input, self.node(input)?, self.spill.as_ref());
         if range_ordered {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }

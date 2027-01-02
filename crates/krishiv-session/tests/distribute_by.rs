@@ -108,6 +108,14 @@ fn the_expressions_are_evaluated() {
     );
 }
 
+/// `COALESCE(1)` shuffles nothing, so the `DISTRIBUTE BY` below it stays and raises, as in Spark.
+#[test]
+fn a_coalesce_over_distribute_by_keeps_its_expressions() {
+    let s = session();
+    let sql = "SELECT /*+ COALESCE(1) */ * FROM (SELECT x FROM t DISTRIBUTE BY x + 'a')";
+    assert_eq!(error(&s, sql).0, "CAST_INVALID_INPUT", "{sql}");
+}
+
 /// Any expression a projection allows partitions: a column the select list
 /// dropped, a map, an array, a literal, `rand()`.
 #[test]

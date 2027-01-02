@@ -73,7 +73,7 @@ impl Instantiation<'_> {
         if calls.iter().any(|c| scalar_iter(&c.call)) {
             return self.python_scalar_iter(node, ordered, range_ordered);
         }
-        let mut input = gathered(input, self.node(input)?);
+        let mut input = gathered(input, self.node(input)?, self.spill.as_ref());
         if range_ordered {
             input.node = Arc::new(OrderedNode { inner: input.node });
         }
