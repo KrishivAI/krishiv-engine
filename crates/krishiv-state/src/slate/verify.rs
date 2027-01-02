@@ -39,7 +39,7 @@ use crate::verify::{VerifyDepth, VerifyError};
 const FILE_CONCURRENCY: usize = 8;
 
 /// One file of a snapshot: where it is and what the manifest says about it.
-struct SnapshotFile {
+pub(super) struct SnapshotFile {
     path: Path,
     sst: SsTableHandle,
 }
