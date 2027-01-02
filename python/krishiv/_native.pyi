@@ -31,6 +31,8 @@ __all__ = [
     "DataFrame",
     "GroupedData",
     "LocalConnectServer",
+    "MlLoader",
+    "MlLoaderPlan",
     "Observation",
     "PipelineGraph",
     "PipelineStore",

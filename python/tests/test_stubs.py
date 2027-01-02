@@ -94,6 +94,8 @@ def test_native_stub_matches_runtime() -> None:
         "StreamingQueryManager",
         "PipelineGraph",
         "PipelineStore",
+        "MlLoader",
+        "MlLoaderPlan",
     }
     for cls_name, methods in classes.items():
         runtime = getattr(krishiv_native, cls_name)
