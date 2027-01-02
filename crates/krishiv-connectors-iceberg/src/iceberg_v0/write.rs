@@ -45,13 +45,16 @@
 //!   null, the codec's own) is not applied: the Parquet writer has no level
 //!   option (zstd writes level 3, parquet-mr's default). Neither are
 //!   `write.parquet.dict-size-bytes`, `page-row-limit` nor the bloom-filter
-//!   properties. `write.format.default` (`DEFAULT_FILE_FORMAT_DEFAULT`
-//!   `parquet`) other than `parquet` is refused.
+//!   properties.
+//! - **Format:** `write.format.default` ([`WriteFormat`]): Parquet; Avro
+//!   with the codecs and header schema of Java's `Avro.WriteBuilder`, whose
+//!   files record their row count alone; or ORC with the codecs and column
+//!   attributes of Java's `ORC.WriteBuilder`.
 //! - **Names and locations:** [`file_name`], Java's `OutputFileFactory`
 //!   (`"%05d-%d-%s-%05d%s"` over partition id, task attempt id, operation id
 //!   and `fileCount.incrementAndGet()` from 0, so the first file is 1), placed
 //!   by [`DataLocations::location`] for the file's partition tuple. The
-//!   attempt id must be unique per attempt ([`TaskIds::attempt_id`]).
+//!   partition and the attempt must name one writer of the write ([`TaskIds`]).
 //! - **Abort:** [`DataFileWriter::finish`] failing, [`DataFileWriter::abort`]
 //!   and a drop before `finish` abort the open uploads (nothing becomes
 //!   visible) and delete the files already finished (a drop deletes in a
@@ -104,17 +107,20 @@ use krishiv_io::{Encoder, FileFormat, FormatOptions, IoContext, PinnedStore, Sca
 use krishiv_memory::Reservation;
 
 use super::data_file::{DataLocations, WrittenDataFile, file_name, partition_tuple};
+use super::geo_bounds::GeoBounds;
 use super::lineage;
 use super::scan::{iceberg_type, plan_transform, schema_fields, variant_fields};
 use super::statistics_file::{TaskSketches, task_dropped};
 #[cfg(test)]
 use super::storage::StorageRegistration;
 use super::storage::{Registered, warn_left};
+use super::stored::stored_batch;
 use super::types::file_schema;
 use super::uuid;
+use super::write_format::WriteFormat;
 use super::write_metrics::WriteMetricsConfig;
 use crate::plan::bounds::uuid_string;
-use crate::plan::file_metrics::{file_metrics, variant_metrics};
+use crate::plan::file_metrics::{FileMetrics, file_metrics, variant_metrics};
 use crate::plan::transform::partition_value;
 use crate::plan::types::{IcebergType, SchemaField, Transform};
 
@@ -139,24 +145,25 @@ const PAGE_SIZE_DEFAULT: i32 = 1024 * 1024;
 const PARQUET_SHRED_VARIANTS: &str = "write.parquet.shred-variants";
 const PARQUET_VARIANT_BUFFER: &str = "write.parquet.variant-inference-buffer-size";
 const PARQUET_VARIANT_BUFFER_DEFAULT: i32 = 100;
-/// `write.format.default`.
-const FILE_FORMAT: &str = "write.format.default";
 
 /// Rows between two checks of the target file size (Java's
 /// `RollingFileWriter.ROWS_DIVISOR`).
 const ROWS_DIVISOR: u64 = 1000;
 
-/// Who writes: the task's partition id, the attempt's id and the write's
-/// id, which name its files ([`file_name`]).
+/// Who writes: the partition id, the attempt's id and the write's id, which
+/// name its files ([`file_name`]). No two writers of one write may share all
+/// three: a retried attempt would write the failed attempt's names, and that
+/// attempt's abort could then delete the files the retry commits.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TaskIds<'a> {
-    /// The task's partition id.
-    pub(crate) partition_id: u32,
-    /// The id of this attempt of the task, unique per attempt (Java's
+    /// The writer's partition id, unique over the drivers of every task of the
+    /// write ([`TaskContext::write_partition`](krishiv_exec::TaskContext::write_partition)).
+    pub(crate) partition_id: u64,
+    /// A number no other writer of this process gets and that is
+    /// unpredictable across processes (`unique_u64`): a retry, or the same
+    /// write run again, never writes over another writer's files. Java's
     /// `OutputFileFactory.builderFor(table, partitionId, taskId)` gets Spark's
-    /// `taskAttemptId`). Never a stable task index: a retried attempt would
-    /// write the failed attempt's names, and that attempt's abort could then
-    /// delete the files the retry commits.
+    /// `taskAttemptId`.
     pub(crate) attempt_id: u64,
     /// The write's id (Java's operation id).
     pub(crate) write_id: &'a str,
@@ -180,6 +187,8 @@ struct OpenFile {
     encoder: Box<dyn Encoder>,
     upload: Upload,
     rows: u64,
+    /// The bounds of its geometry and geography columns.
+    geo: GeoBounds,
 }
 
 struct Finished {
@@ -203,12 +212,14 @@ pub(crate) struct DataFileWriter {
     locations: DataLocations,
     /// The table's location, which errors name.
     pub(super) table: String,
-    options: FormatOptions,
+    format: WriteFormat,
+    /// What the files hold when that is not every column of `arrow` ([`WriteFormat::stored`]).
+    stored: Option<arrow_schema::SchemaRef>,
     target_file_bytes: u64,
     /// The table sort order the batches come sorted by.
     sort_order_id: Option<i32>,
     max_open_files: usize,
-    partition_id: u32,
+    partition_id: u64,
     attempt_id: u64,
     write_id: String,
     /// The table's format version (row lineage from 3).
@@ -244,7 +255,7 @@ impl DataFileWriter {
     /// upload memory in `mem`.
     ///
     /// # Errors
-    /// `KRISHIV_UNSUPPORTED_FEATURE` for a format other than Parquet, a codec
+    /// `KRISHIV_UNSUPPORTED_FEATURE` for a format or a codec
     /// Krishiv cannot write, a size property that is not a number, a
     /// partition source Krishiv cannot read (inside a list or map), and [`DataLocations::for_table`]'s; the
     /// schema's conversion errors ([`file_schema`]); `INTERNAL_ERROR` when
@@ -274,21 +285,13 @@ impl DataFileWriter {
         mem: Reservation,
     ) -> Result<Self, KrishivError> {
         let props = metadata.properties();
-        if let Some(format) = props.get(FILE_FORMAT)
-            && !format.eq_ignore_ascii_case("parquet")
-        {
-            return Err(unsupported(format!(
-                "writing Iceberg {format} data files ({FILE_FORMAT})"
-            )));
-        }
+        let format = WriteFormat::of_data(props)?;
         let schema = Arc::clone(metadata.current_schema());
         let arrow = file_schema(&schema)?;
         let spec = Arc::clone(metadata.default_partition_spec());
         let fields = partition_plan(metadata, &schema, &arrow)?;
-        let options = parquet_options(props)?;
-        ParquetFormat
-            .check_write(&arrow, &options)
-            .map_err(|e| e.into_error(metadata.location()))?;
+        let stored = format.stored(&arrow);
+        format.check(stored.as_ref().unwrap_or(&arrow), metadata.location())?;
         Ok(Self {
             io: registered.io,
             paths: registered.paths,
@@ -307,7 +310,8 @@ impl DataFileWriter {
             arrow,
             spec,
             fields,
-            options,
+            format,
+            stored,
             max_open_files: max_open_files.max(1),
             partition_id: ids.partition_id,
             attempt_id: ids.attempt_id,
@@ -385,6 +389,7 @@ impl DataFileWriter {
             fields,
             self.arrow.metadata().clone(),
         ));
+        self.stored = self.format.stored(&self.arrow);
         for (id, name) in [
             (lineage::ROW_ID_FIELD_ID, lineage::ROW_ID),
             (lineage::LAST_UPDATED_FIELD_ID, lineage::LAST_UPDATED),
@@ -468,7 +473,8 @@ impl DataFileWriter {
             metrics: self.metrics.clone(),
             locations: self.locations.clone(),
             table: self.table.clone(),
-            options: self.options.clone(),
+            format: self.format.clone(),
+            stored: self.stored.clone(),
             target_file_bytes: self.target_file_bytes,
             sort_order_id: self.sort_order_id,
             max_open_files: 1,
@@ -579,6 +585,11 @@ impl DataFileWriter {
         values: &[Option<ScalarValue>],
         batch: &RecordBatch,
     ) -> Result<(), KrishivError> {
+        let stored = match &self.stored {
+            Some(schema) => Some(stored_batch(batch, schema)?),
+            None => None,
+        };
+        let batch = stored.as_ref().unwrap_or(batch);
         let mut offset = 0;
         while offset < batch.num_rows() {
             let at = self.file_for(key, values).await?;
@@ -587,9 +598,11 @@ impl DataFileWriter {
             let n = usize::try_from(room)
                 .unwrap_or(usize::MAX)
                 .min(batch.num_rows() - offset);
+            let rows = batch.slice(offset, n);
             f.encoder
-                .write(&batch.slice(offset, n))
+                .write(&rows)
                 .map_err(|e| e.into_error(&f.at.display))?;
+            f.geo.add(&rows);
             f.rows += n as u64;
             offset += n;
             drain(f).await?;
@@ -626,6 +639,7 @@ impl DataFileWriter {
             self.attempt_id,
             &self.write_id,
             self.files,
+            self.format.extension(),
         );
         let partition = partition_tuple(&self.spec, &self.schema, values)?;
         let location = self
@@ -637,14 +651,16 @@ impl DataFileWriter {
             "{}/{}/{}/{}",
             self.write_id, self.partition_id, self.attempt_id, self.files
         );
-        let encoder = ParquetFormat
-            .writer(
+        let encoder = self
+            .format
+            .encoder(
                 &self.io,
-                Arc::clone(&self.arrow),
-                &self.options.clone().with_write_seed(seed),
+                self.stored.as_ref().unwrap_or(&self.arrow),
+                seed,
+                &[],
+                &at.display,
             )
-            .await
-            .map_err(|e| e.into_error(&at.display))?;
+            .await?;
         let upload = self
             .io
             .upload_pinned(&store, at.path.clone())?
@@ -658,6 +674,7 @@ impl DataFileWriter {
             encoder,
             upload,
             rows: 0,
+            geo: GeoBounds::new(&self.columns, |id| self.metrics.mode(id)),
         });
         Ok(self.open.len() - 1)
     }
@@ -674,15 +691,21 @@ impl DataFileWriter {
             encoder,
             mut upload,
             rows,
+            geo,
             ..
         } = f;
         let done = encoder.finish().map_err(|e| e.into_error(&at.display))?;
         upload.write(done.tail).await?;
         let size = upload.finish().await?;
-        let mut metrics = file_metrics(&done.statistics, &self.columns, |id| self.metrics.mode(id));
-        variant_metrics(&mut metrics, &done.statistics, &self.variants, |id| {
-            self.metrics.mode(id)
-        });
+        let metrics = if self.format.has_metrics() {
+            let mode = |id| self.metrics.mode(id);
+            let mut m = file_metrics(&done.statistics, &self.columns, mode);
+            variant_metrics(&mut m, &done.statistics, &self.variants, mode);
+            geo.write_to(&mut m);
+            m
+        } else {
+            FileMetrics::default()
+        };
         self.finished.push(Finished {
             file: WrittenDataFile {
                 location,
@@ -1121,12 +1144,16 @@ pub(super) fn source_chain(top: &ArrayRef, path: &[String]) -> Result<Vec<ArrayR
 }
 
 /// The value of the last array of `chain` at `row`; `None` when it or a
-/// struct above it is null.
+/// struct above it is null. An `unknown` column is null in every row, though
+/// its array has no validity to say so.
 pub(crate) fn value_at(
     chain: &[ArrayRef],
     row: usize,
 ) -> Result<Option<ScalarValue>, KrishivError> {
-    if chain.iter().any(|a| a.is_null(row)) {
+    if chain
+        .iter()
+        .any(|a| a.is_null(row) || *a.data_type() == DataType::Null)
+    {
         return Ok(None);
     }
     let Some(a) = chain.last() else {

@@ -104,10 +104,10 @@ bytes.workspace = true
 krishiv-alloc = { path = "../krishiv-alloc", features = ["heap-stats"] }
 krishiv-plan = { path = "../krishiv-plan", version = "=0.3.0", features = ["testing"] }
 arrow-select.workspace = true
-futures = { workspace = true, features = ["alloc", "executor"] }
+futures = { workspace = true, features = ["alloc", "async-await", "executor"] }
 insta.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 tracing-subscriber = { workspace = true, features = ["registry", "std", "fmt", "json"] }
 wat.workspace = true
 
@@ -115,6 +115,8 @@ wat.workspace = true
 # Cloud object stores (S3, GCS, Azure) via `krishiv-io/cloud`. Opt-in so the
 # default build stays inside the dependency and binary-size budgets.
 cloud = ["krishiv-exec/cloud", "krishiv-io/cloud"]
+# `hdfs://` in embedded sessions; a server refuses it (ADR 0080).
+hdfs = ["cloud", "krishiv-io/hdfs"]
 # ICU collations (ADR 0043): UNICODE, en, sv, ... with _CI/_AI.
 collations-icu = ["krishiv-exec/collations-icu", "krishiv-plan/collations-icu", "krishiv-kernels/collations-icu"]
 # Server TLS for the listeners (`auth::ServerTls`: rustls on aws-lc-rs, reloadable certificate,
@@ -139,6 +141,9 @@ streaming = ["dep:krishiv-stream", "dep:uuid"]
 vortex = ["dep:krishiv-format-vortex", "krishiv-format-vortex/vortex"]
 # `df.write.format("jdbc")` into PostgreSQL: design/0.4-jdbc.md.
 jdbc = ["dep:krishiv-connectors-jdbc", "krishiv-connectors-jdbc/mysql", "krishiv-connectors-jdbc/sqlserver", "tokio/time"]
+# Durable state of a stateful streaming query under its checkpoint location. Off in the product builds until one of them
+# needs it: without it such a query is refused, and one without a location keeps its state in memory.
+streaming-state = ["streaming", "krishiv-stream/slatedb"]
 # Access to the logical-plan IR (`Session::from_plan`, `DataFrame::plan`):
 # for the Python facade and tests; not covered by semver.
 unstable-ir = []
@@ -197,6 +202,10 @@ required-features = ["telemetry-logs"]
 workspace = true
 
 [[test]]
+name = "push_ingest"
+required-features = ["delta"]
+
+[[test]]
 name = "wasm_functions"
 required-features = ["extensions-wasm"]
 
@@ -214,6 +223,18 @@ required-features = ["streaming"]
 
 [[test]]
 name = "stream_sources"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_aggregation_goldens"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_aggregate_goldens"
+required-features = ["streaming"]
+
+[[test]]
+name = "streaming_dedup_goldens"
 required-features = ["streaming"]
 
 [[test]]

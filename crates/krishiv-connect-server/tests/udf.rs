@@ -132,6 +132,16 @@ async fn start_store(
     host: Option<Arc<dyn UdfHost>>,
     store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
 ) -> Running {
+    start_policy(python, host, store, None).await
+}
+
+/// [`start_store`], with every session under `policy` instead of its caller's role when given.
+async fn start_policy(
+    python: Option<&Path>,
+    host: Option<Arc<dyn UdfHost>>,
+    store: Option<Arc<dyn krishiv_connect_server::FunctionStore>>,
+    policy: Option<Arc<Revocable>>,
+) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let v = secret(dir.path(), "v", VIEWER);
     let o = secret(dir.path(), "o", OPERATOR);
@@ -164,6 +174,10 @@ async fn start_store(
             .map(OsString::from)
             .to_vec(),
     };
+    // A test that changes the policy counts what its worker ran: no pause may replace the worker.
+    if policy.is_some() {
+        config.idle_timeout = std::time::Duration::from_secs(3600);
+    }
     let pool = Pool::new(config).expect("pool");
     let denials = Arc::new(krishiv_session::auth::DeniedCounts::new());
     let factory = role_sessions(
@@ -172,6 +186,18 @@ async fn start_store(
         Arc::clone(&denials),
     )
     .expect("factory");
+    let factory = match policy {
+        None => factory,
+        Some(policy) => Box::new(
+            move |_: &krishiv_session::auth::Authenticated,
+                  _: krishiv_session::Transport,
+                  _: Option<krishiv_plan::analyzer::SparkProfile>| {
+                Session::builder()
+                    .access_policy(Arc::clone(&policy) as Arc<dyn krishiv_session::AccessPolicy>)
+                    .build()
+            },
+        ),
+    };
     let mut manager = SessionManager::new(factory, SessionLimits::default())
         .with_udf_host(host.unwrap_or_else(|| Arc::new(pool.clone())));
     if let Some(store) = store {
@@ -278,6 +304,33 @@ async fn analyze_schema(
     .map(tonic::Response::into_inner)
 }
 
+/// `AnalyzePlan.explain` of `relation`, in the simple mode.
+async fn analyze_explain(
+    channel: &Channel,
+    relation: pb::Relation,
+    token: &str,
+) -> Result<pb::AnalyzePlanResponse, tonic::Status> {
+    let request = pb::AnalyzePlanRequest {
+        session_id: session_of(token),
+        analyze: Some(pb::analyze_plan_request::Analyze::Explain(Box::new(
+            pb::analyze_plan_request::Explain {
+                plan: Some(root(relation)),
+                explain_mode: pb::analyze_plan_request::explain::ExplainMode::Simple as i32,
+            },
+        ))),
+        ..Default::default()
+    };
+    let mut grpc = tonic::client::Grpc::new(channel.clone());
+    grpc.ready().await.expect("ready");
+    grpc.unary(
+        with_token(request, token),
+        path("AnalyzePlan"),
+        tonic_prost::ProstCodec::<pb::AnalyzePlanRequest, pb::AnalyzePlanResponse>::default(),
+    )
+    .await
+    .map(tonic::Response::into_inner)
+}
+
 /// The one field `i bigint` that the range UDTFs declare (a DDL field is nullable), asserted exactly.
 fn assert_declared_i_bigint(response: pb::AnalyzePlanResponse) {
     let schema = response
@@ -366,6 +419,11 @@ fn error_class(status: &tonic::Status) -> String {
 /// Spark's `command` for `body` (a Python function `f`) returning `return_type` (a pyspark type), made by
 /// the interpreter's own cloudpickle as a client makes it, and the interpreter's `major.minor`.
 fn pickle(python: Option<&Path>, body: &str, return_type: &str) -> (Vec<u8>, String) {
+    dumps(python, body, &format!("(f, {return_type})"))
+}
+
+/// `value` after `body`, pickled like [`pickle`].
+fn dumps(python: Option<&Path>, body: &str, value: &str) -> (Vec<u8>, String) {
     let Some(python) = python else {
         // Never unpickled: the tests without an interpreter start no worker.
         return (
@@ -375,7 +433,7 @@ fn pickle(python: Option<&Path>, body: &str, return_type: &str) -> (Vec<u8>, Str
     };
     let code = format!(
         "import sys\nfrom pyspark import cloudpickle\nfrom pyspark.sql.types import *\n{body}\n\
-         sys.stdout.buffer.write(cloudpickle.dumps((f, {return_type})))"
+         sys.stdout.buffer.write(cloudpickle.dumps({value}))"
     );
     let out = Command::new(python)
         .args(["-c", &code])
@@ -1957,6 +2015,14 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
         "{:?}",
         log.lock().expect("spy")
     );
+    // Registered by name too, for the calls below.
+    execute(
+        &channel,
+        register(udf(None, "f", PLUS_ONE, long(), Vec::new())),
+        ADMIN,
+    )
+    .await
+    .expect("registers while the right holds");
     policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
     let prepared = log.lock().expect("spy").len();
     let s = analyze_schema(&channel, pivot_over_a_udf(None), ADMIN)
@@ -1969,7 +2035,71 @@ async fn a_pivot_over_a_registered_udf_is_refused_once_the_privilege_is_revoked(
         prepared,
         "the refused values query prepared nothing"
     );
+    // A call by name is typed without the right, and its plan, which would prepare the function, is not shown.
+    let by_name = || sql_relation("SELECT f(id) AS r FROM range(3)");
+    let typed = analyze_schema(&channel, root(by_name()), ADMIN).await;
+    assert!(typed.is_ok(), "{typed:?}");
+    let s = analyze_explain(&channel, by_name(), ADMIN)
+        .await
+        .expect_err("planning the call is client code");
+    assert_eq!(s.code(), Code::PermissionDenied, "{s:?}");
+    assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+    assert_eq!(
+        log.lock().expect("spy").len(),
+        prepared,
+        "the refused explain prepared nothing"
+    );
     drop(stop);
+}
+
+/// A function registered while the caller might run client code is asked again at each call by name: once
+/// the right is revoked, no SQL text that calls it, directly or through a view, reaches a worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_udf_called_by_name_is_refused_once_the_privilege_is_revoked() {
+    let Some(py) = python() else { return };
+    let policy = Arc::new(Revocable::default());
+    let run = start_policy(Some(&py), None, None, Some(Arc::clone(&policy))).await;
+    execute(
+        &run.channel,
+        register(udf(Some(&py), "kept", PLUS_ONE, long(), Vec::new())),
+        ADMIN,
+    )
+    .await
+    .expect("registers while the right holds");
+    let view = "CREATE TEMPORARY VIEW kept_view AS SELECT kept(id) AS r FROM range(3)";
+    execute(&run.channel, sql(view), ADMIN)
+        .await
+        .expect("the view");
+    let calls = [
+        "SELECT kept(id) AS r FROM range(3)",
+        "SELECT r FROM kept_view",
+        "SELECT 1 WHERE EXISTS (SELECT * FROM kept_view WHERE r > 0)",
+    ];
+    let rows = execute(&run.channel, sql(calls[0]), ADMIN)
+        .await
+        .expect("the function runs");
+    assert_eq!(longs(&rows), [Some(1), Some(2), Some(3)]);
+    let rows = execute(&run.channel, sql(calls[1]), ADMIN)
+        .await
+        .expect("the view runs");
+    assert_eq!(longs(&rows), [Some(1), Some(2), Some(3)]);
+
+    policy.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut ran = Vec::new();
+    for call in calls {
+        match execute(&run.channel, sql(call), ADMIN).await {
+            Ok(_) => ran.push(call),
+            Err(refused) => {
+                assert_eq!(
+                    refused.code(),
+                    Code::PermissionDenied,
+                    "{call}: {refused:?}"
+                );
+                assert_eq!(error_class(&refused), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            }
+        }
+    }
+    assert!(ran.is_empty(), "ran after the right was revoked: {ran:?}");
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2862,4 +2992,210 @@ async fn an_archive_without_a_fragment_is_unpacked_under_its_file_name() {
     .expect("the UDF finds the archive under its file name");
     // `pkg/` holds `__init__.py` only.
     assert_eq!(longs(&responses), [Some(1), Some(2), Some(3)]);
+}
+
+#[cfg(feature = "streaming")]
+mod foreach {
+    //! A streaming query's Python `foreach` function runs on the pool.
+
+    use pb::relation::RelType;
+
+    use super::*;
+
+    /// Lets micro-batches 0 and 1 pass and raises from the first later one that has rows.
+    const RAISES_LATER: &str = "from pyspark.taskcontext import TaskContext\n\
+        def f(partition_id, rows):\n    \
+            n = len(list(rows))\n    \
+            batch = int(TaskContext.get().getLocalProperty('streaming.sql.batchId'))\n    \
+            if n and batch >= 2:\n        \
+                raise ValueError('partition %d saw rows in a later batch' % partition_id)";
+
+    /// Raises once it has counted the rows of a micro-batch, with what two queries of its own answered.
+    const BATCH_RAISES: &str = "def f(df, batch_id):\n    \
+            n = df.count()\n    \
+            if n:\n        \
+                rows = df.filter(df.value >= 0).collect()\n        \
+                answer = df.sparkSession.sql('select 40 + 2 as a').collect()[0].a\n        \
+                raise ValueError('counted %s collected %s and %d' % (n > 0, len(rows) == n, answer))";
+
+    fn command(command_type: pb::command::CommandType) -> pb::Plan {
+        pb::Plan {
+            op_type: Some(pb::plan::OpType::Command(Box::new(pb::Command {
+                command_type: Some(command_type),
+            }))),
+        }
+    }
+
+    fn function(command: Vec<u8>, python_ver: String) -> pb::StreamingForeachFunction {
+        pb::StreamingForeachFunction {
+            function: Some(pb::streaming_foreach_function::Function::PythonFunction(
+                pb::PythonUdf {
+                    command,
+                    python_ver,
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    fn rate() -> pb::Relation {
+        pb::Relation {
+            rel_type: Some(RelType::Read(pb::Read {
+                is_streaming: true,
+                read_type: Some(pb::read::ReadType::DataSource(pb::read::DataSource {
+                    format: Some("rate".to_owned()),
+                    ..Default::default()
+                })),
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// `start` over `input`.
+    fn over(input: pb::Relation, start: pb::WriteStreamOperationStart) -> pb::Plan {
+        command(pb::command::CommandType::WriteStreamOperationStart(
+            Box::new(pb::WriteStreamOperationStart {
+                input: Some(input),
+                ..start
+            }),
+        ))
+    }
+
+    /// `start` over the rate source.
+    fn over_rate(start: pb::WriteStreamOperationStart) -> pb::Plan {
+        over(rate(), start)
+    }
+
+    /// `writeStream.foreach(f).start()` over the rate source.
+    fn start_foreach(python: Option<&Path>) -> pb::Plan {
+        let (bytes, python_ver) = pickle(python, RAISES_LATER, "None");
+        over_rate(pb::WriteStreamOperationStart {
+            query_name: "each".to_owned(),
+            foreach_writer: Some(function(bytes, python_ver)),
+            ..Default::default()
+        })
+    }
+
+    /// `writeStream.foreachBatch(f).start()` over the rate source.
+    fn start_foreach_batch(python: Option<&Path>) -> pb::Plan {
+        let (bytes, python_ver) = dumps(python, BATCH_RAISES, "f");
+        over_rate(pb::WriteStreamOperationStart {
+            query_name: "batches".to_owned(),
+            foreach_batch: Some(function(bytes, python_ver)),
+            ..Default::default()
+        })
+    }
+
+    fn result(responses: Vec<pb::ExecutePlanResponse>) -> pb::execute_plan_response::ResponseType {
+        responses
+            .into_iter()
+            .find_map(|r| r.response_type)
+            .expect("a result")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_is_client_code_and_starts_no_query_without_usage_on_udf() {
+        let py = python();
+        let run = start(py.as_deref()).await;
+        for token in [VIEWER, OPERATOR] {
+            for start in [start_foreach, start_foreach_batch] {
+                let s = execute(&run.channel, start(py.as_deref()), token)
+                    .await
+                    .expect_err("no client code below admin (ADR 0046 N1)");
+                assert_eq!(s.code(), Code::PermissionDenied, "{s:?}");
+                assert_eq!(error_class(&s), "KRISHIV_INSUFFICIENT_PERMISSIONS");
+            }
+            // Both tokens use one session id, which belongs to the principal that made it.
+            release(&run.channel, token).await;
+        }
+    }
+
+    /// Starts the query of `plan` and waits for the error that ends it.
+    #[expect(clippy::panic, reason = "a test helper outside #[test] fns")]
+    async fn failure(run: &Running, plan: pb::Plan) -> String {
+        use pb::execute_plan_response::ResponseType;
+        use pb::streaming_query_command::Command;
+
+        let started = execute(&run.channel, plan, ADMIN).await.expect("start");
+        let ResponseType::WriteStreamOperationStartResult(started) = result(started) else {
+            panic!("a start result")
+        };
+        let ask = |c: Command| {
+            command(pb::command::CommandType::StreamingQueryCommand(Box::new(
+                pb::StreamingQueryCommand {
+                    query_id: started.query_id.clone(),
+                    command: Some(c),
+                },
+            )))
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let answer = execute(&run.channel, ask(Command::Exception(true)), ADMIN)
+                .await
+                .expect("exception");
+            let ResponseType::StreamingQueryCommandResult(answer) = result(answer) else {
+                panic!("a query result")
+            };
+            if let Some(pb::streaming_query_command_result::ResultType::Exception(e)) =
+                answer.result_type
+                && let Some(message) = e.exception_message
+            {
+                return message;
+            }
+            assert!(Instant::now() < deadline, "the query never failed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_runs_on_every_micro_batch_and_its_error_ends_the_query() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let message = failure(&run, start_foreach(Some(&py))).await;
+        assert!(
+            message.contains("partition 0 saw rows in a later batch"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_function_is_refused_a_variant_column() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let variants = pb::Relation {
+            rel_type: Some(RelType::Project(Box::new(pb::Project {
+                input: Some(Box::new(rate())),
+                expressions: vec![pb::Expression {
+                    expr_type: Some(pb::expression::ExprType::ExpressionString(
+                        pb::expression::ExpressionString {
+                            expression: "parse_json('1') as v".to_owned(),
+                        },
+                    )),
+                    ..Default::default()
+                }],
+            }))),
+            ..Default::default()
+        };
+        let (bytes, python_ver) = pickle(Some(&py), "def f(i, rows): list(rows)", "None");
+        let plan = over(
+            variants,
+            pb::WriteStreamOperationStart {
+                foreach_writer: Some(function(bytes, python_ver)),
+                ..Default::default()
+            },
+        );
+        let message = failure(&run, plan).await;
+        assert!(message.contains("VARIANT input"), "{message}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_foreach_batch_function_queries_its_micro_batch_through_the_session() {
+        let Some(py) = python() else { return };
+        let run = start(Some(&py)).await;
+        let message = failure(&run, start_foreach_batch(Some(&py))).await;
+        assert!(
+            message.contains("counted True collected True and 42"),
+            "{message}"
+        );
+    }
 }

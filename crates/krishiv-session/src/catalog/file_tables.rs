@@ -5,6 +5,8 @@
 //! follow ([`super::ndv_sampling`]).
 
 use std::collections::BTreeMap;
+#[cfg(feature = "delta")]
+use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
@@ -12,7 +14,7 @@ use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::{FileListing, KnownPartitions};
 use krishiv_exec::planner::FileTable;
-use krishiv_plan::{LogicalPlan, ReadSource, Scan};
+use krishiv_plan::{LogicalPlan, ReadSource, Scan, TimeTravel};
 use krishiv_types::StructType;
 
 use super::scans::collect_scans;
@@ -45,6 +47,84 @@ impl QueryCatalog {
         self.files
             .listing_with_schema(format, paths, options, schema)
             .await
+    }
+
+    /// The listing of one of [`Self::file_scans`]; `None` for a scan that lists no files.
+    /// No file is opened, beyond what inferring a schema reads.
+    async fn list_scan(
+        &self,
+        key: &FilesKey,
+        source: &ReadSource,
+        table: &SchemaRef,
+        partitions: Option<&krishiv_exec::files::KnownPartitions>,
+    ) -> Result<Option<Arc<krishiv_exec::files::FileListing>>, KrishivError> {
+        let ReadSource::Files {
+            format,
+            paths,
+            options,
+            schema,
+            ..
+        } = source
+        else {
+            return Ok(None);
+        };
+        #[cfg(feature = "jdbc")]
+        if crate::jdbc_write::handles(format) {
+            // A table of a server, never listed as files. The analysis described it
+            // after asking the access policy.
+            return Ok(None);
+        }
+        let listing = match key {
+            FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
+                let Some(partitions) = partitions else {
+                    return Err(krishiv_common::error::KrishivUnsupportedFeature {
+                        feature: "reading a table with a partition outside its default \
+                                  directory (ADD PARTITION ... LOCATION, SET LOCATION)"
+                            .to_owned(),
+                    }
+                    .into());
+                };
+                match self.listed(key) {
+                    Some(listing) => listing,
+                    None => {
+                        self.files
+                            .listing_known(format, paths, options, Arc::clone(table), partitions)
+                            .await?
+                    }
+                }
+            }
+            // A user schema: its columns, then the partition columns under
+            // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
+            // inferred from the files' contents.
+            _ if schema.is_some() => {
+                self.files
+                    .listing_with_schema(format, paths, options, schema.as_ref())
+                    .await?
+            }
+            _ => match self.files.listing(format, paths, options).await {
+                Ok(listing) => listing,
+                // A view with declared columns over a directory with no file to infer from reads no
+                // rows, as an empty table of those columns does (not the inference error).
+                Err(e)
+                    if e.error_class()
+                        == krishiv_common::error::ErrorClass::UnableToInferSchema
+                        && matches!(key, FilesKey::View(_))
+                        && !table.fields().is_empty() =>
+                {
+                    self.files
+                        .listing_known(
+                            format,
+                            paths,
+                            options,
+                            Arc::clone(table),
+                            &KnownPartitions::default(),
+                        )
+                        .await?
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        Ok(Some(listing))
     }
 
     /// Lists the files of every read by path and file view that the
@@ -95,77 +175,11 @@ impl QueryCatalog {
                     .await?;
                 continue;
             }
-            let ReadSource::Files {
-                format,
-                paths,
-                options,
-                schema,
-                ..
-            } = source
+            let Some(listing) = self
+                .list_scan(key, source, table, partitions.as_ref())
+                .await?
             else {
                 continue;
-            };
-            #[cfg(feature = "jdbc")]
-            if crate::jdbc_write::handles(format) {
-                // A table of a server, never listed as files. The analysis described it
-                // after asking the access policy.
-                continue;
-            }
-            let listing = match key {
-                FilesKey::Table(_) | FilesKey::Reference { known: true, .. } => {
-                    let Some(partitions) = partitions else {
-                        return Err(krishiv_common::error::KrishivUnsupportedFeature {
-                            feature: "reading a table with a partition outside its default \
-                                      directory (ADD PARTITION ... LOCATION, SET LOCATION)"
-                                .to_owned(),
-                        }
-                        .into());
-                    };
-                    match self.listed(key) {
-                        Some(listing) => listing,
-                        None => {
-                            self.files
-                                .listing_known(
-                                    format,
-                                    paths,
-                                    options,
-                                    Arc::clone(table),
-                                    partitions,
-                                )
-                                .await?
-                        }
-                    }
-                }
-                // A user schema: its columns, then the partition columns under
-                // the paths (Spark 4.2.0's `userSpecifiedSchema`); nothing is
-                // inferred from the files' contents.
-                _ if schema.is_some() => {
-                    self.files
-                        .listing_with_schema(format, paths, options, schema.as_ref())
-                        .await?
-                }
-                _ => match self.files.listing(format, paths, options).await {
-                    Ok(listing) => listing,
-                    // A view with declared columns over a directory with no file to infer from reads no
-                    // rows, as an empty table of those columns does (not the inference error).
-                    Err(e)
-                        if e.error_class()
-                            == krishiv_common::error::ErrorClass::UnableToInferSchema
-                            && matches!(key, FilesKey::View(_))
-                            && !table.fields().is_empty() =>
-                    {
-                        self.files
-                            .listing_known(
-                                format,
-                                paths,
-                                options,
-                                Arc::clone(table),
-                                &KnownPartitions::default(),
-                            )
-                            .await?
-                    }
-                    Err(e) => return Err(e),
-                },
             };
             let opened = open_table(
                 Arc::clone(&listing.format),
@@ -263,11 +277,14 @@ impl QueryCatalog {
             };
             // Analysis-only calls (`df.schema`, `DESCRIBE QUERY`, Connect `AnalyzePlan`) never
             // open the table, so a declared table's snapshot options are refused here too.
-            if self.is_declared_scan(name, scan.version) {
+            if self.is_declared_scan(scan) {
                 super::declared::refuse_snapshot_options(name, options)?;
             }
-            let travel = time_travel.is_some()
-                || super::declared::option_travel_refusal(options, String::new).is_some();
+            // A selector its catalog resolved is the pin the scan holds.
+            let resolved = matches!(time_travel, Some(TimeTravel::Resolved(_)));
+            let travel = !resolved
+                && (time_travel.is_some()
+                    || super::declared::option_travel_refusal(options, String::new).is_some());
             if travel {
                 // The relation resolved (a missing one failed in analysis): Spark's
                 // `V2SessionCatalog.failTimeTravel` names it in full. A name with its catalog
@@ -377,6 +394,33 @@ impl QueryCatalog {
             .then(|| k.clone())
     }
 
+    /// The URIs of the files the scans in `plan` list, each once, in the order the scans list them.
+    /// Subquery plans count; a table format's files (Iceberg, Delta) are not listed.
+    pub(crate) async fn input_files(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Vec<String>, KrishivError> {
+        // Listed, not opened: a file whose footer is unreadable (or one `ignoreCorruptFiles`
+        // drops from a scan) is still an input file, as in Spark.
+        self.check_reference_options(plan)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut uris = Vec::new();
+        for (key, source, table, _, partitions) in self.file_scans(plan) {
+            // A Delta table's files are its log's to name, not a listing of its path.
+            #[cfg(feature = "delta")]
+            if crate::delta::is_delta(&source) {
+                continue;
+            }
+            if let Some(listing) = self
+                .list_scan(&key, &source, &table, partitions.as_ref())
+                .await?
+            {
+                uris.extend(listing.file_uris().filter(|u| seen.insert(u.clone())));
+            }
+        }
+        Ok(uris)
+    }
+
     /// The current version of every table `plan` scans, by its store and root; `None` when the
     /// plan reads anything whose version does not say whether it changed: a source that is not
     /// Delta, or time travel.
@@ -409,6 +453,51 @@ impl QueryCatalog {
         Ok(Some(versions))
     }
 
+    /// The top-level columns `plan` reads of each Delta table it reads at its latest version, by the root that
+    /// [`Self::delta_versions`] gives.
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    #[cfg_attr(
+        not(any(test, feature = "streaming-state")),
+        expect(dead_code, reason = "only a refresh that keeps state calls it")
+    )]
+    pub(crate) async fn delta_columns_read(
+        &self,
+        plan: &krishiv_plan::Plan,
+    ) -> Result<BTreeMap<String, ColumnsRead>, KrishivError> {
+        let read = krishiv_plan::scan_columns_read(plan);
+        let mut scans = Vec::new();
+        collect_scans(plan.root(), &mut scans);
+        let mut tables = BTreeMap::new();
+        for scan in scans {
+            if is_pinned(scan) {
+                continue;
+            }
+            let Some((key, source, _, ids, _)) = self.file_scan(scan) else {
+                continue;
+            };
+            if !crate::delta::is_delta(&source) {
+                continue;
+            }
+            let (root, _) = self
+                .delta
+                .root_version(&source, self.delta_name(&key))
+                .await?;
+            // A table read twice is read for the columns of both.
+            let table = tables.entry(root).or_insert_with(|| ColumnsRead {
+                source,
+                columns: read.is_some().then(BTreeSet::new),
+            });
+            if let (Some(columns), Some(read)) = (&mut table.columns, &read) {
+                let named = ids.into_iter().filter(|(id, _)| read.contains(id));
+                columns.extend(named.map(|(_, name)| name));
+            }
+        }
+        Ok(tables)
+    }
+
     /// Every Delta table `plan` reads at its latest version: its root, and when that version was
     /// committed, `None` when that cannot be read.
     ///
@@ -435,6 +524,28 @@ impl QueryCatalog {
             }
         }
         Ok(sources)
+    }
+
+    /// Every Delta table `plan` reads, at whatever version: by source name, what it was read at
+    /// (`<table id>@<version>`). Lineage, not a claim that the versions say whether it changed
+    /// ([`Self::delta_versions`]).
+    ///
+    /// # Errors
+    /// As opening the tables.
+    #[cfg(feature = "delta")]
+    pub(crate) async fn delta_tables(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<BTreeMap<String, String>, KrishivError> {
+        let mut tables = BTreeMap::new();
+        for (key, source, ..) in &self.file_scans(plan) {
+            if crate::delta::is_delta(source) {
+                let name = self.delta_name(key);
+                let (table, at) = self.delta.root_version(source, name).await?;
+                tables.insert(table, at);
+            }
+        }
+        Ok(tables)
     }
 
     /// The scans of files in `plan`: what each reads, and the columns the
@@ -489,6 +600,20 @@ impl QueryCatalog {
             .collect();
         Some((key, source, table, ids, partitions))
     }
+}
+
+/// What a query reads of one Delta table.
+#[cfg(feature = "delta")]
+pub(crate) struct ColumnsRead {
+    /// The table as the query opens it. The root by which it is recorded leaves out options and secrets, so it
+    /// does not open the table.
+    #[cfg_attr(
+        not(feature = "streaming-state"),
+        expect(dead_code, reason = "only a refresh that keeps state reads it")
+    )]
+    pub(crate) source: ReadSource,
+    /// The top-level columns read; `None` stands for every column.
+    pub(crate) columns: Option<BTreeSet<String>>,
 }
 
 /// Whether `scan` reads a version named by time travel.

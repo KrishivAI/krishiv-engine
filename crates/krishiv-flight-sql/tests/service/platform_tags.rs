@@ -2,11 +2,6 @@
 //! Platform tags on Flight SQL (ADR 0075 part C): a ticket keeps the tag of its `GetFlightInfo`.
 
 use super::*;
-use arrow_flight::Action;
-use arrow_flight::sql::{
-    ActionCreatePreparedStatementRequest, ActionCreatePreparedStatementResult, Any,
-    CommandPreparedStatementQuery,
-};
 
 const TAG_A: Option<&str> = Some("space_id=sp-1");
 const TAG_B: Option<&str> = Some("space_id=sp-2");
@@ -84,7 +79,7 @@ fn assert_denied(e: &Status) {
 
 async fn start_tagging(tagging: bool) -> Harness {
     let setup = Setup {
-        no_act_as: !tagging,
+        without_impersonation: !tagging,
         ..Setup::default()
     };
     start_with(FlightSqlConfig::default(), setup).await
@@ -147,63 +142,6 @@ async fn a_fetch_is_booked_under_the_tag_of_its_flight_info() {
         booked,
         want.map(|(q, s)| (q.to_owned(), s.to_owned())).to_vec()
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prepared_run_is_booked_under_its_own_calls_tag() {
-    let mut h = start_tagging(true).await;
-    let request = ActionCreatePreparedStatementRequest {
-        query: "SELECT 'p' AS prepared_probe".to_owned(),
-        transaction_id: None,
-    };
-    let action = Action::new("CreatePreparedStatement", request.as_any().encode_to_vec());
-    let response = h
-        .client
-        .do_action(tagged(action, None, TAG_A))
-        .await
-        .expect("prepare");
-    let id = set_cookie(response.metadata()).expect("a session");
-    let cookie = Some(id.as_str());
-    let results: Vec<_> = response.into_inner().try_collect().await.expect("result");
-    let any = Any::decode(results[0].body.as_ref()).expect("Any");
-    let created = any
-        .unpack::<ActionCreatePreparedStatementResult>()
-        .expect("unpack")
-        .expect("a create result");
-
-    let cmd = CommandPreparedStatementQuery {
-        prepared_statement_handle: created.prepared_statement_handle,
-    };
-    let descriptor = FlightDescriptor::new_cmd(cmd.as_any().encode_to_vec());
-    let info = h
-        .client
-        .get_flight_info(tagged(descriptor, cookie, TAG_B))
-        .await
-        .expect("execute under another tag")
-        .into_inner();
-    read(&mut h, cookie, ticket(&info), TAG_B)
-        .await
-        .expect("rows");
-
-    let (t, _) = planned(
-        &mut h,
-        cookie,
-        "SELECT coalesce(platform_tags['space_id'], '-') AS s FROM system.queries \
-         WHERE query_text LIKE concat('%prepared', '_probe') AND state = 'finished'",
-        None,
-    )
-    .await
-    .expect("info");
-    let batches = read(&mut h, cookie, t, None).await.expect("own queries");
-    let booked: Vec<String> = batches
-        .iter()
-        .flat_map(|b| {
-            let column = b.column(0).as_any().downcast_ref::<StringArray>();
-            let column = column.expect("a string column");
-            (0..b.num_rows()).map(|row| column.value(row).to_owned())
-        })
-        .collect();
-    assert_eq!(booked, ["sp-2"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

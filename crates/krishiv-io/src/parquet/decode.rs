@@ -294,6 +294,22 @@ pub(super) fn projection_mask(
     )
 }
 
+/// Every leaf a scan of `req` may read, sorted: the projection and the
+/// columns of the filters it may evaluate.
+pub(super) fn read_leaves(meta: &ParquetMetadata, req: &ScanRequest) -> Vec<usize> {
+    let mut paths = req.projection.clone();
+    for p in req.predicate.iter().chain(req.row_level.predicate(None)) {
+        paths.extend(p.columns().into_iter().cloned());
+    }
+    paths.extend(
+        req.dynamic
+            .iter()
+            .filter_map(|d| d.column())
+            .map(|(c, _)| c.clone()),
+    );
+    projection_mask(meta, &paths, &[]).1
+}
+
 /// A column chunk with an attached offset index.
 struct SparseChunk {
     range: Range<u64>,
@@ -637,11 +653,13 @@ impl ParquetDecoder {
         if !self.variant_requests.is_empty() {
             batch = super::variant_read::decode_columns(&batch, &self.variant_requests)?;
         }
-        if !self.meta.variants.roots.is_empty() {
-            batch = variant_columns(&batch, &self.engine, &self.meta.variants.roots)?;
-        }
+        // Before the variants, which give a column its whole engine type: the
+        // spatial values beside one must have theirs by then.
         if !self.meta.geos.roots.is_empty() {
             batch = super::geo::to_engine(&batch, &self.meta.schema, &self.meta.geos.roots)?;
+        }
+        if !self.meta.variants.roots.is_empty() {
+            batch = variant_columns(&batch, &self.engine, &self.meta.variants.roots)?;
         }
         let projected = self.projector.project(&batch).map_err(FormatError::Other)?;
         let mut columns = projected

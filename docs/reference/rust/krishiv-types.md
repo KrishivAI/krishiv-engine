@@ -1931,6 +1931,20 @@ assert!(!holds_spatial(&DataType::Binary));
 pub fn holds_spatial(t: &crate::DataType) -> bool { /* ... */ }
 ```
 
+### Re-exports
+
+#### Re-export `BoundingBox`
+
+```rust
+pub use bounds::BoundingBox;
+```
+
+#### Re-export `Corner`
+
+```rust
+pub use bounds::Corner;
+```
+
 ## Module `interval`
 
 Spark's text forms of interval values (`IntervalUtils.toYearMonthIntervalString`,

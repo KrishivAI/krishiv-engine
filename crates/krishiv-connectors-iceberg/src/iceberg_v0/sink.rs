@@ -52,15 +52,11 @@
 //!   positions are named `element`, `key` and `value` (`resolveArrayType`,
 //!   `resolveMapType`).
 //! - **File names** carry `<partition id>-<attempt id>-<write id>-<n>` (Java's
-//!   `OutputFileFactory`). The partition id is the driver's
-//!   ([`TaskContext::partition`]). The attempt id must differ between every
-//!   driver, worker and retry of one write ([`TaskIds::attempt_id`]), and
-//!   `TaskContext` carries no task attempt: each driver draws one from
-//!   [`unique_u64`], a per-process counter put through a bijective 64-bit mix
-//!   keyed by a random per-process value. Two drivers of one process never draw
-//!   the same id (the mix of distinct counters is distinct); drivers of two
-//!   processes (workers, or a query retried after a restart) collide only if
-//!   their random keys line up, about 2^-64 per pair.
+//!   `OutputFileFactory`). The partition id is the driver's,
+//!   unique over the stage's tasks ([`TaskContext::write_partition`]); the
+//!   attempt id is unique to the writer, not the task's attempt number: a
+//!   retried task, or a plan run again with the same write id, never writes
+//!   over (and then deletes) files another writer committed.
 //!
 //! The other commits are a copy-on-write rewrite's and an `INSERT
 //! OVERWRITE`'s ([`IcebergWriteSink::try_rewrite`], `row_level.rs`,
@@ -68,12 +64,19 @@
 //! an `OverwriteFiles` or `ReplacePartitions` through [`commit_validated`]
 //! with what it removes and its [`Validation`]; a dynamic overwrite takes
 //! its partitions from the files written and commits nothing when it wrote
-//! none. A
-//! distributed write would need the `WrittenDataFile`s of
-//! every worker's tasks gathered to one place that runs the commit once; the
-//! `Sink` contract commits once per pipeline run of one process, which is what
-//! this sink does.
+//! none.
+//!
+//! **Several processes.** `finalize` is two steps: [`IcebergWriteSink::prepare`]
+//! closes this process's files, [`IcebergWriteSink::settle`] commits the files
+//! of all of them once. Between the two, a process that does not commit sends
+//! its files as bytes ([`IcebergWriteSink::message`], `write_message.rs`), and
+//! the committing one reads them back ([`IcebergWriteSink::settle_messages`]).
+//! The files belong to the sender until the message is made and to whoever
+//! holds the message after that. The `Sink` contract commits once per pipeline
+//! run of one process, so nothing sends a message yet: the exchange that
+//! carries them is not built.
 
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -89,31 +92,35 @@ use iceberg::spec::TableMetadata;
 use krishiv_common::error::{
     InternalError, KrishivError, KrishivUnsupportedFeature, NotNullAssertViolation,
 };
-use krishiv_exec::planner::{RowLevelWrite, WriteOutcomeCell, WriteRequest};
+use krishiv_exec::planner::{IngestMarks, RowLevelWrite, WriteOutcomeCell, WriteRequest};
 use krishiv_exec::{ExtraMetrics, GlobalState, LocalState, Sink, SinkStatus, TaskContext};
+use krishiv_types::arrow::is_spatial_struct;
 use krishiv_types::batch::Batch;
 use tokio::sync::{mpsc, oneshot};
 
 use super::append::{WriteIds, write_manifests_at};
 use super::commit::{CommitClock, CommitContext, CommitTable, commit_append, commit_validated};
-use super::data_file::{WrittenDataFile, data_file};
+use super::data_file::{WrittenDataFile, check_partition, data_file};
 use super::filter::{Removals, partition_key};
 use super::merge_schema::{self, Merged};
 use super::statistics_file::{SketchColumn, TaskSketches, sketch_columns, union_tasks};
 use super::storage::{Registered, delete_or_warn};
+use super::stored::holds_spatial;
 use super::types::arrow_schema;
 use super::validate::{PartitionSet, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_message::WriteMessage;
 use super::write_outcome;
-
-/// The branch an append commits to.
-const BRANCH: &str = "main";
 
 /// What a write into one opened table needs: the committer, the table as the
 /// provider pinned it (S0), its I/O and limits.
 pub(crate) struct WriteTarget {
     /// The catalog's commit endpoint for the table.
     pub(crate) committer: Arc<dyn CommitTable>,
+    /// The branch the write commits to ([`MAIN_BRANCH`](super::append::MAIN_BRANCH) unless the
+    /// statement names another); one the table lacks is made by the write, from the current
+    /// snapshot.
+    pub(crate) branch: String,
     /// The table's metadata when the provider was opened (design note §7.1).
     pub(crate) base: TableMetadata,
     /// Data files are written through it.
@@ -164,6 +171,8 @@ pub(crate) struct IcebergWriteSink {
     write_id: String,
     /// The caller's `krishiv.write.idempotencyKey` (E34).
     idempotency_key: Option<String>,
+    /// The push-ingest marks the append moves with its rows.
+    ingest_marks: IngestMarks,
     clock: Arc<dyn CommitClock>,
     /// The columns sketched, when the write has statistics (PR-54b).
     sketch_columns: Option<Arc<[SketchColumn]>>,
@@ -297,13 +306,24 @@ impl IcebergWriteSink {
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when `request.input_schema` does not
     /// have the table's columns and types (module docs), and `merge_schema.rs`'s
-    /// refusals under `mergeSchema`; the table schema's
+    /// refusals under `mergeSchema`, and for push-ingest marks on a branch; the table schema's
     /// conversion errors; `INTERNAL_ERROR` when the I/O scheduler has no
     /// runtime (the commit's clock sleeps on it).
     pub(crate) fn try_new(
         target: Arc<WriteTarget>,
         request: &WriteRequest,
     ) -> Result<Self, KrishivError> {
+        let ingest_marks = request.ingest_marks()?;
+        // The marks are the table's, not the branch's: they would outlive a dropped branch.
+        if !ingest_marks.is_empty() && target.branch != super::append::MAIN_BRANCH {
+            return Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "push ingest into branch {} of {}",
+                    target.branch, request.table_name
+                ),
+            }
+            .into());
+        }
         let name = &request.table_name;
         let merged = if merge_schema::requested(request) {
             merge_schema::merge(&target, &request.input_schema, name)?
@@ -311,7 +331,7 @@ impl IcebergWriteSink {
             None
         };
         let write_id = request.write_id.clone();
-        let sink = match merged {
+        let mut sink = match merged {
             None => Self::build(target, &request.input_schema, name, write_id, None)?,
             Some((target, merged)) => {
                 // `merge` matched the rows to these columns; `sink` arranges them.
@@ -321,6 +341,7 @@ impl IcebergWriteSink {
                 s
             }
         };
+        sink.ingest_marks = ingest_marks;
         Ok(sink.with_idempotency_key(request.idempotency_key()))
     }
 
@@ -431,6 +452,7 @@ impl IcebergWriteSink {
             has_required,
             write_id,
             idempotency_key: None,
+            ingest_marks: IngestMarks::default(),
             clock: Arc::new(IoClock { handle }),
             sketch_columns,
             overwrite,
@@ -450,17 +472,19 @@ impl IcebergWriteSink {
         check_required(&self.table, batch)
     }
 
-    /// Finishes every combined writer, then commits (module docs).
-    async fn commit(&self, global: &SinkGlobal, ctx: &TaskContext) -> Result<(), KrishivError> {
+    /// Finishes every combined writer's files: this process's part of the write. Dropping it deletes them.
+    ///
+    /// # Errors
+    /// The first writer's error; every file of the write in this process is deleted.
+    pub(crate) async fn prepare(
+        &self,
+        global: &GlobalState,
+    ) -> Result<PreparedWrite, KrishivError> {
+        let global = global
+            .downcast_ref::<SinkGlobal>()
+            .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
         let writers = std::mem::take(&mut *lock(&global.writers));
-        let t = &self.target;
-        let mut written = Written {
-            file_io: t.file_io.clone(),
-            runtime: t.registered.io.scheduler().runtime().cloned(),
-            data: Vec::new(),
-            manifests: Vec::new(),
-            armed: true,
-        };
+        let mut written = Written::new(self.target.file_io.clone(), &self.target.registered);
         let mut keeps = Vec::with_capacity(writers.len());
         let mut files: Vec<WrittenDataFile> = Vec::new();
         let mut sketches = Vec::with_capacity(writers.len());
@@ -482,7 +506,7 @@ impl IcebergWriteSink {
             }
         }
         // Each task deletes its own files unless told to keep them; once
-        // kept, they are this finalize's to delete.
+        // kept, they are this guard's to delete (no await in between).
         let keep = first_error.is_none();
         for k in keeps {
             let _ = k.send(keep);
@@ -491,6 +515,154 @@ impl IcebergWriteSink {
             return Err(e);
         }
         written.data = files.iter().map(|f| f.location.clone()).collect();
+        Ok(PreparedWrite {
+            files,
+            sketches,
+            written,
+        })
+    }
+
+    /// `prepared` as bytes for the process that commits the write. From here
+    /// on the files are the message's: nothing in this process deletes them.
+    ///
+    /// # Errors
+    /// An internal error when the files cannot be described; they are deleted.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sdk-lakehouse: the exchange of a distributed write calls it"
+        )
+    )]
+    pub(crate) fn message(&self, prepared: PreparedWrite) -> Result<Vec<u8>, KrishivError> {
+        let PreparedWrite {
+            files,
+            sketches,
+            mut written,
+        } = prepared;
+        let bytes = WriteMessage {
+            table: self.target.base.uuid().to_string(),
+            schema_id: self.target.base.current_schema_id(),
+            write_id: self.write_id.clone(),
+            files,
+            sketches: sketches
+                .into_iter()
+                .map(|s| s.map(|s| s.to_bytes()))
+                .collect(),
+        }
+        .encode()?;
+        written.armed = false;
+        Ok(bytes)
+    }
+
+    /// Commits the files of every process's [`message`](Self::message), once.
+    ///
+    /// # Errors
+    /// As [`settle`](Self::settle), and an internal error for a message that
+    /// does not decode, is of another table, schema or write, or repeats a
+    /// file. Nothing is committed then and the files of the good messages are
+    /// deleted; those of a refused one are left, as they may be another write's.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "sdk-lakehouse: the exchange of a distributed write calls it"
+        )
+    )]
+    pub(crate) async fn settle_messages(
+        &self,
+        messages: &[Vec<u8>],
+        ctx: &TaskContext,
+    ) -> Result<(), KrishivError> {
+        let mut prepared = Vec::with_capacity(messages.len());
+        let mut seen = HashSet::new();
+        let mut first_error = None;
+        for bytes in messages {
+            match self.read_message(bytes, &mut seen, ctx) {
+                Ok(p) => prepared.push(p),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(e) = first_error {
+            for p in &mut prepared {
+                p.written.delete().await;
+            }
+            return Err(e);
+        }
+        self.settle(prepared, ctx).await
+    }
+
+    /// One message's files, checked against this sink's table and write.
+    fn read_message(
+        &self,
+        bytes: &[u8],
+        seen: &mut HashSet<String>,
+        ctx: &TaskContext,
+    ) -> Result<PreparedWrite, KrishivError> {
+        let base = &self.target.base;
+        let m = WriteMessage::decode(bytes)?;
+        if m.table != base.uuid().to_string()
+            || m.schema_id != base.current_schema_id()
+            || m.write_id != self.write_id
+        {
+            return Err(internal(format!(
+                "an Iceberg write message of table {}, schema {} and write {} reached write {} of table {}, schema {}",
+                m.table,
+                m.schema_id,
+                m.write_id,
+                self.write_id,
+                base.uuid(),
+                base.current_schema_id()
+            )));
+        }
+        for f in &m.files {
+            // iceberg-rust panics on a tuple that is not of its spec.
+            let spec = base.partition_spec_by_id(f.spec_id).ok_or_else(|| {
+                internal(format!("{} has the unknown spec {}", f.location, f.spec_id))
+            })?;
+            check_partition(spec, base.current_schema(), &f.partition)?;
+            if !seen.insert(f.location.clone()) {
+                return Err(internal(format!("{} was sent twice", f.location)));
+            }
+        }
+        let sketches = m
+            .sketches
+            .into_iter()
+            .map(|task| {
+                let columns = self.sketch_columns.as_ref()?;
+                TaskSketches::from_bytes(Arc::clone(columns), &task?, ctx.consumer().reservation())
+            })
+            .collect();
+        let mut written = Written::new(self.target.file_io.clone(), &self.target.registered);
+        written.data = m.files.iter().map(|f| f.location.clone()).collect();
+        Ok(PreparedWrite {
+            files: m.files,
+            sketches,
+            written,
+        })
+    }
+
+    /// Commits the files of `prepared`, every process's part, in one snapshot
+    /// (module docs).
+    ///
+    /// # Errors
+    /// The commit's; until it starts, a failure deletes the files.
+    pub(crate) async fn settle(
+        &self,
+        prepared: Vec<PreparedWrite>,
+        ctx: &TaskContext,
+    ) -> Result<(), KrishivError> {
+        let t = &self.target;
+        let mut written = Written::new(t.file_io.clone(), &t.registered);
+        let mut files: Vec<WrittenDataFile> = Vec::new();
+        let mut sketches = Vec::new();
+        for mut p in prepared {
+            written.data.append(&mut p.written.data);
+            files.append(&mut p.files);
+            sketches.append(&mut p.sketches);
+        }
         if let Err(e) = ctx.query().check_cancelled() {
             written.delete().await;
             return Err(e);
@@ -523,14 +695,14 @@ impl IcebergWriteSink {
                 && o.removals.row_filter.as_ref().and_then(folded_constant) == Some(false)
         }) {
             written.delete().await;
-            self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+            self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
             return Ok(());
         }
         if let Some(o) = overwrite.as_mut().filter(|o| o.removals.replace_partitions) {
             // Spark skips an empty dynamic overwrite (`SparkWrite.java:341-344`).
             if entries.is_empty() {
                 written.delete().await;
-                self.outcome.set(write_outcome::skipped(&t.base, BRANCH));
+                self.outcome.set(write_outcome::skipped(&t.base, &t.branch));
                 return Ok(());
             }
             if let Err(e) = replaced_partitions(o, &t.base, &entries) {
@@ -541,10 +713,16 @@ impl IcebergWriteSink {
         // E34: the statement committed before (a retry opens the table anew, so its base has the
         // earlier snapshot): this attempt's files are orphans and nothing is committed.
         let key = self.idempotency_key.as_deref();
-        if let Some(found) = write_outcome::deduplicated(&t.base, BRANCH, key) {
+        if let Some(found) = write_outcome::deduplicated(&t.base, &t.branch, key) {
             written.delete().await;
             self.outcome.set(found);
             return Ok(());
+        }
+        if !self.ingest_marks.is_empty() && entries.is_empty() {
+            written.delete().await;
+            return Err(internal(
+                "a push-ingest write without rows has no commit to hold its mark".to_owned(),
+            ));
         }
         // The table's own metadata: `t.base` may have a schema that is not committed yet.
         let base = self.merged.as_ref().map_or(&t.base, |m| &m.original);
@@ -573,6 +751,7 @@ impl IcebergWriteSink {
         if let Some(columns) = &self.sketch_columns {
             new.statistics = union_tasks(columns, sketches, ctx.consumer().reservation());
         }
+        new.set_ingest_marks(self.ingest_marks.clone());
         // From here the commit loop owns cleanup (design note §7.4).
         written.armed = false;
         let query_id = ctx.query().id().0.to_string();
@@ -582,7 +761,7 @@ impl IcebergWriteSink {
             max_metadata_bytes: t.max_metadata_bytes,
         };
         let ids = WriteIds {
-            branch: BRANCH,
+            branch: &t.branch,
             write_id: &self.write_id,
             query_id: Some(&query_id),
             idempotency_key: key,
@@ -607,7 +786,7 @@ impl IcebergWriteSink {
                 .await?
             }
         };
-        if let Some(o) = write_outcome::landed(&table, BRANCH, snapshot_id, key) {
+        if let Some(o) = write_outcome::landed(&table, &t.branch, snapshot_id, key) {
             self.outcome.set(o);
         }
         Ok(())
@@ -669,6 +848,14 @@ fn replaced_partitions(
         text: format!("[{}]", paths.into_iter().collect::<Vec<_>>().join(", ")),
     });
     Ok(())
+}
+
+/// One process's part of a write: its closed files, not committed. Dropping it deletes them.
+pub(crate) struct PreparedWrite {
+    files: Vec<WrittenDataFile>,
+    /// Per writer task; `None` for a task without sketches.
+    sketches: Vec<Option<TaskSketches>>,
+    written: Written,
 }
 
 /// The files of a write not yet handed to the commit loop: deleted on
@@ -774,7 +961,7 @@ impl Sink for IcebergWriteSink {
         _global: &GlobalState,
     ) -> krishiv_exec::Result<LocalState> {
         let ids = TaskIds {
-            partition_id: ctx.partition(),
+            partition_id: ctx.write_partition(),
             attempt_id: unique_u64(),
             write_id: &self.write_id,
         };
@@ -898,10 +1085,8 @@ impl Sink for IcebergWriteSink {
         ctx: &'a TaskContext,
     ) -> BoxFuture<'a, krishiv_exec::Result<()>> {
         Box::pin(async move {
-            let global = global
-                .downcast_ref::<SinkGlobal>()
-                .ok_or_else(|| internal("wrong global state for IcebergWrite".to_owned()))?;
-            self.commit(global, ctx).await
+            let prepared = self.prepare(global).await?;
+            self.settle(vec![prepared], ctx).await
         })
     }
 
@@ -916,7 +1101,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     let show = |s: &SchemaRef| {
         s.fields()
             .iter()
-            .map(|f| format!("{}: {}", f.name(), f.data_type()))
+            .map(|f| format!("{}: {}", f.name(), shown(f)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -925,7 +1110,7 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
             .fields()
             .iter()
             .zip(table.fields())
-            .all(|(a, b)| a.name() == b.name() && same_shape(a.data_type(), b.data_type()));
+            .all(|(a, b)| a.name() == b.name() && same_shape(a, b));
     if fits {
         Ok(())
     } else {
@@ -940,20 +1125,35 @@ fn check_input(input: &SchemaRef, table: &SchemaRef, name: &str) -> Result<(), K
     }
 }
 
-/// Whether `a` and `b` are one type up to nullability and field metadata
+/// The type of `field` for a message: a geometry or geography by its SQL name, as the Arrow type
+/// of all of them is the same.
+pub(super) fn shown(field: &Field) -> String {
+    match krishiv_types::DataType::from_arrow_field(field) {
+        Ok(t) if holds_spatial(field.data_type()) => t.sql(),
+        _ => field.data_type().to_string(),
+    }
+}
+
+/// Whether `a` and `b` have one type up to nullability and field metadata
 /// (what the writer's retyping accepts): struct fields by name in order.
-pub(super) fn same_shape(a: &DataType, b: &DataType) -> bool {
-    match (a, b) {
+/// A geometry or geography's kind and SRID are in the metadata, and count:
+/// the file would call every value the table's SRID.
+pub(super) fn same_shape(a: &Field, b: &Field) -> bool {
+    if is_spatial_struct(a.data_type()) && is_spatial_struct(b.data_type()) {
+        let of = |f: &Field| krishiv_types::DataType::from_arrow_field(f).ok();
+        return of(a) == of(b);
+    }
+    match (a.data_type(), b.data_type()) {
         (DataType::Struct(x), DataType::Struct(y)) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
-                    .all(|(p, q)| p.name() == q.name() && same_shape(p.data_type(), q.data_type()))
+                    .all(|(p, q)| p.name() == q.name() && same_shape(p, q))
         }
         (DataType::List(x), DataType::List(y))
         | (DataType::LargeList(x), DataType::LargeList(y))
-        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x.data_type(), y.data_type()),
-        _ => a == b,
+        | (DataType::Map(x, _), DataType::Map(y, _)) => same_shape(x, y),
+        (a, b) => a == b,
     }
 }
 
@@ -1088,7 +1288,7 @@ fn ranges(offsets: &[usize], len: usize, live: impl Fn(usize) -> bool) -> Vec<bo
     mask
 }
 
-/// A random key per process (module docs).
+/// A random key per process ([`unique_u64`]).
 static PROCESS_KEY: LazyLock<u64> = LazyLock::new(|| {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
@@ -1100,7 +1300,7 @@ static PROCESS_KEY: LazyLock<u64> = LazyLock::new(|| {
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A 64-bit value no other call in this process returns, and unpredictable
-/// across processes (module docs): splitmix64's finalizer, a bijection, over
+/// across processes: splitmix64's finalizer, a bijection, over
 /// the counter's Weyl sequence keyed by [`PROCESS_KEY`].
 pub(crate) fn unique_u64() -> u64 {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);

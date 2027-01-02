@@ -7,13 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+mod connectors;
 mod deal;
 mod fragment;
 mod split;
 mod stages;
 
+pub use connectors::ConnectorDealer;
 pub use deal::{ScanDealer, TableDealer};
-pub use fragment::{Stage, StageInput, fragment, streaming_scans};
+pub use fragment::{FragmentOptions, Stage, StageInput, fragment, fragment_with, streaming_scans};
 pub use split::{plan_data_schemas, published_marks, split_nested_loops};
 pub use stages::{
     Partials, StageRunner, StageSplits, StageValues, merge_partials, produced, stage_tasks,

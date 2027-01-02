@@ -44,11 +44,14 @@
 //!   is lowered into the operators around it ([`instantiate`]).
 
 mod children;
+mod connector_splits;
 pub(crate) mod data;
 mod data_impls;
 mod instantiate;
+mod order;
 pub mod splits;
 mod stream;
+mod task_secrets;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -75,6 +78,10 @@ pub(crate) use transfer::TRANSFER_STEP;
 pub use transfer::{TransferFilter, TransferStep};
 pub(crate) use union_columns::{same_columns, union_mismatch};
 
+pub use connector_splits::{
+    ConnectorPartition, ConnectorSplits, OpaqueBytes, PlannedConnectorScan, PushdownDecision,
+    assign_connector_splits, whole_connector_splits,
+};
 #[cfg(test)]
 pub(crate) use instantiate::node_ids;
 pub(crate) use instantiate::{
@@ -86,8 +93,8 @@ pub(crate) use instantiate::{
 pub use instantiate::{
     ExchangeInput, PlanSchemas, SpillScopes, StreamJoinPredicates, StreamOperators, TaskSpec,
     WorkerContext, delta_join_residual, exchange_schemas, instantiate, instantiate_task,
-    match_join_residual, plan_schemas, planned_exchange_schemas, stream_join_predicates,
-    stream_operators,
+    match_join_residual, plan_schemas, planned_exchange_schemas, stream_aggregate_rules,
+    stream_join_predicates, stream_operators, stream_operators_over,
 };
 pub use krishiv_memory::{RelationLease, RelationRef, RelationStore};
 pub use splits::{
@@ -101,8 +108,9 @@ pub use stream::{
     StreamJoinColumn, StreamJoinEnd, StreamJoinKey, StreamJoinRange, StreamJoinSide,
     StreamJoinTime, StreamJoinType, StreamLimitPlan, StreamLookupJoinPlan, StreamMatchJoinPlan,
     StreamSourcePlan, StreamSymmetricJoinPlan, StreamTopNOutput, StreamTopNPlan,
-    StreamWindowOutput, StreamWindowPlan,
+    StreamWatermarkPlan, StreamWindowOutput, StreamWindowPlan,
 };
+pub use task_secrets::TaskSecrets;
 
 use crate::aggregate::{AggregateExpr, AggregateOutput};
 use crate::error::Result;
@@ -876,7 +884,8 @@ pub enum PhysNode {
     StreamDeltaJoin(StreamDeltaJoinPlan),
     /// An outer, semi, anti or existence join of two change streams (`ivm_match_join_v1`).
     StreamMatchJoin(StreamMatchJoinPlan),
-    /// An incremental aggregate of invertible accumulators (`ivm_v1`).
+    /// An incremental aggregate of invertible accumulators: of an incremental view (`ivm_v1`), or
+    /// of a streaming query, whose plan is never encoded.
     StreamIncAggregate(StreamAggregatePlan),
     /// Weight counts per distinct row (`ivm_v1`).
     StreamDistinct(StreamDistinctPlan),
@@ -884,6 +893,8 @@ pub enum PhysNode {
     StreamRecomputeGroups(StreamAggregatePlan),
     /// A streaming query's source (`stream_source`).
     StreamSource(StreamSourcePlan),
+    /// The event time and watermark of a stream (`stream_watermark_v1`).
+    StreamWatermark(StreamWatermarkPlan),
     /// The join of two append-only streams (`stream_join_v1`).
     StreamSymmetricJoin(Box<StreamSymmetricJoinPlan>),
     /// The first row of each key of an append-only stream (`stream_dedup_v1`).
@@ -932,7 +943,7 @@ pub struct ScanNode {
     /// Whether the output ends in the row id (file, then position) that a
     /// [`PhysNode::LateFetch`] above reads.
     pub row_id: bool,
-    /// The scan's decision, when it decides once (a Python data source): the plan holds the id of the
+    /// The scan's decision, when it decides once (a Python data source, a table its catalog plans): the plan holds the id of the
     /// bound scan in the query's resolver, never the scan.
     pub decided: Option<Box<crate::operators::DecidedScan>>,
 }
@@ -1517,6 +1528,14 @@ pub struct PhysicalPlan {
     transfers: Vec<TransferStep>,
 }
 
+/// The decisions of a plan's SDK connector scans, by scan.
+pub type ConnectorDecisions =
+    std::collections::BTreeMap<ScanId, Box<crate::operators::DecidedScan>>;
+
+fn is_connector(s: &ScanNode) -> bool {
+    matches!(s.scan.source, krishiv_plan::ReadSource::Connector { .. })
+}
+
 impl PhysicalPlan {
     /// A plan of `root`, whose result batches have `schema`, printed as
     /// `explain`, evaluating its expressions with `env`.
@@ -1568,14 +1587,51 @@ impl PhysicalPlan {
         &self.root
     }
 
-    /// Whether a scan in any tree of the plan decided once (a Python data source): such a plan
-    /// holds a bound scan of its query's resolver and cannot leave the process.
+    /// Whether a scan in any tree of the plan other than an SDK connector's decided once (a Python
+    /// data source, a table its catalog plans): such a plan holds a bound scan of its query's resolver
+    /// and cannot leave the process. A connector's decision goes to the tasks with its splits
+    /// ([`PlannedConnectorScan`]), so its scan may.
     pub fn has_decided_scan(&self) -> bool {
         fn any(n: &PhysNode) -> bool {
-            matches!(n, PhysNode::Scan(s) if s.decided.is_some())
+            matches!(n, PhysNode::Scan(s) if s.decided.is_some() && !is_connector(s))
                 || n.children().into_iter().any(any)
         }
         self.roots().any(any)
+    }
+
+    /// Takes the decisions of the plan's SDK connector scans out of it, by scan: what is left is the
+    /// plan a worker decodes. [`Self::put_connector_decisions`] puts them back.
+    pub fn take_connector_decisions(&mut self) -> ConnectorDecisions {
+        let mut taken = ConnectorDecisions::new();
+        self.for_each_connector_scan(&mut |s| {
+            if let Some(decided) = s.decided.take() {
+                taken.insert(s.id, decided);
+            }
+        });
+        taken
+    }
+
+    /// Gives the plan's SDK connector scans the decisions of
+    /// [`Self::take_connector_decisions`], for a plan that runs in the process that made them.
+    pub fn put_connector_decisions(&mut self, decisions: &ConnectorDecisions) {
+        self.for_each_connector_scan(&mut |s| s.decided = decisions.get(&s.id).cloned());
+    }
+
+    fn for_each_connector_scan<F: FnMut(&mut ScanNode)>(&mut self, f: &mut F) {
+        fn walk<F: FnMut(&mut ScanNode)>(n: &mut PhysNode, f: &mut F) {
+            if let PhysNode::Scan(s) = n
+                && is_connector(s)
+            {
+                f(s);
+            }
+            for child in n.children_mut() {
+                walk(child, f);
+            }
+        }
+        for shared in &mut self.shared {
+            walk(&mut shared.plan, f);
+        }
+        walk(Arc::make_mut(&mut self.root), f);
     }
 
     /// The plans [`PhysNode::SharedRead`]s read, inner first.

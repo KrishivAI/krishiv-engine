@@ -242,7 +242,7 @@ fn a_replayed_query_is_a_finished_row() {
         TextPolicy::default(),
         Some("SELECT 1"),
         Some("READ"),
-        crate::system::Asked::default(),
+        Asked::default(),
         None,
         crate::events::RowUses::default(),
     );
@@ -276,7 +276,7 @@ fn a_file_write_that_fails_after_its_query_is_no_longer_pending() {
             TextPolicy::default(),
             None,
             Some("WRITE"),
-            crate::system::Asked::default(),
+            Asked::default(),
             None,
             used,
         )

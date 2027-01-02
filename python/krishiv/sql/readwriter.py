@@ -55,6 +55,8 @@ class DataFrameReader:
         self._session = session
         self._format = "parquet"
         self._options: list[tuple[str, str]] = []
+        # The options that name a secret, as (option, scope, key); no name is also in `_options`.
+        self._secrets: list[tuple[str, str, str]] = []
         # The user's schema as (JSON of a StructType, DDL string): one of them, or neither.
         self._schema: tuple[str | None, str | None] = (None, None)
 
@@ -79,7 +81,25 @@ class DataFrameReader:
 
     def option(self, key: str, value: object) -> DataFrameReader:
         """Adds one reader option."""
-        self._options.append((key, _option_text(value)))
+        text = _option_text(value)
+        self._secrets = [s for s in self._secrets if s[0].lower() != key.lower()]
+        self._options.append((key, text))
+        return self
+
+    def option_secret(self, option: str, scope: str, key: str) -> DataFrameReader:
+        """Sets ``option`` to the secret ``key`` of the secret scope ``scope``, by name: the engine reads the
+        value when it opens the source, and no plan or message shows it.
+
+        A Krishiv extension, not an Apache Spark API. Only a connector registered with the engine follows the
+        reference, and a connector is registered from Rust: a file format, a table and a Python data source
+        refuse it (``KRISHIV_UNSUPPORTED_FEATURE``).
+        """
+        for name, value in (("option", option), ("scope", scope), ("key", key)):
+            if not isinstance(value, str):
+                raise not_expected_type(name, "str", value)
+        self._options = [o for o in self._options if o[0].lower() != option.lower()]
+        self._secrets = [s for s in self._secrets if s[0].lower() != option.lower()]
+        self._secrets.append((option, scope, key))
         return self
 
     def options(self, **options: object) -> DataFrameReader:
@@ -103,6 +123,10 @@ class DataFrameReader:
 
         entry = datasource.registered(self._session, self._format) if isinstance(self._format, str) else None
         if entry is not None:
+            if self._secrets:
+                raise unsupported_feature(
+                    f"a secret reference in the option `{self._secrets[0][0]}` of a Python data source"
+                )
             opts = CaseInsensitiveDict(self._options)
             if path is not None:
                 if isinstance(path, list) and len(path) != 1:
@@ -116,7 +140,7 @@ class DataFrameReader:
             raise not_expected_type("path", "str or list of str", path)
         paths = [path] if isinstance(path, str) else list(path)
         schema_json, schema_ddl = self._schema
-        native = self._session._native.read(self._format, paths, self._options, schema_json, schema_ddl)
+        native = self._session._native.read(self._format, paths, self._options, schema_json, schema_ddl, self._secrets)
         native.schema()  # as Spark resolves the relation at the read: a missing path raises here (PY-080)
         return DataFrame(native, self._session)
 
@@ -135,13 +159,145 @@ class DataFrameReader:
         given = {k: options[k] for k in names if options.get(k) is not None}
         return self.load(list(paths), format="parquet", **given)
 
-    def csv(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads CSV file(s) at ``path``."""
-        return self.load(path, format="csv", **options)
+    def csv(
+        self,
+        path: str | list[str],
+        schema: StructType | str | None = None,
+        sep: object = None,
+        encoding: object = None,
+        quote: object = None,
+        escape: object = None,
+        comment: object = None,
+        header: object = None,
+        inferSchema: object = None,
+        ignoreLeadingWhiteSpace: object = None,
+        ignoreTrailingWhiteSpace: object = None,
+        nullValue: object = None,
+        nanValue: object = None,
+        positiveInf: object = None,
+        negativeInf: object = None,
+        dateFormat: object = None,
+        timestampFormat: object = None,
+        maxColumns: object = None,
+        maxCharsPerColumn: object = None,
+        maxMalformedLogPerPartition: object = None,
+        mode: object = None,
+        columnNameOfCorruptRecord: object = None,
+        multiLine: object = None,
+        charToEscapeQuoteEscaping: object = None,
+        samplingRatio: object = None,
+        enforceSchema: object = None,
+        emptyValue: object = None,
+        locale: object = None,
+        lineSep: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        unescapedQuoteHandling: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads CSV file(s) at ``path``. PySpark's parameters, in its order; one given as ``None`` is not set."""
+        given = {
+            "schema": schema,
+            "sep": sep,
+            "encoding": encoding,
+            "quote": quote,
+            "escape": escape,
+            "comment": comment,
+            "header": header,
+            "inferSchema": inferSchema,
+            "ignoreLeadingWhiteSpace": ignoreLeadingWhiteSpace,
+            "ignoreTrailingWhiteSpace": ignoreTrailingWhiteSpace,
+            "nullValue": nullValue,
+            "nanValue": nanValue,
+            "positiveInf": positiveInf,
+            "negativeInf": negativeInf,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "maxColumns": maxColumns,
+            "maxCharsPerColumn": maxCharsPerColumn,
+            "maxMalformedLogPerPartition": maxMalformedLogPerPartition,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "multiLine": multiLine,
+            "charToEscapeQuoteEscaping": charToEscapeQuoteEscaping,
+            "samplingRatio": samplingRatio,
+            "enforceSchema": enforceSchema,
+            "emptyValue": emptyValue,
+            "locale": locale,
+            "lineSep": lineSep,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+            "unescapedQuoteHandling": unescapedQuoteHandling,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="csv", **set_options)
 
-    def json(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads JSON-lines file(s) at ``path``."""
-        return self.load(path, format="json", **options)
+    def json(
+        self,
+        path: str | list[str],
+        schema: StructType | str | None = None,
+        primitivesAsString: object = None,
+        prefersDecimal: object = None,
+        allowComments: object = None,
+        allowUnquotedFieldNames: object = None,
+        allowSingleQuotes: object = None,
+        allowNumericLeadingZero: object = None,
+        allowBackslashEscapingAnyCharacter: object = None,
+        mode: object = None,
+        columnNameOfCorruptRecord: object = None,
+        dateFormat: object = None,
+        timestampFormat: object = None,
+        multiLine: object = None,
+        allowUnquotedControlChars: object = None,
+        lineSep: object = None,
+        samplingRatio: object = None,
+        dropFieldIfAllNull: object = None,
+        encoding: object = None,
+        locale: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        allowNonNumericNumbers: object = None,
+        useUnsafeRow: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads JSON-lines file(s) at ``path``. PySpark's parameters in its order; ``None`` means not set."""
+        given = {
+            "schema": schema,
+            "primitivesAsString": primitivesAsString,
+            "prefersDecimal": prefersDecimal,
+            "allowComments": allowComments,
+            "allowUnquotedFieldNames": allowUnquotedFieldNames,
+            "allowSingleQuotes": allowSingleQuotes,
+            "allowNumericLeadingZero": allowNumericLeadingZero,
+            "allowBackslashEscapingAnyCharacter": allowBackslashEscapingAnyCharacter,
+            "mode": mode,
+            "columnNameOfCorruptRecord": columnNameOfCorruptRecord,
+            "dateFormat": dateFormat,
+            "timestampFormat": timestampFormat,
+            "multiLine": multiLine,
+            "allowUnquotedControlChars": allowUnquotedControlChars,
+            "lineSep": lineSep,
+            "samplingRatio": samplingRatio,
+            "dropFieldIfAllNull": dropFieldIfAllNull,
+            "encoding": encoding,
+            "locale": locale,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+            "allowNonNumericNumbers": allowNonNumericNumbers,
+            "useUnsafeRow": useUnsafeRow,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="json", **set_options)
 
     def excel(self, path: str | list[str], **options: object) -> DataFrame:
         """Reads the Excel workbook(s) (``.xlsx``, ``.xlsm``, ``.xls``) at ``path``: ``format("excel")``.
@@ -185,13 +341,42 @@ class DataFrameReader:
             raise not_expected_type("tableName", "str", tableName)
         if self._schema != (None, None):
             raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "table"})
-        return DataFrame(self._session._native.table(tableName, self._options), self._session)
+        return DataFrame(self._session._native.table(tableName, self._options, self._secrets), self._session)
 
-    def orc(self, path: str | list[str], **options: object) -> DataFrame:
-        """Reads ORC file(s) at ``path``."""
-        # As PySpark: an option given as ``None`` is not set.
-        given = {k: v for k, v in options.items() if v is not None}
-        return self.load(path, format="orc", **given)
+    def changes(self, tableName: str) -> DataFrame:
+        """The row-level changes of the table ``tableName``, over the range the options ``startingVersion`` and
+        ``endingVersion``, or ``startingTimestamp`` and ``endingTimestamp``, give.
+
+        No catalog serves change data this way yet, so valid options raise
+        ``UNSUPPORTED_FEATURE.CHANGE_DATA_CAPTURE``. Read a Delta table's change data feed with
+        ``option("readChangeFeed", "true")`` or SQL's ``table_changes``."""
+        if not isinstance(tableName, str):
+            raise not_expected_type("tableName", "str", tableName)
+        if self._schema != (None, None):
+            raise AnalysisException(errorClass="_LEGACY_ERROR_TEMP_1189", messageParameters={"operation": "changes"})
+        return DataFrame(self._session._native.changes(tableName, self._options), self._session)
+
+    def orc(
+        self,
+        path: str | list[str],
+        mergeSchema: object = None,
+        pathGlobFilter: object = None,
+        recursiveFileLookup: object = None,
+        modifiedBefore: object = None,
+        modifiedAfter: object = None,
+        **options: object,
+    ) -> DataFrame:
+        """Reads ORC file(s) at ``path``. PySpark's parameters, in its order; one given as ``None`` is not set."""
+        given = {
+            "mergeSchema": mergeSchema,
+            "pathGlobFilter": pathGlobFilter,
+            "recursiveFileLookup": recursiveFileLookup,
+            "modifiedBefore": modifiedBefore,
+            "modifiedAfter": modifiedAfter,
+        }
+        options.update(given)
+        set_options = {k: v for k, v in options.items() if v is not None}
+        return self.load(path, format="orc", **set_options)
 
     def xml(
         self,
@@ -250,14 +435,14 @@ class DataFrameWriter:
     """Writes a :class:`DataFrame`'s rows to files (a subset of
     ``pyspark.sql.DataFrameWriter``: ``format``/``mode``/``option``/
     ``options``/``partitionBy``/``bucketBy``/``sortBy``/``save``/
-    ``saveAsTable``/``insertInto`` and the ``parquet``/``csv``/``json``/``text``
-    shortcuts). ``bucketBy`` and ``sortBy`` are accepted but the engine has no
+    ``saveAsTable``/``insertInto`` and the ``parquet``/``orc``/``csv``/``json``/
+    ``xml``/``text`` shortcuts). ``bucketBy`` and ``sortBy`` are accepted but the engine has no
     bucketed tables: ``save`` and ``insertInto`` fail as in Spark and
-    ``saveAsTable`` with ``KRISHIV_UNSUPPORTED_FEATURE``; so does writing ``orc``.
+    ``saveAsTable`` with ``KRISHIV_UNSUPPORTED_FEATURE``.
     ``saveAsTable`` in ``overwrite`` mode drops and recreates the table (a query
     reading it fails with ``UNSUPPORTED_OVERWRITE.TABLE``) and ``insertInto`` in
-    ``overwrite`` mode is ``INSERT OVERWRITE``. Unknown formats fail the
-    same way and unknown modes with ``INVALID_SAVE_MODE``."""
+    ``overwrite`` mode is ``INSERT OVERWRITE``. Unknown formats fail with
+    ``DATA_SOURCE_NOT_FOUND`` and unknown modes with ``INVALID_SAVE_MODE``."""
 
     def __init__(self, df: DataFrame) -> None:
         self._df = df
@@ -478,8 +663,9 @@ class DataFrameWriter:
         partitionBy: str | list[str] | tuple[str, ...] | None = None,
         compression: str | None = None,
     ) -> None:
-        """Not supported: the engine writes no ORC (``KRISHIV_UNSUPPORTED_FEATURE``)."""
-        raise unsupported_feature("writing the orc format")
+        """Writes the rows as ORC files. ``compression`` is ``zstd`` (the default), ``zlib``, ``snappy``,
+        ``lz4``, ``none`` or ``uncompressed``; ``lzo`` and ``brotli`` are not supported."""
+        self.save(path, format="orc", mode=mode, partitionBy=partitionBy, compression=compression)
 
     def jdbc(self, *args: object, **kwargs: object) -> None:
         """Not supported: there is no JDBC (``KRISHIV_UNSUPPORTED_FEATURE``)."""

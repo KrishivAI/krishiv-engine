@@ -786,13 +786,13 @@ impl ServerAuth {
             act_as,
             std::time::SystemTime::now(),
         );
-        let decision = self.unless_revoked(decision, None);
         let asked = Asked {
             act_as: Some(act_as),
             assertion_id: None,
             tag_key: tag.audit_key(),
         };
         let decision = self.with_tag(caller, decision, tag);
+        let decision = self.unless_revoked(decision, None);
         self.audit(caller, surface, peer, &asked, decision)
     }
 
@@ -905,13 +905,13 @@ impl ServerAuth {
                 std::time::SystemTime::now(),
             )
         };
-        let decision = self.unless_revoked(decision, assertion_id.as_deref());
         let asked = Asked {
             act_as: Some(&act_as),
             assertion_id: assertion_id.as_deref(),
             tag_key: tag.audit_key(),
         };
         let decision = self.with_tag(caller, decision, tag);
+        let decision = self.unless_revoked(decision, assertion_id.as_deref());
         let end_user = self.audit(caller, surface, peer, &asked, decision)?;
         // The assertion is the end user's subject token for delegated catalogs (P3-T067 §3.3),
         // marked as an assertion so it is never forwarded. Kept only for someone else: acting

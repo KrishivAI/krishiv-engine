@@ -16,6 +16,7 @@ use crate::{
     LogicalPlan, Origin, Plan, PlanId, PlanNode, ReadSource, ResolvedExpr, ResolvedFunction,
     StructuralHash, SubqueryKind, YearMonthField,
 };
+use crate::{Canonical, Pin, Scan, TableVersion, TableVersionSpec, TimeTravel};
 
 // ---- plan_id references ---------------------------------------------------
 
@@ -28,6 +29,7 @@ fn df_col(id: i64) -> Expr {
         name: vec!["a".to_owned()],
         plan_id: Some(PlanId(id)),
         by_identifier: false,
+        metadata: false,
     }))
 }
 
@@ -56,6 +58,21 @@ fn a_column_marked_by_identifier_has_its_own_key() {
             name: vec!["c1".to_owned(), "c2".to_owned()],
             plan_id: None,
             by_identifier,
+            metadata: false,
+        }));
+        LogicalPlan::table(["t"]).project(vec![col])
+    };
+    assert_ne!(key(project(true)), key(project(false)));
+    assert_eq!(key(project(true)), key(project(true)));
+}
+
+/// `metadata_column("c")` may be another column than `col("c")`, so the two must not share a key.
+#[test]
+fn a_metadata_column_reference_has_its_own_key() {
+    let project = |metadata: bool| {
+        let col = Expr::new(ExprNode::Column(ColumnRef {
+            metadata,
+            ..ColumnRef::new(vec!["c".to_owned()])
         }));
         LogicalPlan::table(["t"]).project(vec![col])
     };
@@ -432,8 +449,8 @@ fn keys_are_stable() {
         ))
         .project(vec![Expr::column(["a"]).alias("b")]);
     let (hash, encoding) = key(plan);
-    assert_eq!(encoding.len(), 514, "{encoding:?}");
-    assert_eq!(hash.to_string(), "4b5ede423836127062957d03016eea3c");
+    assert_eq!(encoding.len(), 517, "{encoding:?}");
+    assert_eq!(hash.to_string(), "c0b8fabc41fdb005d889e1613a018435");
     // Options other than inline secrets, whose keys are per process.
     let options = [
         ("header", OptionValue::Plain("true".to_owned())),
@@ -446,13 +463,105 @@ fn keys_are_stable() {
     }));
     let (hash, encoding) = key(read);
     assert_eq!(encoding.len(), 124, "{encoding:?}");
-    assert_eq!(hash.to_string(), "cc850de58536df9636693a4a79c32fd3");
+    assert_eq!(hash.to_string(), "c515a8de8f2031071628270dde242a88");
     // An aggregate, whose record carries the map-order boundary.
     let agg =
         LogicalPlan::table(["t"]).aggregate(vec![Expr::column(["a"])], vec![Expr::column(["a"])]);
     let (hash, encoding) = key(agg);
-    assert_eq!(encoding.len(), 139, "{encoding:?}");
-    assert_eq!(hash.to_string(), "f782a5b396af5de49be59936fcf1fa4e");
+    assert_eq!(encoding.len(), 140, "{encoding:?}");
+    assert_eq!(hash.to_string(), "ccf9a2a469be9bce3b4e605620e79668");
+}
+
+/// Reads that may see different data never share a key: every form of the clause, and every value in it.
+#[test]
+fn time_travel_enters_the_key_of_a_read() {
+    let version = |v: &str| TableVersionSpec::Version(v.to_owned());
+    let options = |clause: Option<TableVersionSpec>, pairs: &[(&str, &str)]| {
+        TimeTravel::Spec(TableVersionSpec::ReaderOptions {
+            clause: clause.and_then(|c| c.clause()),
+            options: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        })
+    };
+    let branch = |b: &str| TimeTravel::Resolved(Canonical::Branch(b.to_owned()));
+    let travels = [
+        None,
+        Some(TimeTravel::Spec(version("1"))),
+        Some(TimeTravel::Spec(version("2"))),
+        Some(TimeTravel::Spec(TableVersionSpec::TimestampMicros(1))),
+        Some(TimeTravel::Spec(TableVersionSpec::TimestampMicros(2))),
+        Some(TimeTravel::Unlowered),
+        Some(TimeTravel::Resolved(Canonical::Current)),
+        Some(branch("a")),
+        Some(branch("b")),
+        Some(TimeTravel::Resolved(Canonical::Snapshot(1))),
+        Some(TimeTravel::Resolved(Canonical::Snapshot(2))),
+        Some(options(None, &[("branch", "a")])),
+        Some(options(None, &[("branch", "b")])),
+        Some(options(None, &[("tag", "a")])),
+        Some(options(None, &[("branch", "a"), ("tag", "a")])),
+        Some(options(Some(version("1")), &[("branch", "a")])),
+        Some(options(Some(version("2")), &[("branch", "a")])),
+    ];
+    let keys: Vec<_> = travels
+        .iter()
+        .map(|t| {
+            key(LogicalPlan::new(PlanNode::Read(ReadSource::Table {
+                time_travel: t.clone(),
+                name: vec!["t".to_owned()],
+                options: std::collections::BTreeMap::new(),
+            })))
+        })
+        .collect();
+    assert_all_distinct(&keys);
+}
+
+/// One version read with two schemas is two scans; a pin without a schema id is keyed as its version alone.
+#[test]
+fn a_pinned_schema_enters_the_key_of_a_scan() {
+    let scan = |version: Option<Pin>| {
+        key(LogicalPlan::new(PlanNode::Scan(Scan {
+            source: ReadSource::Table {
+                time_travel: None,
+                name: vec!["t".to_owned()],
+                options: std::collections::BTreeMap::new(),
+            },
+            output: Vec::new(),
+            version,
+            variant_requests: Vec::new(),
+            identity: None,
+        })))
+    };
+    let pin = |version, schema_id| {
+        Some(Pin {
+            version: TableVersion(version),
+            schema_id,
+        })
+    };
+    let keys = [
+        scan(None),
+        scan(pin(5, None)),
+        scan(pin(6, None)),
+        scan(pin(5, Some(1))),
+        scan(pin(5, Some(2))),
+    ];
+    assert_all_distinct(&keys);
+    assert_eq!(
+        keys[3].1.len(),
+        keys[1].1.len() + 8,
+        "the id alone is added"
+    );
+}
+
+fn assert_all_distinct(keys: &[(StructuralHash, Vec<u8>)]) {
+    for (i, a) in keys.iter().enumerate() {
+        for (j, b) in keys.iter().enumerate().skip(i + 1) {
+            assert_ne!(a.0, b.0, "cases {i} and {j} share a hash");
+            assert_ne!(a.1, b.1, "cases {i} and {j} share an encoding");
+        }
+    }
 }
 
 /// A plan whose subtrees are shared (`p = p.join(p)` 30 times) is keyed in

@@ -37,13 +37,20 @@ confine paths. `catalog` is refused for now.
 
 | A caller with the role | May |
 |---|---|
-| `viewer` | see metadata; read `system.queries`, `system.sessions` and `system.streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
-| `operator` | also read every table, view, function and path, use secrets and connections, see others' queries and stop them |
-| `admin` | also write, create and drop, change cluster-wide settings, and run client code such as Python UDFs |
+| `viewer` | see metadata; read `system.queries`, `system.sessions`, `system.streams` and `system.ingest_streams` (own rows), `system.capabilities` and `system.metrics`. It cannot read your tables. |
+| `operator` | also read every table, view, function and path, use connections and the [secret scopes](../guides/secret-scopes.md) opened to it (`minRole`), see others' queries and stop them |
+| `admin` | also write, create and drop, use every secret scope, change cluster-wide settings, and run client code such as Python UDFs |
 
 A principal with no role is denied everything. The matrix has no per-table rules: for allow or deny per object on a
 server, use the `external` provider. For authentication and token roles see
 [Securing a single-node server](single-node-server-security.md).
+
+### Views over a table you may not read
+
+A permanent view is an object of its own: anyone who may see metadata sees its name, its column names and its text, also when the text
+names a table of a [declared catalog](../connectors/iceberg-rest-catalog.md) that this user may not read. Its rows stay protected: reading
+the view asks that catalog for the user who runs the query, also with `SQL SECURITY DEFINER`. Keep names and constants that should stay
+private out of view text, or use the `external` provider to decide who sees which view.
 
 ## Row filters and column masks
 
@@ -262,9 +269,7 @@ refusal leaves an audit record with the key and without the value. The statement
 - Statements that a query runs inside itself, such as those of `EXECUTE IMMEDIATE`, have the query's tag.
 - A Flight SQL ticket keeps the tag of the `GetFlightInfo` that made it. A `DoGet` with another tag is refused; one
   without a tag is accepted.
-- Reattaching to a Spark Connect operation keeps the operation's tag, and is refused with another one; one without a
-  tag is accepted. A request without a tag can therefore continue a tagged operation of the same owner, and what it
-  uses is booked under the operation's tag.
+- Reattaching to a Spark Connect operation keeps the operation's tag, and is refused with another one.
 - An answer from the result cache is booked under the tag of the request that got it.
 - `platform_tags` grants nothing: no access rule, resource group or cache key reads it. Clients cannot set tags whose
   names start with `krishiv.platform.` themselves.

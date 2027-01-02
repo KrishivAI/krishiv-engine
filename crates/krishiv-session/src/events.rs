@@ -94,7 +94,7 @@ pub struct QueryRef {
     /// The session's tags and the request's.
     pub tags: Vec<(String, String)>,
     /// What the platform books the query under (`space_id`), checked by the authentication layer and
-    /// never mixed with `tags`; empty for a query that is not tagged (minor 10).
+    /// never mixed with `tags`; empty for a query that is not tagged (minor 7).
     pub platform_tags: BTreeMap<String, String>,
     /// The stage the event is about; `None` for an event of the whole query (every event in-process).
     pub stage_id: Option<u32>,

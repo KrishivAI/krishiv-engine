@@ -13,14 +13,17 @@ Paths are relative to this crate.
 - `src/memory.rs` worker memory accounting. `Meter`: the reservation `python-worker` in the leasing query's pool, which
   follows `RssAnon + VmSwap` of the worker (and of its descendants when forks are allowed, at most 256 processes); one
   thread per pool reads every leased worker each 100 ms, and `settle` reads once more when the call ends. A refused
-  growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. `Memory::attach` (from
+  growth kills the worker and the call fails with `KRISHIV_PYTHON_WORKER_MEMORY`. What was reserved for a worker killed for
+  memory is given back after it is reaped (kept in its `Meter`, or in `Worker::refused_memory` after a refused lease). `Memory::attach` (from
   `Pool::attach_memory`) names the process pool that idle workers are charged to, as the spillable consumer
   `python-idle`: a spill request stops the workers idle longest. The thread never blocks on memory (a waiting growth is
-  a future it polls). Not charged: data source calls and a UDTF's `analyze`, which pass no query pool
+  a future it polls). Not charged: data source calls, `foreach` and `foreachBatch` functions and a UDTF's `analyze`, which pass no query pool
 - `src/worker.rs` one worker: handshake, `ensure_loaded` (a `udf` message), `run_batch` (a `batch` message), a
   relation task's messages (`start_task`, `task_event`, `send_frame`, `abandon`), the
   error mapping (`PYTHON_EXCEPTION`, `KRISHIV_PYTHON_WORKER_EXITED`, `KRISHIV_UDF_SANDBOX_UNAVAILABLE` for a trampoline
+  that exits 125 before the worker greets the server; afterwards, or with the sandbox off, 125 is an ordinary exit) and the validating result readers `decode_result` (scalar) and `decode_batch` (a relation task's result, given the declared schema); `refuse_variant` refuses a VARIANT at any depth in a relation task's batches and in an `analyze` call
   that exits 125 before the worker greets the server; afterwards, or with the sandbox off, 125 is an ordinary exit) and the validating result readers `decode_result` (scalar) and `decode_batch` (a relation task's result, given the declared schema); `refuse_variant` refuses a VARIANT at any depth in every batch sent to a worker
+  (a frame refused this way abandons the worker, which still waits for it)
 - `src/worker/stateful.rs` the worker's side of a stateful streaming task (G19): `start_stateful` (the `stateful`
   message with two descriptors: the spec, sealed, then the state socket), `send_call`, `send_states` and
   `stateful_event`. The host writes only after the worker's `want` or `want_state`; an event out of turn is
@@ -73,7 +76,8 @@ Paths are relative to this crate.
   in Spark. A `create`/`plan` failure is `PYTHON_DATA_SOURCE_ERROR` with Spark's action and type, a `read` one
   `PYTHON_EXCEPTION`, a stalled read over `SourceReadLimits::max_spill_bytes` on disk `KRISHIV_PYTHON_DATA_SOURCE_LIMIT`. The server's own bounds on an answer: 16 MiB pickled (no reservation counts it)
   and 1 MiB of typed JSON. Python side:
-  `python/krishiv/_udf/source.py`; `tests/sources.rs`. Not here yet: memory accounting of a batch (the caller's
+  `python/krishiv/_udf/source.py`; `tests/sources.rs`. `for_session` moves an instance or a planned read to another
+  session's workers and files (a cloned session's views). Not here yet: memory accounting of a batch (the caller's
   scan reserves it), writes. No caller yet: Connect register and read come next
 - `src/streams.rs` (P4, `pyds-streaming`) the planning reader of a streaming query over such a source:
   `SourceInstance::open_stream` -> `PythonStream` (`initial_offset`, `latest_offset`, `plan_batch`, `commit`; `read` of a
@@ -92,9 +96,11 @@ Paths are relative to this crate.
   waits for rows that another call of the session has to make. The worker asks for them with `want` (`Worker::source_write`).
   Python side: `python/krishiv/_udf/stream_sink.py`; tests in `tests/sources.rs`
 - `src/stream_sink.rs` (feature `streaming`) `PythonStreamSink`, the same as `krishiv-stream`'s `StreamSink`, at least once per
-  batch: each task's commit message is its `PreparedTxn` payload (versioned), so the epoch's manifest holds them and a
-  restarted query commits with a new writer; a commit that fails comes again under its batch id. A declined epoch is
-  dropped by the next commit. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
+  batch: each task's commit message is its `PreparedTxn` payload (versioned), so a manifest that holds them lets a
+  restarted query commit with a new writer; an epoch this run wrote that is missing from a commit's transactions is
+  committed from the messages in memory; a commit that fails comes again under its batch id. A task without an
+  input partition and without rows writes nothing and has no message; an epoch no task wrote is not committed. An
+  aborted (declined) epoch is forgotten. A failed `write` or `commit` aborts the epoch once; a failed `abort` too gives Spark's
   "Writing job failed.". No session starts such a query yet
 - `src/source_read.rs` `PartitionRead` and its `BatchSender`: one batch waits in memory for the consumer, and the
   worker makes the next only when that one was taken. A read stalled for `GRACE` while others wait for the pool
@@ -113,7 +119,12 @@ Paths are relative to this crate.
   dropped when it stops waiting; no grant passes a waiter ahead of the same owner, or one waiting for room in
   all; with `maxTotal` 1 no task is granted while another owner's scalar call that arrived before it waits for the
   thread: tickets and queued calls share one arrival sequence, so neither kind starves the other).
-  `try_take_now` is the no-wait form (no ticket, no waker)
+  While a `foreachBatch` callback of an owner runs, the owner's requests (any may come from inside it) pass the
+  other owners' waiters ahead: those may wait for the callback's own slot. Waiters of the same owner keep their
+  turn, so later requests never starve the callback's, except one that callbacks and streaming queries leave no
+  room for (`served_by_waiting`) and the owner's next callbacks (they may wait behind an owner that waits for the
+  running one). The callback's slot itself is taken in arrival order, so the passed waiters get
+  their turn. `try_take_now` is the no-wait form (no ticket, no waker) for slots kept for a streaming query's life
   (`take_slots`, never queued), a task with its slot submitted ahead of the queue (`submit_task`); with
   `maxPerSession` 1 a scalar call beside an open task is `KRISHIV_PYTHON_WORKER_LIMIT`
 - `src/artifacts.rs` (PR-26c-3) a session's pyfiles and archives (`SessionUdfs::set_artifacts`, `PythonArchive`

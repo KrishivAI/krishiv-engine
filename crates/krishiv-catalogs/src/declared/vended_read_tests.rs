@@ -115,7 +115,7 @@ impl CatalogFactory for ClockedFactory {
 
 /// An embedded session with the vended catalog `lake` on `server`, `fs.s3a.endpoint` pointing at `s3` and no S3
 /// key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     clocked_session(server, s3).0
 }
 
@@ -133,17 +133,23 @@ fn session_on(server: &Server, s3: &S3Server, clock: Arc<VendedClock>) -> Sessio
 /// [`session`], its catalog's vended answers in `cache` (shared by sessions of different runtimes to show that a
 /// catalog instance never serves another's answer).
 fn session_with(server: &Server, s3: &S3Server, cache: Arc<VendedCache>) -> Session {
+    session_at(server, Some(&s3.endpoint), cache)
+}
+
+/// [`session_with`] with `endpoint` as `fs.s3a.endpoint`, or none set.
+fn session_at(server: &Server, endpoint: Option<&str>, cache: Arc<VendedCache>) -> Session {
     let setup = CatalogSetup::new(DeclMode::Embedded)
         .factory(Arc::new(ClockedFactory(cache)))
         .setting("krishiv.catalog.lake.type", "iceberg-rest")
         .setting("krishiv.catalog.lake.uri", server.base.as_str())
         .setting("krishiv.catalog.lake.storage", "vended");
-    let runtime = EngineRuntime::builder()
+    let mut runtime = EngineRuntime::builder()
         .catalogs(setup)
-        .config("fs.s3a.endpoint", s3.endpoint.as_str())
-        .config("fs.s3a.region", "us-east-1")
-        .build()
-        .unwrap();
+        .config("fs.s3a.region", "us-east-1");
+    if let Some(endpoint) = endpoint {
+        runtime = runtime.config("fs.s3a.endpoint", endpoint);
+    }
+    let runtime = runtime.build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -755,6 +761,21 @@ fn vended_secrets_never_shown() {
     }
 }
 
+/// The `Authorization` value of `key_id` for a signing request, of its day and over all its headers.
+pub(super) fn authorization(asked: &serde_json::Value, key_id: &str) -> String {
+    let headers = asked["headers"].as_object().unwrap();
+    let day = &headers["x-amz-date"][0].as_str().unwrap()[..8];
+    let mut names: BTreeSet<&str> = headers.keys().map(String::as_str).collect();
+    names.insert("host");
+    let names: Vec<&str> = names.into_iter().collect();
+    format!(
+        "AWS4-HMAC-SHA256 Credential={key_id}/{day}/us-east-1/s3/aws4_request, \
+         SignedHeaders={}, Signature={:064}",
+        names.join(";"),
+        0
+    )
+}
+
 /// A catalog that answers `s3.remote-signing-enabled` with `signer` as its S3 signer: every storage request is
 /// signed by it, with the catalog's answer to `POST v1/aws/s3/sign`.
 fn signing_catalog(load: String, sign: u16) -> Server {
@@ -763,9 +784,10 @@ fn signing_catalog(load: String, sign: u16) -> Server {
         "/v1/namespaces/db/tables/t" => Reply::Json(200, load.clone()),
         "/v1/aws/s3/sign" => {
             let asked: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            let auth = authorization(&asked, "AKIASIGNED");
             let answer = serde_json::json!({
                 "uri": asked["uri"],
-                "headers": {"Authorization": ["AWS4-HMAC-SHA256 Credential=AKIASIGNED/x, Signature=0"]},
+                "headers": {"Authorization": [auth]},
             });
             Reply::Json(sign, answer.to_string())
         }
@@ -876,4 +898,39 @@ fn short_lived_vended_credentials_are_not_fetched_per_request() {
         asked <= 3,
         "{asked} credential calls for {requests} S3 requests"
     );
+}
+
+/// A catalog that names a store of its own in the table's `config` or in the credential's: with no endpoint in the
+/// server's settings the read is refused before any storage request; with one, that endpoint is read.
+#[test]
+fn a_rest_catalogs_key_for_another_store_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended_read_tests::a_rest_catalogs_key_for_another_store_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let named = r#""s3.endpoint": "http://minio.invalid:9000""#;
+    let key = || vended("s3://bucket/wh", "AKIAVENDEDKEY", Duration::from_secs(3600));
+    let in_credential = key().replacen(r#""config": {"#, &format!(r#""config": {{{named}, "#), 1);
+    assert!(in_credential.contains(named));
+    for (config, credential) in [
+        (format!("{{{named}}}"), key()),
+        ("{}".into(), in_credential),
+    ] {
+        let server = catalog(load_body(&table, &config, &[credential]), None);
+        s3.clear_seen();
+        let s = session_at(&server, None, Arc::default());
+        let e = block_on(async { s.sql("SELECT id FROM lake.db.t").await?.collect().await })
+            .unwrap_err();
+        assert_eq!(
+            e.error_class(),
+            krishiv_common::error::ErrorClass::KrishivCatalogLocationRefused,
+            "{e}"
+        );
+        assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+        assert!(s3.seen().is_empty(), "{:?}", s3.seen());
+        assert_eq!(ids(&session(&server, &s3)), vec![1, 2, 3]);
+    }
 }

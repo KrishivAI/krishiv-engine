@@ -4,7 +4,7 @@
 //! A checkpoint is durable only if a completed write survives a power loss. An object service
 //! promises that; `object_store`'s local file system does so only with fsync on, which is off by
 //! default and cannot be read back from the store. So the backend takes this type and not an
-//! `Arc<dyn ObjectStore>`: a directory always gets a store built here with fsync, and any other
+//! `Arc<dyn ObjectStore>`: a directory always gets a store with fsync set here, and any other
 //! store must come from the engine's store registry for a remote scheme.
 
 use std::fmt;
@@ -15,8 +15,11 @@ use krishiv_common::error::KrishivUnsupportedFeature;
 use krishiv_store::{ObjectScheme, ParsedUrl, StoreRegistry};
 use object_store::ObjectStore;
 use object_store::local::LocalFileSystem;
+#[cfg(unix)]
+use object_store::{path::Path, prefix::PrefixStore};
 
 use super::load_err;
+use super::local_store::LocalStore;
 use crate::backend::Result;
 
 /// An object store whose completed writes are durable.
@@ -41,8 +44,23 @@ impl StateStore {
             .map_err(|e| load_err(&format!("directory {}", dir.display()), &e))?
             .with_fsync(true);
         Ok(Self {
-            store: Arc::new(store),
+            store: Arc::new(LocalStore::new(Arc::new(store))),
         })
+    }
+
+    /// The store of the directory `root` in a local directory held open by `store`: no name is resolved outside it,
+    /// and no link followed. Every write is fsynced before it completes.
+    ///
+    /// The backend's root is empty, as for [`Self::local`]. A root of its own would be wrong twice: `SlateDB` escapes
+    /// it again when it names a file, so a `#` or `~` in it would send files to another directory, and it records it
+    /// in the manifests of clones, so a moved directory could not be opened.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn anchored(store: krishiv_io::BeneathStore, root: Path) -> Self {
+        let store = PrefixStore::new(store.with_fsync(true), root);
+        Self {
+            store: Arc::new(LocalStore::new(Arc::new(store))),
+        }
     }
 
     /// The store of a remote URL, built by `registry`. The backend's root is `url.key`.
@@ -59,6 +77,13 @@ impl StateStore {
                 feature: format!(
                     "streaming state under {}: the {} scheme is read-only",
                     url.display, url.scheme_text
+                ),
+            }
+            .into()),
+            ObjectScheme::Hdfs => Err(KrishivUnsupportedFeature {
+                feature: format!(
+                    "streaming state under {}: the hdfs scheme cannot hold streaming state",
+                    url.display
                 ),
             }
             .into()),

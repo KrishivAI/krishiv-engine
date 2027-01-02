@@ -1012,6 +1012,122 @@ fn q2_twins_after_grant_across_namespaces_and_views() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// The saved state of a view holds rows of its sources: no right on the view opens it, by any spelling of the path.
+#[test]
+fn the_saved_state_of_a_view_is_closed_to_its_readers() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    ok(&root, "GRANT SELECT ON TABLE t TO user:ana");
+    ok(&root, "GRANT MODIFY ON TABLE t TO user:mod");
+    ok(&root, "GRANT DROP ON TABLE t TO user:dropper");
+    ok(&root, "GRANT CREATE ON SCHEMA default TO user:own");
+    let own = w.user("own");
+    ok(&own, "CREATE TABLE mine (a INT, b INT) USING parquet");
+    ok(&own, "INSERT INTO mine VALUES (1, 2)");
+    let wh = w.dir.path().join("wh");
+    let t = w.dir.path().join("wh").join("t");
+    let part = std::fs::read_dir(&t)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    for folder in ["_krishiv_state/q", "_KRISHIV_STATE/q"] {
+        let folder = t.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(&part, folder.join("rows.parquet")).unwrap();
+    }
+    let state = wh.join("mine").join("_krishiv_state/q");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::copy(&part, state.join("rows.parquet")).unwrap();
+    let mine = wh.join("mine");
+    let t = t.display();
+    let read = |path: &str| format!("SELECT * FROM parquet.`{t}{path}`");
+    assert_eq!(ok(&ana, &read("")), 1);
+    assert_eq!(ok(&root, &read("/_krishiv_state/q/rows.parquet")), 1);
+    let writers = [
+        ("bob", "MODIFY"),
+        ("eve", "DROP"),
+        ("kim", "SELECT, MODIFY"),
+    ]
+    .map(|(name, held)| {
+        ok(&root, &format!("GRANT {held} ON TABLE t TO user:{name}"));
+        w.user(name)
+    });
+    let mut bad = Vec::new();
+    for path in [
+        "/_krishiv_state",
+        "/_krishiv_state/q",
+        "/_krishiv_state/q/rows.parquet",
+        "/_krishiv_state/q/*.parquet",
+        "/_krishiv_state/*",
+        "/_KRISHIV_STATE/q/rows.parquet",
+        "//_krishiv_state/./q/rows.parquet",
+        "/x/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q/rows.parquet",
+        "/?/../_krishiv_state/q/rows.parquet",
+        "/#/../_krishiv_state/q",
+        "/*/q/rows.parquet",
+        "/*/q",
+        "/_krishiv_stat[e]/q",
+        "/{_krishiv_state,x}/q",
+    ] {
+        for reader in std::iter::once(&ana).chain(&writers) {
+            expect(reader, &read(path), true, &mut bad);
+        }
+    }
+    // Nor do the rights to change or drop the view, or its ownership.
+    let file = "/_krishiv_state/q/rows.parquet";
+    denied(&w.user("mod"), &read(file));
+    denied(&w.user("dropper"), &read(file));
+    let of_mine = |path: &str| format!("SELECT * FROM parquet.`{}{path}`", mine.display());
+    assert_eq!(ok(&own, &of_mine("")), 1);
+    denied(&own, &of_mine(file));
+    denied(
+        &w.user("mod"),
+        &format!("INSERT OVERWRITE DIRECTORY '{t}/_krishiv_state/q' USING parquet SELECT 1 AS a"),
+    );
+    assert_eq!(ok(&root, &read(file)), 1);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// In a local path `#` is part of a name and `?` a wildcard, and neither ends the path: a grant on `p` covers
+/// neither its neighbour `p#1` nor the pattern `p?1`.
+#[test]
+fn a_path_grant_stops_at_a_neighbour_with_a_hash_or_question_mark() {
+    let w = World::new();
+    table(&w, "t");
+    let (root, ana) = (w.admin(), w.user("ana"));
+    let part = std::fs::read_dir(w.dir.path().join("wh").join("t"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .unwrap();
+    let base = w.dir.path().join("ext");
+    // Windows allows no `?` in a name.
+    let names: &[&str] = if cfg!(windows) {
+        &["p", "p#1"]
+    } else {
+        &["p", "p#1", "p?1"]
+    };
+    for name in names {
+        std::fs::create_dir_all(base.join(name)).unwrap();
+        std::fs::copy(&part, base.join(name).join("rows.parquet")).unwrap();
+    }
+    let at = |name: &str| base.join(name).display().to_string();
+    let read = |name: &str| format!("SELECT * FROM parquet.`{}/rows.parquet`", at(name));
+    ok(
+        &root,
+        &format!("GRANT SELECT ON PATH '{}' TO user:ana", at("p")),
+    );
+    assert_eq!(ok(&ana, &read("p")), 1);
+    // The pattern reads every neighbour.
+    for (name, rows) in [("p#1", 1), ("p?1", names.len() - 1)] {
+        assert_eq!(ok(&root, &read(name)), rows, "{name}");
+        denied(&ana, &read(name));
+    }
+}
+
 #[test]
 fn q3_managed_dirs_do_not_reach_siblings() {
     let w = World::new();

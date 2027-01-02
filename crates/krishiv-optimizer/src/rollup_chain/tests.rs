@@ -82,6 +82,7 @@ fn project(exprs: Vec<Arc<Expr>>) -> Arc<LogicalPlan> {
         },
         output: Vec::new(),
         version: None,
+        identity: None,
     })));
     Arc::new(LogicalPlan::new(PlanNode::Project { input: scan, exprs }))
 }

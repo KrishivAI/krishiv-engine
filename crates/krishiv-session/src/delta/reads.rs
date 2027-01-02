@@ -17,8 +17,8 @@ use krishiv_exec::files::PathLocator;
 use krishiv_exec::planner::TableProvider;
 use krishiv_io::{IoContext, StoreId};
 use krishiv_kernels::datetime::{ZoneRef, resolve_zone};
-use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::TableColumn;
+use krishiv_plan::{ReadSource, TableFormatIdentity, TableIdentity, TableStorage, TableVersion};
 use krishiv_types::DataType;
 use url::Url;
 
@@ -32,6 +32,28 @@ const REFUSED_OPTIONS: &[&str] = &["versionasof", "timestampasof"];
 
 /// The change data feed's range options, taken only on a `readChangeFeed` read (P4-T026).
 const CHANGE_RANGE_OPTIONS: &[&str] = &["startingversion", "startingtimestamp"];
+
+/// The version and identity of `table`, for the scan that reads it.
+///
+/// # Errors
+/// An internal error for a version past `i64`, which no Delta log has.
+pub(crate) fn state_of(
+    table: &DeltaTable,
+) -> Result<(TableVersion, Arc<TableIdentity>), KrishivError> {
+    let version = i64::try_from(table.version()).map_err(|_| {
+        KrishivError::from(InternalError {
+            message: format!("Delta table version {} is out of range", table.version()),
+        })
+    })?;
+    let identity = TableIdentity::new(
+        TableFormatIdentity::Delta {
+            metadata_id: table.metadata_id().to_owned(),
+            root: krishiv_common::secret::OptionValue::from_user("root", table.root()),
+        },
+        TableStorage::Node,
+    );
+    Ok((TableVersion(version), Arc::new(identity)))
+}
 
 /// Whether `key` is `readChangeFeed` or its older name.
 pub(crate) fn is_change_feed_key(key: &str) -> bool {
@@ -272,6 +294,26 @@ impl DeltaReads {
             Url::parse(&text).map_err(|e| internal(&format!("the Delta table URL {text}: {e}")))?
         };
         Ok((at.store, url))
+    }
+
+    /// An engine over the table `source` reads that outlives this query: its kernel calls end
+    /// with the returned token, not with the query's (a changelog subscription's).
+    pub(crate) fn long_lived_engine(
+        &self,
+        source: &ReadSource,
+    ) -> Result<(DeltaEngine, Arc<CancellationToken>), KrishivError> {
+        let (store, root) = self.root_of(source)?;
+        let cancel = Arc::new(CancellationToken::new());
+        let engine = DeltaEngine::new(
+            self.io.clone(),
+            store,
+            root,
+            self.runtime.clone(),
+            DeltaLimits::from_config(&self.config),
+            Arc::clone(&cancel),
+            LogPool::process(&self.config),
+        )?;
+        Ok((engine, cancel))
     }
 
     pub(super) fn engine(&self, store: StoreId, root: Url) -> Result<DeltaEngine, KrishivError> {
@@ -691,7 +733,7 @@ fn same_columns(
     }
 }
 
-fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
+pub(crate) fn columns_of(table: &DeltaTable) -> Result<Vec<TableColumn>, KrishivError> {
     fields_columns(&table.schema())
 }
 

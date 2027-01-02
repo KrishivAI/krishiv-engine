@@ -10,10 +10,16 @@ use super::{NonIncrementalOp, RecomputeCause, RefreshReason};
 
 /// The operators with no [`NonIncrementalOp`] variant of their own that the classifier names:
 /// `(name, text, what to do instead)`.
-pub const OTHER_OPERATORS: [(&str, &str, &str); 8] = [
+pub const OTHER_OPERATORS: [(&str, &str, &str); 10] = [
     ("sample", "TABLESAMPLE", ACCEPT),
     ("table_function", "a table function", ACCEPT),
     ("collect_metrics", "a metrics collector (observe)", ACCEPT),
+    (
+        "event_time_watermark",
+        "an event-time watermark (withWatermark)",
+        ACCEPT,
+    ),
+    ("stream_deduplicate", "dropDuplicates over a stream", ACCEPT),
     ("metric_view", "a read of a metric view", ACCEPT),
     ("lateral_join", "a lateral join", ACCEPT),
     (
@@ -176,6 +182,7 @@ impl RefreshReason {
                  krishiv.ivm.lateRetraction is full_refresh"
             }
             Self::CostModelFull => "the cost model estimated that a full recompute is cheaper",
+            Self::IncrementalPlanFailed => "building the plan of the incremental refresh failed",
             Self::Unknown(raw) => return Cow::Owned(raw.as_str().to_owned()),
         })
     }

@@ -17,8 +17,6 @@ deletes and an overwrite, iceberg-iceberg and iceberg-Parquet joins, aggregates.
 
 Known gaps, pinned by tests so a fix shows up as a failure to remove the marker:
 
-- Time travel (`VERSION AS OF`, `TIMESTAMP AS OF`) on an Iceberg table is refused in 0.3 (`docs/connectors/iceberg.md`);
-  `test_time_travel_is_refused_not_ignored` pins the refusal, a strict `xfail` the intended result.
 - Krishiv's data files embed an Arrow schema whose string columns are `string_view`. pyarrow cannot filter one by a
   string literal, nor merge it with a `string` column of a file PyIceberg wrote, so a PyIceberg row filter on a string
   column and a scan over files of both writers fail (`test_string_filter_reads_krishiv_written_rows`,
@@ -53,11 +51,10 @@ summary (`.github/workflows/iceberg-interop.yml`). The container the suite start
 PyIceberg's `SqlCatalog` and Krishiv's declared `sql` catalog open the same `catalog.db` (IF-2a PR 1).
 
 - `test_a_*`: PyIceberg writes a partitioned table, Krishiv reads it (rows checked against PyIceberg's own scan), sees a
-  later PyIceberg commit, and time-travels to the first snapshot (expected to fail until the session accepts
-  `VERSION AS OF` on declared tables).
+  later PyIceberg commit, and time-travels to the first snapshot with `VERSION AS OF`.
 - `test_b_*`: PyIceberg creates the table, Krishiv appends, PyIceberg reads. A strict `xfail`: the `sql` catalog type
-  has no `write` option on main (`KRISHIV_INVALID_CONFIG_VALUE`), only `iceberg-rest` does. It fails, and the marker
-  is removed, when writes through the `sql` catalog land (IF-2a step 3).
+  refuses table writes on purpose (`UNSUPPORTED_FEATURE.TABLE_OPERATION`; its `option.write` covers views only). Only that
+  refusal counts as the expected failure. The marker goes when writes through the `sql` catalog land (IF-2a step 3).
 
 PyIceberg is pinned in `uv.lock`. CI runs the suite on the abi3 wheel leg of `ci.yml` (`wheels`); locally:
 
@@ -89,3 +86,17 @@ has remote signing, which Krishiv refuses on read (`KRISHIV_UNSUPPORTED_FEATURE`
   `s3.us-east-1.amazonaws.com`. `allowConfigKeys = s3.endpoint` does not apply
   the vended endpoint either: the declaration accepts the key and nothing reads it.
 - Same `string_view` limit as above: appends are integer columns only.
+
+## Users without rights (Lakekeeper, OpenFGA, Keycloak)
+
+`test_lakekeeper_permissions.py` starts a second Lakekeeper with OpenFGA rules, Keycloak for the sign-in and one
+`krishiv server` with `auth = delegated`, `delegation = forward` and `storage = vended`. `peter` may read the schema
+`tpch`; `anna` may not, and holds the same Krishiv role. The checks: reads by name, before and after peter's in the same
+server; writes; the data and metadata files by path; listings, `EXPLAIN` and a view; and a right taken away while the
+server runs, which ends within the 30 s for which Krishiv keeps a user's table metadata. Over Flight SQL the tests
+cover reads by name, the shared cache and the files by path. A second catalog on the same warehouse has
+`delegation = exchange`: Krishiv gets the token for it from Keycloak, logged in as its own client.
+
+It needs `KRISHIV_SERVER_BIN`, a `krishiv` built with `cloud,iceberg,connect,flight-sql,catalog-iceberg-rest`, and
+`pyspark-client` and `adbc-driver-flightsql` in the Python environment. Without the variable the module is skipped. The
+nightly job builds the binary and sets it; the merge queue does not run this module.

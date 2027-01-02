@@ -94,8 +94,13 @@ impl OpGuard {
         self.op.finish();
     }
 
+    /// The operation, for work that outlives a borrow of the guard.
+    pub(crate) fn operation(&self) -> Arc<Operation> {
+        Arc::clone(&self.op)
+    }
+
     /// The run or fetch failed.
-    fn fail(&self) {
+    pub(crate) fn fail(&self) {
         self.op.fail();
     }
 }
@@ -433,6 +438,7 @@ impl FlightSqlServer {
         let query_start = now_micros();
         let pending = Payload {
             owner: call.owner.clone(),
+            platform_tags: call.platform_tags.clone(),
             sql: Arc::clone(&sql),
             query_start_micros: query_start,
             kind: Kind::Pending,
@@ -441,7 +447,6 @@ impl FlightSqlServer {
             work: Arc::new(Mutex::new(Some(
                 call.entry.session().runtime().begin_work(),
             ))),
-            platform_tags: call.platform_tags.clone(),
         };
         // 1. The slot (count and text bytes, with eviction); a refusal here runs nothing.
         let inserted = inner
@@ -475,12 +480,13 @@ impl FlightSqlServer {
         // Classified first: a query is analyzed and nothing runs; anything else is not run by
         // the classification and runs once below, under the operation.
         let gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
         let options = QueryOptions::new()
             .query_start(query_start)
-            .tags(tags.iter());
+            .tags(tags.iter())
+            .platform_tags(call.platform_tags.clone());
         let classified = session
-            .sql_query_with(&sql, options.platform_tags(call.platform_tags.clone()))
+            .sql_query_with(&sql, options)
             .await
             .map_err(|e| op_failed(&op, &e))?;
         let outcome = match classified {
@@ -686,7 +692,7 @@ impl FlightSqlServer {
             .reserve(limits.batch_bytes.saturating_add(limits.data_bytes))
             .await
             .ok_or_else(shutting_down)?;
-        let session = entry.session();
+        let session = &call.session;
         let consumer =
             ConsumerHandle::register(session.runtime().memory(), RESPONSE_CONSUMER, None);
         let (schema, batches): (
@@ -780,10 +786,7 @@ impl FlightSqlServer {
         // a command running in the same session is left alone.
         let live = payload.live.cancel();
         if !live.is_empty()
-            && let Ok(entry) =
-                inner
-                    .manager
-                    .get_with(caller, &sid, krishiv_session::auth::Surface::FlightSql)
+            && let Ok(entry) = inner.manager.get_with(caller, &sid, Surface::FlightSql)
         {
             for op in live {
                 if op.cancel() {

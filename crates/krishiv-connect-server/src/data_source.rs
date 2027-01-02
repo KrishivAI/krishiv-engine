@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use arrow_schema::SchemaRef;
 use krishiv_common::error::{KrishivError, KrishivUnsupportedFeature};
+use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_connect::translate::{DataSourceRead, PythonDataSource};
 use krishiv_session::{PythonSourceIdentity, SourceGuard, SourceLoad, SourcePlanner, SourceRead};
 use krishiv_sql::ParserOptions;
@@ -16,6 +17,10 @@ use krishiv_types::StructType;
 use sha2::{Digest, Sha256};
 
 use crate::manager::SessionEntry;
+
+mod secrets;
+
+pub use secrets::SourceSecrets;
 
 /// The names Spark resolves to its own sources, lower-case and sorted: none can be registered.
 const BUILTIN: &[&str] = &[
@@ -119,6 +124,8 @@ pub struct SourceSpec {
     pub spill_dir: PathBuf,
     /// The most bytes one partition may keep there.
     pub max_spill_bytes: u64,
+    /// The secrets among the options; the errors of the source's code must not show them.
+    pub secrets: SourceSecrets,
 }
 
 impl std::fmt::Debug for SourceSpec {
@@ -154,7 +161,8 @@ impl std::fmt::Debug for LoadedSource {
 }
 
 /// Loads the source `read` names and puts its table in the session. The table lives as long as the
-/// returned guard. The caller has checked that the principal may run client code.
+/// returned guard, and with a plan id as long as the session keeps the load
+/// ([`SessionEntry::keep_source`]). The caller has checked that the principal may run client code.
 ///
 /// # Errors
 /// `DATA_SOURCE_NOT_FOUND` when nothing is registered under the name, the class's own failure
@@ -163,24 +171,19 @@ impl std::fmt::Debug for LoadedSource {
 pub(crate) async fn load(
     entry: &SessionEntry,
     read: &DataSourceRead,
-) -> Result<(String, SourceGuard), KrishivError> {
+) -> Result<(String, Arc<SourceGuard>), KrishivError> {
     static LOADS: AtomicU64 = AtomicU64::new(0);
     let session = entry.session();
     let mut options = Vec::with_capacity(read.options.len());
     for (name, value) in &read.options {
-        let Some(value) = value.as_plain() else {
-            return Err(KrishivUnsupportedFeature {
-                feature: "a secret reference in the options of a Python data source".to_owned(),
-            }
-            .into());
-        };
-        options.push((name.clone(), value.to_owned()));
+        options.push((name.clone(), option_text(value)?));
     }
     let ddl = read
         .schema
         .as_ref()
         .map(|schema| crate::analyze::types::to_ddl(schema, session.spark_profile().name_rule()));
-    let spec = spec(entry, options.clone(), read.schema.clone());
+    let mut spec = spec(entry, options.clone(), read.schema.clone());
+    spec.secrets = SourceSecrets::of(&read.name, read.options.iter());
     let (registered, loaded) = entry
         .python()
         .load_source(session, &read.name, spec)
@@ -203,7 +206,25 @@ pub(crate) async fn load(
         loaded.source,
         loaded.planner,
     )?;
+    let guard = Arc::new(guard);
+    if read.plan_id.is_some() {
+        entry.keep_source(&name, &guard);
+    }
     Ok((name, guard))
+}
+
+/// The text of an option as the client wrote it, a password or a URL with one included: the class is
+/// the client's own code. Only a reference to a secret the client does not hold is refused.
+fn option_text(value: &OptionValue) -> Result<String, KrishivError> {
+    match value {
+        OptionValue::Plain(text) => Ok(text.clone()),
+        OptionValue::Secret(SecretValue::Inline(secret)) => Ok(secret.expose_secret().to_owned()),
+        OptionValue::Url(url) => Ok(url.expose_secret().expose_secret().to_owned()),
+        OptionValue::Secret(SecretValue::Reference { .. }) => Err(KrishivUnsupportedFeature {
+            feature: "a secret reference in the options of a Python data source".to_owned(),
+        }
+        .into()),
+    }
 }
 
 /// The load `options` and `schema` ask for, under the session's settings.
@@ -234,6 +255,7 @@ fn spec(
         max_spill_bytes: set("krishiv.spill.maxBytes")
             .and_then(|value| value.parse().ok())
             .unwrap_or(spill.max_bytes),
+        secrets: SourceSecrets::default(),
     }
 }
 
@@ -241,19 +263,21 @@ fn spec(
 /// own, so waiting for a worker there blocks no async task.
 #[cfg(target_os = "linux")]
 pub(crate) mod pool {
+    use std::any::Any;
     use std::sync::Arc;
 
     use futures::executor::{block_on, block_on_stream};
+    use futures::future::BoxFuture;
     use krishiv_common::error::KrishivError;
     use krishiv_connect::translate::parse_datatype_string;
     use krishiv_exec::SourceFilter;
     use krishiv_session::{
-        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, SourcePlanner,
-        SourceRead,
+        PartitionBatches, PartitionedSource, PlannedPartitions, PlannedRead, ReadStop,
+        SourcePlanner, SourceRead, wait_for_source_call,
     };
-    use krishiv_udf_pool::{SourceClass, SourceInstance, SourceReadLimits};
+    use krishiv_udf_pool::{SessionUdfs, SourceClass, SourceInstance, SourceReadLimits};
 
-    use super::{LoadedSource, SourceSpec};
+    use super::{LoadedSource, SourceSecrets, SourceSpec};
 
     /// Constructs `class` on a worker as `spec` asks.
     pub(crate) async fn load(
@@ -265,7 +289,8 @@ pub(crate) mod pool {
             .create(&spec.options, spec.schema.as_ref(), move |text| {
                 parse_datatype_string(text, &parser)
             })
-            .await?;
+            .await
+            .map_err(|e| spec.secrets.hide(e))?;
         let schema = instance.arrow_schema();
         let source = Arc::new(PoolSource {
             instance,
@@ -275,6 +300,7 @@ pub(crate) mod pool {
                 max_spill_bytes: spec.max_spill_bytes,
             },
             pushdown: spec.pushdown,
+            secrets: spec.secrets,
         });
         let planner = spec
             .pushdown
@@ -286,34 +312,69 @@ pub(crate) mod pool {
         })
     }
 
+    #[derive(Clone)]
     struct PoolSource {
         instance: SourceInstance,
         limits: SourceReadLimits,
         pushdown: bool,
+        secrets: SourceSecrets,
     }
 
     impl PoolSource {
-        fn planned(&self, filters: &[SourceFilter]) -> Result<PoolPlanned, KrishivError> {
+        /// The planned read; dropping the future stops the worker that plans it.
+        async fn planned(self, filters: Vec<SourceFilter>) -> Result<PoolPlanned, KrishivError> {
+            let read = self
+                .instance
+                .plan(&filters, self.pushdown)
+                .await
+                .map_err(|e| self.secrets.hide(e))?;
             Ok(PoolPlanned {
-                read: block_on(self.instance.plan(filters, self.pushdown))?,
-                limits: self.limits.clone(),
+                read,
+                limits: self.limits,
+                secrets: self.secrets,
             })
+        }
+
+        fn on(&self, host: &dyn Any) -> Option<Arc<Self>> {
+            Some(Arc::new(Self {
+                instance: self
+                    .instance
+                    .for_session(host.downcast_ref::<SessionUdfs>()?),
+                ..self.clone()
+            }))
         }
     }
 
     impl PartitionedSource for PoolSource {
         fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
-            Ok(Arc::new(self.planned(&[])?))
+            Ok(Arc::new(block_on(self.clone().planned(Vec::new()))?))
+        }
+
+        fn plan_async(
+            &self,
+        ) -> Option<BoxFuture<'static, Result<Arc<dyn PlannedPartitions>, KrishivError>>> {
+            let planned = self.clone().planned(Vec::new());
+            Some(Box::pin(async move {
+                Ok(Arc::new(planned.await?) as Arc<dyn PlannedPartitions>)
+            }))
+        }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PartitionedSource>> {
+            Some(self.on(host)?)
         }
     }
 
     impl SourcePlanner for PoolSource {
         fn plan(&self, filters: &[SourceFilter]) -> Result<PlannedRead, KrishivError> {
-            let planned = self.planned(filters)?;
+            let planned = wait_for_source_call(Box::pin(self.clone().planned(filters.to_vec())))?;
             Ok(PlannedRead {
                 pushed: planned.read.pushed.clone(),
                 read: SourceRead::Partitions(Arc::new(AlreadyPlanned(Arc::new(planned)))),
             })
+        }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn SourcePlanner>> {
+            Some(self.on(host)?)
         }
     }
 
@@ -324,11 +385,30 @@ pub(crate) mod pool {
         fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
             Ok(Arc::clone(&self.0))
         }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PartitionedSource>> {
+            Some(Arc::new(Self(self.0.for_host(host)?)))
+        }
     }
 
     struct PoolPlanned {
         read: krishiv_udf_pool::SourceRead,
         limits: SourceReadLimits,
+        secrets: SourceSecrets,
+    }
+
+    /// A read nobody else can stop: its guard is dropped after the batches, since dropping it ends them.
+    struct WholeRead {
+        batches: PartitionBatches,
+        _stop: Option<ReadStop>,
+    }
+
+    impl Iterator for WholeRead {
+        type Item = <PartitionBatches as Iterator>::Item;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.batches.next()
+        }
     }
 
     impl PlannedPartitions for PoolPlanned {
@@ -337,10 +417,38 @@ pub(crate) mod pool {
         }
 
         fn open(&self, partition: usize) -> Result<PartitionBatches, KrishivError> {
-            let batches = self.read.open(partition, self.limits.clone())?;
-            Ok(Box::new(block_on_stream(batches)))
+            let (batches, stop) = self.open_stoppable(partition)?;
+            Ok(Box::new(WholeRead {
+                batches,
+                _stop: stop,
+            }))
+        }
+
+        fn open_stoppable(
+            &self,
+            partition: usize,
+        ) -> Result<(PartitionBatches, Option<ReadStop>), KrishivError> {
+            let batches = self
+                .read
+                .open(partition, self.limits.clone())
+                .map_err(|e| self.secrets.hide(e))?;
+            let stop = batches.canceller().map(|c| Box::new(c) as ReadStop);
+            let secrets = self.secrets.clone();
+            let batches = block_on_stream(batches).map(move |b| b.map_err(|e| secrets.hide(e)));
+            Ok((Box::new(batches), stop))
+        }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PlannedPartitions>> {
+            Some(Arc::new(Self {
+                read: self.read.for_session(host.downcast_ref::<SessionUdfs>()?),
+                limits: self.limits.clone(),
+                secrets: self.secrets.clone(),
+            }))
         }
     }
+
+    #[cfg(test)]
+    mod tests;
 }
 
 #[cfg(test)]
@@ -354,6 +462,25 @@ mod tests {
         assert!(is_builtin("parquet"));
         assert!(is_builtin("org.apache.spark.sql.jdbc"));
         assert!(!is_builtin("mine"));
+    }
+
+    #[test]
+    fn inline_secrets_reach_the_class_and_references_do_not() {
+        for (key, text) in [
+            ("host", "db"),
+            ("password", "pw"),
+            ("token", "abc"),
+            ("url", "https://user:pw@db/x?token=abc"),
+        ] {
+            let value = OptionValue::from_user(key, text);
+            assert_eq!(value.as_plain().is_some(), key == "host", "{key}");
+            assert_eq!(option_text(&value).unwrap(), text, "{key}");
+        }
+        let error = option_text(&OptionValue::reference("scope", "key")).unwrap_err();
+        assert_eq!(
+            error.error_class(),
+            krishiv_common::error::ErrorClass::KrishivUnsupportedFeature
+        );
     }
 
     #[test]
@@ -376,6 +503,7 @@ mod tests {
             max_records_per_batch: 10,
             spill_dir: PathBuf::from("/hidden-dir"),
             max_spill_bytes: 1,
+            secrets: SourceSecrets::default(),
         };
         let shown = format!("{spec:?}");
         assert!(

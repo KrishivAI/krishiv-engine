@@ -5,6 +5,8 @@
 
 #[path = "common/inventory.rs"]
 mod inventory;
+#[path = "common/secrets.rs"]
+mod secrets;
 
 use krishiv_exec::physical::PhysNode;
 use krishiv_plan_codec::features::{Construct, feature_of};
@@ -175,7 +177,15 @@ fn the_header_lists_exactly_the_features_in_use() {
     assert_eq!(message("stream_exchange").features, ["stream_exchange"]);
     assert_eq!(message("stream_join_time").features, ["stream_join_v1"]);
     assert_eq!(message("stream_dedup_within").features, ["stream_dedup_v1"]);
+    assert_eq!(
+        message("stream_aggregate_time").features,
+        ["stream_aggregate_time_v1"]
+    );
     assert_eq!(message("stream_limit").features, ["stream_limit_v1"]);
+    assert_eq!(
+        message("stream_watermark").features,
+        ["stream_watermark_v1"]
+    );
     assert_eq!(message("stream_topn_append").features, ["stream_topn_v1"]);
     for name in ["stream_window_changes", "stream_window_append"] {
         assert_eq!(
@@ -259,9 +269,11 @@ fn the_header_lists_exactly_the_features_in_use() {
         ["legacy_statistical_aggregate", "moment_aggregates"]
     );
     // Every registered feature occurs in some inventory case.
+    let mut all = cases();
+    all.extend(secrets::secret_cases());
     for f in Feature::ALL {
         assert!(
-            cases().iter().any(|(_, p)| plan_features(p).contains(f)),
+            all.iter().any(|(_, p)| plan_features(p).contains(f)),
             "{f}: no inventory case uses it"
         );
     }
@@ -918,7 +930,9 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
         ("stream_exchange_source", &["stream_exchange"][..]),
         ("stream_join_window", &["stream_join_v1"][..]),
         ("stream_dedup_window", &["stream_dedup_v1"][..]),
+        ("stream_aggregate_time", &["stream_aggregate_time_v1"][..]),
         ("stream_limit", &["stream_limit_v1"][..]),
+        ("stream_watermark", &["stream_watermark_v1"][..]),
         ("stream_topn_changes", &["stream_topn_v1"][..]),
         ("stream_window_changes", &["stream_window_v1", "window"][..]),
     ] {
@@ -1000,6 +1014,24 @@ fn a_reader_without_a_feature_refuses_the_plan_naming_it() {
             missing: vec!["spark_dpp_filter".to_owned()]
         }
     );
+    // A reader without `pinned_schema` refuses a read and a write of a
+    // version under another schema (it would use the version's own).
+    for (name, missing) in [
+        ("pinned_schema", vec!["pinned_schema".to_owned()]),
+        (
+            "pinned_schema_write",
+            vec!["pinned_schema".to_owned(), "table_write".to_owned()],
+        ),
+        // A reader that dropped the branch would commit to main.
+        (
+            "table_write_branch",
+            vec!["table_write".to_owned(), "table_write_branch".to_owned()],
+        ),
+    ] {
+        let bytes = encode(&cases().into_iter().find(|(n, _)| n == name).unwrap().1).unwrap();
+        let err = decode_with(&bytes, &Limits::default(), &ReaderFeatures::only([])).unwrap_err();
+        assert_eq!(err, CodecError::UnsupportedFeatures { missing }, "{name}");
+    }
     // A reader without `variant_scan_request` refuses a scan with pushed
     // variant extractions (it would return the variant, not the struct).
     let bytes = encode(
@@ -2585,6 +2617,18 @@ fn a_partial_aggregate_is_a_feature_only_below_a_join() {
         }),
         ..join_plan(JoinType::Inner)
     })));
+    // A two-phase aggregate under a join counts too, as released readers
+    // expect of the header.
+    let mut two_phase = partial_aggregate();
+    let PhysNode::Aggregate { input, aggregate } = &mut two_phase else {
+        panic!("the inventory's partial aggregate is an aggregate");
+    };
+    **input = partial_aggregate();
+    aggregate.output = krishiv_exec::aggregate::AggregateOutput::Final;
+    assert!(has(PhysNode::HashJoin(HashJoinPlan {
+        probe: Box::new(two_phase),
+        ..join_plan(JoinType::Inner)
+    })));
     // In a shared plan too: every tree of the plan counts.
     let shared = plan_of(PhysNode::OneRow)
         .with_shared(vec![krishiv_exec::physical::SharedPlan {
@@ -3256,6 +3300,7 @@ fn ivm_node(m: &mut pb::PhysicalPlan) -> &mut pb::node::Kind {
                     | pb::node::Kind::StreamSymmetricJoin(_)
                     | pb::node::Kind::StreamDedup(_)
                     | pb::node::Kind::StreamLimit(_)
+                    | pb::node::Kind::StreamWatermark(_)
                     | pb::node::Kind::StreamTopN(_)
                     | pb::node::Kind::StreamWindow(_)
                     | pb::node::Kind::StreamIncAggregate(_)
@@ -3369,6 +3414,25 @@ fn malformed_stream_nodes_are_refused() {
             }
         }),
         "a change feed's scan is missing",
+    );
+    // The columns 0 and 2 are the grouping keys.
+    let no_key = "a stream aggregate whose event time is no grouping key";
+    corrupt(
+        corrupted("stream_aggregate_time", |k| {
+            if let Kind::StreamIncAggregate(a) = k {
+                a.time.as_mut().unwrap().column = 1;
+            }
+        }),
+        no_key,
+    );
+    let mut plan = inventory::stream_aggregate(krishiv_exec::physical::OperatorId(2));
+    plan.time = Some(krishiv_exec::physical::StreamDedupTime {
+        column: 1,
+        window: false,
+    });
+    assert_eq!(
+        encode(&plan_of(PhysNode::StreamIncAggregate(plan))).unwrap_err(),
+        CodecError::Unsupported(no_key.to_owned())
     );
     for case in ["ivm_inc_aggregate", "ivm_recompute_groups"] {
         let setting = |change: fn(&mut pb::AggregateNode), what: &str| {
@@ -3746,6 +3810,19 @@ fn malformed_stream_limits_and_top_ns_are_refused() {
         other => panic!("not a stream limit: {other:?}"),
     });
     assert_eq!(e, CodecError::Corrupt(no_id.to_owned()));
+
+    let negative = "a watermark with a negative delay";
+    let e = corrupted("stream_watermark", |k| match k {
+        pb::node::Kind::StreamWatermark(w) => w.delay_us = -1,
+        other => panic!("not a stream watermark: {other:?}"),
+    });
+    assert_eq!(e, CodecError::Corrupt(negative.to_owned()));
+    let mut w = inventory::stream_watermark();
+    w.delay_us = -1;
+    assert_eq!(
+        encode(&inventory::plan_of(PhysNode::StreamWatermark(w))).unwrap_err(),
+        CodecError::Unsupported(negative.to_owned())
+    );
 
     for (change, expected) in [
         (
@@ -4208,6 +4285,56 @@ fn a_pinned_table_write_needs_its_feature() {
     }
 }
 
+/// An append with a push stream's mark needs `ingest_mark` (semantic: a reader without it would
+/// write the rows and lose the offset); an append without one lists none.
+#[test]
+fn an_append_with_an_ingest_mark_needs_its_feature() {
+    assert_eq!(Feature::IngestMark.kind(), FeatureKind::Semantic);
+    assert_eq!(feature_of(Construct::IngestMark), Some(Feature::IngestMark));
+    let name = "table_write_ingest_mark";
+    let features = message(name).features;
+    assert!(features.contains(&"ingest_mark".to_owned()), "{features:?}");
+    let root = cases().into_iter().find(|(n, _)| n == name).unwrap().1;
+    let bytes = encode(&root).unwrap();
+    let err = decode_with(
+        &bytes,
+        &Limits::default(),
+        &ReaderFeatures::only(
+            Feature::ALL
+                .iter()
+                .copied()
+                .filter(|f| *f != Feature::IngestMark),
+        ),
+    )
+    .unwrap_err();
+    let CodecError::UnsupportedFeatures { missing } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(missing, vec!["ingest_mark".to_owned()]);
+    assert_eq!(decode(&bytes).unwrap(), root);
+    // The write reads its options whatever their case, so the feature is listed for any.
+    let mut upper = root.root().clone();
+    let PhysNode::TableWrite {
+        request: krishiv_exec::physical::TableWriteRequest::Write(w),
+        ..
+    } = &mut upper
+    else {
+        panic!("{upper:?}");
+    };
+    w.options = w
+        .options
+        .iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v.clone()))
+        .collect();
+    let listed = krishiv_plan_codec::features::plan_features(&plan_of(upper));
+    assert!(listed.contains(&Feature::IngestMark), "{listed:?}");
+    let features = message("table_write").features;
+    assert!(
+        !features.contains(&"ingest_mark".to_owned()),
+        "{features:?}"
+    );
+}
+
 /// A rewrite's conflict filter needs `table_write_conflict`, an optimization: the same write without the
 /// filter and its columns is the older plan byte for byte, and its commit takes every row as read.
 #[test]
@@ -4240,22 +4367,35 @@ fn a_conflict_filter_needs_its_feature_and_can_be_left_out() {
     assert_eq!(missing, vec![id]);
     assert_eq!(decode(&bytes).unwrap(), root);
 
-    let mut node = root.root().clone();
-    let PhysNode::TableWrite {
-        request: TableWriteRequest::RowLevel(r),
-        ..
-    } = &mut node
-    else {
-        panic!("{node:?}");
+    let conflict = |filtered: bool, columns: bool| {
+        let mut node = root.root().clone();
+        let PhysNode::TableWrite {
+            request: TableWriteRequest::RowLevel(r),
+            ..
+        } = &mut node
+        else {
+            panic!("{node:?}");
+        };
+        // The fields themselves: `with_conflict_filter` never leaves one without the other.
+        if !filtered {
+            r.conflict_filter = None;
+        }
+        if !columns {
+            r.conflict_columns.clear();
+        }
+        krishiv_exec::physical::PhysicalPlan::new(
+            node,
+            std::sync::Arc::clone(root.schema()),
+            root.explain().clone(),
+            root.env().clone(),
+        )
+        .with_warnings(root.warnings().to_vec())
     };
-    *r = r.clone().with_conflict_filter(None, Vec::new());
-    let root = krishiv_exec::physical::PhysicalPlan::new(
-        node,
-        std::sync::Arc::clone(root.schema()),
-        root.explain().clone(),
-        root.env().clone(),
-    )
-    .with_warnings(root.warnings().to_vec());
+    for (filtered, columns) in [(true, false), (false, true)] {
+        let err = encode(&conflict(filtered, columns)).unwrap_err();
+        assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+    }
+    let root = conflict(false, false);
     let masked = encode(&root).unwrap();
     assert_eq!(masked, encode(&case("table_write_row_level")).unwrap());
     assert_eq!(
@@ -4596,8 +4736,8 @@ fn text_scans_and_writes_under_legacy_list_the_feature() {
     assert!(!lists(write("csv"), inventory::env()));
 }
 
-/// A connector read is local only in 0.4 (IE-11d E7): encoding it fails with
-/// `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
+/// A connector read without a version (a stream source registered on the runtime) is local only: encoding it
+/// fails with `KRISHIV_CONNECTOR_UNAVAILABLE`, naming the connector and no option.
 #[test]
 fn a_connector_read_is_refused_at_encode() {
     let mut root = cases()
@@ -4669,7 +4809,7 @@ fn a_jdbc_scan_is_refused_at_encode() {
 /// its feature, and a reader without the feature refuses the plan (it would return the variant column itself,
 /// or read the partitions the filter prunes).
 #[test]
-fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
+fn a_change_feed_scan_lists_the_variant_dpp_and_pin_features() {
     let base = cases()
         .into_iter()
         .find(|(n, _)| n == "ivm_delta_scan")
@@ -4683,11 +4823,14 @@ fn a_change_feed_scan_lists_the_variant_and_dpp_features() {
         column: krishiv_io::ColumnPath::new("v"),
         fields: Vec::new(),
     }];
-    let mut dpp = plan;
+    let mut dpp = plan.clone();
     dpp.scan.runtime_filters[0].spark_dpp = true;
+    let mut pinned = plan;
+    pinned.scan.scan.version = Some(inventory::pinned_schema());
     for (feature, kind, scan) in [
         ("variant_scan_request", Feature::VariantScanRequest, variant),
         ("spark_dpp_filter", Feature::SparkDppFilter, dpp),
+        ("pinned_schema", Feature::PinnedSchema, pinned),
     ] {
         let bytes = encode(&plan_of(PhysNode::StreamDeltaScan(scan))).unwrap();
         let m = pb::PhysicalPlan::decode(bytes.as_slice()).unwrap();

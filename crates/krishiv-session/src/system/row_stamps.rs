@@ -14,7 +14,7 @@ pub(crate) struct Asked<'a> {
     pub(crate) operation: Option<&'a crate::QueryId>,
     /// The platform tags the statement is booked under.
     pub(crate) platform_tags: Option<&'a crate::auth::PlatformTags>,
-    /// The client's trace the statement belongs to.
+    /// The caller's trace context.
     pub(crate) trace: Option<crate::trace_context::RemoteParent>,
 }
 

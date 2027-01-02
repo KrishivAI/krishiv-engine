@@ -89,10 +89,11 @@ use super::delete_write::{
 use super::filter::{DeleteKey, Removals};
 use super::provider::IcebergTableProvider;
 use super::row_level::isolation;
-use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id, unique_u64};
+use super::sink::{WriteTarget, Written, io_clock, random_uuid, snapshot_id};
 use super::storage::delete_or_warn;
 use super::validate::{Checks, Isolation, Validation};
 use super::write::{DataFileWriter, TaskIds};
+use super::write_format::WriteFormat;
 use super::write_outcome;
 use crate::plan::deletes::referenced_data_file;
 use crate::plan::{DataFileEntry, DeleteFileEntry, DeleteKind, TaskDeletes};
@@ -103,9 +104,6 @@ pub(crate) const DELETE_MODE: &str = "write.delete.mode";
 pub(crate) const UPDATE_MODE: &str = "write.update.mode";
 /// `write.merge.mode`.
 pub(crate) const MERGE_MODE: &str = "write.merge.mode";
-
-/// The branch a row delta commits to.
-const BRANCH: &str = "main";
 
 /// Bytes charged per deleted position (uncompressed).
 const POSITION_BYTES: usize = 8;
@@ -311,11 +309,11 @@ impl MergeOnReadWrite {
     /// The writer of one task (`partition_id`, Java's partition id in file
     /// names), its data files' and loaded deletes' memory drawn from `mem`.
     #[must_use]
-    pub(crate) fn task(self: &Arc<Self>, partition_id: u32, mem: Arc<ConsumerHandle>) -> MorTask {
+    pub(crate) fn task(self: &Arc<Self>, partition_id: u64, mem: Arc<ConsumerHandle>) -> MorTask {
         MorTask {
             write: Arc::clone(self),
             partition_id,
-            attempt_id: unique_u64(),
+            attempt_id: super::sink::unique_u64(),
             charge: mem.reservation(),
             pending: 0,
             mem,
@@ -385,7 +383,7 @@ impl MergeOnReadWrite {
         // E34: the statement committed before (a retry opens the table anew): nothing is committed
         // and this attempt's files are orphans, deleted here (not left to `Written`'s best-effort drop).
         let mv = self.mv.as_ref();
-        let branch = mv.map_or(BRANCH, |m| m.branch.as_str());
+        let branch = mv.map_or(t.branch.as_str(), |m| m.branch.as_str());
         let key = self.idempotency_key.as_deref();
         if let Some(found) = write_outcome::deduplicated(base, branch, key) {
             written.delete().await;
@@ -622,7 +620,7 @@ struct Touched {
 /// One task's writer of a [`MergeOnReadWrite`] (module docs).
 pub(crate) struct MorTask {
     write: Arc<MergeOnReadWrite>,
-    partition_id: u32,
+    partition_id: u64,
     attempt_id: u64,
     mem: Arc<ConsumerHandle>,
     /// What the positions and the delete files held in memory are charged to.
@@ -885,6 +883,7 @@ impl MorTask {
             metadata: base,
         };
         let schema = base.current_schema();
+        let format = WriteFormat::of_deletes(base.properties())?;
         for (n, d) in touched.iter().enumerate() {
             let f = &d.entry.file;
             let spec = base.partition_spec_by_id(f.spec_id).ok_or_else(|| {
@@ -898,7 +897,7 @@ impl MorTask {
                 self.attempt_id,
                 &w.write_id,
                 n,
-                "parquet",
+                format.extension(),
             );
             let location = locations.location(spec, schema, &partition, &name)?;
             // The file is built whole in memory: its positions, sorted, are the bound.
@@ -910,6 +909,7 @@ impl MorTask {
             guard.data.push(location.clone());
             let file = write_position_deletes(
                 &target,
+                &format,
                 &location,
                 &f.path,
                 f.spec_id,

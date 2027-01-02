@@ -447,7 +447,7 @@ impl ConfStore {
         (Arc::clone(&current.0), current.1)
     }
 
-    fn update(
+    pub(crate) fn update(
         &self,
         f: impl FnOnce(&mut Config) -> Result<(), KrishivError>,
     ) -> Result<(), KrishivError> {
@@ -695,6 +695,7 @@ pub(crate) fn is_modifiable(key: &str, profile: SparkProfile) -> bool {
                 && !krishiv_common::config::spark_default(profile.line(), key)
                     .is_some_and(|e| e.is_static)
                 && !krishiv_common::config::is_spark_core_key(key)
+                && !crate::secrets::is_secrets_key(key)
         }
     }
 }

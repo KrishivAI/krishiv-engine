@@ -17,18 +17,55 @@ EXPLAIN INCREMENTAL
 SELECT n_regionkey, count(*) AS n FROM nation GROUP BY n_regionkey;
 ```
 
-This release answers `EXPLAIN INCREMENTAL` for a query or a `CREATE MATERIALIZED VIEW ... AS query`. Refreshing a
-materialized view is not available yet.
+`EXPLAIN INCREMENTAL` takes a query or a `CREATE MATERIALIZED VIEW ... AS query`.
+
+## Creating and refreshing a view
+
+A materialized view is a Delta table in the warehouse that holds the rows of its query. The statement needs at least
+one of the clauses `PRIMARY KEY`, `REFRESH MANUAL` and `INCREMENTAL`, and a build with Delta support:
+
+<!-- no-run: needs a Delta table named sales -->
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS daily_sales
+  PRIMARY KEY (day)
+  INCREMENTAL AUTO
+  AS SELECT day, sum(amount) AS total FROM sales GROUP BY day;
+
+REFRESH MATERIALIZED VIEW daily_sales;
+```
+
+- `CREATE` also runs the first refresh. If that refresh fails, the view stays, and `REFRESH MATERIALIZED VIEW` tries
+  again.
+- `REFRESH` does nothing when no source changed. `REFRESH MATERIALIZED VIEW daily_sales FULL` always computes every row
+  again.
+- A refresh applies only what changed when Krishiv is built with the `delta` and `streaming-state` features. The
+  released packages do not have `streaming-state`: there every refresh that finds a change recomputes the whole view,
+  and with `INCREMENTAL ALWAYS` it fails, so use `INCREMENTAL AUTO`.
+- Updated and deleted source rows are followed only when the source table has Delta's change data feed turned on
+  (`delta.enableChangeDataFeed`). Without it such a change recomputes the view, or fails with `INCREMENTAL ALWAYS`.
+- The query may not read temporary views, temporary functions or session variables, or a table under a row filter or
+  column mask.
+- The same holds at each refresh: if a temporary view has taken the name of a table the query reads, the refresh fails.
+- Rows are not checked to be unique on the `PRIMARY KEY`.
+- A materialized view cannot be renamed. `DROP TABLE` on it, or `DROP SCHEMA .. CASCADE` on its schema, also deletes
+  its definition and refresh history.
+- Without one of these clauses the statement is Spark's own, which only runs inside a [pipeline](pipelines.md).
+
+`CREATE OR REPLACE`, `REFRESH EVERY`, `USING iceberg`, a column list, `PARTITIONED BY`, `CLUSTER BY`, `LOCATION` and
+`TBLPROPERTIES` are refused for now.
 
 ## Keeping views across restarts
 
-This setting has no visible effect yet: no statement or API creates a materialized view in this release, so there
-is nothing to keep. It is the place where `krishiv server` will keep view definitions and refresh history, which
-otherwise live in memory and end with the process. It names a SQLite catalog file at startup:
+View definitions and refresh history live in memory and end with the process, unless `krishiv server` is given a
+SQLite catalog file to keep them in at startup:
 
 ```bash
 krishiv server --conf krishiv.materializedViews.catalog=/var/lib/krishiv/views.db
 ```
+
+The file keeps what `REFRESH MATERIALIZED VIEW` needs. The table name of a view, like that of every table in
+`spark_catalog`, is forgotten when the server stops; the view's rows stay readable by path, for example
+``SELECT * FROM delta.`/path/to/warehouse/daily_sales` ``.
 
 This needs a `krishiv` binary built with the `catalog-sql` and `delta` features. A file written by a newer
 Krishiv version is refused.
@@ -50,12 +87,12 @@ Krishiv version is refused.
   table, so keep one side small.
 - Uncorrelated scalar subqueries that are an aggregate without `GROUP BY`, such as `(SELECT max(y) FROM u)`. When
   the subquery's value changes, every row of the outer query is compared again.
-- `count`, `count_if`, `regr_count`, integer and DECIMAL `sum` and `try_sum`, and DECIMAL `avg`, also with one or
-  several `DISTINCT` argument sets.
+- `count`, `count_if`, `regr_count`, and `sum`, `try_sum`, `avg` and `try_avg`, also with one or several
+  `DISTINCT` argument sets. A sum of FLOAT or DOUBLE is kept exactly and rounded once, so its last digits can differ
+  from the query's own, which rounds at every row.
 
 Other aggregates stay incremental but recompute the groups a change touches:
 
-- a floating-point `sum` or `try_sum`, and `avg` of any type other than DECIMAL (integers included);
 - `min`, `max`, `min_by`, `max_by`, `mode`, `median` and the percentile functions;
 - the `approx_*` functions and `histogram_numeric`;
 - the `bit_*` and `bool_*` folds, `every`, `some` and `any`;
@@ -110,6 +147,8 @@ Sketch aggregates and user-defined aggregates are not incremental.
 | `sample` | TABLESAMPLE | accept a full refresh |
 | `table_function` | a table function | accept a full refresh |
 | `collect_metrics` | a metrics collector (observe) | accept a full refresh |
+| `event_time_watermark` | an event-time watermark (withWatermark) | accept a full refresh |
+| `stream_deduplicate` | dropDuplicates over a stream | accept a full refresh |
 | `metric_view` | a read of a metric view | accept a full refresh |
 | `lateral_join` | a lateral join | accept a full refresh |
 | `unknown_join` | a join type that cannot be analyzed here | accept a full refresh |
@@ -139,21 +178,36 @@ When several hold at once, the one listed first is reported first.
 | `source_schema_changed` | a source column the view reads changed type | full refresh | refresh fails | does not arise |
 | `expired_source_snapshot` | a source version the last refresh read is no longer available | full refresh | refresh fails | does not arise |
 | `late_retraction_full_refresh` | a source change retracted a row the view's state does not hold and krishiv.ivm.lateRetraction is full_refresh | full refresh | full refresh | does not arise |
+| `incremental_plan_failed` | building the plan of the incremental refresh failed | full refresh | refresh fails | does not arise |
 | `cost_model_full` | the cost model estimated that a full recompute is cheaper | full refresh | does not arise | does not arise |
 
 <!-- end generated: reasons -->
+
+An `INCREMENTAL AUTO` view is recomputed for `cost_model_full` when the changed rows would reach a large part of it:
+by default 30 percent of the view, or 80 percent when its largest source did not change. The settings
+`krishiv.ivm.recomputeThreshold.mixedPercent` and `krishiv.ivm.recomputeThreshold.dimensionPercent` move these
+limits; at 100 the changes are always applied. When a source does not record how many rows it changed, the refresh
+applies the changes. `INCREMENTAL ALWAYS` views are never recomputed for their cost.
 
 In a view with a `PRIMARY KEY`, columns outside the key may call non-deterministic functions. `rand(<seed>)` restarts
 its sequence at every refresh, so its values can repeat between refreshes; use `rand()` without a seed, or `uuid()`,
 when the values must differ.
 
-## Checking a view for drift
+## Views and `VACUUM`
 
-Like the catalog setting above, this has no visible effect until a release can create materialized views.
+A refresh reads what changed in a source table since the view's last refresh, so it needs the files of those versions.
+`VACUUM` of a source table keeps them, also with `RETAIN 0 HOURS`, and deletes them in the first run after the view is
+refreshed. A view that is never refreshed therefore keeps its sources' old files: refresh it or drop it.
+
+`VACUUM` fails before it deletes anything when it cannot read the views. It sees only the views the session loads: a
+`VACUUM` from another engine, or from a session without the view's catalog, does not keep these files. The next
+refresh then has the reason `expired_source_snapshot`: a full refresh under `AUTO`, an error under `ALWAYS`.
+
+## Checking a view for drift
 
 A view's table should always hold the rows of its query. To verify it, set an interval:
 
-<!-- no-run: no statement creates a materialized view in this release -->
+<!-- no-run: needs the view daily_sales of the example above -->
 ```sql
 SET krishiv.ivm.driftCheckInterval = 24h;
 REFRESH MATERIALIZED VIEW daily_sales;

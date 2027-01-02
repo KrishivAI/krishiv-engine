@@ -23,8 +23,8 @@ use iceberg::spec::{
 use iceberg::{TableRequirement, TableUpdate};
 use krishiv_common::error::{ErrorClass, KrishivError};
 use krishiv_exec::planner::{
-    INSERT_ONLY_OPTION, ReadContext, ReadFiles, RowLevelOperation, RowLevelTable, RowLevelWrite,
-    TableProvider,
+    INSERT_ONLY_OPTION, MERGE_ON_READ_OPTION, ROW_WRITE_COLUMN, ReadContext, ReadFiles,
+    RowLevelOperation, RowLevelTable, RowLevelWrite, TableProvider,
 };
 use krishiv_exec::{ROW_FILE_COLUMN, ROW_POSITION_COLUMN, ScanPushdown, Sink};
 use krishiv_types::batch::Batch;
@@ -34,6 +34,7 @@ use super::append_tests::{MAX, iceberg_rust_files};
 use super::commit::CommitTable;
 use super::lineage::{LAST_UPDATED, ROW_ID, lineage_fields};
 use super::merge::manifest_writer;
+use super::provider::IcebergTableProvider;
 use super::provider_tests::{Env, env, id_field, ixn_schema, render, session, write_parquet};
 use super::scan::read_manifest_files;
 use super::sink_tests::{
@@ -142,7 +143,11 @@ impl<'a> Dml<'a> {
         catalog: &Arc<Catalog>,
         op: RowLevelOperation,
     ) -> Self {
-        let p = provider(env, location, catalog);
+        Self::over(env, &provider(env, location, catalog), op)
+    }
+
+    /// The statement on the table `p` opened (a branch's, for `branch_write_tests`).
+    pub(super) fn over(env: &'a Env, p: &IcebergTableProvider, op: RowLevelOperation) -> Self {
         let lineage = p.snapshot().format_version >= 3;
         Self {
             env,
@@ -311,7 +316,7 @@ impl<'a> Dml<'a> {
         SchemaRef,
         Vec<RecordBatch>,
     ) {
-        // A scan that refuses the statement (a v3 merge-on-read UPDATE) is the statement's error.
+        // A scan that refuses the statement (an unknown mode) is the statement's error.
         let scan = match self.table.scan() {
             Ok(scan) => scan,
             Err(e) => return (Err(e), Arc::new(arrow_schema::Schema::empty()), Vec::new()),
@@ -319,17 +324,30 @@ impl<'a> Dml<'a> {
         let mut batches = self.query(scan, select);
         let schema = batches.first().map_or_else(
             || {
+                let merge = self.op == RowLevelOperation::Merge;
                 let mut f: Vec<_> = input_schema().fields().iter().cloned().collect();
+                if select.contains(ROW_ID) {
+                    for name in [ROW_ID, LAST_UPDATED] {
+                        f.push(Arc::new(arrow_schema::Field::new(name, A::Int64, true)));
+                    }
+                }
                 f.push(Arc::new(arrow_schema::Field::new(
                     ROW_FILE_COLUMN,
                     A::BinaryView,
-                    false,
+                    merge,
                 )));
                 f.push(Arc::new(arrow_schema::Field::new(
                     ROW_POSITION_COLUMN,
                     A::Int64,
-                    false,
+                    merge,
                 )));
+                if merge {
+                    f.push(Arc::new(arrow_schema::Field::new(
+                        ROW_WRITE_COLUMN,
+                        A::Boolean,
+                        false,
+                    )));
+                }
                 Arc::new(Schema::new(f))
             },
             RecordBatch::schema,
@@ -337,11 +355,26 @@ impl<'a> Dml<'a> {
         if batches.is_empty() {
             batches.push(RecordBatch::new_empty(Arc::clone(&schema)));
         }
-        let mut request =
-            RowLevelWrite::new(self.op, "`db`.`t`", Arc::clone(&schema), Vec::new(), None);
-        request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
-        let sink = self.table.rewriter(&request);
+        let sink = self.mor_rewriter(&schema, self.op == RowLevelOperation::Merge);
         (sink, schema, batches)
+    }
+
+    /// The rewriter for merge-on-read rows of `schema`; `mark` says the request carries the mark
+    /// a merge-on-read `MERGE` is planned with.
+    pub(super) fn mor_rewriter(
+        &self,
+        schema: &SchemaRef,
+        mark: bool,
+    ) -> Result<Arc<dyn Sink>, KrishivError> {
+        let mut request =
+            RowLevelWrite::new(self.op, "`db`.`t`", Arc::clone(schema), Vec::new(), None);
+        request.write_id = Some(format!("dml-{}", super::sink::unique_u64()));
+        if mark {
+            request
+                .options
+                .insert(MERGE_ON_READ_OPTION.to_owned(), "true".to_owned());
+        }
+        self.table.rewriter(&request)
     }
 
     /// Whether the statement's scan is refused (an unknown `write.*.mode`).
@@ -356,11 +389,17 @@ impl<'a> Dml<'a> {
         ))
     }
 
-    /// `UPDATE t SET name = value WHERE condition` in merge-on-read mode.
+    /// `UPDATE t SET name = value WHERE condition` in merge-on-read mode, with the lineage columns
+    /// on a v3 table.
     pub(super) fn mor_update(&self, condition: &str, value: &str) -> Result<(), KrishivError> {
+        let lineage = if self.lineage {
+            format!("{ROW_ID}, CAST(NULL AS BIGINT) AS {LAST_UPDATED}, ")
+        } else {
+            String::new()
+        };
         self.merge_on_read(&format!(
-            "SELECT id, x, {value} AS name, {ROW_FILE_COLUMN}, {ROW_POSITION_COLUMN} FROM t \
-             WHERE coalesce(({condition}), false)"
+            "SELECT id, x, {value} AS name, {lineage}{ROW_FILE_COLUMN}, {ROW_POSITION_COLUMN} \
+             FROM t WHERE coalesce(({condition}), false)"
         ))
     }
 

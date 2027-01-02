@@ -631,11 +631,12 @@ fn an_app_session_never_impersonates() {
     let mut caller = portal();
     caller.principal.acting_app = Some("orders".to_owned());
     for act_as in [ActAs::new("alice"), ActAs::new("portal")] {
-        assert!(denied(auth.impersonate_untagged(
+        assert!(denied(auth.impersonate(
             &caller,
             Surface::Connect,
             loopback(),
-            &act_as
+            &act_as,
+            &PlatformTagRequest::None
         )));
     }
 }
@@ -652,11 +653,12 @@ fn as_alice(auth: &ServerAuth, role: Option<Role>, groups: &[&str]) -> Authentic
         Method::Token,
     );
     let groups = groups.iter().map(|g| (*g).to_owned()).collect();
-    auth.impersonate_untagged(
+    auth.impersonate(
         &portal,
         Surface::Connect,
         loopback(),
         &ActAs::new("alice").with_groups(groups),
+        &PlatformTagRequest::None,
     )
     .expect("allowed")
 }
@@ -944,7 +946,14 @@ fn a_revoked_end_user_cannot_be_acted_for() {
         .finish();
     let auth = server(&[]);
     let act = |who: &str| {
-        auth.impersonate_untagged(&portal(), Surface::Connect, loopback(), &ActAs::new(who))
+        let tag = PlatformTagRequest::None;
+        auth.impersonate(
+            &portal(),
+            Surface::Connect,
+            loopback(),
+            &ActAs::new(who),
+            &tag,
+        )
     };
     assert!(act("alice").is_ok());
     auth.revoke(&[Revoke::Principal("alice")], None).unwrap();

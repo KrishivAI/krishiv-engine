@@ -219,12 +219,12 @@ impl PrincipalTable {
             }
             let set = [
                 ("impersonates", !rights.impersonates.is_empty()),
+                ("platformTags", !rights.platform_tags.is_empty()),
                 ("impersonationRole", rights.impersonation_role.is_some()),
                 (
                     "impersonationDataOnly",
                     rights.impersonation_data_only.is_some(),
                 ),
-                ("platformTags", !rights.platform_tags.is_empty()),
             ];
             if let Some((field, _)) = set.into_iter().find(|(_, is_set)| *is_set) {
                 return Err(invalid(

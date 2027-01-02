@@ -47,22 +47,6 @@
     {
       "id": "element_at#ce7f65b8dc25/ansi_off",
       "reason": "SELECT element_at(array(1, 2, 3), 2) | int where Spark has int not null"
-    },
-    {
-      "id": "element_at#df7c8faec0c0/ansi_on",
-      "reason": "SELECT element_at(array(1, 2, 3), NULL) | resolves to int where Spark has DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "element_at#df7c8faec0c0/ansi_off",
-      "reason": "SELECT element_at(array(1, 2, 3), NULL) | resolves to int where Spark has DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE"
-    },
-    {
-      "id": "element_at#eb38ed012f63/ansi_on",
-      "reason": "SELECT element_at(map('a', 1), 2) | resolves to int where Spark has DATATYPE_MISMATCH.MAP_FUNCTION_DIFF_TYPES"
-    },
-    {
-      "id": "element_at#eb38ed012f63/ansi_off",
-      "reason": "SELECT element_at(map('a', 1), 2) | resolves to int where Spark has DATATYPE_MISMATCH.MAP_FUNCTION_DIFF_TYPES"
     }
   ],
   "format_version": 1,

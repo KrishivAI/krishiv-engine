@@ -24,7 +24,8 @@ use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
 #[cfg(feature = "delta")]
 use krishiv_plan::ReadSource;
-use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
+use krishiv_plan::TimeTravel;
+use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn, TableState};
 
 #[cfg(feature = "delta")]
 pub(crate) mod pins;
@@ -34,7 +35,8 @@ mod reads;
 mod table_changes;
 #[cfg(feature = "delta")]
 pub(crate) use reads::{
-    DeltaCache, DeltaReads, is_change_feed_key, names_change_range, reads_change_feed,
+    DeltaCache, DeltaReads, columns_of, is_change_feed_key, names_change_range, reads_change_feed,
+    state_of,
 };
 #[cfg(feature = "delta")]
 pub(crate) use table_changes::rewrite_calls as rewrite_table_changes;
@@ -184,6 +186,27 @@ impl FileSchemaResolver for SessionFiles {
             return Box::pin(self.jdbc.columns(options));
         }
         self.files.infer(format, paths, options)
+    }
+
+    fn table_state<'a>(
+        &'a self,
+        format: &'a str,
+        paths: &'a [OptionValue],
+        options: &'a BTreeMap<String, OptionValue>,
+        time_travel: Option<&'a TimeTravel>,
+    ) -> BoxFuture<'a, Result<Option<TableState>, KrishivError>> {
+        #[cfg(feature = "delta")]
+        if handles(format) && time_travel.is_none() {
+            return Box::pin(async move {
+                if reads_change_feed(options)? {
+                    return Ok(None);
+                }
+                let source = ReadSource::files(DELTA, paths.to_vec(), options.clone());
+                let table = self.delta.open(&source, None).await?;
+                state_of(&table).map(Some)
+            });
+        }
+        self.files.table_state(format, paths, options, time_travel)
     }
 
     fn with_schema<'a>(

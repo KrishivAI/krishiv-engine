@@ -82,6 +82,7 @@ use crate::physical::{ScanDeal, SplitFileRef};
 
 mod meta_cols;
 pub(crate) use meta_cols::spark_dir_text;
+pub(crate) use meta_cols::spark_file_uri;
 use meta_cols::{
     any_metadata, constant_string, spark_file_name, spark_file_path, with_metadata_column,
     with_row_id,
@@ -332,6 +333,11 @@ impl FileScan {
     #[must_use]
     pub fn files(&self) -> &[FileRef] {
         &self.files
+    }
+
+    /// The URI of each of [`Self::files`], as Spark's `inputFiles` and `input_file_name()` print it.
+    pub(crate) fn file_uris(&self) -> impl Iterator<Item = String> + '_ {
+        self.files.iter().map(|f| spark_file_uri(f, &self.roots))
     }
 
     /// The format the files are read with.
@@ -1280,9 +1286,16 @@ impl FileScanSource {
                 } else {
                     Arc::clone(&req.table_schema)
                 };
-                let file_req = SchemaMapper::new(&req, file_schema, "")
-                    .ok()?
-                    .file_request(&req);
+                let file_req = SchemaMapper::for_read(
+                    self.format.as_ref(),
+                    &req,
+                    Arc::clone(&file_schema),
+                    file_schema,
+                    "",
+                    &self.format_options,
+                )
+                .ok()?
+                .file_request(&req);
                 let plan = self
                     .format
                     .plan_units(meta.as_ref(), &s.range, &file_req)

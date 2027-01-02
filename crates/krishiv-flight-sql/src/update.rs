@@ -114,7 +114,7 @@ impl FlightSqlServer {
         .map_err(|e| flight_status(&e))?;
         let query_start = now_micros();
         let gate = entry.shared().await;
-        let session = entry.session();
+        let session = &call.session;
         let options = || {
             traced(
                 QueryOptions::new().query_start(query_start),

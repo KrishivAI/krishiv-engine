@@ -4,6 +4,7 @@
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
+use std::any::Any;
 use std::sync::Arc;
 
 use krishiv_common::error::KrishivError;
@@ -18,7 +19,7 @@ use krishiv_plan::analyzer::TableColumn;
 use krishiv_types::DataType;
 use krishiv_types::batch::Batch;
 
-use crate::catalog::TempTable;
+use crate::catalog::{SourceCode, TempTable};
 use crate::partitioned_source::{self, PartitionedSource, PlannedPartitions, SourceRead};
 use crate::session::{Session, internal};
 
@@ -90,6 +91,12 @@ pub trait SourcePlanner: Send + Sync {
     /// # Errors
     /// Whatever the source's planning raises.
     fn plan(&self, filters: &[SourceFilter]) -> Result<PlannedRead, KrishivError>;
+
+    /// The same planner with its user code run by `host`, as [`PartitionedSource::for_host`].
+    fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn SourcePlanner>> {
+        let _ = host;
+        None
+    }
 }
 
 /// A table whose rows come from a callback, asked afresh for every scan of a query (not
@@ -117,7 +124,7 @@ pub(crate) struct SourceTable {
 }
 
 /// Where a partitioned source keeps its plan; `None` until the first scan.
-type PlanSlot = Arc<std::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>>;
+type PlanSlot = Arc<tokio::sync::Mutex<Option<Arc<dyn PlannedPartitions>>>>;
 
 /// A scan's bytes in the session's pool, released when the scan and every scan derived from it
 /// are gone.
@@ -145,23 +152,66 @@ impl SourceTable {
     /// `union_self` and `state` of `python-datasource-partitions`, `explain_count_show` without a
     /// filter of `python-datasource-pushdown`). A failed plan is not kept.
     ///
-    /// The source's own code runs under the lock: a second scan waits for the first plan, also when
-    /// the first query is cancelled, and a `partitions()` that scans its own table never returns.
+    /// The source's own code runs under the lock: a second scan waits for the first plan. A cancelled
+    /// query stops its plan when the source can ([`PartitionedSource::plan_async`]) and the next scan
+    /// plans again; otherwise the call runs to its end, holding the lock, and its plan is kept. A
+    /// `partitions()` that scans its own table never returns.
+    async fn planned(self) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
+        let SourceRead::Partitions(source) = self.source else {
+            return Err(internal("a source read whole has no partitions".to_owned()));
+        };
+        let mut slot = self.planned.lock_owned().await;
+        if let Some(planned) = slot.as_ref() {
+            return Ok(Arc::clone(planned));
+        }
+        // Asked only under the lock: the call can start before the future is polled.
+        if let Some(planning) = source.plan_async() {
+            let planned = planning.await?;
+            *slot = Some(Arc::clone(&planned));
+            return Ok(planned);
+        }
+        crate::python_source_call(move || {
+            let planned = source.plan()?;
+            *slot = Some(Arc::clone(&planned));
+            Ok(planned)
+        })
+        .await
+    }
+
+    /// [`Self::planned`] on the calling thread, which it blocks: for a scan whose execution did not await
+    /// it first ([`TableProvider::prepare`]).
     fn plan(
         &self,
         source: &dyn PartitionedSource,
     ) -> krishiv_exec::Result<Arc<dyn PlannedPartitions>> {
-        // The slot is written only after a plan succeeded, so a panic in one leaves it empty and usable.
-        let mut slot = self
-            .planned
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = futures::executor::block_on(self.planned.lock());
         if let Some(planned) = slot.as_ref() {
             return Ok(Arc::clone(planned));
         }
         let planned = source.plan()?;
         *slot = Some(Arc::clone(&planned));
         Ok(planned)
+    }
+
+    /// This table with its source run by `host`; `None` when the source does not take it. Partitions
+    /// already listed are kept, unless a scan is listing them now. The source's code runs without the lock:
+    /// it may scan this table.
+    fn for_host(&self, host: &dyn Any) -> Option<Self> {
+        let SourceRead::Partitions(source) = &self.source else {
+            return None;
+        };
+        let source = source.for_host(host)?;
+        let listed = self.planned.try_lock().ok().and_then(|slot| slot.clone());
+        let planned = listed.and_then(|planned| planned.for_host(host));
+        Some(Self {
+            source: SourceRead::Partitions(source),
+            planner: self
+                .planner
+                .as_ref()
+                .map(|p| p.for_host(host).unwrap_or_else(|| Arc::clone(p))),
+            planned: Arc::new(tokio::sync::Mutex::new(planned)),
+            ..self.clone()
+        })
     }
 
     /// The schema of the table's columns, as the engine carries them.
@@ -224,6 +274,18 @@ impl TableProvider for SourceTable {
             read: std::sync::Mutex::new(None),
         }))
     }
+
+    fn prepare(&self) -> Option<futures::future::BoxFuture<'static, krishiv_exec::Result<()>>> {
+        if !matches!(self.source, SourceRead::Partitions(_)) {
+            return None;
+        }
+        let planned = self.clone().planned();
+        Some(Box::pin(async move { planned.await.map(|_| ()) }))
+    }
+
+    fn rebound(&self, host: &dyn Any) -> Option<Arc<dyn TableProvider>> {
+        Some(Arc::new(self.for_host(host)?))
+    }
 }
 
 /// A scan of a [`SourceTable`] that reads the source when its data is first needed. The planner
@@ -273,10 +335,8 @@ impl BoundScan for BoundSource {
     ) -> futures::future::BoxFuture<'static, krishiv_exec::Result<Arc<dyn ScanPushdown>>> {
         let table = self.table.clone();
         Box::pin(async move {
-            if let SourceRead::Partitions(source) = &table.source {
-                let (source, planning) = (Arc::clone(source), table.clone());
-                let planned =
-                    crate::python_source_call(move || planning.plan(source.as_ref())).await?;
+            if matches!(table.source, SourceRead::Partitions(_)) {
+                let planned = table.clone().planned().await?;
                 return Ok(
                     Arc::new(partitioned_source::scan(table, planned)) as Arc<dyn ScanPushdown>
                 );
@@ -339,9 +399,12 @@ impl ScanPushdown for LazySourceScan {
             for ((i, _), taken) in offered.iter().zip(planned.pushed) {
                 pushed[*i] = taken;
             }
-            table.source = planned.read;
-            // Another read than the one without filters, so its partitions are its own.
-            table.planned = PlanSlot::default();
+            // Another read than the one without filters has partitions of its own. A planner that was
+            // offered filters it does not take answers with the table's read, which keeps its plan.
+            if !planned.read.is(&table.source) {
+                table.source = planned.read;
+                table.planned = PlanSlot::default();
+            }
         }
         Ok(ScanDecision {
             pushed,
@@ -432,20 +495,23 @@ impl Session {
         if crate::catalog::is_unwritable_view_name(name) {
             return Err(crate::catalog::reserved_temp_view_name(name));
         }
-        let table = self.source_table(label, schema, source.into(), planner)?;
+        let table =
+            self.source_table(label, schema, source.into(), planner, SourceCode::Embedder)?;
         let case_sensitive = self.query_env().analysis.conf.case_sensitive;
         self.state.catalog.put(name, table, case_sensitive);
         self.state.cache.forget_view(name, case_sensitive);
         Ok(())
     }
 
-    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan.
+    /// The catalog entry of a table of `schema` whose rows `source` gives to each scan. `code` is whose
+    /// code `source` is, which decides the right a read of the table needs.
     pub(crate) fn source_table(
         &self,
         label: &str,
         schema: SchemaRef,
         source: SourceRead,
         planner: Option<Arc<dyn SourcePlanner>>,
+        code: SourceCode,
     ) -> Result<TempTable, KrishivError> {
         let columns = schema
             .fields()
@@ -472,7 +538,7 @@ impl Session {
                 planner,
                 planned: PlanSlot::default(),
             }),
-            user_code: true,
+            code,
         })
     }
 }
@@ -588,6 +654,84 @@ mod tests {
             scan.build(ScanPushdowns::default()).unwrap();
         }
         assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A source that moves to a host, which is the session that asks: moving it reads that session's catalog,
+    /// as a source's own code may.
+    struct AsksItsHost(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl PartitionedSource for AsksItsHost {
+        fn plan(&self) -> Result<Arc<dyn PlannedPartitions>, KrishivError> {
+            Err(internal("planned by the old host".to_owned()))
+        }
+
+        fn for_host(&self, host: &dyn Any) -> Option<Arc<dyn PartitionedSource>> {
+            let session = host.downcast_ref::<Session>()?;
+            assert_eq!(session.temp_table_names().len(), 3);
+            Some(Arc::new(CountedPlans(Arc::clone(&self.0))))
+        }
+    }
+
+    /// The entry of `name`: its table and whose code it is.
+    fn entry(session: &Session, name: &str) -> (Arc<dyn TableProvider>, SourceCode) {
+        match &*session.state.catalog.get(name, false).expect(name) {
+            TempTable::Provider { table, code, .. } => (Arc::clone(table), *code),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    /// Two names of one table still share its one plan, a program's own source moves too and stays the
+    /// program's, and a source may use the session while it moves.
+    #[test]
+    fn rebinding_keeps_shared_tables_shared_and_takes_an_embedders_source() {
+        let session = Session::builder().build().unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new("k", ArrowType::Int32, true)]));
+        let plans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = || -> Arc<dyn PartitionedSource> { Arc::new(AsksItsHost(Arc::clone(&plans))) };
+        let client = session
+            .source_table(
+                "demo",
+                Arc::clone(&schema),
+                SourceRead::Partitions(source()),
+                None,
+                SourceCode::Client,
+            )
+            .unwrap();
+        let TempTable::Provider { columns, table, .. } = &client else {
+            panic!("{client:?}");
+        };
+        let same = TempTable::Provider {
+            columns: columns.clone(),
+            table: Arc::clone(table),
+            code: SourceCode::Client,
+        };
+        session.state.catalog.put("first", client, false);
+        session.state.catalog.put("second", same, false);
+        session
+            .register_planned_source(
+                "program",
+                "demo",
+                schema,
+                SourceRead::Partitions(source()),
+                None,
+            )
+            .unwrap();
+
+        session.rebind_sources(&session);
+
+        let (first, code) = entry(&session, "first");
+        assert_eq!(code, SourceCode::Client);
+        let (second, _) = entry(&session, "second");
+        for table in [&first, &second] {
+            let scan = table.scan().unwrap();
+            scan.build(ScanPushdowns::default()).unwrap();
+        }
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (program, code) = entry(&session, "program");
+        assert_eq!(code, SourceCode::Embedder);
+        let scan = program.scan().unwrap();
+        scan.build(ScanPushdowns::default()).unwrap();
+        assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A source whose first plan fails.

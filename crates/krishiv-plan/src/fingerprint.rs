@@ -46,7 +46,9 @@ use twox_hash::XxHash3_128;
 
 use crate::analyzer::{ResolutionConf, SessionZone, SparkProfile};
 use crate::cache::{self, stable};
-use crate::{CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr};
+use crate::{
+    AttrId, CteRef, Expr, ExprNode, JoinCondition, LogicalPlan, Plan, PlanNode, ResolvedExpr,
+};
 
 /// The version of what [`plan_fingerprint`] writes.
 pub const FINGERPRINT_VERSION: u8 = 3;
@@ -88,6 +90,15 @@ pub fn plan_fingerprint(
     write_conf(&mut bytes, conf);
     bytes.extend_from_slice(&body.to_le_bytes());
     PlanFingerprint(XxHash3_128::oneshot(&bytes))
+}
+
+/// The columns of its scans that the analyzed `plan` reads, exactly those [`plan_fingerprint`] covers: a change
+/// of any other source column leaves the fingerprint equal. `None` when that is not known; then every column
+/// counts as read.
+#[must_use]
+pub fn scan_columns_read(plan: &Plan) -> Option<HashSet<AttrId>> {
+    let ids = referenced_scan_columns(plan.root())?;
+    Some(ids.into_iter().map(AttrId).collect())
 }
 
 /// `key_fp`: the declared primary-key columns in order; no key is a fixed value, so "no key"
@@ -278,6 +289,8 @@ fn referenced_scan_columns(root: &LogicalPlan) -> Option<HashSet<u64>> {
             | PlanNode::Offset { .. }
             | PlanNode::Tail { .. }
             | PlanNode::Window { .. }
+            | PlanNode::EventTimeWatermark { .. }
+            | PlanNode::StreamDeduplicate { .. }
             | PlanNode::CollectMetrics { .. }
             | PlanNode::Sample { .. }
             | PlanNode::Hint { .. }

@@ -136,7 +136,7 @@ fn ddl_type(t: &str) -> DataType {
     }
 }
 
-pub(super) fn ddl(s: &str) -> SchemaRef {
+pub(crate) fn ddl(s: &str) -> SchemaRef {
     let mut fields = Vec::new();
     let mut depth = 0;
     let mut start = 0;
@@ -337,7 +337,7 @@ pub(super) async fn streamed(
     out
 }
 
-pub(super) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
+pub(crate) fn rows_of(batches: &[RecordBatch]) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     for b in batches {
         for i in 0..b.num_rows() {

@@ -10,7 +10,7 @@
 //!   file size, so a corrupt footer is a `CANNOT_READ_FILE_FOOTER` error,
 //!   never a panic later.
 //! - **The file schema in engine types**: strings as `Utf8View`, binary as
-//!   `BinaryView`, decimals as `Decimal128`, `INT96` as `timestamp`
+//!   `BinaryView`, decimals as `Decimal128`, `INT96` at any depth as `timestamp`
 //!   (`int96AsTimestamp`), unsigned integers widened and
 //!   millisecond timestamps in microseconds, as Spark reads them
 //!   (`UINT_8`→`smallint`, `UINT_16`→`int`, `UINT_32`→`bigint`,
@@ -121,6 +121,29 @@ impl ParquetMetadata {
         self.heap = self.heap.saturating_add(bytes.len());
         self.whole_file = Some(bytes);
         self
+    }
+
+    /// This metadata with another footer of the same schema (the chunks of
+    /// [`super::lzo`]), for one decoder: never cached, no whole file.
+    pub(super) fn with_footer(&self, footer: ParquetMetaData) -> FormatResult<Self> {
+        let reader = ArrowReaderMetadata::try_new(Arc::new(footer), self.reader_options.clone())
+            .map_err(|e| FormatError::Corrupt(e.to_string()))?;
+        Ok(Self {
+            calendars: self.calendars,
+            legacy_rebase: self.legacy_rebase,
+            reader,
+            reader_options: self.reader_options.clone(),
+            schema: Arc::clone(&self.schema),
+            row_groups: self.row_groups.clone(),
+            size: self.size,
+            legacy_writer: self.legacy_writer,
+            variants: self.variants.clone(),
+            geos: self.geos.clone(),
+            footer_nanos: self.footer_nanos,
+            statistics: self.statistics.clone(),
+            heap: self.heap,
+            whole_file: None,
+        })
     }
 }
 
@@ -392,13 +415,27 @@ fn describe_checked(
     )
     .map_err(footer_error)?;
     let descr = meta.file_metadata().schema_descr();
+    let int96_typed = options.int96_as_timestamp.then(|| {
+        super::intervals::retype_leaves(inferred.schema().fields(), descr, |t, column| {
+            (column.physical_type() == PhysicalType::INT96
+                && matches!(t, DataType::Timestamp(_, None)))
+            .then(|| krishiv_types::DataType::Timestamp.to_arrow())
+        })
+    });
+    let hint: Vec<FieldRef> = int96_typed
+        .as_deref()
+        .unwrap_or(inferred.schema().fields())
+        .iter()
+        .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
+        .collect();
+    // `binaryAsString` is for unannotated BINARY: a spatial value stays bytes, at any depth.
+    let spatial_kept = options.binary_as_string.then(|| {
+        super::intervals::retype_leaves(&hint, descr, |_, column| {
+            super::geo::is_spatial(column).then_some(DataType::BinaryView)
+        })
+    });
     let hint = Arc::new(Schema::new_with_metadata(
-        inferred
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| hint_field(f, &[f.name().as_str()], descr, options))
-            .collect::<Vec<_>>(),
+        spatial_kept.unwrap_or(hint),
         inferred.schema().metadata().clone(),
     ));
     let hint = match super::collation::restore(&hint, key_values) {
@@ -418,7 +455,7 @@ fn describe_checked(
         key_values,
     );
     let typed = if options.nanos_as_long {
-        super::intervals::nanos_as_long(typed, descr)
+        super::intervals::nanos_as_long(&typed, descr)
     } else {
         typed
     };
@@ -583,17 +620,7 @@ fn hint_field(
     let dt = match field.data_type() {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => DataType::Utf8View,
         DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
-            if o.binary_as_string
-                && !leaf().is_some_and(|c| {
-                    matches!(
-                        c.logical_type_ref(),
-                        Some(
-                            parquet::basic::LogicalType::Geometry { .. }
-                                | parquet::basic::LogicalType::Geography { .. }
-                        )
-                    )
-                })
-            {
+            if o.binary_as_string {
                 DataType::Utf8View
             } else {
                 DataType::BinaryView
@@ -646,8 +673,8 @@ fn hint_field(
     Arc::new(field.as_ref().clone().with_data_type(dt))
 }
 
-/// Children of lists and maps: their leaves have repetition, so no `INT96`
-/// lookup by path is needed (nested `INT96` keeps arrow-rs's reading).
+/// Children of lists and maps, whose leaves are not found by path. (`INT96`
+/// leaves are typed before this, by their place in the file.)
 fn hint_nested(
     field: &FieldRef,
     descr: &parquet::schema::types::SchemaDescriptor,
@@ -1106,13 +1133,7 @@ mod tests {
     fn spatial_columns_weigh_their_names() {
         let mut geos = super::super::geo::Geos::default();
         assert_eq!(geos.heap_size(), 0);
-        geos.roots.insert(
-            "g".repeat(30),
-            super::super::geo::Spatial {
-                geography: false,
-                srid: 0,
-            },
-        );
+        geos.roots.insert("g".repeat(30));
         assert!(
             geos.heap_size() >= 30 + std::mem::size_of::<String>(),
             "{}",

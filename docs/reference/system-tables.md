@@ -18,7 +18,8 @@ Stability: experimental since 0.3 for the tables and their columns. A minor rele
 | `system.query_history` | one per ended statement, kept longer than `system.queries` ([below](#systemquery_history)) |
 | `system.usage` | what each statement used: CPU time, bytes, rows, files, spill and memory ([below](#systemusage)) |
 | `system.sessions` | one per client session, with its principal, client type, state and running queries |
-| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size and late rows dropped; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.streams` | one per streaming query: its principal, state, delivery guarantee, source and watermark lag, input rate, epoch latency, checkpoint time, size and alignment, backpressure, state size, late rows dropped, freshness, backfill progress and advice about operator state; a metric not measured yet is NULL. Experimental, as the other tables |
+| `system.ingest_streams` | one per push ingest call: its table, stream id, principal, state (`open`, `closed` or `failed`), last committed offset, rows, bytes and commits, the time of the oldest row not committed yet, and the error that ended it. A runtime remembers 1,000 calls; only ended ones are forgotten |
 | `system.operators` | one per operator of a query, with its metrics |
 | `system.catalogs` | the catalogs the caller may see |
 | `system.memory` | the memory pool and its reservations |
@@ -104,15 +105,27 @@ A caller sees the materialized views they own; MANAGE on the cluster sees all. A
 none. Both tables are empty in a build without the `delta` feature.
 
 `system.materialized_views` has `name`, `pipeline`, `state` (`failed` when the newest refresh failed,
-`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (`full`), `last_refresh_at`,
+`fresh` once a refresh defined the view, else `stale`), `refresh_mode` (how the next refresh is planned:
+`incremental` or `full`), `last_refresh_at`,
 `last_refresh_kind`, `last_refresh_reason`, `last_refresh_reason_text`, `freshness_lag_ms`, `sources`,
 `row_count`, `size_bytes`, `error_class`, `error`, `primary_key` and `serving_index`. `pipeline`,
-`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now.
+`freshness_lag_ms`, `size_bytes`, `error` and `serving_index` are null for now. A source that is the table of
+another view the caller sees is given by that view's `name`; any other source is the store and the root of its
+table.
+
+- `refresh_mode` is how the next refresh runs: `incremental` when the view has saved state to go on from, else
+  `full`. A refresh can still find that it must recompute the view.
+- `last_refresh_kind`, and `kind` below, is `full` when the refresh recomputed the view, with the reason next to it.
+  It is `incremental` when the refresh applied the changes of the sources, or found none.
+- `row_count` is the number of rows a full refresh wrote. It is null once another commit has changed the view, and after
+  a full refresh that also applied newer changes because it finished an interrupted one.
 
 `system.mv_refreshes` lists the refreshes the view store keeps, newest first: `mv_name`, `refresh_id`,
 `started_at`, `finished_at`, `kind`, `reason`, `reason_text`, `rows_inserted`, `rows_deleted`,
 `duration_ms`, `error_class` and `error`. A failed refresh shows its error class only; `rows_inserted`,
-`rows_deleted` and `error` are null for now.
+`rows_deleted` and `error` are null for now. `kind` is `full` for a refresh that recomputed the view, with its
+`reason`; every other refresh is `incremental`, including one that found no change and one that failed before
+it had a reason to recompute.
 
 In `system.queries`, `platform_tags` is a map of the tags that a trusted service set on the request with the header
 `x-krishiv-platform-tag` (today only `space_id`); it is empty without one. They are kept apart from `tags`, which a
@@ -133,6 +146,8 @@ Every row is `(kind, name, value, detail)`, all text:
   check that a build can open what another one wrote, before an upgrade or a rollback. See [below](#stored-formats).
 - `surface` rows name an interface the server offers and the revision it speaks, for example `system_tables` and the
   admin API ([Admin API](admin-api.md)). A client reads these to find out which interfaces it can use.
+- `console` rows name an administrator view that the server can fill, for example `query.plan`: `value` is the interface
+  that serves it and `detail` the call. A console in front of several servers reads these to know what each one can show.
 - `feature` rows name a compiled-in feature (for example `cloud`) and whether it is on.
 
 The admin API's `GetCapabilities` returns the same rows.

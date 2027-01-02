@@ -2,7 +2,7 @@
 //! Tests for geometry and geography values: WKB byte order, spatial kinds and the rewrite of stored values.
 use serde_json::Value;
 
-use super::{ByteOrder, SpatialKind, rewrite};
+use super::{BoundingBox, ByteOrder, SpatialKind, rewrite};
 
 fn fixture() -> Value {
     let path = concat!(
@@ -223,4 +223,120 @@ fn text_of_a_malformed_value_is_an_error_not_a_panic() {
         nested.extend_from_slice(&[1, 4, 0, 0, 0, 1, 0, 0, 0]);
     }
     assert!(to_ewkt(0, &nested).is_err());
+}
+
+/// ISO WKB of a geometry: `code`, then `body`.
+fn wkb(code: u32, body: &[u8]) -> Vec<u8> {
+    [&[1][..], &code.to_le_bytes(), body].concat()
+}
+
+fn doubles(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// `elements` behind their count.
+fn counted(elements: &[Vec<u8>]) -> Vec<u8> {
+    let n = u32::try_from(elements.len()).unwrap_or(u32::MAX);
+    [n.to_le_bytes().to_vec(), elements.concat()].concat()
+}
+
+/// The box of `values` as `[x, y, z, m]` of each corner.
+fn boxed(kind: SpatialKind, values: &[Vec<u8>]) -> Option<[[Option<f64>; 4]; 2]> {
+    let mut b = BoundingBox::new(kind);
+    for v in values {
+        b.add(v).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let (min, max) = b.corners()?;
+    Some([min, max].map(|c| [Some(c.x), Some(c.y), c.z, c.m]))
+}
+
+#[test]
+fn a_box_holds_every_vertex_of_a_geometry() {
+    let line = wkb(2, &counted(&[doubles(&[1.0, -7.0]), doubles(&[4.0, 2.0])]));
+    let ring = [[0.0, 0.0], [9.0, 0.0], [9.0, 3.0], [0.0, 0.0]];
+    let ring = counted(&ring.map(|p| doubles(&p)));
+    let polygon = wkb(3, &counted(&[ring]));
+    let inner = wkb(7, &counted(&[line, polygon]));
+    let nested = wkb(7, &counted(&[wkb(1, &doubles(&[-2.0, 1.0])), inner]));
+    assert_eq!(
+        boxed(SpatialKind::Geometry, &[nested]),
+        Some([
+            [Some(-2.0), Some(-7.0), None, None],
+            [Some(9.0), Some(3.0), None, None]
+        ])
+    );
+}
+
+#[test]
+fn z_and_m_keep_their_own_dimension() {
+    let z = wkb(1001, &doubles(&[1.0, 2.0, 30.0]));
+    let m = wkb(2001, &doubles(&[3.0, 1.0, 400.0]));
+    let zm = wkb(3001, &doubles(&[2.0, 2.0, 10.0, 500.0]));
+    let one = |v: &Vec<u8>| boxed(SpatialKind::Geometry, std::slice::from_ref(v)).map(|b| b[0]);
+    assert_eq!(one(&z), Some([Some(1.0), Some(2.0), Some(30.0), None]));
+    assert_eq!(one(&m), Some([Some(3.0), Some(1.0), None, Some(400.0)]));
+    assert_eq!(
+        boxed(SpatialKind::Geometry, &[z, m, zm]),
+        Some([
+            [Some(1.0), Some(1.0), Some(10.0), Some(400.0)],
+            [Some(3.0), Some(2.0), Some(30.0), Some(500.0)]
+        ])
+    );
+}
+
+#[test]
+fn nan_ordinates_and_empty_values_bound_nothing() {
+    let nan = f64::NAN;
+    let empty = wkb(1, &doubles(&[nan, nan]));
+    let no_line = wkb(2, &counted(&[]));
+    for kind in [SpatialKind::Geometry, SpatialKind::Geography] {
+        assert_eq!(boxed(kind, &[]), None);
+        assert_eq!(boxed(kind, &[empty.clone(), no_line.clone()]), None);
+        // An X alone is no box.
+        let x_only = wkb(1, &doubles(&[5.0, nan]));
+        assert_eq!(boxed(kind, std::slice::from_ref(&x_only)), None);
+        let point = wkb(1001, &doubles(&[1.0, 2.0, nan]));
+        let values = [empty.clone(), x_only, point, no_line.clone()];
+        assert_eq!(
+            boxed(kind, &values),
+            Some([
+                [Some(1.0), Some(2.0), None, None],
+                [Some(5.0), Some(2.0), None, None]
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_geography_has_a_box_when_it_has_points_only() {
+    let points = [[170.0, 10.0], [-170.0, 20.0]].map(|p| wkb(1, &doubles(&p)));
+    let points = wkb(4, &counted(&points));
+    assert_eq!(
+        boxed(SpatialKind::Geography, std::slice::from_ref(&points)),
+        Some([
+            [Some(-170.0), Some(10.0), None, None],
+            [Some(170.0), Some(20.0), None, None]
+        ])
+    );
+    // The great circle between two points at 60 degrees north passes north of both.
+    let line = wkb(
+        2,
+        &counted(&[doubles(&[0.0, 60.0]), doubles(&[90.0, 60.0])]),
+    );
+    // A value after it is still checked.
+    let mut b = BoundingBox::new(SpatialKind::Geography);
+    assert!(b.add(&line).is_ok());
+    assert!(b.add(&line[..12]).is_err());
+    let later = wkb(1, &doubles(&[0.0, 0.0]));
+    assert_eq!(boxed(SpatialKind::Geography, &[points, line, later]), None);
+}
+
+#[test]
+fn an_invalid_value_leaves_no_box() {
+    let mut b = BoundingBox::new(SpatialKind::Geometry);
+    let point = wkb(1, &doubles(&[1.0, 2.0]));
+    assert!(b.add(&point).is_ok());
+    assert!(b.add(&point[..12]).is_err());
+    assert!(b.add(&point).is_ok());
+    assert_eq!(b.corners(), None);
 }

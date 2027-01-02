@@ -34,6 +34,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::data_source::{LoadedSource, RegisteredSource, SourceSpec, is_builtin};
+#[cfg(feature = "streaming")]
+use arrow_array::RecordBatch;
 use krishiv_common::error::{
     DataSourceAlreadyExists, DataSourceNotFound, InternalError, KrishivError,
     KrishivUnsupportedFeature,
@@ -112,6 +114,11 @@ pub trait SessionUdfRuntime: UdfRuntime {
     fn register(&self, name: &str, version: u32, udf: &PythonUdf);
     /// Stops the session's workers (idle ones now, busy ones when their call ends).
     fn release(&self);
+    /// What a data source copied from another session is handed to, so this session's workers run it
+    /// ([`Session::rebind_sources`]). `None` (the default) leaves it as it is.
+    fn source_host(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
     /// The session's Python artifacts, replacing the whole set: the installed `pyfiles/` and
     /// `archives/` files (absolute paths with no link in them, in the order installed; each archive
     /// with its `#fragment`). Calls prepared afterwards see them; workers started for an earlier set are
@@ -120,6 +127,20 @@ pub trait SessionUdfRuntime: UdfRuntime {
     /// default ignores them (a runtime that runs no client files).
     fn set_artifacts(&self, pyfiles: Vec<PathBuf>, archives: Vec<PythonArchive>) {
         let _ = (pyfiles, archives);
+    }
+    /// The client's pickled `foreach` writer as a call over one micro-batch. `None` (the default) from a
+    /// runtime that runs none.
+    #[cfg(feature = "streaming")]
+    fn foreach(&self, command: &[u8], python_ver: &str) -> Option<ForeachCall> {
+        let _ = (command, python_ver);
+        None
+    }
+    /// The client's pickled `foreachBatch` function as a call over one micro-batch the session holds
+    /// as a cached relation. `None` (the default) from a runtime that runs none.
+    #[cfg(all(target_os = "linux", feature = "streaming"))]
+    fn foreach_batch(&self, command: &[u8], python_ver: &str) -> Option<ForeachBatchCall> {
+        let _ = (command, python_ver);
+        None
     }
 
     /// Loads a registered Python data source on the session's workers: its class is constructed
@@ -137,6 +158,17 @@ pub trait SessionUdfRuntime: UdfRuntime {
         .into())))
     }
 }
+
+/// One micro-batch, as the relation the client's function reads, and its batch id. It blocks until
+/// the function has returned.
+#[cfg(all(target_os = "linux", feature = "streaming"))]
+pub type ForeachBatchCall =
+    Box<dyn Fn(krishiv_udf_pool::RemoteBatch, u64) -> Result<(), KrishivError> + Send + Sync>;
+
+/// One micro-batch's rows and its batch id, given to a client's Python `foreach` writer. It blocks
+/// until the writer has seen every row.
+#[cfg(feature = "streaming")]
+pub type ForeachCall = Box<dyn Fn(Vec<RecordBatch>, u64) -> Result<(), KrishivError> + Send + Sync>;
 
 #[cfg(target_os = "linux")]
 impl UdfHost for krishiv_udf_pool::Pool {
@@ -165,6 +197,10 @@ impl UdfHost for krishiv_udf_pool::Pool {
 
 #[cfg(target_os = "linux")]
 impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
+    fn source_host(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     fn load_source(
         &self,
         source: &crate::data_source::RegisteredSource,
@@ -205,6 +241,23 @@ impl SessionUdfRuntime for krishiv_udf_pool::SessionUdfs {
 
     fn release(&self) {
         krishiv_udf_pool::SessionUdfs::release(self);
+    }
+
+    #[cfg(feature = "streaming")]
+    fn foreach(&self, command: &[u8], python_ver: &str) -> Option<ForeachCall> {
+        let function = self.foreach_function(Arc::from(command), python_ver);
+        Some(Box::new(move |batches, batch_id| {
+            function.run(batches, batch_id)
+        }))
+    }
+    #[cfg(feature = "streaming")]
+    fn foreach_batch(&self, command: &[u8], python_ver: &str) -> Option<ForeachBatchCall> {
+        let function = self
+            .foreach_function(Arc::from(command), python_ver)
+            .for_each_batch();
+        Some(Box::new(move |batch, batch_id| {
+            function.run_batch(batch, batch_id)
+        }))
     }
 }
 
@@ -571,6 +624,48 @@ impl SessionPython {
 
     /// The runtime of `session`, installed on it at the first call. Only after the session's principal
     /// passed the `Usage` check on `System("udf")`: this is what lets the session run client code.
+    /// The session's `foreach` writer. The caller has passed the `Usage` check on `System("udf")`.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when the server runs no UDF worker pool.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn foreach(
+        &self,
+        session: &Session,
+        command: &[u8],
+        python_ver: &str,
+    ) -> Result<ForeachCall, KrishivError> {
+        self.grant(session)?
+            .foreach(command, python_ver)
+            .ok_or_else(|| {
+                KrishivUnsupportedFeature {
+                    feature: "writeStream.foreach on this server's UDF runtime".to_owned(),
+                }
+                .into()
+            })
+    }
+
+    /// The client's `foreachBatch` function, run in the session's workers.
+    ///
+    /// # Errors
+    /// `KRISHIV_UNSUPPORTED_FEATURE` when the server runs no UDF worker pool.
+    #[cfg(all(target_os = "linux", feature = "streaming"))]
+    pub(crate) fn foreach_batch(
+        &self,
+        session: &Session,
+        command: &[u8],
+        python_ver: &str,
+    ) -> Result<ForeachBatchCall, KrishivError> {
+        self.grant(session)?
+            .foreach_batch(command, python_ver)
+            .ok_or_else(|| {
+                KrishivUnsupportedFeature {
+                    feature: "writeStream.foreachBatch on this server's UDF runtime".to_owned(),
+                }
+                .into()
+            })
+    }
+
     ///
     /// # Errors
     /// `KRISHIV_UNSUPPORTED_FEATURE` when the server runs no UDF worker pool.
@@ -700,6 +795,14 @@ impl SessionPython {
             }
             synced.last = set.clone();
             runtime.set_artifacts(set.pyfiles, set.archives);
+        }
+    }
+
+    /// Has this session's workers run the Python data sources `session` copied from another one: that
+    /// one may end first, and its files are not this session's. After [`Self::sync_artifacts`].
+    pub(crate) fn adopt_sources(&self, session: &Session) {
+        if let Some(host) = self.runtime.as_ref().and_then(|r| r.source_host()) {
+            session.rebind_sources(host);
         }
     }
 
@@ -847,6 +950,8 @@ fn digest(udf: &PythonUdf) -> [u8; 32] {
 /// The translator's host for one plan of a session ([`TranslateHost`]).
 pub(crate) struct InlineUdfs<'a> {
     udfs: &'a SessionPython,
+    /// The session a streaming read is built in.
+    session: Option<krishiv_session::Session>,
     /// Analysis: names only, nothing registered.
     analysis: bool,
     /// Whether the plan holds a Python UDF (an inline call or a relation's).
@@ -863,6 +968,7 @@ impl<'a> InlineUdfs<'a> {
     pub(crate) fn execution(udfs: &'a SessionPython) -> Self {
         Self {
             udfs,
+            session: None,
             analysis: false,
             seen: false,
             pending: Vec::new(),
@@ -876,6 +982,13 @@ impl<'a> InlineUdfs<'a> {
             analysis: true,
             ..Self::execution(udfs)
         }
+    }
+
+    /// Lets the plan hold streaming reads of `session`, the request's own handle: a `readStream.table`
+    /// is looked up during translation, with the credential of the request.
+    pub(crate) fn with_session(mut self, session: Session) -> Self {
+        self.session = Some(session);
+        self
     }
 
     /// Whether the translated plan calls a Python UDF, inline or in a relation (it needs `Usage` on
@@ -999,6 +1112,20 @@ impl InlineUdfs<'_> {
 }
 
 impl TranslateHost for InlineUdfs<'_> {
+    #[cfg(feature = "streaming")]
+    fn stream_read(
+        &mut self,
+        read: krishiv_connect::translate::StreamRead,
+    ) -> Result<krishiv_plan::PlanNode, KrishivError> {
+        match &self.session {
+            Some(session) => crate::execute::streaming::read(session, read),
+            None => Err(krishiv_common::error::KrishivUnsupportedFeature {
+                feature: "streaming reads here".to_owned(),
+            }
+            .into()),
+        }
+    }
+
     fn inline_python_udf(&mut self, udf: &PythonUdf) -> Result<UdfCallName, KrishivError> {
         let version = self.version_of(udf)?;
         Ok(UdfCallName {

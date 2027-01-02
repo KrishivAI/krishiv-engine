@@ -170,6 +170,8 @@ fn a_write_that_changes_the_schema_is_refused() {
             is_refusal(block_on(w().insert_into("t")), &what);
             let w = f.app.table("t").write_to_table("t").option(key, value);
             is_refusal(block_on(w.append()), &what);
+            let w = f.app.table("t").write_to_table("t").option(key, value);
+            is_refusal(block_on(w.overwrite("true")), &format!("{what}, overwrite"));
         }
     }
     let w = f.app.table("t").write().option("mergeSchema", "False");
@@ -200,10 +202,32 @@ fn views_and_checkpoints_stay_in_the_session() {
 #[test]
 fn a_checkpoint_to_a_directory_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let f = Fixture::with(&[("spark.checkpoint.dir", dir.path().to_str().unwrap())]);
+    // Not there yet: the engine makes it private, which `tempdir` is not under umask 002.
+    let to = dir.path().join("checkpoints");
+    let f = Fixture::with(&[("spark.checkpoint.dir", to.to_str().unwrap())]);
     is_refusal(block_on(f.app.table("t").checkpoint(true)), "checkpoint");
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    block_on(f.person.table("t").checkpoint(true)).unwrap();
+    assert!(!to.exists());
+    let _held = block_on(f.person.table("t").checkpoint(true)).unwrap();
+    assert!(to.exists());
+}
+
+/// Nor does a streaming query's: its checkpoint is a write like any other.
+#[cfg(feature = "streaming")]
+#[test]
+fn a_stream_with_a_checkpoint_location_writes_nothing() {
+    let f = Fixture::new();
+    let to = f.path("stream");
+    let start = |s: &Session, name: &str| {
+        let ticks = s.read_stream().format("rate-micro-batch");
+        let ticks = ticks.option("rowsPerBatch", "5").load().unwrap();
+        let writer = ticks.write_stream().format("memory").query_name(name);
+        block_on(writer.option("checkpointLocation", &to).start())
+    };
+    is_refusal(start(&f.app, "app_ticks"), "checkpointLocation");
+    assert!(!std::path::Path::new(&to).exists());
+    let query = start(&f.person, "ticks").unwrap();
+    assert!(std::path::Path::new(&to).exists());
+    block_on(query.stop()).unwrap();
 }
 
 /// `createTable` reads the files at `path` for their schema: an app is refused before that, so the
@@ -321,6 +345,11 @@ mod delta {
         ok(&f.person, "CREATE TABLE d (a INT) USING delta");
         let merge = "MERGE INTO d USING t ON d.a = t.a WHEN NOT MATCHED THEN INSERT *";
         let _ = run(&f.app, merge);
+        assert_eq!(ok(&f.person, "DESCRIBE d"), 1, "the table's columns");
+        let wider = || f.app.table("t");
+        assert!(run(&f.app, "INSERT INTO d SELECT a, b FROM t").is_err());
+        assert!(block_on(wider().write().insert_into("d")).is_err());
+        assert!(block_on(wider().write_to_table("d").append()).is_err());
         assert_eq!(ok(&f.person, "DESCRIBE d"), 1, "the table's columns");
     }
 }

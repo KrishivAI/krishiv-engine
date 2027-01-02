@@ -111,6 +111,10 @@ pub(crate) enum JoinCost {
     /// the input with fewer rows builds unless it holds more than
     /// [`BUILD_BYTES_FACTOR`] times the other's bytes.
     Bytes,
+    /// The bytes an incremental refresh keeps: both inputs of every join are arranged
+    /// ([`crate::ivm::order_joins`]). Not a value of `krishiv.optimizer.joinCost`. A tree with an
+    /// input whose size is a guess keeps its order.
+    State,
 }
 
 impl JoinCost {
@@ -119,6 +123,7 @@ impl JoinCost {
         match self {
             Self::Rows => "rows",
             Self::Bytes => "bytes",
+            Self::State => "state",
         }
     }
 
@@ -398,13 +403,13 @@ impl Reorder<'_> {
         let Some(out) = p.resolved_output() else {
             return new;
         };
-        Arc::new(LogicalPlan {
-            node: PlanNode::Project {
+        Arc::new(
+            LogicalPlan::new(PlanNode::Project {
                 input: new,
                 exprs: out.iter().map(column).collect(),
-            },
-            origin: p.origin,
-        })
+            })
+            .with_origin(p.origin),
+        )
     }
 
     /// `p` reordered for a consumer that reads columns by id; its output
@@ -527,6 +532,9 @@ impl Reorder<'_> {
             return self.children(root);
         }
         let ests: Vec<Arc<RelStats>> = leaves.iter().map(|l| self.est.plan(l)).collect();
+        if self.settings.cost == JoinCost::State && !ests.iter().all(|e| e.from_statistics) {
+            return self.children(root);
+        }
         // Costed by bytes, an input is as wide as the columns read above the
         // tree (or by a join of it).
         let above = self.reads.as_ref().map(|r| r.above(root));
@@ -553,7 +561,8 @@ impl Reorder<'_> {
             return self.children(root);
         }
         graph.trace = self.settings.trace;
-        graph.by_bytes = self.settings.cost == JoinCost::Bytes;
+        graph.by_bytes = self.settings.cost != JoinCost::Rows;
+        graph.by_state = self.settings.cost == JoinCost::State;
         let clustered = self.settings.prune_first.then_some(self.stats);
         let (plan, stats) = graph.plan(self.settings, clustered);
         if self.settings.trace {
@@ -733,6 +742,9 @@ struct Graph {
     widths: Option<Vec<Vec<ColumnUse>>>,
     /// Whether plans are costed by bytes; by rows, bytes only break ties.
     by_bytes: bool,
+    /// Whether those bytes are the state of an incremental refresh ([`JoinCost::State`]); only
+    /// with `by_bytes`.
+    by_state: bool,
     /// The conjuncts over more than one input.
     preds: Vec<Pred>,
 }
@@ -998,6 +1010,7 @@ impl Graph {
             rows,
             widths,
             by_bytes: false,
+            by_state: false,
             preds: kept,
         }
     }
@@ -1068,9 +1081,12 @@ impl Graph {
     }
 
     /// What producing a join result of `rows` rows costs: its rows, or by
-    /// bytes [`ROW_BYTES`] a row (the work per row streamed).
+    /// bytes [`ROW_BYTES`] a row (the work per row streamed). By state it is
+    /// free: the join that reads the result pays for keeping it.
     fn result_cost(&self, rows: f64) -> f64 {
-        if self.by_bytes {
+        if self.by_state {
+            0.0
+        } else if self.by_bytes {
             self::rows(rows * ROW_BYTES)
         } else {
             rows
@@ -1103,7 +1119,7 @@ impl Graph {
     /// input has more than [`BUILD_BYTES_FACTOR`] times the other's bytes.
     fn builds_second(&self, a: (f64, f64), b: (f64, f64)) -> bool {
         let fewer = b.0 <= a.0;
-        if !self.by_bytes {
+        if !self.by_bytes || self.by_state {
             return fewer;
         }
         let (ma, mb) = (self.measure(a.0, a.1), self.measure(b.0, b.1));
@@ -1115,10 +1131,14 @@ impl Graph {
     }
 
     /// What building a join's build input costs: nothing by rows (their
-    /// `C_out` counts only results), its bytes by bytes.
+    /// `C_out` counts only results), its bytes by bytes. By state both
+    /// inputs are kept, so both count.
     fn build_cost(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
         if !self.by_bytes {
             return 0.0;
+        }
+        if self.by_state {
+            return self.measure(a.0, a.1) + self.measure(b.0, b.1);
         }
         let build = if self.builds_second(a, b) { b } else { a };
         self.measure(build.0, build.1)
@@ -1686,6 +1706,7 @@ mod tests {
         Graph {
             trace: false,
             by_bytes: true,
+            by_state: false,
             leaves: Vec::new(),
             rows: vec![10.0, 10.0],
             widths: Some(vec![
@@ -1711,6 +1732,22 @@ mod tests {
         assert!((g.width_of(&|i| i == 1) - 108.0).abs() < 1e-9);
         // Joined, only what is read above remains.
         assert!((g.width_of(&|_| true) - 104.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn by_state_a_join_costs_both_inputs_and_not_its_result() {
+        let state = Graph {
+            by_state: true,
+            ..graph()
+        };
+        let (a, b) = ((100.0, 4.0), (10.0, 30.0));
+        let both = 100.0 * (ROW_BYTES + 4.0) + 10.0 * (ROW_BYTES + 30.0);
+        assert!((state.build_cost(a, b) - both).abs() < 1e-9);
+        assert!((state.build_cost(b, a) - both).abs() < 1e-9);
+        assert!(state.result_cost(1e6).abs() < 1e-9);
+        // By bytes only the smaller input is built, and the result counts.
+        assert!(graph().build_cost(a, b) < both);
+        assert!(graph().result_cost(1e6) > 0.0);
     }
 
     #[test]

@@ -4,8 +4,10 @@
 //! manifest and the sink commit are made here. [`LocalQuery::start`] opens every task's sink writer
 //! before it returns, so a sink that cannot open fails the start and not the first epoch.
 //!
-//! Stateless chains over one source only: an ack with state, watermarks or a staged sink transaction
-//! is refused, since this writer would leave them out of the manifest.
+//! A task reads one source, of which a query may have several, or the rows other tasks send it over
+//! a hash exchange. The state a task acks goes into the manifest; an ack with watermarks or a staged
+//! sink transaction is refused, since this writer would leave them out. A batch-scoped sink may stage
+//! one: it gets its transactions at the barrier step, before the manifest, so nothing of them is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -18,9 +20,10 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use krishiv_common::error::{InternalError, KrishivError};
-use krishiv_exec::exchange::stream::StreamFrame;
+use krishiv_exec::exchange::stream::{LocalStreamChannel, StreamFrame};
 use krishiv_exec::{Executor, QueryContext, TaskHandle};
 use krishiv_memory::Clock;
+use krishiv_state::{StateOperatorId, StateSnapshot};
 use krishiv_types::stream::{
     EpochId, QueryId, SinkId, SourceId, SourceIdentity, SourceOffset, SourceSplit, SplitId, TaskId,
 };
@@ -33,7 +36,9 @@ use crate::coordinator::io::{
 };
 use crate::coordinator::store::{CheckpointStore, PutOutcome};
 use crate::data_loss::SourceGap;
+use crate::future_rows::EventTimeGuard;
 use crate::manifest::{ENGINE_VERSION, Manifest, SinkManifest};
+use crate::plan_check::StoredOperator;
 use crate::record::{decode_record, record_path};
 use crate::sink::{
     Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink, StreamSinkWriter,
@@ -42,8 +47,15 @@ use crate::sink::{
 use crate::source::{ReadLimit, ReadUnit, StreamSource};
 use crate::task::{
     AckKind, AckSink, BarrierStep, ControlInput, EpochContexts, EpochSourceInput, FrameOutput,
-    SourceControl, Stage, StreamTask, WatermarkFrom,
+    SourceControl, Stage, StreamTask, WatermarkFrom, channel_config,
 };
+
+mod exchange;
+mod sources;
+
+use self::exchange::{Edges, TaskInput, TaskOutput};
+pub use self::exchange::{LocalInput, LocalOutput};
+use self::sources::LocalSources;
 
 fn internal(message: String) -> KrishivError {
     InternalError { message }.into()
@@ -58,8 +70,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct LocalTask {
     /// The task's identity, generation and confs.
     pub ctx: StreamTaskContext,
+    /// What it reads: one of [`LocalQuery::sources`], or exchange edges.
+    pub input: LocalInput,
+    /// Where its rows go.
+    pub output: LocalOutput,
     /// The operators, source side first; never empty.
     pub stages: Vec<Stage>,
+    /// The watermarks, each with the stage whose input its event times are read from.
+    pub guards: Vec<(usize, EventTimeGuard)>,
     /// Makes each stage's execution context per epoch.
     pub contexts: EpochContexts,
 }
@@ -68,6 +86,8 @@ impl std::fmt::Debug for LocalTask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalTask")
             .field("task", &self.ctx.task)
+            .field("input", &self.input)
+            .field("output", &self.output)
             .field("stages", &self.stages.len())
             .finish_non_exhaustive()
     }
@@ -88,6 +108,10 @@ pub struct ManifestFacts {
     pub key_group_ranges: u32,
     /// The next stateful operator id of the checkpoint.
     pub next_operator_id: u32,
+    /// The operators that keep state, by id.
+    pub operators: BTreeMap<StateOperatorId, StoredOperator>,
+    /// The next state slot of the checkpoint.
+    pub next_state_slot: u32,
     /// The plan features a reader needs.
     pub plan_features: BTreeSet<String>,
 }
@@ -106,8 +130,8 @@ pub struct LocalStart {
 
 /// A query to run in this process.
 pub struct LocalQuery {
-    /// The source.
-    pub source: Arc<dyn StreamSource>,
+    /// The sources, each with its own id.
+    pub sources: Vec<Arc<dyn StreamSource>>,
     /// The sink.
     pub sink: Arc<dyn StreamSink>,
     /// The sink's id in the checkpoint.
@@ -131,7 +155,7 @@ pub struct LocalQuery {
 impl fmt::Debug for LocalQuery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalQuery")
-            .field("source", &self.source)
+            .field("sources", &self.sources)
             .field("sink_id", &self.sink_id)
             .field("tasks", &self.tasks)
             .field("start", &self.start)
@@ -143,46 +167,97 @@ impl LocalQuery {
     /// Opens a sink writer per task and starts the tasks; they wait for the first epoch.
     ///
     /// # Errors
-    /// No task or the same task twice, a clock that cannot time a sleep, an operator that cannot
+    /// No source or task, the same one twice, a task of a source the query does not have or a source
+    /// no task reads, exchange edges that do not fit together, a clock that cannot time a sleep, an operator that cannot
     /// run in a streaming task, or the sink's error from opening a writer. No task runs then.
     pub fn start(self) -> Result<LocalIo, KrishivError> {
         self.clock.prepare().map_err(KrishivError::from)?;
         if self.tasks.is_empty() {
             return Err(internal("a streaming query needs a task".to_owned()));
         }
+        let sources = LocalSources::new(self.sources)?;
+        let read: BTreeSet<SourceId> = (self.tasks.iter())
+            .filter_map(|task| match task.input {
+                LocalInput::Source(source) => Some(source),
+                LocalInput::Edges(_) => None,
+            })
+            .collect();
+        for source in &read {
+            sources.get(*source)?;
+        }
+        if let Some(unread) = sources.ids().find(|id| !read.contains(id)) {
+            return Err(internal(format!(
+                "no streaming task reads source {}",
+                unread.0
+            )));
+        }
+        let mut ids = BTreeSet::new();
+        if let Some(twice) = self.tasks.iter().find(|task| !ids.insert(task.ctx.task)) {
+            return Err(internal(format!(
+                "streaming task {:?} is listed twice",
+                twice.ctx.task
+            )));
+        }
+        let edges = Edges::of(&self.tasks)?;
+        // The confs are the run's: every task has the same.
+        let config = (self.tasks.first()).map(|task| channel_config(&task.ctx.conf));
+        let channel = LocalStreamChannel::new(config.transpose()?.unwrap_or_default());
         let (events, inbox) = unbounded();
         let mut ready = Vec::with_capacity(self.tasks.len());
         let mut controls = BTreeMap::new();
         for LocalTask {
             ctx,
+            input,
+            output,
             stages,
+            guards,
             contexts,
         } in self.tasks
         {
             let (id, generation) = (ctx.task, ctx.generation);
-            let (control, messages) = unbounded();
-            if controls.insert(id, control).is_some() {
-                return Err(internal(format!("streaming task {id:?} is listed twice")));
-            }
             let prepared = Arc::new(Mutex::new(Vec::new()));
             let assigned = Arc::new(AtomicBool::new(true));
-            let output = SinkOutput {
-                writer: self.sink.writer(&ctx)?,
-                assigned: Arc::clone(&assigned),
-                prepared: Arc::clone(&prepared),
+            let input = match input {
+                LocalInput::Source(source) => {
+                    let (control, messages) = unbounded();
+                    controls.insert(id, control);
+                    TaskInput::Source(Box::new(EpochSourceInput::new(
+                        Arc::clone(sources.get(source)?),
+                        ControlQueue {
+                            messages,
+                            source,
+                            assigned: Arc::clone(&assigned),
+                        },
+                        Arc::clone(&self.clock),
+                    )))
+                }
+                LocalInput::Edges(from) => edges.reader(&channel, &ctx, &from)?,
+            };
+            let mut in_flight = None;
+            let output = match output {
+                LocalOutput::Sink => TaskOutput::Sink(SinkOutput {
+                    writer: self.sink.writer(&ctx)?,
+                    assigned,
+                    prepared: Arc::clone(&prepared),
+                }),
+                LocalOutput::Exchange(plan) => {
+                    in_flight = Some(ctx.exec.consumer().reservation());
+                    edges.writer(&channel, &ctx, &plan)?
+                }
             };
             let acks = LocalAcks {
                 events: events.clone(),
                 prepared,
             };
-            let step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
-            let input = EpochSourceInput::new(
-                Arc::clone(&self.source),
-                ControlQueue { messages, assigned },
-                Arc::clone(&self.clock),
-            );
-            let task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
+            let mut step = BarrierStep::new(stages, WatermarkFrom::Record, ctx, contexts)?;
+            for (stage, guard) in guards {
+                step = step.with_event_time(stage, guard, None)?;
+            }
+            let mut task = StreamTask::new(input, step, output, Arc::clone(&self.clock))
                 .with_acks(Box::new(acks));
+            if let Some(reservation) = in_flight {
+                task = task.with_in_flight(reservation);
+            }
             ready.push(run_task(
                 task,
                 Arc::clone(&self.query),
@@ -198,7 +273,6 @@ impl LocalQuery {
         Ok(LocalIo {
             writer: LocalWriter {
                 facts: self.manifest,
-                source: Arc::clone(&self.source),
                 sink: self.sink,
                 sink_id: self.sink_id,
                 restored: self.start.restored,
@@ -211,7 +285,7 @@ impl LocalQuery {
                     epoch_facts: None,
                 }),
             },
-            source: self.source,
+            sources,
             store: self.store,
             clock: self.clock,
             controls,
@@ -223,16 +297,17 @@ impl LocalQuery {
 }
 
 /// Runs a task to its end and reports it: `TaskLost` when it failed or panicked, then always
-/// `Closed`, after the task and its sink writer are dropped.
+/// `Closed`, after the task and its sink writer are dropped. `TaskLost` goes out before the drop, which
+/// closes the task's side of its exchanges: a peer then fails because this task is gone, and the
+/// coordinator, which keeps the first failure, must have the cause by then.
 fn run_task(
-    mut task: StreamTask<EpochSourceInput<ControlQueue>, BarrierStep, SinkOutput>,
+    mut task: StreamTask<TaskInput, BarrierStep, TaskOutput>,
     query: Arc<QueryContext>,
     (id, generation): (TaskId, u32),
     events: UnboundedSender<CoordinatorEvent>,
 ) -> BoxFuture<'static, ()> {
     Box::pin(async move {
         let ended = AssertUnwindSafe(task.run(&query)).catch_unwind().await;
-        drop(task);
         let error = match ended {
             Ok(Ok(_times)) => None,
             Ok(Err(error)) => Some(error),
@@ -250,6 +325,7 @@ fn run_task(
                 error,
             });
         }
+        drop(task);
         let _ = events.unbounded_send(CoordinatorEvent::Closed {
             task: id,
             generation,
@@ -269,6 +345,8 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 #[derive(Debug)]
 struct ControlQueue {
     messages: UnboundedReceiver<SourceControl>,
+    /// The source the task reads.
+    source: SourceId,
     /// Whether the task's current epoch has a read unit, for its [`SinkOutput`]. The input reads
     /// the next control message only after it gave out the epoch's barrier.
     assigned: Arc<AtomicBool>,
@@ -279,6 +357,12 @@ impl ControlInput for ControlQueue {
         Box::pin(async move {
             let control = self.messages.next().await;
             if let Some(SourceControl::StartEpoch { units, .. }) = &control {
+                if let Some((split, _)) = units.iter().find(|(s, _)| s.source != self.source) {
+                    return Err(internal(format!(
+                        "a streaming task of source {} was given a split of source {}",
+                        self.source.0, split.source.0
+                    )));
+                }
                 self.assigned.store(!units.is_empty(), Ordering::Release);
             }
             Ok(control)
@@ -355,7 +439,7 @@ impl LocalCancel {
 /// The coordinator's transport and checkpoint store for a query in this process. Dropping it aborts
 /// the tasks that still run without waiting for them; [`Self::stop_tasks`] waits.
 pub struct LocalIo {
-    source: Arc<dyn StreamSource>,
+    sources: LocalSources,
     store: Arc<dyn CheckpointStore>,
     clock: Arc<dyn Clock>,
     writer: LocalWriter,
@@ -368,7 +452,7 @@ pub struct LocalIo {
 impl std::fmt::Debug for LocalIo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalIo")
-            .field("source", &self.source)
+            .field("sources", &self.sources)
             .field("tasks", &self.controls.len())
             .finish_non_exhaustive()
     }
@@ -409,43 +493,6 @@ impl LocalIo {
             let _ended = handle.await;
         }
     }
-
-    fn check_source(&self, source: SourceId) -> Result<(), KrishivError> {
-        if source == self.source.id() {
-            Ok(())
-        } else {
-            Err(internal(format!(
-                "the query reads source {}, not source {}",
-                self.source.id().0,
-                source.0
-            )))
-        }
-    }
-
-    /// The per-split map the source takes.
-    fn by_split(&self, offsets: &Offsets) -> Result<BTreeMap<SplitId, SourceOffset>, KrishivError> {
-        offsets
-            .iter()
-            .map(|(split, offset)| {
-                self.check_source(split.source)?;
-                Ok((split.split.clone(), offset.clone()))
-            })
-            .collect()
-    }
-
-    fn with_source(&self, offsets: BTreeMap<SplitId, SourceOffset>) -> Offsets {
-        offsets
-            .into_iter()
-            .map(|(split, offset)| (self.source_split(split), offset))
-            .collect()
-    }
-
-    fn source_split(&self, split: SplitId) -> SourceSplit {
-        SourceSplit {
-            source: self.source.id(),
-            split,
-        }
-    }
 }
 
 impl CoordinatorIo for LocalIo {
@@ -480,8 +527,8 @@ impl CoordinatorIo for LocalIo {
         at_start: bool,
     ) -> BoxFuture<'a, Result<SourceOffset, KrishivError>> {
         Box::pin(async move {
-            self.check_source(split.source)?;
-            self.source
+            self.sources
+                .get(split.source)?
                 .initial_offset(split.split.clone(), at_start)
                 .await
         })
@@ -494,15 +541,15 @@ impl CoordinatorIo for LocalIo {
         limit: &'a ReadLimit,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
         Box::pin(async move {
-            self.check_source(source)?;
-            let start = self.by_split(start)?;
-            let end = self.source.latest_offset(&start, limit).await?;
-            Ok(self.with_source(end))
+            let reads = self.sources.get(source)?;
+            let start = LocalSources::by_split(source, start)?;
+            let end = reads.latest_offset(&start, limit).await?;
+            Ok(LocalSources::with_source(source, end))
         })
     }
 
     fn supports_available_now(&self, source: SourceId) -> bool {
-        source == self.source.id() && self.source.supports_available_now()
+        (self.sources.find(source)).is_some_and(|reads| reads.supports_available_now())
     }
 
     fn prepare_available_now<'a>(
@@ -511,10 +558,10 @@ impl CoordinatorIo for LocalIo {
         start: &'a Offsets,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
         Box::pin(async move {
-            self.check_source(source)?;
-            let start = self.by_split(start)?;
-            let targets = self.source.prepare_available_now(&start).await?;
-            Ok(self.with_source(targets))
+            let reads = self.sources.get(source)?;
+            let start = LocalSources::by_split(source, start)?;
+            let targets = reads.prepare_available_now(&start).await?;
+            Ok(LocalSources::with_source(source, targets))
         })
     }
 
@@ -526,21 +573,21 @@ impl CoordinatorIo for LocalIo {
         until: &'a Offsets,
     ) -> BoxFuture<'a, Result<Offsets, KrishivError>> {
         Box::pin(async move {
-            self.check_source(source)?;
-            let (start, until) = (self.by_split(start)?, self.by_split(until)?);
-            let end = self
-                .source
-                .latest_offset_until(&start, limit, &until)
-                .await?;
-            Ok(self.with_source(end))
+            let reads = self.sources.get(source)?;
+            let start = LocalSources::by_split(source, start)?;
+            let until = LocalSources::by_split(source, until)?;
+            let end = reads.latest_offset_until(&start, limit, &until).await?;
+            Ok(LocalSources::with_source(source, end))
         })
     }
 
     fn splits(&self, source: SourceId) -> BoxFuture<'_, Result<Vec<SourceSplit>, KrishivError>> {
         Box::pin(async move {
-            self.check_source(source)?;
-            let splits = self.source.splits().await?;
-            Ok(splits.into_iter().map(|s| self.source_split(s)).collect())
+            let splits = self.sources.get(source)?.splits().await?;
+            Ok(splits
+                .into_iter()
+                .map(|split| SourceSplit { source, split })
+                .collect())
         })
     }
 
@@ -551,8 +598,8 @@ impl CoordinatorIo for LocalIo {
         to: Option<&'a SourceOffset>,
     ) -> BoxFuture<'a, Result<Vec<ReadUnit>, KrishivError>> {
         Box::pin(async move {
-            self.check_source(split.source)?;
-            self.source
+            self.sources
+                .get(split.source)?
                 .read_units(split.split.clone(), from.clone(), to.cloned())
                 .await
         })
@@ -562,18 +609,7 @@ impl CoordinatorIo for LocalIo {
         &'a self,
         ranges: &'a BTreeMap<SourceSplit, (SourceOffset, SourceOffset)>,
     ) -> BoxFuture<'a, Result<Vec<(SourceSplit, ReadUnit)>, KrishivError>> {
-        Box::pin(async move {
-            let mut own = BTreeMap::new();
-            for (split, range) in ranges {
-                self.check_source(split.source)?;
-                own.insert(split.split.clone(), range.clone());
-            }
-            let units = self.source.read_epoch_units(&own).await?;
-            Ok(units
-                .into_iter()
-                .map(|unit| (self.source_split(unit.split.clone()), unit))
-                .collect())
-        })
+        Box::pin(self.sources.read_epoch_units(ranges))
     }
 
     fn combine_positions(
@@ -581,8 +617,9 @@ impl CoordinatorIo for LocalIo {
         split: &SourceSplit,
         units: &[(ReadUnit, SourceOffset)],
     ) -> Result<SourceOffset, KrishivError> {
-        self.check_source(split.source)?;
-        self.source.combine_positions(split.split.clone(), units)
+        self.sources
+            .get(split.source)?
+            .combine_positions(split.split.clone(), units)
     }
 
     fn source_committed<'a>(
@@ -592,33 +629,31 @@ impl CoordinatorIo for LocalIo {
         offsets: &'a Offsets,
     ) -> BoxFuture<'a, Result<(), KrishivError>> {
         Box::pin(async move {
-            self.check_source(source)?;
-            let by_split = self.by_split(offsets)?;
-            self.source.committed(&by_split).await
+            let reads = self.sources.get(source)?;
+            let by_split = LocalSources::by_split(source, offsets)?;
+            reads.committed(&by_split).await
         })
     }
 
     fn committed_is_destructive(&self, source: SourceId) -> bool {
-        self.source.id() == source && self.source.committed_is_destructive()
+        (self.sources.find(source)).is_some_and(|reads| reads.committed_is_destructive())
     }
 
     /// `None` also for a cut of another source or one that names another source's split.
     fn head(&self, source: SourceId, cut: &Offsets) -> Option<Offsets> {
-        self.check_source(source).ok()?;
-        let cut = self.by_split(cut).ok()?;
-        self.source.head(&cut).map(|head| self.with_source(head))
+        let reads = self.sources.find(source)?;
+        let cut = LocalSources::by_split(source, cut).ok()?;
+        reads
+            .head(&cut)
+            .map(|head| LocalSources::with_source(source, head))
     }
 
     fn reached(&self, split: &SourceSplit, at: &SourceOffset, head: &SourceOffset) -> bool {
-        split.source == self.source.id() && self.source.reached(&split.split, at, head)
+        (self.sources.find(split.source)).is_some_and(|reads| reads.reached(&split.split, at, head))
     }
 
     fn take_gaps(&self, source: SourceId) -> Vec<SourceGap> {
-        if source == self.source.id() {
-            self.source.take_gaps()
-        } else {
-            Vec::new()
-        }
+        (self.sources.find(source)).map_or_else(Vec::new, |reads| reads.take_gaps())
     }
 
     fn epoch_facts(&self, epoch: EpochId, facts: &EpochFacts) {
@@ -694,7 +729,7 @@ impl LocalIo {
             .insert(path.to_owned());
     }
 
-    /// Takes the end offsets out of an epoch record, and asks the source what it holds now: both go
+    /// Takes the end offsets out of an epoch record, and asks the sources what they hold now: both go
     /// into the manifest of that epoch. The loop does this through
     /// [`CheckpointStore::put_if_absent`]; a restart calls it for the stored record it replays,
     /// which is not written again.
@@ -719,22 +754,22 @@ impl LocalIo {
         })?;
         let closed = ClosedEpoch {
             ends,
-            identity: self.source.identity().await?,
-            high_water: self.source.high_water().await?,
+            identities: self.sources.identities().await?,
+            high_water: self.sources.high_water().await?,
         };
         lock(&self.writer.state).records.insert(epoch, closed);
         Ok(())
     }
 }
 
-/// What the manifest of an epoch needs from its record and from the source.
+/// What the manifest of an epoch needs from its record and from the sources.
 #[derive(Debug, Clone)]
 struct ClosedEpoch {
     ends: Offsets,
     /// See [`StreamSource::identity`].
-    identity: Option<SourceIdentity>,
+    identities: BTreeMap<SourceId, SourceIdentity>,
     /// See [`StreamSource::high_water`].
-    high_water: BTreeMap<SplitId, SourceOffset>,
+    high_water: Offsets,
 }
 
 /// What a closed epoch leaves for its group's commit.
@@ -762,7 +797,6 @@ struct WriterState {
 #[derive(Debug)]
 struct LocalWriter {
     facts: ManifestFacts,
-    source: Arc<dyn StreamSource>,
     sink: Arc<dyn StreamSink>,
     sink_id: SinkId,
     /// The epoch of the manifest this run restored.
@@ -797,10 +831,16 @@ impl LocalWriter {
 /// `foreachBatch` (R14): a function that fails leaves no manifest, so a restart replays the
 /// epoch's record and calls it again with the same batch id and rows.
 impl BatchSinkHook for LocalWriter {
-    fn call(&self, epoch: EpochId) -> BoxFuture<'_, Result<(), KrishivError>> {
+    fn call(
+        &self,
+        epoch: EpochId,
+        mut txns: Vec<PreparedTxn>,
+    ) -> BoxFuture<'_, Result<(), KrishivError>> {
         Box::pin(async move {
+            // `check_ack` refuses what another sink staged.
+            txns.retain(|t| t.sink_id == self.sink_id);
             let committed_through = lock(&self.state).committed_through;
-            self.commit_sink(epoch, committed_through, Vec::new())
+            self.commit_sink(epoch, committed_through, txns)
                 .await
                 .map(drop)
         })
@@ -812,13 +852,16 @@ impl BatchSinkHook for LocalWriter {
     }
 }
 
-/// Refuses what a manifest made here would lose.
-fn check_ack(ack: &BarrierAck) -> Result<(), KrishivError> {
-    let lost = if !ack.state.is_empty() {
-        "state"
-    } else if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
+/// Refuses what a manifest made here would lose. The transactions of `committed`, the batch-scoped
+/// sink, are committed by then ([`BatchSinkHook::call`]).
+fn check_ack(ack: &BarrierAck, committed: Option<&SinkId>) -> Result<(), KrishivError> {
+    let lost = if !ack.watermarks.is_empty() || !ack.split_watermarks.is_empty() {
         "watermarks"
-    } else if ack.prepared.iter().any(|t| t.payload != TxnPayload::None) {
+    } else if ack
+        .prepared
+        .iter()
+        .any(|t| t.payload != TxnPayload::None && committed != Some(&t.sink_id))
+    {
         "a staged sink transaction"
     } else {
         return Ok(());
@@ -836,8 +879,23 @@ impl CheckpointWriter for LocalWriter {
         acks: &[&BarrierAck],
         ended: &BTreeSet<SourceSplit>,
     ) -> Result<Manifest, KrishivError> {
+        let mut snapshots: BTreeMap<StateOperatorId, Vec<StateSnapshot>> = BTreeMap::new();
+        let committed = self.batch_scoped().then_some(&self.sink_id);
         for ack in acks {
-            check_ack(ack)?;
+            check_ack(ack, committed)?;
+            for snapshot in &ack.state {
+                let operator = snapshot.namespace.operator;
+                if !self.facts.operators.contains_key(&operator) {
+                    return Err(internal(format!(
+                        "streaming task {:?} acked epoch {} with state of operator {}, which the plan does not have",
+                        ack.task, ack.epoch.0, operator.0
+                    )));
+                }
+                snapshots
+                    .entry(operator)
+                    .or_default()
+                    .push(snapshot.clone());
+            }
         }
         let mut state = lock(&self.state);
         let closed = state
@@ -851,7 +909,6 @@ impl CheckpointWriter for LocalWriter {
             .filter(|(of, _)| *of == epoch)
             .map(|(_, facts)| facts)
             .unwrap_or_default();
-        let source = self.source.id();
         let mut ended_splits: BTreeMap<SourceId, Vec<SplitId>> = BTreeMap::new();
         for split in ended {
             ended_splits
@@ -864,8 +921,8 @@ impl CheckpointWriter for LocalWriter {
             generation: self.facts.generation,
             epoch,
             source_offsets: state.offsets.clone(),
-            state: BTreeMap::new(),
-            watermarks: BTreeMap::new(),
+            state: snapshots,
+            watermarks: facts.watermarks,
             split_watermarks: BTreeMap::new(),
             ended_splits,
             key_group_hash: self.facts.key_group_hash,
@@ -880,20 +937,13 @@ impl CheckpointWriter for LocalWriter {
                     ..SinkManifest::default()
                 },
             )]),
-            operators: BTreeMap::new(),
+            operators: self.facts.operators.clone(),
             next_operator_id: self.facts.next_operator_id,
+            next_state_slot: self.facts.next_state_slot,
             engine_version: ENGINE_VERSION.to_owned(),
             plan_features: self.facts.plan_features.clone(),
-            source_identities: closed
-                .identity
-                .map(|identity| (source, identity))
-                .into_iter()
-                .collect(),
-            high_water: closed
-                .high_water
-                .into_iter()
-                .map(|(split, offset)| (SourceSplit { source, split }, offset))
-                .collect(),
+            source_identities: closed.identities,
+            high_water: closed.high_water,
             late_rows: facts.late_rows,
             future_rows: facts.future_rows,
             bad_records: facts.bad_records,

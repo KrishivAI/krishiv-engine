@@ -184,6 +184,12 @@ fn rest_auth(
             Ok(krishiv_common::secret::SecretString::new(""))
         }
     };
+    let login = |c: &krishiv_session::catalog_decl::ActorClient| -> Result<_, KrishivError> {
+        Ok((
+            c.client_id.clone(),
+            secret(&c.client_secret, "clientSecret")?,
+        ))
+    };
     Ok(match &decl.auth {
         CatalogAuth::None if decl.options.contains_key("signingName") => sigv4_auth(decl, resolve)?,
         CatalogAuth::None => RestAuth::None,
@@ -223,18 +229,14 @@ fn rest_auth(
             token_endpoint,
             scope,
             actor,
+            client,
         } => RestAuth::Delegated {
             forward: *delegation == Delegation::Forward,
             audience: audience.clone(),
             token_endpoint: token_endpoint.as_deref().map(endpoint).transpose()?,
             scope: scope.clone(),
-            actor: match actor {
-                Some(a) => Some((
-                    a.client_id.clone(),
-                    secret(&a.client_secret, "clientSecret")?,
-                )),
-                None => None,
-            },
+            actor: actor.as_ref().map(login).transpose()?,
+            client: client.as_ref().map(login).transpose()?,
             limits: DelegationLimits {
                 max_exchanges_per_minute: deps.max_exchanges_per_minute,
                 max_distinct_exchanges_per_minute: deps.max_distinct_exchanges_per_minute,
@@ -456,11 +458,21 @@ mod hive_commit;
 mod hive_commit_tests;
 #[cfg(all(test, feature = "hive-session"))]
 mod hive_write_tests;
+mod iceberg_read;
 #[cfg(any(feature = "hive-session", feature = "glue-session"))]
 mod metastore;
 mod metric_views;
+mod rest_views;
+#[cfg(any(
+    feature = "hive-session",
+    feature = "glue-session",
+    feature = "unity-session"
+))]
+mod scan_io;
 #[cfg(feature = "sqlite")]
 mod sql;
+#[cfg(feature = "sqlite")]
+mod sql_views;
 mod table;
 #[cfg(feature = "unity-session")]
 mod unity;
@@ -487,6 +499,8 @@ mod act_as_tests;
 #[cfg(test)]
 mod alter_tests;
 #[cfg(test)]
+mod branch_write_tests;
+#[cfg(test)]
 mod call_tests;
 #[cfg(test)]
 mod commit_events_tests;
@@ -504,6 +518,8 @@ mod default_tests;
 mod delta_test_tables;
 #[cfg(test)]
 mod dml_tests;
+#[cfg(test)]
+mod dml_v3_tests;
 #[cfg(all(test, feature = "glue-session"))]
 mod glue_tests;
 #[cfg(all(test, feature = "hive-session"))]
@@ -514,6 +530,8 @@ mod interop_tests;
 mod metastore_test_tables;
 #[cfg(all(test, unix))]
 mod metric_views_tests;
+#[cfg(test)]
+mod overwrite_tests;
 #[cfg(test)]
 mod pipeline_tests;
 #[cfg(test)]
@@ -529,14 +547,20 @@ mod rewrite_position_deletes_tests;
 #[cfg(test)]
 mod rewrite_sort_tests;
 #[cfg(test)]
+mod signed_write_tests;
+#[cfg(test)]
 #[cfg(all(unix, feature = "sqlite"))]
 mod sql_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod time_travel_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_ddl_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_iceberg_tests;
+#[cfg(all(test, feature = "unity-session"))]
+mod unity_live_tests;
 #[cfg(all(test, feature = "unity-session"))]
 mod unity_read_tests;
 #[cfg(all(test, feature = "unity-session"))]
@@ -551,5 +575,16 @@ mod unity_write_tests;
 mod vended_read_tests;
 #[cfg(test)]
 mod vended_write_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_session_tests;
+#[cfg(test)]
+mod view_tests;
+#[cfg(test)]
+#[cfg(all(unix, feature = "sqlite"))]
+mod view_write_session_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod view_write_tests;
 #[cfg(test)]
 mod write_tests;

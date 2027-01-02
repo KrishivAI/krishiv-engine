@@ -4,11 +4,10 @@
 //! entry may be used once (nodes) and counts must agree. The tables are
 //! flat, so nothing here recurses and protobuf nesting stays shallow.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use krishiv_common::error::ErrorSite;
-use krishiv_common::secret::{OptionValue, SecretValue};
 use krishiv_exec::JoinType;
 use krishiv_exec::aggregate::{AggInput, AggregateExpr, AggregateFunction, AggregateOutput};
 use krishiv_exec::physical::{
@@ -27,8 +26,8 @@ use krishiv_exec::{FetchSlot, SortKey};
 use krishiv_io::FilterId;
 use krishiv_plan::{
     AttrId, BoundColumn, Builtin, CastMode, DayTimeField, Expr, ExprNode, FunctionId, FunctionKind,
-    Literal, Origin, PlanId, PythonEvalType, ReadSource, ResolvedExpr, ResolvedFunction, Scan,
-    SourceId, Span, TableVersion, YearMonthField,
+    Literal, Origin, PlanId, PythonEvalType, ResolvedExpr, ResolvedFunction, Scan, SourceId, Span,
+    YearMonthField,
 };
 use krishiv_types::stream::EdgeId;
 use krishiv_types::{Collation, DataType, DecimalType, Srid};
@@ -41,7 +40,10 @@ use crate::decode_stream::stream_source;
 use crate::decode_window::{group_limit, window_plan};
 use crate::error::{CodecError, Result, corrupt};
 use crate::features::{Feature, ReaderFeatures, legacy_level, plan_features};
+use crate::identity::{checked, decode_identity};
 use crate::proto as pb;
+use crate::secrets::{SecretSlots, TaskSecrets};
+use crate::source::decode_stored_options;
 use crate::write_base::{decode_base, decode_conflict, decode_read};
 use crate::{EPOCH, FORMAT_VERSION, Limits};
 use krishiv_exec::aggregate::KllType;
@@ -55,7 +57,9 @@ use krishiv_exec::aggregate::KllType;
 /// [`CodecError::UnsupportedEpoch`] and [`CodecError::UnsupportedFeatures`]
 /// for a plan this reader cannot read, [`CodecError::TooNew`] for a plan
 /// written before the feature header that needs a newer reader,
-/// [`CodecError::Limit`] for a plan beyond the limits.
+/// [`CodecError::Limit`] for a plan beyond the limits,
+/// [`CodecError::MissingSecret`] for a plan with secret slots (see
+/// [`decode_with_secrets`](crate::decode_with_secrets)).
 pub fn decode(bytes: &[u8]) -> Result<PhysicalPlan> {
     decode_with(bytes, &Limits::default(), &ReaderFeatures::all())
 }
@@ -65,9 +69,19 @@ pub fn decode(bytes: &[u8]) -> Result<PhysicalPlan> {
 /// # Errors
 /// As [`decode`].
 pub fn decode_with(bytes: &[u8], limits: &Limits, reader: &ReaderFeatures) -> Result<PhysicalPlan> {
+    decode_plan(bytes, limits, reader, &TaskSecrets::default())
+}
+
+/// [`decode_with`], with `secrets` for the plan's slots.
+pub(crate) fn decode_plan(
+    bytes: &[u8],
+    limits: &Limits,
+    reader: &ReaderFeatures,
+    secrets: &TaskSecrets,
+) -> Result<PhysicalPlan> {
     check_size(bytes, limits)?;
     crate::decode_counts::check_counts(bytes, limits)?;
-    from_message(&parse(bytes)?, limits, reader)
+    from_parsed(&parse(bytes)?, limits, reader, secrets)
 }
 
 fn check_size(bytes: &[u8], limits: &Limits) -> Result<()> {
@@ -197,6 +211,15 @@ pub fn from_message(
     limits: &Limits,
     reader: &ReaderFeatures,
 ) -> Result<PhysicalPlan> {
+    from_parsed(m, limits, reader, &TaskSecrets::default())
+}
+
+fn from_parsed(
+    m: &pb::PhysicalPlan,
+    limits: &Limits,
+    reader: &ReaderFeatures,
+    secrets: &TaskSecrets,
+) -> Result<PhysicalPlan> {
     let kind = header(m.format_version, m.min_reader_version, m.epoch, &m.features)?;
     if let Header::Current = kind {
         // Before any node is read.
@@ -205,7 +228,7 @@ pub fn from_message(
             return Err(CodecError::UnsupportedFeatures { missing });
         }
     }
-    let plan = plan(m, limits)?;
+    let plan = plan(m, limits, secrets)?;
     let used = plan_features(&plan);
     match kind {
         Header::Current => {
@@ -240,7 +263,7 @@ pub fn from_message(
     Ok(plan)
 }
 
-fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
+fn plan(m: &pb::PhysicalPlan, limits: &Limits, secrets: &TaskSecrets) -> Result<PhysicalPlan> {
     let explain_nodes = m
         .shared
         .iter()
@@ -261,6 +284,7 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
         depths: Vec::with_capacity(m.nodes.len()),
         child_depth: 0,
         max_depth: limits.max_depth,
+        secrets: SecretSlots::new(secrets),
     };
     for e in &m.exprs {
         let expr = d.expr(e)?;
@@ -362,6 +386,8 @@ fn plan(m: &pb::PhysicalPlan, limits: &Limits) -> Result<PhysicalPlan> {
             "a finalized aggregate state outside a projection item",
         ));
     }
+    // Every source is read by now.
+    d.secrets.finish()?;
     PhysicalPlan::new(root, schema_from(&m.schema)?, explain, env)
         .with_warnings(m.warnings.clone())
         .with_shared(shared)
@@ -454,7 +480,7 @@ macro_rules! enum_map {
 }
 pub(crate) use enum_map;
 
-pub(crate) struct Decoder {
+pub(crate) struct Decoder<'a> {
     /// Decoded expressions.
     exprs: Vec<Arc<Expr>>,
     /// The depth of each decoded expression (a shared subexpression counts
@@ -467,9 +493,11 @@ pub(crate) struct Decoder {
     /// The deepest input of the node being decoded.
     child_depth: usize,
     max_depth: usize,
+    /// The values of the plan's secret slots.
+    pub(crate) secrets: SecretSlots<'a>,
 }
 
-impl Decoder {
+impl Decoder<'_> {
     /// The node at `i`, which must be one of the first `before` entries
     /// and not used yet.
     fn take(&mut self, i: u32, before: usize) -> Result<PhysNode> {
@@ -745,13 +773,14 @@ impl Decoder {
             Kind::StreamSymmetricJoin(j) => self.stream_symmetric_join(j)?,
             Kind::StreamDedup(d) => self.stream_dedup(d)?,
             Kind::StreamLimit(l) => self.stream_limit(l)?,
+            Kind::StreamWatermark(w) => self.stream_watermark(w)?,
             Kind::StreamTopN(t) => self.stream_top_n(t)?,
             Kind::StreamWindow(w) => self.stream_window(w)?,
             Kind::StreamIncAggregate(a) => PhysNode::StreamIncAggregate(self.stream_aggregate(a)?),
             Kind::StreamRecomputeGroups(a) => {
                 PhysNode::StreamRecomputeGroups(self.stream_aggregate(a)?)
             }
-            Kind::StreamSource(s) => stream_source(s)?,
+            Kind::StreamSource(s) => stream_source(s, &self.secrets)?,
             Kind::StreamDistinct(d) => self.stream_distinct(d)?,
             Kind::StreamLookupJoin(j) => self.stream_lookup_join(j)?,
             Kind::SortMergeJoin(j) => PhysNode::SortMergeJoin(self.merge_join(j)?),
@@ -847,16 +876,20 @@ impl Decoder {
         };
         Ok(PhysNode::TableWrite {
             input: self.boxed(t.input)?,
-            table: Scan {
-                source: read_source(required(&table.source, "a written table's source")?)?,
-                output: table
-                    .output
-                    .iter()
-                    .map(bound_column)
-                    .collect::<Result<_>>()?,
-                version: table.version.map(TableVersion),
-                variant_requests: Vec::new(),
-            },
+            table: checked(
+                Scan {
+                    source: crate::decode_scan::write_source(table, &self.secrets)?,
+                    output: table
+                        .output
+                        .iter()
+                        .map(bound_column)
+                        .collect::<Result<_>>()?,
+                    version: crate::decode_scan::pin(table.version, table.schema_id)?,
+                    variant_requests: Vec::new(),
+                    identity: decode_identity(table.identity.as_ref())?,
+                },
+                Some(request.base()),
+            )?,
             request,
         })
     }
@@ -1427,60 +1460,6 @@ pub(crate) fn bound_column(c: &pb::BoundColumn) -> Result<BoundColumn> {
     })
 }
 
-pub(crate) fn read_source(m: &pb::ReadSource) -> Result<ReadSource> {
-    use pb::read_source::Kind;
-    let options = |m: &BTreeMap<String, pb::OptionValue>| {
-        m.iter()
-            .map(|(k, v)| Ok((k.clone(), option(v)?)))
-            .collect::<Result<BTreeMap<_, _>>>()
-    };
-    Ok(match required(&m.kind, "a source kind")? {
-        Kind::Table(t) => ReadSource::Table {
-            time_travel: None,
-            name: t.name.clone(),
-            options: options(&t.options)?,
-        },
-        Kind::Files(f) => {
-            let files = ReadSource::files(
-                f.format.clone(),
-                f.paths.iter().map(option).collect::<Result<_>>()?,
-                options(&f.options)?,
-            );
-            match f.schema.as_ref().map(spark_type).transpose()? {
-                None => files,
-                Some(DataType::Struct(schema)) => files.with_schema(schema),
-                Some(_) => return Err(corrupt("a declared file schema that is not a struct")),
-            }
-        }
-        Kind::Local(l) => {
-            let hash: [u8; 32] = l
-                .hash
-                .as_slice()
-                .try_into()
-                .map_err(|_| corrupt("a local relation hash that is not 32 bytes"))?;
-            let batches = usize::try_from(l.batches)
-                .map_err(|_| corrupt("a local relation batch count that does not fit"))?;
-            ReadSource::Local(krishiv_plan::LocalRelation::from_decoded(
-                schema_from(&l.schema)?,
-                hash,
-                batches,
-                l.rows,
-                l.bytes,
-            ))
-        }
-    })
-}
-
-fn option(m: &pb::OptionValue) -> Result<OptionValue> {
-    Ok(match required(&m.kind, "an option value")? {
-        pb::option_value::Kind::Plain(s) => OptionValue::Plain(s.clone()),
-        pb::option_value::Kind::Secret(r) => OptionValue::Secret(SecretValue::Reference {
-            scope: r.scope.clone(),
-            key: r.key.clone(),
-        }),
-    })
-}
-
 fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
     if m.format.is_empty() {
         return Err(corrupt("a write plan without a format"));
@@ -1493,11 +1472,7 @@ fn write_plan(m: &pb::WritePlan) -> Result<WritePlan> {
     }
     Ok(WritePlan {
         format: m.format.clone(),
-        options: m
-            .options
-            .iter()
-            .map(|(k, v)| Ok((k.clone(), option(v)?)))
-            .collect::<Result<BTreeMap<_, _>>>()?,
+        options: decode_stored_options(&m.options)?,
         store: m.store.clone(),
         dir: m.dir.clone(),
         job_uuid: m.job_uuid.clone(),

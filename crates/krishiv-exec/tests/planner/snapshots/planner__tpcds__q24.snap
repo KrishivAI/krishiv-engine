@@ -1,0 +1,70 @@
+---
+source: crates/krishiv-exec/tests/planner/tpcds.rs
+expression: physical.to_string()
+---
+Sort [c_last_name#126 ASC NULLS FIRST, c_first_name#127 ASC NULLS FIRST, s_store_name#128 ASC NULLS FIRST]
++- Exchange rangepartitioning(c_last_name#126 ASC NULLS FIRST, c_first_name#127 ASC NULLS FIRST, s_store_name#128 ASC NULLS FIRST)
+   +- Filter (CAST(paid#137 AS DECIMAL(33,8)) > CAST(scalar-subquery AS DECIMAL(33,8)))
+      :- Project [c_last_name#126, c_first_name#127, s_store_name#128, sum(netpaid#136)#4611686018427388005 AS paid#137]
+      :  +- HashAggregate keys=[c_last_name#126, c_first_name#127, s_store_name#128], functions=[sum(netpaid#136)]
+      :     +- Exchange hashpartitioning(c_last_name#126, c_first_name#127, s_store_name#128)
+      :        +- PartialHashAggregate keys=[c_last_name#126, c_first_name#127, s_store_name#128], functions=[sum(netpaid#136)]
+      :           +- Project [c_last_name#253 AS c_last_name#126, c_first_name#252 AS c_first_name#127, s_store_name#198 AS s_store_name#128, netpaid#275 AS netpaid#136]
+      :              +- Project [c_last_name#103, c_first_name#102, s_store_name#48, sum(ss_net_paid#20)#4611686018427388002 AS netpaid#125] (ids +150)
+      :                 +- HashAggregate keys=[c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87], functions=[sum(ss_net_paid#20)]
+      :                    +- Exchange hashpartitioning(c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87)
+      :                       +- PartialHashAggregate keys=[c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87], functions=[sum(ss_net_paid#20)]
+      :                          +- Project [c_first_name#102, c_last_name#103, ca_state#120, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_net_paid#20, s_store_name#48, s_state#67]
+      :                             +- HashJoin Inner, [c_current_addr_sk#98, c_customer_sk#94] = [ca_address_sk#112, ss_customer_sk#3], residual: (NOT (c_birth_country#108 == upper(ca_country#122))), RuntimeFilter #6: c_current_addr_sk#98 -> spark_catalog.default.customer.c_current_addr_sk, RuntimeFilter #7: c_customer_sk#94 -> spark_catalog.default.customer.c_customer_sk
+      :                                :- Scan spark_catalog.default.customer [c_customer_sk#94, c_current_addr_sk#98, c_first_name#102, c_last_name#103, c_birth_country#108], PushedFilters: [(isnotnull(c_customer_sk#94) and isnotnull(c_current_addr_sk#98))]
+      :                                +- BroadcastExchange
+      :                                   +- Project [ca_address_sk#112, ca_state#120, ca_country#122, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_customer_sk#3, ss_net_paid#20, s_store_name#48, s_state#67]
+      :                                      +- HashJoin Inner, [ca_zip#121] = [s_zip#68], RuntimeFilter #5: ca_zip#121 -> spark_catalog.default.customer_address.ca_zip
+      :                                         :- Scan spark_catalog.default.customer_address [ca_address_sk#112, ca_state#120, ca_zip#121, ca_country#122], PushedFilters: [(isnotnull(ca_address_sk#112) and isnotnull(ca_zip#121))]
+      :                                         +- BroadcastExchange
+      :                                            +- Project [i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_customer_sk#3, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+      :                                               +- HashJoin Inner, [sr_ticket_number#32, sr_item_sk#25] = [ss_ticket_number#9, ss_item_sk#2], RuntimeFilter #3: sr_ticket_number#32 -> spark_catalog.default.store_returns.sr_ticket_number (bloom), RuntimeFilter #4: sr_item_sk#25 -> spark_catalog.default.store_returns.sr_item_sk (bloom)
+      :                                                  :- Scan spark_catalog.default.store_returns [sr_item_sk#25, sr_ticket_number#32], PushedFilters: [(isnotnull(sr_item_sk#25) and isnotnull(sr_ticket_number#32))]
+      :                                                  +- BroadcastExchange
+      :                                                     +- Project [i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+      :                                                        +- HashJoin Inner, [i_item_sk#72] = [ss_item_sk#2], RuntimeFilter #2: i_item_sk#72 -> spark_catalog.default.item.i_item_sk
+      :                                                           :- Scan spark_catalog.default.item [i_item_sk#72, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92], PushedFilters: [((i_color#89 == 'peach') and isnotnull(i_item_sk#72))]
+      :                                                           +- BroadcastExchange
+      :                                                              +- Project [ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+      :                                                                 +- HashJoin Inner, [ss_store_sk#7] = [s_store_sk#43], RuntimeFilter #1: ss_store_sk#7 -> spark_catalog.default.store_sales.ss_store_sk (bloom)
+      :                                                                    :- Scan spark_catalog.default.store_sales [ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_net_paid#20], PushedFilters: [(((isnotnull(ss_item_sk#2) and isnotnull(ss_ticket_number#9)) and isnotnull(ss_store_sk#7)) and isnotnull(ss_customer_sk#3))]
+      :                                                                    +- BroadcastExchange
+      :                                                                       +- Project [s_store_sk#43, s_store_name#48, s_state#67, s_zip#68]
+      :                                                                          +- Scan spark_catalog.default.store [s_store_sk#43, s_store_name#48, s_market_id#53, s_state#67, s_zip#68], PushedFilters: [(((s_market_id#53 == 8) and isnotnull(s_store_sk#43)) and isnotnull(s_zip#68))]
+      +- Subquery scalar
+         +- Project [(0.05 * avg(netpaid#148)#4611686018427388109) AS (0.05 * avg(netpaid))#149]
+            +- HashAggregate keys=[], functions=[avg(netpaid#148)]
+               +- Exchange SinglePartition
+                  +- PartialHashAggregate keys=[], functions=[avg(netpaid#148)]
+                     +- Project [netpaid#275 AS netpaid#136] (ids +12)
+                        +- Project [sum(ss_net_paid#20)#4611686018427388106 AS netpaid#125] (ids +150)
+                           +- HashAggregate keys=[c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87], functions=[sum(ss_net_paid#20)]
+                              +- Exchange hashpartitioning(c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87)
+                                 +- PartialHashAggregate keys=[c_last_name#103, c_first_name#102, s_store_name#48, ca_state#120, s_state#67, i_color#89, i_current_price#77, i_manager_id#92, i_units#90, i_size#87], functions=[sum(ss_net_paid#20)]
+                                    +- Project [ca_state#120, c_first_name#102, c_last_name#103, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_net_paid#20, s_store_name#48, s_state#67]
+                                       +- HashJoin Inner, [sr_ticket_number#32, sr_item_sk#25] = [ss_ticket_number#9, ss_item_sk#2], RuntimeFilter #13: sr_ticket_number#32 -> spark_catalog.default.store_returns.sr_ticket_number (bloom), RuntimeFilter #14: sr_item_sk#25 -> spark_catalog.default.store_returns.sr_item_sk (bloom)
+                                          :- Scan spark_catalog.default.store_returns [sr_item_sk#25, sr_ticket_number#32], PushedFilters: [(isnotnull(sr_item_sk#25) and isnotnull(sr_ticket_number#32))]
+                                          +- BroadcastExchange
+                                             +- Project [ca_state#120, c_first_name#102, c_last_name#103, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_item_sk#2, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67]
+                                                +- HashJoin Inner, [ca_address_sk#112, ca_zip#121] = [c_current_addr_sk#98, s_zip#68], residual: (NOT (c_birth_country#108 == upper(ca_country#122))), RuntimeFilter #11: ca_address_sk#112 -> spark_catalog.default.customer_address.ca_address_sk, RuntimeFilter #12: ca_zip#121 -> spark_catalog.default.customer_address.ca_zip
+                                                   :- Scan spark_catalog.default.customer_address [ca_address_sk#112, ca_state#120, ca_zip#121, ca_country#122], PushedFilters: [(isnotnull(ca_address_sk#112) and isnotnull(ca_zip#121))]
+                                                   +- BroadcastExchange
+                                                      +- Project [c_current_addr_sk#98, c_first_name#102, c_last_name#103, c_birth_country#108, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_item_sk#2, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+                                                         +- HashJoin Inner, [c_customer_sk#94] = [ss_customer_sk#3], RuntimeFilter #10: c_customer_sk#94 -> spark_catalog.default.customer.c_customer_sk
+                                                            :- Scan spark_catalog.default.customer [c_customer_sk#94, c_current_addr_sk#98, c_first_name#102, c_last_name#103, c_birth_country#108], PushedFilters: [(isnotnull(c_customer_sk#94) and isnotnull(c_current_addr_sk#98))]
+                                                            +- BroadcastExchange
+                                                               +- Project [i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92, ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+                                                                  +- HashJoin Inner, [i_item_sk#72] = [ss_item_sk#2], RuntimeFilter #9: i_item_sk#72 -> spark_catalog.default.item.i_item_sk
+                                                                     :- Scan spark_catalog.default.item [i_item_sk#72, i_current_price#77, i_size#87, i_color#89, i_units#90, i_manager_id#92], PushedFilters: [isnotnull(i_item_sk#72)]
+                                                                     +- BroadcastExchange
+                                                                        +- Project [ss_item_sk#2, ss_customer_sk#3, ss_ticket_number#9, ss_net_paid#20, s_store_name#48, s_state#67, s_zip#68]
+                                                                           +- HashJoin Inner, [ss_store_sk#7] = [s_store_sk#43], RuntimeFilter #8: ss_store_sk#7 -> spark_catalog.default.store_sales.ss_store_sk (bloom)
+                                                                              :- Scan spark_catalog.default.store_sales [ss_item_sk#2, ss_customer_sk#3, ss_store_sk#7, ss_ticket_number#9, ss_net_paid#20], PushedFilters: [(((isnotnull(ss_item_sk#2) and isnotnull(ss_ticket_number#9)) and isnotnull(ss_store_sk#7)) and isnotnull(ss_customer_sk#3))]
+                                                                              +- BroadcastExchange
+                                                                                 +- Project [s_store_sk#43, s_store_name#48, s_state#67, s_zip#68]
+                                                                                    +- Scan spark_catalog.default.store [s_store_sk#43, s_store_name#48, s_market_id#53, s_state#67, s_zip#68], PushedFilters: [(((s_market_id#53 == 8) and isnotnull(s_store_sk#43)) and isnotnull(s_zip#68))]

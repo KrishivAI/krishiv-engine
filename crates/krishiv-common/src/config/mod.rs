@@ -32,6 +32,7 @@ mod direct_keys;
 mod distinct_count;
 mod ivm_drift_check;
 mod ivm_late_retraction;
+mod ivm_recompute_threshold;
 mod join_cost;
 mod legacy;
 mod partition_types;
@@ -57,6 +58,9 @@ pub use direct_keys::EXEC_AGG_DIRECT_KEYS;
 pub use distinct_count::EXEC_AGG_DISTINCT_COUNT_AT_MERGE;
 pub use ivm_drift_check::IVM_DRIFT_CHECK_INTERVAL;
 pub use ivm_late_retraction::IVM_LATE_RETRACTION;
+pub use ivm_recompute_threshold::{
+    IVM_RECOMPUTE_THRESHOLD_DIMENSION, IVM_RECOMPUTE_THRESHOLD_MIXED,
+};
 pub use join_cost::JOIN_COST;
 pub use partition_types::LEGACY_SKIP_TYPE_VALIDATION_ON_ALTER_PARTITION;
 pub use registry::*;
@@ -124,6 +128,7 @@ const PREFIX_GROUPS: &[(&str, ConfigGroup)] = &[
     ("spark.sql.catalog.", ConfigGroup::CatalogConnection),
     ("spark.datasource.", ConfigGroup::Credential),
     ("krishiv.security.", ConfigGroup::Security),
+    ("krishiv.secrets.", ConfigGroup::Credential),
 ];
 
 /// The group of a key that has no registry entry, by its prefix. Letter case is ignored: object store settings

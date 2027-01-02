@@ -8,6 +8,8 @@ on:
   # No push and no schedule trigger (owner 2026-11-08: run each gate once). A push to main only measures
   # (main-measure.yml, after approved growth: budgets and wheel sizes; codspeed.yml). The nightly run is nightly.yml, which calls this
   # workflow for every job below and adds the heavy ones; `github.event_name` is then `schedule`.
+  # A manual run is the full run; dev-branch-daily.yml starts one on each `dev/*` branch, which has no merge queue.
+  workflow_dispatch:
   workflow_call:
 
 concurrency:
@@ -139,6 +141,12 @@ jobs:
           if { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; } && ! git diff --name-only "$BASE_SHA...$HEAD_SHA" \
             | grep -qE '^(crates/krishiv-python/|python/|integrations/krishiv-sqlalchemy/|tests/iceberg-interop/|bench/queries/|xtask/|pyproject\.toml$|\.github/workflows/(ci|wheels)\.yml$|\.github/scripts/(wheel-test|approval-label|docs-examples-test)\.sh$|tests/scripts/docs_examples_|\.github/scripts/third_party_notices\.py$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|budgets\.json$)'; then
             python=false
+          fi
+          # A new docs example first runs on a wheel, so it needs one in the merge queue. An assignment, not a
+          # pipe: a failing script fails the step.
+          if [ "$python" = false ]; then
+            new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+            if [ -n "$new" ]; then python=true; fi
           fi
           echo "python=$python" >> "$GITHUB_OUTPUT"
           echo "wheel targets: $python"
@@ -518,6 +526,15 @@ jobs:
       - name: tests/scripts/ (release gate, candidate version, runner re-run and shard split tests)
         working-directory: tests/scripts
         run: uv run --frozen --no-sync --project ../../python pytest -q -p no:cacheprovider test_require_green_nightly.py test_rc_version.py test_rerun_lost_runners.py test_docs_examples_run.py test_shard_filter.py
+      # Shown, not failed: only a run tells whether a new block works, and the examples run in the merge queue.
+      - name: New docs examples that the merge queue will run first
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch -q --depth=1 origin "$BASE_SHA"
+          new=$(python3 -I tests/scripts/docs_examples_run.py --new --base "$BASE_SHA")
+          if [ -n "$new" ]; then sed 's/^/::notice::/' <<< "$new"; fi
       # The public Python API is a checked-in snapshot (docs/concepts/stability.md); source only, no wheel.
       - name: python/public-api.txt
         run: python3 -I tests/scripts/python_public_api.py --check
@@ -1267,7 +1284,7 @@ jobs:
   # script runs on a scratch copy (see its header and RELEASING.md).
   release-dry-run:
     needs: changes
-    # Each push to main (main-push.yml) and nightly; not on a pull request or in the merge queue.
+    # Nightly and release branches; not on a pull request or in the merge queue.
     if: needs.changes.outputs.rust == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1502,7 +1519,7 @@ jobs:
         run: cargo +nightly-2026-08-12 miri test -p krishiv-python --test stream_ffi --locked
       - name: Miri (Arrow 58 to 60 bridge, krishiv-arrow-bridge)
         if: steps.gate.outputs.run == 'true'
-        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --locked
+        run: cargo +nightly-2026-08-12 miri test -p krishiv-arrow-bridge --features arrow-59 --locked
       - name: Miri (the C ABI of the SQL parser module, krishiv-sql-wasm)
         if: steps.gate.outputs.run == 'true'
         run: cargo +nightly-2026-08-12 miri test -p krishiv-sql-wasm --test exports --locked
@@ -1782,8 +1799,9 @@ jobs:
           # publish no free-threaded wheels yet, so on cp314t a missing one
           # skips its tests (with a notice) instead of failing the leg.
           # Versions come from python/ci-interop-constraints.txt (pinned).
-          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas.
-          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy"; do
+          # pandas and numpy: the pandas_udf tests (T059, review 2c I3) and toPandas. plotly: DataFrame.plot.
+          # rerun-sdk: python/tests/test_rerun.py (krishiv.rerun); it publishes no free-threaded wheel.
+          for dep in "pyarrow" "polars" "duckdb" "pandas" "numpy" "plotly" "rerun-sdk"; do
             if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: \
                 --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" "$dep"; then
               if [ "$COVERAGE" = "true" ]; then exit 1; fi

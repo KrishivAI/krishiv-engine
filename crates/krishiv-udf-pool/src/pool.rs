@@ -765,17 +765,20 @@ impl Pool {
         }
     }
 
-    /// Charges what `worker` holds to the query of `memory`, then gives back its charge as an idle worker.
+    /// Charges what `worker` holds to the query of `memory` instead of to the process as an idle worker.
     fn account(
         &self,
         worker: &mut Worker,
         memory: Option<&Arc<dyn MemoryPool>>,
     ) -> Result<Arc<Meter>, KrishivError> {
-        let meter = self
-            .inner
-            .memory
-            .lease(worker.raw_pid(), worker.pidfd(), memory)?;
-        worker.idle_memory = None;
+        let (pid, pidfd) = (worker.raw_pid(), worker.pidfd());
+        let meter = self.inner.memory.lease(
+            pid,
+            pidfd,
+            memory,
+            &mut worker.idle_memory,
+            &mut worker.refused_memory,
+        )?;
         worker.charge = meter.charge().cloned();
         Ok(meter)
     }
@@ -875,6 +878,9 @@ impl Pool {
             ("HOME".into(), dir.as_os_str().to_owned()),
             ("TMPDIR".into(), dir.as_os_str().to_owned()),
             ("LC_ALL".into(), "C.UTF-8".into()),
+            // One task runs on a worker at a time (Spark: `spark.task.cpus`). A numeric library
+            // that starts a thread per CPU core at import would not fit in the address-space limit.
+            ("OMP_NUM_THREADS".into(), "1".into()),
         ];
         // One thread per numeric library: each starts one per core on import, and their stacks and buffers
         // do not fit `memory_limit` on a many-core host. The pool already runs workers in parallel.
@@ -1217,10 +1223,13 @@ impl Inner {
     /// Stops `victim` (an idle worker taken with `take_oldest_idle`, the state lock released), then releases
     /// its charge and wakes the waiters; returns the re-taken lock.
     fn evicted(&self, victim: (Worker, Owner)) -> MutexGuard<'_, State> {
-        let (worker, owner) = victim;
+        let (mut worker, owner) = victim;
+        let charge = worker.idle_memory.take();
         drop(worker);
         let mut state = self.lock();
         state.forget(&owner);
+        // Last: a query granted these bytes finds the worker gone from the counts too.
+        drop(charge);
         self.freed.notify_all();
         state
     }
@@ -1273,8 +1282,8 @@ pub(crate) struct Lease {
     pool: Arc<Inner>,
     key: Key,
     worker: Option<Worker>,
-    /// The worker's account with its query. Dropped with the lease, so the query's bytes go back only once the
-    /// worker is charged as idle or stopped.
+    /// The worker's account with its query. The query's bytes go back when the worker is charged as idle, else with
+    /// the lease, once the worker is stopped.
     meter: Arc<Meter>,
     reusable: bool,
 }

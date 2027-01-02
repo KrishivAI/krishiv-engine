@@ -13,7 +13,7 @@ use std::sync::Arc;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::aggregate::AggregateOutput;
 use krishiv_exec::physical::{AggregatePlan, PhysNode, PhysicalPlan, ProjectItemPlan};
-use krishiv_plan::{AttrId, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
+use krishiv_plan::{AttrId, Canonical, Expr, Literal, ReadSource, TableVersionSpec, TimeTravel};
 use krishiv_plan_codec::proto as pb;
 use krishiv_plan_codec::{
     CodecError, FORMAT_VERSION, Feature, FeatureKind, Limits, MIN_READER_VERSION,
@@ -80,6 +80,7 @@ variants!(
     StreamSymmetricJoin,
     StreamDedup,
     StreamLimit,
+    StreamWatermark,
     StreamTopN,
     StreamWindow,
     StreamIncAggregate,
@@ -136,6 +137,7 @@ fn variant_of(node: &PhysNode) -> Variant {
         PhysNode::StreamSymmetricJoin(_) => Variant::StreamSymmetricJoin,
         PhysNode::StreamDedup(_) => Variant::StreamDedup,
         PhysNode::StreamLimit(_) => Variant::StreamLimit,
+        PhysNode::StreamWatermark(_) => Variant::StreamWatermark,
         PhysNode::StreamTopN(_) => Variant::StreamTopN,
         PhysNode::StreamWindow(_) => Variant::StreamWindow,
         PhysNode::StreamIncAggregate(_) => Variant::StreamIncAggregate,
@@ -627,6 +629,37 @@ fn a_scan_with_a_time_travel_clause_does_not_encode() {
 }
 
 #[test]
+fn a_resolved_time_travel_clause_travels_as_its_pin() {
+    // Analysis replaced the clause by the version it means: the worker gets the version and never the name.
+    let mut scan = inventory::table_scan();
+    scan.scan.version = Some(inventory::pinned_schema());
+    let without = plan_of(PhysNode::Scan(scan.clone()));
+    scan.scan.source = scan
+        .scan
+        .source
+        .with_time_travel(TimeTravel::Resolved(Canonical::Branch("dev".to_owned())));
+    let with = plan_of(PhysNode::Scan(scan));
+    assert_eq!(encode(&with).unwrap(), encode(&without).unwrap());
+    assert_eq!(round_trip(&with), without);
+}
+
+#[test]
+fn a_pinned_schema_without_a_version_is_corrupt() {
+    let mut m = message("pinned_schema");
+    for node in &mut m.nodes {
+        if let Some(pb::node::Kind::Scan(s)) = &mut node.kind {
+            assert_eq!((s.version, s.schema_id), (Some(42), Some(3)));
+            s.version = None;
+        }
+    }
+    let err = decode(&m.encode_to_vec()).unwrap_err();
+    assert!(
+        matches!(&err, CodecError::Corrupt(m) if m.contains("pinned schema")),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn an_inline_secret_is_refused_without_naming_it() {
     let canary = "canary-9f3a-hunter2";
     let plan = scan_with(BTreeMap::from([(
@@ -791,11 +824,22 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "python_udtf"
             | "python_eval_types"
             | "table_write"
+            | "connector_scan"
+            | "connector_scan_declared"
+            | "connector_write"
             | "table_write_by_filter"
             | "table_write_row_level"
+            | "identity_iceberg_branch"
+            | "identity_iceberg_snapshot"
+            | "identity_iceberg_no_snapshot"
+            | "identity_iceberg_no_uuid"
+            | "identity_delta"
+            | "identity_vended"
+            | "identity_merge"
             | "table_write_conflict"
             | "table_write_base_iceberg"
             | "table_delete_where"
+            | "table_write_ingest_mark"
             | "table_write_base_delta"
             | "rust_udaf"
             | "nested_types"
@@ -818,6 +862,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "ivm_delta_scan_whole_table"
             | "ivm_delta_join"
             | "ivm_inc_aggregate"
+            | "stream_aggregate_time"
             | "ivm_recompute_groups"
             | "ivm_match_join"
             | "ivm_distinct"
@@ -852,9 +897,12 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
             | "local_relation_source"
             | "timestamp_nanos" => 6,
             // Before the `variant_` prefix: added after the migration.
-            "variant_scan_request" | "aggregate_product" | "python_udf_named_args" => {
-                POST_MIGRATION_READER_VERSION
-            }
+            "variant_scan_request"
+            | "pinned_schema"
+            | "pinned_schema_write"
+            | "table_write_branch"
+            | "aggregate_product"
+            | "python_udf_named_args" => POST_MIGRATION_READER_VERSION,
             // Features added after the version was frozen: above every
             // sequential format version.
             n if n.starts_with("time_")
@@ -869,6 +917,7 @@ fn readers_that_predate_features_still_refuse_what_they_cannot_read() {
                 || n.starts_with("stream_join")
                 || n.starts_with("stream_dedup")
                 || n.starts_with("stream_limit")
+                || n.starts_with("stream_watermark")
                 || n.starts_with("stream_topn")
                 || n.starts_with("stream_window") =>
             {
@@ -1831,6 +1880,12 @@ fn a_corrupt_table_write_is_refused() {
         }
         m
     };
+    corrupt(
+        &edit("table_write_branch", &|t| {
+            t.table.as_mut().unwrap().branch = Some(String::new());
+        }),
+        "a write branch without its name",
+    );
     corrupt(&edit("table_write", &|t| t.table = None), "a written table");
     corrupt(
         &edit("table_write", &|t| t.request = None),
@@ -1961,4 +2016,39 @@ fn every_table_write_mode_and_operation_round_trips() {
     for plan in plans {
         assert_eq!(format!("{:?}", round_trip(&plan)), format!("{plan:?}"));
     }
+}
+
+/// The case `table_write_branch` with the target `canonical` in place of its
+/// branch.
+fn write_to(canonical: Canonical) -> PhysicalPlan {
+    let mut root = cases()
+        .into_iter()
+        .find(|(name, _)| *name == "table_write_branch")
+        .unwrap()
+        .1
+        .root()
+        .clone();
+    if let PhysNode::TableWrite { table, .. } = &mut root {
+        table.source = table
+            .source
+            .clone()
+            .with_time_travel(TimeTravel::Resolved(canonical));
+    }
+    plan_of(root)
+}
+
+#[test]
+fn a_write_at_a_fixed_version_is_refused_and_never_sent_to_main() {
+    assert_eq!(
+        encode(&write_to(Canonical::Snapshot(7))).unwrap_err(),
+        CodecError::Unsupported("a write to a table at a fixed version".to_owned())
+    );
+}
+
+#[test]
+fn a_write_branch_without_a_name_is_not_encoded() {
+    assert_eq!(
+        encode(&write_to(Canonical::Branch(String::new()))).unwrap_err(),
+        CodecError::Unsupported("a write to a branch without a name".to_owned())
+    );
 }

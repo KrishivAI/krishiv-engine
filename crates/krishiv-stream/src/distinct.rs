@@ -32,7 +32,7 @@ use krishiv_exec::{LocalState, OperatorOutput, Result};
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
 use krishiv_state::{
-    KeyGroup, KeyRef, StateBackend, StateNamespace, StateOperatorId, StateSnapshot,
+    KeyGroup, KeyRef, SCHEMA_ID_BYTES, StateBackend, StateHandle, StateOperatorId,
 };
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
@@ -40,11 +40,13 @@ use krishiv_types::stream::EpochId;
 
 use crate::context::StreamTaskContext;
 use crate::ivm_state::{
-    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, NO_TTL, Table, concat, corrupt, internal, own_group,
-    refused, weight_value,
+    Evaluated, LAST_COMMIT, LOAD_SLICE_BYTES, Table, concat, corrupt, held_batch_bytes, internal,
+    own_group, refused, value_of, weight_value,
 };
 use crate::join::overlay::Overlay;
 use crate::operator::{EmitStep, EmitTrigger, PrefetchStep, StreamStateOp};
+use crate::released::ReleasedThrough;
+use crate::state_layout::{OperatorLayout, RestoreFrom, StatePlace, open_state};
 
 pub mod lower;
 #[cfg(test)]
@@ -72,8 +74,10 @@ pub struct StreamDistinctSpec {
     pub late: LateRetraction,
     /// Where the state lives.
     pub backend: Arc<dyn StateBackend>,
+    /// The slots of the operator's states.
+    pub layout: OperatorLayout,
     /// The snapshots to start from; empty for a new query.
-    pub restore: Vec<StateSnapshot>,
+    pub restore: Option<RestoreFrom>,
 }
 
 /// The streaming distinct operator.
@@ -85,10 +89,14 @@ pub struct StreamDistinct {
     types: Vec<DataType>,
     /// Routes a row by its group key.
     router: NormKeyEncoder,
+    rows: StatePlace,
+    reps: StatePlace,
 }
 
 /// One task's state.
 struct DistinctTask {
+    handle: Box<dyn StateHandle>,
+    released: ReleasedThrough,
     groups: Range<u32>,
     memory: Reservation,
     epoch: Option<EpochId>,
@@ -117,23 +125,30 @@ impl DistinctTask {
     ) -> Result<Option<usize>> {
         // Per key with a stored row, its longest `RowValue`. The representative is one of those rows.
         let mut longest: BTreeMap<&[u8], usize> = BTreeMap::new();
+        let handle = self.handle.as_ref();
         for (norm_key, &group) in keys {
             // A key holds any number of byte-distinct variants.
             let missing = self
                 .rows
-                .load_entries(norm_key, group, &mut self.memory, |state_key, weight| {
-                    let row = state_key.len().saturating_sub(norm_key.len());
-                    let most = longest.entry(norm_key.as_slice()).or_default();
-                    *most = (*most).max(row);
-                    state.load_row(state_key, weight);
-                })
+                .load_entries(
+                    handle,
+                    norm_key,
+                    group,
+                    &mut self.memory,
+                    |state_key, weight| {
+                        let row = state_key.len().saturating_sub(norm_key.len());
+                        let most = longest.entry(norm_key.as_slice()).or_default();
+                        *most = (*most).max(row);
+                        state.load_row(state_key, weight);
+                    },
+                )
                 .await?;
             if missing.is_some() {
                 return Ok(missing);
             }
         }
         // Representatives are read in slices, each charged before it is read: the read value and its copy in
-        // `state` are each no longer than the key's longest row and its flag byte.
+        // `state` are each no longer than the key's longest row and the bytes before it.
         let mut wanted = Vec::new();
         let mut bytes = 0;
         for (norm_key, &group) in keys {
@@ -141,8 +156,8 @@ impl DistinctTask {
                 // A key without a row has no representative.
                 continue;
             };
-            let key = encode_key(group, norm_key);
-            let size = 2 * (row + 1) + norm_key.len() + key.len();
+            let key = encode_key(group, self.reps.place.slot, norm_key);
+            let size = 2 * (row + 1 + SCHEMA_ID_BYTES) + norm_key.len() + key.len();
             if bytes + size > LOAD_SLICE_BYTES && !wanted.is_empty() {
                 if let Some(missing) = self.load_reps(&wanted, bytes, state).await? {
                     return Ok(Some(missing));
@@ -170,7 +185,7 @@ impl DistinctTask {
         let mut stored = Vec::with_capacity(wanted.len());
         for (norm_key, key) in wanted {
             match self.reps.overlay.get(key) {
-                Some(Some(value)) => load_rep(state, norm_key, value)?,
+                Some(Some(value)) => load_rep(self.reps.place, state, norm_key, value)?,
                 Some(None) => {}
                 None => stored.push((*norm_key, key)),
             }
@@ -179,7 +194,7 @@ impl DistinctTask {
             return Ok(None);
         }
         let refs: Vec<KeyRef<'_>> = stored.iter().map(|(_, key)| KeyRef(key)).collect();
-        let found = self.reps.handle.multi_get(&refs, LAST_COMMIT).await?;
+        let found = self.handle.multi_get(&refs, LAST_COMMIT).await?;
         if found.len() != stored.len() {
             return Err(internal(format!(
                 "{} state values for {} keys",
@@ -189,7 +204,7 @@ impl DistinctTask {
         }
         for ((norm_key, _), value) in stored.iter().zip(&found) {
             if let Some(value) = value {
-                load_rep(state, norm_key, value)?;
+                load_rep(self.reps.place, state, norm_key, value)?;
             }
         }
         Ok(None)
@@ -211,14 +226,14 @@ impl DistinctTask {
     }
 }
 
-fn load_rep(state: &mut DistinctRows, norm_key: &[u8], value: &[u8]) -> Result<()> {
-    match value.split_first() {
-        Some((&NO_TTL, rep)) => {
-            state.load_rep(norm_key.to_vec(), rep.to_vec());
-            Ok(())
-        }
-        _ => Err(corrupt("a distinct representative without its flag byte")),
-    }
+fn load_rep(
+    place: StatePlace,
+    state: &mut DistinctRows,
+    norm_key: &[u8],
+    value: &[u8],
+) -> Result<()> {
+    state.load_rep(norm_key.to_vec(), place.read_value(value)?.to_vec());
+    Ok(())
 }
 
 impl StreamDistinct {
@@ -238,7 +253,8 @@ impl StreamDistinct {
             .map(|field| DataType::from_arrow_field(field))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         // Fails here, not in the first epoch, for types that cannot be keys.
-        DistinctRows::new(spec.operator.0, &types)?;
+        let [rows, reps] = Self::state_names(spec.operator, &types)?;
+        let (rows, reps) = (spec.layout.place(&rows)?, spec.layout.place(&reps)?);
         let group_types = types.get(..spec.group_columns).ok_or_else(|| {
             internal(format!(
                 "a stream distinct routes by {} of its {} columns",
@@ -252,7 +268,18 @@ impl StreamDistinct {
             output: Arc::new(output),
             types,
             router,
+            rows,
+            reps,
         })
+    }
+
+    /// The names of the states of a distinct over columns of `types`: the rows, then the representatives.
+    ///
+    /// # Errors
+    /// `INTERNAL_ERROR` when a column's type has no state key.
+    pub fn state_names(operator: StateOperatorId, types: &[DataType]) -> Result<[String; 2]> {
+        let names = DistinctRows::new(operator.0, types)?;
+        Ok([names.distinct_state_name(), names.rep_state_name()].map(str::to_owned))
     }
 
     /// The retracted weight `warn_drop` dropped in the task that owns `local`.
@@ -263,26 +290,25 @@ impl StreamDistinct {
         Ok(task_of(local)?.late_dropped)
     }
 
-    async fn open(&self, ctx: &StreamTaskContext, name: &str) -> Result<Table> {
-        let namespace = StateNamespace {
-            query: ctx.query,
-            operator: self.spec.operator,
-            name: name.to_owned().into(),
-        };
-        let backend = self.spec.backend.as_ref();
-        Table::open(backend, &self.spec.restore, namespace, ctx).await
-    }
-
     async fn start(&self, ctx: &StreamTaskContext) -> Result<DistinctTask> {
-        let names = DistinctRows::new(self.spec.operator.0, &self.types)?;
-        let rows = self.open(ctx, names.distinct_state_name()).await?;
-        let reps = self.open(ctx, names.rep_state_name()).await?;
+        let spec = &self.spec;
+        let backend = spec.backend.as_ref();
+        let handle = open_state(
+            backend,
+            ctx,
+            spec.operator,
+            &spec.layout,
+            spec.restore.as_ref(),
+        )
+        .await?;
         Ok(DistinctTask {
+            handle,
+            released: ctx.released.clone(),
             groups: ctx.key_groups.clone(),
             memory: ctx.exec.consumer().reservation(),
             epoch: None,
-            rows,
-            reps,
+            rows: Table::new(self.rows),
+            reps: Table::new(self.reps),
             pending: Vec::new(),
             pending_bytes: 0,
             late_dropped: 0,
@@ -303,7 +329,7 @@ impl StreamDistinct {
             )));
         }
         let batch = batch.project(&self.spec.columns)?;
-        let bytes = batch.data().get_array_memory_size() + batch.data().num_rows() * 8;
+        let bytes = held_batch_bytes(&batch);
         if task.memory.try_grow(bytes).is_err() {
             return Ok(OperatorOutput::NeedMemory { bytes });
         }
@@ -369,7 +395,8 @@ impl StreamDistinct {
                 .get(norm_key)
                 .ok_or_else(|| internal("a distinct Δ row of a key that was not loaded"))?;
             let state_key = [norm_key, row].concat();
-            rows.push((encode_key(*group, &state_key), state.weight(&state_key)));
+            let key = encode_key(*group, task.rows.place.slot, &state_key);
+            rows.push((key, state.weight(&state_key)));
         }
         let reps: Vec<(Bytes, Option<Bytes>)> = keys
             .iter()
@@ -378,14 +405,14 @@ impl StreamDistinct {
             .map(|((norm_key, &group), _)| {
                 let value = state
                     .rep(norm_key)
-                    .map(|rep| [&[NO_TTL][..], rep].concat().into());
-                (encode_key(group, norm_key), value)
+                    .map(|rep| value_of(task.reps.place, rep));
+                (encode_key(group, task.reps.place.slot, norm_key), value)
             })
             .collect();
 
         let bytes: usize = rows
             .iter()
-            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(*weight)))
+            .map(|(key, weight)| Overlay::entry_bytes(key, &weight_value(task.rows.place, *weight)))
             .chain(reps.iter().map(|(key, value)| {
                 Overlay::entry_bytes(key, value.as_ref().unwrap_or(&Bytes::new()))
             }))
@@ -440,12 +467,12 @@ impl StreamDistinct {
         if frame.kind == BarrierKind::EpochOnly {
             return Ok(EmitStep::Done(None));
         }
-        let mut snapshots = Vec::with_capacity(2);
-        for table in [&mut task.rows, &mut task.reps] {
-            snapshots.push(table.commit(frame.epoch).await?);
-        }
+        let handle = task.handle.as_mut();
+        task.rows.stage(handle);
+        task.reps.stage(handle);
+        let snapshot = task.released.commit(handle, frame.epoch).await?;
         task.settle_memory();
-        Ok(EmitStep::Done(Some(snapshots)))
+        Ok(EmitStep::Done(Some(vec![snapshot])))
     }
 }
 

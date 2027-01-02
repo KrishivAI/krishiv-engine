@@ -14,7 +14,7 @@
 //! and CSV tables are refused by name.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow_schema::{Schema, SchemaRef};
 use krishiv_common::error::{
@@ -24,16 +24,20 @@ use krishiv_common::secret::OptionValue;
 use krishiv_connectors_delta::engine::pool::LogPool;
 use krishiv_connectors_delta::engine::{DeltaEngine, DeltaLimits};
 use krishiv_connectors_delta::table::{DeltaTable, OpenOptions};
+use krishiv_exec::change_source::ChangeSource;
 use krishiv_exec::files::{FileReads, KnownPartitions, PathLocator, native_path};
+use krishiv_exec::physical::ScanNode;
 use krishiv_exec::planner::{FileTable, TableProvider};
 use krishiv_exec::{CancellationToken, ScanPushdown};
 use krishiv_io::FormatRegistry;
 use krishiv_optimizer::TableStats;
 use krishiv_plan::analyzer::{BoxFuture, TableColumn};
+use krishiv_plan::{TableIdentity, TableStorage, TableVersion};
 use krishiv_session::catalog_registry::{DeclaredTable, ScanInputs};
 use krishiv_types::DataType;
 use url::Url;
 
+use super::scan_io::{block_on, delta_identity, on_io};
 use super::vended::VendedRead;
 use crate::unity::{UnityFormat, UnityTable};
 
@@ -52,6 +56,8 @@ pub(super) struct UnityScan {
     /// The vended locators of the providers opened, kept while the query holds the table: each owns the query's
     /// store registry, whose stores are unregistered when it drops.
     pub(super) held: Mutex<Vec<Arc<dyn PathLocator>>>,
+    /// The Delta log the load read for the table's version and identity; a read scans this one.
+    pub(super) loaded: OnceLock<Arc<DeltaTable>>,
 }
 
 impl UnityScan {
@@ -63,8 +69,43 @@ impl UnityScan {
         .into()
     }
 
+    /// The version and identity of a Delta table, from its log read with the query's inputs
+    /// (design `0.4-scan-version.md` §4). `None` for another format, and for a log this load cannot
+    /// read: `DESCRIBE` needs none of it, and a scan opens the table again and reports why.
+    pub(super) async fn load_version(
+        self: &Arc<Self>,
+        inputs: ScanInputs,
+    ) -> Result<Option<(TableVersion, Arc<TableIdentity>)>, KrishivError> {
+        if self.table.format != UnityFormat::Delta {
+            return Ok(None);
+        }
+        let scan = Arc::clone(self);
+        let opened = on_io(&inputs.clone(), move |h| {
+            block_on(h, async move {
+                let inputs = scan.placed(inputs, scan.vended.as_ref()).await?;
+                scan.delta(inputs).await
+            })
+        })
+        .await;
+        let Ok(table) = opened else {
+            return Ok(None);
+        };
+        let Ok(version) = i64::try_from(table.version()) else {
+            return Ok(None);
+        };
+        let storage = if self.vended.is_some() && !self.table.location.starts_with("file:") {
+            TableStorage::Vended
+        } else {
+            TableStorage::Node
+        };
+        let identity = delta_identity(&table, storage);
+        // Set once: a load makes its own scan.
+        let _ = self.loaded.set(table);
+        Ok(Some((TableVersion(version), identity)))
+    }
+
     /// The Delta table at the location, at its latest version.
-    async fn delta(&self, inputs: ScanInputs) -> Result<Arc<dyn TableProvider>, KrishivError> {
+    async fn delta(&self, inputs: ScanInputs) -> Result<Arc<DeltaTable>, KrishivError> {
         let at = inputs.paths.locate(&self.table.location)?;
         // The messages name the table only: a catalog's location stays out of the user's error.
         let bad_root = || self.refused("reading the Delta table at its storage location");
@@ -156,12 +197,13 @@ impl UnityScan {
 
 impl UnityScan {
     /// The table's provider with `vended`'s access (or the query's own paths), as its format opens it.
-    async fn opened(
+    /// `inputs` with `vended`'s paths in place of the query's own, when there is a credential.
+    async fn placed(
         &self,
         mut inputs: ScanInputs,
         vended: Option<&VendedRead>,
-    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
-        // `storage = vended`: the first answer is asked for here, never at load or `DESCRIBE` (design §4.2); only
+    ) -> Result<ScanInputs, KrishivError> {
+        // `storage = vended`: the first answer is asked for here, at the first open of the log (design §4.2): only
         // its credentials and only under its prefix, refused before any storage request otherwise. UC's `file:`
         // answer has no credential: the session's own (embedded) paths read it.
         if let Some(v) = vended
@@ -175,8 +217,17 @@ impl UnityScan {
                 .push(Arc::clone(&paths));
             inputs.paths = paths;
         }
+        Ok(inputs)
+    }
+
+    async fn opened(
+        &self,
+        inputs: ScanInputs,
+        vended: Option<&VendedRead>,
+    ) -> Result<Arc<dyn TableProvider>, KrishivError> {
+        let inputs = self.placed(inputs, vended).await?;
         match self.table.format {
-            UnityFormat::Delta => self.delta(inputs).await,
+            UnityFormat::Delta => Ok(self.delta(inputs).await? as Arc<dyn TableProvider>),
             UnityFormat::Parquet => self.parquet(inputs).await,
             UnityFormat::Csv => Err(self.refused("reading a CSV table of Unity Catalog")),
         }
@@ -210,7 +261,10 @@ impl DeclaredTable for UnityScan {
         inputs: ScanInputs,
     ) -> BoxFuture<'static, Result<Arc<dyn TableProvider>, KrishivError>> {
         Box::pin(async move {
-            let provider = self.opened(inputs, self.vended.as_ref()).await?;
+            let provider = match self.loaded.get() {
+                Some(table) => Arc::clone(table) as Arc<dyn TableProvider>,
+                None => self.opened(inputs, self.vended.as_ref()).await?,
+            };
             Ok(Arc::new(ReadOnly(provider)) as Arc<dyn TableProvider>)
         })
     }
@@ -248,6 +302,13 @@ impl TableProvider for ReadOnly {
 
     fn identity(&self) -> Option<krishiv_exec::planner::TableIdentity> {
         self.0.identity()
+    }
+
+    fn change_source(
+        &self,
+        scan: &ScanNode,
+    ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+        self.0.change_source(scan)
     }
 
     fn statistics(&self) -> Option<TableStats> {
@@ -319,5 +380,83 @@ impl Drop for CancelOnDrop {
         if self.armed {
             self.token.cancel();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::future::BoxFuture as Read;
+    use krishiv_exec::change_source::{ChangeReader, ChangeUnit};
+    use krishiv_exec::physical::ScanId;
+    use krishiv_plan::{ReadSource, Scan, TableVersion};
+
+    use super::*;
+
+    /// A table with changes of the schema it holds.
+    #[derive(Debug)]
+    struct Changing(SchemaRef);
+
+    impl TableProvider for Changing {
+        fn scan(&self) -> krishiv_exec::Result<Arc<dyn ScanPushdown>> {
+            unreachable!("the test asks for changes only")
+        }
+
+        fn change_source(
+            &self,
+            _: &ScanNode,
+        ) -> krishiv_exec::Result<Option<Arc<dyn ChangeSource>>> {
+            Ok(Some(Arc::new(Self(Arc::clone(&self.0)))))
+        }
+    }
+
+    impl ChangeSource for Changing {
+        fn schema(&self) -> SchemaRef {
+            Arc::clone(&self.0)
+        }
+
+        fn filters_exactly(&self) -> bool {
+            true
+        }
+
+        fn units(
+            &self,
+            _: Option<TableVersion>,
+            _: TableVersion,
+        ) -> Read<'_, krishiv_exec::Result<Vec<ChangeUnit>>> {
+            unreachable!("the test reads no changes")
+        }
+
+        fn reader(&self, _: ChangeUnit) -> Read<'_, krishiv_exec::Result<Box<dyn ChangeReader>>> {
+            unreachable!("the test reads no changes")
+        }
+    }
+
+    /// Without it a materialized view over a Unity table would be recomputed at every refresh.
+    #[test]
+    fn a_table_opened_for_a_read_still_tells_its_changes() {
+        let schema: SchemaRef = Arc::new(Schema::empty());
+        let scan = ScanNode {
+            id: ScanId(0),
+            scan: Scan {
+                source: ReadSource::Table {
+                    name: vec!["t".to_owned()],
+                    options: BTreeMap::new(),
+                    time_travel: None,
+                },
+                output: Vec::new(),
+                version: None,
+                variant_requests: Vec::new(),
+                identity: None,
+            },
+            projection: Vec::new(),
+            filter: None,
+            runtime_filters: Vec::new(),
+            row_stage: krishiv_exec::RowStageSettings::default(),
+            row_id: false,
+            decided: None,
+        };
+        let table = ReadOnly(Arc::new(Changing(Arc::clone(&schema))));
+        let changes = table.change_source(&scan).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&changes.schema(), &schema));
     }
 }

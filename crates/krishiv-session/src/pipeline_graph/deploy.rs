@@ -18,9 +18,9 @@ use super::{
 };
 use crate::Session;
 use crate::pipelines::{
-    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FlowSpec, MemberKind,
-    MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent, RunRequest,
-    RunStatus, RunTrigger, Surface,
+    self, AnalysisInputs, Decision, Definition, DeployPlan, DeployRequest, FirstSent, FlowSpec,
+    MemberKind, MemberPlan, MemberSpec, PipelineGraph, PipelineKey, PipelineRun, RunEvent,
+    RunRequest, RunStatus, RunTrigger, RunWriter, Surface,
 };
 
 /// A checked start of a graph's run. Building it changes nothing; [`execute`](Self::execute) deploys
@@ -127,6 +127,31 @@ impl PipelineStart {
         self
     }
 
+    /// The writer the run is started for. A dry run has no run and keeps none.
+    ///
+    /// The writer's scope is the pipeline's id. The first start of a pipeline chooses it: a UUID in lower
+    /// case that no pipeline has. A request that started a run before deploys nothing: it gets that run, or an
+    /// error when the run has left the history.
+    #[must_use]
+    pub fn written_by(mut self, writer: Option<RunWriter>) -> Self {
+        if let Some(run) = &mut self.run {
+            self.deploy.writer.clone_from(&writer);
+            run.writer = writer;
+        }
+        self
+    }
+
+    /// For a caller that may send this start again and must not get a second run: `first` belongs to all its sends. One
+    /// so late that the catalog may have forgotten its request id is refused as `REQUEST_EXPIRED`.
+    #[must_use]
+    pub fn sent_again(mut self, first: &FirstSent) -> Self {
+        if let Some(run) = &mut self.run {
+            self.deploy.first_sent = Some(first.clone());
+            run.first_sent = Some(first.clone());
+        }
+        self
+    }
+
     /// Deploys the graph and runs it, reporting the run's events to `events`. A dry run has no run
     /// and reports nothing.
     ///
@@ -157,7 +182,14 @@ impl PipelineStart {
         events: &mut (dyn FnMut(RunEvent) + Send),
     ) -> Result<(DeployPlan, Option<PipelineRun>, Option<KrishivError>), KrishivError> {
         let pipelines = session.pipelines();
-        let plan = pipelines.deploy(self.deploy).await?;
+        let repeated = match &self.run {
+            Some(run) => pipelines.repeated(run).await?,
+            None => None,
+        };
+        let plan = match repeated {
+            Some(plan) => plan,
+            None => pipelines.deploy(self.deploy).await?,
+        };
         let Some(run) = self.run else {
             return Ok((plan, None, None));
         };
@@ -204,8 +236,9 @@ impl PipelineStart {
 /// The event text of one member of a dry run's plan: `Plan: ` and a JSON object with `name`,
 /// `kind`, `reads` (full names), `graph_fingerprint` and `compared_version` (both the same on
 /// every member; the version is null on a first deploy), `change`, `decision` (null unless the member changed), `effect`, `refresh_reasons`, `lints`,
-/// `schema` (Spark's schema JSON, null for a removed member) and `downstream`. A surface that only
-/// carries event text, as Spark Connect does, reads the plan from these.
+/// `schema` (Spark's schema JSON, null for a removed member), `downstream`, `user_code`, `auto_cdc`,
+/// `check_actions` and `connections`. A surface that only carries event text, as Spark Connect
+/// does, reads the plan from these. Every member has every field.
 fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
     let quoted = |name: &[String]| {
         let parts: Vec<_> = name
@@ -239,6 +272,10 @@ fn plan_message(deploy: &DeployPlan, member: &MemberPlan) -> String {
         "lints": member.lints,
         "schema": schema,
         "downstream": member.downstream,
+        "user_code": member.user_code,
+        "auto_cdc": member.auto_cdc,
+        "check_actions": member.check_actions,
+        "connections": member.connections,
     });
     format!("Plan: {plan}")
 }
@@ -464,6 +501,37 @@ mod tests {
             assert_eq!(error.error_class().name(), "PIPELINE_RUN_FAILED");
             assert!(error.to_string().contains("r1"), "{error}");
         }
+    }
+
+    const MV: &str = "CREATE MATERIALIZED VIEW mv AS SELECT 1 AS a;";
+
+    fn writer(scope: &str) -> Option<RunWriter> {
+        RunWriter::from_parts(Some(1), Some(scope.to_owned()), Some("q1".to_owned())).unwrap()
+    }
+
+    #[test]
+    fn a_writer_is_the_runs_and_a_dry_run_has_none() {
+        let started = |dry| {
+            let start = start(MV, RunSelection::Refresh, dry).unwrap();
+            start.written_by(writer("p")).run.map(|run| run.writer)
+        };
+        assert_eq!(started(false), Some(writer("p")));
+        assert_eq!(started(true), None);
+    }
+
+    #[tokio::test]
+    async fn a_writer_whose_scope_is_no_uuid_deploys_nothing() {
+        let session = crate::Session::new().unwrap();
+        let start = start(MV, RunSelection::Refresh, false)
+            .unwrap()
+            .written_by(writer("p"));
+        let error = start.start(&session, &mut |_| {}).await.unwrap_err();
+        assert_eq!(
+            error.error_class().name(),
+            "KRISHIV_PIPELINE_WRITER_INVALID.SCOPE_NOT_USABLE",
+            "{error}"
+        );
+        assert!(session.pipelines().list().await.unwrap().is_empty());
     }
 
     #[test]

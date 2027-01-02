@@ -19,6 +19,7 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_RECEIVER_BYTES,
     &STREAM_MAX_FRAME_BYTES,
     &STREAM_LATE_ROWS,
+    &SUBSCRIBE_RETENTION,
     &STREAM_FUTURE_ROWS_MAX_AHEAD,
     &STREAM_FUTURE_ROWS_ACTION,
     &STREAM_DELIVERY,
@@ -32,7 +33,10 @@ pub(in crate::config) const ENTRIES: &[&ConfigEntry] = &[
     &STREAM_RECOVERY_MAX_FAILED_STARTS,
     &STREAM_RECOVERY_MAX_ANCESTORS,
     &STREAM_RECOVERY_CLOSE_TIMEOUT,
+    &STREAM_SINK_COMMIT_RETRY_TIMEOUT,
     &STREAM_WRITER_TOKEN,
+    &STREAM_WRITER_SCOPE,
+    &PIPELINES_REQUEST_ID,
     &STREAM_STATE_FORMAT_UPGRADE,
     &STREAM_JOIN_STATE_BUCKET_MS,
     &STREAM_EPOCH_INTERVAL,
@@ -342,10 +346,21 @@ pub static STREAM_RECOVERY_CLOSE_TIMEOUT: ConfigEntry = per_query(
     ConfigGroup::General,
     ValueType::Duration,
     Some(ConfigValue::Duration(Duration::from_secs(10))),
-    "No effect yet. How long a streaming query that fails before its first checkpoint waits for each task to \
-     close its state before it deletes the state the attempt wrote. A task that does not close in \
-     time keeps its state until a later checkpoint cleans it up. Counted inside the recovery time \
-     of a retry.",
+    "How long a streaming query waits for its tasks to close their state when a run ends, and \
+     how long closing a session waits for its queries to end. A task that does not close in time \
+     keeps its state until a later checkpoint cleans it up.",
+    None,
+);
+/// How long a failed sink commit is retried before the query fails.
+pub static STREAM_SINK_COMMIT_RETRY_TIMEOUT: ConfigEntry = per_query(
+    "krishiv.stream.sinkCommitRetryTimeout",
+    ConfigGroup::General,
+    ValueType::Duration,
+    Some(ConfigValue::Duration(Duration::from_secs(60))),
+    "How long a streaming query repeats a sink commit that failed, with growing waits between the \
+     attempts, before the query fails with the last error. The checkpoint is already durable, so \
+     only the commit is repeated and no data is read or computed again. Any error is repeated \
+     except that another writer took over the query. `0s` fails the query at the first error.",
     None,
 );
 /// The writer token of a start: orders the starts of one query across processes.
@@ -358,8 +373,38 @@ pub static STREAM_WRITER_TOKEN: ConfigEntry = per_query(
     "A number that whoever starts a streaming query raises with every new deployment of it. The \
      checkpoint location stores the highest one it has seen: a start with a lower number is \
      refused, and an older run of the query stops at its next checkpoint. An equal number is a \
-     restart of the same deployment. Once a location has a token, every start needs one. Unset, \
+     restart of the same deployment; when both starts have a `krishiv.pipelines.requestId`, the \
+     two must be the same. Once a location has a token, every start needs one. Unset, \
      the later of two runs replaces the earlier one, as in Spark.",
+    None,
+);
+
+/// The pipeline a writer token belongs to.
+pub static STREAM_WRITER_SCOPE: ConfigEntry = per_query(
+    "krishiv.stream.writerScope",
+    // As the token: it belongs to one start, and a pipeline must not store one.
+    ConfigGroup::Security,
+    ValueType::String,
+    None,
+    "What `krishiv.stream.writerToken` counts the starts of: the id of the pipeline that is \
+     started. The first start of a pipeline chooses the id: a UUID in lower case that no pipeline \
+     has. A pipeline run is refused when it names another pipeline, and when only some of the \
+     token, this key and `krishiv.pipelines.requestId` are set.",
+    None,
+);
+
+/// The request that starts a pipeline run.
+pub static PIPELINES_REQUEST_ID: ConfigEntry = per_query(
+    "krishiv.pipelines.requestId",
+    // As the token: it belongs to one start, and a pipeline must not store one.
+    ConfigGroup::Security,
+    ValueType::String,
+    None,
+    "An id that whoever starts a pipeline run makes for each start. A repeat with the same id, \
+     for example after a lost answer, returns the run that exists instead of starting another; \
+     the same id with another `krishiv.stream.writerToken` is refused, and so is a repeat after \
+     the run left the history (`krishiv.pipeline.historyRetention`). Set together with the token \
+     and `krishiv.stream.writerScope`.",
     None,
 );
 
@@ -545,6 +590,22 @@ pub static STREAM_AUTHORIZATION_INTERVAL: ConfigEntry = ConfigEntry {
     scope: Scope::Cluster,
     settable_by: SettableBy::Startup,
     group: ConfigGroup::Security,
+    version_added: "0.4.0",
+    spark_alias: None,
+};
+
+/// `krishiv.subscribe.retention` (design 0.4-S19): the oldest position a subscription resumes.
+pub static SUBSCRIBE_RETENTION: ConfigEntry = ConfigEntry {
+    key: "krishiv.subscribe.retention",
+    value_type: ValueType::Duration,
+    default: Some(ConfigValue::Duration(Duration::from_secs(24 * 60 * 60))),
+    doc: "How old the first change after a resumed position may be for a changelog \
+          subscription to resume there. An older position is refused with \
+          `KRISHIV_SUBSCRIPTION_EXPIRED`. A subscription may ask for its own value. Read when \
+          the subscription opens.",
+    scope: Scope::Session,
+    settable_by: SettableBy::User,
+    group: ConfigGroup::General,
     version_added: "0.4.0",
     spark_alias: None,
 };

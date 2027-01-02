@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The platform's grant for a session (SES-E1b; `design/engine-for-platform-0.4.md` §4).
+//! The platform's grant for a session.
 //!
 //! A platform that runs this compute answers the session-open check with a *grant*: a short-lived
 //! credential the engine later exchanges for a token of the AI gateway, as the person who opened the

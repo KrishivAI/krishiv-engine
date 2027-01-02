@@ -388,9 +388,9 @@ pub struct Identity {
     /// `iat`, when the token has one: a revocation of the principal refuses the tokens issued
     /// up to it.
     pub iat: Option<f64>,
-    /// The `space_id` claim as it stands. Read only for signed act-as assertions (ADR 0075
-    /// part C); on any other token it means nothing.
-    pub space_id: Option<Value>,
+    /// The `space_id` claim as it stands. Read only for signed act-as assertions (ADR 0075 part C);
+    /// on any other token it means nothing.
+    pub space_id: Option<serde_json::Value>,
 }
 
 /// An RFC 8693 §4.1 `act` claim.
@@ -552,8 +552,8 @@ pub fn check_claims(
         act,
         claims: exchange,
         exp,
-        iat,
         space_id: claims.0.get("space_id").cloned(),
+        iat,
     })
 }
 

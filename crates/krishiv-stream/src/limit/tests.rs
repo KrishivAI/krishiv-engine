@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The limit over batches, barriers, restores and more tasks.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
+use crate::state_layout::RestoreFrom;
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int64Type;
 use arrow_array::{Int64Array, RecordBatch};
@@ -10,6 +12,7 @@ use arrow_schema::{Field, Schema};
 use krishiv_exec::testing::standalone_task_context;
 use krishiv_kernels::hash::routing::KEY_GROUPS;
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::stream::{EpochContext, QueryId, TaskId, WatermarkView};
 use proptest::prelude::*;
 
@@ -36,22 +39,23 @@ fn spec(backend: &Arc<MemoryBackend>, limit: u64) -> StreamLimitSpec {
         schema: schema(),
         limit,
         backend: Arc::clone(backend) as Arc<dyn StateBackend>,
-        restore: Vec::new(),
+        layout: OperatorLayout::assign([STATE_NAME], &BTreeMap::new(), &mut 6).expect("a slot"),
+        restore: None,
     }
 }
 
 fn context(key_groups: Range<u32>) -> StreamTaskContext {
     StreamTaskContext {
         query: QueryId(1),
+        released: crate::ReleasedThrough::default(),
+        writer: crate::WriterId([1; 16]),
         task: TaskId {
             fragment: 0,
             partition: 0,
         },
         generation: 0,
-        writer: crate::WriterId([1; 16]),
         conf: Arc::default(),
         key_groups,
-        released: crate::released::ReleasedThrough::default(),
         exec: standalone_task_context().expect("a task context"),
     }
 }
@@ -144,15 +148,15 @@ impl Run {
 
     /// The count the last checkpoint wrote.
     async fn committed(&mut self) -> Option<u64> {
-        let key = count_key().expect("a key");
-        let handle = self.task().handle.as_ref().expect("the owner's state");
+        let (handle, place) = self.task().state.as_ref().expect("the owner's state");
+        let key = count_key(place.slot).expect("a key");
         let found = handle
             .multi_get(&[KeyRef(&key)], LAST_COMMIT)
             .await
             .expect("a read");
         found[0]
             .as_ref()
-            .map(|value| count_of(value).expect("a count"))
+            .map(|value| count_of(*place, value).expect("a count"))
     }
 }
 
@@ -204,7 +208,7 @@ async fn a_restart_goes_on_from_the_checkpoint_also_with_more_tasks() {
     first.begin().await;
     assert_eq!(first.push(3..5), [3, 4]);
     let restored = StreamLimitSpec {
-        restore,
+        restore: RestoreFrom::for_tests(&restore),
         ..spec(&backend, 5)
     };
     let half = KEY_GROUPS / 2;
@@ -234,7 +238,7 @@ async fn a_smaller_limit_after_a_restart_passes_nothing_more() {
     assert_eq!(first.push(0..4).len(), 4);
     let restore = first.checkpoint().await;
     let mut again = Run::new(StreamLimitSpec {
-        restore,
+        restore: RestoreFrom::for_tests(&restore),
         ..spec(&backend, 2)
     })
     .await;
@@ -251,7 +255,7 @@ async fn a_restore_without_the_count_is_an_error() {
     let mut restore = first.checkpoint().await;
     restore[0].namespace.operator = StateOperatorId(9);
     let op = StreamLimit::new(StreamLimitSpec {
-        restore,
+        restore: RestoreFrom::for_tests(&restore),
         ..spec(&backend, 5)
     });
     let error = op.local_state(&context(0..KEY_GROUPS)).await.err();
@@ -273,11 +277,25 @@ async fn calls_out_of_order_are_errors() {
 
 #[test]
 fn a_count_reads_back_and_a_damaged_one_is_an_error() {
+    let layout = spec(&Arc::default(), 5).layout;
+    let place = layout.place(STATE_NAME).expect("a place");
     for count in [0, 1, u64::MAX] {
-        assert_eq!(count_of(&count_value(count)).expect("a count"), count);
+        let read = count_of(place, &count_value(place, count));
+        assert_eq!(read.expect("a count"), count);
     }
-    for damaged in [&[][..], &[NO_TTL], &[NO_TTL; 8], &[NO_TTL; 10], &[1; 9]] {
-        assert!(count_of(damaged).is_err(), "{damaged:?}");
+    let value = count_value(place, 5).to_vec();
+    let longer = [&value[..], &[0]].concat();
+    let with_ttl = [&[1], &value[1..]].concat();
+    let shorter = &value[..value.len() - 1];
+    for damaged in [
+        &[][..],
+        &value[..1],
+        &value[..3],
+        shorter,
+        &longer,
+        &with_ttl,
+    ] {
+        assert!(count_of(place, damaged).is_err(), "{damaged:?}");
     }
 }
 
@@ -314,7 +332,7 @@ proptest! {
                     if restore.is_empty() {
                         backend = Arc::default();
                     }
-                    run = Run::new(StreamLimitSpec { restore, ..spec(&backend, limit) }).await;
+                    run = Run::new(StreamLimitSpec { restore: RestoreFrom::for_tests(&restore), ..spec(&backend, limit) }).await;
                     (next, seen, run.epoch) = (saved.1, saved.2.clone(), saved.3);
                 }
             }

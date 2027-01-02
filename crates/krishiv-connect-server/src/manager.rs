@@ -37,7 +37,7 @@
 //! `RwLock` built to be held across an `await`: `CloneSession` takes it
 //! exclusively around the copy (`clone`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -55,7 +55,8 @@ use krishiv_connect::wire::ClientVersion;
 use krishiv_plan::analyzer::SparkProfile;
 use krishiv_session::auth::{Authenticated, Method, Role, Surface};
 use krishiv_session::pipeline_graph::PipelineGraphBuilder;
-use krishiv_session::{DataFrame, QueryId, Session, Transport};
+use krishiv_session::pipelines::{FirstSent, RunWriter};
+use krishiv_session::{DataFrame, QueryId, Session, SourceGuard, Transport};
 
 use crate::artifacts::SessionArtifacts;
 use crate::auth::SessionOwner;
@@ -188,6 +189,9 @@ impl SessionLimits {
     }
 }
 
+/// The loads of Python data sources a session keeps between the actions on their DataFrames.
+const SOURCE_LOADS: usize = 5;
+
 /// A live Connect session.
 #[derive(Debug)]
 pub struct SessionEntry {
@@ -210,11 +214,18 @@ pub struct SessionEntry {
     /// The session's Python UDFs (P3-T014): their runtime exists from the first passed `Usage` check on
     /// `System("udf")`; its workers stop when the session is closed.
     python: Arc<SessionPython>,
+    /// The streaming queries this session started (P4 S20).
+    #[cfg(feature = "streaming")]
+    streams: crate::execute::streaming::Queries,
     /// The DataFrames the session holds for the client (`checkpoint_command`, Spark's
     /// `SessionHolder.dataFrameCache`): id to frame, ended by
     /// `remove_cached_remote_relation_command` or with the session. A frame's rows and files end
     /// when the last frame that reads them is dropped.
     cached_frames: Mutex<HashMap<String, DataFrame>>,
+    /// The newest loads of Python data sources by plan id, oldest first, at most
+    /// [`SOURCE_LOADS`]: a client sends the load again with every action on its DataFrame, and
+    /// `partitions()` runs once per DataFrame. Ended with the session; a clone starts without.
+    source_loads: Mutex<VecDeque<(String, Arc<SourceGuard>)>>,
     /// The dataflow graphs the client is defining (`pipeline_command`, Spark's
     /// `DataflowGraphRegistry`): id to graph, ended by `drop_dataflow_graph` or with the session.
     pipelines: Mutex<HashMap<String, Arc<HeldGraph>>>,
@@ -262,7 +273,10 @@ impl Drop for ArgumentViews<'_> {
 /// A dataflow graph the session holds.
 pub(crate) struct HeldGraph {
     builder: Mutex<PipelineGraphBuilder>,
-    started: AtomicBool,
+    /// Who started the graph, once it was started: the writer that start named, if it named one.
+    started: Mutex<Option<Option<RunWriter>>>,
+    /// Shared by every send of that start, so that one the pipeline no longer remembers is refused.
+    pub(crate) first_sent: FirstSent,
 }
 
 impl std::fmt::Debug for HeldGraph {
@@ -277,7 +291,8 @@ impl HeldGraph {
     fn new(builder: PipelineGraphBuilder) -> Self {
         Self {
             builder: Mutex::new(builder),
-            started: AtomicBool::new(false),
+            started: Mutex::new(None),
+            first_sent: FirstSent::default(),
         }
     }
 
@@ -287,9 +302,17 @@ impl HeldGraph {
     }
 
     /// Marks the graph as started for as long as it is held; `false` when it already was. Spark runs
-    /// a graph at most once.
-    pub(crate) fn start(&self) -> bool {
-        !self.started.swap(true, Ordering::AcqRel)
+    /// a graph at most once. A start that names the same `writer` as the first one is that start
+    /// sent again, as after a lost answer: it passes, and the pipeline joins it to the first run.
+    pub(crate) fn start(&self, writer: Option<&RunWriter>) -> bool {
+        let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*started {
+            None => {
+                *started = Some(writer.cloned());
+                true
+            }
+            Some(first) => writer.is_some() && first.as_ref() == writer,
+        }
     }
 }
 
@@ -365,6 +388,26 @@ impl SessionEntry {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
         drop(removed);
+    }
+
+    /// Keeps the load `name` of a Python data source after its operation, as the newest; the
+    /// oldest above [`SOURCE_LOADS`] ends once no operation or view holds it either.
+    pub(crate) fn keep_source(&self, name: &str, guard: &Arc<SourceGuard>) {
+        let mut loads = self
+            .source_loads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let again = loads
+            .iter()
+            .position(|(held, _)| held == name)
+            .and_then(|at| loads.remove(at));
+        loads.push_back((name.to_owned(), Arc::clone(guard)));
+        let oldest = (loads.len() > SOURCE_LOADS)
+            .then(|| loads.pop_front())
+            .flatten();
+        // A guard's drop takes the catalog's locks and drops the plan: outside this one.
+        drop(loads);
+        drop((again, oldest));
     }
 
     /// Holds the dataflow graph `graph` under `id`.
@@ -498,6 +541,12 @@ impl SessionEntry {
         self.gate.write().await
     }
 
+    /// The streaming queries this session started.
+    #[cfg(feature = "streaming")]
+    pub(crate) fn streams(&self) -> &crate::execute::streaming::Queries {
+        &self.streams
+    }
+
     /// The session's Python UDFs.
     pub(crate) fn python(&self) -> &SessionPython {
         self.python.as_ref()
@@ -520,6 +569,13 @@ impl SessionEntry {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         drop(held);
+        let loads = std::mem::take(
+            &mut *self
+                .source_loads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        drop(loads);
         let graphs = std::mem::take(
             &mut *self
                 .pipelines
@@ -803,7 +859,10 @@ impl SessionManager {
             client_session_id: client_session_id.to_owned(),
             operations: Arc::default(),
             python,
+            #[cfg(feature = "streaming")]
+            streams: Default::default(),
             cached_frames: Mutex::default(),
+            source_loads: Mutex::default(),
             pipelines: Mutex::default(),
             created_tables: tokio::sync::Mutex::default(),
             last_access: AtomicU64::new(self.now_ms()),

@@ -76,6 +76,15 @@ pub struct StorageRegistration {
     name: String,
 }
 
+/// How many registrations the process holds now.
+#[cfg(feature = "testing")]
+pub(super) fn registrations() -> usize {
+    REGISTRY
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len()
+}
+
 impl StorageRegistration {
     /// Registers `io` and `paths` under a new name.
     #[must_use]

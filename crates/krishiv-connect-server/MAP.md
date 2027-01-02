@@ -70,7 +70,7 @@ Paths are relative to this crate.
   guide `docs/deploy/access-control.md` "Read-only sessions".
   `src/auth/act_as.rs` (P3-T061 I2/I3, note amendment A12) trusted impersonation, per RPC in the layer: only
   `x-krishiv-act-as-user` (+ `-groups`, `-tenant`, URL-encoded) or `x-krishiv-act-as-token` asks, never
-  `UserContext.user_id`; `x-krishiv-platform-tag` beside them is accepted for a principal with `platformTags` only; `x-krishiv-platform-tag` beside them is accepted for a principal with `platformTags` only; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
+  `UserContext.user_id`; `x-krishiv-platform-tag` beside them is accepted for a principal with `platformTags` only; decided by `ServerAuth::impersonate` / `impersonate_signed` from the connection's own peer
   (`ConnectAuth::with_impersonation`; without it, or with authentication off, act-as is refused); unreadable metadata,
   or plain metadata that disagrees with the assertion beside it, is refused through `refuse_impersonation`; every
   refusal `KRISHIV_AUTH_IMPERSONATION_DENIED`, `PERMISSION_DENIED`; a confirmed program's certificate (`krishiv.auth.program.confirmedRoles`,
@@ -99,7 +99,8 @@ Paths are relative to this crate.
 - `src/auth/session_grant.rs` (`design/engine-for-platform-0.4.md` §4) `Grants`: one task per admitted session renews its
   grant on `GrantSchedule`'s times and closes it once when the session's `GrantGuard` is dropped, the open is abandoned or
   refused, or the server stops (`SessionOpenGate::close_grants`, bounded). The platform gets a random session id, never the
-  client's. An answer for another person, actor or delegator is closed, not kept. Audit event `session_grant` without the
+  client's. A grant for another person, actor or delegator is closed, not kept; an allowed
+  answer that would not admit the session (`AllowedAnswer::admits`) counts as no answer. Audit event `session_grant` without the
   grant. Tests: `src/auth/session_grant_tests.rs` (a fake platform that counts live grants, paused clock)
 - `src/cors.rs` (HQ-E3, ADR 0067 §1, review `review-p2-t8-router-edb10bd04` finding 1) `AllowedOrigins` (the list of
   `krishiv.statement.allowedOriginsFile`, one origin per line, shared by clones; `reload` swaps it whole and keeps the
@@ -126,7 +127,7 @@ Paths are relative to this crate.
   or `close` ends it with `INVALID_CURSOR.DISCONNECTED`; reattachable streams end OK without `ResultComplete` at
   `senderMaxStreamSize` / `senderMaxStreamDuration`; dropping it detaches (a non-reattachable operation is closed);
   maintenance detaches a sender past its deadline even if hyper never polls its stream again (a stalled client)
-- `src/execute.rs` `ExecutePlan` for ROOT relations: compressed plans (bounded ZSTD), translation, the encoder task
+- `src/execute.rs` `ExecutePlan` for ROOT relations: compressed plans (`src/execute/compressed.rs`, bounded ZSTD), translation, the encoder task
   admitted once against the server's `ResponseBudget` (`krishiv.connect.maxResponseBytes`: its worst case,
   `aheadBytes` + retry buffer, reserved before the first response, cut to the buffered bytes once finished, held until close), then pushing into the
   operation's `Replay` under the ahead budget (`krishiv.connect.execute.aheadBytes`) and memory consumer
@@ -149,7 +150,9 @@ Paths are relative to this crate.
   close), so another session cannot see one. `spark.sql` inside a query function (a `PipelineAnalysisContext`
   extension) is answered without analysis. `auth.rs` classes these commands `Check::OwnSession` and `start_run`
   `Check::SideEffect`; the others stay `Check::Unsupported` (56K00). `start_run` is checked under the statement gate
-  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included); the deploy
+  (`PipelineStart`, then `HeldGraph::start`: a graph starts once until it is dropped, a dry run included; only a start
+  that names the same `RunWriter` as the first passes again, and the pipeline answers it with the first run, or refuses
+  it when it may have forgotten the request: `HeldGraph::first_sent`); the deploy
   and the run are the encoder's work (`Answer::Run`), like a query's, so events stream and an interrupt drops them.
   They change tables, not session state. End to end: `tests/pipelines.rs`
 - `src/udf.rs` (P3-T014, PR-26d part 1) Python UDFs: `UdfHost` (the server's one pool, `krishiv_udf_pool::Pool` on
@@ -170,8 +173,20 @@ Paths are relative to this crate.
   `DATA_SOURCE_ALREADY_EXISTS`); a `Read.data_source` that names one is recorded by the translator
   (`LocalRequest::DataSource`) and `load` constructs it on the UDF pool while the plan is prepared, after the `Usage` check
   on `System("udf")` (`AnalyzePlan` too: it runs client code), and puts it on the session as a source provider; the frame
-  holds the source's guard (`DataFrame::keeping`). A secret reference in its options is refused. `tests/udf/data_source.rs`
-  (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
+  holds the source's guard (`DataFrame::keeping`), and `SessionEntry::keep_source` the guards of the newest 5 loads with a
+  plan id, so `partitions()` runs once per DataFrame as in Spark (fixture `python-datasource-partitions`), not once per
+  action; an older DataFrame plans again. A view keeps the source after its frame is gone; reading it asks for `Usage`
+  again (`krishiv-session` `session/view_table.rs`). A cancelled query stops the worker that plans or reads for it.
+  A clone's views run on the clone's workers with its files (`SessionPython::adopt_sources`, in `manager/clone.rs`
+  once the files are copied); a global temporary view keeps those of the session that made it.
+  A password, token or credential URL the client wrote in an option reaches the class (`option_text`); a secret
+  reference is refused. `SourceSecrets` (`src/data_source/secrets.rs`) masks those values (as written, percent-decoded, as `repr`, `ascii` and JSON
+  show them; also those inside a JSON value such as `paths`, with every string and number below a sensitive name) in every
+  error of the class: load, plan, open and each batch. It keeps at most 1,000 secrets and 1 MiB of their forms per load, found in
+  one pass without building the JSON; options with more, with more than four JSON texts one inside the other, or with a secret number
+  Python writes otherwise (`1.2e7`) leave no message (`KrishivError::with_message_withheld`).
+  Code can write a secret in a form nobody masks, so once any option or field has a sensitive name an error is also its client's only
+  (`KrishivError::for_its_client_only`): `system.queries.error_message` gets its class, the source's name and a note. `tests/udf/data_source.rs` (goldens `tests/fixtures/spark-4.2.0/python-datasource-registration`)
 - `src/codec.rs` `WireCodec`: requests decode only through `wire::decode_request` (bounded size, count, depth, fields)
 - `src/trace_errors.rs` `TraceErrorLayer` (OB4), outermost on the listener (Flight SQL too): a failed call of a
   request with a valid `traceparent` carries `x-krishiv-trace-id` next to `grpc-status`, and `traceId` in a
@@ -207,12 +222,13 @@ Paths are relative to this crate.
   - `src/statement/model.rs` request parsing (unknown fields are 400; NB-E1: `session_id` (UUID) and `server_side_session_id` name a kept session, the second needs the first, and `catalog`/`schema`/`settings` are refused with it; `parameters` is parsed by `params.rs`; tags under Connect's tag rules, `operation::validate_tags`) and the statement object
   - `src/statement/params.rs` (HQ-E4, HQ10) `parse_parameters`: `parameters` (an array fills `?`, an object `:name`; a scalar or `{value, type}`; DATE, TIMESTAMP and TIMESTAMP_NTZ become the engine's own typed literals so the session time zone applies) to `SqlArgs`, bound by `Session::bind_sql_args` as values, never as SQL text
   - `src/statement/registry.rs` records (`admit_keyed`, HQ-E5/HQ12: an `Idempotency-Key` is scoped to `SessionOwner::cap_key`, kept 24 h from its first use (`IDEMPOTENCY_TTL`) even when its record is forgotten sooner (a matching retry then answers `410` and never runs the statement again), a replay answers with the first statement and `Idempotent-Replayed: true`, a different body is 422) (32-hex ids, owner = `SessionOwner::cap_key`, one 403 `KRISHIV_STATEMENT_ACCESS_DENIED` for unknown and foreign ids, per-caller `maxActivePerCaller`, at most `FINISHED_KEPT_PER_CALLER` (1,000) finished records per caller, oldest forgotten with its result (a result restored from the object store counts as the newest); `Record::close_result` the only `succeeded` -> `closed` change, so a result's bytes are released once; the cancel flag is a `watch`, `Record::cancelled`)
-  - `src/statement/run.rs` one statement in a fresh session of the caller, or in the kept one the request names (NB-E1/E3: opened under the caller's id with `Transport::Statement`; a request with the observed `server_side_session_id` looks up only (`SessionManager::get_kept`) and never creates; never released when the statement ends; a cancel stops the statement's operation id only; a `StatementUse` keeps the idle sweep off it; NB-E4: `statement_kind`) (`Transport::Statement`; opened in the `POST` before admission, so a Connect session limit is `429 KRISHIV_SESSION_LIMIT`; released with no tombstone), every await through `guarded` (a cancel, and for a stream a dropped body, ends it at once and drops the query), batches in `execute::arrow::spark_batch` shapes into the store (kept) or onto the response, a batch whose layout is not the analyzed schema's ends the statement `failed` (`shaped_batch`; stream: the schema message first; the body ends in an error unless the end-of-stream message was sent, `StreamBody`); a task that ends without an outcome finishes `failed` (`Finisher`)
+  - `src/statement/run.rs` one statement (with the request's own user token for the delegated catalogs) in a fresh session of the caller, or in the kept one the request names (NB-E1/E3: opened under the caller's id with `Transport::Statement`; a request with the observed `server_side_session_id` looks up only (`SessionManager::get_kept`) and never creates; never released when the statement ends; a cancel stops the statement's operation id only; a `StatementUse` keeps the idle sweep off it; NB-E4: `statement_kind`) (`Transport::Statement`; opened in the `POST` before admission, so a Connect session limit is `429 KRISHIV_SESSION_LIMIT`; released with no tombstone), every await through `guarded` (a cancel, and for a stream a dropped body, ends it at once and drops the query), batches in `execute::arrow::spark_batch` shapes into the store (kept) or onto the response, a batch whose layout is not the analyzed schema's ends the statement `failed` (`shaped_batch`; stream: the schema message first; the body ends in an error unless the end-of-stream message was sent, `StreamBody`); a task that ends without an outcome finishes `failed` (`Finisher`)
   - `src/statement/store.rs` chunk files (`chunk-<n>.arrows`, complete IPC streams cut at `chunkBytes`, every byte reserved against `maxStoreBytes` before the next batch, and the result against `krishiv.statement.maxResultBytes` (HQ-E6, `check_result_size`, also on the streamed bytes); a dropped writer removes its files; open and `remove_all` remove only 32-hex statement directories)
   - `src/statement/json.rs` JSON rows of results up to 10,000 rows / 10 MiB, built from the chunk files on every answer (never cached), each column's Spark type from the manifest (bigint and decimal as strings, NaN as strings, shortest `float`, ISO dates and timestamps with Spark's `+10000` / `-0001` years, base64 binary, intervals and `time` as Spark's string cast, a `variant` column as Spark's string cast and a nested one as its JSON text (`krishiv_connect::arrow::variant_text`), `geometry`/`geography` as `{srid, wkb}` with base64 WKB, a struct with repeated field names as an array)
   - `src/statement/reads.rs` at most `StatementConfig::max_reads_per_caller` (8) chunk or JSON result reads in progress per caller (`SessionOwner::cap_key`); one more is `429 KRISHIV_STATEMENT_TOO_MANY_READS`; a chunk is sent in 64 KiB pieces from the open file
   - `tests/statement_api.rs` the API end to end over the axum router (states, results, streams, cancel, limits, auth refusals)
 - `src/local.rs` `LocalServer` (P3-T016, `krishiv.start_local()`; no failure throttle: every local client is peer 127.0.0.1, so wrong tokens from another process would lock the owner out): a Connect server on `127.0.0.1:0` and `[::1]` (same port; skipped without IPv6: `localhost` may mean `::1`, which no other process may hold) on a thread of its own (current-thread runtime), authenticated by a token made for each start (`spark.connect.authenticate.token`, 64 hex digits, SHA-256 digest compared in constant time by `ServerAuth`), sessions from the base session (`SessionManager::from_base`, no path confinement: the embedded API's rights); `connection_string()` is `sc://localhost:<port>/;token=<token>` (`localhost`, not the IP: pyspark-client sends a token over a plain channel only to that host name); `stop()`/`Drop` drain, join the thread and drop the engine runtime (its compute/I/O pool threads leave just after, `shutdown_background`); `tests/local.rs`
+- `src/loopback.rs` `Loopback`: what serves the requests a `foreachBatch` function sends back while its batch runs (Linux, feature `streaming`). They come over the pool worker's control socket, not the network, and run as the session and admission limits of the request that started the query. It holds the session weakly (the session holds the query). The batch is a cached relation of the session for the length of the call. Neither it nor `execute/streaming.rs` `run_batch` takes the session's statement gate: a queued `CloneSession` would deadlock the batch. An answer is held whole, so one over a quarter of the response budget (`BUDGET_SHARE`) is refused with `RESOURCE_EXHAUSTED` and its operation stopped; it never waits for the budget, which its own operation holds a part of. The stream limits of a reattachable client (`senderMaxStreamDuration`, `senderMaxStreamSize`) are off here, because nothing reattaches to an answer; and only an operation this call started is closed (`execute::start_plan`), not one it attached to
 - `tests/server.rs`, `tests/execute.rs`, `tests/rpcs.rs` (AnalyzePlan, Config, Interrupt), `tests/analyze_access.rs` (AnalyzePlan under `RolePolicy` viewer/operator), `tests/reattach.rs`
   (replay, reattach, caps, detach, races), `tests/auth.rs`, `tests/tls.rs`, `tests/artifacts.rs` (AddArtifacts,
   ArtifactStatus, FetchErrorDetails, quotas, links, client drops, T-C8), `tests/clone_status.rs` (CloneSession,

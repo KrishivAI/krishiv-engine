@@ -23,10 +23,11 @@ use arrow_schema::{DataType as ArrowType, Field, Schema, TimeUnit};
 use krishiv_common::error::{InternalError, KrishivError};
 use krishiv_exec::planner::MemoryTable;
 use krishiv_memory::MemoryPool;
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, NameForm, TableColumn, TableIdent, TableKind, TableMeta,
+    pin_without_time_travel,
 };
+use krishiv_plan::{Canonical, TableRead};
 
 use crate::history::QueryHistory;
 use crate::session::Session;
@@ -46,10 +47,11 @@ const SCHEMA_VERSION: &str = "1";
 const LOCAL_WORKER: &str = "local";
 
 /// Every table of the catalog.
-const TABLES: [&str; 18] = [
+const TABLES: [&str; 19] = [
     "capabilities",
     "caches",
     "catalogs",
+    "ingest_streams",
     "materialized_view_checks",
     "materialized_views",
     "memory",
@@ -267,6 +269,7 @@ fn layout(table: &str) -> Option<Vec<(&'static str, Kind, bool)>> {
         "catalogs" => crate::system_catalogs::layout(),
         "sessions" => crate::sessions::layout(),
         "streams" => crate::streams::layout(),
+        "ingest_streams" => crate::ingest_streams::layout(),
         "materialized_view_checks" => crate::mv::checks::layout(),
         "pipelines" => crate::system_pipelines::layout(),
         "pipeline_runs" => crate::system_pipelines::run_layout(),
@@ -511,6 +514,9 @@ fn values(table: &str, sources: &Sources) -> Vec<ArrayRef> {
     }
     if table.eq_ignore_ascii_case("streams") {
         return crate::streams::columns(sources);
+    }
+    if table.eq_ignore_ascii_case("ingest_streams") {
+        return crate::ingest_streams::columns(sources);
     }
     if table.eq_ignore_ascii_case("pipelines") {
         return crate::system_pipelines::columns(sources);
@@ -1067,7 +1073,8 @@ impl QueryLog {
         ms: i64,
         text: Option<&str>,
         class: Option<&'static str>,
-        asked: Asked<'_>,
+        platform_tags: Option<&crate::auth::PlatformTags>,
+        client: Option<RemoteParent>,
     ) -> QueryRow {
         let (text, truncated) = match text {
             None => (None, false),
@@ -1085,10 +1092,10 @@ impl QueryLog {
             acting_app: self.acting_app.clone(),
             owner: self.owner.clone(),
             tags: self.tags(),
-            platform_tags: asked.platform_tags.cloned().unwrap_or_default(),
-            trace_id: asked.trace.as_ref().map(|t| t.trace_id.clone()),
-            client_trace_id: asked.trace.as_ref().map(|t| t.trace_id.clone()),
-            client_span_id: asked.trace.map(|t| t.span_id),
+            platform_tags: platform_tags.cloned().unwrap_or_default(),
+            trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_trace_id: client.as_ref().map(|t| t.trace_id.clone()),
+            client_span_id: client.map(|t| t.span_id),
             statement_class: class,
             state: "running",
             text,
@@ -1142,7 +1149,8 @@ impl QueryLog {
             0,
             None,
             None,
-            Asked::default(),
+            None,
+            None,
         )
     }
 
@@ -1170,6 +1178,11 @@ impl QueryLog {
     /// # Errors
     /// `INVALID_HANDLE.OPERATION_ALREADY_EXISTS` while another execution of
     /// this session runs under the same operation id.
+    /// An id for a query that gets no row ([`crate::QueryOptions::unlisted_system_read`]).
+    pub(crate) fn unlisted_id(&self) -> String {
+        self.history.mint(now_ms())
+    }
+
     pub(crate) fn begin_as(
         &self,
         policy: TextPolicy,
@@ -1181,8 +1194,15 @@ impl QueryLog {
             return Ok(self.record(policy, text, class, asked));
         };
         let id = operation.as_str().to_owned();
-        self.history
-            .push_given(self.row(policy, id.clone(), now_ms(), text, class, asked))?;
+        self.history.push_given(self.row(
+            policy,
+            id.clone(),
+            now_ms(),
+            text,
+            class,
+            asked.platform_tags,
+            asked.trace,
+        ))?;
         Ok(id)
     }
 
@@ -1199,8 +1219,15 @@ impl QueryLog {
         let id = asked
             .operation
             .map_or_else(|| self.history.mint(ms), |o| o.as_str().to_owned());
-        self.history
-            .push(self.row(policy, id.clone(), ms, text, class, asked));
+        self.history.push(self.row(
+            policy,
+            id.clone(),
+            ms,
+            text,
+            class,
+            asked.platform_tags,
+            asked.trace,
+        ));
         id
     }
 
@@ -1316,6 +1343,7 @@ impl QueryLog {
     /// Records a query answered from the result cache: a finished row of its own (with the
     /// session's current tags and trace id) that took no execution. `used` is what its analysis
     /// read, as for a query that runs.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one finished row")]
     pub(crate) fn record_replayed(
         &self,
         policy: TextPolicy,
@@ -1429,14 +1457,20 @@ impl QueryLog {
     }
 
     /// Records the message of `error` on the row `id`: the client form (operator-only parameters
-    /// redacted, no cause), cut and masked by the text policy (a cancellation has none).
+    /// redacted, no cause), cut and masked by the text policy (a cancellation has none). Of an error only
+    /// its client may read, [`KrishivError::text_for_others`].
     pub(crate) fn note_error(&self, id: &str, error: &KrishivError) {
         if outcome_state(error.error_class().name()) == "cancelled" {
             return;
         }
         let client = error.for_client();
-        let message = client.error().to_string();
-        let parameters = client.error().message_parameters();
+        let (message, parameters) = match error.text_for_others() {
+            Some(text) => (text, &[][..]),
+            None => (
+                client.error().to_string(),
+                client.error().message_parameters(),
+            ),
+        };
         self.history.update(&self.session_id, id, |row| {
             row.error_message = Some(row.policy.apply_message_with(&message, parameters));
         });
@@ -1599,9 +1633,10 @@ impl Catalog for SystemCatalog {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        version: Option<TableVersion>,
+        read: TableRead,
         form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
+        let read = read.without_reference_options();
         Box::pin(async move {
             if id.namespace.is_empty()
                 && !form.qualified
@@ -1611,7 +1646,7 @@ impl Catalog for SystemCatalog {
                     temporary_only: true,
                     ..form
                 };
-                if let Some(found) = temps.load_table(id, version, only_temporary).await? {
+                if let Some(found) = temps.load_table(id, read.clone(), only_temporary).await? {
                     return Ok(Some(found));
                 }
                 // The path names no schema with tables: a bare name is a temporary relation or nothing.
@@ -1634,7 +1669,7 @@ impl Catalog for SystemCatalog {
                     namespace: vec![JOBS.to_owned()],
                     name: id.name.clone(),
                 };
-                return records.load_table(&held, version, form).await;
+                return records.load_table(&held, read, form).await;
             }
             // Two-part names: `system.<table>`, with no namespace.
             if !id.namespace.is_empty() {
@@ -1658,6 +1693,7 @@ impl Catalog for SystemCatalog {
                 "operators",
                 "sessions",
                 "streams",
+                "ingest_streams",
                 "materialized_view_checks",
                 "resource_groups",
                 "partition_advice",
@@ -1671,17 +1707,23 @@ impl Catalog for SystemCatalog {
                     self.advice.load().await;
                 }
             }
-            Ok(columns(&id.name).map(|columns| TableMeta {
+            let Some(columns) = columns(&id.name) else {
+                return Ok(None);
+            };
+            pin_without_time_travel(id, &read)?;
+            Ok(Some(TableMeta {
                 ident: TableIdent {
                     catalog: SYSTEM.to_owned(),
                     namespace: Vec::new(),
                     name: krishiv_types::fold_name(&id.name),
                 },
                 columns,
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
+                identity: None,
             }))
         })
     }
@@ -1952,4 +1994,6 @@ pub(crate) use text::TextPolicy;
 use text::*;
 
 use capabilities::capability_rows;
-pub use capabilities::{capabilities, register_build_features, register_format, register_surface};
+pub use capabilities::{
+    capabilities, register_build_features, register_console_view, register_format, register_surface,
+};

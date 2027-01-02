@@ -27,6 +27,7 @@ use krishiv_plan::{
     ResolvedFunction,
 };
 use krishiv_state::MemoryBackend;
+use krishiv_state::StateSnapshot;
 use krishiv_types::DataType;
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::{
@@ -38,6 +39,7 @@ use crate::context::StreamTaskContext;
 use crate::delta_scan::delta_scan;
 use crate::delta_scan::tests::{MemoryChanges, plan, planned};
 use crate::operator::{EmitStep, EmitTrigger};
+use crate::state_layout::{RestoreFrom, test_layout};
 use crate::task::{
     BarrierStep, ControlInput, EpochSourceInput, FrameInput, FrameStep, SourceControl, Stage,
     StepInput, WatermarkFrom,
@@ -76,6 +78,19 @@ fn expr_env() -> ExprEnv {
     }
 }
 
+/// The operator id of an incremental node; 0 for another node.
+fn operator_of(node: &PhysNode) -> OperatorId {
+    match node {
+        PhysNode::StreamDeltaJoin(plan) => plan.operator_id,
+        PhysNode::StreamMatchJoin(plan) => plan.operator_id,
+        PhysNode::StreamRecomputeGroups(plan) | PhysNode::StreamIncAggregate(plan) => {
+            plan.operator_id
+        }
+        PhysNode::StreamDistinct(plan) => plan.operator_id,
+        _ => OperatorId(0),
+    }
+}
+
 /// `ivm_operator` with the state of `backend`, starting from `restore`.
 fn build(
     node: &PhysNode,
@@ -92,6 +107,9 @@ fn build(
             .or_default()
             .push(snapshot.clone());
     }
+    let layouts = ivm_state_names(node, &inputs)
+        .map(|names| BTreeMap::from([(operator_of(node), test_layout(&names))]))
+        .unwrap_or_default();
     ivm_operator(
         node,
         inputs,
@@ -101,7 +119,10 @@ fn build(
             late: LateRetraction::Error,
             eval: StreamAggregateEval::default(),
             backend: Arc::clone(backend),
-            restore: by_operator,
+            layouts,
+            restore: (by_operator.into_iter())
+                .filter_map(|(id, snapshots)| Some((id, RestoreFrom::for_tests(&snapshots)?)))
+                .collect(),
         },
     )
 }
@@ -151,6 +172,7 @@ fn aggregate(group_by: Vec<usize>, aggregates: Vec<AggregateExpr>) -> StreamAggr
             unique_keys: false,
             sorted_key: None,
         },
+        time: None,
     }
 }
 
@@ -215,7 +237,7 @@ async fn refresh(
     restore: &[StateSnapshot],
 ) -> (Rows, Vec<StateSnapshot>) {
     let id = SourceId(4);
-    let changes = Arc::clone(source) as Arc<dyn crate::delta_scan::ChangeSource>;
+    let changes = Arc::clone(source) as Arc<dyn krishiv_exec::change_source::ChangeSource>;
     let scan = delta_scan(&plan(from, Some(to)), id, changes).unwrap();
     let units = planned(&scan)
         .await

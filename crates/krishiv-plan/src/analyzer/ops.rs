@@ -30,13 +30,13 @@ use super::exprs::{
     Bound, Cx, WindowUse, arg_type, names, pretty, pretty_with, semantic_key, synth_call,
     synth_call_of, unresolved,
 };
-use super::resolve::{AggInfo, Attr, Env, Rel, Resolver, Widen};
+use super::resolve::{AggInfo, Attr, Carrier, Env, Rel, Resolver, Widen};
 use super::setops::holds_variant;
 use super::{AnalysisError, ArgType, FileMetadata, TableKind};
 use crate::{
-    AsOfMatch, AttrId, BoundColumn, CteRef, Expr, ExprNode, FunctionCall, FunctionKind, Grouping,
-    JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource, ResolvedExpr,
-    ResolvedFunction, Scan, SortOrder,
+    AsOfMatch, AttrId, BoundColumn, Canonical, CteRef, Expr, ExprNode, FunctionCall, FunctionKind,
+    Grouping, JoinCondition, JoinKind, Literal, LogicalPlan, Origin, PlanNode, ReadSource,
+    ResolvedExpr, ResolvedFunction, Scan, SortOrder, TimeTravel,
 };
 use krishiv_types::DataType;
 
@@ -91,12 +91,37 @@ fn one_argument_array_sort(e: &Expr) -> bool {
         if f.id.name() == "array_sort" && f.args.len() == 1)
 }
 
+/// The qualifier of the columns read from the table `ident` under `name`: the table's own name and,
+/// when the last part written selects a state of it (`t.branch_b`, `t.tag_x`), that part too. Spark
+/// names the relation as written, so `branch_b.id` and `t.branch_b.id` resolve and `t.id` does not
+/// (an Iceberg 1.12.0 run on Spark 4.1.0).
+fn read_qualifier(name: &[String], ident: &[String]) -> Vec<String> {
+    let ends_with = |suffix: &[String]| {
+        ident.len() >= suffix.len()
+            && ident[ident.len() - suffix.len()..]
+                .iter()
+                .zip(suffix)
+                .all(|(a, b)| same(a, b, false))
+    };
+    let written = crate::written_parts(name);
+    let mut qualifier = ident.to_vec();
+    if let Some((selector, table)) = written.split_last()
+        && !table.is_empty()
+        && !ends_with(written)
+        && ends_with(table)
+    {
+        qualifier.push(selector.clone());
+    }
+    qualifier
+}
+
 impl Resolver<'_> {
     /// A table, view or CTE by name: CTEs shadow tables, inner ones outer.
     pub(super) fn read(
         &mut self,
         p: &LogicalPlan,
         name: &[String],
+        travel: Option<&TimeTravel>,
         options: &BTreeMap<String, krishiv_common::secret::OptionValue>,
         env: &Arc<Env>,
     ) -> Result<Rel, AnalysisError> {
@@ -135,10 +160,11 @@ impl Resolver<'_> {
             });
             return Ok(self.make(p.origin, node, out, &[]));
         }
-        if let Some(&BoundTable::Files(i)) = self.b.tables.get(name) {
+        if let Some(&BoundTable::Files(i)) = self.b.tables.read(name, travel, options) {
             return Ok(self.files(p, i));
         }
-        let Some(BoundTable::Found { meta, securable }) = self.b.tables.get(name) else {
+        let Some(BoundTable::Found { meta, securable }) = self.b.tables.read(name, travel, options)
+        else {
             return Err(AnalysisError::new(
                 TableOrViewNotFound {
                     relation_name: quoted(crate::written_parts(name)),
@@ -168,7 +194,7 @@ impl Resolver<'_> {
         let qual: Arc<[String]> = if local {
             no_qual()
         } else {
-            Arc::from(parts.clone())
+            Arc::from(read_qualifier(name, &parts))
         };
         let mut out = Vec::new();
         for c in &meta.columns {
@@ -191,14 +217,10 @@ impl Resolver<'_> {
                 duplicate: false,
             });
         }
-        // The clause stays on the scan (a constant timestamp evaluated): the session refuses a
-        // resolved scan that has one, and a catalog that travels reads the version from it.
-        let time_travel = match &p.node {
-            PlanNode::Read(ReadSource::Table {
-                time_travel: Some(t),
-                ..
-            }) => Some(self.time_travel(t, env)),
-            _ => None,
+        // The scan says what the clause resolved to, so a plan bound again finds the same pin.
+        let time_travel = match &meta.canonical {
+            Canonical::Current => None,
+            c => Some(TimeTravel::Resolved(c.clone())),
         };
         let node = PlanNode::Scan(Scan {
             variant_requests: Vec::new(),
@@ -208,7 +230,8 @@ impl Resolver<'_> {
                 options: options.clone(),
             },
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: meta.version,
+            version: meta.pin,
+            identity: meta.identity.clone(),
         });
         let mut rel = self.make(p.origin, node, out, &[]);
         let securable = *securable;
@@ -277,7 +300,8 @@ impl Resolver<'_> {
             variant_requests: Vec::new(),
             source: bound.read.clone(),
             output: out.iter().map(|a| a.col.clone()).collect(),
-            version: None,
+            version: bound.state.as_ref().map(|(v, _)| (*v).into()),
+            identity: bound.state.as_ref().map(|(_, id)| Arc::clone(id)),
         });
         let metadata = match &bound.read {
             ReadSource::Files { format, .. } => file_metadata(format),
@@ -308,10 +332,16 @@ impl Resolver<'_> {
             })
             .collect();
         let node = PlanNode::Scan(Scan {
-            source: bound.source.clone(),
+            source: bound
+                .source
+                .clone()
+                .with_connector_version(bound.version)
+                .with_connector_snapshot(bound.snapshot)
+                .with_connector_options(bound.options.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
             variant_requests: Vec::new(),
+            identity: None,
         });
         self.make(p.origin, node, out, &[])
     }
@@ -344,6 +374,7 @@ impl Resolver<'_> {
             source: ReadSource::Local(l.clone()),
             output: out.iter().map(|a| a.col.clone()).collect(),
             version: None,
+            identity: None,
         });
         Ok(self.make(p.origin, node, out, &[]))
     }
@@ -381,10 +412,11 @@ impl Resolver<'_> {
             .map(|(id, outs)| {
                 let outs = outs
                     .iter()
-                    .map(|o| super::resolve::Carrier {
+                    .map(|o| Carrier {
                         out: o.out.iter().map(sh).collect::<Vec<_>>().into(),
                         star_only: o.star_only,
                         ambiguous: o.ambiguous,
+                        metadata: o.metadata.iter().map(sh).collect(),
                     })
                     .collect();
                 (*id, outs)
@@ -1105,12 +1137,12 @@ impl Resolver<'_> {
         // Spark's `Project` keeps its child's hidden output: the columns a
         // `USING` join merged away stay reachable by a qualified name
         // through any projection (`|> extend`, `|> select`), up to an
-        // alias, an aggregate or a set operation. A file table's
-        // `_metadata` is not carried (it is widened from the scan).
+        // alias, an aggregate or a set operation. So does a file table's
+        // `_metadata`, which is widened from the scan when it is read.
         let hidden: Vec<Attr> = input
             .hidden
             .iter()
-            .filter(|a| !is_generated_metadata(a) && !r.out.iter().any(|o| o.col.id == a.col.id))
+            .filter(|a| !r.out.iter().any(|o| o.col.id == a.col.id))
             .cloned()
             .collect();
         if !hidden.is_empty() {
@@ -1699,6 +1731,22 @@ fn holds_in_or_exists(e: &Arc<Expr>) -> bool {
 /// The name of the hidden column of file sources.
 pub(super) const METADATA_COLUMN: &str = "_metadata";
 
+impl Carrier {
+    /// The output of `r` and its metadata columns.
+    pub(super) fn of(r: &Rel) -> Self {
+        Self {
+            metadata: r
+                .hidden
+                .iter()
+                .chain(r.out.iter())
+                .filter(|a| is_generated_metadata(a))
+                .cloned()
+                .collect(),
+            ..Self::own(Arc::clone(&r.out))
+        }
+    }
+}
+
 /// Whether `a` is the `_metadata` struct the analyzer generates for a file
 /// table, not a table column of that name (told by the provenance marker on
 /// its fields).
@@ -1709,6 +1757,22 @@ pub(super) fn is_generated_metadata(a: &Attr) -> bool {
             && s.fields().iter().all(|f| {
                 f.metadata().as_map().contains_key(crate::plan::GENERATED_METADATA_KEY)
             }))
+}
+
+/// Gives the carrier of the DataFrame `p` came from the metadata columns of its finished relation `r`:
+/// the hidden columns are set only after the relation, and its carriers with it, was built.
+#[inline(never)]
+pub(super) fn refresh_carried_metadata(p: &LogicalPlan, r: &mut Rel) {
+    let Some(id) = p.origin.plan_id else { return };
+    let metadata = Carrier::of(r).metadata;
+    if metadata.is_empty() {
+        return;
+    }
+    if let Some(own) = Arc::make_mut(&mut r.carriers).get_mut(&id) {
+        for c in own {
+            c.metadata = Arc::clone(&metadata);
+        }
+    }
 }
 
 /// The `_metadata` struct: Spark's field names, types and order; `row_index`

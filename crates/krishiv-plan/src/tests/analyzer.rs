@@ -81,7 +81,7 @@ fn class(r: &Result<AnalyzedPlan, AnalysisError>) -> &'static str {
 }
 
 /// Ids of every resolved input column under `e`, in walk order.
-fn resolved_ids(e: &Arc<Expr>) -> Vec<crate::AttrId> {
+pub(super) fn resolved_ids(e: &Arc<Expr>) -> Vec<crate::AttrId> {
     let mut ids = Vec::new();
     let _ = visit_distinct(Node::Expr(e), |n| {
         if let Node::Expr(x) = n
@@ -684,6 +684,7 @@ fn scan(name: &[&str], columns: &[(&str, DataType)]) -> LogicalPlan {
             })
             .collect(),
         version: None,
+        identity: None,
     }))
 }
 
@@ -702,7 +703,7 @@ impl crate::analyzer::Catalog for Failing {
     fn load_table<'a>(
         &'a self,
         _: &'a crate::analyzer::TableIdent,
-        _: Option<TableVersion>,
+        _: crate::TableRead,
         _: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
         let e = krishiv_common::error::KrishivUnsupportedFeature {
@@ -796,15 +797,18 @@ impl crate::analyzer::Catalog for Committing {
     fn load_table<'a>(
         &'a self,
         id: &'a crate::analyzer::TableIdent,
-        version: Option<TableVersion>,
+        read: crate::TableRead,
         form: crate::analyzer::NameForm,
     ) -> BoxFuture<'a, Result<Option<crate::analyzer::TableMeta>, KrishivError>> {
-        let version = version.or_else(|| {
-            let mut v = self.1.lock().ok()?;
-            *v += 1;
-            Some(TableVersion(*v))
-        });
-        self.0.load_table(id, version, form)
+        let read = match read {
+            crate::TableRead::Current => {
+                let mut v = self.1.lock().unwrap();
+                *v += 1;
+                crate::TableRead::Pinned(TableVersion(*v).into())
+            }
+            other => other,
+        };
+        self.0.load_table(id, read, form)
     }
 }
 

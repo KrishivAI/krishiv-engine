@@ -241,6 +241,13 @@ pub trait MemoryPool:
     }
     /// Returns up to `bytes` reserved by `id` (clamped to what it holds).
     fn release(&self, id: ConsumerId, bytes: usize);
+    /// [`release`](Self::release) of bytes taken with
+    /// [`try_reserve_scratch`](Self::try_reserve_scratch): all of them go
+    /// back, none stays with the consumer as quantisation slack, since they
+    /// may come from the floor that other spill writes wait for.
+    fn release_scratch(&self, id: ConsumerId, bytes: usize) {
+        self.release(id, bytes);
+    }
     /// Moves `bytes` held by consumer `from` to consumer `to` of this pool
     /// (clamped to what `from` holds), without changing what the pool
     /// holds: state handed from one operator instance to another stays

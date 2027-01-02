@@ -24,9 +24,8 @@ name: Wheels
 # kept 90 days). On a pull request the label-aware gate `wheel-sizes` in
 # pr-policy.yml compares that measurement with the one main-measure.yml made
 # on main for the commit it was built on, so the `budget-approved` label can
-# approve growth after the run (labels do not re-run CI). On a push to main
-# `sizes` only reports the drift; nightly and manual runs are gated on main's
-# measurement. The job name `sizes`, the caller's name `wheels-targets` and the
+# approve growth after the run (labels do not re-run CI). Nightly and manual
+# runs are gated on main's measurement. The job name `sizes`, the caller's name `wheels-targets` and the
 # artifact name are read by .github/scripts/budgets-measurement.sh; keep them
 # in sync.
 on:
@@ -51,6 +50,8 @@ env:
   CARGO_INCREMENTAL: 0
   # Read at build time by krishiv-python (`build_info()["commit"]`) and krishiv-session (`krishiv.build.info`).
   KRISHIV_GIT_SHA: ${{ github.sha }}
+  # The tag of a release build, empty otherwise: `GetVersion` calls any other build a development build.
+  KRISHIV_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
   # maturin build flags per flavour; `dist` is the LTO + stripped profile of the workspace Cargo.toml.
   ABI3_ARGS: --profile dist --locked
   FT_ARGS: --profile dist --locked --no-default-features --features mimalloc,cloud,ui,delta,catalog-iceberg-rest,catalog-unity,mcp,streaming
@@ -131,7 +132,7 @@ jobs:
           working-directory: python
           target: x86_64
           manylinux: ${{ matrix.libc == 'manylinux' && '2_28' || 'musllinux_1_2' }}
-          docker-options: -e KRISHIV_GIT_SHA
+          docker-options: -e KRISHIV_GIT_SHA -e KRISHIV_RELEASE_TAG
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || format('{0} --interpreter python3.14t', env.FT_ARGS) }} --out ../dist
       - name: The wheel carries the third-party notices
         run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
@@ -183,7 +184,7 @@ jobs:
         run: |
           if [ "$FLAVOUR" = abi3 ]; then pys="cp311-cp311 cp314-cp314"; else pys="cp314-cp314t"; fi
           for p in $pys; do
-            docker run --rm -e KRISHIV_GIT_SHA -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
+            docker run --rm -e KRISHIV_GIT_SHA -e KRISHIV_RELEASE_TAG -e GITHUB_ACTIONS -v "$PWD:/w" -w /w \
               quay.io/pypa/musllinux_1_2_x86_64:2026.10.03-1@sha256:ff786af69d772d7ac3e318c00a2b682428a352cc822d6175f6a0d4b431c0d44d \
               bash .github/scripts/wheel-test.sh "/opt/python/$p/bin/python" dist "$FLAVOUR"
           done
@@ -230,7 +231,7 @@ jobs:
           working-directory: python
           target: x86_64
           manylinux: 2_28
-          docker-options: -e KRISHIV_GIT_SHA
+          docker-options: -e KRISHIV_GIT_SHA -e KRISHIV_RELEASE_TAG
           args: ${{ env.ABI3_ARGS }} --out ../dist
       - name: The wheel carries the third-party notices
         run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
@@ -303,7 +304,7 @@ jobs:
           working-directory: python
           target: aarch64
           manylinux: 2_28
-          docker-options: -e KRISHIV_GIT_SHA
+          docker-options: -e KRISHIV_GIT_SHA -e KRISHIV_RELEASE_TAG
           args: ${{ matrix.flavour == 'abi3' && env.ABI3_ARGS || format('{0} --interpreter python3.14t', env.FT_ARGS) }} --out ../dist
       - name: The wheel carries the third-party notices
         run: for w in dist/*.whl; do unzip -l "$w" | grep -q 'krishiv/THIRD-PARTY-NOTICES.txt$'; done
@@ -336,8 +337,9 @@ jobs:
     runs-on: macos-15
     needs: notices
     # The dist-profile build alone takes 47 to 54 minutes on the macOS runner (since the Delta feature went into
-    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082.
-    timeout-minutes: 100
+    # every wheel); 60 cancelled the abi3 job in the 2026-11-28 nightly and in #1082. The build then took 67 minutes on
+    # 2026-12-31 and 86 to 99 on 01-01 and 01-02, and 100 cancelled the abi3 job before or in its tests both days.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -500,8 +502,8 @@ jobs:
   # `wheel-sizes-main`). On a pull request the measurement also records the main
   # commit it was made against (`measured-base-sha`). Elsewhere the sizes are
   # compared with main's measurement for the merge-base with main: a nightly or
-  # manual run is gated on it, a push to main only reports the drift in the job
-  # summary (growth merged under `budget-approved` stays visible). No pull
+  # manual run is gated on it (main-measure.yml's own run only reports the drift in
+  # the job summary, so growth merged under `budget-approved` stays visible). No pull
   # request carries a label there, so growth is not approvable.
   sizes:
     # Not on merge-queue runs: the size of a wheel is a property of the pull

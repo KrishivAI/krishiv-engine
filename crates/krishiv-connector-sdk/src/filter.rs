@@ -108,13 +108,23 @@ pub enum FilterSupport {
 
 /// The answer to `push_filters`: one support value per offered filter, in order, plus opaque state that
 /// comes back in the [`ScanRequest`](crate::ScanRequest).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct PushdownResult {
     /// One entry per offered filter.
     pub support: Vec<FilterSupport>,
     /// Connector state handed back to `plan_scan`.
     pub state: Vec<u8>,
+}
+
+// Connector bytes may hold secrets (a signed URL, a token): only their lengths are shown.
+impl std::fmt::Debug for PushdownResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushdownResult")
+            .field("support", &self.support)
+            .field("state", &format_args!("{} bytes", self.state.len()))
+            .finish()
+    }
 }
 
 impl PushdownResult {

@@ -496,7 +496,8 @@ fn a_dropped_read_kills_its_worker() {
     let (pool, udfs) = udfs(&python);
     let source = payload(
         &python,
-        "import time\nclass R(DataSourceReader):\n  def read(self, p):\n    time.sleep(600)\n    yield (1, 'a')\n\
+        "import time\nclass R(DataSourceReader):\n  def read(self, p):\n    yield (1, 'a')\n    yield (2, 'b')\n    \
+         time.sleep(600)\n    yield (3, 'c')\n\
          class S(DataSource):\n  @classmethod\n  def name(cls): return 'demo'\n  \
          def schema(self): return 'a bigint, s string'\n  \
          def reader(self, schema): return R()",
@@ -504,23 +505,15 @@ fn a_dropped_read_kills_its_worker() {
     let instance = create(&udfs, &source, &[]).expect("create");
     let planned = block_on(instance.plan(&[], false)).expect("plan");
     assert_eq!(pool.snapshot().idle, 1, "the planned source's worker waits");
-    // Poll the read until it has taken that worker (it is busy in `time.sleep`, so the idle reaper cannot
-    // be what removes it), then drop the stream: only the cancel path can end the worker now.
+    // The first batch (two rows, the limit) shows that the worker runs the read: a stream dropped before that may
+    // end its call before it starts, which gives the worker back unused. The worker then sleeps, so the idle
+    // reaper cannot be what removes it: only the cancel path can end it now.
     let mut pending = planned.open(0, limits()).expect("open");
-    let waker = futures::task::noop_waker();
-    let mut cx = std::task::Context::from_waker(&waker);
-    let started = std::time::Instant::now();
-    while pool.snapshot().idle > 0 {
-        assert!(
-            pending.poll_next_unpin(&mut cx).is_pending(),
-            "the read cannot finish: it sleeps"
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "the read never took the worker"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let first = block_on(pending.next())
+        .expect("a batch")
+        .expect("no error");
+    assert_eq!(first.num_rows(), 2);
+    assert_eq!(pool.snapshot().idle, 0, "the read took that worker");
     assert_eq!(pool.live_workers(), 1, "the worker is busy with the read");
     drop(pending);
     let dropped = std::time::Instant::now();
@@ -975,7 +968,7 @@ mod runtime {
     use std::collections::BTreeMap;
 
     use krishiv_stream::sink::{
-        Delivery, PreparedTxn, StreamCommit, StreamCommitOutcome, StreamSink as _,
+        Delivery, PreparedTxn, StagedCleanup, StreamCommit, StreamCommitOutcome, StreamSink as _,
     };
     use krishiv_stream::source::{ReadLimit, SplitEvent, StreamSource as _};
     use krishiv_types::batch::Batch;
@@ -1059,6 +1052,18 @@ mod runtime {
         assert!(e.to_string().contains("AvailableNow"), "{e}");
     }
 
+    /// The sink's recovery, as a restart runs it.
+    fn recover(sink: &PythonStreamSink) {
+        let cleanup = StagedCleanup {
+            generation: 1,
+            committed_through: None,
+            floor: None,
+            keep: &[],
+            writers: &std::collections::BTreeSet::new(),
+        };
+        block_on(sink.recover(QueryId(1), &SinkId::default_single(), cleanup)).expect("recover");
+    }
+
     /// Writes `epoch` with two tasks, the second without rows, and returns their transactions.
     fn prepare(sink: &PythonStreamSink, epoch: u64) -> Result<Vec<PreparedTxn>, KrishivError> {
         let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
@@ -1116,6 +1121,146 @@ mod runtime {
     }
 
     #[test]
+    fn a_task_without_input_or_rows_writes_nothing_and_has_no_message() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let check = "assert (how, m) == ('commit', [\"False [Row(a=1, s='x')]\"]), (how, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
+        // The idle task first, before the epoch has a writer.
+        let idle = block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
+        let wrote = block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        let txns = vec![idle, wrote];
+        assert_eq!(
+            commit(&sink, 0, txns.clone()).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
+        // The epoch's manifest says the same to a restarted query.
+        assert_eq!(
+            commit(&self::sink(&udfs, &source), 0, txns).expect("commit"),
+            StreamCommitOutcome::Committed
+        );
+        // An epoch no task writes runs no user code, so its commit does not reach the writer's check.
+        let idle = tasks
+            .iter_mut()
+            .map(|task| block_on(task.prepare_unassigned(EpochId(1))).expect("idle"))
+            .collect();
+        assert_eq!(
+            commit(&sink, 1, idle).expect("nothing to commit"),
+            StreamCommitOutcome::Committed
+        );
+    }
+
+    /// A commit that names no transactions of an epoch still commits it.
+    #[test]
+    fn an_epoch_missing_from_the_transactions_is_committed_from_the_sink_s_messages() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        // The writer's error proves that `commit` ran, and with which messages.
+        let telling = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "pass",
+            &format!("if how == 'commit': {TELL}"),
+        );
+        for idle_txn in [false, true] {
+            let sink = sink(&udfs, &telling);
+            let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+            let idle = block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle");
+            block_on(tasks[0].write(&Batch::new(pairs(&[(1, "x")])))).expect("push");
+            block_on(tasks[0].prepare(EpochId(0))).expect("write");
+            let txns = if idle_txn { vec![idle] } else { Vec::new() };
+            let e = commit(&sink, 0, txns).unwrap_err().to_string();
+            assert!(e.contains("commit 0 [\"False [Row(a=1, s='x')]\"]"), "{e}");
+            // The failed epoch stays failed, also for a commit without transactions.
+            let e = commit(&sink, 0, Vec::new()).unwrap_err();
+            assert!(e.to_string().contains("aborted"), "{e}");
+        }
+        let check = "assert (how, b, m) == ('commit', 0, [\"False [Row(a=1, s='x')]\", 'False []']), (how, b, m)";
+        let source = writing(&python, "DataSourceStreamWriter", "pass", check);
+        let sink = sink(&udfs, &source);
+        prepare(&sink, 0).expect("prepare");
+        for _ in 0..2 {
+            // The second call has no epoch left to commit.
+            assert_eq!(
+                commit(&sink, 0, Vec::new()).expect("commit"),
+                StreamCommitOutcome::Committed
+            );
+        }
+    }
+
+    #[test]
+    fn a_commit_without_transactions_refuses_a_half_written_epoch() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(&python, "DataSourceStreamWriter", "pass", "pass");
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        block_on(tasks[0].prepare(EpochId(0))).expect("written");
+        let e = commit(&sink, 0, Vec::new()).unwrap_err();
+        assert!(e.to_string().contains("before every task wrote it"), "{e}");
+    }
+
+    #[test]
+    fn a_retried_epoch_s_abort_names_a_task_that_was_idle_before() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(
+            &python,
+            "DataSourceStreamWriter",
+            "if r['a'] == 2: raise ValueError('write failed')",
+            "assert how == 'abort' and b == 0 and (m[1:] in ([], [None])), (how, b, m)\n    \
+             if len(m) == 2: raise ValueError('two tasks')",
+        );
+        let sink = sink(&udfs, &source);
+        let mut tasks = [sink.task_writer(0), sink.task_writer(1)];
+        let row = |a| Batch::new(pairs(&[(a, "x")]));
+        block_on(tasks[0].write(&row(1))).expect("push");
+        let txns = vec![
+            block_on(tasks[0].prepare(EpochId(0))).expect("write"),
+            block_on(tasks[1].prepare_unassigned(EpochId(0))).expect("idle"),
+        ];
+        block_on(sink.abort(QueryId(1), &SinkId::default_single(), txns)).expect("one task");
+        // The same epoch again, now with a row for the second task.
+        block_on(tasks[0].write(&row(1))).expect("push");
+        block_on(tasks[0].prepare(EpochId(0))).expect("write");
+        block_on(tasks[1].write(&row(2))).expect("push");
+        let e = block_on(tasks[1].prepare(EpochId(0))).unwrap_err();
+        // Spark's error for a failed abort: the writer saw both tasks.
+        assert_eq!(e.error_class(), ErrorClass::LegacyErrorTemp2070, "{e}");
+    }
+
+    #[test]
+    fn a_declined_or_unfinished_epoch_blocks_no_later_commit() {
+        let Some(python) = python() else { return };
+        let (_pool, udfs) = udfs(&python);
+        let source = writing(&python, "DataSourceStreamWriter", "pass", "pass");
+        let sink = sink(&udfs, &source);
+        let abort = |txns| {
+            block_on(sink.abort(QueryId(1), &SinkId::default_single(), txns)).expect("abort");
+        };
+        abort(prepare(&sink, 0).expect("prepare"));
+        assert_eq!(
+            epoch(&sink, 1).expect("the next epoch"),
+            StreamCommitOutcome::Committed
+        );
+        abort(prepare(&sink, 2).expect("prepare"));
+        assert_eq!(
+            epoch(&sink, 2).expect("the same batch again"),
+            StreamCommitOutcome::Committed
+        );
+        // A restart between the write and the commit: the epoch is replayed.
+        prepare(&sink, 3).expect("prepare");
+        recover(&sink);
+        assert_eq!(
+            epoch(&sink, 3).expect("replayed"),
+            StreamCommitOutcome::Committed
+        );
+    }
+
+    #[test]
     fn a_failed_epoch_is_aborted_and_can_be_written_again_after_a_restart() {
         let Some(python) = python() else { return };
         let (_pool, udfs) = udfs(&python);
@@ -1136,6 +1281,12 @@ mod runtime {
         assert!(e.to_string().contains("commit 3 failed"), "{e}");
         let e = commit(&first, 3, txns).unwrap_err();
         assert!(e.to_string().contains("aborted"), "{e}");
+        recover(&first);
+        let e = epoch(&first, 3).unwrap_err();
+        assert!(
+            e.to_string().contains("commit 3 failed"),
+            "after a recovery: {e}"
+        );
         let e = epoch(&sink(&udfs, &source), 3).unwrap_err();
         assert!(
             e.to_string().contains("commit 3 failed"),

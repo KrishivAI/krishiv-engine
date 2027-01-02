@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the incremental-view operators share: a state namespace of a task with the writes held since the last
+//! What the incremental-view operators share: one state of a task's operator with the writes held since the last
 //! checkpoint, entries whose value is a weight, and the Δ of an epoch as one set of columns.
 
 use std::ops::Range;
 
-use arrow_array::{Array, ArrayRef};
-use arrow_schema::{ArrowError, SchemaRef};
+use arrow_array::cast::AsArray;
+use arrow_array::{
+    Array, ArrayRef, BinaryViewArray, FixedSizeListArray, StringViewArray, StructArray,
+};
+use arrow_data::ArrayData;
+use arrow_schema::{ArrowError, DataType, SchemaRef};
 use bytes::Bytes;
 use krishiv_common::error::{CannotLoadStateStoreUncategorized, InternalError, KrishivError};
 use krishiv_exec::Result;
@@ -13,50 +17,18 @@ use krishiv_exec::aggregate::{AggregateOutput, AggregateSpec};
 use krishiv_exec::rows::norm_key::prefix_successor;
 use krishiv_memory::Reservation;
 use krishiv_state::key::encode_key;
-use krishiv_state::{KeyGroup, StateBackend, StateHandle, StateNamespace, StateSnapshot};
+use krishiv_state::{KeyGroup, StateHandle};
 use krishiv_types::batch::{Batch, Weights};
 use krishiv_types::stream::EpochId;
 
-use crate::context::StreamTaskContext;
 use crate::join::overlay::{Overlay, Span};
-use crate::released::ReleasedThrough;
+use crate::state_layout::StatePlace;
 
 /// Reads see the last committed state.
 pub(crate) const LAST_COMMIT: EpochId = EpochId(u64::MAX);
 
 /// The bytes of one slice of a key's stored entries.
 pub(crate) const LOAD_SLICE_BYTES: usize = 64 * 1024;
-
-/// The flag byte of a value without a TTL stamp (S14); the operator's own bytes follow it.
-pub(crate) const NO_TTL: u8 = 0x00;
-
-/// The snapshots of `restore` that a task with the key groups `groups` opens `namespace` from: several after a
-/// rescale, none for a query that starts without a checkpoint. The backend checks that together they cover `groups`.
-///
-/// # Errors
-/// An internal error when the restore has snapshots, but none of `namespace` holds any of `groups`.
-pub(crate) fn sources(
-    restore: &[StateSnapshot],
-    namespace: &StateNamespace,
-    groups: &Range<u32>,
-) -> Result<Vec<StateSnapshot>> {
-    let from: Vec<StateSnapshot> = restore
-        .iter()
-        .filter(|snapshot| {
-            snapshot.namespace == *namespace
-                && snapshot.groups.start < groups.end
-                && snapshot.groups.end > groups.start
-        })
-        .cloned()
-        .collect();
-    if from.is_empty() && !restore.is_empty() {
-        return Err(internal(format!(
-            "no snapshot of the state `{}` covers key groups {}..{}",
-            namespace.name, groups.start, groups.end
-        )));
-    }
-    Ok(from)
-}
 
 /// What evaluating an epoch's Δ did.
 pub(crate) enum Evaluated {
@@ -85,49 +57,95 @@ pub(crate) fn resize(memory: &mut Reservation, bytes: usize) -> Option<usize> {
     memory.try_grow(missing).is_err().then_some(missing)
 }
 
+/// The bytes of the rows of `batch`, their weights and the batch's own objects, which an operator charges when it holds
+/// a Δ.
+///
+/// The rows count with their own bytes, not with those of the buffers they are slices of: an exchange gives every
+/// partition a slice of the same batch, so the whole buffers would be charged once per task. The slices of all tasks add
+/// up to them. The array objects are not shared: each slice has its own, also for the children of a nested column, and
+/// they outweigh the rows of a small one.
+pub(crate) fn held_batch_bytes(batch: &Batch) -> usize {
+    let own = size_of::<Batch>() + batch.num_rows() * size_of::<i64>();
+    let columns = batch.data().columns().iter().map(held_array_bytes);
+    columns.fold(own, usize::saturating_add)
+}
+
+/// What an array takes besides its fields and buffers: the `Arc` that owns it, with its two counters.
+const ARRAY_OWNER: usize = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+
+/// The bytes of the rows of one column or child of a held batch, and of its array objects at every depth.
+fn held_array_bytes(array: &ArrayRef) -> usize {
+    let nulls = array.nulls().map_or(0, |_| array.len().div_ceil(8));
+    let views = array.len() * size_of::<u128>();
+    // Slicing a struct or a fixed-size list slices its children into new arrays, so they are counted one by one. A
+    // slice of views keeps all their text, so that is counted view by view.
+    match array.data_type() {
+        DataType::Struct(_) => {
+            let own = ARRAY_OWNER + size_of::<StructArray>() + nulls;
+            let children = array.as_struct().columns().iter().map(held_array_bytes);
+            children.fold(own, usize::saturating_add)
+        }
+        DataType::FixedSizeList(..) => {
+            let own = ARRAY_OWNER + size_of::<FixedSizeListArray>() + nulls;
+            own.saturating_add(held_array_bytes(array.as_fixed_size_list().values()))
+        }
+        DataType::Utf8View => {
+            let text = array.as_string_view().total_buffer_bytes_used();
+            ARRAY_OWNER + size_of::<StringViewArray>() + nulls + views + text
+        }
+        DataType::BinaryView => {
+            let text = array.as_binary_view().total_buffer_bytes_used();
+            ARRAY_OWNER + size_of::<BinaryViewArray>() + nulls + views + text
+        }
+        // The children of the other nested types may be shared between slices; they count for each of them.
+        _ => {
+            let data = array.to_data();
+            let rows = data
+                .get_slice_memory_size()
+                .unwrap_or_else(|_| array.get_array_memory_size());
+            let objects = array
+                .get_array_memory_size()
+                .saturating_sub(array.get_buffer_memory_size());
+            rows.saturating_add(objects)
+                .saturating_add(arrays_in(&data) * ARRAY_OWNER)
+        }
+    }
+}
+
+/// The arrays in `data`: itself and its children at every depth.
+fn arrays_in(data: &ArrayData) -> usize {
+    1 + data.child_data().iter().map(arrays_in).sum::<usize>()
+}
+
 /// What an epoch's Δ of `rows` rows in `pending_bytes` of batches needs before any state is read: its columns joined,
 /// its encoded keys, and its rows consolidated.
 pub(crate) fn epoch_scratch(pending_bytes: usize, rows: usize) -> usize {
     3 * pending_bytes + rows * 128
 }
 
-/// One state namespace of a task: what is committed, and the writes since.
+/// One state of a task's operator: its place in the operator's handle, and the writes since the last commit.
 pub(crate) struct Table {
-    pub(crate) handle: Box<dyn StateHandle>,
+    pub(crate) place: StatePlace,
     pub(crate) overlay: Overlay,
-    released: ReleasedThrough,
 }
 
 impl Table {
-    /// Opens `namespace` for the key groups of a task, from the snapshots of `restore` that hold some of them.
-    pub(crate) async fn open(
-        backend: &dyn StateBackend,
-        restore: &[StateSnapshot],
-        namespace: StateNamespace,
-        ctx: &StreamTaskContext,
-    ) -> Result<Self> {
-        let groups = &ctx.key_groups;
-        let from = sources(restore, &namespace, groups)?;
-        let handle = backend
-            .open(&namespace, ctx.generation, groups.clone(), &from)
-            .await?;
-        Ok(Self {
-            handle,
+    pub(crate) fn new(place: StatePlace) -> Self {
+        Self {
+            place,
             overlay: Overlay::default(),
-            released: ctx.released.clone(),
-        })
+        }
     }
 
-    /// Every entry whose state key starts with `norm_key`, without its key group, and its weight; not charged.
-    ///
-    /// `&mut`, because a state handle is not `Sync`: a shared borrow held over the await would not be `Send`.
+    /// Every entry whose state key starts with `norm_key`, without its key group and slot, and its weight; not charged.
     #[cfg(test)]
     pub(crate) async fn entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
     ) -> Result<Vec<(Vec<u8>, i64)>> {
-        let prefix = encode_key(group, norm_key);
+        let prefix = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&prefix).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = prefix.len() - norm_key.len();
@@ -138,7 +156,7 @@ impl Table {
         };
         let chunk = self
             .overlay
-            .read(self.handle.as_ref(), LAST_COMMIT, span, usize::MAX)
+            .read(handle, LAST_COMMIT, span, usize::MAX)
             .await?;
         if chunk.next.is_some() {
             return Err(internal("the entries of a key were not read whole"));
@@ -146,21 +164,27 @@ impl Table {
         chunk
             .entries
             .into_iter()
-            .map(|(key, value)| Ok((key.get(skip..).unwrap_or(&[]).to_vec(), weight_of(&value)?)))
+            .map(|(key, value)| {
+                Ok((
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                ))
+            })
             .collect()
     }
 
-    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group, and its weight. The
-    /// entries are read in slices, and each slice is charged to `memory` before it is copied; returns the bytes that
-    /// are missing when the pool refuses one.
+    /// Gives `each` every entry whose state key starts with `norm_key`, without its key group and slot, and its
+    /// weight. The entries are read in slices, and each slice is charged to `memory` before it is copied; returns the
+    /// bytes that are missing when the pool refuses one.
     pub(crate) async fn load_entries(
-        &mut self,
+        &self,
+        handle: &dyn StateHandle,
         norm_key: &[u8],
         group: KeyGroup,
         memory: &mut Reservation,
         mut each: impl FnMut(Vec<u8>, i64) + Send,
     ) -> Result<Option<usize>> {
-        let mut from = encode_key(group, norm_key);
+        let mut from = encode_key(group, self.place.slot, norm_key);
         let to =
             prefix_successor(&from).ok_or_else(|| internal("a state key without a successor"))?;
         let skip = from.len() - norm_key.len();
@@ -172,7 +196,7 @@ impl Table {
             };
             let chunk = self
                 .overlay
-                .read(self.handle.as_ref(), LAST_COMMIT, span, LOAD_SLICE_BYTES)
+                .read(handle, LAST_COMMIT, span, LOAD_SLICE_BYTES)
                 .await?;
             let bytes = chunk
                 .entries
@@ -183,7 +207,10 @@ impl Table {
                 return Ok(Some(bytes));
             }
             for (key, value) in chunk.entries {
-                each(key.get(skip..).unwrap_or(&[]).to_vec(), weight_of(&value)?);
+                each(
+                    key.get(skip..).unwrap_or(&[]).to_vec(),
+                    weight_of(self.place, &value)?,
+                );
             }
             match chunk.next {
                 Some(next) => from = next,
@@ -197,14 +224,13 @@ impl Table {
         if weight == 0 {
             self.overlay.delete(key);
         } else {
-            self.overlay.put(key, weight_value(weight));
+            self.overlay.put(key, weight_value(self.place, weight));
         }
     }
 
-    /// Writes what is held to the state and commits it.
-    pub(crate) async fn commit(&mut self, epoch: EpochId) -> Result<StateSnapshot> {
-        self.overlay.drain_into(self.handle.as_mut());
-        self.released.commit(self.handle.as_mut(), epoch).await
+    /// Writes what is held to `handle`; the task commits it once, after its last table.
+    pub(crate) fn stage(&mut self, handle: &mut dyn StateHandle) {
+        self.overlay.drain_into(handle);
     }
 }
 
@@ -237,21 +263,24 @@ pub(crate) fn arrow_error(e: &ArrowError) -> KrishivError {
     ))
 }
 
-pub(crate) fn weight_value(weight: i64) -> Bytes {
-    let mut value = Vec::with_capacity(9);
-    value.push(NO_TTL);
-    value.extend_from_slice(&weight.to_be_bytes());
-    value.into()
+/// The stored value of the bytes `body` of a state at `place`.
+pub(crate) fn value_of(place: StatePlace, body: &[u8]) -> Bytes {
+    let mut value = place.start_value(body.len());
+    value.extend_from_slice(body);
+    value.freeze()
 }
 
-pub(crate) fn weight_of(value: &[u8]) -> Result<i64> {
-    match value.split_first() {
-        Some((&NO_TTL, weight)) => <[u8; 8]>::try_from(weight).ok().map(i64::from_be_bytes),
-        _ => None,
-    }
-    // An entry of weight 0 is deleted, so a stored weight is positive.
-    .filter(|&weight| weight > 0)
-    .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
+pub(crate) fn weight_value(place: StatePlace, weight: i64) -> Bytes {
+    value_of(place, &weight.to_be_bytes())
+}
+
+pub(crate) fn weight_of(place: StatePlace, value: &[u8]) -> Result<i64> {
+    <[u8; 8]>::try_from(place.read_value(value)?)
+        .ok()
+        .map(i64::from_be_bytes)
+        // An entry of weight 0 is deleted, so a stored weight is positive.
+        .filter(|&weight| weight > 0)
+        .ok_or_else(|| corrupt(format!("a weight entry of {} bytes", value.len())))
 }
 
 /// The key group of a row, refused when another task owns it.
@@ -286,16 +315,116 @@ pub(crate) fn concat(batches: &[Batch], columns: usize) -> Result<(Vec<ArrayRef>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::types::Int64Type;
+    use arrow_array::{Int64Array, ListArray, RecordBatch, StringArray};
+    use arrow_schema::{Field, Fields};
+    use krishiv_state::{StateSlot, ValueSchemaId};
+
     use super::*;
 
     #[test]
     fn only_a_positive_stored_weight_is_read() {
-        assert_eq!(weight_of(&weight_value(3)).expect("a weight"), 3);
+        let place = StatePlace {
+            slot: StateSlot(6),
+            value_schema: ValueSchemaId(0),
+        };
+        let value = weight_value(place, 3);
+        assert_eq!(weight_of(place, &value).expect("a weight"), 3);
         for bad in [0, -1, i64::MIN] {
-            weight_of(&weight_value(bad)).expect_err("no entry has this weight");
+            weight_of(place, &weight_value(place, bad)).expect_err("no entry has this weight");
         }
-        let value = weight_value(1);
-        weight_of(&value[..8]).expect_err("cut short");
-        weight_of(&[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &value[..value.len() - 1]).expect_err("cut short");
+        weight_of(place, &[&[1], &value[1..]].concat()).expect_err("another flag");
+        weight_of(place, &[&[0, 0, 9], &value[3..]].concat()).expect_err("another schema");
+    }
+
+    /// An exchange gives every task a slice of one batch: together they charge its rows once, text in views as well.
+    #[test]
+    fn slices_of_a_batch_charge_their_own_rows() {
+        let text: Vec<Option<String>> = (0..960)
+            .map(|i| (i % 5 != 0).then(|| format!("a text that is not inlined {i:04}")))
+            .collect();
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("n", Arc::new(Int64Array::from_iter_values(0..960))),
+            ("s", Arc::new(text.iter().cloned().collect::<StringArray>())),
+            ("v", Arc::new(text.iter().collect::<StringViewArray>())),
+            (
+                "b",
+                Arc::new(
+                    text.iter()
+                        .map(|t| t.as_ref().map(String::as_bytes))
+                        .collect::<BinaryViewArray>(),
+                ),
+            ),
+        ];
+        let data = RecordBatch::try_from_iter(columns).expect("a batch");
+        let bytes = |data: RecordBatch| {
+            let weights = Int64Array::from_value(1, data.num_rows());
+            held_batch_bytes(&Batch::with_weights(data, Weights::Column(weights)).expect("a delta"))
+        };
+        let whole = bytes(data.clone());
+        // 768 texts of 31 bytes in three columns, and 52 bytes of numbers, offsets and views in each row.
+        assert!(whole >= 3 * 768 * 31 + 960 * 52, "{whole}");
+        let objects = size_of::<Batch>() + 4 * 32;
+        assert!(
+            whole <= data.get_array_memory_size() + 960 * 8 + objects,
+            "{whole}"
+        );
+        let slices: usize = (0..24).map(|i| bytes(data.slice(i * 40, 40))).sum();
+        // Each slice has its own array objects and one more offset, as a slice without rows has.
+        assert_eq!(slices, whole + 23 * bytes(data.slice(0, 0)));
+    }
+
+    /// What a batch of one row of `column` charges.
+    fn one_row(column: &ArrayRef) -> usize {
+        let data = RecordBatch::try_from_iter([("c", column.slice(7, 1))]).expect("a batch");
+        let weights = Weights::Column(Int64Array::from_value(1, 1));
+        held_batch_bytes(&Batch::with_weights(data, weights).expect("a delta"))
+    }
+
+    /// The array objects of a slice are its own: a batch of one number takes far more than the number and its weight.
+    /// Every child of a nested column is an array with an owner too.
+    #[test]
+    fn a_small_slice_charges_its_array_objects() {
+        let numbers: ArrayRef = Arc::new(Int64Array::from_iter_values(0..960));
+        let owner = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+        let number = owner + size_of::<Int64Array>() + 8;
+        let batch = size_of::<Batch>() + 8;
+        assert_eq!(one_row(&numbers), batch + number);
+
+        let fields: Fields = (0..128)
+            .map(|i| Field::new(format!("n{i}"), DataType::Int64, true))
+            .collect();
+        let wide = StructArray::new(fields, vec![Arc::clone(&numbers); 128], None);
+        let wide_bytes = batch + owner + size_of::<StructArray>() + 128 * number;
+        assert_eq!(one_row(&(Arc::new(wide) as ArrayRef)), wide_bytes);
+
+        let item = Arc::new(Field::new("item", DataType::Int64, true));
+        let pairs = FixedSizeListArray::new(item, 2, Arc::clone(&numbers), None);
+        let pair_bytes = batch + owner + size_of::<FixedSizeListArray>() + number + 8;
+        assert_eq!(one_row(&(Arc::new(pairs) as ArrayRef)), pair_bytes);
+
+        let lists = (0..9).map(|i| Some(vec![Some(i)]));
+        let lists = ListArray::from_iter_primitive::<Int64Type, _, _>(lists);
+        let list_bytes = batch + owner + size_of::<ListArray>() + 2 * 4 + number;
+        assert!(one_row(&(Arc::new(lists) as ArrayRef)) >= list_bytes);
+    }
+
+    /// Text in views inside a struct is counted view by view, as it is in a column: not all of it for every slice.
+    #[test]
+    fn a_slice_of_nested_views_charges_its_own_text() {
+        let text: StringViewArray = (0..960)
+            .map(|i| Some(format!("a text that is not inlined {i:04}")))
+            .collect();
+        let text: ArrayRef = Arc::new(text);
+        let field = Arc::new(Field::new("v", DataType::Utf8View, true));
+        let nested: ArrayRef = Arc::new(StructArray::from(vec![(field, Arc::clone(&text))]));
+        let owner = size_of::<ArrayRef>() + 2 * size_of::<usize>();
+        assert_eq!(
+            one_row(&nested),
+            one_row(&text) + owner + size_of::<StructArray>()
+        );
     }
 }

@@ -431,6 +431,52 @@
         {
           "artifact": "wheel",
           "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-cloudfiles` yet; the facade and the CLI have no `cloudfiles` feature until a session can start a cloudFiles stream (ADR 0066)"
+        }
+      ],
+      "key": "cloudfiles",
+      "name": "File notifications for cloudFiles (Amazon SQS, Azure Queue Storage)"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
           "reason": "no artifact links `krishiv-connectors-pulsar` yet; the facade and the CLI have no `pulsar` feature until a session can use the connector (ADR 0066)"
         },
         {
@@ -563,6 +609,190 @@
       ],
       "key": "redis",
       "name": "Redis Streams sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-pubsub` yet; the facade and the CLI have no `pubsub` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "pubsub",
+      "name": "Google Pub/Sub sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-rabbitmq` yet; the facade and the CLI have no `rabbitmq` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "rabbitmq",
+      "name": "RabbitMQ sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-mqtt` yet; the facade and the CLI have no `mqtt` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "mqtt",
+      "name": "MQTT sources and sinks"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact links `krishiv-connectors-fluss` yet; the facade and the CLI have no `fluss` feature until a session can use the connector (ADR 0066)"
+        }
+      ],
+      "key": "fluss",
+      "name": "Apache Fluss sources and sinks"
     },
     {
       "cells": [

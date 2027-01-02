@@ -6,6 +6,7 @@ use arrow_array::types::Int32Type;
 use krishiv_plan::analyzer::{AllowAll, Principal, PrincipalKind};
 
 use super::*;
+use crate::mv::store::{RefreshOutcome, RefreshRecord};
 
 /// A Delta write uses Tokio's blocking pool, so these tests need its runtime.
 pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
@@ -28,7 +29,7 @@ fn definition(session: &Session, query: &str, incremental: &str) -> MvDefinition
     }
 }
 
-pub(super) fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
+pub(in crate::mv) fn sql(session: &Session, query: &str) -> Result<Vec<RecordBatch>, KrishivError> {
     block_on(async { session.sql(query).await?.collect().await })
 }
 
@@ -81,7 +82,10 @@ fn create_and_refresh_full_recompute_the_table() {
     assert_eq!(history.len(), 3);
     let mut reasons: Vec<_> = history.iter().map(|r| r.reasons.join(",")).collect();
     reasons.sort();
-    assert_eq!(reasons, ["", "initial_refresh", "no_source_change"]);
+    assert_eq!(
+        reasons,
+        ["full_requested", "initial_refresh", "no_source_change"]
+    );
     let state = session.runtime().mvs.store.get(&name(&session)).unwrap();
     assert_eq!(state.unwrap().entry.state.epoch, 2);
 
@@ -124,9 +128,17 @@ fn times(session: &Session) -> (MvState, RefreshRecord) {
 }
 
 fn edit_state(session: &Session, edit: impl FnOnce(&mut MvState)) {
+    edit_entry(session, |entry| edit(&mut entry.state));
+}
+
+fn edit_definition(session: &Session, edit: impl FnOnce(&mut MvDefinition)) {
+    edit_entry(session, |entry| edit(&mut entry.definition));
+}
+
+fn edit_entry(session: &Session, edit: impl FnOnce(&mut MvEntry)) {
     let store = &session.runtime().mvs.store;
     let mut stored = store.get(&name(session)).unwrap().unwrap();
-    edit(&mut stored.entry.state);
+    edit(&mut stored.entry);
     store
         .replace(stored.entry, stored.revision)
         .unwrap()
@@ -185,7 +197,7 @@ fn an_idle_view_moves_its_data_time_and_not_its_source_commit_time() {
     edit_state(&session, |state| state.data_time_us = Some(1));
     sql(&writer, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
     set_commit_time(&root, 2, SECOND);
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     let (third, _) = times(&session);
     assert!(third.data_time_us > Some(1));
     assert_eq!(third.source_commit_time_us, i64::try_from(SECOND).ok());
@@ -245,7 +257,7 @@ fn a_clock_set_back_does_not_move_the_data_time_back() {
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
     assert_eq!(times(&session).0.data_time_us, ahead);
     sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert_eq!(times(&session).0.data_time_us, ahead);
 }
 
@@ -256,7 +268,7 @@ fn a_refresh_runs_again_when_a_source_changed() {
     let source = view_over_source(dir.path(), &session, "a");
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
     sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert_eq!(rows(&session, &dir.path().join("mv")), 2);
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
@@ -271,7 +283,7 @@ fn a_refresh_runs_again_when_the_view_table_was_written() {
     sql(&session, &write).unwrap();
     assert_eq!(
         refresh_reasons(&session),
-        ["incremental_unavailable", "mv_table_modified_externally"]
+        ["missing_operator_state", "mv_table_modified_externally"]
     );
     assert_eq!(rows(&session, &table), 1);
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
@@ -286,7 +298,7 @@ fn a_refresh_runs_again_when_its_commit_did_not_reach_the_catalog() {
     let mut stored = store.get(&name(&session)).unwrap().unwrap();
     stored.entry.state.epoch -= 1;
     store.replace(stored.entry, stored.revision).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
@@ -295,7 +307,7 @@ fn a_time_dependent_view_is_never_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
     view_over_source(dir.path(), &session, "a, current_timestamp() AS at");
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["time_dependent_projection"]);
 }
 
 #[test]
@@ -308,33 +320,165 @@ fn a_sourceless_view_is_skipped_only_after_its_first_refresh() {
     assert_eq!(refresh_reasons(&session), ["no_source_change"]);
 }
 
+/// An `ALWAYS` view that has no saved state: only the first refresh and `FULL` recompute it.
 #[test]
-fn an_always_incremental_view_refuses_a_plain_refresh() {
+fn an_always_incremental_view_refuses_a_plain_refresh_with_work() {
     let dir = tempfile::tempdir().unwrap();
     let session = Session::new().unwrap();
-    let definition = definition(&session, "SELECT 1 AS a", "always");
-    block_on(session.create_materialized_view(&["v".to_owned()], definition, dir.path())).unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    edit_definition(&session, |d| d.incremental = "always".to_owned());
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    let table = dir.path().join("mv");
+    let before = commits(&table);
+    let old = times(&session).0;
     let error = sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
     assert_eq!(
         error.error_class().name(),
-        "KRISHIV_MV_NOT_INCREMENTALIZABLE"
+        "KRISHIV_MV_INCREMENTAL_REFRESH_FAILED"
     );
-    let before = commits(dir.path());
-    let (old, record) = times(&session);
+    let (state, record) = times(&session);
+    assert_eq!((state, commits(&table)), (old.clone(), before));
     assert!(matches!(record.outcome, RefreshOutcome::Failed { .. }));
+    assert_eq!(record.reasons, ["missing_operator_state"]);
+
     sql(&session, "REFRESH MATERIALIZED VIEW v FULL").unwrap();
-    assert!(commits(dir.path()) > before, "FULL commits the view's rows");
     let (new, record) = times(&session);
+    assert_eq!(record.reasons, ["full_requested"]);
     assert_eq!(new.epoch, old.epoch + 1);
     assert!(new.table_version > old.table_version);
     assert_eq!(
         record.outcome,
         RefreshOutcome::Committed {
             table_version: new.table_version.unwrap(),
-            rows: 1
+            rows: 2
         }
     );
-    assert_eq!(rows(&session, dir.path()), 1);
+    assert_eq!(rows(&session, &table), 2);
+}
+
+/// An entry edited behind `CREATE`'s back: `CREATE` refuses such a view.
+#[test]
+fn an_always_incremental_view_over_a_full_only_query_names_the_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    view_over_source(dir.path(), &session, "a, current_timestamp() AS at");
+    edit_definition(&session, |d| d.incremental = "ALWAYS".to_owned());
+    let error = sql(&session, "REFRESH MATERIALIZED VIEW v").unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "KRISHIV_MV_NOT_INCREMENTALIZABLE"
+    );
+}
+
+/// `mv/plan_reasons.rs` and `EXPLAIN INCREMENTAL` classify one query the same way.
+#[test]
+fn a_refresh_and_explain_give_the_same_reasons_of_a_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    for (select, key) in [
+        ("SELECT a FROM {t}", ""),
+        ("SELECT a, current_timestamp() AS at FROM {t}", ""),
+        ("SELECT percentile(a, 0.5) AS p FROM {t}", ""),
+        ("SELECT DISTINCT a FROM {t}", ""),
+        (
+            "SELECT a, count(*) AS n, rand() AS r FROM {t} GROUP BY a",
+            "",
+        ),
+        (
+            "SELECT a, count(*) AS n, rand() AS r FROM {t} GROUP BY a",
+            "n",
+        ),
+        (
+            "SELECT a, count(*) AS n, rand() AS r FROM {t} GROUP BY a",
+            "A",
+        ),
+    ] {
+        let query = select.replace("{t}", &source);
+        let declared = if key.is_empty() {
+            query.clone()
+        } else {
+            format!("CREATE MATERIALIZED VIEW x PRIMARY KEY ({key}) AS {query}")
+        };
+        let explained = sql(&session, &format!("EXPLAIN INCREMENTAL {declared}")).unwrap();
+        let text = explained[0].column(0).as_string_view().value(0);
+        let shown: Vec<&str> = text
+            .lines()
+            .skip_while(|l| *l != "== Refresh-Level Reasons ==")
+            .skip(1)
+            .take_while(|l| !l.starts_with("== "))
+            .filter(|l| *l != "(none)")
+            .map(|l| l.split(':').next().unwrap())
+            .collect();
+        let key: Vec<String> = Some(key.to_owned())
+            .filter(|k| !k.is_empty())
+            .into_iter()
+            .collect();
+        let reasons = block_on(async {
+            let analysis = session.mv_frame(&query, None).await?.analysis().await?;
+            session.plan_reasons(&analysis, &key)
+        })
+        .unwrap();
+        let reasons = RefreshReasons::new(reasons.reasons);
+        let reasons: Vec<_> = reasons.as_slice().iter().map(ToString::to_string).collect();
+        assert_eq!(reasons, shown, "{query}, key {key:?}: {text}");
+    }
+}
+
+#[test]
+fn a_never_incremental_view_says_so_and_not_that_state_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    edit_definition(&session, |d| d.incremental = "NEVER".to_owned());
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_never"]);
+    assert_eq!(rows(&session, &dir.path().join("mv")), 2);
+}
+
+#[test]
+fn a_changed_definition_is_the_reason_of_the_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    edit_definition(&session, |d| {
+        d.query = format!("SELECT a + 1 AS a FROM {source}");
+    });
+    edit_entry(&session, |e| e.state.row_sum = Some("old".to_owned()));
+    assert_eq!(refresh_reasons(&session), ["definition_changed"]);
+    edit_entry(&session, |e| assert_eq!(e.state.row_sum, None));
+    assert_eq!(refresh_reasons(&session), ["no_source_change"]);
+}
+
+/// A recompute writes no state, so the state from before it is given up, and what it read is recorded.
+#[test]
+fn a_recompute_gives_up_the_saved_state_and_marks_its_sources() {
+    const OLD: &str = "0a5a6b1e-6d0c-4f0e-9a51-0c5a3a1f7b11";
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new().unwrap();
+    let source = view_over_source(dir.path(), &session, "a");
+    let marked = |state: &MvState| {
+        let marks = state.source_reads.values();
+        marks.map(|m| m.version).collect::<Vec<_>>()
+    };
+    assert_eq!(marked(&times(&session).0), [1]);
+    edit_state(&session, |state| {
+        state.root = Some(crate::mv::store::RootRef {
+            location: "file:///state".to_owned(),
+            query_id: OLD.to_owned(),
+            epoch: 0,
+            source_rows: std::collections::BTreeMap::new(),
+        });
+    });
+    edit_definition(&session, |d| d.incremental = "NEVER".to_owned());
+    sql(&session, &format!("INSERT INTO {source} VALUES (2)")).unwrap();
+    assert_eq!(refresh_reasons(&session), ["incremental_never"]);
+    let state = times(&session).0;
+    assert_eq!(marked(&state), [2]);
+    assert_eq!(state.root, None);
+    assert_eq!(state.abandoned_roots.last().unwrap().query_id, OLD);
 }
 
 /// How many versions the Delta log of the table at `path` holds.
@@ -376,7 +520,7 @@ fn a_refresh_after_a_source_overwrite_holds_only_the_new_rows() {
 
     // The overwrite replaces the row and keeps the row count: nothing to undo the old row with.
     sql(&session, &format!("INSERT OVERWRITE {source} VALUES (7)")).unwrap();
-    assert_eq!(refresh_reasons(&session), ["incremental_unavailable"]);
+    assert_eq!(refresh_reasons(&session), ["missing_operator_state"]);
     assert_eq!(values(), [7]);
 }
 

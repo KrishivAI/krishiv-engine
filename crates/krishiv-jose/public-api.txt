@@ -125,6 +125,7 @@ pub fn krishiv_jose::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::
 impl core::marker::StructuralPartialEq for krishiv_jose::Header
 #[non_exhaustive] pub struct krishiv_jose::Identity
 pub krishiv_jose::Identity::act: core::option::Option<krishiv_jose::Actor>
+pub krishiv_jose::Identity::acting_app: core::option::Option<alloc::string::String>
 pub krishiv_jose::Identity::claims: krishiv_jose::ExchangeClaims
 pub krishiv_jose::Identity::exp: u64
 pub krishiv_jose::Identity::groups: alloc::vec::Vec<alloc::string::String>

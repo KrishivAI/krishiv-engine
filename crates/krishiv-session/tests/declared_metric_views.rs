@@ -13,13 +13,13 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Int32Type, Int64Type};
 use futures::executor::block_on;
 use krishiv_common::error::{ErrorClass, KrishivError};
-use krishiv_plan::TableVersion;
 use krishiv_plan::analyzer::{
     BoxFuture, Catalog, CatalogViews, CatalogWrite, CreateMetricViewOutcome,
     CreateMetricViewRequest, CreateMode, ExistingKind, LoadedMetricView, MetricFieldKind, NameForm,
     NamespaceChange, NamespaceInfo, PolicyVersion, RowColumnPolicy, TableChange, TableColumn,
     TableIdent, TableInfo, TableKind, TableMeta,
 };
+use krishiv_plan::{Canonical, TableRead, TableVersion};
 use krishiv_session::catalog_decl::{CatalogDecl, CatalogType, DeclMode};
 use krishiv_session::catalog_registry::{
     CallerCatalog, CatalogDeps, CatalogFactory, CatalogSetup, ServerIdentity,
@@ -59,17 +59,19 @@ impl Catalog for Views {
     fn load_table<'a>(
         &'a self,
         id: &'a TableIdent,
-        _version: Option<TableVersion>,
+        _version: TableRead,
         _form: NameForm,
     ) -> BoxFuture<'a, Result<Option<TableMeta>, KrishivError>> {
         Box::pin(async move {
             Ok((id.name == "t").then(|| TableMeta {
                 ident: id.clone(),
                 columns: vec![TableColumn::new("x", DataType::Integer, true)],
-                version: None,
+                pin: None,
+                canonical: Canonical::Current,
                 kind: TableKind::Table,
                 file_metadata: Default::default(),
                 column_comments: Default::default(),
+                identity: None,
             }))
         })
     }

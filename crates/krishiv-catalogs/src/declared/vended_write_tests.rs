@@ -24,7 +24,7 @@ const TABLE: &str = "/v1/namespaces/db/tables/t";
 const CREDENTIALS: &str = "/v1/namespaces/db/tables/t/credentials";
 const READ_KEY: &str = "AKIAREADKEY";
 const HOUR: Duration = Duration::from_secs(3600);
-const REWRITE: &str = "CALL lake.system.rewrite_data_files(table => 'lake.db.t', \
+pub(super) const REWRITE: &str = "CALL lake.system.rewrite_data_files(table => 'lake.db.t', \
                        options => map('min-input-files', '2'))";
 
 /// How the fake catalog answers for write keys.
@@ -148,12 +148,17 @@ fn catalog(s3: &S3Server, table: &WrittenTable, grants: Grants, config: &'static
 }
 
 /// A session with the writable vended catalog `lake` on `server` and no S3 key of its own.
-fn session(server: &Server, s3: &S3Server) -> Session {
+pub(super) fn session(server: &Server, s3: &S3Server) -> Session {
     session_with(&[("lake", server)], s3)
 }
 
 /// As [`session`], with each of `catalogs` declared under its name.
 fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
+    session_at(catalogs, Some(&s3.endpoint))
+}
+
+/// As [`session_with`], with `endpoint` as `fs.s3a.endpoint`, or none set.
+fn session_at(catalogs: &[(&str, &Server)], endpoint: Option<&str>) -> Session {
     let cache = Arc::new(VendedCache::with_clock(Arc::new(VendedClock::default())));
     let setup = CatalogSetup::new(DeclMode::Embedded).factory(Arc::new(ClockedFactory(cache)));
     let setup = catalogs.iter().fold(setup, |setup, (name, server)| {
@@ -164,12 +169,13 @@ fn session_with(catalogs: &[(&str, &Server)], s3: &S3Server) -> Session {
             .setting(key("storage"), "vended")
             .setting(key("option.write"), "true")
     });
-    let runtime = EngineRuntime::builder()
+    let mut runtime = EngineRuntime::builder()
         .catalogs(setup)
-        .config("fs.s3a.endpoint", s3.endpoint.as_str())
-        .config("fs.s3a.region", "us-east-1")
-        .build()
-        .unwrap();
+        .config("fs.s3a.region", "us-east-1");
+    if let Some(endpoint) = endpoint {
+        runtime = runtime.config("fs.s3a.endpoint", endpoint);
+    }
+    let runtime = runtime.build().unwrap();
     Session::builder().runtime(runtime).build().unwrap()
 }
 
@@ -286,6 +292,31 @@ fn a_refused_write_key_fails_before_any_file_is_read() {
     assert_eq!(ids(&s), vec![1, 2, 3], "the table still reads");
 }
 
+/// The table names a store that is not AWS, its `loadCredentials` answer does not: without an endpoint in the settings
+/// the write is refused before a write key is asked for.
+#[test]
+fn a_write_to_another_store_needs_an_endpoint_in_the_settings() {
+    if crate::s3_test_server::reran_without_s3_endpoint(
+        "declared::vended_write_tests::a_write_to_another_store_needs_an_endpoint_in_the_settings",
+    ) {
+        return;
+    }
+    let s3 = serve_s3();
+    let table = s3_table(&s3);
+    let config = r#"{"s3.endpoint": "http://minio.invalid:9000"}"#;
+    let server = catalog(&s3, &table, Grants::Write, config);
+    s3.clear_seen();
+    let e = call(&session_at(&[("lake", &server)], None), REWRITE);
+    assert_eq!(
+        e.error_class(),
+        ErrorClass::KrishivCatalogLocationRefused,
+        "{e}"
+    );
+    assert!(e.to_string().contains("fs.s3a.endpoint"), "{e}");
+    assert!(asked(&server).is_empty());
+    assert!(s3.seen().is_empty(), "{:?}", s3.seen());
+}
+
 /// A catalog without `loadCredentials` gives its one kind of key with the table, so the table is loaded again for it.
 #[test]
 fn without_load_credentials_the_reloaded_tables_key_writes() {
@@ -298,23 +329,6 @@ fn without_load_credentials_the_reloaded_tables_key_writes() {
     let row = result_row(&s, REWRITE);
     assert_eq!((row[0].1, row[1].1), (2, 1), "{row:?}");
     assert_eq!(s3.key_ids(), signed_with(&["AKIARELOADKEY"]));
-    assert!(asked(&server).is_empty());
-}
-
-/// Remote signing stays refused, by name, before any request for a key.
-#[test]
-fn a_procedure_on_a_remotely_signed_table_is_refused() {
-    let s3 = serve_s3();
-    let table = s3_table(&s3);
-    let signing = r#"{"s3.remote-signing-enabled": "true"}"#;
-    let server = catalog(&s3, &table, Grants::Write, signing);
-    let e = call(&session(&server, &s3), REWRITE);
-    assert_eq!(
-        e.error_class(),
-        ErrorClass::KrishivUnsupportedFeature,
-        "{e}"
-    );
-    assert!(e.to_string().contains("remote signing"), "{e}");
     assert!(asked(&server).is_empty());
 }
 
@@ -417,7 +431,7 @@ fn the_retry_after_a_refused_table_token_still_asks_to_write() {
     );
 }
 
-fn run(s: &Session, sql: &str) {
+pub(super) fn run(s: &Session, sql: &str) {
     block_on(async { s.sql(sql).await?.collect().await }).unwrap();
 }
 

@@ -25,18 +25,21 @@ One line per entry; the full entries are in [`MAP.md`](MAP.md), same section.
 - `src/cdf/` the change data feed, read only: `bounds.rs` `ChangeRange` of two `ChangeBound`s and the session zone
 - `src/cdf/subscribe.rs` `Subscription`: the feed commit by commit from a resumable position (S19)
 - `src/commit/` `commit`: the commit loop over `StagedCommit`; `prepared.rs` `PreparedCommit`, one task's part of a commit
+- Push-ingest marks: `StagedCommit::ingest_mark`, a `txn` action (`src/commit/run.rs`)
+- `src/commit/own/` commits without a kernel transaction: writer 3-6 tables, and all with `krishiv.experimental.delta.ownCommit`
 - Krishiv-owned log actions: `StagedCommit::actions` (`src/commit/actions.rs`, `src/commit/protocol.rs`, `src/commit/column_mapping.rs`)
-- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort, `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics, `checkpoint.rs` `.crc` and checkpoints after a commit
+- `src/write/` the write path: `sink.rs` `DeltaWriteSink` and `NewDeltaTable`; `committer.rs` `DeltaCommitter`, the driver's side of prepare/commit/abort; `checkpoint.rs` `.crc` and checkpoints after a commit; `exact.rs` the exact check of an overwrite's filter on partition values; `outcome.rs` what the commit did, as the sinks' `write.outcome` metrics
 - `src/write/evolve.rs` `Evolution`: the columns and nested fields a write adds, as `SchemaOp`s of its commit
 - `src/write/dml.rs` `DeltaRowLevel`, the `RowLevelTable` of `DeltaTable::row_level(Delete | Update | Merge)`
 - `src/write/merge.rs` what `DeltaRowLevel` commits for a `MERGE`
 - `src/write/dv.rs` merge-on-read: `DeltaRowLevel::merge_on_read`
-- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing
+- `src/vacuum/`: `valid.rs` `valid_set`, the paths a `VACUUM` keeps, replayed from the snapshot's `LogSegment::read_actions`; `inventory.rs` `Inventory`, `USING INVENTORY`: the caller's rows in place of the listing; `floor.rs` `HistoryFloor`, the history a run keeps for incremental views
 - `src/optimize/` `OPTIMIZE [FULL]` (also of liquid clustered tables) and `REORG .. APPLY (PURGE)`: `plan.rs` the bins (no IO), `files.rs` the files considered, `run.rs` `Optimize` (hands each bin out as a scan and a sink, then commits; the session runs the copies), `metrics.rs` the result row and `operationMetrics`, `curve.rs` the Z-order and Hilbert keys, `columns.rs`, `ranges.rs` and `zorder.rs` `ZORDER BY`: its columns, the bounds from a sample, the rows split by file
 - `src/clustering.rs` liquid clustering: the table feature, the `delta.clustering` domain, the checks of a `CLUSTER BY` list
 - Replace: `src/commit/replace.rs` and `src/write/replace.rs`
 - `src/mv.rs` `DeltaMvTable`, krishiv-exec's `MvTable` on a Delta table
 - `src/mv/source.rs` `DeltaMvTable::source_changes`: what a view must do about a source table's new commits
+- `src/mv/changes.rs` `DeltaChanges`, krishiv-exec's `ChangeSource`: added files, and the change data feed for commits that remove rows (`DeltaTable::change_source`)
 - Metadata-only DDL: `src/alter/` (`cluster.rs`: `CLUSTER BY`) and `src/commit/metadata.rs`; column mapping in `src/alter/mapping.rs` (`RENAME COLUMN`, `DROP COLUMN`, mode `name`, `ADD COLUMNS` on a mapped table; oracle `SCHEMA-EVOLUTION.json`)
 - Round trip: `src/table/roundtrip_tests.rs`, two `#[ignore]`d steps of `tests/scripts/delta_roundtrip.sh`
 - Tests: `src/table/tests.rs`, `src/table/cache_tests.rs`, `src/table/oracle_tests.rs`, `src/engine/eval/tests.rs`
@@ -67,7 +70,7 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
   widening (a merge that changes the
   table's types: `DeltaTable::type_widening_enabled` tells a widening table, the type rule is krishiv-session
   `delta_options::merge_schema_check`);
-  legacy writer 3-6 tables (`DELTA_INVALID_PROTOCOL_VERSION`); row tracking, `variantType` and the other refused
+  on legacy writer 3-6 tables `REPLACE TABLE` and column changes; row tracking, `variantType` and the other refused
   writer features; change files (`UPDATE`, `MERGE` with removes, copy-on-write `DELETE`, `INSERT OVERWRITE`,
   `replaceWhere`, dynamic overwrite on change-data-feed tables); idempotent writes (`txnAppId`/`txnVersion`),
   `dataChange = false`, `replaceOn`/`replaceUsing`; a `replaceWhere` on data columns; timestamp strings against a
@@ -90,9 +93,9 @@ oracle-wide no-`INTERNAL_ERROR`, coordinated-commits and kernel-gap tests (krish
   runs of rows; the kernel's writer); a whole-file `DELETE` is recognised only for conditions
   `filter::partition_predicate` translates; the read set's partition conjuncts likewise (others widen it to the whole
   table).
-- A commit that is not a blind append (DELETE, UPDATE, MERGE, overwrite) has no `isBlindAppend` in its commitInfo, where delta-spark writes `false`: delta_kernel 0.30.1 replaces the connector's value and writes the field only when true, so `DESCRIBE HISTORY` in Spark shows NULL (found by PR-53b's round trip, which pins it).
-- A landed check after the query is cancelled cannot run on the log pool: it raises `OPERATION_CANCELED` and the
-  outcome is unknown.
+- A commit that is not a blind append (DELETE, UPDATE, MERGE, overwrite) has no `isBlindAppend` in its commitInfo, where delta-spark writes `false`: delta_kernel 0.30.1 replaces the connector's value and writes the field only when true, so `DESCRIBE HISTORY` in Spark shows NULL (found by PR-53b's round trip, which pins it). Krishiv's own commit path (`src/commit/own/`) writes `false`.
+- A landed check after the query is cancelled cannot run on the log pool: a commit already sent then ends as
+  `KRISHIV_DELTA_COMMIT_STATE_UNKNOWN`.
 
 ## Invariants
 - `delta_kernel` with `default-features = false`; never `deltalake`.

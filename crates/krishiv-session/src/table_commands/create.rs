@@ -1037,12 +1037,20 @@ impl Session {
             self.forget_cached(name);
             // The entry that was checked, no other: a name dropped and created again while the policy
             // was asked keeps its new table and its files.
-            if self.state.catalog.store.drop_table_entry(&table).is_none() {
+            let forgotten = self.with_view_names(|| {
+                // Read before the entry goes: a store that cannot be read leaves the table as it was.
+                let views = self.views_of(&table)?;
+                let store = &self.state.catalog.store;
+                let dropped = store.drop_table_entry(&table);
+                Ok::<_, KrishivError>(dropped.map(|_| self.forget_views(&views)))
+            })?;
+            let Some(forgotten) = forgotten else {
                 return Ok(false);
-            }
+            };
             if let Some(dir) = dir {
                 remove_dir(&dir)?;
             }
+            forgotten?;
         } else if !if_exists {
             return Err(name.not_found(self.search_path()));
         }
@@ -1320,15 +1328,19 @@ impl Session {
         };
         if let Some(op) = op {
             let env = self.query_env();
+            let declared = self.declared_write_parts(table, &env)?;
             let target_columns = self
-                .target_columns(
-                    &name,
-                    &quoted,
-                    self.declared_write_parts(table, &env)?,
-                    &env,
-                )
+                .target_columns(&name, &quoted, declared.clone(), &env)
                 .await?;
-            let alias = alias.map_or_else(|| name.name.clone(), |a| a.value.clone());
+            // A declared target is known by its name as written: `t.branch_b` is `branch_b`.
+            let written = declared.filter(|_| alias.is_none());
+            let alias = alias.map_or_else(
+                || {
+                    let last = written.as_ref().and_then(|w| w.last());
+                    last.unwrap_or(&name.name).clone()
+                },
+                |a| a.value.clone(),
+            );
             let assignments: Vec<super::row_level::Assignment> = changes
                 .targets
                 .iter()
@@ -1337,7 +1349,9 @@ impl Session {
                     // `SET t.c = ..`: the qualifier names the target (its alias, or else its table name).
                     let mut parts: Vec<&str> =
                         target.parts.iter().map(|p| p.value.as_str()).collect();
-                    if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
+                    if let Some(written) = &written {
+                        parts = super::declared_writes::unqualified(&parts, written).to_vec();
+                    } else if parts.len() > 1 && parts[0].eq_ignore_ascii_case(&alias) {
                         parts.remove(0);
                     }
                     super::row_level::Assignment {
@@ -1433,34 +1447,23 @@ impl Session {
         // A declared catalog's table (W1 step 3): its row-level table is its provider's; the
         // statement's own check asked `Modify` on it.
         if let Some(parts) = self.declared_write_parts(table, env)? {
-            let target = match self.load_declared_target(&parts, env).await {
+            let target = match self.declared_row_level_target(&parts, env).await {
                 Ok(target) => target,
                 Err(refusal) => return Ok(Err(refusal)),
             };
             // Asked before the statement reads anything, so a refused write reads no file.
             self.ensure_declared_writable(&target, env).await?;
-            return Ok(Ok((target.entry().0, target.quoted())));
+            let written = krishiv_common::names::quote_parts(&target.written);
+            return Ok(Ok((target.entry().0, written)));
         }
         let name = self.table_name(table, env)?;
         // `delta.`/path``: a Delta table by path (no catalog entry), read as its scans read it.
         // The raw path beside its quoted form.
         #[cfg(feature = "delta")]
-        let by_path = match crate::access::ddl_parts(table, env)?.as_slice() {
-            [format, path]
-                if format.eq_ignore_ascii_case("delta")
-                    && super::delta_writes::is_delta_path(path)
-                    && self
-                        .state
-                        .catalog
-                        .store
-                        .table(&name.namespace, &name.name)
-                        .is_none() =>
-            {
-                // The path as written: a table name is case-folded, a path is not.
-                Some((path.clone(), format!("delta.`{}`", path.replace('`', "``"))))
-            }
-            _ => None,
-        };
+        let by_path = self.delta_path_of(table, &name, env)?.map(|path| {
+            let quoted = format!("delta.`{}`", path.replace('`', "``"));
+            (path, quoted)
+        });
         #[cfg(not(feature = "delta"))]
         let by_path: Option<(String, String)> = None;
         let quoted = match by_path {
@@ -1496,9 +1499,67 @@ impl Session {
         Ok(Ok((name, quoted)))
     }
 
+    /// The path in `` delta.`/path` `` when `written` (the table `name`) names a Delta table so and the catalog
+    /// has no table of that name. As written: a table name is case-folded, a path is not.
+    #[cfg(feature = "delta")]
+    fn delta_path_of(
+        &self,
+        written: &DdlName,
+        name: &TableName,
+        env: &QueryEnv,
+    ) -> Result<Option<String>, KrishivError> {
+        Ok(match crate::access::ddl_parts(written, env)?.as_slice() {
+            [format, path]
+                if format.eq_ignore_ascii_case("delta")
+                    && super::delta_writes::is_delta_path(path)
+                    && self
+                        .state
+                        .catalog
+                        .store
+                        .table(&name.namespace, &name.name)
+                        .is_none() =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether `statement` changes or creates a Delta table that it names by its path: its run asks `Modify`
+    /// ([`Self::row_level_target`]) or `Create` ([`Self::delta_path_target`]) on the path, where its targets name
+    /// a table or a schema.
+    ///
+    /// # Errors
+    /// The checks of a target's name.
+    pub(crate) fn changes_delta_path(
+        &self,
+        statement: &krishiv_sql::ast::Statement,
+        env: &QueryEnv,
+    ) -> Result<bool, KrishivError> {
+        #[cfg(feature = "delta")]
+        if let krishiv_sql::ast::Statement::CreateTable(t) = statement {
+            return Ok(self.declared_write_parts(&t.name, env)?.is_none()
+                && self.delta_path_target(t, env)?.is_some());
+        }
+        #[cfg(feature = "delta")]
+        for target in krishiv_sql::statement_targets(statement) {
+            if let krishiv_sql::TargetObject::Table(written) = target.object
+                && target.privilege.changes()
+                && self.declared_write_parts(written, env)?.is_none()
+                && let Ok(name) = self.table_name(written, env)
+                && self.delta_path_of(written, &name, env)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+        #[cfg(not(feature = "delta"))]
+        let _ = (statement, env);
+        Ok(false)
+    }
+
     /// [`Self::row_level_target`], then a time travel clause in the statement's subqueries: Spark
-    /// analyzes the subqueries before it finds the target cannot change, so a time travel clause in
-    /// one is the error then; a target that does not exist is reported first.
+    /// analyzes the subqueries before it finds the target cannot change, so a refused time travel clause
+    /// in one is the error then; a target that does not exist is reported first.
     pub(crate) async fn row_level_target_checked(
         &self,
         table: &DdlName,
@@ -1524,8 +1585,8 @@ impl Session {
     }
 
     /// Analyzes each subquery of a `DELETE`, `UPDATE` or `MERGE` on its own and refuses a time travel clause
-    /// in it. Any other failure (a correlated column does not resolve alone) is left to the statement's own
-    /// analysis.
+    /// in it that the table's catalog does not answer (one it resolved to a version is read as that version).
+    /// Any other failure (a correlated column does not resolve alone) is left to the statement's own analysis.
     async fn refuse_time_travel_in_subqueries(
         &self,
         changes: &RowChanges<'_>,

@@ -51,6 +51,7 @@ mod admission;
 mod analyze;
 mod arrow_values;
 pub mod auth;
+mod build_info;
 mod cache;
 mod call;
 mod cancel;
@@ -79,6 +80,9 @@ mod explain_graph;
 mod function_commands;
 pub mod functions;
 pub mod grants;
+#[cfg(test)]
+#[cfg(feature = "hdfs")]
+mod hdfs_tests;
 mod history;
 mod identifier_clause;
 mod introspection;
@@ -89,6 +93,7 @@ mod jdbc_read;
 mod jdbc_write;
 #[cfg(feature = "extensions-js")]
 mod js_udfs;
+mod lerobot;
 #[cfg(test)]
 mod lineage_tests;
 #[cfg(feature = "unstable-ir")]
@@ -130,10 +135,12 @@ mod profile_history;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;
+mod ingest_streams;
 mod progress;
 mod python_sources;
 mod python_udfs;
 mod query_fold;
+mod read_files_call;
 mod records;
 mod recursion;
 pub mod resource_groups;
@@ -166,12 +173,15 @@ mod system_groups;
 mod system_mvs;
 mod system_pipelines;
 mod table_commands;
+mod table_functions;
 mod telemetry;
 mod trace_context;
 pub use trace_context::trace_id_of;
 mod udfs;
 mod variable_substitution;
 mod variables;
+#[cfg(test)]
+mod view_reads_tests;
 mod view_schema;
 mod view_session_refs;
 mod vortex;
@@ -184,9 +194,12 @@ pub use access::{
     StageWatch, StatementContext, StatementInfo, SystemOnlyPolicy,
 };
 pub use admin_groups::{ResourceGroupDocument, ResourceGroupInfo};
-pub use admin_view::{QueryInfo, SessionInfo};
+pub use admin_view::{
+    HintInfo, OperatorInfo, PartitionAdviceInfo, QueryDetail, QueryInfo, SessionInfo,
+};
 pub use admission::{AdmissionController, Permit, QueryRequest, Unlimited};
 pub use analyze::{Analysis, AnalysisWarning, OutputColumn};
+pub use build_info::{BuildInfo, build_info};
 pub use config_defaults::{ConfigListing, ConfigSource};
 #[cfg(feature = "streaming")]
 pub use krishiv_stream::sinks::foreach::ForeachWriter;
@@ -195,8 +208,12 @@ pub use krishiv_stream::trigger::StreamTrigger as Trigger;
 pub use sessions::Transport;
 #[cfg(feature = "streaming")]
 pub use streaming::{DataStreamReader, DataStreamWriter};
-pub use streams::{DeliveryGuarantee, StreamInfo, StreamRegistry, StreamState};
-pub use system::{capabilities, register_build_features, register_format, register_surface};
+pub use streams::{DeliveryGuarantee, StateSample, StreamInfo, StreamRegistry, StreamState};
+pub use system::{
+    capabilities, register_build_features, register_console_view, register_format, register_surface,
+};
+#[cfg(feature = "delta")]
+pub use table_commands::{ChangeCommit, TableSubscription};
 
 pub mod agent;
 
@@ -207,7 +224,8 @@ pub use column::Column;
 pub use conf::{RuntimeConf, SparkConfValue};
 pub use dataframe::{
     DataFrame, DataFrameReader, DataFrameWriter, DataFrameWriterV2, ExplainMode, GroupedData,
-    JoinType, ObservedSink, StorageLevel,
+    JoinType, MergeIntoWriter, ObservedSink, StorageLevel, WhenMatched, WhenNotMatched,
+    WhenNotMatchedBySource,
 };
 pub use explain::Estimate;
 pub use explain_graph::{
@@ -235,7 +253,9 @@ pub use metric_view::{
     MetricViewOutline, MetricViewOutlineColumn, MetricViewOutlineSource, metric_view_outline,
 };
 pub use observation::Observation;
-pub use partitioned_source::{PartitionBatches, PartitionedSource, PlannedPartitions, SourceRead};
+pub use partitioned_source::{
+    PartitionBatches, PartitionedSource, PlannedPartitions, ReadStop, SourceRead,
+};
 pub use profile::{ExplainVerbose, OptimizerStep, VERBOSE_FORMAT, VERBOSE_VERSION};
 pub use python_sources::{PythonSourceIdentity, SourceGuard, SourceLoad};
 #[cfg(feature = "unstable-ir")]
@@ -244,14 +264,20 @@ pub use python_udfs::{
     ANONYMOUS_VERSION_BIT, PythonUdfDef, PythonUdfEntry, PythonUdfLibrary, PythonUdtfDef,
     PythonUdtfEntry,
 };
-pub use python_udfs::{MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call};
+pub use python_udfs::{
+    MAX_PYTHON_SOURCE_CALLS, python_source_call, run_python_source_call, wait_for_source_call,
+};
 #[cfg(feature = "unstable-ir")]
 pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
+pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
+pub use secrets::{check_server_secrets, is_secret_declaration_key};
 pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
 pub use session::{SqlOutcome, SqlQuery};
 pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
+pub use table_commands::push_group::PushClock;
+pub use table_commands::push_ingest::{PushIngest, PushStart, PushTarget};
 /// Native Rust scalar UDFs: the [`ScalarUdf`] trait and its boundary types,
 /// for [`Session::register_udf`].
 pub use udfs::SessionFunctions;

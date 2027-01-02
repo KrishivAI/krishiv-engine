@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use krishiv_plan::{Expr, Literal, Origin, PlanNode, SetOperation};
+use krishiv_plan::{ColumnNamesOp, Expr, Literal, Origin, PlanNode, SetOperation};
 
 use super::DataFrame;
 use crate::column::Column;
@@ -117,8 +117,10 @@ impl DataFrame {
     /// ```
     #[must_use]
     pub fn distinct(&self) -> Self {
-        self.derive(PlanNode::Distinct {
+        // Not SQL's `DISTINCT`: over a stream Spark plans this one as `dropDuplicates`.
+        self.derive(PlanNode::ColumnNames {
             input: Arc::clone(&self.plan),
+            op: ColumnNamesOp::DeduplicateAll,
         })
     }
 
@@ -142,6 +144,24 @@ impl DataFrame {
                 allow_missing_columns: false,
             },
         )
+    }
+
+    /// Every row of this DataFrame and `others` in one flat union, columns matched by position.
+    pub(crate) fn union_all_of(&self, others: &[Self]) -> Self {
+        if others.is_empty() {
+            return self.clone();
+        }
+        let plans = std::iter::once(self).chain(others);
+        let node = PlanNode::Union {
+            inputs: plans.map(|df| Arc::clone(&df.plan)).collect(),
+            by_name: false,
+            allow_missing_columns: false,
+        };
+        let mut out = self.derive(node);
+        for other in others {
+            out.hold(other);
+        }
+        out
     }
 
     /// Every row of this DataFrame and `other`, columns matched by name

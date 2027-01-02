@@ -45,6 +45,14 @@ pub enum RestError {
         /// The `ErrorModel.message`, when the body had one (log only).
         message: Option<String>,
     },
+    /// `/v1/config` answered 404: the catalog has no such warehouse, or does not say so to this caller. `kind`
+    /// and `message` are the `ErrorModel`'s, for the log.
+    NoConfig {
+        /// The `ErrorModel.type`, when the body had one.
+        kind: Option<String>,
+        /// The `ErrorModel.message`, when the body had one (log only).
+        message: Option<String>,
+    },
     /// The token endpoint refused the client credentials; `error` is the OAuth `error` code only.
     TokenRefused {
         /// The HTTP status.
@@ -52,6 +60,8 @@ pub enum RestError {
         /// The OAuth2 `error` code (`invalid_client`, ...), never `error_description`.
         error: Option<String>,
     },
+    /// The token endpoint answered with an error status that is not an OAuth refusal; the catalog got no request.
+    TokenEndpoint(u16),
     /// The response is not what the protocol says (bad JSON, a missing field, a compressed body, an unsafe
     /// `prefix` from `/v1/config`, a listing that repeats its page token).
     Protocol(String),
@@ -74,6 +84,8 @@ pub enum RestError {
     /// A delegated catalog has no usable user token, or the IdP refused the exchange (T067 §3.3). The reason is
     /// Krishiv's own text: at most an OAuth `error` code, never a token or `error_description`.
     Delegation(String),
+    /// The catalog's request signer did not sign a storage request.
+    Signer(Box<RestError>),
     /// A token-exchange limit was reached.
     DelegationLimit {
         /// What is counted.
@@ -86,18 +98,15 @@ pub enum RestError {
 }
 
 impl From<HttpError> for RestError {
-    /// Variant for variant, so the shared client's failures read as they always have for Iceberg REST.
+    /// Variant for variant. A bare status comes only from the token endpoint: the catalog's own statuses are read
+    /// with their `ErrorModel` where the request is made.
     fn from(e: HttpError) -> Self {
         match e {
             HttpError::Timeout => Self::Timeout,
             HttpError::Limit(HttpLimit::Bytes) => Self::Limit(RestLimit::Bytes),
             HttpError::Limit(HttpLimit::Depth) => Self::Limit(RestLimit::Depth),
             HttpError::Redirect(s) => Self::Redirect(s),
-            HttpError::Status(status) => Self::Status {
-                status,
-                kind: None,
-                message: None,
-            },
+            HttpError::Status(status) => Self::TokenEndpoint(status),
             HttpError::TokenRefused { status, error } => Self::TokenRefused { status, error },
             HttpError::Protocol(d) => Self::Protocol(d),
             HttpError::TokenFile(d) => Self::TokenFile(d),
@@ -162,6 +171,15 @@ pub(crate) fn quoted(part: &str) -> String {
 }
 
 impl RestError {
+    /// This failure of a signing request. A limit or a delegation failure keeps its own error.
+    #[cfg(feature = "session")]
+    pub(crate) fn of_signer(self) -> Self {
+        match self {
+            Self::Limit(_) | Self::Delegation(_) | Self::DelegationLimit { .. } => self,
+            other => Self::Signer(Box::new(other)),
+        }
+    }
+
     /// A short description for the log; never a token, never a server's free text beyond the cut.
     #[must_use]
     pub fn detail(&self) -> String {
@@ -178,10 +196,16 @@ impl RestError {
                 kind.as_deref().unwrap_or("(no error type)"),
                 shortened(message.as_deref().unwrap_or(""))
             ),
+            Self::NoConfig { kind, message } => format!(
+                "no catalog configuration: HTTP 404 {}: {}",
+                kind.as_deref().unwrap_or("(no error type)"),
+                shortened(message.as_deref().unwrap_or(""))
+            ),
             Self::TokenRefused { status, error } => format!(
                 "the token endpoint refused the client credentials: HTTP {status} {}",
                 error.as_deref().unwrap_or("(no error code)")
             ),
+            Self::TokenEndpoint(s) => format!("the token endpoint answered HTTP {s}"),
             Self::Protocol(d) => format!("protocol: {}", shortened(d)),
             Self::Transport(d) => format!("transport: {}", shortened(d)),
             Self::Client { detail, .. } => format!("HTTP client: {}", shortened(detail)),
@@ -189,6 +213,7 @@ impl RestError {
             Self::TokenFile(d) => format!("token file: {}", shortened(d)),
             Self::NoActAsUser => "act-as: the call has no end user".to_owned(),
             Self::Delegation(d) => format!("delegation: {}", shortened(d)),
+            Self::Signer(e) => format!("request signer: {}", e.detail()),
             Self::DelegationLimit { what, value, .. } => format!("limit exceeded: {value} {what}"),
         }
     }
@@ -209,8 +234,15 @@ impl RestError {
                     None => format!("the catalog answered HTTP {status}"),
                 }
             }
+            Self::NoConfig { .. } => "the catalog answered HTTP 404: it has no such warehouse, or this \
+                                      user has no right to it (check `uri` and `warehouse`, and the \
+                                      user's rights in the catalog)"
+                .to_owned(),
             Self::TokenRefused { status, .. } => {
                 format!("the token endpoint refused the client credentials (HTTP {status})")
+            }
+            Self::TokenEndpoint(s) => {
+                format!("the token endpoint answered HTTP {s} (check `tokenEndpoint`)")
             }
             Self::Protocol(_) => "the answer is not what the Iceberg REST protocol says".to_owned(),
             Self::Transport(_) => "the connection failed or was cut".to_owned(),
@@ -228,6 +260,10 @@ impl RestError {
             Self::Delegation(_) | Self::DelegationLimit { .. } => {
                 "delegated access failed".to_owned()
             }
+            Self::Signer(e) => format!(
+                "the catalog's request signer did not sign a storage request: {}",
+                e.reason()
+            ),
         }
     }
 
