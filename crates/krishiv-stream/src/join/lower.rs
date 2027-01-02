@@ -18,7 +18,6 @@ use super::bounds::{JoinStateBounds, SideBound, TimeEnd, key_first_expiry};
 use super::config::state_bucket_us;
 use super::symmetric::{
     JoinKeyPart, JoinSideSpec, NullTime, SideTime, SymmetricJoin, SymmetricJoinSpec, internal,
-    unbounded,
 };
 use crate::state_layout::{OperatorLayout, RestoreFrom};
 

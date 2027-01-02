@@ -271,8 +271,15 @@ impl Run {
         if !matches!(self.op.layout, Layout::KeyFirst { .. }) {
             return;
         }
-        let rows = (self.op.side(side))
-            .rows(batch.data(), &self.op.encoder, i64::MIN, true)
+        let of = self.op.side(side);
+        let rows = of
+            .rows(
+                batch.data(),
+                of.predicate.as_ref(),
+                &self.op.encoder,
+                i64::MIN,
+                true,
+            )
             .expect("the batch's rows")
             .rows;
         self.keys[index(side)].extend(rows.into_iter().map(|row| (row.group, row.key)));

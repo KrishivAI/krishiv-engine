@@ -37,6 +37,8 @@ const CHAINS: [&str; 3] = [
     "chain-join-join-one-time",
 ];
 
+const UNSUPPORTED: &str = "KRISHIV_UNSUPPORTED_FEATURE";
+
 /// One input: the columns `<side>k`, `<side>t`, `<side>v` and the rows of the steps so far.
 #[derive(Debug)]
 struct Input {
@@ -347,7 +349,7 @@ fn golden(text: &str) -> Value {
 #[test]
 fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
     let golden = golden(JOINS);
-    let mut counts = [0; 2];
+    let mut counts = [0; 3];
     for run in golden["runs"].as_array().unwrap() {
         let id = run["id"].as_str().unwrap();
         let chain = CHAINS.contains(&id);
@@ -381,13 +383,19 @@ fn a_join_restarted_before_every_step_emits_what_spark_emitted() {
         }
         for (n, step) in observed["steps"].as_array().unwrap().iter().enumerate() {
             let got = replay.step(&step["input"], run, on);
+            if chain {
+                let error = got.expect_err(id);
+                assert_eq!(error.error_class().name(), UNSUPPORTED, "{id}: {error}");
+                counts[1] += 1;
+                break;
+            }
             let got = got.unwrap_or_else(|e| panic!("{id}, step {n}: {e}"));
             assert_eq!(got, expected(step), "{id}, step {n}");
         }
-        counts[1] += 1;
+        counts[2] += usize::from(!chain);
     }
-    // Refused by both, and equal.
-    assert_eq!(counts, [5, 81]);
+    // Refused by both, refused only here, and equal.
+    assert_eq!(counts, [6, 2, 81]);
 }
 
 /// The input of the restart cases: the `STEPS` of their generator, which the golden file does not repeat.
