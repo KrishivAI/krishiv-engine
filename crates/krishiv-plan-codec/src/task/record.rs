@@ -102,7 +102,7 @@ pub struct StoredRecord {
 /// # Errors
 /// [`TaskError::Invalid`] when a field breaks a rule of the format, or the
 /// term is 0. [`TaskError::Protocol`] for a version that this code cannot
-/// write.
+/// write, as the envelope's or as the active one.
 pub fn encode_record(record: &Record, protocol: u32, term: u64) -> Result<Vec<u8>, TaskError> {
     let supported = super::SUPPORTED;
     if !supported.contains(protocol) {
@@ -116,6 +116,14 @@ pub fn encode_record(record: &Record, protocol: u32, term: u64) -> Result<Vec<u8
     }
     if let Some(problem) = record.problem() {
         return Err(TaskError::Invalid(problem.to_owned()));
+    }
+    if let Record::ClusterVersion { protocol: active } = record
+        && !supported.contains(*active)
+    {
+        return Err(TaskError::Protocol {
+            found: *active,
+            supported,
+        });
     }
     let body = match record {
         Record::ClusterVersion { protocol } => proto::ClusterVersion {

@@ -42,6 +42,7 @@ fn pinned(version: i64) -> CacheKey {
             },
             TableVersion(version).into(),
         )]),
+        table_ids: Vec::new(),
         principal: "p".to_owned(),
         policy: PolicyVersion(0),
         conf: ResolutionConf::default(),

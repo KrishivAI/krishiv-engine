@@ -453,6 +453,8 @@ fn a_task_without_rows_has_an_empty_entry() {
             match last {
                 ScanSplits::Files { partitions, .. } => partitions.is_empty(),
                 ScanSplits::Batches { range, .. } => range.is_empty(),
+                // Neither table is a connector's.
+                ScanSplits::Connector(_) => false,
             },
             "{table}: {last:?}"
         );

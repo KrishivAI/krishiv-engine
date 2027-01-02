@@ -122,6 +122,8 @@ pub(crate) struct Disk {
     steps: Cell<usize>,
     /// The step that is not done any more.
     stop: Cell<Option<usize>>,
+    /// How a sync of the folder above [`DIR`] fails.
+    pub(crate) above_fails: Cell<Option<io::ErrorKind>>,
 }
 
 impl Disk {
@@ -132,6 +134,7 @@ impl Disk {
             inodes: RefCell::default(),
             steps: Cell::new(0),
             stop: Cell::new(None),
+            above_fails: Cell::new(None),
         }
     }
 
@@ -243,6 +246,7 @@ impl Disk {
                     inodes: RefCell::new(inodes.clone()),
                     steps: Cell::new(0),
                     stop: Cell::new(None),
+                    above_fails: Cell::new(None),
                 })
             })
             .collect()
@@ -435,7 +439,7 @@ impl Fs for Disk {
         self.check()?;
         if !self.is_dir(path) {
             // Above the coordinator's folder.
-            return Ok(());
+            return self.above_fails.get().map_or(Ok(()), |e| Err(e.into()));
         }
         self.step()?;
         let mut folders = self.folders.borrow_mut();
