@@ -67,6 +67,9 @@ use crate::source_ids::{PlanSources, SourceEntry, SourceMatch, match_sources};
 /// D3: 4K = 32).
 pub const ANCESTRY_WARNING: u16 = 32;
 
+/// How often a start tries again because a live run wrote files faster than the start could sync them.
+const MAX_OVERTAKEN: u32 = 32;
+
 /// The effective settings a start runs with, fixed when the query starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartConfig {
@@ -309,7 +312,8 @@ struct Choice {
 /// `INTERNAL_ERROR` when the sources cannot get their ids (D9): the newest epoch record or
 /// `.restore` does not read, there are checkpoints or a record but no `.restore`, or the plan's
 /// sources do not match the checkpoint's. `CONCURRENT_STREAM_LOG_UPDATE` also when a later start may
-/// have given this one's new source ids too.
+/// have given this one's new source ids too, and when, on a local disk, a live run of this root writes
+/// checkpoints faster than this start can sync them: nothing is written then.
 pub async fn start<C: StartChecks + Sync>(
     log: &CheckpointLog,
     config: &StartConfig,
@@ -363,12 +367,20 @@ async fn attempt<C: StartChecks + Sync>(
     // Whether this start has synced what it found.
     let mut synced = false;
     let mut exclusive = false;
+    let mut overtaken = 0;
     loop {
         let found = if synced {
             // Another run took the slot, or may have while the files were synced, and it can be of a
             // build that does not sync them. Before the look, which reads the log: from there on
             // little is left to sync, and the entry is written before the other run's next one.
-            log.sync_added(&log.found_for_entry().await?).await?;
+            if log.sync_added(&log.found_for_entry().await?).await? {
+                // To write the entry first and sync afterwards would end this in any case, but a power
+                // failure in between could leave the entry above a checkpoint that is gone.
+                overtaken += 1;
+                if overtaken > MAX_OVERTAKEN {
+                    return Err(outrun(log).await?);
+                }
+            }
             None
         } else {
             // Listed before the look, which then sees the run behind each of these. A file that
@@ -392,8 +404,9 @@ async fn attempt<C: StartChecks + Sync>(
             }
         }
         // Nor one that came since and that the look had no need to read, as the restored epoch's
-        // record: a run writes it before the checkpoint, so it is in this list. Only what the entry
-        // speaks of: each file more gives a live run the time to take the slot once again.
+        // record or its sources' entries: a run writes those before the checkpoint, so they are in
+        // this list. Only what the entry rests on: each file more gives a live run the time to take
+        // the slot once again.
         log.sync_added(&log.found_for_entry().await?).await?;
         let body = EntryBody::Start(StartBody {
             update_id: claim.update_id.clone(),
@@ -437,7 +450,7 @@ async fn attempt<C: StartChecks + Sync>(
             },
         };
         // The entry has stopped the run before, so what that one added besides is synced now, before
-        // the restore relies on it: the sources' entries, the commit markers, the hints.
+        // the restore relies on it: the commit markers and the hints.
         let rest = async { log.sync_added(&log.found().await?).await };
         if let Err(e) = rest.await {
             return Err(refusal.failed(e).await);
@@ -455,6 +468,18 @@ async fn attempt<C: StartChecks + Sync>(
             }
         };
     }
+}
+
+/// The error of a start that a live run [`MAX_OVERTAKEN`] times gave new files to sync.
+async fn outrun(log: &CheckpointLog) -> Result<KrishivError, KrishivError> {
+    let newest = log.slots(None).await?.last().copied().unwrap_or_default();
+    let message = format!(
+        "another run of this query is alive and writes checkpoints faster than this start can sync \
+         them to the local disk; nothing was written. Stop that run (a lower commit rate also helps) \
+         and start again. Its newest entry is {}",
+        entry_path(newest)
+    );
+    Ok(concurrent_update(&entry_path(newest)).with_cause(InternalError { message }.into()))
 }
 
 /// Every check a start can make without writing: a start refused here leaves no trace, so the

@@ -120,7 +120,7 @@ impl CheckpointLog {
         self.root.found().await
     }
 
-    /// Those a start's entry speaks of ([`CheckpointRoot::found_for_entry`]).
+    /// Those a start's entry rests on ([`CheckpointRoot::found_for_entry`]).
     ///
     /// # Errors
     /// The store's error.
@@ -142,11 +142,12 @@ impl CheckpointLog {
         self.root.sync_all_found(found, !synced).await
     }
 
-    /// Makes those of the `found` files durable that came since ([`CheckpointRoot::sync_added`]).
+    /// Makes those of the `found` files durable that came since ([`CheckpointRoot::sync_added`]):
+    /// `true` when there were any.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<(), KrishivError> {
+    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<bool, KrishivError> {
         self.root.sync_added(found).await
     }
 

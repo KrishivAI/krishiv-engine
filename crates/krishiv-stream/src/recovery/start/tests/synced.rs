@@ -139,7 +139,7 @@ fn live_record(store: &Arc<InMemory>, epoch: u64) -> Written {
 }
 
 /// A live run of an older build that writes a checkpoint in the time it takes to sync the five files of
-/// one: the start syncs them all once, and then, until it has the slot, only what its entry speaks of.
+/// one: the start syncs them all once, and then, until it has the slot, only what its entry rests on.
 #[tokio::test]
 async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     let store = ran_at(SYNCED_LEVEL - 1).await;
@@ -164,10 +164,40 @@ async fn a_live_run_of_an_older_build_does_not_hold_the_start_up() {
     }
 }
 
-/// A checkpoint and the record after it that come while the start syncs the files added before: the
-/// start does not read the checkpoint's own record, and still the run after it rests on it.
+/// As above, but with so many files that the entry rests on that each sync of a checkpoint's lets the next
+/// one come: the start gives up with an error and has written nothing. Once that run has stopped, it
+/// gets its slot.
 #[tokio::test]
-async fn a_record_that_the_start_does_not_read_is_synced_before_its_entry() {
+async fn a_live_run_that_outruns_the_syncs_is_an_error_and_not_an_endless_start() {
+    let store = ran_at(SYNCED_LEVEL - 1).await;
+    let (synced, log) = on_disk(&store);
+    for slot in 2..=100 {
+        // A checkpoint of two epochs: two records and two source entries.
+        let mut files = live_checkpoint(&store, slot);
+        for rel in [format!("sources/0/x{slot}"), format!("epochs/x{slot}")] {
+            files.insert(0, (Arc::clone(&store), rel, b"x".to_vec()));
+        }
+        synced.live.lock().unwrap().push_back(files);
+    }
+    let e = start(&log, &config(), &Fake::default()).await.unwrap_err();
+    assert_eq!(e.error_class(), ErrorClass::ConcurrentStreamLogUpdate);
+    assert!(chain(&e).contains("Stop that run"), "{e}");
+    let left = synced.live.lock().unwrap().len() as u64;
+    assert!(left > 0, "the live run still writes");
+    let slots: Vec<u64> = (0..=100 - left).collect();
+    wrote_nothing(&log, &slots, 0).await;
+
+    synced.live.lock().unwrap().clear();
+    let s = start(&log, &config(), &Fake::default()).await.unwrap();
+    assert_eq!((s.generation, s.start_slot), (1, 101 - left));
+    assert_eq!(s.restored.map(|m| m.epoch), Some(EpochId(100 - left)));
+}
+
+/// A checkpoint and the record after it that come while the start syncs the files added before: the
+/// start does not read the checkpoint's own record nor its sources' entries, and still the run after it
+/// rests on them.
+#[tokio::test]
+async fn files_that_the_start_does_not_read_are_synced_before_its_entry() {
     let store = ran_at(SYNCED_LEVEL - 1).await;
     let (synced, log) = on_disk(&store);
     // Enough files that syncing them leaves the time for the next checkpoint.
@@ -188,14 +218,17 @@ async fn a_record_that_the_start_does_not_read_is_synced_before_its_entry() {
         let times = got.iter().filter(|f| **f == file).count();
         assert_eq!(times, 1, "{file}: {got:?}");
     }
-    // In time: a record synced after the entry could be lost while the entry stays.
+    for slot in [2, 3] {
+        let file = format!("q/sources/0/{slot}");
+        assert!(got.contains(&file), "{file}: {got:?}");
+    }
+    // In time: a file the entry rests on, synced after it, could be lost while the entry stays.
     let mut late = synced.after_entry.lock().unwrap().clone();
     late.sort_unstable();
     let want = ["commits/2", "commits/3"]
         .map(str::to_owned)
         .into_iter()
-        .chain([hint_path(2), hint_path(3)])
-        .chain(["sources/0/2", "sources/0/3"].map(str::to_owned));
+        .chain([hint_path(2), hint_path(3)]);
     let want: Vec<String> = want.map(|rel| format!("q/{rel}")).collect();
     assert_eq!(late, want);
 }

@@ -26,18 +26,19 @@ use crate::log_entry::LOG_DIR;
 use crate::metadata::METADATA_PATH;
 
 /// The directories of a checkpoint root whose files a run reads. The state store syncs its own, and
-/// a name that is not ours (`lost+found`) is left alone.
+/// a name that is not ours (`lost+found`) is left alone. Synced in this order, so a file comes after
+/// those it speaks of: an epoch record after its sources' entries, a log entry after both.
 const DIRS: [&str; 6] = [
-    LOG_DIR,
+    "sources",
     "epochs",
+    LOG_DIR,
     "generations",
     HINT_DIR,
     "commits",
-    "sources",
 ];
 
-/// How many of [`DIRS`], from the first on, hold what a start's log entry speaks of.
-const ENTRY_DIRS: usize = 3;
+/// How many of [`DIRS`], from the first on, hold what a start's log entry rests on.
+const ENTRY_DIRS: usize = 4;
 
 /// A store whose files can be in place and still be lost in a power failure: a local directory.
 pub trait SyncFound: std::fmt::Debug + Send + Sync {
@@ -146,10 +147,11 @@ impl CheckpointRoot {
         self.found_in(&DIRS).await
     }
 
-    /// Of [`Self::found`], the files that a start's log entry speaks of: the entries below it, the
-    /// epoch and generation records, and the metadata. A power failure that took one of them and left
-    /// the entry would make the log contradict itself. Losing another file does no more harm with the
-    /// entry than without it, so those can be synced once the entry has stopped the run that may
+    /// Of [`Self::found`], the files that a start's log entry rests on: the entries below it, the
+    /// epoch and generation records, the sources' entries that give the positions in them, and the
+    /// metadata. A power failure that took one of them and left the entry would leave a checkpoint
+    /// that cannot be restored. Commit markers and hints are left out: without one a commit is made
+    /// again and a list is longer, so those can be synced once the entry has stopped the run that may
     /// still be writing them.
     ///
     /// # Errors
@@ -213,11 +215,13 @@ impl CheckpointRoot {
         files: &[&FoundFile],
         found: &[FoundFile],
     ) -> Result<(), KrishivError> {
-        let dirs: HashSet<&str> = found
+        let mut seen = HashSet::new();
+        let dirs = found
             .iter()
             .map(|f| f.rel.rsplit_once('/').map_or("", |(dir, _)| dir))
+            .filter(|dir| seen.insert(*dir))
+            .map(|dir| self.path(dir))
             .collect();
-        let dirs = dirs.into_iter().map(|dir| self.path(dir)).collect();
         let files = files.iter().map(|f| self.path(&f.rel)).collect();
         sync.sync_all(files, dirs)
             .await
@@ -231,14 +235,14 @@ impl CheckpointRoot {
     }
 
     /// After [`Self::sync_all_found`]: makes those of the `found` files durable, bytes and names, that
-    /// are not known to be: files that came since, or were written again. Nothing to do on an
-    /// object store.
+    /// are not known to be: files that came since, or were written again. `true` when there were any.
+    /// Nothing to do on an object store.
     ///
     /// # Errors
     /// The store's error.
-    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<(), KrishivError> {
+    pub async fn sync_added(&self, found: &[FoundFile]) -> Result<bool, KrishivError> {
         let Some(sync) = &self.sync else {
-            return Ok(());
+            return Ok(false);
         };
         let added: Vec<FoundFile> = found
             .iter()
@@ -246,10 +250,11 @@ impl CheckpointRoot {
             .cloned()
             .collect();
         if added.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let files: Vec<&FoundFile> = added.iter().collect();
-        self.sync_files(sync.as_ref(), &files, &added).await
+        self.sync_files(sync.as_ref(), &files, &added).await?;
+        Ok(true)
     }
 
     fn durable(&self) -> MutexGuard<'_, Option<HashMap<String, String>>> {
