@@ -89,6 +89,7 @@ fn entry() -> MvEntry {
         table_id: None,
         state: MvState {
             source_versions: BTreeMap::from([("t".to_owned(), "7".to_owned())]),
+            source_tables: BTreeMap::new(),
             table_version: Some(3),
             refreshed_def: None,
             epoch: 2,

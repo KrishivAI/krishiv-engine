@@ -94,7 +94,8 @@ impl World {
             }
         }
         assert!(removed > 0);
-        // It holds files as small as these whole.
+        // The footer cache holds files as small as these whole, and would serve a fresh scan of the deleted files.
+        // Without it only the view's cached rows can answer, so a read that succeeds after this is a stale one.
         self.session.state.io.cache().clear();
         self.ok("SELECT * FROM v");
     }

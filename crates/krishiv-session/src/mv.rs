@@ -7,7 +7,7 @@ pub(crate) mod choose;
 #[cfg(feature = "delta")]
 pub(crate) mod create;
 #[cfg(feature = "delta")]
-mod data_time;
+pub(crate) mod data_time;
 #[cfg(all(feature = "delta", feature = "streaming-state"))]
 mod maintain;
 #[cfg(feature = "delta")]

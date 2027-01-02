@@ -86,6 +86,8 @@ pub(super) struct Inputs {
     pub(super) source_versions: Option<BTreeMap<String, String>>,
     /// The root of every Delta table read at its latest version, and when that was committed.
     sources: Vec<(String, Option<i64>)>,
+    /// Every Delta table read, recorded as the view's lineage.
+    source_tables: BTreeMap<String, String>,
 }
 
 pub(super) fn internal(message: impl Into<String>) -> KrishivError {
@@ -396,6 +398,7 @@ impl Session {
         entry.state.plan_fp = Some(inputs.plan_fp);
         let source_versions = inputs.source_versions.unwrap_or_default();
         entry.state.source_versions.clone_from(&source_versions);
+        entry.state.source_tables = inputs.source_tables;
         entry.state.source_reads = source_marks(&source_versions)?;
         // This commit saved no state, and the state from before it is not that of the rows now in the table.
         entry.state.abandon_roots(now_us());
@@ -687,6 +690,7 @@ async fn inputs_of(analysis: &Analysis) -> Result<Inputs, KrishivError> {
         ),
         source_versions,
         sources: env.catalog.delta_sources(plan.root()).await?,
+        source_tables: env.catalog.delta_tables(plan.root()).await?,
     })
 }
 
