@@ -23,6 +23,7 @@ use krishiv_common::error::{
 use krishiv_exec::planner::IDEMPOTENCY_KEY_OPTION;
 use krishiv_plan::{Expr, ExprNode};
 
+use super::DatasetName;
 use super::plan_fields::check_property;
 use crate::functions::{array, array_compact, coalesce, count, count_if, expr, lit, when};
 use crate::{Column, DataFrame};
@@ -160,6 +161,9 @@ pub struct PassedRows {
     pub checks: Vec<CheckRun>,
     /// The input [`apply`] cached.
     cached: Option<DataFrame>,
+    /// The rows that failed a `quarantine` check, with the quarantine table's two columns; `None`
+    /// without such a check. [`apply`] has written them, after [`apply_held`] the caller does.
+    pub(super) quarantined: Option<DataFrame>,
 }
 
 impl PassedRows {
@@ -264,6 +268,16 @@ pub fn checks_from_properties(
         .collect()
 }
 
+/// The quarantine table of the dataset `ident`, beside it, when one of its `checks` needs one.
+pub(super) fn quarantine_table(ident: &DatasetName, checks: &[CheckDef]) -> Option<DatasetName> {
+    if !checks.iter().any(|c| c.action == CheckAction::Quarantine) {
+        return None;
+    }
+    let mut table = ident.clone();
+    table.last_mut()?.push_str(QUARANTINE_SUFFIX);
+    Some(table)
+}
+
 /// The name of a non-deterministic function or a subquery in `e`.
 fn non_deterministic(e: &Expr) -> Option<String> {
     match &e.node {
@@ -346,6 +360,12 @@ pub async fn apply(
     let input = rows.persist(crate::StorageLevel::MEMORY_AND_DISK);
     match apply_to(&input, context, &passing).await {
         Ok(Checked::Passed(mut passed)) => {
+            if let Some(rows) = &passed.quarantined
+                && let Err(e) = append_quarantined(rows, context).await
+            {
+                let _ = input.unpersist().await;
+                return Err(e);
+            }
             passed.cached = Some(input);
             Ok(Checked::Passed(passed))
         }
@@ -362,7 +382,8 @@ pub async fn apply(
 }
 
 /// [`apply`] for rows that every read gives the same, such as rows in memory: nothing is cached. A
-/// frame that reads no cache ([`DataFrame::refreshing`]) needs this one.
+/// frame that reads no cache ([`DataFrame::refreshing`]) needs this one. Nothing is written either:
+/// the caller writes [`PassedRows::quarantined`] before the dataset.
 pub(super) async fn apply_held(
     rows: DataFrame,
     context: CheckContext<'_>,
@@ -403,12 +424,50 @@ async fn apply_to(
         rows,
         checks,
         cached: None,
+        quarantined: quarantined(input, context, passing),
     })))
+}
+
+/// The rows of `input` that fail a `quarantine` check, with the checks they failed and the run.
+fn quarantined(
+    input: &DataFrame,
+    context: CheckContext<'_>,
+    passing: &[(&CheckDef, Column)],
+) -> Option<DataFrame> {
+    let kept = passes_all(passing, &[CheckAction::Quarantine])?;
+    let failed_names = array_compact(array(
+        passing
+            .iter()
+            .map(|(check, p)| when(!p.clone(), lit(check.name.as_str()))),
+    ));
+    Some(
+        input
+            .filter(!kept)
+            .with_column(FAILED_CHECKS_COLUMN, failed_names)
+            .with_column(RUN_ID_COLUMN, lit(context.run_id)),
+    )
+}
+
+/// Appends `rows` to the Delta table `<dataset>__quarantine`, once per run.
+async fn append_quarantined(
+    rows: &DataFrame,
+    context: CheckContext<'_>,
+) -> Result<(), KrishivError> {
+    rows.write()
+        .format("delta")
+        .mode("append")
+        .option(
+            IDEMPOTENCY_KEY_OPTION,
+            &format!("{}/{}{QUARANTINE_SUFFIX}", context.run_id, context.dataset),
+        )
+        .save_as_table(&format!("{}{QUARANTINE_SUFFIX}", context.dataset))
+        .await
+        .map(|_| ())
 }
 
 type Failure = Option<(KrishivError, Vec<RecordBatch>)>;
 
-/// Counts, then either takes the failing sample or writes the quarantine table.
+/// Counts, and takes the failing sample when a `fail` check failed.
 async fn run_checks(
     input: &DataFrame,
     context: CheckContext<'_>,
@@ -455,27 +514,6 @@ async fn run_checks(
             None => Vec::new(),
         };
         return Ok((Some((error, sample)), runs));
-    }
-
-    if let Some(kept) = passes_all(passing, &[CheckAction::Quarantine]) {
-        let failed_names = array_compact(array(
-            passing
-                .iter()
-                .map(|(check, p)| when(!p.clone(), lit(check.name.as_str()))),
-        ));
-        input
-            .filter(!kept)
-            .with_column(FAILED_CHECKS_COLUMN, failed_names)
-            .with_column(RUN_ID_COLUMN, lit(context.run_id))
-            .write()
-            .format("delta")
-            .mode("append")
-            .option(
-                IDEMPOTENCY_KEY_OPTION,
-                &format!("{}/{}{QUARANTINE_SUFFIX}", context.run_id, context.dataset),
-            )
-            .save_as_table(&format!("{}{QUARANTINE_SUFFIX}", context.dataset))
-            .await?;
     }
     Ok((None, runs))
 }

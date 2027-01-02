@@ -14,6 +14,12 @@
 //! before the commit: a failed `fail` check ends the refresh with the table as it was, and `drop`
 //! leaves its failing rows out. The query is not run again for them.
 //!
+//! The rows that fail a `quarantine` check replace those of the table `<dataset>__quarantine` of
+//! the same namespace, which must exist too. That commit has a mark and an epoch of its own and is
+//! made before the dataset's. A refresh that ends between the two leaves the dataset as it was,
+//! beside the newer quarantine table. The next refresh that succeeds replaces both tables with the
+//! rows of one run of the query, each row in one of them, also when a source changed meanwhile.
+//!
 //! Refused as unsupported: streaming tables, sinks, definitions that came over Connect, and
 //! tables of the session catalog.
 
@@ -25,17 +31,19 @@ use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use krishiv_common::error::{InternalError, KrishivError, KrishivMvTableMetadataUnsupported};
-use krishiv_exec::mv_table::{MvCommit, SinkCommit, SinkMark, TableCheck, commit_overwrite};
+use krishiv_exec::mv_table::{
+    MvCommit, MvTarget, SinkCommit, SinkMark, TableCheck, TableVersion, commit_overwrite,
+};
 use krishiv_memory::MemoryPool;
 use krishiv_plan::analyzer::{Privilege, Securable, TableIdent};
 use krishiv_types::StructType;
 use sha2::{Digest as _, Sha256};
 
-use super::analysis;
 use super::checks::{self, CheckContext, CheckDef, CheckRun, Checked};
 use super::diff::quoted;
 use super::record::{Member, StoredDefinition, StoredFormat, StoredKind};
 use super::run::{RefreshJob, RefreshKind, Refresher, case_sensitive, stored_request};
+use super::{DatasetName, analysis};
 use crate::DataFrame;
 use crate::rows_reservation::RowsReservation;
 
@@ -68,7 +76,7 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         kind,
     } = job;
     check(member)?;
-    may_modify(owner, member).await?;
+    may_modify(owner, &member.ident).await?;
     let sensitive = case_sensitive(owner, deployment);
     let request = stored_request(deployment)?;
     let graph = analysis::lower_graph(owner, &request, sensitive).await?;
@@ -89,6 +97,10 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     let dataset = spec.name.join(".");
     // From the record: the request made from it has only what the analysis reads.
     let checks = checks::checks_from_properties(&dataset, &member.options.table_properties, false)?;
+    let quarantine = checks::quarantine_table(&member.ident, &checks);
+    if let Some(table) = &quarantine {
+        may_modify(owner, table).await?;
+    }
     // A session of its own: the settings and temporary views of one member are not the next's.
     let session = owner.deploy_session(
         Arc::clone(&owner.state.runtime.catalog_store),
@@ -101,21 +113,14 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
     let analysis = df.action_analysis().await?;
     crate::access::refuse_guarded_write(&session, &analysis.analyzed)?;
     // Opened before the query runs, so a table that takes no writes fails at once.
-    let target = session.declared_mv_sink(&member.ident).await?;
-    let mark = SinkMark::new(
-        mark_id(&deployment.pipeline_id, &member.ident),
-        "0".to_owned(),
-    )?;
-    let epoch = target
-        .sink
-        .newest_own_commit(&mark)
-        .await?
-        .map_or(0, |c| c.epoch)
-        .checked_add(1)
-        .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+    let target = Target::open(&session, &deployment.pipeline_id, &member.ident).await?;
+    let quarantine = match &quarantine {
+        Some(table) => Some(Target::open(&session, &deployment.pipeline_id, table).await?),
+        None => None,
+    };
     let context = CheckContext::new(&dataset, &run.run_id);
     // Held until the commit: the rows stay charged while they are written.
-    let (schema, rows, _reservation) = checked_rows(
+    let (passed, quarantined) = checked_rows(
         &session,
         &df,
         context,
@@ -124,30 +129,16 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
         sensitive,
     )
     .await?;
-    let commit = MvCommit::new(mark, epoch, BTreeMap::new());
-    let sink = target.sink.as_ref();
-    let done = commit_overwrite(sink, &commit, &target.table_id, schema, rows).await;
-    // As after the other write paths. Also after an error: the catalog may have taken the commit.
-    session
-        .state
-        .cache
-        .invalidate_table(&member.ident.join("."));
-    let version = match done? {
-        SinkCommit::Committed { version } => version,
-        SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
-            return Err(KrishivMvTableMetadataUnsupported {
-                mv_name: quoted(&member.ident),
-                change: change.to_string(),
-            }
-            .into());
+    match (quarantine, quarantined) {
+        // First: a row left out of the dataset is always in the quarantine table.
+        (Some(table), Some(rows)) => {
+            table.replace(&session, rows).await?;
         }
-        other => {
-            return Err(internal(format!(
-                "the refresh of {} was not committed: {other:?}",
-                quoted(&member.ident)
-            )));
-        }
-    };
+        (None, None) => {}
+        _ => return Err(internal(format!("{dataset} has no quarantine table"))),
+    }
+    let epoch = target.epoch;
+    let version = target.replace(&session, passed).await?;
     let refresh = crate::session::job_uuid();
     tracing::info!(
         target: "krishiv::pipelines",
@@ -163,11 +154,11 @@ async fn refresh(job: RefreshJob<'_>) -> Result<String, KrishivError> {
 }
 
 /// Asks again what the deploy asked: the right may be revoked since, or the owner another.
-async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), KrishivError> {
-    let [catalog, namespace, name] = member.ident.as_slice() else {
+async fn may_modify(owner: &crate::Session, ident: &DatasetName) -> Result<(), KrishivError> {
+    let [catalog, namespace, name] = ident.as_slice() else {
         return Err(internal(format!(
             "{} is not a table of a catalog",
-            quoted(&member.ident)
+            quoted(ident)
         )));
     };
     let table = Securable::Table(TableIdent {
@@ -178,10 +169,84 @@ async fn may_modify(owner: &crate::Session, member: &Member) -> Result<(), Krish
     super::deploy::require(owner, &table, Privilege::Modify).await
 }
 
+/// Rows held in memory, charged to the session's pool until they are dropped.
+struct HeldRows {
+    schema: SchemaRef,
+    batches: Vec<RecordBatch>,
+    reservation: RowsReservation,
+}
+
+/// A table a refresh replaces, and the commit it makes there.
+struct Target<'a> {
+    ident: &'a DatasetName,
+    table: MvTarget,
+    mark: SinkMark,
+    epoch: u64,
+}
+
+impl<'a> Target<'a> {
+    async fn open(
+        session: &crate::Session,
+        pipeline: &str,
+        ident: &'a DatasetName,
+    ) -> Result<Self, KrishivError> {
+        let table = session.declared_mv_sink(ident).await?;
+        let mark = SinkMark::new(mark_id(pipeline, ident), "0".to_owned())?;
+        let epoch = table
+            .sink
+            .newest_own_commit(&mark)
+            .await?
+            .map_or(0, |c| c.epoch)
+            .checked_add(1)
+            .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
+        Ok(Self {
+            ident,
+            table,
+            mark,
+            epoch,
+        })
+    }
+
+    /// Replaces the table's rows with `rows` in one commit, and returns the version it made.
+    async fn replace(
+        self,
+        session: &crate::Session,
+        rows: HeldRows,
+    ) -> Result<TableVersion, KrishivError> {
+        let HeldRows {
+            schema,
+            batches,
+            reservation,
+        } = rows;
+        let commit = MvCommit::new(self.mark, self.epoch, BTreeMap::new());
+        let (sink, id) = (self.table.sink.as_ref(), &self.table.table_id);
+        let done = commit_overwrite(sink, &commit, id, schema, batches).await;
+        drop(reservation);
+        // As after the other write paths. Also after an error: the catalog may have taken the
+        // commit.
+        session.state.cache.invalidate_table(&self.ident.join("."));
+        match done? {
+            SinkCommit::Committed { version } => Ok(version),
+            SinkCommit::NotClean(TableCheck::MetadataChanged { change, .. }) => {
+                Err(KrishivMvTableMetadataUnsupported {
+                    mv_name: quoted(self.ident),
+                    change: change.to_string(),
+                }
+                .into())
+            }
+            other => Err(internal(format!(
+                "the refresh of {} was not committed: {other:?}",
+                quoted(self.ident)
+            ))),
+        }
+    }
+}
+
 /// The temporary view the checks read the rows under, in the refresh's own session.
 const CHECKED_ROWS: &str = "__pipeline_checked_rows";
 
-/// The rows of `df` that the dataset's checks let through, as [`rows`] gives them.
+/// The rows of `df` that the dataset's checks let through, as [`rows`] gives them, and with a
+/// `quarantine` check the rows it holds back. Both are in memory before either table is written.
 ///
 /// The query runs once and the checks read the rows it gave, so the rows that are written are the
 /// rows that were checked, also when a source changes meanwhile or the query is not deterministic.
@@ -196,13 +261,17 @@ async fn checked_rows(
     checks: &[CheckDef],
     declared: Option<&StructType>,
     sensitive: bool,
-) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
+) -> Result<(HeldRows, Option<HeldRows>), KrishivError> {
     let memory = &session.state.memory;
-    let (schema, found, reservation) = rows(df, declared, sensitive, memory).await?;
+    let found = rows(df, declared, sensitive, memory).await?;
     if checks.is_empty() {
-        return Ok((schema, found, reservation));
+        return Ok((found, None));
     }
-    session.register_batches(CHECKED_ROWS, Arc::clone(&schema), found.clone())?;
+    session.register_batches(
+        CHECKED_ROWS,
+        Arc::clone(&found.schema),
+        found.batches.clone(),
+    )?;
     let input = session.table(CHECKED_ROWS).refreshing().internal();
     match checks::apply_held(input, context, checks).await? {
         Checked::Failed(failed) => {
@@ -211,10 +280,15 @@ async fn checked_rows(
         }
         Checked::Passed(passed) => {
             log_checks(context, &passed.checks);
+            let quarantined = match &passed.quarantined {
+                Some(held_back) => Some(rows(held_back, None, sensitive, memory).await?),
+                None => None,
+            };
             if passed.checks.iter().any(CheckRun::leaves_rows_out) {
-                rows(&passed.rows, None, sensitive, memory).await
+                let kept = rows(&passed.rows, None, sensitive, memory).await?;
+                Ok((kept, quarantined))
             } else {
-                Ok((schema, found, reservation))
+                Ok((found, quarantined))
             }
         }
     }
@@ -290,7 +364,7 @@ async fn rows(
     declared: Option<&StructType>,
     case_sensitive: bool,
     memory: &Arc<dyn MemoryPool>,
-) -> Result<(SchemaRef, Vec<RecordBatch>, RowsReservation), KrishivError> {
+) -> Result<HeldRows, KrishivError> {
     let found = df.schema().await?;
     let names: Vec<&str> = match declared {
         Some(schema) => schema
@@ -335,7 +409,11 @@ async fn rows(
         reservation.reserve(batch.get_array_memory_size())?;
         rows.push(batch);
     }
-    Ok((schema, rows, reservation))
+    Ok(HeldRows {
+        schema,
+        batches: rows,
+        reservation,
+    })
 }
 
 /// `field` and every field inside it as nullable, except a map's key.
@@ -395,10 +473,11 @@ mod tests {
         };
         let df = block_on(session.sql("SELECT id FROM range(10000)")).unwrap();
         let roomy = pool(64 << 20);
-        let (_, batches, reservation) = block_on(rows(&df, None, false, &roomy)).unwrap();
-        let held: usize = batches.iter().map(RecordBatch::get_array_memory_size).sum();
+        let found = block_on(rows(&df, None, false, &roomy)).unwrap();
+        let sizes = found.batches.iter().map(RecordBatch::get_array_memory_size);
+        let held: usize = sizes.sum();
         assert!(held > 0 && roomy.reserved() >= held, "the rows are charged");
-        drop(reservation);
+        drop(found);
         assert_eq!(roomy.reserved(), 0);
 
         let tiny = pool(1 << 10);

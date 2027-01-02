@@ -19,7 +19,7 @@ use krishiv_session::{AccessDecision, AccessPolicy, Principal, Privilege, Secura
 
 use super::read_tests::{pairs, rows, session_under};
 use super::tests::path;
-use super::write_tests::catalog;
+use super::write_tests::{Fault, catalog, catalog_of_two};
 use crate::iceberg_rest::test_server::Server;
 
 const TARGET: &str = "SELECT id, name FROM lake.db.t";
@@ -218,8 +218,8 @@ fn a_read_only_catalog_is_refused() {
     assert_eq!(rows(&s, TARGET), pairs(&[(1, "a"), (2, "b"), (3, "c")]));
 }
 
-/// Everything is allowed, until modifying the table `t` is revoked.
-struct Revocable(Arc<AtomicBool>);
+/// Everything is allowed, until modifying the table of this name is revoked.
+struct Revocable(Arc<AtomicBool>, &'static str);
 
 impl AccessPolicy for Revocable {
     fn version(&self) -> PolicyVersion {
@@ -232,7 +232,7 @@ impl AccessPolicy for Revocable {
         securable: &'a Securable,
         privilege: Privilege,
     ) -> BoxFuture<'a, Result<AccessDecision, KrishivError>> {
-        let target = matches!(securable, Securable::Table(t) if t.name == "t");
+        let target = matches!(securable, Securable::Table(t) if t.name == self.1);
         let denied = target && privilege == Privilege::Modify && self.0.load(Ordering::SeqCst);
         Box::pin(async move {
             Ok(if denied {
@@ -253,7 +253,7 @@ fn a_run_after_the_right_to_modify_is_revoked_writes_nothing() {
     let warehouse = tempfile::tempdir().unwrap();
     let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
     let revoked = Arc::new(AtomicBool::new(false));
-    let policy = Arc::new(Revocable(Arc::clone(&revoked)));
+    let policy = Arc::new(Revocable(Arc::clone(&revoked), "t"));
     let s = session_of(Some(policy), &server, warehouse.path(), "true", &[]);
     deploy(&s, "SELECT 1L AS id, 'x' AS name").unwrap();
     assert_eq!(run(&s).unwrap(), RunStatus::Succeeded);
@@ -384,14 +384,181 @@ fn a_check_that_cannot_run_is_refused_at_deploy() {
     let warehouse = tempfile::tempdir().unwrap();
     let (server, _lake) = catalog(&optional_table(dir.path()), &[]);
     let s = session(&server, warehouse.path(), "true");
-    for (action, class) in [
-        ("ignore", "KRISHIV_PIPELINE_CHECK_INVALID"),
-        ("quarantine", "KRISHIV_UNSUPPORTED_FEATURE"),
-    ] {
-        let checks = [("big", "id > 10", action)];
-        let error = deploy_checked(&s, "SELECT 1L AS id, 'a' AS name", &checks).unwrap_err();
-        assert_eq!(error.error_class().name(), class, "{action}: {error}");
+    let query = "SELECT 1L AS id, 'a' AS name";
+    let error = deploy_checked(&s, query, &[("big", "id > 10", "ignore")]).unwrap_err();
+    let class = error.error_class().name();
+    assert_eq!(class, "KRISHIV_PIPELINE_CHECK_INVALID", "{error}");
+    // The engine makes no table in a declared catalog, so the quarantine table must be there.
+    let error = deploy_checked(&s, query, &[("big", "id > 10", "quarantine")]).unwrap_err();
+    assert_eq!(
+        error.error_class().name(),
+        "TABLE_OR_VIEW_NOT_FOUND",
+        "{error}"
+    );
+    assert!(error.to_string().contains("t__quarantine"), "{error}");
+}
+
+const QUARANTINED: &str = "SELECT id, name FROM lake.db.t__quarantine";
+
+/// A session over a catalog with `t` and `t__quarantine`, and the source `src (id, name)`.
+struct Quarantine {
+    _dirs: [tempfile::TempDir; 3],
+    server: Server,
+    session: Session,
+}
+
+fn quarantine(script: &[Fault], side_script: &[Fault]) -> Quarantine {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let (table, side) = (
+        optional_table(dirs[0].path()),
+        optional_table(dirs[1].path()),
+    );
+    let server = catalog_of_two((&table, script), "t__quarantine", (&side, side_script));
+    let session = session(&server, dirs[2].path(), "true");
+    sql(
+        &session,
+        "CREATE TABLE src (id BIGINT, name STRING) USING parquet",
+    );
+    Quarantine {
+        _dirs: dirs,
+        server,
+        session,
     }
+}
+
+/// The paths' last parts of the commits sent, in order.
+fn commits(server: &Server) -> Vec<String> {
+    let posts = server.seen().into_iter().filter(|s| s.method == "POST");
+    posts
+        .filter(|s| s.body.contains("\"add-snapshot\""))
+        .filter_map(|s| path(&s).rsplit('/').next().map(str::to_owned))
+        .collect()
+}
+
+/// The failing rows go to the quarantine table, with the checks they failed, before the dataset is
+/// written, and each run replaces them.
+#[test]
+fn quarantine_keeps_the_failing_rows_of_the_last_run_beside_the_dataset() {
+    let q = quarantine(&[], &[]);
+    let s = &q.session;
+    sql(
+        s,
+        "INSERT INTO src VALUES (10, 'x'), (11, 'y'), (NULL, 'z'), (12, NULL)",
+    );
+    let checks = [
+        ("big", "id > 10", "quarantine"),
+        ("named", "name IS NOT NULL", "warn"),
+        ("small", "id < 100", "quarantine"),
+    ];
+    deploy_checked(s, "SELECT id, name FROM src", &checks).unwrap();
+    assert_eq!(run(s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(commits(&q.server), ["t__quarantine", "t"]);
+    let named = "SELECT id, name FROM lake.db.t WHERE name IS NOT NULL";
+    assert_eq!(rows(s, named), pairs(&[(11, "y")]));
+    let failed = "SELECT count(*) AS id, concat_ws(',', sort_array(_failed_checks)) AS name \
+                  FROM lake.db.t__quarantine WHERE _run_id IS NOT NULL GROUP BY 2 ORDER BY 2";
+    assert_eq!(rows(s, failed), pairs(&[(1, "big"), (1, "big,small")]));
+
+    sql(s, "INSERT OVERWRITE src VALUES (20, 'a')");
+    assert_eq!(run(s).unwrap(), RunStatus::Succeeded);
+    assert_eq!(rows(s, TARGET), pairs(&[(20, "a")]));
+    assert_eq!(rows(s, QUARANTINED), pairs(&[]), "no row fails any more");
+}
+
+/// A run that ends between the two commits leaves the dataset as it was; the next run leaves each
+/// row in one of the two tables once, also when the source changed between the runs.
+#[test]
+fn each_row_is_in_one_table_once_after_a_run_that_ended_between_the_commits() {
+    for changed in [false, true] {
+        let q = quarantine(&[Fault::RefusedWithClass], &[]);
+        let s = &q.session;
+        sql(s, "INSERT INTO src VALUES (9, 'w'), (10, 'x'), (11, 'y')");
+        let checks = [("big", "id > 10", "quarantine")];
+        deploy_checked(s, "SELECT id, name FROM src", &checks).unwrap();
+        let old = pairs(&[(1, "a"), (2, "b"), (3, "c")]);
+        run(s).unwrap_err();
+        assert_eq!(commits(&q.server), ["t__quarantine", "t"]);
+        assert_eq!(rows(s, TARGET), old, "the dataset is as it was");
+        assert_eq!(rows(s, QUARANTINED), pairs(&[(9, "w"), (10, "x")]));
+        if changed {
+            // 9 passes now, 11 does not, 10 is gone.
+            sql(s, "INSERT OVERWRITE src VALUES (19, 'w'), (1, 'y')");
+        }
+        assert_eq!(run(s).unwrap(), RunStatus::Succeeded);
+        let (kept, left_out) = if changed {
+            (pairs(&[(19, "w")]), pairs(&[(1, "y")]))
+        } else {
+            (pairs(&[(11, "y")]), pairs(&[(9, "w"), (10, "x")]))
+        };
+        assert_eq!(rows(s, TARGET), kept, "changed: {changed}");
+        assert_eq!(rows(s, QUARANTINED), left_out, "changed: {changed}");
+    }
+}
+
+/// A quarantine commit that fails leaves the dataset alone, and one whose answer is lost counts.
+#[test]
+fn the_dataset_is_written_only_after_the_quarantine_table() {
+    for (fault, committed) in [
+        (Fault::RefusedWithClass, false),
+        (Fault::LostAfterApply, true),
+    ] {
+        let q = quarantine(&[], &[fault]);
+        let s = &q.session;
+        sql(s, "INSERT INTO src VALUES (10, 'x'), (11, 'y')");
+        let checks = [("big", "id > 10", "quarantine")];
+        deploy_checked(s, "SELECT id, name FROM src", &checks).unwrap();
+        assert_eq!(run(s).is_ok(), committed, "{fault:?}");
+        let writes = commits(&q.server).iter().filter(|t| *t == "t").count();
+        assert_eq!(writes, usize::from(committed), "{fault:?}");
+        if committed {
+            assert_eq!(rows(s, TARGET), pairs(&[(11, "y")]));
+            assert_eq!(rows(s, QUARANTINED), pairs(&[(10, "x")]));
+        }
+    }
+}
+
+/// The right to modify the quarantine table is asked at the deploy and at each run.
+#[test]
+fn quarantine_needs_the_right_to_modify_its_table() {
+    let q = quarantine(&[], &[]);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let policy = Arc::new(Revocable(Arc::clone(&revoked), "t__quarantine"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session_of(Some(policy), &q.server, dir.path(), "true", &[]);
+    let checks = [("big", "id > 10", "quarantine")];
+    let query = "SELECT 1L AS id, 'x' AS name";
+    let denied = ErrorClass::KrishivInsufficientPermissions;
+    revoked.store(true, Ordering::SeqCst);
+    let error = deploy_checked(&s, query, &checks).unwrap_err();
+    assert_eq!(error.error_class(), denied, "{error}");
+    revoked.store(false, Ordering::SeqCst);
+    deploy_checked(&s, query, &checks).unwrap();
+    revoked.store(true, Ordering::SeqCst);
+    assert_eq!(run(&s).unwrap_err().error_class(), denied);
+    assert_eq!(commits(&q.server), Vec::<String>::new());
+}
+
+/// A refresh replaces the quarantine table, so it cannot be a dataset as well.
+#[test]
+fn a_dataset_cannot_be_another_ones_quarantine_table() {
+    let q = quarantine(&[], &[]);
+    let member = |table: &str| {
+        let name = ["lake", "db", table].map(str::to_owned).to_vec();
+        let mut member = MemberSpec::new(name, MemberKind::MaterializedView);
+        member.source = Some(Definition::Sql("SELECT 1L AS id, 'x' AS name".to_owned()));
+        member
+    };
+    let mut checked = member("t");
+    for (part, value) in [("expr", "id > 10"), ("action", "quarantine")] {
+        let property = format!("krishiv.check.big.{part}");
+        checked.table_properties.insert(property, value.to_owned());
+    }
+    let mut graph = PipelineGraph::default();
+    graph.members.extend([checked, member("t__quarantine")]);
+    let request = DeployRequest::new(key(), Surface::Api, graph);
+    let error = block_on(q.session.pipelines().deploy(request)).unwrap_err();
+    let class = error.error_class().name();
+    assert_eq!(class, "KRISHIV_PIPELINE_DATASET_OWNED", "{error}");
 }
 
 /// The checks read the rows the run writes, not a second run of the query: every run that commits

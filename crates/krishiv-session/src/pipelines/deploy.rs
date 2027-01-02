@@ -29,7 +29,7 @@ use super::analysis::{
     lower_graph, schema_columns, text_fingerprint,
 };
 use super::assemble::{Analysed, Shape, Stamp, deployment, display_name, duplicate_member, plan};
-use super::checks::{self, CheckAction};
+use super::checks;
 use super::conf::{check_conf, check_options};
 use super::diff::{OnChange, Progress, Rules, SavedState, diff, quoted};
 use super::plan_fields::Facts;
@@ -349,7 +349,7 @@ fn check_member(
     }
     check_options(&name, "sink option", &member.sink_options)?;
     check_options(&name, "table property", &member.table_properties)?;
-    check_member_checks(member, declared)?;
+    check_member_checks(member)?;
     if !persisted(member) {
         return Ok(None);
     }
@@ -368,7 +368,7 @@ fn check_member(
 }
 
 /// Refuses a member whose checks are not valid, or cannot be applied where the member is.
-pub(super) fn check_member_checks(member: &MemberSpec, declared: bool) -> Result<(), KrishivError> {
+pub(super) fn check_member_checks(member: &MemberSpec) -> Result<(), KrishivError> {
     let dataset = member.name.join(".");
     let found = checks::checks_from_properties(&dataset, &member.table_properties, false)?;
     if let (false, Some(check)) = (persisted(member), found.first()) {
@@ -378,12 +378,6 @@ pub(super) fn check_member_checks(member: &MemberSpec, declared: bool) -> Result
             reason: "only materialized views and streaming tables take checks".to_owned(),
         }
         .into());
-    }
-    // The quarantine table is a Delta table of the session catalog, not one beside the dataset.
-    if declared && found.iter().any(|c| c.action == CheckAction::Quarantine) {
-        return Err(super::unsupported(
-            "quarantine checks on a pipeline dataset of a declared catalog",
-        ));
     }
     Ok(())
 }
@@ -1041,6 +1035,38 @@ pub(super) fn is_unowned_table(session: &Session, name: &DatasetName) -> bool {
         .is_some_and(|table| !table.properties.contains_key(TAG))
 }
 
+/// Checks the table that a refresh of `member`, a dataset of a declared catalog, puts the rows of
+/// its `quarantine` checks in: it exists, the caller may write it, and no pipeline has it as a
+/// dataset, since a refresh replaces its rows.
+async fn check_quarantine_table(
+    session: &Session,
+    prepared: &Prepared,
+    member: &MemberSpec,
+) -> Result<(), KrishivError> {
+    let dataset = member.name.join(".");
+    let found = checks::checks_from_properties(&dataset, &member.table_properties, false)?;
+    let Some(table) = checks::quarantine_table(&member.name, &found) else {
+        return Ok(());
+    };
+    let [catalog, namespace, name] = table.as_slice() else {
+        return Ok(());
+    };
+    let ident = TableIdent {
+        catalog: catalog.clone(),
+        namespace: vec![namespace.clone()],
+        name: name.clone(),
+    };
+    require(session, &Securable::Table(ident), Privilege::Modify).await?;
+    session.declared_insert_target(&table).await?;
+    let store = &session.state.runtime.catalog_store;
+    let owned = store.pipelines(|c| c.owner_of(&table).is_some());
+    let members = &prepared.request.graph.members;
+    if owned || members.iter().any(|m| m.name == table) {
+        return Err(dataset_owned(&table));
+    }
+    Ok(())
+}
+
 /// Checks that the caller may write each table and that no one else holds it. A table that no
 /// pipeline has written is adopted, as in Spark; a view or a table of another pipeline is refused.
 async fn check_targets(
@@ -1078,6 +1104,7 @@ async fn check_targets(
             if owned_by_other() {
                 return Err(dataset_owned(&member.name));
             }
+            check_quarantine_table(session, prepared, member).await?;
             continue;
         }
         let table = store.table(namespace, name);

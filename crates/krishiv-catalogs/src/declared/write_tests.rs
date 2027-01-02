@@ -6,7 +6,7 @@
 //! by SQL; a lost 200 found by the `snapshots=all` probe; a 409 after a foreign commit rebased;
 //! read-only by default.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,6 +76,20 @@ pub(super) struct Lake {
 pub(super) type Version = (serde_json::Value, String);
 
 impl Lake {
+    fn new(table: &WrittenTable, script: &[Fault]) -> Self {
+        Self {
+            metadata: table.metadata.clone(),
+            location: table.metadata_location.clone(),
+            root: table.location.clone(),
+            version: 100,
+            script: script.iter().copied().collect(),
+            overtaking: None,
+            rival: None,
+            server_planned: false,
+            offers_plan: true,
+        }
+    }
+
     /// The table moves to `other`'s state just before the next commit is checked.
     pub(super) fn overtake(&mut self, other: &Lake) {
         self.overtaking = Some((other.metadata.clone(), other.location.clone()));
@@ -156,17 +170,7 @@ impl Lake {
 
 /// A REST catalog over `table` with `script` for its commits.
 pub(super) fn catalog(table: &WrittenTable, script: &[Fault]) -> (Server, Arc<Mutex<Lake>>) {
-    serve_lake(Lake {
-        metadata: table.metadata.clone(),
-        location: table.metadata_location.clone(),
-        root: table.location.clone(),
-        version: 100,
-        script: script.iter().copied().collect(),
-        overtaking: None,
-        rival: None,
-        server_planned: false,
-        offers_plan: true,
-    })
+    serve_lake(Lake::new(table, script))
 }
 
 /// A second catalog that starts from the state of `lake` and commits on its own, over the same
@@ -186,26 +190,50 @@ pub(super) fn fork(lake: &Mutex<Lake>) -> (Server, Arc<Mutex<Lake>>) {
     })
 }
 
+/// A catalog with the table `t` of `table` and beside it `name`, which starts as `beside`; each
+/// has its own script.
+pub(super) fn catalog_of_two(
+    (table, script): (&WrittenTable, &[Fault]),
+    name: &str,
+    (beside, beside_script): (&WrittenTable, &[Fault]),
+) -> Server {
+    let lake = |table, script| Arc::new(Mutex::new(Lake::new(table, script)));
+    let mut tables = BTreeMap::new();
+    tables.insert(TABLE.to_owned(), lake(table, script));
+    tables.insert(
+        format!("/v1/namespaces/db/tables/{name}"),
+        lake(beside, beside_script),
+    );
+    serve_tables(tables)
+}
+
 fn serve_lake(lake: Lake) -> (Server, Arc<Mutex<Lake>>) {
     let lake = Arc::new(Mutex::new(lake));
-    let state = Arc::clone(&lake);
-    let server = serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
+    let server = serve_tables(BTreeMap::from([(TABLE.to_owned(), Arc::clone(&lake))]));
+    (server, lake)
+}
+
+/// Serves the tables by their paths. Whether the planning call is offered is `t`'s to say.
+fn serve_tables(tables: BTreeMap<String, Arc<Mutex<Lake>>>) -> Server {
+    serve(move |r: &Seen| match (r.method.as_str(), path(r)) {
         (_, "/v1/config") => {
             let mut config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
-            if !state.lock().unwrap().offers_plan {
+            if !tables[TABLE].lock().unwrap().offers_plan {
                 let endpoints = config["endpoints"].as_array_mut().unwrap();
                 endpoints.retain(|e| !e.as_str().unwrap().ends_with("/plan"));
             }
             Reply::Json(200, config.to_string())
         }
-        ("GET", TABLE) => Reply::Json(200, state.lock().unwrap().load_body()),
-        ("POST", TABLE) => state.lock().unwrap().commit(r.body.as_bytes()),
-        _ => Reply::Json(
-            404,
-            r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#.into(),
-        ),
-    });
-    (server, lake)
+        (method, at) => match (method, tables.get(at)) {
+            ("GET", Some(lake)) => Reply::Json(200, lake.lock().unwrap().load_body()),
+            ("POST", Some(lake)) => lake.lock().unwrap().commit(r.body.as_bytes()),
+            _ => Reply::Json(
+                404,
+                r#"{"error": {"message": "no", "type": "NoSuchTableException", "code": 404}}"#
+                    .into(),
+            ),
+        },
+    })
 }
 
 /// The declared catalog `lake` on `server` (`option.write` when given), its loads never cached.
