@@ -95,6 +95,7 @@ fn a_check_without_a_usable_root_is_refused() {
 }
 
 /// Runs in a process of its own, as the machine's certificates are found through the environment.
+#[cfg(feature = "postgres")]
 #[test]
 fn a_checked_connection_trusts_the_machines_roots() {
     const CHILD: &str = "KRISHIV_TEST_MACHINE_ROOTS";
@@ -128,6 +129,7 @@ fn a_checked_connection_trusts_the_machines_roots() {
 }
 
 /// What a read and a write make of their URL, against a server whose authority the machine trusts.
+#[cfg(feature = "postgres")]
 async fn trusts_the_machine(server: &TlsAcceptor) {
     let session = crate::target::Given {
         os_user: "u",

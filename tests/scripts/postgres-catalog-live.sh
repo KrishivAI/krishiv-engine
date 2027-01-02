@@ -65,9 +65,10 @@ SSL_CERT_FILE="$dir/ca.crt" KRISHIV_TEST_POSTGRES_TLS_PORT="$port" \
 # An authority that did not sign the server's certificate.
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=another test authority" \
   -addext "basicConstraints=critical,CA:TRUE" -keyout "$dir/other.key" -out "$dir/other.crt" 2>/dev/null
+args=("$@")
 jdbc() {
   SSL_CERT_FILE="$1" KRISHIV_TEST_POSTGRES_TLS_PORT="$port" \
-    cargo nextest run -p krishiv-session --features postgres --test jdbc_tls_live --run-ignored only -E "test($2)"
+    cargo nextest run -p krishiv-session --features postgres --test jdbc_tls_live --run-ignored only -E "test($2)" "${args[@]}"
 }
 jdbc "$dir/ca.crt" a_trusted_server
 jdbc "$dir/other.crt" an_untrusted_server

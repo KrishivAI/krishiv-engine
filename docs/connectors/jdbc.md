@@ -59,7 +59,7 @@ Any other option is a connection property, as in Spark.
 
 `sslmode` takes `disable`, `allow`, `prefer`, `require`, `verify-ca` and `verify-full`; the default is `prefer`, or `verify-full` with `ssl=true`. **`prefer` goes on
 without encryption when the server has no TLS and also when the TLS handshake fails: use `verify-full` for a server on another network.**
-The engine logs a warning when that happens with a server on another machine. `verify-ca` and `verify-full` check the certificate against the roots the machine
+When that happens with a server on another machine, the engine writes a warning to its log. The log is off by default: the CLI and the server show it with `KRISHIV_LOG=json`. `verify-ca` and `verify-full` check the certificate against the roots the machine
 trusts (or `SSL_CERT_FILE`). `sslrootcert` is refused with `verify-ca` and
 `verify-full`, because it would make the engine read a file of the machine it runs on; the other modes check no certificate and
 ignore it.
