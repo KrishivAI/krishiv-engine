@@ -216,8 +216,9 @@ impl DeclaredTarget {
                 .meta
                 .columns
                 .iter()
-                .map(|c| {
-                    crate::store::StoreColumn::plain(
+                .map(|c| crate::store::StoreColumn {
+                    char_varchar: c.char_varchar.clone(),
+                    ..crate::store::StoreColumn::plain(
                         c.name.clone(),
                         c.data_type.clone(),
                         c.nullable,

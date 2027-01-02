@@ -329,6 +329,8 @@ enum FilesKey {
 /// How a query opens the file tables of its scans.
 #[derive(Debug, Clone)]
 pub(crate) struct FileScans {
+    /// The tables of registered formats the query reads.
+    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
     /// The I/O the scans read through.
     pub(crate) io: IoContext,
     /// The query's configuration (split sizes, ...).
@@ -731,21 +733,25 @@ impl QueryCatalog {
         }
     }
 
+    /// The registered formats' reads of this query.
+    pub(crate) fn formats(&self) -> &crate::table_format::QueryFormats {
+        &self.scans.formats
+    }
+
     /// Whether any scan of `plan` reads a Delta table: every tree
     /// ([`PhysicalPlan::roots`]) and every node's inputs and subquery plans
     /// ([`krishiv_exec::physical::PhysNode::children`]), not only the streaming pipeline.
-    #[cfg(feature = "delta")]
-    fn reads_delta(&self, plan: &PhysicalPlan) -> bool {
+    fn reads(&self, plan: &PhysicalPlan, is: impl Fn(&ReadSource) -> bool) -> bool {
         let mut stack: Vec<&krishiv_exec::physical::PhysNode> = plan.roots().collect();
         while let Some(node) = stack.pop() {
             if let krishiv_exec::physical::PhysNode::Scan(scan) = node {
-                let delta = match &scan.scan.source {
+                let found = match &scan.scan.source {
                     ReadSource::Table { name, .. } => self.loaded_for(name).is_some_and(
-                        |t| matches!(&*t, TempTable::Files { source, .. } if crate::delta::is_delta(source)),
+                        |t| matches!(&*t, TempTable::Files { source, .. } if is(source)),
                     ),
-                    source => crate::delta::is_delta(source),
+                    source => is(source),
                 };
-                if delta {
+                if found {
                     return true;
                 }
             }
@@ -821,8 +827,13 @@ impl QueryCatalog {
         // that reads Delta anywhere (a build side, a subquery or a shared
         // plan included, not only the streaming pipeline) leaves the driver.
         #[cfg(feature = "delta")]
-        if self.reads_delta(plan) {
+        if self.reads(plan, crate::delta::is_delta) {
             return Err(unsupported("a Delta scan in a distributed stage"));
+        }
+        if self.reads(plan, |source| self.scans.formats.of(source).is_some()) {
+            return Err(unsupported(
+                "a scan of a registered table format in a distributed stage",
+            ));
         }
         // `partitions` already holds `tasks` as a `u32`: iterating it
         // cannot fail the conversion the `tasks` range would repeat.
@@ -1011,7 +1022,7 @@ impl<T> Drop for AbortGuard<T> {
 
 /// Runs `work` as a task of `runtime` and waits for it; dropping the
 /// returned future aborts the task.
-async fn run_on<T: Send + 'static>(
+pub(crate) async fn run_on<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,
     work: impl Future<Output = Result<T, KrishivError>> + Send + 'static,
 ) -> Result<T, KrishivError> {
@@ -1506,12 +1517,13 @@ impl TableProviderResolver for QueryCatalog {
                         if crate::delta::is_delta(&effective) {
                             return self.delta.provider(&effective);
                         }
+                        if let Some(format) = self.scans.formats.of(&effective) {
+                            return format.reads.provider(&effective);
+                        }
                         #[cfg(feature = "jdbc")]
                         if is_jdbc(&effective) {
                             return self.jdbc_provider(&effective);
                         }
-                        #[cfg(not(any(feature = "delta", feature = "jdbc")))]
-                        let _ = effective;
                         self.files_provider(&key)
                     }
                     // Views are inlined as subqueries before analysis, so
@@ -1528,9 +1540,10 @@ impl TableProviderResolver for QueryCatalog {
             }
             #[cfg(feature = "jdbc")]
             source if is_jdbc(source) => self.jdbc_provider(source),
-            source @ ReadSource::Files { .. } => {
-                self.files_provider(&FilesKey::Read(source.clone()))
-            }
+            source @ ReadSource::Files { .. } => match self.scans.formats.of(source) {
+                Some(format) => format.reads.provider(source),
+                None => self.files_provider(&FilesKey::Read(source.clone())),
+            },
             ReadSource::Local(l) => {
                 let lease = self.scans.local_lease(l)?;
                 Ok(Arc::new(krishiv_exec::planner::MemoryTable::from_lease(

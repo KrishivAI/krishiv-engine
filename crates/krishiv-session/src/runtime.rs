@@ -78,6 +78,8 @@ pub struct EngineRuntime {
     /// The spill directory, opened by the first query that spills.
     pub(crate) spill: Arc<Mutex<Option<SpillManager>>>,
     pub(crate) formats: Arc<FormatRegistry>,
+    /// The registered table formats ([`crate::table_format`]).
+    pub(crate) table_formats: crate::table_format::TableFormats,
     /// The canonical folders of `krishiv.io.local.allowedRoots`; empty when the local store is not confined.
     pub(crate) local_roots: Arc<[std::path::PathBuf]>,
     /// The worker-local index of the next query: unique across the
@@ -251,6 +253,7 @@ pub struct EngineRuntimeBuilder {
     stream_sources: Vec<Arc<dyn crate::stream_sources::StreamSourceFactory>>,
     #[cfg(feature = "delta")]
     mv_store: Option<Arc<dyn crate::mv::store::MvStore>>,
+    table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
 }
 
 impl fmt::Debug for EngineRuntimeBuilder {
@@ -353,6 +356,14 @@ impl EngineRuntimeBuilder {
         self.sinks.push(sink);
         self
     }
+
+    /// Registers a table format that reads and writes `format(<name>)` for every session of
+    /// the runtime ([`crate::table_format`]). A later format of the same name replaces the
+    /// earlier one.
+    pub fn table_format(mut self, format: Arc<dyn crate::table_format::TableFormat>) -> Self {
+        self.table_formats.push(format);
+        self
+    }
 }
 
 impl EngineRuntime {
@@ -435,6 +446,7 @@ impl EngineRuntime {
             stream_sources: Vec::new(),
             #[cfg(feature = "delta")]
             mv_store: None,
+            table_formats: Vec::new(),
         }
     }
 
@@ -497,8 +509,10 @@ impl EngineRuntime {
     pub(crate) fn private(
         pairs: Vec<(String, String)>,
         executor: Option<Arc<dyn Executor>>,
+        table_formats: Vec<Arc<dyn crate::table_format::TableFormat>>,
     ) -> Result<Arc<Self>, KrishivError> {
         let mut builder = Self::builder();
+        builder.table_formats = table_formats;
         builder.pairs = pairs;
         builder.executor = executor;
         Self::new(builder, true)
@@ -515,6 +529,7 @@ impl EngineRuntime {
             stream_sources,
             #[cfg(feature = "delta")]
             mv_store,
+            table_formats,
         } = builder;
         // Diagnostics first: installs the tokio-console subscriber when the
         // feature is on and `KRISHIV_TOKIO_CONSOLE=1`, a no-op otherwise.
@@ -569,7 +584,7 @@ impl EngineRuntime {
         // Startup validation of the declared catalogs (R14): a refusal stops the build.
         let catalogs = Arc::new(match catalogs {
             Some(setup) => {
-                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress)?
+                crate::catalog_registry::CatalogRegistry::build(setup, &config, &egress, &io)?
             }
             None => crate::catalog_registry::CatalogRegistry::empty(
                 crate::catalog_decl::DeclMode::Embedded,
@@ -676,6 +691,9 @@ impl EngineRuntime {
         let history = Arc::new(QueryHistory::new(capacity).with_events(events));
         let sampler = interval.and_then(|d| crate::progress::Sampler::start(&history, d));
         let work = Arc::new(crate::work_clock::WorkClock::default());
+        let formats = Arc::new(crate::vortex::formats()?);
+        let table_formats =
+            crate::table_format::TableFormats::new(table_formats, &formats.names())?;
         let runtime = Self {
             pairs,
             config: Arc::new(config),
@@ -684,7 +702,8 @@ impl EngineRuntime {
             memory_tree,
             metrics,
             spill: Arc::new(Mutex::new(None)),
-            formats: Arc::new(crate::vortex::formats()?),
+            formats,
+            table_formats,
             pipeline_runs: crate::pipelines::run::RunLocks::new(),
             local_roots,
             query_index: AtomicU64::new(0),

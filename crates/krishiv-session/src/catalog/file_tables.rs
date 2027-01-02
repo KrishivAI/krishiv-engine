@@ -173,6 +173,10 @@ impl QueryCatalog {
                     .await?;
                 continue;
             }
+            if let Some(format) = self.scans.formats.of(source) {
+                format.reads.open_scanned(source, table).await?;
+                continue;
+            }
             let Some(listing) = self
                 .list_scan(key, source, table, partitions.as_ref())
                 .await?

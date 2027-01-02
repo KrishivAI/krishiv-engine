@@ -25,6 +25,7 @@
 //!   `SET`/`RESET` of one, or a session builder's, is `CANNOT_MODIFY_STATIC_CONFIG` for every
 //!   role (`conf.rs`, `runtime.rs`). Embedded sessions are unchanged.
 
+mod loaded;
 mod server_identity;
 mod session;
 mod sql_views;
@@ -379,24 +380,7 @@ pub trait DeclaredTable: fmt::Debug + Send + Sync {
     }
 }
 
-/// What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
-/// can read the table, the [`DeclaredTable`] its scans open.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct LoadedDeclared {
-    /// The table's metadata.
-    pub meta: TableMeta,
-    /// What a scan opens; `None` for a catalog that resolves names only.
-    pub table: Option<Arc<dyn DeclaredTable>>,
-}
-
-impl LoadedDeclared {
-    /// `meta`, read through `table`.
-    #[must_use]
-    pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self {
-        Self { meta, table }
-    }
-}
+pub use loaded::LoadedDeclared;
 
 /// The soft-delete half of a declared catalog (`UNDROP`, `SHOW .. DROPPED`), with the caller of
 /// each call: [`CatalogSoftDelete`] for a catalog whose answers depend on who asks.
@@ -713,6 +697,8 @@ pub struct CatalogDeps {
     /// Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that
     /// at startup): a remote catalog's `file://` location is then refused.
     pub local_roots: Vec<std::path::PathBuf>,
+    /// The storage a catalog that is a directory opens its root in; `None` without a runtime.
+    pub stores: Option<Arc<crate::catalog_stores::CatalogStores>>,
 }
 
 impl fmt::Debug for CatalogDeps {
@@ -729,6 +715,7 @@ impl fmt::Debug for CatalogDeps {
                 &self.max_distinct_exchanges_per_minute,
             )
             .field("local_roots", &self.local_roots.len())
+            .field("stores", &self.stores)
             .finish()
     }
 }
@@ -749,6 +736,7 @@ impl CatalogDeps {
             max_exchanges_per_minute: 60,
             max_distinct_exchanges_per_minute: 20,
             local_roots: Vec::new(),
+            stores: None,
         }
     }
 
@@ -756,6 +744,13 @@ impl CatalogDeps {
     #[must_use]
     pub fn with_local_roots(mut self, roots: Vec<std::path::PathBuf>) -> Self {
         self.local_roots = roots;
+        self
+    }
+
+    /// The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+    #[must_use]
+    pub fn with_stores(mut self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self {
+        self.stores = Some(stores);
         self
     }
 
@@ -999,6 +994,9 @@ pub(crate) struct QueryInputs {
     pub(crate) confine: bool,
     /// The query's tables are opened as write targets ([`DeclaredTable::open_for_write`]).
     pub(crate) write: bool,
+    /// The query's reads of the registered formats, for a table a catalog marks as one of them
+    /// ([`LoadedDeclared::format`]).
+    pub(crate) formats: Arc<crate::table_format::QueryFormats>,
 }
 
 impl QueryInputs {
@@ -1118,13 +1116,17 @@ impl Catalog for DeclaredCatalog {
         Box::pin(async move {
             let catalog = self.0.catalog()?;
             let inputs = self.inputs_of(id)?;
-            let Some(loaded) = catalog
+            let paths = inputs.as_ref().map(|i| Arc::clone(&i.paths));
+            let Some(mut loaded) = catalog
                 .load_declared_with(&self.1, id, read, form, inputs)
                 .await?
             else {
                 self.record_view(id, form.case_sensitive).await?;
                 return Ok(None);
             };
+            if let (Some(query), Some(paths)) = (self.2.inputs(), paths) {
+                loaded = crate::declared_format::resolve(&query.formats, &*paths, loaded).await?;
+            }
             if let Some(table) = loaded.table {
                 self.2.record(DeclaredKey::of(&loaded.meta), table);
             }
@@ -1404,6 +1406,7 @@ impl CatalogRegistry {
         setup: CatalogSetup,
         config: &Config,
         egress: &Arc<EgressPolicy>,
+        io: &Arc<krishiv_io::IoScheduler>,
     ) -> Result<Self, KrishivError> {
         let factories: BTreeMap<CatalogType, Arc<dyn CatalogFactory>> =
             setup.factories.into_iter().map(|f| (f.kind(), f)).collect();
@@ -1414,7 +1417,9 @@ impl CatalogRegistry {
             &compiled,
             Some(egress),
         )?;
-        let deps = Arc::new(CatalogDeps::of(setup.mode, egress, config));
+        let stores = crate::catalog_stores::CatalogStores::new(setup.mode, config, io)?;
+        let deps = CatalogDeps::of(setup.mode, egress, config).with_stores(Arc::new(stores));
+        let deps = Arc::new(deps);
         let mut catalogs = BTreeMap::new();
         for decl in declarations.catalogs {
             // `parse` refused every type without a factory.
@@ -1737,12 +1742,18 @@ impl DeclaredView {
     }
 
     /// This view for one query reading with `inputs`.
-    pub(crate) fn for_query(mut self, inputs: ScanInputs, write: bool) -> Self {
+    pub(crate) fn for_query(
+        mut self,
+        inputs: ScanInputs,
+        write: bool,
+        formats: Arc<crate::table_format::QueryFormats>,
+    ) -> Self {
         let confine = self.registry.mode() == DeclMode::Server;
         self.loads = Arc::new(DeclaredLoads::new(QueryInputs {
             inputs,
             confine,
             write,
+            formats,
         }));
         self
     }

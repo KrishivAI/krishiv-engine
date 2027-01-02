@@ -24,6 +24,11 @@ impl NativeSession {
     /// A session with the configuration `conf`.
     pub(crate) fn build(conf: HashMap<String, String>) -> Result<Self, KrishivError> {
         let mut builder = Session::builder().source("krishiv-node");
+        #[cfg(feature = "paimon")]
+        {
+            builder =
+                builder.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
+        }
         let mut conf: Vec<_> = conf.into_iter().collect();
         // One order whatever the object's: a later key never depends on hash order.
         conf.sort();

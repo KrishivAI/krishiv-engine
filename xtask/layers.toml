@@ -63,6 +63,7 @@ krishiv-connectors-mqtt = 5
 krishiv-connectors-iceberg = 5
 krishiv-catalogs = 5
 krishiv-connectors-delta = 5
+krishiv-connectors-paimon = 5
 krishiv-connectors-jdbc = 5
 krishiv-connectors-cdc = 5
 krishiv-connectors-webhook = 5

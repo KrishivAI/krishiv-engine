@@ -195,9 +195,16 @@ deny = [
         "iceberg",
         "wasmtime-environ",
         "wasmprinter",
+        "opendal-core",
     ], reason = "libraries use thiserror (ADR 0028)" },
+    # `opendal-core` (its error type wraps anyhow) is allowed below krishiv-connectors-paimon only
+    # (decision 23 of 2026-12-25).
     # OpenDAL stays off every path (design/P3-lakehouse.md §5.1): iceberg file access goes
     # through Krishiv's own StorageFactory over krishiv-io, never iceberg-storage-opendal.
+    { crate = "opendal-core", wrappers = [
+        "paimon",
+        "krishiv-connectors-paimon",
+    ], reason = "the Paimon library's file interface only (decision 23 of 2026-12-25)" },
     { crate = "opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     { crate = "iceberg-storage-opendal", reason = "iceberg file access goes through krishiv-io (P3 lakehouse §5.1)" },
     # Vortex enters only through `krishiv-format-vortex`, crate by crate at one pin (V1 design note D2): never the
@@ -207,7 +214,9 @@ deny = [
     # Post-quantum TLS (rustls `prefer-post-quantum` on aws-lc-rs): `ring` has no ML-KEM. Today only
     # parquet 58.4 (iceberg 0.11's subtree, its `crypto` feature) links it. A new dependent fails
     # here: use rustls on aws-lc-rs, or add it to `wrappers` with a justification.
-    { crate = "ring", wrappers = ["parquet"], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
+    { crate = "ring", wrappers = [
+        "parquet",
+    ], reason = "rustls runs on aws-lc-rs for post-quantum key exchange; ring has none" },
     # Single-version crates (deny duplicates).
     { crate = "tokio", deny-multiple-versions = true },
     { crate = "prost", deny-multiple-versions = true },
@@ -237,11 +246,16 @@ deny = [
     # separate binary that evaluates no query; no other crate may depend on 0.2 (also in `skip` below).
     # The second: Vortex 0.93 requires jiff 0.2 for its own temporal extension types (ADR 0088 update
     # 2026-12-31); Krishiv reads and writes those through Arrow and takes no time zone result from it.
+    # The third: the Paimon library and the opendal-core it stands on require jiff 0.2 (ADR 0087).
+    # The connector links it to bundle its database and to see which zone the library finds.
     { crate = "jiff@0.2", wrappers = [
         "k8s-openapi",
         "kube-client",
         "kube-core",
+        "krishiv-connectors-paimon",
         "krishiv-format-vortex",
+        "opendal-core",
+        "paimon",
         "vortex-array",
         "vortex-error",
     ], reason = "one jiff (V1 note D8)" },
@@ -257,13 +271,19 @@ skip = [
     { crate = "jiff@0.2.38", reason = "kube's and Vortex 0.93's jiff (the jiff@0.2 ban above holds it there)" },
     # Arrow 59 beside the workspace's 60: Vortex 0.93 is on it; krishiv-arrow-bridge
     # moves batches between the two. Remove when the pinned Vortex uses the workspace major.
-    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
-    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31)" },
+    { crate = "arrow-array@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-buffer@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-cast@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-data@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-ord@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-schema@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-select@59.3.3", reason = "krishiv-format-vortex: Vortex 0.93's Arrow 59 (ADR 0088 update 2026-12-31); also the Paimon library (decision 23 of 2026-12-25)" },
+    { crate = "arrow-arith@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25), converted by krishiv-arrow-bridge" },
+    { crate = "arrow-ipc@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25), converted by krishiv-arrow-bridge" },
+    { crate = "arrow-json@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25), converted by krishiv-arrow-bridge" },
+    { crate = "arrow-row@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25), converted by krishiv-arrow-bridge" },
+    { crate = "arrow-string@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25), converted by krishiv-arrow-bridge" },
+    { crate = "parquet@59.3.3", reason = "krishiv-connectors-paimon: the Paimon library's Arrow 59 (decision 23 of 2026-12-25)" },
 ]
 #
 # EXCEPTION (ADR 0028 update 2026-10-17 and 2026-11-06): the iceberg 0.11 subtree,
@@ -290,4 +310,10 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # The parquet 60.2.0 patch of the root Cargo.toml (ADR 0028 update 2026-11-22): remove with it.
 # The iceberg 0.11.0 patch of the root Cargo.toml (ADR 0028 update 2026-12-31): remove with it.
 # Sarathi (owner: sarathi-b1): remove once Sarathi 0.1 is on crates.io.
-allow-git = ["https://github.com/KrishivAI/arrow-rs", "https://github.com/KrishivAI/iceberg-rust", "https://github.com/KrishivAI/sarathi"]
+# Paimon 0.5.0 with its search and ORC dependencies behind features (decision 23 of 2026-12-25).
+allow-git = [
+    "https://github.com/KrishivAI/arrow-rs",
+    "https://github.com/KrishivAI/iceberg-rust",
+    "https://github.com/KrishivAI/paimon-rust",
+    "https://github.com/KrishivAI/sarathi",
+]

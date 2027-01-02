@@ -1874,6 +1874,7 @@ mod create;
 pub(crate) use create::with_default_collation;
 #[cfg(feature = "delta")]
 mod delta;
+mod format_writes;
 mod metric_view;
 #[cfg(not(feature = "delta"))]
 mod optimize_off;

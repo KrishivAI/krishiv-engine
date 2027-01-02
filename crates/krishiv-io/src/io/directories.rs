@@ -34,6 +34,31 @@ impl IoContext {
         self.list(store, path).await.map(Some)
     }
 
+    /// The files and the directories directly in `path`, without looking below them. Both are
+    /// empty when there is no such directory.
+    ///
+    /// # Errors
+    /// `KRISHIV_OBJECT_STORE_REQUEST_FAILED` after retries.
+    pub async fn list_children(
+        &self,
+        store: &StoreId,
+        path: &Path,
+    ) -> Result<(Vec<ObjectMeta>, Vec<Path>)> {
+        let (s, lane) = self.sched.store(store)?;
+        let listed = self
+            .metadata_request(&lane, store, path, || {
+                s.list_with_delimiter((path.as_ref() != "").then_some(path))
+            })
+            .await?;
+        let mut files = listed.objects;
+        if store.is_remote() {
+            // An empty object named as a directory only stands for it.
+            let dirs: HashSet<&Path> = listed.common_prefixes.iter().collect();
+            files.retain(|m| m.location != *path && (m.size > 0 || !dirs.contains(&m.location)));
+        }
+        Ok((files, listed.common_prefixes))
+    }
+
     /// Whether `path` is a directory. On an object store that is whether anything lies under it,
     /// which the first page of its own listing answers: its parent may hold any number of other
     /// directories, and the credentials may not cover it. A file system shows an empty directory

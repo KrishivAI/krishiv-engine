@@ -1385,7 +1385,7 @@ same for the server at startup and for an embedded session builder. Validation n
 connects: a catalog that is down does not stop the server.
 
 ```text
-krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | memory
+krishiv.catalog.<name>.type            = iceberg-rest | hive | unity | glue | sql | sqlite | paimon | memory
 krishiv.catalog.<name>.uri             = https://catalog.example.com/api/catalog
                                          (sql: sqlite:///path/to/catalog.db or jdbc:sqlite:/path/to/catalog.db)
 krishiv.catalog.<name>.warehouse       = analytics
@@ -1402,7 +1402,7 @@ krishiv.catalog.<name>.tenants         = acme, globex                         (a
 krishiv.catalog.<name>.allowConfigKeys = s3.endpoint
 krishiv.catalog.<name>.allowInsecure   = true                                  (an http:// uri, server mode)
 krishiv.catalog.<name>.option.<key>    = <value>                               (per type, fixed list)
-krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue: writes; sql: views; default false: read-only)
+krishiv.catalog.<name>.option.write    = true | false                          (iceberg-rest, unity, hive, glue, paimon: writes; sql: views; default false: read-only)
 krishiv.catalog.<name>.option.catalogName = lake                             (sql; the rows' catalog_name, default <name>)
 krishiv.catalog.<name>.option.actAsUser = true | false                         (iceberg-rest, auth=token; default false; the
                                                                                  principal's name only: for a catalog that binds each session's user itself;
@@ -1573,6 +1573,7 @@ pub enum CatalogType {
     Unity,
     Glue,
     Sqlite,
+    Paimon,
     Memory,
 }
 ```
@@ -1599,6 +1600,10 @@ AWS Glue.
 
 Iceberg's JDBC ("SQL") catalog on a SQLite file, the one PyIceberg's `SqlCatalog` opens
 (`type = sql`, or `sqlite`).
+
+###### `Paimon`
+
+Apache Paimon's file system catalog: a warehouse folder of databases (a storage uri or local path).
 
 ###### `Memory`
 
@@ -3170,114 +3175,6 @@ pub struct ScopedStores {
 - **UnsafeUnpin**
 - **UnwindSafe**
 - **WithSubscriber**
-#### Struct `LoadedDeclared`
-
-**Attributes:**
-
-- `NonExhaustive`
-
-What [`CallerCatalog::load_declared`] found: the analyzer's metadata and, when the catalog
-can read the table, the [`DeclaredTable`] its scans open.
-
-```rust
-pub struct LoadedDeclared {
-    pub meta: krishiv_plan::analyzer::TableMeta,
-    pub table: Option<std::sync::Arc<dyn DeclaredTable>>,
-}
-```
-
-##### Fields
-
-| Name | Type | Documentation |
-|------|------|---------------|
-| `meta` | `krishiv_plan::analyzer::TableMeta` | The table's metadata. |
-| `table` | `Option<std::sync::Arc<dyn DeclaredTable>>` | What a scan opens; `None` for a catalog that resolves names only. |
-
-##### Implementations
-
-###### Methods
-
-- ```rust
-  pub fn new(meta: TableMeta, table: Option<Arc<dyn DeclaredTable>>) -> Self { /* ... */ }
-  ```
-  `meta`, read through `table`.
-
-###### Trait Implementations
-
-- **Any**
-  - ```rust
-    fn type_id(self: &Self) -> TypeId { /* ... */ }
-    ```
-
-- **Borrow**
-  - ```rust
-    fn borrow(self: &Self) -> &T { /* ... */ }
-    ```
-
-- **BorrowMut**
-  - ```rust
-    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
-    ```
-
-- **CastableFrom**
-- **Clone**
-  - ```rust
-    fn clone(self: &Self) -> LoadedDeclared { /* ... */ }
-    ```
-
-- **CloneToUninit**
-  - ```rust
-    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
-    ```
-
-- **Debug**
-  - ```rust
-    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
-    ```
-
-- **ErasedDestructor**
-- **Freeze**
-- **From**
-  - ```rust
-    fn from(t: T) -> T { /* ... */ }
-    ```
-    Returns the argument unchanged.
-
-- **Instrument**
-- **Into**
-  - ```rust
-    fn into(self: Self) -> U { /* ... */ }
-    ```
-    Calls `U::from(self)`.
-
-- **Read**
-- **RefUnwindSafe**
-- **Same**
-- **Send**
-- **Sync**
-- **ToOwned**
-  - ```rust
-    fn to_owned(self: &Self) -> T { /* ... */ }
-    ```
-
-  - ```rust
-    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
-    ```
-
-- **TryFrom**
-  - ```rust
-    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
-    ```
-
-- **TryInto**
-  - ```rust
-    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
-    ```
-
-- **Unpin**
-- **UnsafeUnpin**
-- **UnwindSafe**
-- **WithSubscriber**
 #### Struct `CatalogDeps`
 
 **Attributes:**
@@ -3299,6 +3196,7 @@ pub struct CatalogDeps {
     pub max_exchanges_per_minute: usize,
     pub max_distinct_exchanges_per_minute: usize,
     pub local_roots: Vec<std::path::PathBuf>,
+    pub stores: Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>,
 }
 ```
 
@@ -3314,6 +3212,7 @@ pub struct CatalogDeps {
 | `max_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxExchangesPerMinute`. |
 | `max_distinct_exchanges_per_minute` | `usize` | `krishiv.catalog.delegation.maxDistinctExchangesPerMinute`. |
 | `local_roots` | `Vec<std::path::PathBuf>` | In server mode, `krishiv.io.local.allowedRoots`, canonical: the local directories under<br>which a declared catalog with `storage = allowed-prefixes` may name `file://` locations.<br>Empty in embedded mode, when unset, or when a root is invalid (the runtime refuses that<br>at startup): a remote catalog's `file://` location is then refused. |
+| `stores` | `Option<std::sync::Arc<crate::catalog_stores::CatalogStores>>` | The storage a catalog that is a directory opens its root in; `None` without a runtime. |
 
 ##### Implementations
 
@@ -3330,13 +3229,17 @@ pub struct CatalogDeps {
   The same with `roots` as the server's canonical local roots ([`Self::local_roots`]).
 
 - ```rust
+  pub fn with_stores(self: Self, stores: Arc<crate::catalog_stores::CatalogStores>) -> Self { /* ... */ }
+  ```
+  The same with `stores` for the catalogs that are directories ([`Self::stores`]).
+
+- ```rust
   pub fn with_proxy(self: Self, proxy: Option<String>) -> Self { /* ... */ }
   ```
   The same with the admin's egress proxy.
 
 ###### Trait Implementations
 
-- **Allocation**
 - **Any**
   - ```rust
     fn type_id(self: &Self) -> TypeId { /* ... */ }
@@ -3868,6 +3771,211 @@ pub use server_identity::ServerIdentity;
 pub use sql_views::CallerSqlViews;
 ```
 
+#### Re-export `LoadedDeclared`
+
+```rust
+pub use loaded::LoadedDeclared;
+```
+
+## Module `catalog_stores`
+
+Storage a declared catalog reads directly: the root of a catalog that is a directory, not a server.
+
+In server mode a root must lie under `krishiv.io.local.allowedRoots` or
+`krishiv.io.objectStore.allowedPrefixes`, the same rule a path in a query follows.
+
+```rust
+pub mod catalog_stores { /* ... */ }
+```
+
+### Types
+
+#### Struct `CatalogStores`
+
+The stores a runtime's declared catalogs may open: the runtime's settings, HTTP clients and path rules.
+
+```rust
+pub struct CatalogStores {
+    // Some fields omitted
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| *private fields* | ... | *Some fields have been omitted* |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn new(mode: DeclMode, config: &Config, io: &Arc<IoScheduler>) -> Result<Self, KrishivError> { /* ... */ }
+  ```
+  The stores of a runtime with `config`, whose cloud stores share `io`'s HTTP clients.
+
+- ```rust
+  pub fn open(self: &Self, key: &str, uri: &str) -> Result<CatalogRoot, KrishivError> { /* ... */ }
+  ```
+  Opens `uri`, the value of the setting `key`: an absolute local path, a `file:` URI or an object-store URL.
+  Does not connect.
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+#### Struct `CatalogRoot`
+
+A catalog's root, opened. Nothing has been read yet.
+
+```rust
+pub struct CatalogRoot {
+    pub store: std::sync::Arc<dyn ObjectStore>,
+    pub path: object_store::path::Path,
+    pub display: String,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `store` | `std::sync::Arc<dyn ObjectStore>` | The store. |
+| `path` | `object_store::path::Path` | The root within it. |
+| `display` | `String` | The root as a URL, safe to print. |
+
+##### Implementations
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> CatalogRoot { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut $crate::fmt::Formatter<'_>) -> $crate::fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
 ## Module `egress`
 
 The server's egress policy from its startup configuration:
@@ -14123,6 +14231,234 @@ pub use lifecycle::RunRecord;
 
 ```rust
 pub use run::RefreshKind;
+```
+
+## Module `table_format`
+
+Table formats a program registers with the session: a format is read and written by name, like
+`spark.read.format(name).load(path)`, and a declared catalog's table may name one.
+
+A [`TableFormat`] is registered once, on the engine runtime or the session builder. Each query asks it for one
+[`TableFormatReads`], which opens every table it reads once, so that all scans of the query see one snapshot.
+
+```rust
+pub mod table_format { /* ... */ }
+```
+
+### Types
+
+#### Struct `TableFormatInputs`
+
+**Attributes:**
+
+- `NonExhaustive`
+
+What the session gives a format's reads of one query.
+
+```rust
+pub struct TableFormatInputs {
+    pub io: krishiv_io::IoContext,
+    pub paths: std::sync::Arc<dyn PathLocator>,
+    pub stores: std::sync::Arc<krishiv_io::StoreRegistry>,
+    pub runtime: tokio::runtime::Handle,
+    pub config: std::sync::Arc<krishiv_common::config::Config>,
+    pub confine: bool,
+    pub policy: std::sync::Arc<dyn AccessPolicy>,
+    pub principal: std::sync::Arc<krishiv_plan::analyzer::Principal>,
+}
+```
+
+##### Fields
+
+| Name | Type | Documentation |
+|------|------|---------------|
+| `io` | `krishiv_io::IoContext` | The I/O context: memory accounting and cancellation. |
+| `paths` | `std::sync::Arc<dyn PathLocator>` | Resolves a path as the session's own reads do. |
+| `stores` | `std::sync::Arc<krishiv_io::StoreRegistry>` | The object stores, with their credentials. |
+| `runtime` | `tokio::runtime::Handle` | The I/O runtime; see [`Self::run`]. |
+| `config` | `std::sync::Arc<krishiv_common::config::Config>` | The query's configuration snapshot. |
+| `confine` | `bool` | Whether the session is confined to its declared catalogs' places. |
+| `policy` | `std::sync::Arc<dyn AccessPolicy>` | The session's access policy. |
+| `principal` | `std::sync::Arc<krishiv_plan::analyzer::Principal>` | Who the session runs as. |
+
+##### Implementations
+
+###### Methods
+
+- ```rust
+  pub fn elsewhere(self: &Self) -> Result<Elsewhere, KrishivError> { /* ... */ }
+  ```
+  The check of a file outside a table's folder against the path settings and the access policy.
+
+- ```rust
+  pub fn located(self: &Self, paths: &[OptionValue], options: &BTreeMap<String, OptionValue>, title: &str) -> Result<(StoreId, Url), KrishivError> { /* ... */ }
+  ```
+  The folder a read of `paths` names: its store and URL.
+
+- ```rust
+  pub async fn run<T: Send + 'static>(self: &Self, work: impl Future<Output = Result<T, KrishivError>> + Send + 'static) -> Result<T, KrishivError> { /* ... */ }
+  ```
+  Runs `work` on the I/O runtime, as the scans run; dropping the returned future aborts it.
+
+###### Trait Implementations
+
+- **Any**
+  - ```rust
+    fn type_id(self: &Self) -> TypeId { /* ... */ }
+    ```
+
+- **Borrow**
+  - ```rust
+    fn borrow(self: &Self) -> &T { /* ... */ }
+    ```
+
+- **BorrowMut**
+  - ```rust
+    fn borrow_mut(self: &mut Self) -> &mut T { /* ... */ }
+    ```
+
+- **CastableFrom**
+- **Clone**
+  - ```rust
+    fn clone(self: &Self) -> TableFormatInputs { /* ... */ }
+    ```
+
+- **CloneToUninit**
+  - ```rust
+    unsafe fn clone_to_uninit(self: &Self, dest: *mut u8) { /* ... */ }
+    ```
+
+- **Debug**
+  - ```rust
+    fn fmt(self: &Self, f: &mut fmt::Formatter<'_>) -> fmt::Result { /* ... */ }
+    ```
+
+- **ErasedDestructor**
+- **Freeze**
+- **From**
+  - ```rust
+    fn from(t: T) -> T { /* ... */ }
+    ```
+    Returns the argument unchanged.
+
+- **Instrument**
+- **Into**
+  - ```rust
+    fn into(self: Self) -> U { /* ... */ }
+    ```
+    Calls `U::from(self)`.
+
+- **Read**
+- **RefUnwindSafe**
+- **Same**
+- **Send**
+- **Sync**
+- **ToOwned**
+  - ```rust
+    fn to_owned(self: &Self) -> T { /* ... */ }
+    ```
+
+  - ```rust
+    fn clone_into(self: &Self, target: &mut T) { /* ... */ }
+    ```
+
+- **TryFrom**
+  - ```rust
+    fn try_from(value: U) -> Result<T, <T as TryFrom<U>>::Error> { /* ... */ }
+    ```
+
+- **TryInto**
+  - ```rust
+    fn try_into(self: Self) -> Result<U, <U as TryFrom<T>>::Error> { /* ... */ }
+    ```
+
+- **Unpin**
+- **UnsafeUnpin**
+- **UnwindSafe**
+- **WithSubscriber**
+### Traits
+
+#### Trait `TableFormat`
+
+A table format registered with the session.
+
+```rust
+pub trait TableFormat: fmt::Debug + Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `name`: The name `format(..)` and a declared table give it, in lower case.
+- `reads`: The tables of this format that one query reads and writes.
+
+##### Provided Methods
+
+- ```rust
+  fn title(self: &Self) -> &'static str { /* ... */ }
+  ```
+  The name messages give it.
+
+#### Trait `TableFormatReads`
+
+The tables of one format that one query reads and writes.
+
+```rust
+pub trait TableFormatReads: fmt::Debug + Send + Sync {
+    /* Associated items */
+}
+```
+
+##### Required Items
+
+###### Required Methods
+
+- `columns`: The columns of the table `source` reads (opening it).
+- `target_columns`: The columns of the table `source` writes to, with the length of a `CHAR(n)` or `VARCHAR(n)`.
+- `open_scanned`: Opens the table of a planned scan whose analyzed columns are `scanned`.
+- `provider`: The provider of the scan of `source`, whose table was opened before planning. Its write
+- `read_only_provider`: As [`Self::provider`], without a write interface: for a table of a declared catalog that
+
+##### Provided Methods
+
+- ```rust
+  fn check_write_options(self: &Self, options: &BTreeMap<String, OptionValue>) -> Result<(), KrishivError> { /* ... */ }
+  ```
+  Refuses the writer options the format cannot honour, before the table is opened.
+
+### Re-exports
+
+#### Re-export `Elsewhere`
+
+```rust
+pub use crate::table_root::Elsewhere;
+```
+
+#### Re-export `fields_columns`
+
+```rust
+pub use crate::table_root::fields_columns;
+```
+
+#### Re-export `same_columns`
+
+```rust
+pub use crate::table_root::same_columns;
+```
+
+#### Re-export `table_key`
+
+```rust
+pub use crate::table_root::table_key;
+```
+
+#### Re-export `unsupported`
+
+```rust
+pub use crate::table_root::unsupported;
 ```
 
 ## Module `resource_groups`

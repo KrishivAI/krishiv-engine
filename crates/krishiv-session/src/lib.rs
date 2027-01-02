@@ -58,6 +58,7 @@ mod carrier;
 mod catalog;
 pub mod catalog_decl;
 pub mod catalog_registry;
+pub mod catalog_stores;
 mod char_write;
 mod check_statement;
 mod collation_defaults;
@@ -68,6 +69,7 @@ mod conf;
 mod config_defaults;
 mod dataframe;
 mod dead_letters;
+mod declared_format;
 mod delta;
 mod diagnostics;
 mod durable_file;
@@ -112,6 +114,11 @@ pub mod otlp;
 #[cfg(feature = "unstable-ir")]
 pub mod parameter_types;
 mod partitioned_source;
+/// The host's zone, for table formats that read a time as their Java library does.
+#[doc(hidden)]
+pub mod host {
+    pub use crate::conf::local_zone as time_zone;
+}
 /// How the server compares a folder of its own with the paths that queries may reach.
 #[doc(hidden)]
 pub mod places {
@@ -131,6 +138,8 @@ pub mod pipelines;
 mod plan_round_trip;
 mod profile;
 mod profile_history;
+pub mod table_format;
+mod table_root;
 mod undrop;
 pub use profile_history::{StoredProfile, read_history as read_profile_history};
 mod information_schema;

@@ -10,6 +10,7 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 | Feature | Python wheel (`pip install krishiv`) | Free-threaded wheel (cp314t) | CLI release binaries (install.sh, GitHub releases) | Container image | `cargo install krishiv-cli` | `krishiv` crate (default features) | `krishiv` crate (`full`) | npm addon (`npm install krishiv`) |
 |---|---|---|---|---|---|---|---|---|
 | Delta Lake tables (read, write, DML, MERGE) | yes | yes | yes | yes | no | no | yes | yes |
+| Paimon tables and catalogs | no | no | no | no | no | no | no | no |
 | Vortex files (read and write) | no | no | no | no | no | no | no | no |
 | Iceberg tables through declared `iceberg-rest` catalogs | yes | yes | yes | yes | no | no | yes | no |
 | Iceberg tables through declared `sql` catalogs (a SQLite file shared with PyIceberg) | yes | yes | yes | yes | no | no | no | no |
@@ -44,6 +45,10 @@ Which user features each Krishiv artifact carries. A feature is listed as availa
 
 - `cargo install krishiv-cli`: the CLI's default features have no `delta`; `cargo install krishiv-cli --features delta`.
 - `krishiv` crate (default features): opt-in feature `delta`.
+
+### Paimon tables and catalogs
+
+- Python wheel (`pip install krishiv`), Free-threaded wheel (cp314t), CLI release binaries (install.sh, GitHub releases), Container image, `cargo install krishiv-cli`, `krishiv` crate (default features), `krishiv` crate (`full`), npm addon (`npm install krishiv`): no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables.
 
 ### Vortex files (read and write)
 

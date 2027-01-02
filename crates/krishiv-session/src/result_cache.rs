@@ -562,6 +562,10 @@ impl Session {
             if crate::table_commands::is_delta_table(&table) {
                 return Err("it reads a Delta table");
             }
+            // Nor what a registered format's table holds now.
+            if self.state.runtime.table_formats.has(&table.provider) {
+                return Err("it reads a table of a registered format");
+            }
             tables.push(TableId {
                 namespace: table.namespace.clone(),
                 name: table.name.clone(),

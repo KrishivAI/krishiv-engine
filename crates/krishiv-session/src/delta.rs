@@ -22,7 +22,6 @@ use std::sync::Arc;
 use krishiv_common::error::KrishivError;
 use krishiv_common::secret::OptionValue;
 use krishiv_exec::files::FileReads;
-#[cfg(feature = "delta")]
 use krishiv_plan::ReadSource;
 use krishiv_plan::analyzer::{BoxFuture, FileSchemaResolver, SourceKind, TableColumn};
 
@@ -119,14 +118,11 @@ pub(crate) struct SessionFiles {
     pub(crate) delta: Arc<DeltaReads>,
     #[cfg(feature = "jdbc")]
     jdbc: Arc<crate::jdbc_read::JdbcReads>,
+    formats: Arc<crate::table_format::QueryFormats>,
 }
 
 impl SessionFiles {
     /// The reads of one query, sharing the loads its planner scans.
-    #[cfg_attr(
-        not(feature = "jdbc"),
-        expect(unused_variables, reason = "read by the `jdbc` feature only")
-    )]
     pub(crate) fn new(
         files: Arc<FileReads>,
         delta: Arc<DeltaReads>,
@@ -137,13 +133,14 @@ impl SessionFiles {
             delta,
             #[cfg(feature = "jdbc")]
             jdbc: Arc::clone(&catalog.scans.jdbc),
+            formats: Arc::clone(&catalog.scans.formats),
         })
     }
 }
 
 impl FileSchemaResolver for SessionFiles {
     fn source_kind(&self, name: &str) -> SourceKind {
-        if handles(name) {
+        if handles(name) || self.formats.get(name).is_some() {
             SourceKind::File
         } else {
             self.files.source_kind(name)
@@ -183,6 +180,12 @@ impl FileSchemaResolver for SessionFiles {
         if crate::jdbc_write::handles(format) {
             return Box::pin(self.jdbc.columns(options));
         }
+        if let Some(registered) = self.formats.get(format) {
+            return Box::pin(async move {
+                let source = ReadSource::files(registered.name, paths.to_vec(), options.clone());
+                registered.reads.columns(&source).await
+            });
+        }
         self.files.infer(format, paths, options)
     }
 
@@ -212,6 +215,12 @@ impl FileSchemaResolver for SessionFiles {
                 .into())
             });
         }
+        if let Some(registered) = self.formats.get(format) {
+            let feature = format!("a user-specified schema on a {} read", registered.title);
+            return Box::pin(async {
+                Err(krishiv_common::error::KrishivUnsupportedFeature { feature }.into())
+            });
+        }
         self.files.with_schema(format, paths, options, schema)
     }
 
@@ -235,7 +244,7 @@ impl FileSchemaResolver for SessionFiles {
         if crate::jdbc_write::handles(format) {
             return true;
         }
-        self.files.keeps_nullability(format)
+        self.formats.get(format).is_some() || self.files.keeps_nullability(format)
     }
 }
 

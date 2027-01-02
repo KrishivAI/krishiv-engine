@@ -119,6 +119,10 @@ pub(crate) fn build_session(
     use krishiv_session::catalog_registry::CatalogSetup;
 
     if !config.iter().any(|(k, _)| declares(k)) {
+        // A shared runtime takes its formats itself (below): the builder gets them only here.
+        #[cfg(feature = "paimon")]
+        let builder =
+            builder.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
         return config
             .into_iter()
             .fold(builder, |b, (k, v)| b.config(k, v))
@@ -144,6 +148,11 @@ pub(crate) fn build_session(
         ));
     }
     let mut runtime = krishiv_session::EngineRuntime::builder();
+    #[cfg(feature = "paimon")]
+    {
+        runtime =
+            runtime.table_format(std::sync::Arc::new(krishiv_connectors_paimon::PaimonFormat));
+    }
     for (key, value) in config {
         if declares(&key) {
             setup = setup.setting(key, value);

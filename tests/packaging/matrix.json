@@ -109,6 +109,52 @@
         {
           "artifact": "wheel",
           "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "wheel-cp314t",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "cli-release",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "docker",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "cargo-install",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "crate",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "crate-full",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        },
+        {
+          "artifact": "npm",
+          "available": false,
+          "reason": "no artifact ships Paimon in 0.4.0: `krishiv-connectors-paimon` is not on crates.io (ADR 0087); build the Python or Node package from source with its `paimon` feature for Paimon tables"
+        }
+      ],
+      "key": "paimon",
+      "name": "Paimon tables and catalogs"
+    },
+    {
+      "cells": [
+        {
+          "artifact": "wheel",
+          "available": false,
           "reason": "no published wheel enables `vortex` yet; on Linux its build needs a C++17 compiler and libclang"
         },
         {

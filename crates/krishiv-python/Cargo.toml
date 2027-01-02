@@ -50,6 +50,8 @@ catalog-unity = ["dep:krishiv-catalogs", "krishiv-catalogs/unity-session"]
 # Delta tables (`USING delta`, `format("delta")`, DML, MERGE, the idempotency key) in every wheel: without it
 # every Delta statement fails with DATA_SOURCE_NOT_FOUND. A wheel smoke test pins it.
 delta = ["krishiv-session/delta"]
+# Paimon tables (experimental, never on by default).
+paimon = ["dep:krishiv-connectors-paimon"]
 # Structured streaming (`readStream`, `writeStream`, `krishiv.sql.streaming`). In every wheel.
 streaming = ["krishiv-session/streaming"]
 # Vortex files (`format("vortex")`, `USING vortex`). In no published wheel yet: on Linux it needs a C++17 compiler and
@@ -70,6 +72,7 @@ krishiv-exec = { path = "../krishiv-exec" }
 krishiv-io = { path = "../krishiv-io" }
 krishiv-memory = { path = "../krishiv-memory" }
 krishiv-plan = { path = "../krishiv-plan" }
+krishiv-connectors-paimon = { path = "../krishiv-connectors-paimon", version = "=0.3.0", optional = true }
 krishiv-mcp = { path = "../krishiv-mcp", optional = true }
 krishiv-server = { path = "../krishiv-server", features = ["session"], optional = true }
 krishiv-session = { path = "../krishiv-session", features = ["unstable-ir"] }

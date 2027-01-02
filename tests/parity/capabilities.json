@@ -867,6 +867,7 @@
  {"name":"SparkSession.sql_with_boxed","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.statement_info","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.substitutes_variables","kind":"method","python":"no","rust":"yes","js":"no"},
+ {"name":"SparkSession.table_format","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.table_function","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.tags","kind":"method","python":"no","rust":"yes","js":"no"},
  {"name":"SparkSession.temp_table_names","kind":"method","python":"no","rust":"yes","js":"no"},

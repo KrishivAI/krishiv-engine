@@ -452,6 +452,28 @@ impl Session {
         .with_config(Arc::clone(&env.config));
         self.with_python_runtime(worker)
     }
+
+    /// The registered table formats' reads of one query: with its I/O, stores and configuration.
+    pub(super) fn format_reads(
+        &self,
+        io: &krishiv_io::IoContext,
+        paths: &Arc<dyn krishiv_exec::files::PathLocator>,
+        stores: Arc<krishiv_io::StoreRegistry>,
+        config: &Arc<Config>,
+    ) -> Arc<crate::table_format::QueryFormats> {
+        Arc::new(self.state.runtime.table_formats.for_query(
+            &crate::table_format::TableFormatInputs {
+                io: io.clone(),
+                paths: Arc::clone(paths),
+                stores,
+                runtime: self.state.runtime.executor.io_handle().clone(),
+                config: Arc::clone(config),
+                confine: self.declared_catalogs().confines(),
+                policy: Arc::clone(&self.state.policy),
+                principal: Arc::clone(&self.state.principal),
+            },
+        ))
+    }
 }
 
 #[cfg(test)]

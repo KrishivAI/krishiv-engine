@@ -9,7 +9,7 @@ impl crate::Session {
     /// catalog reads and writes a view's metadata file with.
     pub(crate) fn declared_view_catalogs(&self) -> DeclaredView {
         self.declared_catalogs()
-            .for_query(self.procedure_inputs(), self.write_open)
+            .for_query(self.procedure_inputs(), self.write_open, Arc::default())
     }
 
     /// The declared catalogs as this session's principal sees them.
