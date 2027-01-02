@@ -54,8 +54,11 @@ use support::{Hist, mix};
 
 const GROUPS: u32 = 4_096;
 const SLOT: StateSlot = StateSlot(0);
-/// Instances loaded or checked at the same time.
+/// Instances loaded at the same time.
 const AT_ONCE: usize = 16;
+/// Instances checked at the same time: a scan waits for one small read after the other, so few at once take an hour
+/// for 10 GB with the latency model. Not timed against a limit.
+const CHECKS: usize = 128;
 /// Rows an instance buffers before a flush while it loads.
 const LOAD_CHUNK: u64 = 100_000;
 /// The bytes of a key: group, slot, window end, id.
@@ -464,7 +467,7 @@ async fn check(args: &Args, handles: &Handles, epoch: u64) -> Res<()> {
             }
             Ok(n)
         })
-        .buffer_unordered(AT_ONCE)
+        .buffer_unordered(CHECKS)
         .try_collect()
         .await?;
     let found: u64 = found.iter().sum();
