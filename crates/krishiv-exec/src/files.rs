@@ -1534,7 +1534,11 @@ fn merge_field(a: &FieldRef, b: &FieldRef, case_sensitive: bool) -> Result<Field
             Arrow::Struct(merge_fields(x, y, case_sensitive, &refused)?.into())
         }
         // Collections merge their element (or key and value) types the same way.
-        (Arrow::List(x), Arrow::List(y)) => Arrow::List(merge_field(x, y, case_sensitive)?),
+        // Vectors (`FixedSizeList`) are arrays to Spark, whatever their length.
+        (
+            Arrow::List(x) | Arrow::FixedSizeList(x, _),
+            Arrow::List(y) | Arrow::FixedSizeList(y, _),
+        ) => Arrow::List(merge_field(x, y, case_sensitive)?),
         (Arrow::LargeList(x), Arrow::LargeList(y)) => {
             Arrow::LargeList(merge_field(x, y, case_sensitive)?)
         }

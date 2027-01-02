@@ -36,7 +36,13 @@ impl Waste {
     /// reads few enough gap bytes.
     #[must_use]
     pub fn allows(self, span: u64, inside: u64) -> bool {
-        span.saturating_sub(inside) <= (span / self.divisor.max(1)).max(self.floor)
+        span.saturating_sub(inside) <= self.most(span)
+    }
+
+    /// The most gap bytes a request of `span` bytes reads.
+    #[must_use]
+    pub fn most(self, span: u64) -> u64 {
+        (span / self.divisor.max(1)).max(self.floor)
     }
 }
 

@@ -272,9 +272,9 @@ pub use python_udfs::{python_udf_call_name, python_udtf_call_name};
 pub use runtime::{EngineRuntime, EngineRuntimeBuilder, RunningStatements};
 pub use secrets::{SecretProvider, SecretProviderFactory, SecretReadError};
 pub use secrets::{check_server_secrets, is_secret_declaration_key};
-pub use session::{RecordBatchStream, Session, SessionBuilder};
 #[cfg(feature = "unstable-ir")]
-pub use session::{SqlOutcome, SqlQuery};
+pub use session::{LoaderFrame, SqlOutcome, SqlQuery};
+pub use session::{RecordBatchStream, Session, SessionBuilder};
 pub use table_commands::ingest::{IfTableExists, IfTableMissing, IngestTarget};
 pub use table_commands::push_group::PushClock;
 pub use table_commands::push_ingest::{PushIngest, PushStart, PushTarget};

@@ -22,3 +22,5 @@ pyspark-client==4.3.0
 tzdata==2026.5
 # The krishiv.rerun exporter tests; the same version as the mcap-interop job of nightly.yml.
 rerun-sdk==0.47.0
+# krishiv.ml.torch_dataset: installed on the coverage leg of ci.yml only, as the CPU build (`--torch-backend cpu`).
+torch==2.16.0

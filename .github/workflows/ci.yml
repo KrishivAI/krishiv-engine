@@ -1808,6 +1808,12 @@ jobs:
               echo "::notice::$dep has no wheel for this interpreter; its tests are skipped"
             fi
           done
+          # PyTorch's CPU build for the krishiv.ml.torch_dataset tests, about 200 MB, so on the coverage leg only;
+          # elsewhere those tests skip. `--torch-backend cpu` takes torch alone from PyTorch's own CPU index.
+          if [ "$COVERAGE" = "true" ]; then
+            uv pip install --python "$RUNNER_TEMP/venv/bin/python" --only-binary :all: --torch-backend cpu \
+              --constraint "$GITHUB_WORKSPACE/python/ci-interop-constraints.txt" torch
+          fi
           # The stock Spark Connect client (krishiv.start_local() tests): PyPI publishes only a
           # source distribution of pyspark-client (pure Python), so it alone is built from source.
           if ! uv pip install --python "$RUNNER_TEMP/venv/bin/python" \

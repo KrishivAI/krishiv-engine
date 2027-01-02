@@ -371,6 +371,17 @@ impl EngineRuntimeBuilder {
 }
 
 impl EngineRuntime {
+    /// The process memory limit in bytes, and whether the configuration set it.
+    #[cfg(feature = "unstable-ir")]
+    pub(crate) fn loader_memory_limit(&self) -> (Option<u64>, bool) {
+        use krishiv_memory::MemoryPool as _;
+        let set = self
+            .pairs
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("krishiv.memory.limit"));
+        (self.memory_tree.limit().map(|b| b as u64), set)
+    }
+
     /// The runtime's I/O scheduler; with an enforcing egress policy its stores connect only
     /// through policy clients scoped to the admin-set store endpoints (design P3-T067 §5.2).
     fn io_scheduler(
@@ -868,9 +879,9 @@ impl EngineRuntime {
     }
 
     /// A worker-local index outside the registry: a streaming query, which
-    /// `system.streams` lists, and tests that run a task directly. Neither
-    /// has a `system.queries` row.
-    #[cfg(any(test, feature = "streaming"))]
+    /// `system.streams` lists, the ML loader's reads and tests that run a task
+    /// directly. None has a `system.queries` row.
+    #[cfg(any(test, feature = "streaming", feature = "unstable-ir"))]
     pub(crate) fn next_index(&self) -> u64 {
         self.query_index.fetch_add(1, Ordering::Relaxed)
     }

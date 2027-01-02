@@ -208,6 +208,15 @@ pub trait ScanPushdown: Send + Sync {
     /// `INTERNAL_ERROR` for a projection path that does not exist or a
     /// selection the scan cannot honour.
     fn build(&self, pushdowns: ScanPushdowns) -> Result<Arc<dyn Source>>;
+    /// The table-level request every file of a scan with `pushdowns` is read with. `None`, the
+    /// default, for a scan that is not of files.
+    ///
+    /// # Errors
+    /// As [`Self::build`].
+    fn file_request(&self, pushdowns: &ScanPushdowns) -> Result<Option<krishiv_io::ScanRequest>> {
+        let _ = pushdowns;
+        Ok(None)
+    }
     /// Whether the planner must use [`Self::decide`] instead of [`Self::filter_pushdown`]: the scan sees
     /// every conjunct at once, once per physical plan. Default false.
     fn decides_once(&self) -> bool {

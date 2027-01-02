@@ -1936,6 +1936,16 @@ Krishiv raises.
 | [`KRISHIV_MCP_STATEMENT_NOT_ALLOWED`](krishiv.md#krishiv_mcp_statement_not_allowed) | `42501` |
 | [`KRISHIV_METRIC_VIEW_ALTER_AS`](krishiv.md#krishiv_metric_view_alter_as) | `0A000` |
 | [`KRISHIV_METRIC_VIEW_TOO_LARGE`](krishiv.md#krishiv_metric_view_too_large) | `54000` |
+| [`KRISHIV_ML_LOADER.BATCH_NOT_DIVISIBLE`](krishiv.md#krishiv_ml_loaderbatch_not_divisible) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_ARGUMENT`](krishiv.md#krishiv_ml_loaderinvalid_argument) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_PLAN_FILE`](krishiv.md#krishiv_ml_loaderinvalid_plan_file) | `22023` |
+| [`KRISHIV_ML_LOADER.INVALID_STATE`](krishiv.md#krishiv_ml_loaderinvalid_state) | `22023` |
+| [`KRISHIV_ML_LOADER.MEMORY`](krishiv.md#krishiv_ml_loadermemory) | `22023` |
+| [`KRISHIV_ML_LOADER.OTHER_PLAN`](krishiv.md#krishiv_ml_loaderother_plan) | `22023` |
+| [`KRISHIV_ML_LOADER.PLAN_OUTDATED`](krishiv.md#krishiv_ml_loaderplan_outdated) | `22023` |
+| [`KRISHIV_ML_LOADER.RANKS_NOT_DIVIDING_LANES`](krishiv.md#krishiv_ml_loaderranks_not_dividing_lanes) | `22023` |
+| [`KRISHIV_ML_LOADER.TOO_FEW_UNITS`](krishiv.md#krishiv_ml_loadertoo_few_units) | `22023` |
+| [`KRISHIV_ML_LOADER.UNIT_CHANGED`](krishiv.md#krishiv_ml_loaderunit_changed) | `22023` |
 | [`KRISHIV_MQTT_CLIENT_ERROR`](krishiv.md#krishiv_mqtt_client_error) | `08000` |
 | [`KRISHIV_MV_CATALOG_UNREADABLE`](krishiv.md#krishiv_mv_catalog_unreadable) | `XX000` |
 | [`KRISHIV_MV_CONCURRENT_EXTERNAL_WRITE`](krishiv.md#krishiv_mv_concurrent_external_write) | `40001` |

@@ -459,6 +459,38 @@ fn merged_decimals_of_one_scale_take_the_larger_precision_and_its_carrier() {
     );
 }
 
+/// Spark reads a vector column as an array, so its length and the name of its child do not matter.
+#[test]
+fn merged_vectors_are_arrays_unless_their_types_are_equal() {
+    use arrow_schema::DataType as Arrow;
+    let child = |name, t| Arc::new(arrow_schema::Field::new(name, t, name == "item"));
+    let merged = |a: &Arrow, b: &Arrow| {
+        let field = |t: &Arrow| Arc::new(arrow_schema::Field::new("v", t.clone(), true));
+        merge_field(&field(a), &field(b), true)
+            .map(|f| f.data_type().clone())
+            .map_err(|e| e.error_class().name())
+    };
+    let three = Arrow::FixedSizeList(child("item", Arrow::Float32), 3);
+    let two = Arrow::FixedSizeList(child("item", Arrow::Float32), 2);
+    let named = Arrow::FixedSizeList(child("element", Arrow::Float32), 3);
+    let list = Arrow::List(child("item", Arrow::Float32));
+    assert_eq!(merged(&three, &three), Ok(three.clone()));
+    for other in [&two, &named, &list] {
+        assert_eq!(merged(&three, other), Ok(list.clone()), "{other}");
+        let back = merged(other, &three).unwrap();
+        let Arrow::List(numbers) = &back else {
+            panic!("{back}");
+        };
+        assert_eq!(numbers.data_type(), &Arrow::Float32);
+        assert!(numbers.is_nullable(), "one of them allows nulls: {other}");
+    }
+    let doubles = Arrow::FixedSizeList(child("item", Arrow::Float64), 3);
+    assert_eq!(
+        merged(&three, &doubles),
+        Err("CANNOT_MERGE_INCOMPATIBLE_DATA_TYPE")
+    );
+}
+
 fn reads_with(session: Config) -> FileReads {
     let config = Config::new();
     FileReads::new(
