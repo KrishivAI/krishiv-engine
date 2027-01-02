@@ -35,6 +35,32 @@ fn call(batch: &Batch, function: F, arg: usize) -> AggregateExpr {
     AggregateExpr::new(function, arg, ty, "a")
 }
 
+/// `max_by` or `min_by` of column `value` by column `key`.
+fn by(batch: &Batch, function: F, value: usize, key: usize) -> AggregateExpr {
+    let ty = |c: usize| batch.data().column(c).data_type().clone();
+    AggregateExpr::by(function, (value, key), (ty(value), ty(key)), "a")
+}
+
+fn spec_of(
+    batch: &Batch,
+    aggregate: AggregateExpr,
+    group_by: Vec<usize>,
+    udafs: Option<UdafEnv>,
+) -> AggregateSpec {
+    AggregateSpec {
+        input: batch.data().schema(),
+        group_by,
+        aggregates: vec![aggregate],
+        output: AggregateOutput::Final,
+        ansi: false,
+        spill: None,
+        require_unit_weights: false,
+        moments: Default::default(),
+        unsorted_map_keys_from: usize::MAX,
+        udafs,
+    }
+}
+
 /// Builds the states of each group of `batch` and of all groups together, and tells where they take more than `cut`
 /// says. With `step`, also where a group does not fit into the room that is held for it.
 fn exceeded(
@@ -49,19 +75,7 @@ fn exceeded(
         aggregate.function,
         batch.data().num_rows()
     );
-    let agg = KeyedAggregate::new(AggregateSpec {
-        input: batch.data().schema(),
-        group_by,
-        aggregates: vec![aggregate],
-        output: AggregateOutput::Final,
-        ansi: false,
-        spill: None,
-        require_unit_weights: false,
-        moments: Default::default(),
-        unsorted_map_keys_from: usize::MAX,
-        udafs,
-    })
-    .unwrap();
+    let agg = KeyedAggregate::new(spec_of(batch, aggregate, group_by, udafs)).unwrap();
     let mut groups = agg.groups().unwrap();
     assert!(groups.add(batch, &mut |_| true).unwrap(), "{what}");
     let held = groups.memory_size();
@@ -239,6 +253,86 @@ fn the_bytes_of_a_cut_cover_nested_keys() {
     for key in 1..5 {
         let aggregate = call(&one, F::Sum, 0);
         wrong.extend(exceeded(&one, aggregate, vec![key], None, None));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A long text beside a short array of wide structs: the bytes of the text are not taken for elements of the array.
+#[test]
+fn a_long_text_does_not_count_as_elements_of_a_list_beside_it() {
+    let words = Arc::new(StringViewArray::from(vec!["", "a", "b"])) as ArrayRef;
+    let fields: Fields = (0..32)
+        .map(|i| Field::new(format!("f{i}"), DataType::Utf8View, true))
+        .collect();
+    let wide = Arc::new(StructArray::new(fields, vec![Arc::clone(&words); 32], None)) as ArrayRef;
+    let item = Arc::new(Field::new("element", wide.data_type().clone(), true));
+    let lists = ListArray::new(item, OffsetBuffer::from_lengths([0, 3]), wide, None);
+    let item = Arc::new(Field::new("element", lists.data_type().clone(), true));
+    let inner = Arc::new(lists.clone());
+    let nested = ListArray::new(item, OffsetBuffer::from_lengths([2, 0]), inner, None);
+    for lists in [lists, nested] {
+        let what = lists.data_type().clone();
+        let texts = StringViewArray::from_iter_values(["x".repeat(1 << 20), "y".to_owned()]);
+        let batch = batch_of(vec![
+            Arc::new(Int64Array::from(vec![1, 2])),
+            Arc::new(texts),
+            Arc::new(lists),
+        ]);
+        let aggregate = call(&batch, F::Sum, 0);
+        let wrong = exceeded(&batch, aggregate.clone(), vec![1, 2], None, None);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        let agg = KeyedAggregate::new(spec_of(&batch, aggregate, vec![1, 2], None)).unwrap();
+        let mut groups = agg.groups().unwrap();
+        assert!(groups.add(&batch, &mut |_| true).unwrap());
+        let (rows, bytes) = groups.cut(0..1).unwrap();
+        assert_eq!(rows, 1);
+        assert!(groups.memory_size() + bytes < 64 << 20, "{bytes} of {what}");
+    }
+}
+
+/// Groups without a vector hold nothing, and each takes the width of one in the column.
+#[test]
+fn the_bytes_of_a_cut_cover_null_vectors() {
+    const GROUPS: usize = 1_000;
+    let element = Arc::new(Field::new("element", DataType::Float32, true));
+    let vector = DataType::FixedSizeList(element, 1_536);
+    let of = |ty: &DataType, rows: usize| {
+        batch_of(vec![
+            Arc::new(Int64Array::from_iter_values(0..rows as i64)),
+            arrow_array::new_null_array(ty, rows),
+        ])
+    };
+    let fields: Fields = (0..64)
+        .map(|i| Field::new(format!("f{i}"), DataType::Utf8View, true))
+        .collect();
+    let wide = DataType::Struct(fields);
+    let ignore_nulls = false;
+    let picks = [
+        F::First { ignore_nulls },
+        F::Last { ignore_nulls },
+        F::AnyValue { ignore_nulls },
+    ];
+    let mut wrong = Vec::new();
+    for rows in [GROUPS, 1] {
+        for group_by in [vec![], vec![0]] {
+            for (ty, functions) in [
+                (&vector, picks.to_vec()),
+                (&wide, [&picks[..], &[F::Max]].concat()),
+            ] {
+                let batch = of(ty, rows);
+                for function in functions {
+                    let aggregate = call(&batch, function, 1);
+                    let group_by = group_by.clone();
+                    wrong.extend(exceeded(&batch, aggregate, group_by, Some(0), None));
+                }
+                for function in [F::MaxBy, F::MinBy] {
+                    let aggregate = by(&batch, function, 1, 0);
+                    let group_by = group_by.clone();
+                    wrong.extend(exceeded(&batch, aggregate, group_by, Some(0), None));
+                }
+            }
+        }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

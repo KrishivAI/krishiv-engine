@@ -11,7 +11,8 @@
 //!
 //! A group has one running state over all of its rows, as in Spark 4.2.0: `AggUtils.planStreamingAggregation` puts a
 //! `Partial` aggregate before the exchange, and `Sum.updateExpressions` adds row after row to its one buffer. So a
-//! `BIGINT` sum that leaves the range on the way overflows even when a later row would bring it back.
+//! `BIGINT` sum that leaves the range on the way overflows even when a later row would bring it back. Groups that leave
+//! early start again, so then the rows are added in other parts, and such an overflow may also not happen.
 //!
 //! [`StreamAggregate`]: super::StreamAggregate
 //! [`StreamAggregateInput::States`]: super::StreamAggregateInput::States

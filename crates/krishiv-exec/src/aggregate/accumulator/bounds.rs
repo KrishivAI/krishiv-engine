@@ -21,6 +21,24 @@ pub(crate) fn column_bound(bytes: usize, rows: usize) -> usize {
     bytes.saturating_mul(2).saturating_add(last)
 }
 
+/// The bytes that one row of type `ty` takes where it is NULL: its columns have a place for it all the same, and a
+/// vector one for each of its elements.
+fn null_row(ty: &DataType) -> usize {
+    /// A view, or the offset of a list or a text.
+    const PLACE: usize = 16;
+    let value = match ty {
+        DataType::Struct(fields) => (fields.iter())
+            .map(|f| null_row(f.data_type()))
+            .fold(0, usize::saturating_add),
+        DataType::FixedSizeList(f, n) => {
+            null_row(f.data_type()).saturating_mul(usize::try_from(*n).unwrap_or(0))
+        }
+        DataType::FixedSizeBinary(n) => usize::try_from(*n).unwrap_or(0),
+        _ => ty.primitive_width().unwrap_or(PLACE),
+    };
+    value.saturating_add(1)
+}
+
 impl Accumulator {
     /// An upper bound of group `g`'s partial-state bytes where a state can be large (the Theta and count-min sketches, whose
     /// `binary` column must stay under 2 GiB); 0 for the other accumulators. See [`state_prefix`].
@@ -54,7 +72,8 @@ impl Accumulator {
         let sum = |of: &dyn Fn(u32) -> usize| {
             (ids.iter().map(|&g| of(g))).fold(0_usize, usize::saturating_add)
         };
-        let fixed = ids.len().saturating_mul(self.group_bytes() + ROW);
+        let fixed = (ids.len().saturating_mul(self.group_bytes() + ROW))
+            .saturating_add(self.null_rows(ids.len()));
         let varying = match (self.copies_whole(), &self.kind) {
             (0, Kind::MinMax { values, .. } | Kind::Pick { values, .. }) => {
                 column_bound(sum(&|g| values.heap_of(g)), ids.len())
@@ -82,6 +101,29 @@ impl Accumulator {
         }
     }
 
+    /// The bytes of the nested values of `rows` groups without one, and of the NULL row they are written from: the
+    /// accumulator holds nothing for them. 0 for the accumulators without nested values.
+    fn null_rows(&self, rows: usize) -> usize {
+        let (value, key) = match &self.kind {
+            Kind::MinMaxStruct { .. } | Kind::PickNested { .. } => (true, false),
+            Kind::ByNested { keys, .. } => (true, matches!(keys, Values::Nested(_))),
+            Kind::By { values, keys, .. } => (
+                matches!(values, Values::Nested(_)),
+                matches!(keys, Values::Nested(_)),
+            ),
+            Kind::MinMax { values, .. } | Kind::Pick { values, .. } => {
+                (matches!(values, Values::Nested(_)), false)
+            }
+            _ => (false, false),
+        };
+        let value = if value { null_row(&self.result) } else { 0 };
+        let key = match self.expr.by_types() {
+            Some((_, ty)) if key => null_row(ty),
+            _ => 0,
+        };
+        (value.saturating_add(key)).saturating_mul(rows.saturating_add(1))
+    }
+
     /// The largest partial state of one of the `groups` groups, where the accumulator knows it; else 0.
     pub(crate) fn largest_state(&self, groups: usize) -> usize {
         match &self.kind {
@@ -96,7 +138,7 @@ impl Accumulator {
                 .map(|g| self.group_state_bound(g))
                 .max()
                 .unwrap_or(0),
-            _ => 0,
+            _ => self.null_rows(1),
         }
     }
 

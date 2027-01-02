@@ -11,6 +11,7 @@ use arrow_schema::{DataType, SchemaRef};
 use krishiv_types::batch::{Batch, Weights};
 
 use super::accumulator::{Accumulator, paired};
+use super::key_lists::ListKeys;
 use super::rowtable::{RowPrepared, RowTable};
 use super::udf::{UdfAcc, check_state, resolve};
 use super::{AggregateExpr, AggregateFunction, AggregateOutput, AggregateSpec};
@@ -169,6 +170,7 @@ impl KeyRows {
 /// table can tell how much memory the batch may need first.
 pub(crate) struct Prepared {
     keys: KeyRows,
+    lists: ListKeys,
     cols: Vec<ArrayRef>,
     weights: Weights,
     /// The batch is partial states in the state layout (a spill file or a
@@ -182,6 +184,8 @@ pub(crate) struct AggTable {
     core: Arc<AggCore>,
     seed: HashSeed,
     keys: KeyTable,
+    /// The sizes of the lists in `keys`.
+    lists: ListKeys,
     accs: Vec<Accumulator>,
     ids: Vec<u32>,
     /// Where probe lengths go, for a detailed profile only.
@@ -202,6 +206,7 @@ impl AggTable {
             core: Arc::clone(core),
             seed: seed.clone(),
             keys: KeyTable::new(),
+            lists: ListKeys::new(core.encoder.types()),
             accs,
             ids: Vec::new(),
             probes: None,
@@ -316,43 +321,15 @@ impl AggTable {
     pub(crate) fn states_bound(&self, ids: &[u32]) -> usize {
         /// A view, an offset and a validity byte of one value, or the slice a list is decoded from.
         const VALUE: usize = 32;
-        /// The fewest bytes of an encoded key that one element of a list takes: two that frame it and a block of 8.
-        const ELEMENT: usize = 10;
-        /// The values beside the encoded bytes: those of one row, and those of one element of each list in it.
-        fn values(ty: &DataType) -> (usize, usize) {
-            match ty {
-                DataType::List(f) | DataType::LargeList(f) | DataType::Map(f, _) => {
-                    let (row, element) = values(f.data_type());
-                    (1, row.saturating_add(element))
-                }
-                // Its elements have no bytes of their own where it is NULL.
-                DataType::FixedSizeList(f, n) => {
-                    let (row, element) = values(f.data_type());
-                    let n = usize::try_from(*n).unwrap_or(0);
-                    (row.saturating_mul(n).saturating_add(1), element)
-                }
-                DataType::Struct(fields) => (fields.iter().map(|f| values(f.data_type())))
-                    .fold((1, 0), |a, b| {
-                        (a.0.saturating_add(b.0), a.1.saturating_add(b.1))
-                    }),
-                _ => (1, 0),
-            }
-        }
         let keys = match self.core.keys() {
             0 => 0,
             _ => {
                 let encoded = (ids.iter())
                     .map(|&g| self.keys.row(g as usize).len())
                     .fold(0, usize::saturating_add);
-                let fixed = (self.core.encoder.types().iter())
-                    .map(|ty| {
-                        let (row, element) = values(ty);
-                        (ids.len().saturating_mul(row))
-                            .saturating_add((encoded / ELEMENT).saturating_mul(element))
-                    })
-                    .fold(0, usize::saturating_add);
+                let values = (self.lists).values(self.core.encoder.types(), ids.len(), encoded);
                 super::accumulator::column_bound(encoded, ids.len())
-                    .saturating_add(fixed.saturating_mul(VALUE))
+                    .saturating_add(values.saturating_mul(VALUE))
             }
         };
         (self.accs.iter()).map(|a| a.states_bound(ids)).fold(
@@ -369,6 +346,8 @@ impl AggTable {
                 DataType::Utf8View | DataType::BinaryView => super::accumulator::VIEW_BLOCK,
                 DataType::List(f)
                 | DataType::LargeList(f)
+                | DataType::ListView(f)
+                | DataType::LargeListView(f)
                 | DataType::FixedSizeList(f, _)
                 | DataType::Map(f, _) => column(f.data_type()),
                 DataType::Struct(fields) => (fields.iter())
@@ -416,6 +395,7 @@ impl AggTable {
                 .collect::<Result<_>>()?
         };
         Ok(Prepared {
+            lists: ListKeys::of(core.encoder.types(), &keys),
             keys: core.encode(&keys, batch.num_rows())?,
             cols: cols.to_vec(),
             weights: batch.weights().clone(),
@@ -454,6 +434,7 @@ impl AggTable {
         let n = p.keys.1;
         let mut ids = std::mem::take(&mut self.ids);
         if let Some(rows) = p.keys.as_ref() {
+            self.lists.widen(&p.lists);
             let before = self.keys.buckets();
             self.keys.reserve(n, p.keys.bytes());
             if self.keys.buckets() != before

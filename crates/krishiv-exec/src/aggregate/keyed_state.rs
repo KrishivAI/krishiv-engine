@@ -283,7 +283,7 @@ impl KeyedGroups {
 
     /// How many groups [`states`](Self::states) gives of `range`, and the
     /// bytes it takes beside the table while it builds them, without building
-    /// them. The bytes are an upper bound. An aggregate UDF tells only what
+    /// them: an upper bound for the engine's own functions. An aggregate UDF tells only what
     /// all its groups hold: any of them may have it all, and its state is taken
     /// to need at most two copies of that.
     ///
