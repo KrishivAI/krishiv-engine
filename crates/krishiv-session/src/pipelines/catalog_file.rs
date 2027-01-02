@@ -84,6 +84,59 @@ pub(crate) struct CatalogFile {
     replaced: bool,
 }
 
+/// This server's hold on the catalog, for what it writes elsewhere.
+///
+/// The catalog itself is safe from a server that was replaced, whose next head is refused. A dataset's table is not:
+/// it knows neither server, only the epochs of their commits.
+#[derive(Clone)]
+pub(crate) struct Tenure {
+    files: Files,
+    instance: String,
+    term: u64,
+}
+
+impl Tenure {
+    /// The number of the head this server took the catalog over with: larger for every later server.
+    pub(crate) fn term(&self) -> u64 {
+        self.term
+    }
+
+    /// Asks the store whether this server still writes the catalog.
+    ///
+    /// # Errors
+    /// `KRISHIV_PIPELINE_CATALOG_REPLACED` when another server wrote the newest head, and
+    /// `KRISHIV_PIPELINE_CATALOG_UNAVAILABLE` when the store does not tell.
+    pub(crate) async fn check(&self) -> Result<(), KrishivError> {
+        for _ in 0..MAX_START_ATTEMPTS {
+            // The newest head is never deleted, so an older one than ours is of a catalog put in the place of this one.
+            let newest = newest_head(&self.files).await?;
+            let Some(newest) = newest.filter(|newest| *newest >= self.term) else {
+                return Err(replaced());
+            };
+            let path = head_path(newest);
+            // Gone again: a newer head was written meanwhile, and the cleaning deleted this one.
+            let Some(bytes) = self.files.read(&path).await? else {
+                continue;
+            };
+            return if wrote(&path, &bytes, &self.instance) {
+                Ok(())
+            } else {
+                Err(replaced())
+            };
+        }
+        Err(files::busy())
+    }
+}
+
+/// Without the location, which can be private.
+impl std::fmt::Debug for Tenure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tenure")
+            .field("term", &self.term)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What creating a head told.
 enum HeadWrite {
     /// The head is the newest one.
@@ -136,6 +189,16 @@ impl CatalogFile {
             }
         }
         Err(files::busy())
+    }
+
+    /// The hold this server has on the catalog. Asked before the first [`commit`](Self::commit), whose heads are newer
+    /// than the one [`open`](Self::open) wrote.
+    pub(crate) fn tenure(&self) -> Tenure {
+        Tenure {
+            files: self.files.clone(),
+            instance: self.head.instance.clone(),
+            term: self.number,
+        }
     }
 
     /// The id of the catalog, which it keeps for good.
@@ -229,10 +292,8 @@ impl CatalogFile {
         let Ok(found) = self.files.read(&path).await else {
             return false;
         };
-        // This server deletes no head above its own, and writes none it cannot read.
-        let own = found
-            .and_then(|bytes| format::decode::<Head>(&path, &bytes).ok())
-            .is_some_and(|head| head.instance == self.head.instance);
+        // This server deletes no head above its own.
+        let own = found.is_some_and(|bytes| wrote(&path, &bytes, &self.head.instance));
         self.replaced = !own;
         !own
     }
@@ -271,6 +332,12 @@ impl CatalogFile {
             HeadWrite::Theirs
         })
     }
+}
+
+/// Whether the server `instance` wrote the head `bytes` at `path`. One this build cannot read is of a newer build, so not
+/// of this server.
+fn wrote(path: &str, bytes: &[u8], instance: &str) -> bool {
+    format::decode::<Head>(path, bytes).is_ok_and(|head| head.instance == instance)
 }
 
 fn replaced() -> KrishivError {

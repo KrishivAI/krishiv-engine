@@ -1234,11 +1234,18 @@ pub(super) fn may_have_refreshed(
         .unwrap_or_else(|| analysis::configured_case(config));
     let graph = stored_request(deployment)
         .and_then(|request| analysis::stored_graph(config, &request, sensitive));
-    let Ok(graph) = graph else {
+    // The run may have been queued at another version, whose names for the same members can differ.
+    let selections = &run.selections;
+    let named = resolved(
+        selections.refresh.iter().chain(&selections.full_refresh),
+        deployment,
+        sensitive,
+    );
+    let (Ok(graph), Ok(named)) = (graph, named) else {
         return all();
     };
     with_readers(&graph, &members, sensitive, |member| {
-        run.selections.names(member) || pipeline.out_of_step.contains(member)
+        named.contains(member) || pipeline.out_of_step.contains(member)
     })
     .into_iter()
     .filter_map(|index| members.get(index).map(|name| (*name).clone()))

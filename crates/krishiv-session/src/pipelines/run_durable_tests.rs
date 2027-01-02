@@ -238,6 +238,58 @@ async fn what_an_abandoned_run_may_have_refreshed_is_refreshed_by_the_next_run()
     }
 }
 
+/// The names a run was asked for are those of the version it was queued at. A deploy in between can give the same name
+/// to another kind of dataset.
+#[tokio::test]
+async fn an_abandoned_run_queued_before_a_deploy_counts_for_the_datasets_of_its_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = build(dir.path()).unwrap();
+    let mut graph = request(dir.path(), "p", 0, "a");
+    let more = [
+        mv("q", "SELECT k FROM p"),
+        mv("r", "SELECT k FROM range(3) AS t(k)"),
+    ];
+    graph.graph.members = vec![view("p", "SELECT k FROM range(9) AS t(k)")];
+    graph.graph.members.extend(more.clone());
+    let key = graph.key.clone();
+    deploy(&old, graph).await;
+    let only = |name: &str| {
+        let mut run = everything(&key);
+        run.refresh_selection = vec![vec![name.to_owned()]];
+        run
+    };
+
+    let recorder = Arc::new(Recorder::gated());
+    let running = spawn(&old, everything(&key), &recorder);
+    recorder.began().await;
+    let second = Arc::new(Recorder::gated());
+    let queued = spawn(&old, only("p"), &second);
+    let locks = &old.state.runtime.pipeline_runs;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while locks.waiters().values().sum::<usize>() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second run is queued");
+    let mut graph = request(dir.path(), "p", 0, "b");
+    graph.graph.members.extend(more);
+    deploy(&old, graph).await;
+    recorder.release(8);
+    running.await.unwrap().unwrap();
+
+    second.began().await;
+    assert_eq!(second.take()[0].0, "p");
+    let new = build(dir.path()).unwrap();
+    second.release(8);
+    fails_with(queued.await.unwrap(), "KRISHIV_PIPELINE_CATALOG_REPLACED");
+
+    let next = Arc::new(Recorder::default());
+    start(&new, only("r"), &next).await.unwrap();
+    let names: Vec<_> = sorted(&next).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["p", "q", "r"]);
+}
+
 #[tokio::test]
 async fn a_run_dropped_while_the_store_is_down_is_cancelled_later() {
     let dir = tempfile::tempdir().unwrap();

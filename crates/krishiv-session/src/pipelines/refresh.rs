@@ -3,7 +3,10 @@
 //!
 //! A refresh runs the member's query as the pipeline's owner and replaces the whole table with
 //! its rows. The commit carries the member's mark ([`mark_id`]) and the next epoch, so a commit
-//! that is tried again is not made twice. The table must exist, in a declared catalog that takes
+//! that is tried again is not made twice. With a durable pipeline catalog the epochs of a server
+//! start at its term, above those of every server before it, and a server that was replaced is
+//! refused before the query runs: what it still commits after that is below the epoch of the new
+//! one, so a table never goes back to the older rows. The table must exist, in a declared catalog that takes
 //! writes, without a `NOT NULL` column; both are checked before the query runs. The owner's right
 //! to modify the table is asked again at each refresh, before the table is loaded. The rows are
 //! held in memory, charged to the session's pool, until the commit, which drops what the caches
@@ -109,12 +112,16 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         mark_id(&deployment.pipeline_id, &member.ident),
         "0".to_owned(),
     )?;
-    let epoch = target
-        .sink
-        .newest_own_commit(&mark)
-        .await?
-        .map_or(0, |c| c.epoch)
-        .checked_add(1)
+    let newest = target.sink.newest_own_commit(&mark).await?;
+    // After the epoch is read: a server that takes over later begins above every epoch this one could have read.
+    let term = match owner.state.runtime.catalog_store.pipeline_tenure() {
+        Some(tenure) => {
+            tenure.check().await?;
+            tenure.term()
+        }
+        None => 0,
+    };
+    let epoch = next_epoch(newest.map(|c| c.epoch), term)
         .ok_or_else(|| internal("the refresh epochs of a dataset are used up".to_owned()))?;
     // Held until the commit: the rows stay charged while they are written.
     let (schema, rows, _reservation) =
@@ -138,6 +145,8 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
             }
             .into());
         }
+        // Also a newer server's commit found at the end. This server was replaced then and cannot record the refresh
+        // either, so nothing more is told of it.
         other => {
             return Err(internal(format!(
                 "the refresh of {} was not committed: {other:?}",
@@ -157,6 +166,13 @@ async fn refresh(job: RefreshJob<'_>, unanswered: &mut bool) -> Result<String, K
         "refreshed a pipeline dataset in full"
     );
     Ok(refresh)
+}
+
+/// The epoch after `newest`, and at least the first of `term`. A catalog restored from an older state can have a term
+/// below the epochs its tables hold; those still count on.
+fn next_epoch(newest: Option<u64>, term: u64) -> Option<u64> {
+    let first = u64::from(u32::try_from(term).ok()?) << 32;
+    Some(newest.unwrap_or(0).checked_add(1)?.max(first))
 }
 
 /// Asks again what the deploy asked: the right may be revoked since, or the owner another.
@@ -319,6 +335,20 @@ mod tests {
 
     use super::*;
     use crate::Session;
+
+    #[test]
+    fn an_epoch_is_after_the_newest_one_and_within_the_term() {
+        assert_eq!(next_epoch(None, 0), Some(1));
+        assert_eq!(next_epoch(Some(7), 0), Some(8));
+        assert_eq!(next_epoch(None, 3), Some(3 << 32));
+        // The newest one is of the server before, and then of this one.
+        assert_eq!(next_epoch(Some((2 << 32) + 9), 3), Some(3 << 32));
+        assert_eq!(next_epoch(Some(3 << 32), 3), Some((3 << 32) + 1));
+        // A catalog restored from an older state.
+        assert_eq!(next_epoch(Some((8 << 32) + 4), 3), Some((8 << 32) + 5));
+        assert_eq!(next_epoch(Some(u64::MAX), 3), None);
+        assert_eq!(next_epoch(None, 1 << 32), None);
+    }
 
     #[test]
     fn a_refresh_charges_its_rows_and_stops_at_the_memory_limit() {

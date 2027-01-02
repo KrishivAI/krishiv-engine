@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::catalog_file::clean::{self, Listing};
 use super::catalog_file::files::Files;
-use super::catalog_file::{CatalogFile, newest_head};
+use super::catalog_file::{CatalogFile, Tenure, newest_head};
 use super::run_record::{RunError, RunRecord};
 use super::storage::{catalog_location, located};
 use super::store::PipelineCatalog;
@@ -135,6 +135,7 @@ pub(crate) struct Opened {
     file: CatalogFile,
     files: Files,
     catalog: PipelineCatalog,
+    tenure: Tenure,
     /// Holds the credentials of the catalog's store, which leaves the scheduler with it.
     stores: Arc<StoreRegistry>,
 }
@@ -193,7 +194,7 @@ pub(crate) fn open(
     let opening = open_files(files, instance.to_owned(), server);
     // `block_on` panics on a thread that runs async code, which the caller's may.
     let opened = std::thread::scope(|scope| scope.spawn(|| handle.block_on(opening)).join());
-    let (file, files, catalog) = opened.unwrap_or_else(|_| {
+    let (file, files, catalog, tenure) = opened.unwrap_or_else(|_| {
         Err(KrishivPipelineCatalogUnavailable {
             reason: "opening it ended without a result".to_owned(),
         }
@@ -203,6 +204,7 @@ pub(crate) fn open(
         file,
         files,
         catalog,
+        tenure,
         stores,
     }))
 }
@@ -230,8 +232,9 @@ async fn open_files(
     files: Files,
     instance: String,
     config: Arc<Config>,
-) -> Result<(CatalogFile, Files, PipelineCatalog), KrishivError> {
+) -> Result<(CatalogFile, Files, PipelineCatalog, Tenure), KrishivError> {
     let (mut file, loaded) = CatalogFile::open(files.clone(), instance.clone()).await?;
+    let tenure = file.tenure();
     let mut catalog = loaded.clone();
     let now = crate::table_commands::now_ms();
     let reached = |pipeline: &PipelineImage, run: &RunRecord| {
@@ -243,7 +246,7 @@ async fn open_files(
         tracing::warn!("{runs} pipeline runs of a server that is gone were closed as failed");
     }
     file.commit(&catalog.changed_since(&loaded)).await?;
-    Ok((file, files, catalog))
+    Ok((file, files, catalog, tenure))
 }
 
 fn abandoned(pipeline: &PipelineImage, run: &RunRecord) -> RunError {
@@ -276,6 +279,11 @@ impl Opened {
         self.file.catalog_id()
     }
 
+    /// This server's hold on the catalog.
+    pub(crate) fn tenure(&self) -> Tenure {
+        self.tenure.clone()
+    }
+
     /// Starts the writer, which shows each written state in `store`.
     pub(crate) fn start(
         self,
@@ -306,6 +314,7 @@ impl Opened {
             catalog: mut current,
             stores,
             files: _,
+            tenure: _,
         } = self;
         let mut chores = Some(chores);
         let mut owed: Vec<Owed> = Vec::new();
